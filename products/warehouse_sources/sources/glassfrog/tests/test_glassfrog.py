@@ -26,6 +26,23 @@ class TestGetRows:
         assert "same rows" in str(result.raised)
         assert len(result.requests) == 2
 
+    @parameterized.expand(
+        [
+            ("short_last_page", [GLASSFROG_PAGE_SIZE, 7]),
+            ("empty_page_after_full_page", [GLASSFROG_PAGE_SIZE, GLASSFROG_PAGE_SIZE, 0]),
+        ]
+    )
+    def test_multi_page_walk_stops_at_terminal_page(self, _name: str, page_sizes: list[int]) -> None:
+        pages, next_id = [], 0
+        for size in page_sizes:
+            pages.append([{"id": next_id + i} for i in range(size)])
+            next_id += size
+        result = _driver().run("agenda_items", [ScriptedResponse(json={"agenda_items": page}) for page in pages])
+
+        assert result.raised is None
+        assert [row["id"] for row in result.rows] == list(range(next_id))
+        assert [url.rsplit("page=", 1)[1] for url in result.urls] == [str(n) for n in range(1, len(pages) + 1)]
+
     def test_missing_resource_key_raises(self) -> None:
         # v3 responses wrap rows under a resource key ({"circles": [...]}); a body without it is an
         # unexpected/error shape. Raise so the sync fails loudly instead of syncing zero rows.

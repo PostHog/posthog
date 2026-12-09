@@ -142,12 +142,12 @@ def plan_write(export_signal: ExportSignalMessage, *, is_scope_carrier: bool) ->
 
 
 @contextmanager
-def measure_write(plan: WritePlan, timer: BatchStepTimer) -> Iterator[None]:
+def measure_write(plan: WritePlan, timer: BatchStepTimer, *, sync_type: SyncTypeLiteral) -> Iterator[None]:
     """Time the write step. A batch that writes nothing records no write."""
     if plan.mode == "keep_table":
         yield
         return
-    with timer.step("write"), DELTA_WRITE_DURATION_SECONDS.labels(write_type=plan.mode).time():
+    with timer.step("write"), DELTA_WRITE_DURATION_SECONDS.labels(write_type=plan.mode, sync_type=sync_type).time():
         yield
 
 

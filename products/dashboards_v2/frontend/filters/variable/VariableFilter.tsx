@@ -1,6 +1,6 @@
 import './VariableFilter.css'
 
-import { useEffect, useState } from 'react'
+import { type ReactNode, useEffect, useState } from 'react'
 
 import {
     Button,
@@ -27,14 +27,15 @@ export type VariableOptionsLoader = (config: VariableFilterConfig, signal: Abort
 
 type Props = FilterControlProps<VariableFilterConfig, VariableFilterValue> & { loadOptions?: VariableOptionsLoader }
 
-function summary(value: VariableFilterValue | undefined): string | undefined {
+function summary(value: VariableFilterValue | undefined): ReactNode {
     if (!value) {
         return undefined
     }
     if (value.all) {
         return 'All'
     }
-    return value.values.length > 0 ? summarizeValues(value.values) : undefined
+    // Values can be customer data, such as emails, so replay and autocapture leave them out.
+    return value.values.length > 0 ? <span className="ph-no-capture">{summarizeValues(value.values)}</span> : undefined
 }
 
 export function VariableFilter(props: Props): JSX.Element {
@@ -136,7 +137,7 @@ function VariableChoice({ filter, value, onChange, defaultOpen, loadOptions, act
                                 onCheckedChange={(checked) => toggle(option, checked)}
                                 closeOnClick={!multi}
                             >
-                                {option}
+                                <span className="ph-no-capture">{option}</span>
                             </DropdownMenuCheckboxItem>
                         ))}
                     </div>

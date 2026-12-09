@@ -138,6 +138,24 @@ describe('emailDomainStatusLogic', () => {
         expect(logic.values.status?.verified).toBe(true)
     })
 
+    it('does not hold setup on the optional SPF record of the sending domain, and counts it once it is found', async () => {
+        backend.publishRecords(DOMAIN, (record) => record.kind !== 'spf')
+        await mountAndLoad()
+        await jest.advanceTimersByTimeAsync(31 * MINUTE)
+
+        expect(logic.values.pollingStopped).toBe(true)
+        expect(logic.values.allRecordsFound).toBe(true)
+        expect(logic.values.missingRecords).toEqual([])
+        expect(logic.values.expectedRecords.map((record) => record.kind)).not.toContain('spf')
+        expect(logic.values.foundCount).toBe(logic.values.expectedRecords.length)
+
+        backend.publishRecords(DOMAIN)
+        logic.actions.recheck()
+        await jest.advanceTimersByTimeAsync(0)
+        expect(logic.values.expectedRecords).toEqual(logic.values.records)
+        expect(logic.values.foundCount).toBe(logic.values.records.length)
+    })
+
     it('records a verification the provider reports through email verify, once', async () => {
         backend.verifyAtProviderOnly(DOMAIN)
 
@@ -159,6 +177,38 @@ describe('emailDomainStatusLogic', () => {
         await jest.advanceTimersByTimeAsync(MINUTE)
         expect(backend.requestsTo('email_verify')).toHaveLength(2)
         expect(logic.values.status?.verified).toBe(true)
+    })
+
+    it('records the verification once the project may check again after its checks ran out', async () => {
+        backend.verifyAtProviderOnly(DOMAIN)
+        backend.fail('email_verify', {
+            status: 429,
+            body: { detail: 'This project checked its sending domains too many times. Try again in 60 seconds.' },
+            headers: { 'Retry-After': '60' },
+        })
+
+        await mountAndLoad()
+        await jest.advanceTimersByTimeAsync(MINUTE - 1000)
+        expect(backend.requestsTo('email_verify')).toHaveLength(1)
+        await jest.advanceTimersByTimeAsync(MINUTE)
+        expect(backend.requestsTo('email_verify')).toHaveLength(2)
+
+        backend.recover('email_verify')
+        await jest.advanceTimersByTimeAsync(2 * MINUTE)
+        expect(logic.values.status?.verified).toBe(true)
+    })
+
+    it('stops checking after 30 minutes when the project stays out of checks', async () => {
+        backend.verifyAtProviderOnly(DOMAIN)
+        backend.fail('email_verify', { status: 429, body: { detail: 'Try again in 60 seconds.' } })
+
+        await mountAndLoad()
+        await jest.advanceTimersByTimeAsync(31 * MINUTE)
+        expect(logic.values.pollingStopped).toBe(true)
+
+        const checks = statusChecks()
+        await jest.advanceTimersByTimeAsync(10 * MINUTE)
+        expect(statusChecks()).toBe(checks)
     })
 
     it('stops polling once the domain is verified and refreshes the channel list and the default sender', async () => {

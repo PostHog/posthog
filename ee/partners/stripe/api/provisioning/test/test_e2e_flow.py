@@ -7,6 +7,7 @@ from django.utils import timezone
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.user import User
 
+from ee.api.agentic_provisioning.test.base import use_lagging_redis_replica
 from ee.partners.stripe.api.provisioning.test.base import (
     BASE_PATH,
     HMAC_SECRET,
@@ -171,3 +172,9 @@ class TestE2EProvisioningFlow(StripeProvisioningTestBase):
         assert res.status_code == 200
         assert res.json()["status"] == "complete"
         assert "api_key" in res.json()["complete"]["access_configuration"]
+
+
+class TestE2EProvisioningFlowWithLaggingRedisReplica(TestE2EProvisioningFlow):
+    def setUp(self) -> None:
+        super().setUp()
+        use_lagging_redis_replica(self, "ee.partners.stripe.api.provisioning.region_proxy")

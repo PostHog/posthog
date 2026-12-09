@@ -938,8 +938,14 @@ const errorTrackingTagRulesCreate = (): ToolBase<
         if (params.color !== undefined) {
             body['color'] = params.color
         }
+        if (params.kind !== undefined) {
+            body['kind'] = params.kind
+        }
         if (params.filters !== undefined) {
             body['filters'] = params.filters
+        }
+        if (params.question !== undefined) {
+            body['question'] = params.question
         }
         if (params.order_key !== undefined) {
             body['order_key'] = params.order_key
@@ -1014,6 +1020,9 @@ const errorTrackingTagRulesUpdate = (): ToolBase<ReturnType<typeof ErrorTracking
         }
         if (params.filters !== undefined) {
             body['filters'] = params.filters
+        }
+        if (params.question !== undefined) {
+            body['question'] = params.question
         }
         const result = await context.api.request<unknown>({
             method: 'PATCH',

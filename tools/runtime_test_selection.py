@@ -13,7 +13,12 @@ top-level functions, methods, class bodies and module bodies.
 - A changed config file, a file that matches one of snob's full-run patterns, a file that does not parse,
   or a file that is not Python and was read during collection requests a full run.
 - A changed file that is not Python and that no test read falls back to snob's selection when one is given.
-  So does a function the map does not know that existed at the base revision, a changed class body in a models module, and a migration.
+  So does a changed class body in a models module, a migration, a changed function in an `apps.py` module,
+  and a function the map does not know that existed at the base revision but not at the map's commit,
+  or whose map has no commit or no list of the timed test files it lacks.
+- A function the map does not know that existed at the map's commit never ran in the recorded test files,
+  so it selects only the timed test files the map lacks.
+- A changed decorator or default value of an existing function runs at import, so it reaches importers.
 - A change to Python source also runs the tests that spawn interpreters or read source, which the map cannot see.
 
 Print the selection in the shape `tools/test_selection_verdict.py` reads:
@@ -30,7 +35,7 @@ import sys
 import json
 import argparse
 import subprocess
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
@@ -49,7 +54,7 @@ BACKEND_CONFIG_FILES = frozenset({"pyproject.toml", "uv.lock", "pytest.ini", "ma
 FRONTEND_PATH_PARTS = ("/frontend/", "/mobile/", "/desktop/")
 GIT_TIMEOUT_SECONDS = 600
 ADDED_OR_DELETED = frozenset({"A", "D"})
-SNOB_FALLBACK_REASONS = ("non_python:", "unknown_unit:", "model_change:")
+SNOB_FALLBACK_REASONS = ("non_python:", "unknown_unit:", "model_change:", "app_config:")
 SUBPROCESS_TESTS = (
     "posthog/hogql/test/test_no_django_imports.py",
     "posthog/api/test/test_event_definition_python.py",
@@ -148,16 +153,17 @@ def is_inert_statement(node: ast.stmt, position: int) -> bool:
 class SourceUnits:
     functions: dict[str, str]
     containers: dict[str, str]
+    definitions: dict[str, str]
 
     @classmethod
     def parse(cls, source: str | None) -> SourceUnits | None:
         if source is None:
-            return cls({}, {})
+            return cls({}, {}, {})
         try:
             tree = ast.parse(source)
         except SyntaxError:
             return None
-        units = cls({}, {})
+        units = cls({}, {}, {})
         units.visit(tree.body, prefix="", key=MODULE_UNIT, header="")
         return units
 
@@ -168,6 +174,11 @@ class SourceUnits:
                 continue
             if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
                 self.functions[f"{prefix}{node.name}"] = ast.dump(node)
+                self.definitions[f"{prefix}{node.name}"] = "\n".join(
+                    ast.dump(expression)
+                    for expression in [*node.decorator_list, *node.args.defaults, *node.args.kw_defaults]
+                    if expression is not None
+                )
             elif isinstance(node, ast.ClassDef):
                 class_key = f"{prefix}{node.name}"
                 class_header = ast.dump(
@@ -203,10 +214,17 @@ class FileChange:
         classes_with_added_methods = {
             function.rpartition(".")[0] for function in added_functions if function.rpartition(".")[0] in old.containers
         }
+        containers_with_changed_definitions = {
+            function.rpartition(".")[0] or MODULE_UNIT
+            for function in changed_keys(old.definitions, new.definitions)
+            if function in old.definitions and function in new.definitions
+        }
         return cls(
             path,
             frozenset(changed_keys(old.functions, new.functions)),
-            frozenset(changed_keys(old.containers, new.containers)) | classes_with_added_methods,
+            frozenset(changed_keys(old.containers, new.containers))
+            | classes_with_added_methods
+            | containers_with_changed_definitions,
             added_functions=added_functions,
         )
 
@@ -290,6 +308,9 @@ class RuntimeTestMap:
         self.unit_ids = {unit: index for index, unit in enumerate(self.units)}
         self.test_files: list[str] = sorted(record["test_files"])
         self.global_unit_ids = frozenset(record["global"])
+        self.source_commit: str | None = record.get("source_commit")
+        self.missing_test_files: list[str] | None = record.get("missing_test_files")
+        self.recorded_at: str | None = record.get("recorded_at")
         self.code_unit_ids_by_file: dict[str, list[int]] = defaultdict(list)
         for index, unit in enumerate(self.units):
             path, _, name = unit.partition("::")
@@ -348,6 +369,7 @@ class RuntimeSelector:
         self.graph = graph
         self.global_policy = global_policy
         self.blobs = BlobReader()
+        self.map_commit_functions: dict[str, dict[str, str]] = {}
 
     def select(self, base: str, head: str, changes: list[ChangedPath]) -> RuntimeSelection:
         selection = RuntimeSelection()
@@ -403,6 +425,14 @@ class RuntimeSelector:
             return
         self.select_units(selection, unit_id, f"{path}::{READ_UNIT}")
 
+    def functions_at_map_commit(self, path: str) -> dict[str, str]:
+        if self.test_map.source_commit is None or self.test_map.missing_test_files is None:
+            return {}
+        if path not in self.map_commit_functions:
+            units = SourceUnits.parse(self.blobs.read(self.test_map.source_commit, path))
+            self.map_commit_functions[path] = units.functions if units else {}
+        return self.map_commit_functions[path]
+
     def select_for_python_change(self, selection: RuntimeSelection, change: FileChange) -> None:
         if change.unparsable:
             selection.reasons.append(f"unparsable:{change.path}")
@@ -417,10 +447,19 @@ class RuntimeSelector:
                 for container in sorted(change.changed_containers)
                 if container != MODULE_UNIT
             )
+        if PurePosixPath(change.path).name == "apps.py":
+            selection.reasons.extend(
+                f"app_config:{change.path}::{function}" for function in sorted(change.changed_functions)
+            )
         for function in sorted(change.changed_functions):
             unit_id = self.test_map.unit_id(change.path, function)
             if unit_id is None:
-                if function not in change.added_functions:
+                if function in change.added_functions:
+                    continue
+                if function in self.functions_at_map_commit(change.path):
+                    selection.reasons.append(f"unexercised:{change.path}::{function}")
+                    selection.tests.update(self.test_map.missing_test_files or ())
+                else:
                     selection.reasons.append(f"unknown_unit:{change.path}::{function}")
                 continue
             selection.changed_functions += 1
@@ -489,6 +528,7 @@ def selection_output(runtime: RuntimeSelection, snob: SnobSelection | None, map_
             "map": str(map_path),
             "tests": sorted(runtime.tests),
             "reasons": runtime.reasons,
+            "reason_counts": dict(Counter(reason.partition(":")[0] for reason in runtime.reasons)),
             "changed_functions": runtime.changed_functions,
             "module_level_changes": runtime.module_level_changes,
             "import_time_functions": runtime.import_time_functions,
@@ -497,6 +537,14 @@ def selection_output(runtime: RuntimeSelection, snob: SnobSelection | None, map_
             "used_snob": tests is not None and runtime.needs_snob,
         },
     }
+
+
+def stamped_selection_output(
+    runtime: RuntimeSelection, snob: SnobSelection | None, map_path: Path, test_map: RuntimeTestMap
+) -> dict[str, Any]:
+    output = selection_output(runtime, snob, map_path)
+    output["runtime"] |= {"map_source_commit": test_map.source_commit, "map_recorded_at": test_map.recorded_at}
+    return output
 
 
 def main() -> None:
@@ -510,12 +558,13 @@ def main() -> None:
 
     os.chdir(REPO_ROOT)
     map_path = Path(args.map)
-    selector = RuntimeSelector(RuntimeTestMap.load(map_path), ImportGraph.build(REPO_ROOT))
+    test_map = RuntimeTestMap.load(map_path)
+    selector = RuntimeSelector(test_map, ImportGraph.build(REPO_ROOT))
     runtime = selector.select(args.base_ref, args.head_ref, changed_paths(args.base_ref, args.head_ref))
     snob = None
     if args.snob_selection and Path(args.snob_selection).is_file():
         snob = SnobSelection.from_output(json.loads(Path(args.snob_selection).read_text()))
-    output = selection_output(runtime, snob, map_path)
+    output = stamped_selection_output(runtime, snob, map_path, test_map)
     sys.stdout.write(json.dumps(output, indent=2 if args.pretty else None, sort_keys=True) + "\n")
 
 

@@ -21,7 +21,6 @@ export function LiveMobileMetrics({
                 Mobile activity
             </Text>
             <LiveStats
-                compact
                 usersOnline={null}
                 uniqueVisitors={null}
                 pageviews={null}
@@ -51,7 +50,6 @@ export function LiveMobileMetrics({
                 ]}
             />
             <LiveStats
-                compact
                 usersOnline={null}
                 uniqueVisitors={null}
                 pageviews={null}

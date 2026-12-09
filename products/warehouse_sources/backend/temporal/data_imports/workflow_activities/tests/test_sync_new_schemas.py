@@ -209,8 +209,8 @@ def test_retryable_error_is_reraised_for_temporal_retry():
     "error_msg",
     [
         "HTTPSConnectionPool(host='api.example.com', port=443): Max retries exceeded with url: /v1/things "
-        "(Caused by ProxyError('Cannot connect to proxy.', OSError('Tunnel connection failed: 429 Too Many Requests')))",
-        "Could not connect to ClickHouse at https://example.invalid:8443: ('Cannot connect to proxy.', TimeoutError('timed out'))",
+        "(Caused by ProxyError('Unable to connect to proxy', OSError('Tunnel connection failed: 429 Too Many Requests')))",
+        "Could not connect to ClickHouse at https://example.invalid:8443: ('Unable to connect to proxy', ConnectTimeoutError(None, 'Connection to 10.0.0.1 timed out. (connect timeout=10)'))",
     ],
     ids=["tunnel_429", "proxy_connect_timeout"],
 )
@@ -230,7 +230,7 @@ def test_transient_egress_proxy_error_is_reraised_without_source_opt_in(error_ms
 def test_proxy_auth_failure_is_still_reported():
     error_msg = (
         "Could not connect to ClickHouse at https://example.invalid:8443: "
-        "('Cannot connect to proxy.', OSError('Tunnel connection failed: 407 Proxy Authentication Required'))"
+        "('Unable to connect to proxy', OSError('Tunnel connection failed: 407 Proxy Authentication Required'))"
     )
     source_mock = mock.MagicMock()
     source_mock.parse_config.return_value = {}
@@ -338,6 +338,19 @@ def test_discovery_uses_source_pinned_api_version():
     _run_activity(source_mock, source_api_version="v-old")
 
     assert source_mock.get_schemas.call_args.kwargs["api_version"] == "v-old"
+
+
+@pytest.mark.parametrize("paused, discovers", [(False, True), (True, False)])
+def test_discovery_skips_a_paused_source_type(paused, discovers):
+    source_mock = mock.MagicMock()
+    source_mock.parse_config.return_value = {}
+    source_mock.get_schemas.return_value = []
+
+    with mock.patch("posthoganalytics.feature_enabled", return_value=paused):
+        mocks = _run_activity(source_mock)
+
+    assert source_mock.get_schemas.called is discovers
+    assert mocks["sync_old_schemas_with_new_schemas"].called is discovers
 
 
 @pytest.mark.parametrize("self_managed_migration, discovers", [(False, True), (True, False)])

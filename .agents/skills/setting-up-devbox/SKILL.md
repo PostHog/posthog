@@ -76,7 +76,7 @@ hogli devbox:start
 This creates the box on first use and resumes it after a stop.
 It returns once the box's startup scripts finish, so the box is ready to connect to. `devbox:restart`, `devbox:update` and `devbox:clone` wait the same way. If a script fails or the wait gives up, the box still runs and hogli prints a warning that points to `hogli devbox:logs`.
 It brings up the PostHog stack only when the workspace has `--start-app` set, which is covered in [Run the PostHog app](#run-the-posthog-app).
-`--disk` (`100` or `200` GiB) applies only when the box is created.
+`--disk` (`100`, `200` or `500` GiB) applies only when the box is created.
 When AWS has no capacity for the box's instance type in its zone (`InsufficientInstanceCapacity`), hogli starts the box on the template's other instance types by itself and keeps the disk. There is nothing to pass.
 `--region` (`us-east-1` or `eu-central-1`) starts that region's default box and creates it if it doesn't exist, so leave it off when resuming an existing box.
 A box's region can't change.
@@ -115,6 +115,10 @@ For those, add `--flox`, which runs the command in `~/posthog` inside `flox acti
 Use `bash -c '...'` after `--flox` when the command needs shell syntax such as `&&`.
 Put `--` between hogli's flags and the command's own.
 `devbox:exec` and `devbox:ssh` fail to connect until `devbox:setup` has written the SSH config.
+
+A devbox mostly runs unattended work, so plan for nobody watching it.
+Start a command that runs longer than a few minutes detached on the box with its output in a log file, and read the log later instead of holding a `devbox:exec` session open.
+Put scratch clones and output inside a worktree, so the daily worktree cleanup removes them once they go stale. A directory of its own in `~` stays until someone deletes it.
 
 ## Run the PostHog app
 
@@ -244,7 +248,7 @@ The script runs the main checkout's hogli, so pull the main checkout after a cha
 - **Keys for a while (evals):** `hogli devbox:secrets:push` lends the `op://` references in `~/.config/posthog/devbox-secrets.env` to the box, in memory and for 12 hours by default. On the box, wrap the command that needs them: `devbox-secrets run -- <command>`. `devbox:secrets:status` and `devbox:secrets:clear` show and remove them.
 - **A second box with the same state:** `hogli devbox:clone --as <label>` copies a running box's full disk, including any secrets on it, into `devbox-<coder-user>-<label>` in the source box's region. Stop the stack on the source first for a consistent copy. It asks for confirmation, so pass `-y` only after the user agrees. Only the owner can clone a box.
 - **Template updates:** `hogli devbox:update` applies the latest template when the box is outdated. `devbox:start` also updates an outdated box when it starts it. Boxes that `devbox:start` and `devbox:clone` create have Coder's automatic updates on, so they also move to the latest template when they start from the web UI or autostart, and on `hogli devbox:restart`. Coder never updates a box while it keeps running, but a restart of an outdated box is a full template update and can trigger the one-time dependency re-install that `devbox:update` warns about.
-- **Disk full:** `hogli devbox:cleanup:disk` runs `hogli doctor:disk` on the box that the other devbox commands pick, and `-n <label>` picks another box. Inside a devbox it cleans that box. It takes the `--dry-run`, `--yes` and `--area` options of `doctor:disk`. Stale worktrees on the box need `hogli worktrees:clean` run there.
+- **Disk full:** the box prunes its own caches through the `devbox-disk-cleanup` timer (`journalctl -u devbox-disk-cleanup`), so a cold cache there is normal and refills from the network. `hogli devbox:cleanup:disk` runs `hogli doctor:disk` on the box that the other devbox commands pick, and `-n <label>` picks another box. Inside a devbox it cleans that box. It takes the `--dry-run`, `--yes` and `--area` options of `doctor:disk`. Stale worktrees on the box need `hogli worktrees:clean` run there.
 - **Claude Code on the box:** the user logs in on the box with `hogli devbox:claude:login`, which opens an interactive `claude auth login`, so ask the user to run it in their own terminal. `devbox:claude:status` shows the account and auth method without a credential, and `devbox:claude:logout` deletes the login from the box. The `CLAUDE_CODE_OAUTH_TOKEN` secret from `devbox:setup` is an opt-in for unattended use: it can only make model requests, so Remote Control and usage checks don't work, and it overrides the box login on every box the user owns. Never turn on Remote Control or skipped permission prompts on a box for the user.
 - **GitHub on the box:** git uses Coder's GitHub app, which reaches only repos where the app is installed, and `gh` isn't logged in. `hogli devbox:gh:login` logs `gh` in on the box and points git at that login. gh prints a one-time code the user enters at https://github.com/login/device, so ask the user to run it in their own terminal. `devbox:gh:status` shows the account with the token masked, and `devbox:gh:logout` deletes the login from the box.
 - **Pairing:** `hogli devbox:share --user <coder-user> --role use` grants access, and `devbox:users` lists usernames. The other user gets a shell as the owner, including the owner's Claude Code and GitHub CLI logins, so `devbox:share` offers to log out of each first and refuses when it can't check a login, unless `--keep-claude-login` or `--keep-gh-login` is passed. `devbox:unshare` removes access only after `hogli devbox:restart`.

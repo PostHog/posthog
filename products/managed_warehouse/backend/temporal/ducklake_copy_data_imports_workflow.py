@@ -12,7 +12,6 @@ from urllib.parse import urlparse
 from django.conf import settings
 from django.db import close_old_connections
 
-import duckdb
 import deltalake
 from structlog.contextvars import bind_contextvars
 from temporalio import activity, workflow
@@ -28,11 +27,7 @@ from posthog.temporal.common.heartbeat_sync import HeartbeaterSync
 from posthog.temporal.common.logger import get_logger
 from posthog.temporal.common.metrics import Attributes, ExecutionTimeRecorder
 
-from products.managed_warehouse.backend.backfill_trino import (
-    data_imports_gigahog_flag,
-    data_imports_register_in_hoglake,
-    data_imports_through_trino,
-)
+from products.managed_warehouse.backend.backfill_trino import data_imports_through_trino, trino_backend_for
 from products.managed_warehouse.backend.common import (
     _get_org_id_for_team,
     attach_catalog,
@@ -44,6 +39,7 @@ from products.managed_warehouse.backend.common import (
     is_dev_mode,
 )
 from products.managed_warehouse.backend.facade.contracts import (
+    CPUnavailableError,
     ManagedWarehouseSourceJobStatus,
     ManagedWarehouseSourceJobUpdate,
     ManagedWarehouseSourceJobWorkflow,
@@ -86,6 +82,9 @@ from products.managed_warehouse.backend.temporal.metrics import (
 )
 from products.managed_warehouse.backend.temporal.source_job_state import record_managed_warehouse_source_job_activity
 from products.warehouse_sources.backend.facade.models import ExternalDataSchema
+
+if typing.TYPE_CHECKING:
+    import duckdb
 
 LOGGER = get_logger(__name__)
 DATA_IMPORTS_DUCKLAKE_WORKFLOW_PREFIX = "data_imports"
@@ -304,30 +303,19 @@ class DuckLakeCopyDataImportsVerificationResult:
     error: str | None = None
 
 
-def _registers_in_gigahog(organization_id: str) -> bool:
-    """Whether the organization's data imports go to Gigahog, as the registration workflow decides it.
-
-    Where Gigahog is deployed, a flag lookup without an answer is retried rather than read as off, because off would
-    run a duckgres copy that a Gigahog organization without duckgres fails on every sync.
-    """
-    flag = data_imports_gigahog_flag(organization_id)
-    if flag is None and settings.GIGAHOG_URL:
-        raise ApplicationError(
-            f"The Gigahog data imports flag gave no answer for organization {organization_id}", non_retryable=False
-        )
-    return flag is True
-
-
 def _registers_without_duckgres(organization_id: str) -> bool:
-    return (
-        _registers_in_gigahog(organization_id)
-        or data_imports_through_trino(organization_id)
-        or data_imports_register_in_hoglake(organization_id)
-    )
+    # A hoglake-backed warehouse never has duckgres, whatever the Gigahog flag says. The lookup raises
+    # CPUnavailableError when the control plane gives no answer.
+    try:
+        if trino_backend_for(organization_id, use_cache=True) == "hoglake":
+            return True
+    except CPUnavailableError as error:
+        raise ApplicationError(str(error), non_retryable=False) from error
+    return data_imports_through_trino(organization_id)
 
 
 async def _organization_registers_without_duckgres(organization_id: object) -> bool:
-    # This workflow runs DuckDB statements on duckgres, which a Gigahog, Trino or hoglake organization does not have.
+    # This workflow runs DuckDB statements on duckgres, which a Trino or hoglake-backed organization does not have.
     return await asyncio.to_thread(_registers_without_duckgres, str(organization_id))
 
 
@@ -454,6 +442,8 @@ def _copy_data_imports_via_duckdb(
     inputs: DuckLakeCopyDataImportsActivityInputs, logger: typing.Any
 ) -> DeltaTableSnapshotWorkload:
     """Create the DuckLake table directly from Delta using the local DuckDB client."""
+    import duckdb  # noqa: PLC0415 - importing duckdb starts native threads, so the source import path must not load it
+
     workload = get_delta_table_snapshot_workload(inputs.model.source_table_uri, team_id=inputs.team_id)
     alias = "ducklake"
     with duckdb.connect() as conn:
@@ -695,6 +685,8 @@ def _fetch_delta_partition_columns(table_uri: str, *, team_id: int) -> list[str]
 
 def _attach_ducklake_catalog(conn: duckdb.DuckDBPyConnection, config: dict[str, str], alias: str) -> None:
     """Attach the DuckLake catalog, swallowing the error if already attached."""
+    import duckdb  # noqa: PLC0415 - importing duckdb starts native threads, so the source import path must not load it
+
     try:
         attach_catalog(conn, config, alias=alias)
     except duckdb.CatalogException as exc:
@@ -746,6 +738,8 @@ def _verify_data_imports_ducklake_copy(
 def _verify_data_imports_ducklake_copy_via_duckdb(
     inputs: DuckLakeCopyDataImportsActivityInputs, logger: typing.Any
 ) -> list[DuckLakeCopyDataImportsVerificationResult]:
+    import duckdb  # noqa: PLC0415 - importing duckdb starts native threads, so the source import path must not load it
+
     alias = "ducklake"
     config = get_config()
 
@@ -1229,7 +1223,11 @@ class DuckLakeCopyDataImportsWorkflow(PostHogWorkflow):
             ducklake_copy_data_imports_gate_activity,
             DuckLakeCopyWorkflowGateInputs(team_id=inputs.team_id, internal_bootstrap=inputs.internal_bootstrap),
             start_to_close_timeout=dt.timedelta(seconds=30),
-            retry_policy=RetryPolicy(maximum_attempts=1),
+            # The gate asks the control plane for the warehouse backend, and raises a retryable error when it gets
+            # no answer.
+            retry_policy=RetryPolicy(
+                maximum_attempts=3, initial_interval=dt.timedelta(seconds=10), backoff_coefficient=2.0
+            ),
         )
 
         if not should_copy:

@@ -28,6 +28,7 @@ class DocsRequest:
     source_repository: str | None = None
     source_commit_sha: str | None = None
     source_author_login: str | None = None
+    source_title: str | None = None
 
 
 @dataclass(frozen=True, config={"extra": "forbid"})
@@ -68,6 +69,7 @@ class AdapterVerdict:
 class Adapter(Protocol):
     source: ClassVar[DocsRequestSource]
     instructions: ClassVar[str]
+    evidence_instructions: ClassVar[str]
 
 
 @dataclass(frozen=True, config={"extra": "forbid"})

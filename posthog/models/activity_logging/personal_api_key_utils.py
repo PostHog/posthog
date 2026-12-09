@@ -97,6 +97,7 @@ class PersonalAPIKeyContext(ActivityContextBase):
     user_id: Optional[int] = None
     user_email: Optional[str] = None
     user_name: Optional[str] = None
+    user_type: Optional[str] = None
     organization_name: Optional[str] = None
     team_name: Optional[str] = None
     scopes: list[str] = dataclasses.field(default_factory=list)
@@ -281,6 +282,7 @@ def log_personal_api_key_scope_change(
                 user_id=after_api_key.user_id,
                 user_email=after_api_key.user.email,
                 user_name=after_api_key.user.get_full_name(),
+                user_type=after_api_key.user.type,
                 organization_name=get_organization_name(log_entry["organization_id"])
                 if log_entry["organization_id"]
                 else None,
@@ -365,6 +367,7 @@ def log_personal_api_key_activity(api_key: PersonalAPIKey, activity: str, user, 
                         user_id=api_key.user_id,
                         user_email=api_key.user.email,
                         user_name=api_key.user.get_full_name(),
+                        user_type=api_key.user.type,
                         organization_name=get_organization_name(location.org_id),
                         team_name=get_team_name(location.team_id),
                         scopes=api_key.scopes,

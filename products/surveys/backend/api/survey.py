@@ -74,10 +74,9 @@ from posthog.models.proxy_record import ProxyRecord
 from posthog.models.team.team import Team
 from posthog.models.user import User
 from posthog.models.utils import UUIDT
-from posthog.permissions import get_authenticator_scoped_team_ids
+from posthog.permissions import get_authenticator_scoped_team_ids, request_subject
 from posthog.utils_cors import cors_response
 
-from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.access_control.backend.presentation.access_control import (
     AccessControlViewSetMixin,
     UserAccessControlSerializerMixin,
@@ -87,13 +86,22 @@ from products.actions.backend.presentation.views.action import ActionSerializer,
 from products.approvals.backend.exceptions import ApprovalRequired
 from products.approvals.backend.presentation.mixins import ApprovalHandlingMixin
 from products.approvals.backend.transactions import gated_atomic
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import CheckRequest, Resource
+from products.authorization.backend.facade.enums import Action, ResourceType
+from products.authorization.backend.presentation.querysets import filter_queryset
 from products.feature_flags.backend.api.feature_flag import (
     BEHAVIOURAL_COHORT_FOUND_ERROR_CODE,
     REALTIME_COHORT_NOT_READY_ERROR_CODE,
     MinimalFeatureFlagSerializer,
     assert_feature_flag_write_scope,
 )
-from products.feature_flags.backend.facade.api import create_flag, update_flag
+from products.feature_flags.backend.facade.api import (
+    create_flag,
+    lock_and_check_flag_activation,
+    lock_flags_with_dependencies,
+    update_flag,
+)
 from products.feature_flags.backend.facade.config import ConfigFormatError
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.ownership import FLAG_OWNER_SURVEY, assert_flag_available_for
@@ -163,7 +171,9 @@ SURVEY_APPEARANCE_HTML_FIELDS = (
     "introScreenHeader",
     "introScreenDescription",
     "introScreenButtonText",
+    "submitButtonText",
     "backButtonText",
+    "skipButtonText",
 )
 SURVEY_QUESTION_HTML_FIELDS = (
     "question",
@@ -380,7 +390,13 @@ class GeneratedSurveyRootTranslationSerializer(serializers.Serializer):
     introScreenButtonText = serializers.CharField(
         required=False, allow_blank=True, help_text="Translated intro screen button text."
     )
+    submitButtonText = serializers.CharField(
+        required=False, allow_blank=True, help_text="Translated default submit button text."
+    )
     backButtonText = serializers.CharField(required=False, allow_blank=True, help_text="Translated back button text.")
+    skipButtonText = serializers.CharField(
+        required=False, allow_blank=True, help_text="Translated skip button text for optional questions."
+    )
 
 
 class GeneratedSurveyQuestionTranslationSerializer(serializers.Serializer):
@@ -498,11 +514,23 @@ def survey_flags_should_be_active(survey: "Survey") -> bool:
     return bool(survey.start_date) and not survey.end_date and not survey.archived
 
 
+def lock_survey_flags(survey: "Survey", user: User) -> None:
+    """Lock the survey's flags with their dependencies and dependents in id order, as the flag serializer does.
+
+    Call it inside the transaction before any write to the survey row. A flag edit that holds a flag lock can
+    wait for the survey row, so a writer that holds the survey row first and then waits for a flag can deadlock with it.
+    """
+    flag_ids = [flag_id for flag_id in (survey.targeting_flag_id, survey.internal_targeting_flag_id) if flag_id]
+    if flag_ids:
+        lock_flags_with_dependencies(flag_ids, team=survey.team, user=user)
+
+
 def sync_survey_flags_active_state(survey: "Survey", user: User) -> None:
     flag_ids = {
         flag_field: getattr(survey, f"{flag_field}_id") for flag_field in ("targeting_flag", "internal_targeting_flag")
     }
     with transaction.atomic():
+        lock_survey_flags(survey, user)
         # Lock the flags before reading the survey's lifecycle fields. The sync that takes the locks last then sees
         # every start, end or archive write committed before it, so racing lifecycle changes converge on the
         # survey's latest state. Fresh rows also keep the activity log, which diffs against the stored row, from
@@ -524,6 +552,9 @@ def sync_survey_flags_active_state(survey: "Survey", user: User) -> None:
             # A database constraint keeps an archived flag disabled, and a person archived it on purpose.
             if flag.archived or flag.active == should_be_active:
                 continue
+            if should_be_active:
+                # This write skips the flag serializer, so the dependency runtime check runs here.
+                lock_and_check_flag_activation(flag.id, team=survey.team, user=user)
             flag.active = should_be_active
             # The flag's activity log names last_modified_by as the person who changed it.
             flag.last_modified_by = user
@@ -897,6 +928,10 @@ class SurveyAppearanceSchemaSerializer(serializers.Serializer):
     backButtonText = serializers.CharField(
         required=False,
         help_text="Optional override for the back button label. Defaults to 'Back'.",
+    )
+    skipButtonText = serializers.CharField(
+        required=False,
+        help_text="Optional override for the label of the button that skips an optional question. Defaults to 'Skip'.",
     )
     widgetType = serializers.ChoiceField(choices=["button", "tab", "selector"], required=False)
     widgetSelector = serializers.CharField(required=False)
@@ -1446,9 +1481,23 @@ class SurveySerializerCreateUpdateOnly(serializers.ModelSerializer):
         if self.instance is not None:
             action_ids -= set(self.instance.actions.values_list("id", flat=True))
         added_actions = get_actions(project_id=self.context["project_id"], action_ids=action_ids)
-        denied_ids = self.context["view"].user_access_control.denied_object_ids(
-            "action", [(str(action.id), action.team_id, action.created_by_id) for action in added_actions], "viewer"
+        subject = request_subject(self.context["request"])
+        viewable = authorization.check(
+            [
+                CheckRequest(
+                    resource=Resource(
+                        type=ResourceType.ACTION,
+                        id=str(action.id),
+                        project_id=action.team_id,
+                        created_by_id=action.created_by_id,
+                    ),
+                    action=Action.VIEW,
+                    subject=subject,
+                )
+                for action in added_actions
+            ]
         )
+        denied_ids = [str(action.id) for action, allowed in zip(added_actions, viewable, strict=True) if not allowed]
         if denied_ids:
             raise serializers.ValidationError(
                 f"You don't have viewer access to action(s) {', '.join(denied_ids)}. "
@@ -2193,6 +2242,7 @@ class SurveySerializerCreateUpdateOnly(serializers.ModelSerializer):
         # its internal flags join the block, so a gate refusing an internal flag cannot leave
         # the edits saved behind a 400.
         with gated_atomic():
+            lock_survey_flags(instance, user)
             if validated_data.get("remove_targeting_flag"):
                 if instance.targeting_flag:
                     assert_feature_flag_write_scope(
@@ -2718,8 +2768,10 @@ class SurveyViewSet(ApprovalHandlingMixin, TeamAndOrgViewSetMixin, AccessControl
 
         previous_start = survey.start_date
         survey.start_date = now
-        survey.save(update_fields=["start_date", *ITERATION_SCHEDULE_FIELDS])
-        sync_survey_flags_active_state(survey, cast(User, request.user))
+        with transaction.atomic():
+            lock_survey_flags(survey, cast(User, request.user))
+            survey.save(update_fields=["start_date", *ITERATION_SCHEDULE_FIELDS])
+            sync_survey_flags_active_state(survey, cast(User, request.user))
 
         log_activity(
             organization_id=self.organization.id,
@@ -3183,7 +3235,11 @@ class SurveyViewSet(ApprovalHandlingMixin, TeamAndOrgViewSetMixin, AccessControl
         # Custom (non-`list`) actions skip the routing layer's automatic access-level filter,
         # so apply it explicitly here — otherwise a user with access to only one survey would
         # receive labels for every survey in the team.
-        queryset = self.user_access_control.filter_queryset_by_access_level(self.get_queryset())
+        queryset = filter_queryset(
+            self.get_queryset(),
+            resource=Resource(type=ResourceType.SURVEY, project_id=self.team.pk),
+            subject=request_subject(request),
+        )
         # The viewset's class-level queryset pre-joins `linked_flag`, `linked_insight`,
         # `targeting_flag`, `internal_targeting_flag` via `select_related`. `.only(...)` on
         # those deferred FK columns raises `FieldError: cannot be both deferred and traversed
@@ -3635,9 +3691,7 @@ class SurveyViewSet(ApprovalHandlingMixin, TeamAndOrgViewSetMixin, AccessControl
             }
         )
 
-    def _check_duplicate_target_access(
-        self, request: request.Request, target_team: Team, access_control: UserAccessControl
-    ) -> None:
+    def _check_duplicate_target_access(self, request: request.Request, target_team: Team) -> None:
         # The permission classes check only the source project in the URL. Apply the checks that
         # `POST /surveys/` in the target project applies: the key's project scope, project access,
         # and survey editor access.
@@ -3647,10 +3701,11 @@ class SurveyViewSet(ApprovalHandlingMixin, TeamAndOrgViewSetMixin, AccessControl
                 f"API key does not have access to the requested project: ID {target_team.id}."
             )
 
-        if (
-            self.user_permissions.team(target_team).effective_membership_level is None
-            or not access_control.check_access_level_for_object(target_team, required_level="member")
-            or not access_control.check_access_level_for_resource("survey", required_level="editor")
+        subject = request_subject(request)
+        if not authorization.check(
+            resource=Resource.project(target_team.pk), action=Action.VIEW, subject=subject
+        ) or not authorization.check(
+            resource=Resource(type=ResourceType.SURVEY, project_id=target_team.pk), action=Action.EDIT, subject=subject
         ):
             raise exceptions.PermissionDenied(
                 f"You don't have permission to create surveys in project {target_team.id}. "
@@ -3658,7 +3713,7 @@ class SurveyViewSet(ApprovalHandlingMixin, TeamAndOrgViewSetMixin, AccessControl
             )
 
     @action(methods=["POST"], detail=True, required_scopes=["survey:write"])
-    def duplicate_to_projects(self, request: request.Request, **kwargs):
+    def duplicate_to_projects(self, request: request.Request, **kwargs) -> Response:
         """Duplicate a survey to multiple projects in a single transaction.
 
         Accepts a list of target team IDs and creates a copy of the survey in each project.
@@ -3695,7 +3750,7 @@ class SurveyViewSet(ApprovalHandlingMixin, TeamAndOrgViewSetMixin, AccessControl
             raise exceptions.ValidationError("One or more target teams not found or you don't have access to them")
 
         for target_team in target_teams:
-            self._check_duplicate_target_access(request, target_team, target_access_controls[target_team.id])
+            self._check_duplicate_target_access(request, target_team)
 
         duplicate_timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         created_surveys = []

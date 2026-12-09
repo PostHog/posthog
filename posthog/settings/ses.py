@@ -16,6 +16,10 @@ else:
 
 SES_REGION = os.getenv("SES_REGION", "us-east-1")
 
+# Paces domain verification across every project, to the one VerifyDomainIdentity call a second AWS allows the account
+# in a region. Off in tests, which verify many domains a second against a fake SES.
+SES_DOMAIN_VERIFY_PACED: bool = get_from_env("SES_DOMAIN_VERIFY_PACED", not TEST, type_cast=str_to_bool)
+
 # Configuration sets referenced by workflow email sends. With tenant attribution, SES requires
 # every resource a send references — the configuration set included, not just the sending
 # identity — to be associated with the tenant, so provisioning associates these with each tenant.

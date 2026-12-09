@@ -675,6 +675,15 @@ class BoardVersionConflict(Exception):
         self.base_version = base_version
 
 
+class BoardPanelAccessDenied(Exception):
+    """The save adds or changes a tile whose product the user has no access to, such as session recordings."""
+
+    def __init__(self, product: str, message: str) -> None:
+        super().__init__(message)
+        self.product = product
+        self.message = message
+
+
 class BoardVersionNotFound(Exception):
     """The board has no saved version with this number."""
 

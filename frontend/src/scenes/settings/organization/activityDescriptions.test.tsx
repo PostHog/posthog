@@ -61,4 +61,56 @@ describe('organizationActivityDescriber', () => {
         expect(element.hasAttribute('data-base-ui-tooltip-trigger')).toBe(expectTooltip)
         expect(element.classList.contains('ph-no-capture')).toBe(true)
     })
+
+    it.each([
+        ['service_account', 'Grace Hopper created service account Deploy in organization Analytics Inc'],
+        ['human', 'Grace Hopper added user Deploy (user-1@service.example.com) to organization Analytics Inc'],
+    ])('describes a new %s membership', (userType, expected) => {
+        const { description } = organizationActivityDescriber({
+            ...makeInviteLogItem({
+                user_name: 'Deploy',
+                user_email: 'user-1@service.example.com',
+                user_type: userType,
+            }),
+            scope: ActivityScope.ORGANIZATION_MEMBERSHIP,
+        })
+        expect(render(description as JSX.Element).container.textContent).toBe(expected)
+    })
+
+    it.each([
+        ['disabled', 'Grace Hopper disabled service account Deploy in organization Analytics Inc'],
+        ['enabled', 'Grace Hopper enabled service account Deploy in organization Analytics Inc'],
+    ])('describes a %s service account', (activity, expected) => {
+        const { description } = organizationActivityDescriber({
+            ...makeInviteLogItem({ user_name: 'Deploy', user_type: 'service_account' }),
+            scope: ActivityScope.ORGANIZATION_MEMBERSHIP,
+            activity,
+        })
+        expect(render(description as JSX.Element).container.textContent).toBe(expected)
+    })
+
+    it('describes a renamed service account with its previous name', () => {
+        const logItem = makeInviteLogItem({ user_name: 'Deploy', user_type: 'service_account' })
+        const { description, summary } = organizationActivityDescriber({
+            ...logItem,
+            scope: ActivityScope.ORGANIZATION_MEMBERSHIP,
+            activity: 'renamed',
+            detail: {
+                ...logItem.detail,
+                changes: [
+                    {
+                        type: ActivityScope.ORGANIZATION_MEMBERSHIP,
+                        action: 'changed',
+                        field: 'name',
+                        before: 'CI',
+                        after: 'Deploy',
+                    },
+                ],
+            },
+        })
+        expect(render(description as JSX.Element).container.textContent).toBe(
+            'Grace Hopper renamed service account CI to Deploy in organization Analytics Inc'
+        )
+        expect(render(<>{summary?.action}</>).container.textContent).toBe('Renamed a service account from CI to')
+    })
 })

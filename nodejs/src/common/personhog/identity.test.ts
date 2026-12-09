@@ -1,7 +1,6 @@
 import { Code, ConnectError, createClient, createRouterTransport } from '@connectrpc/connect'
 
 import {
-    GetDistinctIdsForPersonsRequest,
     GetOrCreatePersonsByDistinctIdsRequest,
     GetPersonsByDistinctIdsRequest,
     MergePersonsRequest,
@@ -26,7 +25,6 @@ describe('PersonhogIdentityOperations', () => {
     function makeOps(handlers: {
         getOrCreatePersonsByDistinctIds?: jest.Mock
         getPersonsByDistinctIds?: jest.Mock
-        getDistinctIdsForPersons?: jest.Mock
         mergePersons?: jest.Mock
     }) {
         const transport = createRouterTransport(({ service }) => {
@@ -35,8 +33,6 @@ describe('PersonhogIdentityOperations', () => {
                 getOrCreatePersonsByDistinctIds:
                     handlers.getOrCreatePersonsByDistinctIds ?? jest.fn(() => ({ results: [] })),
                 getPersonsByDistinctIds: handlers.getPersonsByDistinctIds ?? jest.fn(() => ({ results: [] })),
-                getDistinctIdsForPersons:
-                    handlers.getDistinctIdsForPersons ?? jest.fn(() => ({ personDistinctIds: [] })),
                 mergePersons: handlers.mergePersons ?? jest.fn(() => ({ opId: '', results: [] })),
             })
         })
@@ -202,22 +198,6 @@ describe('PersonhogIdentityOperations', () => {
         ])
         expect(ids).toHaveLength(251)
         expect(ids.slice(0, 2)).toEqual(['9007199254740993', null])
-    })
-
-    it('chunks expansion requests to the service batch cap', async () => {
-        const handler = jest.fn((req: GetDistinctIdsForPersonsRequest) => ({
-            personDistinctIds: req.personIds.map((id) => ({
-                personId: id,
-                distinctIds: [{ distinctId: `d-${id}`, version: undefined }],
-            })),
-        }))
-        const ops = makeOps({ getDistinctIdsForPersons: handler })
-
-        const ids = Array.from({ length: 251 }, (_, i) => String(i + 1))
-        const byPerson = await ops.getDistinctIdsForPersons(1, ids)
-
-        expect(handler).toHaveBeenCalledTimes(2)
-        expect(Object.keys(byPerson)).toHaveLength(251)
     })
 
     it('decodes each batch get-or-create entry: created, found, refused, oversized, uncoded, empty', async () => {

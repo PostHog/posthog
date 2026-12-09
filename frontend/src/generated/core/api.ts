@@ -41,6 +41,8 @@ import type {
     FileSystemFrequentListParams,
     FileSystemHomeFolderApi,
     FileSystemListParams,
+    FileSystemMostViewedApi,
+    FileSystemMostViewedListParams,
     FileSystemMoveRequestApi,
     FileSystemRankedSearchResponseApi,
     FileSystemSearchRetrieveParams,
@@ -1701,6 +1703,36 @@ export const serviceAccountsApiKeysRoll = async (
     })
 }
 
+export const getServiceAccountsDisableCreateUrl = (organizationId: string, id: string) => {
+    return `/api/organizations/${organizationId}/service_accounts/${id}/disable/`
+}
+
+export const serviceAccountsDisableCreate = async (
+    organizationId: string,
+    id: string,
+    options?: RequestInit
+): Promise<ServiceAccountApi> => {
+    return apiMutator<ServiceAccountApi>(getServiceAccountsDisableCreateUrl(organizationId, id), {
+        ...options,
+        method: 'POST',
+    })
+}
+
+export const getServiceAccountsEnableCreateUrl = (organizationId: string, id: string) => {
+    return `/api/organizations/${organizationId}/service_accounts/${id}/enable/`
+}
+
+export const serviceAccountsEnableCreate = async (
+    organizationId: string,
+    id: string,
+    options?: RequestInit
+): Promise<ServiceAccountApi> => {
+    return apiMutator<ServiceAccountApi>(getServiceAccountsEnableCreateUrl(organizationId, id), {
+        ...options,
+        method: 'POST',
+    })
+}
+
 export const getDashboardsSharingListUrl = (projectId: string, dashboardId: number) => {
     return `/api/projects/${projectId}/dashboards/${dashboardId}/sharing/`
 }
@@ -2270,6 +2302,37 @@ export const fileSystemLogViewCreate = async (
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
         body: JSON.stringify(fileSystemApi),
+    })
+}
+
+export const getFileSystemMostViewedListUrl = (projectId: string, params?: FileSystemMostViewedListParams) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/file_system/most_viewed/?${stringifiedParams}`
+        : `/api/projects/${projectId}/file_system/most_viewed/`
+}
+
+/**
+ * Rank the project's saved items, such as dashboards, notebooks and canvases, by the people who opened them in the last `days` days. By default, people who came back on two or more days count first. Lists only the items that the caller can open.
+ * @summary List the items people open most often
+ */
+export const fileSystemMostViewedList = async (
+    projectId: string,
+    params?: FileSystemMostViewedListParams,
+    options?: RequestInit
+): Promise<FileSystemMostViewedApi[]> => {
+    return apiMutator<FileSystemMostViewedApi[]>(getFileSystemMostViewedListUrl(projectId, params), {
+        ...options,
+        method: 'GET',
     })
 }
 
@@ -4096,7 +4159,11 @@ export const getUsersIntegrationsGithubStartCreateUrl = (uuid: string) => {
  * ``connect_from`` is preserved for first-party clients so they return to
  * the originating client immediately.
  *
- * In both cases the response key is ``install_url`` for compatibility with callers.
+ * **Discover:** with ``discover``, skip the install page. The user signs in
+ * with GitHub, PostHog links every installation that account can access,
+ * and the browser returns to ``next``.
+ *
+ * In every case the response key is ``install_url`` for compatibility with callers.
  * @summary Start GitHub personal integration linking
  */
 export const usersIntegrationsGithubStartCreate = async (

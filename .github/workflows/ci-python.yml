@@ -80,6 +80,7 @@ jobs:
             schema_python: ${{ steps.filter.outputs.schema_python || 'true' }}
             warehouse_sources: ${{ steps.filter.outputs.warehouse_sources || 'true' }}
             credentials_digest: ${{ steps.filter.outputs.credentials_digest || 'true' }}
+            connector_gateway: ${{ steps.filter.outputs.connector_gateway || 'true' }}
         steps:
             # For pull requests it's not necessary to checkout the code, but we
             # also want this to run on master so we need to checkout
@@ -311,6 +312,8 @@ jobs:
                         - .github/actions/setup-uv/**
                         - tools/warehouse_sources_vendor_selection.py
                         - tools/test_warehouse_sources_vendor_selection.py
+                        # Generated from the connector gateway contract. The job below checks it is current.
+                        - rust/connector-gateway-router/src/contract_table.rs
                       # The Python content digest must match the TypeScript reference, and both
                       # suites read one shared vector file. Backend CI's import-graph selection
                       # runs test_canonical.py for Python edits, but it cannot see the TypeScript
@@ -326,12 +329,29 @@ jobs:
                         - 'pytest.ini'
                         - 'conftest.py'
                         - .github/workflows/ci-python.yml
+                      # The connector gateway worker and the code its forkserver loads. One test
+                      # loads every source and fails when an import starts a thread, as a
+                      # module-level `import duckdb` does. warehouse_sources and managed_warehouse
+                      # hold the imports that this has caught, and the settings select what loads.
+                      connector_gateway:
+                        - 'services/connector-gateway/**'
+                        - 'products/warehouse_sources/**'
+                        - 'products/managed_warehouse/**'
+                        - 'products/__init__.py'
+                        - 'posthog/settings/**'
+                        - 'posthog/apps.py'
+                        - 'pyproject.toml'
+                        - 'uv.lock'
+                        - 'pytest.ini'
+                        - 'conftest.py'
+                        - .github/workflows/ci-python.yml
 
     code-quality:
         needs: changes
         # Skipped on master push: the merge queue already ran this for every landed
         # commit, and the hourly scheduled run keeps master coverage.
-        if: needs.changes.outputs.python == 'true' && github.event_name != 'push'
+        # The connector gateway worker tests run in this job, so its filter also starts it.
+        if: (needs.changes.outputs.python == 'true' || needs.changes.outputs.connector_gateway == 'true') && github.event_name != 'push'
         timeout-minutes: 30
 
         name: Python code quality (depot-ubuntu-24.04-4)
@@ -355,6 +375,7 @@ jobs:
             RUN_STAMPHOG: ${{ needs.changes.outputs.stamphog }}
             RUN_BIN_SCRIPTS: ${{ needs.changes.outputs.bin_scripts }}
             RUN_CREDENTIALS_DIGEST: ${{ needs.changes.outputs.credentials_digest }}
+            RUN_CONNECTOR_GATEWAY: ${{ needs.changes.outputs.connector_gateway }}
             # From this day, an untyped function in a new file fails the job. Before it, the check only warns.
             TOUCHED_TYPING_BLOCKING_FROM: '2026-12-07'
 
@@ -623,6 +644,15 @@ jobs:
                         [ "$RUN_CREDENTIALS_DIGEST" = "true" ] || { echo "content digest inputs unchanged — skipping"; exit 0; }
                         pytest posthog/integrations/mirror/test/test_canonical.py -v --junitxml=junit-content-digest.xml
 
+                  # The worker lives under services/, which neither the product shards nor the
+                  # Django suite collect, so its tests run here.
+                  - name: Run connector gateway worker tests
+                    shell: bash
+                    run: |
+                        [ "$RUN_CONNECTOR_GATEWAY" = "true" ] || { echo "connector gateway unchanged — skipping"; exit 0; }
+                        [ -d services/connector-gateway/worker/tests ] || { echo "connector gateway worker not on this branch yet — skipping"; exit 0; }
+                        pytest services/connector-gateway/worker/tests -v --junitxml=junit-connector-gateway.xml
+
             - name: Upload test results
               uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
               if: always()
@@ -637,6 +667,7 @@ jobs:
                       junit-query-performance-ai.xml
                       junit-pr-approval-agent-*.xml
                       junit-content-digest.xml
+                      junit-connector-gateway.xml
 
             - name: Upload test results for dependency detection
               uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
@@ -877,17 +908,36 @@ jobs:
             # vendor or anything but the SDK. A finding on a line the pull request adds or edits
             # becomes a warning annotation, an advisory row on such a line becomes a notice, and the
             # step summary lists the rest. Hoglint's exit decides the step.
+            #
+            # Hoglint keeps a fact per file in a SQLite database and extracts again every file it
+            # has no fact for. `hoglint compare` reads the base tree and the head tree, so a cold
+            # run extracts both; that extraction is most of this step. Backend CI's repo-checks
+            # already installs the database master publishes and reads facts instead. This job ran
+            # the same command cold. A pull request only: the merge queue and the scheduled run
+            # stay cold. The artifact is untrusted, so `hoglint_fact_cache.py` checks every member
+            # and each database before Hoglint's root sees it, and any failure starts cold.
+            - name: Install the Hoglint fact database
+              id: hoglint-facts
+              if: github.event_name == 'pull_request' && !startsWith(github.head_ref, 'trunk-merge/')
+              timeout-minutes: 4
+              continue-on-error: true
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  python .github/scripts/hoglint_fact_cache.py download "$RUNNER_TEMP/hoglint-facts.zip"
+                  python .github/scripts/hoglint_fact_cache.py install "$RUNNER_TEMP/hoglint-facts.zip" "$RUNNER_TEMP/hoglint-facts"
+
             - name: Check boundaries (hoglint)
               run: |
-                  output="$RUNNER_TEMP/hoglint.txt"
+                  output="$RUNNER_TEMP/hoglint.json"
                   errors="$RUNNER_TEMP/hoglint-stderr.txt"
                   status=0
                   if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
-                      timeout --kill-after=10s 5m hoglint compare --base HEAD^1 --all > "$output" 2> "$errors" || status=$?
-                      python .github/scripts/hoglint_shadow.py "$output" --stderr "$errors" --status "$status" --base HEAD^1 || true
+                      timeout --kill-after=10s 5m hoglint compare --base HEAD^1 --json > "$output" 2> "$errors" || status=$?
+                      python .github/scripts/hoglint_ci_report.py "$output" --stderr "$errors" --status "$status" --base HEAD^1 || true
                   else
-                      timeout --kill-after=10s 5m hoglint check --all > "$output" 2> "$errors" || status=$?
-                      python .github/scripts/hoglint_shadow.py "$output" --stderr "$errors" --status "$status" || true
+                      timeout --kill-after=10s 5m hoglint check --json > "$output" 2> "$errors" || status=$?
+                      python .github/scripts/hoglint_ci_report.py "$output" --stderr "$errors" --status "$status" || true
                   fi
                   exit "$status"
 
@@ -927,7 +977,9 @@ jobs:
 
             # These tests load the full vendor catalog, so a change to one vendor can fail them.
             # A vendors run keeps the tests of the whole catalog and runs the tests that check one
-            # source at a time only for the selected vendors.
+            # source at a time only for the selected vendors. They read the tree and write nothing,
+            # so a full run's 36,000 rows spread over the runner's cores: the collection is done
+            # once, by the controller, and each worker imports only the modules it runs.
             - name: Run vendor catalog tests
               env:
                   MODE: ${{ steps.select.outputs.mode }}
@@ -937,7 +989,7 @@ jobs:
                   if [ "$MODE" = "vendors" ]; then
                       narrow=("--source-vendors=${VENDORS// /,}")
                   fi
-                  pytest -p no:cacheprovider products/warehouse_sources/backend/temporal/data_imports/sources/tests --tb=short "${narrow[@]}"
+                  pytest -p no:cacheprovider -n auto products/warehouse_sources/backend/temporal/data_imports/sources/tests --tb=short "${narrow[@]}"
 
             # These suites check that every vendor declares a valid, unique credential kind and an
             # auth type. A vendors run skips Backend CI, so they run in both modes. The check that
@@ -946,6 +998,16 @@ jobs:
               run: |
                   credential_tests=products/warehouse_sources/backend/temporal/data_imports/sources/common/test
                   pytest -p no:cacheprovider "$credential_tests/test_credential_kind.py" "$credential_tests/test_credential_auth_type.py" --tb=short
+
+            # The router's Rust copy of the connector gateway contract is generated from the Python
+            # contract. Backend CI selects tests from Python imports, so it misses an edit to the Rust
+            # file alone. The warehouse_sources filter covers that file, and this step checks it.
+            # Only a branch without the table skips; with the table, a missing test fails the step.
+            - name: Check the connector gateway contract table
+              if: steps.select.outputs.mode == 'full'
+              run: |
+                  [ -f rust/connector-gateway-router/src/contract_table.rs ] || { echo "connector gateway contract table not on this branch yet — skipping"; exit 0; }
+                  pytest -p no:cacheprovider products/warehouse_sources/backend/connector_gateway/tests/test_contract_table.py --tb=short
 
             - name: Run vendor tests
               if: steps.select.outputs.mode == 'full' || steps.select.outputs.vendors != ''

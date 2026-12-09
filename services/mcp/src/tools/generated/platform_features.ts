@@ -1191,6 +1191,9 @@ const userHomeSettingsUpdate = (): ToolBase<
         if (params.homepage !== undefined) {
             body['homepage'] = params.homepage
         }
+        if (params.primary_dashboard !== undefined) {
+            body['primary_dashboard'] = params.primary_dashboard
+        }
         const result = await context.api.request<Schemas.PinnedSceneTabs>({
             method: 'PATCH',
             path: `/api/user_home_settings/${encodeURIComponent(String(params.uuid))}/`,

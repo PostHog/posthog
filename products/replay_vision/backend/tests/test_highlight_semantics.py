@@ -13,8 +13,8 @@ from asgiref.sync import async_to_sync, sync_to_async
 from parameterized import parameterized
 
 from products.replay_vision.backend.highlight_feed_groups import feed_group_cache
-from products.replay_vision.backend.highlight_rank import ANCHOR_VERSION
-from products.replay_vision.backend.highlight_semantics import SemanticItem, assign_semantics, assign_semantics_batch
+from products.replay_vision.backend.highlight_rank.taxonomy import ANCHOR_VERSION
+from products.replay_vision.backend.highlight_semantics import SemanticItem, assign_semantics_batch
 from products.replay_vision.backend.highlight_semantics_backfill import backfill_team_semantics
 from products.replay_vision.backend.highlight_themes import (
     belongs_in_theme,
@@ -151,14 +151,11 @@ class TestAssignSemantics(BaseTest):
         rank = ReplayObservationRank.objects.for_team(self.team.id).get(observation_id=observation.id)
         return rank.feed_group_id, rank.search_theme_id
 
-    def _assign(self, observation: ReplayObservation, vector: list[float]) -> Any:
-        return assign_semantics(
-            team_id=self.team.id,
-            scanner_id=str(observation.scanner_id),
-            observation_id=str(observation.id),
-            vector=vector,
-            now=timezone.now(),
-        )
+    def _assign(self, observation: ReplayObservation, vector: list[float], observation_id: str | None = None) -> Any:
+        observation_id = observation_id or str(observation.id)
+        item = SemanticItem(observation_id=observation_id, vector=vector, now=timezone.now())
+        assigned = assign_semantics_batch(team_id=self.team.id, scanner_id=str(observation.scanner_id), items=[item])
+        return assigned.get(observation_id)
 
     def _counts(self, model: type[ReplayScannerFeedGroup] | type[ReplayScannerSearchTheme]) -> list[int]:
         return sorted(model.objects.for_team(self.team.id).values_list("member_count", flat=True))
@@ -192,13 +189,7 @@ class TestAssignSemantics(BaseTest):
             joined = [self._assign(first, _vector(1.0)), self._assign(close, _vector(1.0, 0.1))]
             far_assignment = self._assign(far, _vector(0.0, 1.0))
             # A message may spell the id in another case, and the row must still be found.
-            routine_assignment = assign_semantics(
-                team_id=self.team.id,
-                scanner_id=str(self.scanner.id),
-                observation_id=str(routine.id).upper(),
-                vector=_vector(1.0),
-                now=timezone.now(),
-            )
+            routine_assignment = self._assign(routine, _vector(1.0), observation_id=str(routine.id).upper())
         assert joined[0].group_id == joined[1].group_id
         assert joined[0].theme.theme_id == joined[1].theme.theme_id
         assert self._assign(first, _vector(1.0)) is None
@@ -212,7 +203,7 @@ class TestAssignSemantics(BaseTest):
         assert self._clusters(first) == (joined[0].group_id, joined[0].theme.theme_id)
 
         center_count = ReplayScannerSemanticCenter.objects.for_team(self.team.id).get(scanner=self.scanner).member_count
-        with patch("products.replay_vision.backend.highlight_rank.ANCHOR_VERSION", ANCHOR_VERSION + 1):
+        with patch("products.replay_vision.backend.highlight_rank.taxonomy.ANCHOR_VERSION", ANCHOR_VERSION + 1):
             rerank = {str(o.id): NewRank(contrast=0.3, category="failure") for o in (first, close, far)}
             record_ranks(self.team.id, ANCHOR_VERSION + 1, rerank)
             assert self._assign(first, _vector(1.0)) is None

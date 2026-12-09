@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import uuid
 import datetime as dt
+import operator
+import dataclasses
 from collections import defaultdict
 from collections.abc import Mapping
-from functools import lru_cache
-from typing import Any
+from functools import lru_cache, reduce
+from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
 from django.db import connection
@@ -41,6 +43,7 @@ from products.aeo.backend.facade.contracts import (
     RankedTopicBrand,
     TopicBrandPrompt,
 )
+from products.aeo.backend.head_to_head import head_to_heads
 from products.aeo.backend.models import AEOBrand, AEOCheckBrand, AEOCitationCheck, AEOPrompt
 from products.aeo.backend.page_urls import page_url_sql
 from products.aeo.backend.scope import (
@@ -209,6 +212,17 @@ def registrable_domain(host: str) -> str:
     return parts.top_domain_under_public_suffix or host
 
 
+def own_registrable_domains(target_domains: list[str]) -> set[str]:
+    # A target like docs.example.com stands for the whole example.com brand.
+    return {registrable_domain(domain.lower()) for domain in target_domains}
+
+
+def top_cited_domains(team_id: int, *, window: CheckWindow, scope: CheckScope, limit: int) -> list[tuple[str, int]]:
+    """The registrable domains the answered checks in the window cited most, with the answers that cited each.
+    The overview lists the same rows as the rankings, so a site shows one number on both."""
+    return _Citations.for_window(team_id, window=window, scope=scope).ranked_domains()[:limit]
+
+
 def get_rankings(
     team_id: int, *, target_domains: list[str], timezone_name: str, window: CheckWindow, scope: CheckScope
 ) -> PromptSetRankings:
@@ -232,12 +246,8 @@ def get_rankings(
         else answered.count()
     )
 
-    # A target like docs.example.com stands for the whole example.com brand.
-    targets = {registrable_domain(domain.lower()) for domain in target_domains}
-    scope_params = scope_sql_params(scope)
-    citations = _Citations(
-        resolve_effective_team_id(team_id), since=window_start, until=until, scope_params=scope_params
-    )
+    targets = own_registrable_domains(target_domains)
+    citations = _Citations.for_window(team_id, window=window, scope=scope)
     ranked_domains = citations.ranked_domains()
     # Competitors a person confirmed in the brand catalog win, then the ones setup suggested; until there are any,
     # derive them from citations. Our own domains always rank as the target, even when someone labeled one a competitor.
@@ -277,9 +287,23 @@ def get_rankings(
         window_from=window_from,
         scope=scope,
     )
-    positive_share = _positive_share(answered) if target_domain else None
-    brand_positive_shares = _brand_positive_shares(
-        team_id, answered, [ids[0] for _, ids, is_target in brands if not is_target]
+    competitors_total = sum(1 for _, _, is_target in brands if not is_target)
+    most_visible = sorted(
+        (brand for brand in brands if not brand[2]),
+        key=lambda brand: (-(_share(*brand_days.current[brand[0]]) or 0), brand[0]),
+    )[:MAX_RANKED_COMPETITORS]
+    brands = [brand for brand in brands if brand[2] or brand in most_visible]
+    kept = {domain for domain, _, _ in brands}
+    brand_days = dataclasses.replace(brand_days, daily=tuple(row for row in brand_days.daily if row.domain in kept))
+    own_sentiment = _own_sentiment(answered) if target_domain else _NO_SENTIMENT
+    brand_sentiments = _brand_sentiments(team_id, answered, [ids[0] for _, ids, is_target in brands if not is_target])
+    head_to_head = head_to_heads(
+        team_id,
+        own_ids=own_ids,
+        rival_ids=[ids[0] for _, ids, is_target in brands if not is_target and ids[0] not in own_ids],
+        since=window_start,
+        until=until,
+        scope=scope,
     )
 
     ranked_brands = sorted(
@@ -292,7 +316,8 @@ def get_rankings(
                 answers_mentioning=brand_days.current[domain][1],
                 visibility=_share(*brand_days.current[domain]),
                 previous_visibility=comparable_previous_share(brand_days.current[domain], brand_days.previous[domain]),
-                positive_share=positive_share if is_target else brand_positive_shares.get(ids[0]),
+                **dataclasses.asdict(own_sentiment if is_target else brand_sentiments.get(ids[0], _NO_SENTIMENT)),
+                head_to_head=None if is_target else head_to_head.get(ids[0]),
             )
             for domain, ids, is_target in brands
         ),
@@ -304,6 +329,7 @@ def get_rankings(
     )
     return PromptSetRankings(
         competitors_confirmed=bool(confirmed),
+        competitors_total=competitors_total,
         days=window.days,
         window_from=window_from,
         window_to=window_to,
@@ -527,6 +553,16 @@ class _Citations:
     ) -> None:
         self._params: list[Any] = [team_id, since, until, team_id, since, until, *scope_params]
 
+    @classmethod
+    def for_window(cls, team_id: int, *, window: CheckWindow, scope: CheckScope) -> _Citations:
+        # Raw SQL does not map a child environment to its parent the way the ORM reads do.
+        return cls(
+            resolve_effective_team_id(team_id),
+            since=window.start,
+            until=window.until,
+            scope_params=scope_sql_params(scope),
+        )
+
     def ranked_domains(self) -> list[tuple[str, int]]:
         """Every cited registrable domain with the answers that cited it, most cited first."""
         with connection.cursor() as cursor:
@@ -551,8 +587,7 @@ def _catalog_competitors(team_id: int, status: BrandStatus) -> dict[str, str]:
     rows = (
         AEOBrand.objects.for_team(team_id)
         .filter(kind=BrandKind.COMPETITOR.value, status=status.value)
-        .order_by("domain")
-        .values_list("domain", "name")[:MAX_RANKED_COMPETITORS]
+        .values_list("domain", "name")
     )
     return dict(rows)
 
@@ -675,28 +710,56 @@ def _brand_days_from_run_stats(
     return _tally_brand_days(rows, window_from)
 
 
-def _positive_share(answered: QuerySet[AEOCitationCheck]) -> float | None:
-    counts = answered.aggregate(
-        scored=Count("id", filter=Q(brand_sentiment__isnull=False)),
-        positive=Count("id", filter=Q(brand_sentiment="positive")),
+@frozen
+class _SentimentShares:
+    sentiment_scored: int
+    positive_share: float | None
+    neutral_share: float | None
+    negative_share: float | None
+
+
+_NO_SENTIMENT = _SentimentShares(sentiment_scored=0, positive_share=None, neutral_share=None, negative_share=None)
+
+
+def _sentiment_counts(field: Literal["brand_sentiment", "sentiment"]) -> dict[str, Count]:
+    """Scored answers and each label's count. Only real labels count, so a brand row marked unscorable is no base."""
+    by_label = {label: Q(**{field: label}) for label in SENTIMENT_LABELS}
+    return {
+        "scored": Count("id", filter=reduce(operator.or_, by_label.values())),
+        **{label: Count("id", filter=label_filter) for label, label_filter in by_label.items()},
+    }
+
+
+def _sentiment_shares(counts: Mapping[str, Any]) -> _SentimentShares:
+    scored = counts["scored"]
+    if not scored:
+        return _NO_SENTIMENT
+    return _SentimentShares(
+        sentiment_scored=scored,
+        positive_share=counts["positive"] / scored,
+        neutral_share=counts["neutral"] / scored,
+        negative_share=counts["negative"] / scored,
     )
-    return counts["positive"] / counts["scored"] if counts["scored"] else None
 
 
-def _brand_positive_shares(
+def _own_sentiment(answered: QuerySet[AEOCitationCheck]) -> _SentimentShares:
+    return _sentiment_shares(answered.aggregate(**_sentiment_counts("brand_sentiment")))
+
+
+def _brand_sentiments(
     team_id: int, answered: QuerySet[AEOCitationCheck], brand_ids: list[uuid.UUID]
-) -> dict[uuid.UUID, float]:
-    """Per competitor, the share of the answers naming it whose sentences about it were scored positive.
-    A brand with no scored answer is left out, so it reads as not scored rather than as 0%."""
+) -> dict[uuid.UUID, _SentimentShares]:
+    """Per competitor, how the answers naming it speak about it, from its own brand rows. A brand with no scored
+    answer is left out, so it reads as not scored rather than as 0%."""
     if not brand_ids:
         return {}
     rows = (
         AEOCheckBrand.objects.for_team(team_id)
         .filter(brand_id__in=brand_ids, citation_check_id__in=answered.values("id"), sentiment__in=SENTIMENT_LABELS)
         .values("brand_id")
-        .annotate(scored=Count("id"), positive=Count("id", filter=Q(sentiment="positive")))
+        .annotate(**_sentiment_counts("sentiment"))
     )
-    return {row["brand_id"]: row["positive"] / row["scored"] for row in rows}
+    return {row["brand_id"]: _sentiment_shares(row) for row in rows}
 
 
 def _brand_name(domain: str) -> str:

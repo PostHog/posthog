@@ -1,5 +1,9 @@
 from PIL import Image, ImageOps
 
+# The largest viewport edge a client asks for: a recording made on an 8K display at 1x scale, or
+# the tallest heatmap canvas, which the heatmap UI caps at 8000 px (MAX_HEATMAP_HEIGHT).
+MAX_EXPORT_VIEWPORT_PIXELS = 8000
+
 
 def fit_image_to_size(path: str, width: int | None, height: int | None) -> None:
     if width is None and height is None:

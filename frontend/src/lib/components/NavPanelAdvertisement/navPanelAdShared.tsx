@@ -56,6 +56,12 @@ export interface BroadcastPayload {
      * promote one, so its impressions can be compared against the product push for that product.
      */
     productKey?: string
+    /**
+     * Feature flag the user must have on to see the broadcast, e.g. 'phai-sandbox-mode' for PostHog AI 2.0
+     * access. Without it, the slot goes to the next card. Release conditions on the broadcast flag cannot do this
+     * when access is decided by the server, as it is for PostHog AI 2.0.
+     */
+    requiredFlag?: string
 }
 
 export function broadcastDismissKey(broadcast: BroadcastPayload): string {
@@ -96,6 +102,7 @@ export function isBroadcastPayload(value: unknown): value is BroadcastPayload {
         isNonEmptyString(value.broadcast) &&
         isNonEmptyString(value.title) &&
         isOptionalString(value.productKey) &&
+        (value.requiredFlag === undefined || isNonEmptyString(value.requiredFlag)) &&
         hasValidBody(value) &&
         hasValidCtas(value.ctas)
     )

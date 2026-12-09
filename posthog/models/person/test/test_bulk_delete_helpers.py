@@ -5,14 +5,11 @@ from uuid import uuid4
 from posthog.test.base import BaseTest
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from django.test import override_settings
 from django.utils import timezone
 
-from confluent_kafka import KafkaError
 from parameterized import parameterized
 from prometheus_client import REGISTRY
 
-from posthog.kafka_client.client import ProduceResult
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.async_deletion import AsyncDeletion, DeletionType
 from posthog.models.person import Person
@@ -27,30 +24,29 @@ from posthog.models.person.bulk_delete import (
     queue_person_event_deletion,
     queue_person_recording_deletion,
     resolve_persons_for_deletion,
-    tombstone_and_publish_persons,
+    tombstone_persons,
 )
-from posthog.models.person.util import (
-    TOMBSTONE_DELIVERY_TIMEOUT_SECONDS,
-    PersonTombstone,
-    lifecycle_delete_op_id,
-    tombstone_persons_in_postgres,
-)
+from posthog.models.person.util import LifecycleDeleteOutcome, lifecycle_delete_op_id, tombstone_persons_via_lifecycle
 from posthog.personhog_client.fake_client import get_active_fake
-from posthog.personhog_client.proto import DeletePersonsMode
-from posthog.test.persons import create_person
+from posthog.test.persons import create_person, tombstone_person
 
 
 def _sample(name: str, **labels: str) -> float:
     return REGISTRY.get_sample_value(name, labels) or 0.0
 
 
-def _no_publish():
-    # Keeps the Kafka produce out of the test; the fake personhog client still tombstones and acks.
-    return patch("posthog.models.person.util.publish_person_tombstone", return_value=[])
-
-
 def _rpc():
-    return patch("posthog.models.person.bulk_delete.tombstone_persons_in_postgres", wraps=tombstone_persons_in_postgres)
+    return patch(
+        "posthog.models.person.bulk_delete.tombstone_persons_via_lifecycle", wraps=tombstone_persons_via_lifecycle
+    )
+
+
+def _saga_calls():
+    return [call for call in get_active_fake().calls if call.method == "lifecycle.delete_persons"]
+
+
+def _saga_batches():
+    return [list(call.request.person_ids) for call in _saga_calls()]
 
 
 def _person_with_distinct_ids(*distinct_ids: str) -> Person:
@@ -113,75 +109,6 @@ class QueueEventDeletionTests(BaseTest):
 
 
 class DeletePersonsProfileTests(BaseTest):
-    def test_tombstones_postgres_first_then_publishes_clickhouse_at_the_returned_versions_and_acks(self):
-        p = create_person(team=self.team, distinct_ids=["a"], properties={})
-        fake = get_active_fake()
-        acked_before = _sample("posthog_person_tombstone_acks_total", outcome="acked")
-        with _no_publish() as publish:
-            result = delete_persons_profile(self.team.pk, [p], actor=self.user)
-
-        assert result.deleted_count == 1
-        assert result.errors == []
-        request = next(call.request for call in reversed(fake.calls) if call.method == "delete_persons")
-        assert request.mode == DeletePersonsMode.DELETE_PERSONS_MODE_TOMBSTONE
-        publish.assert_called_once()
-        tombstone = publish.call_args.args[1]
-        # Exactly what the replica wrote: the fake bumps version 0 to 1 on both rows.
-        assert (tombstone.uuid, tombstone.version) == (p.uuid, 1)
-        assert [(d.id, d.version) for d in tombstone.distinct_ids] == [("a", 1)]
-        assert publish.call_args.kwargs["created_at"] == p.created_at
-        assert fake.tombstone_queue == {}
-        assert _sample("posthog_person_tombstone_acks_total", outcome="acked") == acked_before + 1
-
-    @parameterized.expand([("produce_raises",), ("delivery_fails",)])
-    def test_counts_and_logs_a_person_whose_clickhouse_publish_failed_and_keeps_it_queued(self, case):
-        p = create_person(team=self.team, distinct_ids=["a"], properties={})
-        undelivered = ProduceResult(topic="clickhouse_person")
-        undelivered.set_result(KafkaError(-192, "Local: Message timed out"), None)
-        publish = (
-            patch("posthog.models.person.util.publish_person_tombstone", side_effect=RuntimeError("kafka down"))
-            if case == "produce_raises"
-            else patch("posthog.models.person.util.publish_person_tombstone", return_value=[undelivered])
-        )
-        with publish:
-            result = delete_persons_profile(self.team.pk, [p], actor=self.user, organization_id=self.organization.id)
-
-        # The Postgres tombstone is the deletion; the failed publish is reported on its own step.
-        assert result.deleted_count == 1
-        assert [(f.step, f.person_uuid) for f in result.failures] == [
-            (PersonDeletionStep.PUBLISH_CLICKHOUSE_TOMBSTONE, p.uuid)
-        ]
-        assert ActivityLog.objects.filter(team_id=self.team.pk, scope="Person", item_id=str(p.pk)).exists()
-        assert list(get_active_fake().tombstone_queue) == [(self.team.pk, str(p.uuid))]
-
-    @parameterized.expand([("delivered", True), ("timed_out", False)])
-    def test_waits_once_for_kafka_delivery_before_acking(self, _name, delivered):
-        p = create_person(team=self.team, distinct_ids=["a"], properties={})
-        pending = ProduceResult(topic="clickhouse_person")
-        producer = MagicMock()
-        if delivered:
-            producer.flush.side_effect = lambda timeout: pending.set_result(None, None)
-        waits_before = _sample("posthog_person_tombstone_delivery_wait_seconds_count", source="delete")
-        with (
-            patch("posthog.models.person.util.publish_person_tombstone", return_value=[pending]),
-            patch("posthog.models.person.util.get_producer", return_value=producer),
-        ):
-            result = delete_persons_profile(self.team.pk, [p], actor=self.user, organization_id=self.organization.id)
-
-        # Both person topics resolve to this one producer, so it is flushed once, inside the delivery timeout.
-        producer.flush.assert_called_once()
-        assert 0 < producer.flush.call_args.args[0] <= TOMBSTONE_DELIVERY_TIMEOUT_SECONDS
-        assert _sample("posthog_person_tombstone_delivery_wait_seconds_count", source="delete") == waits_before + 1
-        assert result.deleted_count == 1
-        if delivered:
-            assert result.failures == []
-            assert get_active_fake().tombstone_queue == {}
-        else:
-            assert [(f.step, f.person_uuid) for f in result.failures] == [
-                (PersonDeletionStep.PUBLISH_CLICKHOUSE_TOMBSTONE, p.uuid)
-            ]
-            assert list(get_active_fake().tombstone_queue) == [(self.team.pk, str(p.uuid))]
-
     @parameterized.expand(
         [
             ("not_committed", False, False),
@@ -189,12 +116,12 @@ class DeletePersonsProfileTests(BaseTest):
             ("committed_but_the_check_fails_too", True, True),
         ]
     )
-    def test_a_failed_tombstone_rpc_counts_only_the_persons_it_did_not_commit(self, _name, committed, check_fails):
+    def test_a_failed_saga_call_counts_only_the_persons_it_did_not_commit(self, _name, committed, check_fails):
         p = create_person(team=self.team, distinct_ids=["a"], properties={})
 
-        def tombstone_then_fail(team_id, uuids, **_):
+        def delete_then_fail(*args, **kwargs):
             if committed:
-                tombstone_persons_in_postgres(team_id, uuids)
+                tombstone_persons_via_lifecycle(*args, **kwargs)
             raise RuntimeError("personhog down")
 
         check = (
@@ -203,8 +130,7 @@ class DeletePersonsProfileTests(BaseTest):
             else contextlib.nullcontext()
         )
         with (
-            patch("posthog.models.person.bulk_delete.tombstone_persons_in_postgres", side_effect=tombstone_then_fail),
-            _no_publish() as publish,
+            patch("posthog.models.person.bulk_delete.tombstone_persons_via_lifecycle", side_effect=delete_then_fail),
             check,
         ):
             result = delete_persons_profile(self.team.pk, [p], actor=self.user, organization_id=self.organization.id)
@@ -213,18 +139,14 @@ class DeletePersonsProfileTests(BaseTest):
         if committed and not check_fails:
             assert result.deleted_count == 1
             assert result.failures == []
-            assert publish.call_args.args[1].uuid == p.uuid
             assert logged
             return
 
         assert result.deleted_count == 0
         assert [(f.step, f.person_uuid) for f in result.failures] == [(PersonDeletionStep.TOMBSTONE_POSTGRES, p.uuid)]
-        publish.assert_not_called()
         assert not logged
         if check_fails:
-            # The error names the unknown state, and the queue row leaves the publish to the weekly sweep.
             assert result.failures[0].error.startswith("PersonTombstoneStateUnknown: RuntimeError: personhog down")
-            assert list(get_active_fake().tombstone_queue) == [(self.team.pk, str(p.uuid))]
 
     @parameterized.expand(
         [
@@ -234,50 +156,21 @@ class DeletePersonsProfileTests(BaseTest):
             ("wider_than_budget_goes_alone", 3, [1, 5, 1], [[0], [1], [2]]),
         ]
     )
-    def test_splits_the_rpc_by_distinct_id_budget_and_waits_for_delivery_once(self, _name, budget, widths, expected):
+    def test_splits_the_rpc_by_distinct_id_budget(self, _name, budget, widths, expected):
         persons = [
             create_person(team=self.team, distinct_ids=[f"d{i}-{j}" for j in range(width)], properties={})
             for i, width in enumerate(widths)
         ]
-        with (
-            patch("posthog.models.person.bulk_delete.TOMBSTONE_DISTINCT_IDS_PER_RPC", budget),
-            patch(
-                "posthog.models.person.bulk_delete.tombstone_persons_in_postgres",
-                wraps=tombstone_persons_in_postgres,
-            ) as rpc,
-            patch("posthog.models.person.util.publish_person_tombstone", return_value=[]),
-        ):
+        with patch("posthog.models.person.bulk_delete.TOMBSTONE_DISTINCT_IDS_PER_RPC", budget):
             delete_persons_profile(self.team.pk, persons, actor=self.user)
 
-        assert [call.args[1] for call in rpc.call_args_list] == [[persons[i].uuid for i in batch] for batch in expected]
-        # However many RPC batches, one delivery wait and one ack for the whole request.
-        acks = [call.request for call in get_active_fake().calls if call.method == "ack_person_tombstones"]
-        assert [len(ack.tombstones) for ack in acks] == [len(persons)]
-
-    def test_a_failed_queue_ack_is_only_logged(self):
-        p = create_person(team=self.team, distinct_ids=["a"], properties={})
-        failed_before = _sample("posthog_person_tombstone_acks_total", outcome="ack_failed")
-        with (
-            patch("posthog.models.person.util.publish_person_tombstone", return_value=[]),
-            patch("posthog.models.person.util.ack_person_tombstones", side_effect=RuntimeError("personhog down")),
-        ):
-            result = delete_persons_profile(self.team.pk, [p], actor=self.user)
-
-        # The person is deleted and published; the row stays queued for the weekly sweep to clear.
-        assert result.deleted_count == 1
-        assert result.failures == []
-        assert list(get_active_fake().tombstone_queue) == [(self.team.pk, str(p.uuid))]
-        assert _sample("posthog_person_tombstone_acks_total", outcome="ack_failed") == failed_before + 1
+        assert _saga_batches() == [[persons[i].pk for i in batch] for batch in expected]
 
     def test_reports_a_failed_activity_log_write_per_person_and_keeps_the_deletion(self):
         p1 = create_person(team=self.team, distinct_ids=["a"], properties={})
         p2 = create_person(team=self.team, distinct_ids=["b"], properties={})
-        with (
-            _no_publish(),
-            patch(
-                "posthog.models.person.bulk_delete.bulk_log_activity",
-                side_effect=RuntimeError("activity log down"),
-            ),
+        with patch(
+            "posthog.models.person.bulk_delete.bulk_log_activity", side_effect=RuntimeError("activity log down")
         ):
             result = delete_persons_profile(
                 self.team.pk, [p1, p2], actor=self.user, organization_id=self.organization.id
@@ -288,19 +181,12 @@ class DeletePersonsProfileTests(BaseTest):
             (PersonDeletionStep.LOG_ACTIVITY, p2.uuid),
         ]
         assert result.errors == [p1.uuid, p2.uuid]
-        assert get_active_fake().tombstone_queue == {}
-
-
-@override_settings(PERSONHOG_WRITE_PATH="leader")
-class LifecycleDeletePersonsProfileTests(BaseTest):
-    def _saga_calls(self):
-        return [call for call in get_active_fake().calls if call.method == "lifecycle.delete_persons"]
 
     def test_runs_the_saga_with_the_sorted_ids_and_leaves_the_clickhouse_rows_to_the_outbox(self):
         p1 = create_person(team=self.team, distinct_ids=["a"], properties={})
         p2 = create_person(team=self.team, distinct_ids=["b", "c"], properties={})
         deleted_before = _sample("posthog_person_deletion_lifecycle_outcomes_total", outcome="deleted")
-        with _no_publish() as publish:
+        with patch("posthog.models.person.util.publish_person_tombstone") as publish:
             result = delete_persons_profile(
                 self.team.pk,
                 [p2, p1],
@@ -311,16 +197,12 @@ class LifecycleDeletePersonsProfileTests(BaseTest):
 
         assert result.deleted_count == 2
         assert result.failures == []
-        [call] = self._saga_calls()
+        [call] = _saga_calls()
         assert list(call.request.person_ids) == sorted([p1.pk, p2.pk])
         assert call.request.op_id == str(lifecycle_delete_op_id("run-1", self.team.pk, [p2.pk, p1.pk]))
         assert call.timeout == 7.5
         publish.assert_not_called()
-        assert {call.method for call in get_active_fake().calls} & {
-            "delete_persons",
-            "ack_person_tombstones",
-            "get_person_tombstones",
-        } == set()
+        get_active_fake().assert_not_called("get_person_tombstones")
         logged = ActivityLog.objects.filter(team_id=self.team.pk, scope="Person", activity="deleted")
         assert {(log.item_id, (log.detail or {})["context"]["person_version"]) for log in logged} == {
             (str(p1.pk), 1),
@@ -330,15 +212,14 @@ class LifecycleDeletePersonsProfileTests(BaseTest):
 
     def test_a_retry_of_the_run_attaches_to_its_op_and_a_new_run_starts_another(self):
         p = create_person(team=self.team, distinct_ids=["a"], properties={})
-        with _no_publish():
-            counts = [
-                delete_persons_profile(self.team.pk, [p], actor=self.user, run=DeletionRun(run_id=run_id)).deleted_count
-                for run_id in ("run-1", "run-1", "run-2")
-            ]
+        counts = [
+            delete_persons_profile(self.team.pk, [p], actor=self.user, run=DeletionRun(run_id=run_id)).deleted_count
+            for run_id in ("run-1", "run-1", "run-2")
+        ]
 
         # The retry is answered from the op's record; the new run starts an op that finds no live person.
         assert counts == [1, 1, 1]
-        ops = [call.request.op_id for call in self._saga_calls()]
+        ops = [call.request.op_id for call in _saga_calls()]
         assert ops[0] == ops[1] != ops[2]
         assert [call.method for call in get_active_fake().calls if call.method == "get_person_tombstones"] == [
             "get_person_tombstones"
@@ -348,38 +229,34 @@ class LifecycleDeletePersonsProfileTests(BaseTest):
     def test_a_person_held_by_another_op_stays_live_and_fails_the_tombstone_step_until_the_next_attempt(self):
         p = create_person(team=self.team, distinct_ids=["a"], properties={})
         get_active_fake().hold_lifecycle_mark(team_id=self.team.pk, person_id=p.pk)
-        with _no_publish() as publish:
-            result = delete_persons_profile(
-                self.team.pk,
-                [p],
-                actor=self.user,
-                organization_id=self.organization.id,
-                run=DeletionRun(run_id="task-1:0"),
-            )
-            with self.assertRaises(PersonTombstoneFailed) as raised:
-                tombstone_and_publish_persons(self.team.pk, [p])
+        result = delete_persons_profile(
+            self.team.pk,
+            [p],
+            actor=self.user,
+            organization_id=self.organization.id,
+            run=DeletionRun(run_id="task-1:0"),
+        )
+        with self.assertRaises(PersonTombstoneFailed) as raised:
+            tombstone_persons(self.team.pk, [p])
 
         assert result.deleted_count == 0
         assert [(f.step, f.person_uuid) for f in result.failures] == [(PersonDeletionStep.TOMBSTONE_POSTGRES, p.uuid)]
         assert result.failures[0].error.startswith("PersonDeletionConflict")
         assert result.retryable_errors == [p.uuid]
         assert "PersonDeletionConflict" in str(raised.exception)
-        publish.assert_not_called()
         assert not ActivityLog.objects.filter(team_id=self.team.pk, scope="Person", item_id=str(p.pk)).exists()
         assert get_active_fake()._persons_by_uuid[(self.team.pk, str(p.uuid))].is_deleted is False
 
         get_active_fake().release_lifecycle_mark(team_id=self.team.pk, person_id=p.pk)
-        with _no_publish():
-            replayed = delete_persons_profile(self.team.pk, [p], actor=self.user, run=DeletionRun(run_id="task-1:0"))
-            retried = delete_persons_profile(self.team.pk, [p], actor=self.user, run=DeletionRun(run_id="task-1:1"))
+        replayed = delete_persons_profile(self.team.pk, [p], actor=self.user, run=DeletionRun(run_id="task-1:0"))
+        retried = delete_persons_profile(self.team.pk, [p], actor=self.user, run=DeletionRun(run_id="task-1:1"))
         # The first op recorded the conflict, so only the next attempt's op id reaches the released person.
         assert (replayed.retryable_errors, retried.deleted_count) == ([p.uuid], 1)
 
     def test_a_deleted_person_without_a_version_is_still_counted_and_logged(self):
         p = create_person(team=self.team, distinct_ids=["a"], properties={})
         get_active_fake().omit_lifecycle_person_version(team_id=self.team.pk, person_id=p.pk)
-        with _no_publish():
-            result = delete_persons_profile(self.team.pk, [p], actor=self.user, organization_id=self.organization.id)
+        result = delete_persons_profile(self.team.pk, [p], actor=self.user, organization_id=self.organization.id)
 
         assert (result.deleted_count, result.failures) == (1, [])
         [log] = ActivityLog.objects.filter(team_id=self.team.pk, scope="Person", item_id=str(p.pk))
@@ -388,16 +265,12 @@ class LifecycleDeletePersonsProfileTests(BaseTest):
 
     def test_a_person_tombstoned_before_the_saga_claimed_it_is_counted_from_its_tombstone(self):
         p = create_person(team=self.team, distinct_ids=["a"], properties={})
-        tombstone_persons_in_postgres(self.team.pk, [p.uuid])
+        tombstone_person(self.team.pk, p.uuid)
         ghost = Person(id=10**9, uuid=uuid4(), team=self.team)
         ghost._distinct_ids = []
-        with _no_publish() as publish:
-            result = delete_persons_profile(
-                self.team.pk, [p, ghost], actor=self.user, organization_id=self.organization.id
-            )
+        result = delete_persons_profile(self.team.pk, [p, ghost], actor=self.user, organization_id=self.organization.id)
 
         assert (result.deleted_count, result.failures) == (1, [])
-        publish.assert_not_called()
         [lookup] = [call for call in get_active_fake().calls if call.method == "get_person_tombstones"]
         assert set(lookup.request.person_uuids) == {str(p.uuid), str(ghost.uuid)}
         [log] = ActivityLog.objects.filter(team_id=self.team.pk, scope="Person", activity="deleted")
@@ -405,9 +278,8 @@ class LifecycleDeletePersonsProfileTests(BaseTest):
 
     def test_a_failed_tombstone_lookup_for_an_unfound_person_drops_the_count_but_not_the_run(self):
         p = create_person(team=self.team, distinct_ids=["a"], properties={})
-        tombstone_persons_in_postgres(self.team.pk, [p.uuid])
+        tombstone_person(self.team.pk, p.uuid)
         with (
-            _no_publish(),
             patch("posthog.models.person.bulk_delete.get_person_tombstones", side_effect=RuntimeError("replica down")),
         ):
             result = delete_persons_profile(self.team.pk, [p], actor=self.user, organization_id=self.organization.id)
@@ -417,29 +289,20 @@ class LifecycleDeletePersonsProfileTests(BaseTest):
 
     def test_splits_a_batch_at_the_saga_person_cap(self):
         persons = [create_person(team=self.team, distinct_ids=[f"d{i}"], properties={}) for i in range(3)]
-        with patch("posthog.models.person.bulk_delete.LIFECYCLE_DELETE_PERSONS_PER_RPC", 2), _no_publish():
+        with patch("posthog.models.person.bulk_delete.LIFECYCLE_DELETE_PERSONS_PER_RPC", 2):
             result = delete_persons_profile(self.team.pk, persons, actor=self.user)
 
         assert result.deleted_count == 3
-        assert [len(call.request.person_ids) for call in self._saga_calls()] == [2, 1]
-
-
-class TombstoneAndPublishPersonsTests(BaseTest):
-    def test_a_failed_clickhouse_publish_does_not_raise_and_stays_queued_for_the_sweep(self):
-        p = create_person(team=self.team, distinct_ids=["a"], properties={})
-        with patch("posthog.models.person.util.publish_person_tombstone", side_effect=RuntimeError("kafka down")):
-            assert tombstone_and_publish_persons(self.team.pk, [p]) == 1
-
-        assert list(get_active_fake().tombstone_queue) == [(self.team.pk, str(p.uuid))]
+        assert [len(call.request.person_ids) for call in _saga_calls()] == [2, 1]
 
 
 class ProcessQueuedPersonDeletionTests(BaseTest):
-    def test_walks_every_page_of_distinct_ids_tombstones_at_exact_versions_and_logs_activity(self):
+    def test_walks_every_page_of_distinct_ids_deletes_the_person_and_logs_activity(self):
         p = create_person(team=self.team, distinct_ids=["a", "b", "c", "d", "e"], properties={})
         fake = get_active_fake()
         with (
             patch("posthog.models.person.bulk_delete.QUEUED_DELETION_DISTINCT_ID_PAGE_SIZE", 2),
-            _no_publish() as publish,
+            _rpc() as rpc,
         ):
             result = process_queued_person_deletion(
                 self.team.pk,
@@ -454,10 +317,7 @@ class ProcessQueuedPersonDeletionTests(BaseTest):
         assert result.errors == []
         assert fake is not None
         fake.assert_called("get_distinct_ids_for_person", times=3)
-        request = next(call.request for call in reversed(fake.calls) if call.method == "delete_persons")
-        assert request.mode == DeletePersonsMode.DELETE_PERSONS_MODE_TOMBSTONE
-        assert sorted(d.id for d in publish.call_args.args[1].distinct_ids) == ["a", "b", "c", "d", "e"]
-        assert fake.tombstone_queue == {}
+        assert rpc.call_args.args[1] == {p.pk: p.uuid}
         log = ActivityLog.objects.get(team_id=self.team.pk, scope="Person", item_id=str(p.pk))
         assert log.activity == "deleted"
         assert log.was_impersonated is True
@@ -465,10 +325,9 @@ class ProcessQueuedPersonDeletionTests(BaseTest):
     def test_does_not_log_a_deletion_twice_when_a_stale_read_resolves_the_person_again(self):
         p = create_person(team=self.team, distinct_ids=["a"], properties={})
         # The fake hides a tombstoned person, so leave it live and report the tombstone from the patch.
-        stale_tombstones = [PersonTombstone(uuid=p.uuid, version=1, distinct_ids=[])]
+        stale_outcome = LifecycleDeleteOutcome(deleted={p.uuid: 1}, conflicts=[], not_found=[])
         with (
-            patch("posthog.models.person.bulk_delete.tombstone_persons_in_postgres", return_value=stale_tombstones),
-            _no_publish(),
+            patch("posthog.models.person.bulk_delete.tombstone_persons_via_lifecycle", return_value=stale_outcome),
         ):
             for _attempt in range(2):
                 process_queued_person_deletion(
@@ -505,10 +364,9 @@ class ProcessQueuedPersonDeletionTests(BaseTest):
             detail=None if earlier_version is None else {"context": {"person_version": earlier_version}},
             created_at=timezone.now() - earlier_by,
         )
-        tombstones = [PersonTombstone(uuid=p.uuid, version=5, distinct_ids=[])]
+        outcome = LifecycleDeleteOutcome(deleted={p.uuid: 5}, conflicts=[], not_found=[])
         with (
-            patch("posthog.models.person.bulk_delete.tombstone_persons_in_postgres", return_value=tombstones),
-            _no_publish(),
+            patch("posthog.models.person.bulk_delete.tombstone_persons_via_lifecycle", return_value=outcome),
         ):
             process_queued_person_deletion(
                 self.team.pk,
@@ -526,23 +384,22 @@ class ProcessQueuedPersonDeletionTests(BaseTest):
 
     def test_logs_deletion_without_a_user_when_the_actor_is_gone(self):
         p = create_person(team=self.team, distinct_ids=["a"], properties={})
-        with _no_publish():
-            process_queued_person_deletion(
-                self.team.pk,
-                [str(p.uuid)],
-                delete_profile=True,
-                delete_recordings=False,
-                actor=None,
-                was_impersonated=False,
-                organization_id=self.organization.id,
-            )
+        process_queued_person_deletion(
+            self.team.pk,
+            [str(p.uuid)],
+            delete_profile=True,
+            delete_recordings=False,
+            actor=None,
+            was_impersonated=False,
+            organization_id=self.organization.id,
+        )
         log = ActivityLog.objects.get(team_id=self.team.pk, scope="Person", item_id=str(p.pk))
         assert log.user is None
 
     def test_failed_postgres_tombstone_is_named_and_not_logged_as_deleted(self):
         p = create_person(team=self.team, distinct_ids=["a"], properties={})
         with patch(
-            "posthog.models.person.bulk_delete.tombstone_persons_in_postgres",
+            "posthog.models.person.bulk_delete.tombstone_persons_via_lifecycle",
             side_effect=RuntimeError("personhog down"),
         ):
             result = process_queued_person_deletion(
@@ -675,8 +532,6 @@ class ProcessQueuedPersonDeletionTests(BaseTest):
             patch("posthog.models.person.bulk_delete.QUEUED_DELETION_DISTINCT_IDS_PER_BATCH", 4),
             patch("posthog.models.person.bulk_delete.TOMBSTONE_DISTINCT_IDS_PER_RPC", 3),
             patch("posthog.models.person.bulk_delete.queue_person_training_deletion") as training,
-            _rpc() as rpc,
-            _no_publish(),
         ):
             result = process_queued_person_deletion(
                 self.team.pk,
@@ -691,7 +546,7 @@ class ProcessQueuedPersonDeletionTests(BaseTest):
         assert result.failures == []
         # p1 and p2 fill the cap together; p3 runs in a second, smaller batch. Training deletion is one call per batch,
         # while the tombstone RPC has its own smaller cap and splits the first batch.
-        assert [call.args[1] for call in rpc.call_args_list] == [[p1.uuid], [p2.uuid], [p3.uuid]]
+        assert _saga_batches() == [[p1.pk], [p2.pk], [p3.pk]]
         assert [sorted(call.args[1]) for call in training.call_args_list] == [
             ["a1", "a2", "b1", "b2"],
             ["c1"],
@@ -767,7 +622,7 @@ class ProcessQueuedPersonDeletionTests(BaseTest):
         assert [(f.step, f.person_uuid) for f in result.failures] == [
             (PersonDeletionStep.QUEUE_TRAINING_DELETION, p1.uuid)
         ]
-        assert rpc.call_args.args[1] == [p2.uuid]
+        assert rpc.call_args.args[1] == {p2.pk: p2.uuid}
 
     def test_recordings_only_pages_distinct_ids_into_workflows_without_deleting(self):
         p = create_person(team=self.team, distinct_ids=["a", "b", "c"], properties={})

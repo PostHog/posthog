@@ -355,26 +355,26 @@ class TestDestroyPerson(PersonhogTestMixin, APIBaseTest):
 
         assert resp.status_code == status.HTTP_202_ACCEPTED
         assert resp.content == b""
-        calls = self._assert_personhog_called("delete_persons")
+        calls = self._assert_personhog_called("lifecycle.delete_persons")
         if calls:
             assert calls[0].request.team_id == self.team.pk
-            assert list(calls[0].request.person_uuids) == [str(person.uuid)]
+            assert list(calls[0].request.person_ids) == [person.pk]
 
     def test_destroy_removes_person_from_postgres(self):
         person = self._seed_person(team=self.team, distinct_ids=["did-1", "did-2"])
 
         self.client.delete(f"/api/person/{person.uuid}/")
 
-        calls = self._assert_personhog_called("delete_persons")
+        calls = self._assert_personhog_called("lifecycle.delete_persons")
         if calls:
             assert calls[0].request.team_id == self.team.pk
-            assert list(calls[0].request.person_uuids) == [str(person.uuid)]
+            assert list(calls[0].request.person_ids) == [person.pk]
 
     def test_destroy_nonexistent_returns_404(self):
         resp = self.client.delete(f"/api/person/{UUID_NONEXISTENT}/")
 
         assert resp.status_code == status.HTTP_404_NOT_FOUND
-        self._assert_personhog_not_called("delete_persons")
+        self._assert_personhog_not_called("lifecycle.delete_persons")
 
     def test_destroy_with_keep_person_skips_delete(self):
         person = self._seed_person(team=self.team, distinct_ids=["did-1"])
@@ -383,7 +383,7 @@ class TestDestroyPerson(PersonhogTestMixin, APIBaseTest):
 
         assert resp.status_code == status.HTTP_202_ACCEPTED
         assert get_person_by_uuid(self.team.pk, str(person.uuid)) is not None
-        self._assert_personhog_not_called("delete_persons")
+        self._assert_personhog_not_called("lifecycle.delete_persons")
 
 
 class TestBulkDeletePersons(PersonhogTestMixin, APIBaseTest):
@@ -547,10 +547,10 @@ class TestBulkDeletePersons(PersonhogTestMixin, APIBaseTest):
         assert data["events_queued_for_deletion"] is False
         assert data["recordings_queued_for_deletion"] is False
 
-        calls = self._assert_personhog_called("delete_persons")
+        calls = self._assert_personhog_called("lifecycle.delete_persons")
         if calls:
             assert calls[0].request.team_id == self.team.pk
-            assert set(calls[0].request.person_uuids) == {str(p1.uuid), str(p2.uuid)}
+            assert set(calls[0].request.person_ids) == {p1.pk, p2.pk}
 
     @parameterized.expand([("by_ids",), ("by_distinct_ids",)])
     @override_settings(PERSON_BULK_DELETE_ASYNC=True)
@@ -572,9 +572,9 @@ class TestBulkDeletePersons(PersonhogTestMixin, APIBaseTest):
         self._assert_personhog_not_called("get_distinct_ids_for_persons")
         self._assert_personhog_called("get_distinct_ids_for_person")
         # Celery runs eagerly in tests, so the queued task has already deleted the persons.
-        calls = self._assert_personhog_called("delete_persons")
+        calls = self._assert_personhog_called("lifecycle.delete_persons")
         if calls:
-            assert set(calls[0].request.person_uuids) == {str(p1.uuid), str(p2.uuid)}
+            assert set(calls[0].request.person_ids) == {p1.pk, p2.pk}
         assert get_person_by_uuid(self.team.pk, str(p1.uuid)) is None
         assert get_person_by_uuid(self.team.pk, str(p2.uuid)) is None
         # The task rebuilds the actor and organization from serialized ids; the log row proves it did.
@@ -591,7 +591,7 @@ class TestBulkDeletePersons(PersonhogTestMixin, APIBaseTest):
 
         assert resp.status_code == status.HTTP_202_ACCEPTED
         queue_deletion.assert_not_called()
-        self._assert_personhog_called("delete_persons")
+        self._assert_personhog_called("lifecycle.delete_persons")
         assert get_person_by_uuid(self.team.pk, str(p1.uuid)) is None
 
     @override_settings(PERSON_BULK_DELETE_ASYNC=True)
@@ -642,7 +642,7 @@ class TestBulkDeletePersons(PersonhogTestMixin, APIBaseTest):
         self._assert_personhog_not_called("get_distinct_ids_for_persons")
         assert started == [["did-1", "did-2"]]
         assert get_person_by_uuid(self.team.pk, str(p1.uuid)) is not None
-        self._assert_personhog_not_called("delete_persons")
+        self._assert_personhog_not_called("lifecycle.delete_persons")
 
     def test_bulk_delete_by_distinct_ids(self):
         p1 = self._seed_person(team=self.team, distinct_ids=["did-1"])
@@ -659,10 +659,10 @@ class TestBulkDeletePersons(PersonhogTestMixin, APIBaseTest):
         assert data["persons_deleted"] == 2
         assert data["deletion_errors"] == []
 
-        calls = self._assert_personhog_called("delete_persons")
+        calls = self._assert_personhog_called("lifecycle.delete_persons")
         if calls:
             assert calls[0].request.team_id == self.team.pk
-            assert set(calls[0].request.person_uuids) == {str(p1.uuid), str(p2.uuid)}
+            assert set(calls[0].request.person_ids) == {p1.pk, p2.pk}
 
     def test_bulk_delete_with_keep_person(self):
         p1 = self._seed_person(team=self.team, distinct_ids=["did-1"])
@@ -679,7 +679,7 @@ class TestBulkDeletePersons(PersonhogTestMixin, APIBaseTest):
         assert data["events_queued_for_deletion"] is True
         assert data["deletion_errors"] == []
         assert get_person_by_uuid(self.team.pk, str(p1.uuid)) is not None
-        self._assert_personhog_not_called("delete_persons")
+        self._assert_personhog_not_called("lifecycle.delete_persons")
 
     def test_cross_team_isolation(self):
         other_org, _, _ = Organization.objects.bootstrap(None, name="Other Org")
@@ -699,9 +699,9 @@ class TestBulkDeletePersons(PersonhogTestMixin, APIBaseTest):
         assert data["persons_deleted"] == 1
         assert data["deletion_errors"] == []
 
-        calls = self._assert_personhog_called("delete_persons")
+        calls = self._assert_personhog_called("lifecycle.delete_persons")
         if calls:
             assert calls[0].request.team_id == self.team.pk
-            assert list(calls[0].request.person_uuids) == [str(p1.uuid)]
+            assert list(calls[0].request.person_ids) == [p1.pk]
         # Other team's person should be untouched
         assert get_person_by_uuid(other_team.pk, str(other_person.uuid)) is not None

@@ -1,11 +1,14 @@
 from collections.abc import Callable
 from typing import TYPE_CHECKING, cast
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote, urlparse
 
+from posthog.test.base import NonAtomicAPIBaseTest
 from unittest.mock import patch
 
+from django.conf import settings
 from django.core.cache import cache
 
+from kombu.exceptions import OperationalError
 from parameterized import parameterized
 
 from posthog.constants import AvailableFeature
@@ -20,6 +23,7 @@ from ee.api.agentic_provisioning.constants import AUTH_CODE_CACHE_PREFIX, PENDIN
 from ee.api.agentic_provisioning.test.base import (
     TEST_PARTNER_JWKS_URI,
     TEST_PARTNER_SCOPES,
+    ConcurrentRedeemAfterRead,
     ProvisioningTestBase,
     provisioning_config,
 )
@@ -70,6 +74,14 @@ class AuthorizeTestBase(ProvisioningTestBase):
         if team_id is not None:
             body["team_id"] = team_id
         return self._post_api("/api/agentic/authorize/confirm/", body)
+
+    def _require_two_factor(self, organization: Organization) -> None:
+        organization.enforce_2fa = True
+        organization.save()
+        # Enforcement applies only to sessions created after its rollout date.
+        session = self.client.session
+        session[settings.SESSION_COOKIE_CREATED_AT_KEY] = 1_800_000_000
+        session.save()
 
     def _make_skip_consent_partner(self) -> OAuthApplication:
         return OAuthApplication.objects.create(
@@ -134,6 +146,17 @@ class TestAgenticAuthorize(AuthorizeTestBase):
         assert code_data["partner_id"] == str(partner.id)
         assert cache.get(f"{PENDING_AUTH_CACHE_PREFIX}state_ok") is None
 
+    def test_auto_approval_that_loses_a_concurrent_approval_keeps_no_code(self):
+        partner = self._make_skip_consent_partner()
+        self._set_pending_auth("state_raced", self.user.email, partner=partner, consent_required=False)
+        with (
+            patch("ee.api.agentic_provisioning.views.authorize.provisioning_cache", ConcurrentRedeemAfterRead()),
+            patch("ee.api.agentic_provisioning.accounts.secrets.token_urlsafe", return_value="raced_code"),
+        ):
+            res = self.client.get("/api/agentic/authorize?state=state_raced")
+        assert res["Location"].endswith("?error=expired_or_invalid_state")
+        assert cache.get(f"{AUTH_CODE_CACHE_PREFIX}raced_code") is None
+
     @parameterized.expand(
         [
             ("member_when_organization_allows_it", True, UNLIMITED_PROJECTS_FEATURE, None),
@@ -178,18 +201,63 @@ class TestAgenticAuthorize(AuthorizeTestBase):
             # Fail closed: a partner-identified pending state missing the flag (e.g. cached by an
             # older pod mid-deploy) must not auto-approve either.
             ("flag_missing_fails_closed", {}),
+            ("two_factor_unmet", {"consent_required": False}),
+            ("verified_domain_unmet", {"consent_required": False}),
         ]
     )
     def test_skip_consent_partner_not_auto_approved(self, name, extra):
         partner = self._make_skip_consent_partner()
+        policy_unmet = name in ("two_factor_unmet", "verified_domain_unmet")
+        if policy_unmet:
+            # With no reachable project, the view would otherwise create one in the organization.
+            self._restrict_team_access(self.team)
+            self.organization.available_product_features = [
+                {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+                MEMBERS_CAN_CREATE_PROJECTS_FEATURE,
+                UNLIMITED_PROJECTS_FEATURE,
+            ]
+            self.organization.members_can_create_projects = True
+            self.organization.save()
+        if name == "two_factor_unmet":
+            self._require_two_factor(self.organization)
+        elif name == "verified_domain_unmet":
+            self.organization.enforce_verified_domains = True
+            self.organization.save()
         state = f"state_{name}"
         self._set_pending_auth(state, self.user.email, partner=partner, **extra)
+        team_count = Team.objects.count()
         res = self.client.get(f"/api/agentic/authorize?state={state}")
         assert res.status_code == 302
         assert "/agentic/authorize?" in res["Location"]
         assert not res["Location"].startswith(PARTNER_CALLBACK)
         assert "code=" not in res["Location"]
         assert cache.get(f"{PENDING_AUTH_CACHE_PREFIX}{state}") is not None
+        if policy_unmet:
+            assert Team.objects.count() == team_count
+
+    def test_auto_created_project_applies_the_organizations_ip_policy(self) -> None:
+        partner = self._make_skip_consent_partner()
+        self.team.is_demo = True
+        self.team.save()
+        self.organization.available_product_features = [UNLIMITED_PROJECTS_FEATURE]
+        self.organization.save()
+        # The IP middleware checks only the current project's organization, not the one a project goes in.
+        elsewhere = Team.objects.create(organization=Organization.objects.create(name="Elsewhere"), is_demo=True)
+        self.user.current_team = elsewhere
+        self.user.current_organization = elsewhere.organization
+        self.user.save()
+        with self.captureOnCommitCallbacks(execute=True):
+            OrganizationIPRestrictions.objects.create(
+                organization=self.organization, ip_restrictions=["203.0.113.0/24"]
+            )
+        self._set_pending_auth("state_ip_create", self.user.email, partner=partner, consent_required=False)
+        team_count = Team.objects.count()
+
+        res = self.client.get("/api/agentic/authorize?state=state_ip_create", REMOTE_ADDR="198.51.100.7")
+
+        assert res.status_code == 302
+        assert res["Location"].endswith("/agentic/authorize?state=state_ip_create")
+        assert Team.objects.count() == team_count
 
     def test_paying_partner_goes_to_consent_without_touching_the_users_projects(self) -> None:
         partner = self._make_skip_consent_partner()
@@ -355,6 +423,43 @@ class TestAgenticAuthorizeConfirm(AgenticAuthorizeMultiOrgBase):
             assert Team.objects.count() == team_count
         else:
             assert self._code_data(response)["org_id"] == str(target.id)
+
+    @parameterized.expand(
+        [
+            (paid, policy, error)
+            for paid in (False, True)
+            for policy, error in (
+                ("2fa", "two_factor_setup_required"),
+                ("verified_domain", "verified_domain_required"),
+            )
+        ]
+    )
+    def test_confirm_applies_the_resolved_organizations_login_policy(self, paid: bool, policy: str, error: str) -> None:
+        if paid:
+            self.partner.update_provisioning(pays_for_customers=True)
+            target = self._partner_organization()
+        else:
+            target = self.org2
+        if policy == "2fa":
+            self._require_two_factor(target)
+        else:
+            target.enforce_verified_domains = True
+            target.save()
+        self._set_pending_auth("state_login_policy", self.user.email)
+
+        response = self._post_api(
+            "/api/agentic/authorize/confirm/",
+            {
+                "state": "state_login_policy",
+                "team_id": self.team2.id,
+                "pays_for_customers": paid,
+                "partner_organization_id": str(target.id) if paid else None,
+            },
+        )
+
+        assert response.status_code == 403, response.content
+        assert response.json()["code"] == error
+        assert cache.get(f"{PENDING_AUTH_CACHE_PREFIX}state_login_policy") is not None
 
     def _code_data(self, res) -> dict:
         code = res.json()["redirect_url"].split("code=")[1].split("&")[0]
@@ -553,6 +658,21 @@ class TestAgenticAuthorizeConfirm(AgenticAuthorizeMultiOrgBase):
         self._confirm("state_consume", self.team.id)
         assert cache.get(f"{PENDING_AUTH_CACHE_PREFIX}state_consume") is None
 
+    @parameterized.expand([("user_picks_the_project", False), ("partner_pays_for_a_new_organization", True)])
+    def test_confirm_that_loses_a_concurrent_confirm_keeps_no_code(self, _name: str, pays_for_customers: bool) -> None:
+        self.partner.update_provisioning(pays_for_customers=pays_for_customers)
+        self._set_pending_auth("state_raced", self.user.email)
+        shown = self._pending("state_raced")
+        organization_count, team_count = Organization.objects.count(), Team.objects.count()
+        with (
+            patch("ee.api.agentic_provisioning.views.authorize.provisioning_cache", ConcurrentRedeemAfterRead()),
+            patch("ee.api.agentic_provisioning.accounts.secrets.token_urlsafe", return_value="raced_code"),
+        ):
+            res = self._confirm_as_shown("state_raced", self.team.id, shown=shown)
+        assert (res.status_code, res.json()) == (400, {"error": "expired_or_invalid_state"})
+        assert cache.get(f"{AUTH_CODE_CACHE_PREFIX}raced_code") is None
+        assert (Organization.objects.count(), Team.objects.count()) == (organization_count, team_count)
+
     @patch("ee.api.agentic_provisioning.views.authorize.capture_provisioning_event")
     def test_confirm_success_attributes_partner(self, mock_capture_event):
         partner = OAuthApplication.objects.create(
@@ -639,3 +759,39 @@ class TestAgenticAuthorizeConfirm(AgenticAuthorizeMultiOrgBase):
         res = self._post_api("/api/agentic/authorize/confirm/", {"state": "state_without_team"})
         assert res.status_code == 400
         assert res.json()["error"] == "state and team_id are required"
+
+
+class TestAgenticAuthorizeConfirmCommit(NonAtomicAPIBaseTest):
+    def test_paying_confirm_keeps_its_code_when_a_commit_hook_fails(self) -> None:
+        partner = OAuthApplication.objects.create(
+            client_id="authorize-committing-partner",
+            name="Committing Partner",
+            client_secret="",
+            client_type=OAuthApplication.CLIENT_CONFIDENTIAL,
+            jwks_uri=TEST_PARTNER_JWKS_URI,
+            authorization_grant_type=OAuthApplication.GRANT_AUTHORIZATION_CODE,
+            redirect_uris=PARTNER_CALLBACK,
+            algorithm="RS256",
+            scopes=TEST_PARTNER_SCOPES,
+            is_provisioning_partner=True,
+            _provisioning_config=provisioning_config(active=True, pays_for_customers=True),
+        )
+        pending = {"email": self.user.email, "scopes": ["project:read"], "partner_id": str(partner.id), "region": "US"}
+        cache.set(f"{PENDING_AUTH_CACHE_PREFIX}state_hook_fails", pending, timeout=600)
+
+        with (
+            patch("posthog.models.organization.is_cloud", return_value=True),
+            patch(
+                "posthog.tasks.sync_billing.sync_members_to_billing.delay", side_effect=OperationalError("broker down")
+            ) as billing_sync,
+        ):
+            res = self.client.post(
+                "/api/agentic/authorize/confirm/",
+                {"state": "state_hook_fails", "pays_for_customers": True, "partner_organization_id": None},
+                format="json",
+            )
+
+        assert billing_sync.called
+        assert res.status_code == 200
+        code = parse_qs(urlparse(res.json()["redirect_url"]).query)["code"][0]
+        assert cache.get(f"{AUTH_CODE_CACHE_PREFIX}{code}") is not None

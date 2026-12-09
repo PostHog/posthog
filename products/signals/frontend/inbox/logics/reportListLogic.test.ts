@@ -302,12 +302,20 @@ describe('reportListLogic', () => {
                 sent: { suggested_reviewers: 't-1', scope: 'teammate', teammate_uuid: 't-1' },
             },
             { scope: INBOX_SCOPE_ENTIRE_PROJECT, sent: {} },
-        ] as { scope: InboxScope; needsYouFlag?: boolean; sent: Record<string, string> }[])(
-            'narrows the $scope request to $sent with the Needs you flag $needsYouFlag',
-            ({ scope, needsYouFlag, sent }) => {
-                featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.INBOX_NEEDS_YOU_SCOPE], {
-                    [FEATURE_FLAGS.INBOX_NEEDS_YOU_SCOPE]: !!needsYouFlag,
-                })
+            // The Quill list leads with a For you group here, so the server pages that group first.
+            { scope: INBOX_SCOPE_ENTIRE_PROJECT, quillUi: true, sent: { for_you_first: 'true' } },
+            { scope: INBOX_SCOPE_FOR_YOU, quillUi: true, sent: { suggested_reviewers: MOCK_USER_UUID } },
+        ] as { scope: InboxScope; needsYouFlag?: boolean; quillUi?: boolean; sent: Record<string, string> }[])(
+            'narrows the $scope request to $sent with the Needs you flag $needsYouFlag and Quill $quillUi',
+            ({ scope, needsYouFlag, quillUi, sent }) => {
+                featureFlagLogic.actions.setFeatureFlags(
+                    [FEATURE_FLAGS.INBOX_NEEDS_YOU_SCOPE, FEATURE_FLAGS.TODAY_RAIL_NAV],
+                    {
+                        [FEATURE_FLAGS.INBOX_NEEDS_YOU_SCOPE]: !!needsYouFlag,
+                        [FEATURE_FLAGS.TODAY_RAIL_NAV]: !!quillUi,
+                        [FEATURE_FLAGS.SELF_DRIVING_QUILL_UI]: quillUi ? 'test' : 'control',
+                    }
+                )
                 logic.actions.setScope(scope)
                 const {
                     suggested_reviewers,
@@ -315,13 +323,22 @@ describe('reportListLogic', () => {
                     needs_you,
                     scope: sentScope,
                     teammate_uuid,
+                    for_you_first,
                 } = logic.values.listApiParams
-                expect({ suggested_reviewers, assignee, needs_you, scope: sentScope, teammate_uuid }).toEqual({
+                expect({
+                    suggested_reviewers,
+                    assignee,
+                    needs_you,
+                    scope: sentScope,
+                    teammate_uuid,
+                    for_you_first,
+                }).toEqual({
                     suggested_reviewers: undefined,
                     assignee: undefined,
                     needs_you: undefined,
                     scope: undefined,
                     teammate_uuid: undefined,
+                    for_you_first: undefined,
                     ...sent,
                 })
             }
@@ -599,14 +616,16 @@ describe('reportListLogic', () => {
                 await expectLogic(logic).toFinishAllListeners()
                 requestedOffsets = []
 
-                bulkLogic.actions.reportReviewersChanged(FIRST_PAGE[3].id, after)
+                // One more reviewer than `after` names, as a reviewer known only by a GitHub login carries no uuid.
+                bulkLogic.actions.reportReviewersChanged(FIRST_PAGE[3].id, after, after.length + 1)
                 await expectLogic(logic).toFinishAllListeners()
 
                 const loadedCount = FIRST_PAGE.length + SECOND_PAGE.length
                 expect(logic.values.reports.map((r) => r.id).includes(FIRST_PAGE[3].id)).toBe(!dropped)
                 expect(logic.values.reports).toHaveLength(dropped ? loadedCount - 1 : loadedCount)
-                expect(logic.values.reports.find((r) => r.id === FIRST_PAGE[3].id)?.is_suggested_reviewer).toBe(
-                    dropped ? undefined : suggestedToMe
+                const row = logic.values.reports.find((r) => r.id === FIRST_PAGE[3].id)
+                expect(row ? [row.is_suggested_reviewer, row.suggested_reviewer_count] : 'dropped').toEqual(
+                    dropped ? 'dropped' : [suggestedToMe, after.length + 1]
                 )
                 expect(requestedOffsets).toEqual([])
                 bulkLogic.unmount()
@@ -621,7 +640,9 @@ describe('reportListLogic', () => {
         ] as { scope: InboxScope; dropped: boolean }[])(
             'unassigning me under $scope drops the row: $dropped',
             async ({ scope, dropped }) => {
-                const mine = FIRST_PAGE.map((r, i) => (i === 3 ? { ...r, is_suggested_reviewer: true } : r))
+                const mine = FIRST_PAGE.map((r, i) =>
+                    i === 3 ? { ...r, is_suggested_reviewer: true, suggested_reviewer_count: 1 } : r
+                )
                 useMocks({
                     get: { [REPORTS_URL]: { count: mine.length, next: null, previous: null, results: mine } },
                 })
@@ -634,7 +655,9 @@ describe('reportListLogic', () => {
                 await expectLogic(logic).toFinishAllListeners()
 
                 const row = logic.values.reports.find((r) => r.id === mine[3].id)
-                expect(row ? row.is_suggested_reviewer : 'dropped').toEqual(dropped ? 'dropped' : false)
+                expect(row ? [row.is_suggested_reviewer, row.suggested_reviewer_count] : 'dropped').toEqual(
+                    dropped ? 'dropped' : [false, 0]
+                )
                 bulkLogic.unmount()
             }
         )

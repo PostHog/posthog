@@ -460,6 +460,7 @@ export const savedDashboardLogic = kea<savedDashboardLogicType>([
             const request = updateBoard(props.uid, saveDashboard(dashboard), board.version)
             cache.inFlightSave = { request, dashboard }
             try {
+                // oxlint-disable-next-line react-doctor/async-defer-await
                 const saved = await request
                 // After the scene closes, `beforeUnmount` sends what is left, and the logic has no values to read.
                 if (cache.left) {

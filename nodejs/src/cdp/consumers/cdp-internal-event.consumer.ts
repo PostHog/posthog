@@ -74,7 +74,7 @@ export class CdpInternalEventsConsumer extends CdpConsumerBase {
 
         const ownSlackMessages = await this.findOwnSlackMessages(invocationGlobals)
 
-        const [hogInvocations, hogflowInvocations] = await this.buildAllOrRelease([
+        const [hogBuild, hogflowBuild] = await this.buildAllOrRelease([
             this.hogFunctionPipeline.buildInvocationsWithRelease(invocationGlobals, {
                 hogTypes: this.hogTypes,
                 filterFn: (fn) => getInternalEventFilterEventIds(fn.filters) !== null,
@@ -90,6 +90,8 @@ export class CdpInternalEventsConsumer extends CdpConsumerBase {
             }),
         ])
 
+        const hogInvocations = hogBuild.invocations
+        const hogflowInvocations = hogflowBuild.invocations
         const invocationsToBeQueued = [...hogInvocations, ...hogflowInvocations]
 
         // Emit a `running` lifecycle row per freshly-created invocation so the runs UI shows these as

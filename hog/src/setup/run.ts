@@ -86,10 +86,10 @@ const SKILL_WORDS: Partial<Record<ProductId, string>> = {
     experiments: 'experiment',
     surveys: 'survey',
     'error-tracking': 'error',
-    'llm-analytics': 'llm',
+    'ai-observability': 'llm',
     logs: 'log',
     'web-analytics': 'web-analytics',
-    'data-warehouse': 'warehouse',
+    warehouse: 'warehouse',
 }
 const MAX_OTHER_PRODUCTS = 5
 
