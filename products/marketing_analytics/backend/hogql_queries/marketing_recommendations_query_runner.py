@@ -1124,7 +1124,7 @@ class MarketingAnalyticsRecommendationsQueryRunner(
                 NegativeKeyword(campaign_id=row[0], ad_group_id=row[1] or None, text=row[2], match_type=row[3])
                 for row in self._select(
                     f"""
-                    SELECT toString(campaign_id), {ad_group}, lower(trim({prefix}_keyword_text)),
+                    SELECT DISTINCT toString(campaign_id), {ad_group}, lower(trim({prefix}_keyword_text)),
                         toString({prefix}_keyword_match_type)
                     FROM {{table}}
                     WHERE lower(toString({prefix}_negative)) IN ('true', '1')
@@ -1134,8 +1134,10 @@ class MarketingAnalyticsRecommendationsQueryRunner(
                 )
             )
         keyword_table = source.keywordTable
-        if not negatives or not keyword_table or not self._readable(keyword_table):
+        if not negatives:
             return (), ()
+        if not keyword_table or not self._readable(keyword_table):
+            return (), tuple(negatives)
         rows = self._select(
             """
             SELECT DISTINCT toString(campaign_id), toString(ad_group_id), lower(trim(ad_group_criterion_keyword_text)),

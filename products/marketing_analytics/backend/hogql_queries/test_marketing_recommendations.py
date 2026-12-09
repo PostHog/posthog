@@ -1,3 +1,4 @@
+import random
 from dataclasses import replace
 
 from django.test import SimpleTestCase
@@ -29,6 +30,8 @@ from products.marketing_analytics.backend.hogql_queries.marketing_recommendation
     RecommendationInputs,
     SearchTermStats,
     TermKeywordStats,
+    _CampaignNegatives,
+    _negative_blocks,
     apply_resolutions,
     brands_from_site_urls,
     dedupe_account_agnostic_rules,
@@ -925,6 +928,15 @@ class TestMarketingRecommendations(SimpleTestCase):
             ("single_word_that_converts", "funnel", None),
             ("single_word_ranking_on_a_landing_page", "funnel", None, "https://example.com/replay"),
             ("ranks_on_a_landing_page_of_the_ads", "funnel spy", "Replay", "https://www.example.com/replay/"),
+            (
+                "ten_words_fit_a_keyword",
+                "funnel spy a b c d e f g h",
+                "Replay",
+                "https://example.com/replay",
+            ),
+            ("more_words_than_a_keyword_takes", "funnel spy a b c d e f g h i", None, "https://example.com/replay"),
+            ("eighty_characters_fit_a_keyword", "funnel spy " + "x" * 69, "Replay", "https://example.com/replay"),
+            ("more_characters_than_a_keyword_takes", "funnel spy " + "x" * 70, None, "https://example.com/replay"),
             ("landing_page_of_a_paused_campaign", "funnel spy", None, "https://example.com/replay", None, "PAUSED"),
             (
                 "landing_page_of_a_campaign_up_for_review",
@@ -1052,6 +1064,51 @@ class TestMarketingRecommendations(SimpleTestCase):
             "Replay",
             'It is a variant of the search "llm tracking", which converts at or below its CPA benchmark.',
         )
+
+    @parameterized.expand(
+        [
+            ("broad_negative_of_the_campaign", "c1", None, "tool", "BROAD", False),
+            ("broad_negative_in_another_order", "c1", None, "tool funnel", "BROAD", False),
+            ("broad_negative_with_a_missing_word", "c1", None, "tool pricing", "BROAD", True),
+            ("phrase_negative_of_the_campaign", "c1", None, "tracking tool", "PHRASE", False),
+            ("exact_negative_of_the_whole_search", "c1", None, "funnel tracking tool", "EXACT", False),
+            ("exact_negative_of_a_shorter_search", "c1", None, "tracking tool", "EXACT", True),
+            ("negative_of_another_campaign", "c2", None, "tool", "BROAD", True),
+            ("negative_of_one_ad_group", "c1", "ag1", "tool", "BROAD", True),
+        ]
+    )
+    def test_keyword_gap_skips_searches_the_campaign_negatives_block(
+        self,
+        _name: str,
+        campaign_id: str,
+        ad_group_id: str | None,
+        negative: str,
+        match_type: str,
+        expected: bool,
+    ) -> None:
+        terms = (_term("funnel tracking", "c1", cost=100, conversions=10),)
+        organic = (OrganicQueryStats(query="funnel tracking tool", clicks=1, impressions=5000, position=25),)
+        negatives = (
+            NegativeKeyword(campaign_id=campaign_id, ad_group_id=ad_group_id, text=negative, match_type=match_type),
+        )
+
+        recs = recommend(replace(_inputs((_campaign(),), terms, organic), negative_keywords=negatives))
+
+        assert any(rec.rule == "keyword_gap" for rec in recs) == expected
+
+    def test_campaign_negatives_block_what_checking_each_negative_blocks(self) -> None:
+        rng = random.Random(0)
+        words = ["tool", "funnel", "tracking", "pricing", "free"]
+        for _ in range(500):
+            negatives = [
+                (tuple(rng.sample(words, rng.randint(1, 4))), rng.choice(["BROAD", "PHRASE", "EXACT"]))
+                for _ in range(rng.randint(0, 30))
+            ]
+            search = tuple(rng.choices(words, k=rng.randint(1, 5)))
+
+            assert _CampaignNegatives(negatives).blocks(search) == any(
+                _negative_blocks(blocking, match_type, search) for blocking, match_type in negatives
+            ), (negatives, search)
 
     @parameterized.expand(
         [

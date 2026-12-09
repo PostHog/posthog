@@ -3,7 +3,8 @@ import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from difflib import SequenceMatcher
-from itertools import groupby
+from itertools import combinations, groupby
+from math import comb
 from typing import Literal
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 
@@ -1271,6 +1272,8 @@ class _Recommender:
         return recommendations
 
     def _blocked_keywords(self) -> list[MarketingAnalyticsRecommendation]:
+        if not self.inputs.active_keywords:
+            return []
         # Every match type needs all of a negative's words in the keyword, so indexing by first word skips none.
         negatives: dict[str, dict[str, list[tuple[int, NegativeKeyword, tuple[str, ...]]]]] = defaultdict(
             lambda: defaultdict(list)
@@ -2085,8 +2088,24 @@ class _Recommender:
             variants_by_stems[search.stems].append(search)
         converting_stems: set[str] = set().union(*variants_by_stems)
         keyword_variants = {_close_variant_key(keyword) for keyword in self.keywords}
+        # Ad group negatives are skipped: landing campaigns carry no ad group id, and variants let the user pick one.
+        negatives_by_campaign: dict[str, list[tuple[tuple[str, ...], str]]] = defaultdict(list)
+        for negative in self.inputs.negative_keywords:
+            if (
+                negative.ad_group_id is None
+                and negative.campaign_id in self.campaigns
+                and _fits_keyword(negative.text)
+                and (blocking := _match_words(negative.text))
+            ):
+                negatives_by_campaign[negative.campaign_id].append((blocking, negative.match_type))
+        campaign_negatives = {
+            campaign_id: _CampaignNegatives(negatives) for campaign_id, negatives in negatives_by_campaign.items()
+        }
         recommendations = []
         for query in self.organic.values():
+            # The suggestion adds the search as a keyword, which Google Ads would refuse.
+            if not _fits_keyword(query.query):
+                continue
             if (
                 query.query in self.terms
                 or _close_variant_key(query.query) in keyword_variants
@@ -2126,6 +2145,12 @@ class _Recommender:
                     f'It is a variant of the search "{proof.term}", which converts at or below its CPA benchmark.'
                 )
                 ad_group = "an ad group of the campaign"
+            if (
+                campaign
+                and (negatives := campaign_negatives.get(campaign.id))
+                and negatives.blocks(_match_words(query.query))
+            ):
+                continue
             if has_search:
                 steps: tuple[Step, ...] = (
                     self._open_campaign(
@@ -2816,6 +2841,57 @@ def _negative_blocks(blocking: tuple[str, ...], match_type: str, words: tuple[st
     if match_type == "PHRASE":
         return any(words[i : i + len(blocking)] == blocking for i in range(len(words) - len(blocking) + 1))
     return set(blocking) <= set(words)
+
+
+# Google Ads rejects a keyword or negative keyword with more words or characters than these.
+KEYWORD_MAX_WORDS = 10
+KEYWORD_MAX_CHARACTERS = 80
+
+
+class _CampaignNegatives:
+    # Indexed so the cost per search does not grow with the number of negatives, which a synced table sets.
+    def __init__(self, negatives: Iterable[tuple[tuple[str, ...], str]]) -> None:
+        self.exact: set[tuple[str, ...]] = set()
+        self.phrase: set[tuple[str, ...]] = set()
+        self.phrase_lengths: set[int] = set()
+        self.broad: set[frozenset[str]] = set()
+        for blocking, match_type in negatives:
+            if match_type == "EXACT":
+                self.exact.add(blocking)
+            elif match_type == "PHRASE":
+                self.phrase.add(blocking)
+                self.phrase_lengths.add(len(blocking))
+            else:
+                self.broad.add(frozenset(blocking))
+        self.broad_size = max((len(words) for words in self.broad), default=0)
+        # A broad negative blocks only a search that holds all its words, so filing it under its rarest word is enough.
+        frequency = Counter(word for negative in self.broad for word in negative)
+        self.broad_by_rarest_word: dict[str, list[frozenset[str]]] = defaultdict(list)
+        for negative in self.broad:
+            self.broad_by_rarest_word[min(negative, key=lambda word: (frequency[word], word))].append(negative)
+
+    def blocks(self, words: tuple[str, ...]) -> bool:
+        if words in self.exact:
+            return True
+        if any(
+            words[i : i + length] in self.phrase
+            for length in self.phrase_lengths
+            if length <= len(words)
+            for i in range(len(words) - length + 1)
+        ):
+            return True
+        # Negatives sharing common words can fill a word's list, and a search has up to 1,023 word subsets, as
+        # searches fit a keyword. Either way finds the same negatives, so the cheaper one runs.
+        distinct = set(words)
+        candidates = [self.broad_by_rarest_word.get(word, ()) for word in distinct]
+        sizes = range(1, min(self.broad_size, len(distinct)) + 1)
+        if sum(len(negatives) for negatives in candidates) <= sum(comb(len(distinct), size) for size in sizes):
+            return any(negative <= distinct for negatives in candidates for negative in negatives)
+        return any(frozenset(subset) in self.broad for size in sizes for subset in combinations(distinct, size))
+
+
+def _fits_keyword(text: str) -> bool:
+    return len(text) <= KEYWORD_MAX_CHARACTERS and len(_match_words(text)) <= KEYWORD_MAX_WORDS
 
 
 def _match_words(text: str) -> tuple[str, ...]:
