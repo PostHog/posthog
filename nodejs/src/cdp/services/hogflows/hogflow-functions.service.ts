@@ -189,13 +189,16 @@ export class HogFlowFunctionsService {
     async execute(
         invocation: CyclotronJobInvocationHogFunction
     ): Promise<CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>> {
-        return this.hogFunctionExecutor.execute(invocation)
+        return this.hogFunctionExecutor.execute(invocation, { admissionStage: 'hog_flow_dispatch' })
     }
 
     async executeWithAsyncFunctions(
         invocation: CyclotronJobInvocationHogFunction,
         hogExecutorOptions?: HogExecutorExecuteAsyncOptions
     ): Promise<CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>> {
-        return this.hogFunctionExecutor.executeWithAsyncFunctions(invocation, hogExecutorOptions)
+        return this.hogFunctionExecutor.executeWithAsyncFunctions(invocation, {
+            ...hogExecutorOptions,
+            admissionStage: 'hog_flow_dispatch',
+        })
     }
 }

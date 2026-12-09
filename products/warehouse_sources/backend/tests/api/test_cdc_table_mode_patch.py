@@ -105,6 +105,11 @@ def _make_cdc_source_and_schema(
         "cdc_management_mode": "posthog",
         "cdc_slot_name": "test_slot",
         "cdc_publication_name": "test_pub",
+        "host": "localhost",
+        "port": 5432,
+        "database": "app",
+        "user": "user",
+        "password": "pass",
     }
     source = ExternalDataSource.objects.create(
         team=team,
