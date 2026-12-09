@@ -52,6 +52,14 @@ ORGANIZATION_REQUIRED_ERROR = (
     "account that has organization admin access."
 )
 
+# Keyed without a host so both the US and EU hosts match.
+RATE_LIMITED_ERROR = "429 Client Error: Too Many Requests"
+RATE_LIMITED_MESSAGE = (
+    "Cal.com is rate limiting requests from this API key, so the sync stopped early. The next "
+    "scheduled sync tries again. If it keeps happening, sync fewer Cal.com tables or sync them "
+    "less often."
+)
+
 
 @frozen
 class CalComResumeConfig:

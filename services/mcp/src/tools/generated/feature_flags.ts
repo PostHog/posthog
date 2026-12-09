@@ -391,9 +391,13 @@ const featureFlagGetDefinition = (): ToolBase<
 const FeatureFlagGetVersionSchema = () => {
     const FeatureFlagsVersionsRetrieveParams = orvalSchemas.FeatureFlagsVersionsRetrieveParams()
     return z.preprocess(
-        normalizeParamAliases({ id: ['flagId', 'flag_id', 'feature_flag_id', 'featureFlagId'] }),
+        normalizeParamAliases({
+            id: ['flagId', 'flag_id', 'feature_flag_id', 'featureFlagId'],
+            version_number: ['version'],
+        }),
         FeatureFlagsVersionsRetrieveParams.omit({ project_id: true }).extend({
             id: z.preprocess(castStringToInt, FeatureFlagsVersionsRetrieveParams.shape['id']),
+            version_number: z.preprocess(castStringToInt, FeatureFlagsVersionsRetrieveParams.shape['version_number']),
         })
     )
 }

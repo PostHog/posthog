@@ -47,3 +47,13 @@ export function rankingsChart(rankings: AEOPromptSetRankingsApi): RankingsChart 
         hasData: series.some(({ data }) => data.some(Number.isFinite)),
     }
 }
+
+/** The note under the Brands table when it leaves out competitors, or undefined when it shows them all. */
+export function competitorsShownNote(
+    rankings: Pick<AEOPromptSetRankingsApi, 'brands' | 'competitors_total'>
+): string | undefined {
+    const shown = rankings.brands.filter((brand) => !brand.is_target).length
+    return shown < rankings.competitors_total
+        ? `Showing your ${shown} most visible competitors of ${rankings.competitors_total}.`
+        : undefined
+}

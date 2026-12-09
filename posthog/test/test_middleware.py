@@ -50,6 +50,7 @@ from posthog.api.test.test_team import create_team
 from posthog.clickhouse.query_tagging import get_query_tags
 from posthog.client_build_middleware import ClientBuildSkewMiddleware
 from posthog.constants import AvailableFeature
+from posthog.csrf_failure import CSRF_FAILURE_METRIC
 from posthog.ip_restrictions import enforce_ip_restrictions, get_ip_restriction_denial
 from posthog.middleware import (
     ActivityLoggingMiddleware,
@@ -464,6 +465,41 @@ class TestIPRestrictionsMiddleware(APIBaseTest):
             self.assertEqual(self.user.current_organization_id, other.id)
         if method == "delete":
             self.assertFalse(self.user.organization_memberships.filter(organization=self.organization).exists())
+
+
+class TestCsrfOnSessionRequests(APIBaseTest):
+    @parameterized.expand(
+        [
+            ("query_parameter", "query_string", False),
+            ("authorization_header", "header", False),
+            ("another_users_valid_key", "query_string", True),
+        ]
+    )
+    def test_session_post_needs_a_csrf_token_when_it_carries_an_api_key(
+        self, _name: str, source: str, valid_key: bool
+    ) -> None:
+        key = "phx_example"
+        if valid_key:
+            other_user = User.objects.create_and_join(self.organization, "other-key-owner@posthog.com", "password")
+            key = generate_random_token_personal()
+            PersonalAPIKey.objects.create(label="Other user's key", user=other_user, secure_value=hash_key_value(key))
+        client = DjangoClient(enforce_csrf_checks=True)
+        client.force_login(self.user)
+        client.cookies[settings.CSRF_COOKIE_NAME] = "a" * 32
+        metrics_client = MagicMock()
+
+        with patch("posthog.csrf_failure.posthoganalytics.default_client", metrics_client):
+            if source == "query_string":
+                response = client.post(f"/logout?personal_api_key={key}")
+            else:
+                response = client.post("/logout", headers={"Authorization": f"Bearer {key}"})
+
+        assert response.status_code == 403
+        assert b"CSRF verification failed" in response.content
+        metrics_client.metrics.count.assert_called_once_with(
+            CSRF_FAILURE_METRIC, 1, attributes={"reason": "token_missing", "api_key_source": source}
+        )
+        assert client.get("/api/users/@me/").status_code == 200
 
 
 class TestAccessMiddleware(APIBaseTest):
@@ -3295,6 +3331,45 @@ def test_chqueries_middleware_tags_source(user_agent, expected_source):
     assert captured["source"] == expected_source
     assert captured["product"] is None
     assert captured["feature"] is None
+
+
+@parameterized.expand(
+    [
+        ("query_string", "get", "from-query"),
+        ("urlencoded_form", "post_form", "from-form"),
+        ("multipart_form", "post_multipart", None),
+    ]
+)
+def test_chqueries_middleware_reads_client_query_id_without_parsing_multipart(
+    _name: str, kind: str, expected_client_query_id: str | None
+) -> None:
+    from django.test import RequestFactory
+
+    from posthog.clickhouse.query_tagging import reset_query_tags
+    from posthog.middleware import CHQueries
+
+    reset_query_tags()
+    factory = RequestFactory()
+    path = "/api/projects/@current/query/"
+    if kind == "get":
+        request = factory.get(path, {"client_query_id": "from-query"})
+    elif kind == "post_form":
+        request = factory.post(path, "client_query_id=from-form", content_type="application/x-www-form-urlencoded")
+    else:
+        request = factory.post(path, {"client_query_id": "from-multipart"})
+    request.user = MagicMock(pk=1, is_authenticated=False)
+    request.session = MagicMock(session_key="abc123")
+
+    captured: dict[str, Any] = {}
+
+    def get_response(req: HttpRequest) -> HttpResponse:
+        captured["client_query_id"] = get_query_tags().client_query_id
+        captured["body_readable"] = bool(req.body) or req.method == "GET"
+        return HttpResponse("ok")
+
+    CHQueries(get_response)(request)
+
+    assert captured == {"client_query_id": expected_client_query_id, "body_readable": True}
 
 
 def _http_request_id_probe(request: HttpRequest) -> HttpResponse:

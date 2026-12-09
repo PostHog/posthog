@@ -9,7 +9,9 @@ from django.core.cache import cache
 
 import structlog
 from prometheus_client import Counter
+from rest_framework.request import Request
 from rest_framework.throttling import SimpleRateThrottle
+from rest_framework.views import APIView
 
 from posthog.auth import (
     JwtAuthentication,
@@ -22,8 +24,6 @@ from posthog.models import Organization
 from posthog.models.utils import hash_key_value
 from posthog.otel_metrics import OtelInstrumentFactory
 from posthog.rate_limit import PersonalApiKeyRateThrottle, is_rate_limit_enabled, team_is_allowed_to_bypass_throttle
-
-from products.session_replay.backend.facade.contracts import RateLimitedRequest, RateLimitedView
 
 OTEL_PLAYBACK = OtelInstrumentFactory("session-replay-playback")
 logger = structlog.get_logger(__name__)
@@ -41,7 +41,7 @@ def count_session_recording_throttled(location: str, auth_type: str) -> None:
     OTEL_PLAYBACK.record_counter_twin(SESSION_RECORDING_THROTTLED, 1, {"location": location, "auth_type": auth_type})
 
 
-def request_auth_type(request: RateLimitedRequest) -> str:
+def request_auth_type(request: Request) -> str:
     authenticator = getattr(request, "successful_authenticator", None)
     if isinstance(authenticator, PersonalAPIKeyAuthentication):
         return "personal_api_key"
@@ -174,7 +174,7 @@ class ListingSustainedRateThrottle(_TierAwareReplayThrottle):
         return listing_rates()
 
 
-def get_replay_listing_throttle_error(request: RateLimitedRequest, view: RateLimitedView) -> str | None:
+def get_replay_listing_throttle_error(request: Request, view: APIView) -> str | None:
     """Return a client-facing error when replay listing throttles would block this request."""
     auth_type = request_auth_type(request)
     for throttle_cls in (ListingBurstRateThrottle, ListingSustainedRateThrottle):

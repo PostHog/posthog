@@ -15,6 +15,7 @@ from rest_framework import status
 
 from posthog.schema import EventsQuery
 
+from posthog.api.personal_api_key import roll_personal_api_key_and_notify
 from posthog.auth import PersonalAPIKeyAuthentication
 from posthog.constants import AvailableFeature
 from posthog.helpers.dev_api_key import get_local_dev_api_key_value
@@ -24,6 +25,7 @@ from posthog.models.oauth import OAuthAccessToken, OAuthApplication, OAuthRefres
 from posthog.models.organization import Organization
 from posthog.models.organization_ip_restrictions import OrganizationIPRestrictions
 from posthog.models.personal_api_key import LEGACY_PERSONAL_API_KEY_SALT, PersonalAPIKey, max_personal_api_keys_for_user
+from posthog.models.project import Project
 from posthog.models.team.team import Team
 from posthog.models.user import User
 from posthog.models.utils import SHA256_HASH_PREFIX, generate_random_token_personal, hash_key_value, mask_key_value
@@ -637,6 +639,24 @@ class TestPersonalAPIKeysAPI(APIBaseTest):
         key.refresh_from_db()
         assert key.expires_at == expected_expires_at
         assert (key.secure_value == original_secure_value) == (expected_status == 400)
+
+    @parameterized.expand([("owner_narrows_the_scopes", False), ("owner_rolls_the_key", True)])
+    def test_roll_and_notify_reads_the_key_again_under_lock(self, _name: str, owner_rolls: bool) -> None:
+        key = PersonalAPIKey.objects.create(
+            user=self.user, label="Leaked", secure_value=hash_key_value(generate_random_token_personal()), scopes=["*"]
+        )
+        stale = PersonalAPIKey.objects.get(pk=key.pk)
+        since = timezone.now()
+        PersonalAPIKey.objects.filter(pk=key.pk).update(
+            scopes=["insight:read"], last_rolled_at=since if owner_rolls else None
+        )
+
+        rolled = roll_personal_api_key_and_notify(stale, "", notify=False, skip_if_rolled_since=since)
+
+        current = PersonalAPIKey.objects.get(pk=key.pk)
+        assert rolled is not owner_rolls
+        assert current.scopes == ["insight:read"]
+        assert (current.secure_value != key.secure_value) is not owner_rolls
 
 
 class TestPersonalAPIKeysAPIValidation(APIBaseTest):
@@ -1330,14 +1350,24 @@ class TestPersonalAPIKeysWithOrganizationScopeAPIAuthentication(PersonalAPIKeysB
         response = self._do_request(f"/api/projects/{self.team.id}/events/")
         assert response.status_code == status.HTTP_200_OK, response.json()
 
-    @parameterized.expand([("/api/projects/@current/",), ("/api/environments/@current/",)])
-    def test_denies_current_lookup_when_current_project_is_outside_the_scoped_org(self, url: str):
+    @parameterized.expand(
+        [
+            ("projects", "/api/projects/@current/", False),
+            ("environments", "/api/environments/@current/", False),
+            ("projects_with_only_the_project_in_scope", "/api/projects/@current/", True),
+        ]
+    )
+    def test_denies_current_lookup_when_current_project_is_outside_the_scoped_org(
+        self, _name: str, url: str, move_project_into_scope: bool
+    ):
         # A project transfer between organizations leaves `current_team` pointing at the moved
         # project while `current_organization` still names the old one. The `@current` lookup must
         # still scope to the key's organizations, not to that stale pair.
         self.user.current_team = self.other_team
         self.user.current_organization = self.organization
         self.user.save()
+        if move_project_into_scope:
+            Project.objects.filter(id=self.other_team.project_id).update(organization=self.organization)
 
         response = self._do_request(url)
 
@@ -1367,8 +1397,10 @@ class TestPersonalAPIKeysWithTeamScopeAPIAuthentication(PersonalAPIKeysBaseTest)
     def test_denies_access_to_org_resources(self):
         response = self._do_request(f"/api/organizations/{self.organization.id}/projects")
         assert response.status_code == status.HTTP_403_FORBIDDEN, response.json()
+        assert response.json()["extra"] == {"reason": "organization_access_required"}
         response = self._do_request(f"/api/organizations/{self.organization.id}")
         assert response.status_code == status.HTTP_403_FORBIDDEN, response.json()
+        assert response.json()["extra"] == {"reason": "organization_access_required"}
 
     def test_denies_access_to_non_scoped_org_and_team(self):
         response = self._do_request(f"/api/organizations/{self.other_organization.id}")

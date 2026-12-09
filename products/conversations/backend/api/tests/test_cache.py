@@ -52,11 +52,11 @@ class TestCacheKeyGeneration(SimpleTestCase):
 
     def test_tickets_cache_key_without_status(self):
         key = get_tickets_cache_key(team_id=1, widget_session_id="session-123")
-        assert key == "conversations:tickets:1:session-123:all"
+        assert key == "conversations:tickets2:1:session-123:all"
 
     def test_tickets_cache_key_with_status(self):
         key = get_tickets_cache_key(team_id=1, widget_session_id="session-123", status="open")
-        assert key == "conversations:tickets:1:session-123:open"
+        assert key == "conversations:tickets2:1:session-123:open"
 
     def test_unread_count_cache_key(self):
         key = get_unread_count_cache_key(team_id=42)
