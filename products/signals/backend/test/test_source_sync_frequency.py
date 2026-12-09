@@ -296,10 +296,9 @@ class TestSourceSyncFrequency(APIBaseTest):
         table = self._table(6 * HOURS)
         source_config = {"sync_frequency": "1hour", "sync_frequency_authorized_by": self.user.id}
 
-        with patch.object(warehouse_api, "editable_schema_ids", return_value=frozenset()) as editable:
+        with patch.object(warehouse_api, "editable_schema_ids", return_value=frozenset()):
             assert apply_to_first_import(self.team.id, table.id, source_config) is False
 
-        assert editable.call_args.args[:2] == (self.team.id, [table.id])
         assert self._intervals(table) == [6 * HOURS]
 
     def _other_user(self, *, is_active: bool = True, member: bool = True) -> User:

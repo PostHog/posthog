@@ -385,6 +385,12 @@ class SourceFilterRunStatusSerializer(serializers.Serializer):
     )
 
 
+def _refuse_server_owned_config_keys(attrs: dict) -> None:
+    for written_keys in (attrs.get("config"), attrs.get("config_set"), attrs.get("config_remove")):
+        if isinstance(written_keys, dict | list) and SYNC_FREQUENCY_AUTHORIZED_BY_KEY in written_keys:
+            raise serializers.ValidationError({"config": f"{SYNC_FREQUENCY_AUTHORIZED_BY_KEY} is set by PostHog"})
+
+
 class SignalSourceConfigSerializer(serializers.ModelSerializer):
     status = serializers.SerializerMethodField(
         help_text=(
@@ -514,9 +520,7 @@ class SignalSourceConfigSerializer(serializers.ModelSerializer):
         source_product = attrs.get("source_product", getattr(self.instance, "source_product", None))
         source_type = attrs.get("source_type", getattr(self.instance, "source_type", None))
         enabled = attrs.get("enabled", getattr(self.instance, "enabled", False))
-        for written_keys in (attrs.get("config"), attrs.get("config_set"), attrs.get("config_remove")):
-            if isinstance(written_keys, dict | list) and SYNC_FREQUENCY_AUTHORIZED_BY_KEY in written_keys:
-                raise serializers.ValidationError({"config": f"{SYNC_FREQUENCY_AUTHORIZED_BY_KEY} is set by PostHog"})
+        _refuse_server_owned_config_keys(attrs)
         if "config_set" in attrs or "config_remove" in attrs:
             if self.instance is None:
                 raise serializers.ValidationError("config_set and config_remove are only supported on update.")

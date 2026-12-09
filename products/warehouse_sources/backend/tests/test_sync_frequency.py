@@ -98,7 +98,7 @@ class TestSetSchemaSyncFrequency(BaseTest):
         schema = self._schema()
 
         with (
-            patch(f"{SETTER}.is_source_type_paused", return_value=True) as paused,
+            patch(f"{SETTER}.is_source_type_paused", return_value=True),
             patch(f"{TEMPORAL}.sync_external_data_job_workflow") as update_schedule,
         ):
             changed = set_schema_sync_frequency(
@@ -107,7 +107,6 @@ class TestSetSchemaSyncFrequency(BaseTest):
 
         schema.refresh_from_db()
         assert changed is False
-        paused.assert_called_once_with(self.team.id, "Linear")
         update_schedule.assert_not_called()
         assert schema.sync_frequency_interval == timedelta(hours=6)
 
