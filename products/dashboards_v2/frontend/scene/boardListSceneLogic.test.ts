@@ -92,6 +92,17 @@ describe('boardListSceneLogic', () => {
         }
     )
 
+    it('sends one delete when the board is deleted twice in a row', async () => {
+        await mountAt(urls.dashboardsV2())
+        logic.actions.deleteBoard(summary('1'))
+        logic.actions.deleteBoard(summary('1'))
+
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(deleted).toEqual(['1'])
+        expect(logic.values.boards.map((board) => board.uid)).toEqual(['2'])
+    })
+
     it('loads the next page from the loaded length and skips boards already shown', async () => {
         // A board deleted elsewhere shifted the next page up by one, so it repeats board 1.
         pages = { '0': [3, [summary('2'), summary('1')]], '2': [3, [summary('1'), summary('3')]] }

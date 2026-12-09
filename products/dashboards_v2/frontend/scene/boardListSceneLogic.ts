@@ -393,12 +393,21 @@ export const boardListSceneLogic = kea<boardListSceneLogicType>([
     })),
 ])
 
+const deletesInFlight = new Set<string>()
+
+// Resolves false only when the delete failed, so a repeat click while one is in flight does not bring the row back.
 export async function deleteBoardWithUndo(board: DeletableBoard): Promise<boolean> {
+    if (deletesInFlight.has(board.uid)) {
+        return true
+    }
+    deletesInFlight.add(board.uid)
     try {
         await dashboardV2BoardsDestroy(projectId(), board.uid)
     } catch {
         lemonToast.error(`Could not delete "${board.title}"`, { capturedMessage: 'Could not delete dashboard' })
         return false
+    } finally {
+        deletesInFlight.delete(board.uid)
     }
     if (boardListSceneLogic.isMounted()) {
         boardListSceneLogic.actions.removeBoard(board.uid)
