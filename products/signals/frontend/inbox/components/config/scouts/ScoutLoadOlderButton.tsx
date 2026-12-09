@@ -12,11 +12,24 @@ const END_LABELS: Record<ScoutHistoryTab, string> = {
 
 /**
  * The control under a scout history tab that loads the next older page. Once a page comes back short
- * there is nothing older, so it says that instead.
+ * there is nothing older, so it says that instead. A tab with nothing older to load shows nothing.
  */
-export function ScoutLoadOlderButton({ skillName, tab }: { skillName: string; tab: ScoutHistoryTab }): JSX.Element {
-    const { olderRuns, olderRunsLoading, olderReports, olderReportsLoading, olderSignals, olderSignalsLoading } =
-        useValues(scoutDetailLogic({ skillName }))
+export function ScoutLoadOlderButton({
+    skillName,
+    tab,
+}: {
+    skillName: string
+    tab: ScoutHistoryTab
+}): JSX.Element | null {
+    const {
+        olderRuns,
+        olderRunsLoading,
+        olderReports,
+        olderReportsLoading,
+        olderSignals,
+        olderSignalsLoading,
+        olderHistoryMayExist,
+    } = useValues(scoutDetailLogic({ skillName }))
     const { loadOlder } = useActions(scoutDetailLogic({ skillName }))
 
     const [pages, loading] =
@@ -26,8 +39,8 @@ export function ScoutLoadOlderButton({ skillName, tab }: { skillName: string; ta
               ? [olderReports, olderReportsLoading]
               : [olderSignals, olderSignalsLoading]
 
-    if (pages.exhausted) {
-        return <span className="text-[11px] text-muted">{END_LABELS[tab]}</span>
+    if (!olderHistoryMayExist[tab]) {
+        return pages.exhausted ? <span className="text-[11px] text-muted">{END_LABELS[tab]}</span> : null
     }
 
     return (
