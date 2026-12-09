@@ -40,6 +40,7 @@ from products.signals.backend.slack_inbox_notifications import (
     _summary_excerpt,
     dispatch_inbox_item_notifications,
     dispatch_reviewer_added_notifications,
+    plan_inbox_item_notifications,
     resolve_suggested_reviewer_user_ids,
 )
 from products.signals.backend.slack_report_threads import report_id_for_slack_thread
@@ -709,6 +710,38 @@ def test_dispatch_skips_a_report_suppressed_while_its_charts_render(org_and_team
         assert dispatch_inbox_item_notifications(str(report.id), team.id) == 0
 
     fake_client.chat_postMessage.assert_not_called()
+
+
+@pytest.mark.django_db
+@override_settings(SIGNALS_SLACK_CHART_CACHE_SIGNING_KEYS=["signing-key"])
+def test_reviewer_added_notification_renders_charts_again_after_access_is_lost(org_and_team):
+    org, team = org_and_team
+    report, _ = _charted_report_on_team_channel(org, team)
+    reviewer = _make_reviewer_user(org, "chart-reviewer@example.com", "chart-reviewer-bot")
+    SignalUserAutonomyConfig.objects.create(
+        user=reviewer,
+        slack_notification_integration=Integration.objects.get(team=team, kind="slack"),
+        slack_notification_channel="CREVIEWER|#inbox",
+    )
+
+    fake_client = MagicMock()
+    render, url = _patched_chart_render(side_effect=[(MagicMock(id=7), b"png"), PermissionError("access revoked")])
+    with (
+        patch("products.signals.backend.slack_inbox_notifications.SlackIntegration") as slack_cls,
+        patch(
+            "products.signals.backend.slack_inbox_notifications.lookup_slack_user_id_by_email",
+            return_value="U_REVIEWER",
+        ),
+        render,
+        url,
+    ):
+        slack_cls.return_value.client = fake_client
+        plan = plan_inbox_item_notifications(str(report.id), team.id, chart_delivery_id="inbox-notification:wf:run")
+        assert plan is not None and plan.chart_blocks
+        assert dispatch_reviewer_added_notifications(str(report.id), team.id, ["chart-reviewer-bot"]) == 1
+
+    reviewer_blocks = fake_client.chat_postMessage.call_args.kwargs["blocks"]
+    assert [block for block in reviewer_blocks if block["type"] == "image"] == []
 
 
 @pytest.mark.django_db

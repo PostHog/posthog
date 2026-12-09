@@ -131,7 +131,7 @@ def _fetch_signals_for_notification(team: Team, report_id: str) -> list[dict]:
     return fetch_signals_for_report_sync(team, report_id, ch_user=ClickHouseUser.SIGNALS, workload=Workload.OFFLINE)
 
 
-def _send_report_inbox_notifications(team_id: int, report_id: str) -> int:
+def _send_report_inbox_notifications(team_id: int, report_id: str, chart_delivery_id: str | None = None) -> int:
     # Guard on status: a deferred wait can outlast the READY state (suppressed/deleted/re-promoted).
     report = SignalReport.objects.filter(id=report_id, team_id=team_id).only("status").first()
     if report is None or report.status != SignalReport.Status.READY:
@@ -182,17 +182,15 @@ def _send_report_inbox_notifications(team_id: int, report_id: str) -> int:
     except Exception:
         logger.exception("inbox notification: support write-back failed", report_id=report_id, team_id=team_id)
 
-    # Checked before the plan because the plan renders the report's charts, and every settle of an
-    # already-notified report still runs this activity for the write-back above. The claim below is
-    # what holds the report to one card; this read only saves the renders.
+    # Saves the renders when a settle of an already-notified report reaches this activity; the claim
+    # below is what holds the report to one card.
     if _inbox_notification_claimed(team_id, report_id):
         logger.info("inbox notification skipped: already notified", report_id=report_id, team_id=team_id)
         return 0
 
-    # Planned before the claim, because rendering the charts can take minutes and must not widen the
-    # window the claim covers. The refresh then rereads the report's eligibility and destinations,
-    # which can change while the charts render.
-    plan = plan_inbox_item_notifications(report_id, team_id)
+    # Rendering can take minutes, so it runs before the claim and the refresh rereads what it may have
+    # outlived: the report's eligibility and its destinations.
+    plan = plan_inbox_item_notifications(report_id, team_id, chart_delivery_id=chart_delivery_id)
     if plan is not None:
         plan = refresh_inbox_item_plan(plan)
     if plan is None:
@@ -224,8 +222,9 @@ def _send_report_inbox_notifications(team_id: int, report_id: str) -> int:
 @temporalio.activity.defn
 @scoped_temporal()
 async def send_report_inbox_notifications_activity(input: InboxNotificationInput) -> int:
+    info = temporalio.activity.info()
     return await database_sync_to_async(_send_report_inbox_notifications, thread_sensitive=False)(
-        input.team_id, input.report_id
+        input.team_id, input.report_id, f"inbox-notification:{info.workflow_id}:{info.workflow_run_id}"
     )
 
 

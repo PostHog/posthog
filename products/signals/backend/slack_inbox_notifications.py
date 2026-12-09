@@ -849,16 +849,13 @@ def _chart_render_user(report: SignalReport) -> User | None:
     return chart_render_member(User.objects.filter(id=user_id).first(), team) if user_id is not None else None
 
 
-def _render_chart_blocks(report: SignalReport) -> list[dict]:
+def _render_chart_blocks(report: SignalReport, delivery_id: str | None = None) -> list[dict]:
     """Chart image blocks for a report's notification, rendered once and shared by every route.
 
-    Best effort: any failure costs the charts, not the post.
+    Best effort: any failure costs the charts, not the post. A `delivery_id` lets a retry of the same
+    send reuse its renders; it must not span sends, because a reused render skips the access check.
     """
-    return build_report_chart_blocks(
-        report,
-        acting_user=lambda: _chart_render_user(report),
-        delivery_id=f"inbox-notification:{report.id}",
-    )
+    return build_report_chart_blocks(report, acting_user=lambda: _chart_render_user(report), delivery_id=delivery_id)
 
 
 def _notifiable_actionability(report: SignalReport) -> dict | None:
@@ -915,7 +912,7 @@ class InboxNotificationPlan:
 
 
 def plan_inbox_item_notifications(
-    report_id: str, team_id: int, *, include_charts: bool = True
+    report_id: str, team_id: int, *, include_charts: bool = True, chart_delivery_id: str | None = None
 ) -> InboxNotificationPlan | None:
     """Resolve where a newly-ready report notifies and render its charts, without posting.
 
@@ -983,7 +980,7 @@ def plan_inbox_item_notifications(
         routes=tuple(routes),
         priority=priority,
         offer_implementation=_should_offer_implementation(report, actionability),
-        chart_blocks=tuple(_render_chart_blocks(report)) if include_charts else (),
+        chart_blocks=tuple(_render_chart_blocks(report, chart_delivery_id)) if include_charts else (),
     )
 
 
