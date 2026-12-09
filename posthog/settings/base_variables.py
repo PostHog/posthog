@@ -90,6 +90,7 @@ DUCKGRES_PG_PORT: int = get_from_env("DUCKGRES_PG_PORT", 5432, type_cast=int)
 # Hogtower - URL and internal secret for the managed warehouse management plane. When
 # HOGTOWER_API_URL is set, control-plane calls go to hogtower's /api/v2 instead of duckgres.
 HOGTOWER_API_URL: str | None = get_from_env("HOGTOWER_API_URL", optional=True)
+HOGTOWER_API_TOKEN_FILE: str | None = get_from_env("HOGTOWER_API_TOKEN_FILE", optional=True)
 HOGTOWER_INTERNAL_SECRET: str | None = get_from_env("HOGTOWER_INTERNAL_SECRET", optional=True)
 # Hoglake's public endpoints, shown to warehouse owners next to their hoglake credentials:
 # the REST catalog URL and hogtower's public OAuth token endpoint the credentials are
