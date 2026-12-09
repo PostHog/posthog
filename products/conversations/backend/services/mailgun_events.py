@@ -27,7 +27,6 @@ from django.utils import timezone
 
 import requests
 import structlog
-import posthoganalytics
 from free_email_domains import whitelist as free_email_domains_list
 from requests import RequestException
 
@@ -104,7 +103,6 @@ _FORWARD_SUBJECT_PREFIX_RE = re.compile(r"^\s*(?:fwd?\s*:\s*)+", re.IGNORECASE)
 MAX_FORWARDED_FROM_LENGTH = 512
 MAX_FORWARDED_HEADER_LINES = 30
 MAX_FORWARDED_EMAIL_CONTEXT_LENGTH = 4_000
-FORWARD_ATTRIBUTION_FLAG = "product-support-forwarded-email-requester"
 MAX_EMAIL_ADDRESS_LENGTH = 254
 MAX_EMAIL_BODY_LENGTH = 50_000
 MAX_ATTACHMENT_SIZE = 10 * 1024 * 1024  # 10 MB per file
@@ -834,32 +832,10 @@ def _forwarded_message(body_plain: str) -> _ForwardedMessage | None:
     )
 
 
-def _forward_attribution_enabled(team: Team) -> bool:
-    # Targeted by project group like the other support flags. The backend SDK only sends the group
-    # properties listed here, and a flag-service failure keeps the forward on the team member.
-    try:
-        return bool(
-            posthoganalytics.feature_enabled(
-                FORWARD_ATTRIBUTION_FLAG,
-                str(team.uuid),
-                groups={"organization": str(team.organization_id), "project": str(team.id)},
-                group_properties={
-                    "organization": {"id": str(team.organization_id)},
-                    "project": {"id": str(team.id), "uuid": str(team.uuid)},
-                },
-                only_evaluate_locally=False,
-                send_feature_flag_events=False,
-            )
-        )
-    except Exception as e:
-        logger.warning("email_inbound_forward_flag_eval_failed", team_id=team.id, error=str(e))
-        return False
-
-
 def _forwarded_original_message(email: ParsedEmail, config: EmailChannel) -> _ForwardedMessage | None:
     """Find the message a team member forwarded, when the forward went only to the team."""
     forwarded = _forwarded_message(email.body_plain)
-    if forwarded is None or not _forward_attribution_enabled(config.team):
+    if forwarded is None:
         return None
     sender = forwarded.sender
     recipients = {recipient.email for recipient in (*email.to_recipients, *email.cc_recipients)}

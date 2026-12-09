@@ -3005,11 +3005,6 @@ class TestEmailInboundForwardedByTeamMember(MailgunWebhookTestMixin, BaseTest):
         self._create_user("sam@example.org")
         self._create_user("ana.forwarding-test@gmail.com")
         self._create_user("ana.forwarding-test@proton.me")
-        flag = patch(
-            "products.conversations.backend.services.mailgun_events.posthoganalytics.feature_enabled", return_value=True
-        )
-        self.feature_enabled = flag.start()
-        self.addCleanup(flag.stop)
 
     def _forward(self, message_id: str, extra: dict[str, str]) -> None:
         post_mailgun(
@@ -3055,15 +3050,6 @@ class TestEmailInboundForwardedByTeamMember(MailgunWebhookTestMixin, BaseTest):
         assert comment.item_context["is_private"] is True
         assert comment.item_context["author_type"] == "support"
         assert comment.created_by == self.user
-
-    @parameterized.expand([("flag_off", False), ("flag_service_down", RuntimeError("unavailable"))])
-    def test_forward_keeps_the_sender_without_the_flag(self, _name: str, flag_result: bool | Exception):
-        self.feature_enabled.side_effect = [flag_result]
-        self._forward("<no-flag@posthog.com>", {})
-
-        ticket = Ticket.objects.get(team=self.team)
-        assert ticket.email_from == self.user.email
-        assert ticket.anonymous_traits == {"name": "Agent", "email": self.user.email}
 
     @parameterized.expand(
         [
