@@ -42,6 +42,7 @@ _CASE_NAMES = (
     "legacy_group_properties",
     "tile_override_replaces_insight_property",
     "request_filters_override",
+    "request_filters_override_without_dashboard",
     "filter_test_accounts_as_string",
     "filter_test_accounts_as_number",
     "cohort_id_as_float",
@@ -104,6 +105,11 @@ class TestInsightQueryMatchesTheQueryRun(APIBaseTest):
                 "query": _hogql(),
                 "dashboard_filters": {"date_from": "-14d"},
                 "params": {"filters_override": json.dumps({"date_from": "-7d", "interval": "week"})},
+            },
+            "request_filters_override_without_dashboard": {
+                "query": _hogql(),
+                "on_dashboard": False,
+                "params": {"filters_override": json.dumps({"date_from": "-7d", "properties": [_OS_MAC]})},
             },
             "filter_test_accounts_as_string": {
                 "query": _hogql(filterTestAccounts="true"),

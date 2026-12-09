@@ -3170,7 +3170,8 @@ class DashboardSerializer(DashboardMetadataSerializer):
             shared_tile_work(
                 team,
                 request_user if isinstance(request_user, User) else None,
-                # Tiles served without results build no cache keys, so their names would be looked up for nothing.
+                # Tiles served without results run no query. A tile plans its query only when dashboard filters or
+                # variables change it, so the tile can return the query it would run.
                 ()
                 if self.context.get("omit_insight_results")
                 else (

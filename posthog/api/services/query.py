@@ -275,7 +275,7 @@ class PlannedQuery:
 
     query_runner: QueryRunner
     upgraded_query: dict
-    # The query the runner runs, inside the display nodes that wrap it. The upgraded query when no filters or
+    # The query the runner runs, inside the wrapper nodes around it. The upgraded query when no filters or
     # variables apply.
     query: dict
     cache_key: str
@@ -319,7 +319,7 @@ def plan_query_dict(
     # Taken before the run, which can change the runner's query.
     planned_query = (
         _with_runner_query(upgraded_query, query_runner.query.model_dump()) or upgraded_query
-        if dashboard_filters or variables_override
+        if query_overrides_apply(dashboard_filters_json, variables_override_json)
         else upgraded_query
     )
     # run() applies the user before it builds the key. Some runners are built without the user, so apply it here too.
@@ -331,6 +331,11 @@ def plan_query_dict(
         query=planned_query,
         cache_key=query_runner.plan_cache_key(),
     )
+
+
+def query_overrides_apply(dashboard_filters_json: Optional[dict], variables_override_json: Optional[dict]) -> bool:
+    """Whether `process_query_dict` changes a query with these overrides. Empty overrides parse to None."""
+    return bool(dashboard_filters_json) or bool(variables_override_json)
 
 
 def _with_runner_query(query: dict, runner_query: dict) -> Optional[dict]:

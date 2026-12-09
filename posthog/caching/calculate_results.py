@@ -14,6 +14,7 @@ from posthog.api.services.query import (
     RawCachedQueryResponse,
     plan_query_dict,
     process_query_dict,
+    query_overrides_apply,
     run_planned_query,
 )
 from posthog.clickhouse.query_tagging import get_team_query_tags, tag_queries
@@ -147,6 +148,27 @@ def plan_query_based_insight(
         user_access_control=user_access_control,
         allow_raw_results=allow_raw_results,
     )
+
+
+def insight_runs_its_saved_query(
+    insight: Insight,
+    *,
+    dashboard: AppliedDashboard | None,
+    filters_override: Optional[dict],
+    variables_override: Optional[dict],
+    tile_filters_override: Optional[dict],
+) -> bool:
+    """Whether `plan_query_based_insight` plans the insight's upgraded query unchanged for these arguments. The caller
+    can then skip building a runner to read the query."""
+    resolved = _resolve_insight_query(
+        insight,
+        dashboard=dashboard,
+        filters_override=filters_override,
+        variables_override=variables_override,
+        tile_filters_override=tile_filters_override,
+        query_override=None,
+    )
+    return not query_overrides_apply(resolved.dashboard_filters, resolved.variables_override)
 
 
 def calculate_for_query_based_insight(

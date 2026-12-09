@@ -1356,8 +1356,21 @@ class InsightSerializer(InsightBasicSerializer):
 
     def effective_query(self, instance: Insight) -> dict[str, Any] | None:
         """The insight's query with the dashboard, tile and request overrides applied: what its result is computed with."""
+        from posthog.caching.calculate_results import insight_runs_its_saved_query
+
         if instance.query is None:
             return None
+        dashboard: Any = self.context.get("dashboard")
+        with upgrade_insight(instance):
+            inputs = self._calculation_inputs(instance, dashboard)
+            if insight_runs_its_saved_query(
+                instance,
+                dashboard=dashboard,
+                filters_override=inputs.filters_override,
+                variables_override=inputs.variables_override,
+                tile_filters_override=inputs.tile_filters_override,
+            ):
+                return upgrade(instance.query)
         planned = self.render_plan(instance)
         return planned.query if planned is not None else upgrade(instance.query)
 
