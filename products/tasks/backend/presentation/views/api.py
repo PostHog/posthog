@@ -5708,13 +5708,15 @@ class SandboxCustomImageViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet)
         description="Create a draft custom image and start its interactive image-builder agent task. "
         "The returned builder_task_id points at the conversation.",
     )
-    def create(self, request, **kwargs):
+    def create(self, request: Request, **kwargs: Any) -> Response:
         if is_sandbox_origin_request(request):
             return _sandbox_run_disabled_response()
         serializer = SandboxCustomImageWriteSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         try:
-            image = tasks_facade.create_sandbox_custom_image(self.team_id, request.user.id, **serializer.validated_data)
+            image = tasks_facade.create_sandbox_custom_image(
+                self.team_id, cast(User, request.user).id, **serializer.validated_data
+            )
         except ValueError as e:
             raise ValidationError(str(e))
         return Response(SandboxCustomImageSerializer(image).data, status=status.HTTP_201_CREATED)
@@ -5748,11 +5750,11 @@ class SandboxCustomImageViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet)
         "ended, a fresh one is started seeded with the stored spec — use this to update an existing image.",
     )
     @action(detail=True, methods=["post"], url_path="builder_task", required_scopes=["task:write"])
-    def builder_task(self, request, pk=None, **kwargs):
+    def builder_task(self, request: Request, pk: str, **kwargs: Any) -> Response:
         if is_sandbox_origin_request(request):
             return _sandbox_run_disabled_response()
         try:
-            image = tasks_facade.ensure_sandbox_custom_image_builder_task(pk, self.team_id, request.user.id)
+            image = tasks_facade.ensure_sandbox_custom_image_builder_task(pk, self.team_id, cast(User, request.user).id)
         except ValueError as e:
             raise ValidationError(str(e))
         if image is None:
@@ -5766,14 +5768,14 @@ class SandboxCustomImageViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet)
         "run the security scan, and on pass build and publish the image.",
     )
     @action(detail=True, methods=["post"], required_scopes=["task:write"])
-    def build(self, request, pk=None, **kwargs):
+    def build(self, request: Request, pk: str, **kwargs: Any) -> Response:
         if is_sandbox_origin_request(request):
             return _sandbox_run_disabled_response()
         serializer = SandboxCustomImageBuildSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         try:
             image = tasks_facade.build_sandbox_custom_image(
-                pk, self.team_id, request.user.id, spec_yaml=serializer.validated_data.get("spec_yaml")
+                pk, self.team_id, cast(User, request.user).id, spec_yaml=serializer.validated_data.get("spec_yaml")
             )
         except ValueError as e:
             raise ValidationError(str(e))

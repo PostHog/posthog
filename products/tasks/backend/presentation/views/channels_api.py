@@ -868,7 +868,7 @@ class TaskThreadMessageViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         description="Task author only: forwards the message into the task's latest live run.",
     )
     @action(detail=True, methods=["post"], url_path="send_to_agent", required_scopes=["task:write"])
-    def send_to_agent(self, request, pk=None, **kwargs):
+    def send_to_agent(self, request: Request, pk: str, **kwargs: Any) -> Response:
         if is_sandbox_origin_request(request):
             raise PermissionDenied(
                 "Task sandboxes cannot send thread messages to the agent. The task author must send it."
