@@ -1,7 +1,8 @@
+import re
 import dataclasses
 from collections.abc import Iterator
 from typing import Any, Optional
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 
 import requests
 from structlog.types import FilteringBoundLogger
@@ -205,6 +206,57 @@ def _list_repository_ids(session: requests.Session, headers: dict[str, str], log
     return repository_ids
 
 
+def _owner_provider(owner: dict[str, Any]) -> str:
+    """Map an owner's ``vcs_type`` (``GithubUser``, ``BitbucketOrganization``) to the provider
+    segment of ``/owner/{provider}/{login}``. Travis defaults the provider to GitHub."""
+    provider = re.sub(r"(User|Organization)$", "", str(owner.get("vcs_type") or "")).lower()
+    return provider or "github"
+
+
+def _list_owners(
+    session: requests.Session, headers: dict[str, str], logger: FilteringBoundLogger
+) -> list[tuple[str, dict[str, Any]]]:
+    """The token's user and every organization it is a member of, as ``(owner_type, owner)``."""
+    owners: list[tuple[str, dict[str, Any]]] = [
+        ("user", _fetch_page(session, _resolve_page_url("/user"), headers, logger))
+    ]
+    for organizations, _ in _iter_collection(
+        session,
+        headers,
+        logger,
+        "/orgs",
+        {"limit": PAGE_SIZE, "sort_by": "id"},
+        "organizations",
+        max_pages=MAX_REPO_PAGES,
+        resource="organizations",
+    ):
+        owners.extend(("organization", organization) for organization in organizations)
+    return owners
+
+
+def _get_owner_rows(
+    config: TravisCIEndpointConfig,
+    endpoint: str,
+    session: requests.Session,
+    headers: dict[str, str],
+    logger: FilteringBoundLogger,
+    resumable_source_manager: ResumableSourceManager[TravisCIResumeConfig],
+) -> Iterator[list[dict[str, Any]]]:
+    for owner_type, owner in _list_owners(session, headers, logger):
+        path = config.path.format(
+            provider=quote(_owner_provider(owner), safe=""), login=quote(str(owner["login"]), safe="")
+        )
+        try:
+            item = _fetch_page(session, _resolve_page_url(path), headers, logger)
+        except requests.HTTPError as error:
+            if not _is_forbidden(error):
+                raise
+            logger.info(f"Travis CI: skipping {endpoint} of {owner_type} {owner['id']}, access denied")
+            resumable_source_manager.safe_point()
+            continue
+        yield [{**_strip_meta(item), "owner_id": owner["id"], "owner_login": owner["login"], "owner_type": owner_type}]
+
+
 def _first_page_params(config: TravisCIEndpointConfig) -> dict[str, Any]:
     if not config.paginated:
         return dict(config.extra_params)
@@ -260,6 +312,11 @@ def get_rows(
     headers = _get_headers(api_token)
     session = make_tracked_session(redact_values=(api_token,), allow_redirects=False)
     watermark = _coerce_watermark(db_incremental_field_last_value) if should_use_incremental_field else None
+
+    if config.fan_out_over_owners:
+        # A handful of requests and no cursor, so a retried attempt starts again from the user.
+        yield from _get_owner_rows(config, endpoint, session, headers, logger, resumable_source_manager)
+        return
 
     resume = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
 

@@ -6646,12 +6646,12 @@ Today (7): `Countries`, `EntityLegalForms`, `Jurisdictions`, `LeiIssuers`, `LeiR
 Diffed against: <https://documenter.gw.postman.com/api/collections/7679680/SVYrrxuU?segregateAuth=true&versionTag=latest>
 
 - [x] `Region Codes (GET /api/v1/regions)` — resolve address region codes to named subdivisions for geographic entity analysis (high)
-- [ ] `Direct Child Relationship(s) (GET /api/v1/lei-records/{id}/direct-child-relationships)` — build direct consolidation hierarchies and identify related entities for counterparty exposure analysis (high)
-- [ ] `Ultimate Child Relationship(s) (GET /api/v1/lei-records/{id}/ultimate-child-relationships)` — connect entities to their ultimate consolidation parents for group exposure and corporate structure analysis (high)
-- [ ] `ISINs (GET /api/v1/lei-records/{id}/isins)` — join legal entities to issued securities and connect issuer identity with investment data (high)
-- [ ] `Direct Parent Reporting Exception(s) (GET /api/v1/lei-records/{id}/direct-parent-reporting-exception)` — distinguish missing parent data from documented reporting exceptions when assessing ownership coverage (medium)
-- [ ] `Ultimate Parent Reporting Exception(s) (GET /api/v1/lei-records/{id}/ultimate-parent-reporting-exception)` — explain missing ultimate parents and measure the completeness of group exposure analysis (medium)
-- [ ] `All LEI Record field modifications (GET /api/v1/lei-records/{id}/field-modifications)` — track changes to entity identity, registration, and relationships instead of retaining only the current state (medium)
+- [ ] `Direct Child Relationship(s) (GET /api/v1/lei-records/{id}/direct-child-relationships)` — build direct consolidation hierarchies and identify related entities for counterparty exposure analysis (high) — Skipped: per-LEI request only, no collection endpoint; a fan-out over ~3.5M LEI records at the documented 60 requests per minute takes weeks per sync.
+- [ ] `Ultimate Child Relationship(s) (GET /api/v1/lei-records/{id}/ultimate-child-relationships)` — connect entities to their ultimate consolidation parents for group exposure and corporate structure analysis (high) — Skipped: per-LEI request only, no collection endpoint; a fan-out over ~3.5M LEI records at the documented 60 requests per minute takes weeks per sync.
+- [ ] `ISINs (GET /api/v1/lei-records/{id}/isins)` — join legal entities to issued securities and connect issuer identity with investment data (high) — Skipped: per-LEI request only, no collection endpoint; a fan-out over ~3.5M LEI records at the documented 60 requests per minute takes weeks per sync.
+- [ ] `Direct Parent Reporting Exception(s) (GET /api/v1/lei-records/{id}/direct-parent-reporting-exception)` — distinguish missing parent data from documented reporting exceptions when assessing ownership coverage (medium) — Skipped: per-LEI request only, no collection endpoint; a fan-out over ~3.5M LEI records at the documented 60 requests per minute takes weeks per sync.
+- [ ] `Ultimate Parent Reporting Exception(s) (GET /api/v1/lei-records/{id}/ultimate-parent-reporting-exception)` — explain missing ultimate parents and measure the completeness of group exposure analysis (medium) — Skipped: per-LEI request only, no collection endpoint; a fan-out over ~3.5M LEI records at the documented 60 requests per minute takes weeks per sync.
+- [ ] `All LEI Record field modifications (GET /api/v1/lei-records/{id}/field-modifications)` — track changes to entity identity, registration, and relationships instead of retaining only the current state (medium) — Skipped: per-LEI request only, no collection endpoint; a fan-out over ~3.5M LEI records at the documented 60 requests per minute takes weeks per sync.
 
 Note: Fetched the vendor-linked Postman collection and enumerated its GET requests, including all nested LEI resources. The current flattening code keeps attributes but drops relationship links and does not fetch related records. Relationship tables can use child collections or the corresponding direct and ultimate parent endpoints, with LEI fan-out and deduplication. Excluded search suggestions, field metadata, and duplicate exports; BIC mappings already occur in LEI attributes.
 
@@ -15233,8 +15233,8 @@ Diffed against: <https://developer.travis-ci.com/>
 - [ ] `scan_results` — security scan findings against build logs (medium) — Skipped: a GET clears the repository's scan-failed status, so a sync would change customer state.
 - [x] `repo/{id}/caches` — cache inventory and size per repo/branch (low)
 - [x] `build/{id}/messages` — build config validation warnings per build (low) — added as `messages`, read from the messages embedded in each request of `/repo/{id}/requests` (messages belong to requests, not builds)
-- [ ] `job/{id}/log` — job log text for failure-pattern analysis (low)
-- [ ] `owner/{login}/allowance` — remaining credit/concurrency allowance snapshot (low)
+- [ ] `job/{id}/log` — job log text for failure-pattern analysis (low) — Skipped: one request per job, and each row is a whole log text of up to several megabytes, not table material.
+- [x] `owner/{login}/allowance` — remaining credit/concurrency allowance snapshot (low) — added as `allowances`, one request per owner (the token's user and each of its organizations)
 
 Note: Travis serves no OpenAPI spec; the resource index on developer.travis-ci.com is the authoritative list and individual resource pages were fetched to confirm paths. Config resources (env_vars, settings, preferences, key_pair, beta_features, broadcasts, lint, custom_images) were excluded.
 

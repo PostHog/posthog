@@ -229,6 +229,59 @@ class TestForbiddenRepositories:
         assert isinstance(result.raised, requests.HTTPError)
 
 
+USER_URL = f"{TRAVIS_CI_BASE_URL}/user"
+
+
+class TestOwnerAllowances:
+    def test_walks_user_and_every_organization_page(self) -> None:
+        orgs_page2 = "/orgs?limit=100&sort_by=id&offset=100"
+        pages: dict[str, dict[str, Any] | ScriptedResponse] = {
+            USER_URL: {"@type": "user", "id": 7, "login": "octo", "vcs_type": "GithubUser"},
+            ORGS_URL: _page(
+                "organizations",
+                [{"id": 7, "login": "Team Space", "vcs_type": "BitbucketOrganization"}],
+                next_path=orgs_page2,
+            ),
+            f"{TRAVIS_CI_BASE_URL}{orgs_page2}": _page("organizations", [{"id": 9, "login": "acme"}]),
+            f"{TRAVIS_CI_BASE_URL}/owner/github/octo/allowance": {
+                "@type": "allowance",
+                "@representation": "standard",
+                "id": 7,
+                "concurrency_limit": 2,
+            },
+            f"{TRAVIS_CI_BASE_URL}/owner/bitbucket/Team%20Space/allowance": {"id": 7, "concurrency_limit": 5},
+            # Travis answers with a placeholder id of 0 when its billing service fails.
+            f"{TRAVIS_CI_BASE_URL}/owner/github/acme/allowance": {"id": 0, "concurrency_limit": 1},
+        }
+        result = _collect(pages, endpoint="allowances")
+
+        assert result.raised is None
+        assert result.rows == [
+            {"id": 7, "concurrency_limit": 2, "owner_id": 7, "owner_login": "octo", "owner_type": "user"},
+            {"id": 7, "concurrency_limit": 5, "owner_id": 7, "owner_login": "Team Space", "owner_type": "organization"},
+            {"id": 0, "concurrency_limit": 1, "owner_id": 9, "owner_login": "acme", "owner_type": "organization"},
+        ]
+        assert result.saved_states == []
+
+    @parameterized.expand([("forbidden_is_skipped", 403, None), ("not_found_fails", 404, requests.HTTPError)])
+    def test_owner_error_handling(self, _name: str, status: int, expected_error: type[Exception] | None) -> None:
+        pages: dict[str, dict[str, Any] | ScriptedResponse] = {
+            USER_URL: {"id": 7, "login": "octo", "vcs_type": "GithubUser"},
+            ORGS_URL: _page("organizations", [{"id": 9, "login": "acme", "vcs_type": "GithubOrganization"}]),
+            f"{TRAVIS_CI_BASE_URL}/owner/github/octo/allowance": ScriptedResponse(
+                status=status, json={"error_type": "insufficient_access"}
+            ),
+            f"{TRAVIS_CI_BASE_URL}/owner/github/acme/allowance": {"id": 9, "concurrency_limit": 1},
+        }
+        result = _collect(pages, endpoint="allowances")
+
+        if expected_error is None:
+            assert result.raised is None
+            assert [(r["owner_type"], r["owner_id"]) for r in result.rows] == [("organization", 9)]
+        else:
+            assert isinstance(result.raised, expected_error)
+
+
 class TestPaginationCursorValidation:
     @parameterized.expand(
         [
@@ -291,6 +344,7 @@ class TestTravisCISourceResponse:
             ("requests", ["id"], "created_at"),
             ("crons", ["id"], "created_at"),
             ("branches", ["repository_id", "name"], None),
+            ("allowances", ["owner_type", "owner_id"], None),
         ]
     )
     def test_source_response_shape(self, endpoint: str, primary_keys: list[str], partition_key: str | None) -> None:

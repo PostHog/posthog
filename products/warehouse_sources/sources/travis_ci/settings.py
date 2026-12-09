@@ -15,6 +15,9 @@ class TravisCIEndpointConfig:
     collection_key: str
     # Iterate every accessible repository and query ``path`` once per repo.
     fan_out_over_repositories: bool = False
+    # Query ``path`` once per owner: the token's user and each organization it belongs to.
+    # ``path`` carries ``{provider}`` and ``{login}`` placeholders, and each response is one object.
+    fan_out_over_owners: bool = False
     # Yield the rows nested under this key of each collection item (e.g. a build's ``jobs``)
     # instead of the items themselves, tagged with the parent item's id as ``parent_id_key``.
     embedded_collection_key: Optional[str] = None
@@ -183,6 +186,18 @@ TRAVIS_CI_ENDPOINTS: dict[str, TravisCIEndpointConfig] = {
         skip_forbidden_repositories=True,
         # Caches carry no id; a cache name is unique within a repository branch.
         primary_keys=["repository_id", "branch", "name"],
+        should_sync_default=False,
+    ),
+    "allowances": TravisCIEndpointConfig(
+        name="allowances",
+        path="/owner/{provider}/{login}/allowance",
+        collection_key="allowance",
+        fan_out_over_owners=True,
+        paginated=False,
+        # The response ``id`` is the owner id, but Travis answers with a placeholder ``id`` of 0
+        # when its billing service fails, so the key uses the owner id that PostHog injects.
+        # User and organization ids come from different tables, so the owner type is in the key.
+        primary_keys=["owner_type", "owner_id"],
         should_sync_default=False,
     ),
 }

@@ -135,6 +135,8 @@ The token can read every repository its owning user has access to; only those re
                     "Full refresh only, walking every accessible repository's caches; repositories where "
                     "the token's user has no push access are skipped"
                 )
+            if endpoint == "allowances":
+                return "Full refresh only, one row for the token's user and one for each organization it belongs to"
             return None
 
         schemas = [
