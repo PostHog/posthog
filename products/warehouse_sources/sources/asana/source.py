@@ -104,6 +104,9 @@ The AI Studio usage tables (`ai_studio_runs`, `ai_studio_seats`) additionally ne
         return {
             "401 Client Error: Unauthorized for url: https://app.asana.com": "Your Asana token is invalid or expired. Please generate a new personal access token and reconnect.",
             "403 Client Error: Forbidden for url: https://app.asana.com": "Your Asana token is missing the required read scopes. Please grant the scopes listed in the connection form and reconnect.",
+            # Asana returns 402 for any endpoint that is gated to premium organizations/workspaces
+            # (e.g. Goals), independent of the token's scopes.
+            "402 Client Error: Payment Required for url: https://app.asana.com": "This table needs an Asana plan that includes the requested feature (for example, Goals requires a paid Asana tier). Upgrade your Asana plan, or turn off the affected table, then resync.",
         }
 
     def get_schemas(

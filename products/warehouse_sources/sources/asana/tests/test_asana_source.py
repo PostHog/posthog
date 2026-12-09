@@ -27,3 +27,16 @@ class TestAsanaSource:
         assert len(network.requests_log) == 1
         assert network.requests_log[0].path == "/api/1.0/users/me"
         assert network.requests_log[0].headers["authorization"] == f"Bearer {self.config.access_token}"
+
+    @pytest.mark.parametrize(
+        "observed_error",
+        [
+            # Asana's documented response for a plan-gated endpoint (e.g. Goals on a non-premium
+            # workspace), regardless of which endpoint or workspace triggered it.
+            "402 Client Error: Payment Required for url: https://app.asana.com/api/1.0/goals?workspace=123&limit=100",
+            "402 Client Error: Payment Required for url: https://app.asana.com/api/1.0/custom_fields",
+        ],
+    )
+    def test_payment_required_is_non_retryable(self, observed_error: str) -> None:
+        non_retryable = self.source.get_non_retryable_errors()
+        assert any(key in observed_error for key in non_retryable)
