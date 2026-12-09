@@ -11,6 +11,8 @@ from django.db import IntegrityError, transaction
 from django.test import override_settings
 from django.utils import timezone
 
+from cryptography.hazmat.primitives.asymmetric import rsa
+from jwt.algorithms import RSAAlgorithm
 from parameterized import parameterized
 from rest_framework import status
 
@@ -738,6 +740,12 @@ class TestWorkloadTrustPolicyRequestAPI(APIBaseTest):
 _CUSTOM_ISSUER = "https://idp.acme.example.com/workloads"
 
 
+_SHORT_RSA_JWK = {
+    **RSAAlgorithm.to_jwk(rsa.generate_private_key(public_exponent=65537, key_size=1024).public_key(), as_dict=True),
+    "kid": "short",
+}
+
+
 def _custom_payload(**overrides: Any) -> dict[str, Any]:
     return {
         "name": "Billing sync",
@@ -782,6 +790,20 @@ class TestCustomIssuerPolicyAPI(APIBaseTest):
         for patcher in patchers:
             patcher.start()
             self.addCleanup(patcher.stop)
+
+    def test_the_activity_log_names_the_changed_conditions_without_their_values(self) -> None:
+        created = self.client.post(self.url, _custom_payload(), format="json").json()
+        conditions = {"https://acme.example.com/env": "staging", "email": "deploy-bot@acme.example.com"}
+
+        with self.captureOnCommitCallbacks(execute=True):
+            self.client.patch(f"{self.url}{created['id']}/", {"conditions": conditions}, format="json")
+
+        update = ActivityLog.objects.get(scope="WorkloadTrustPolicy", item_id=created["id"], activity="updated")
+        change = next(change for change in update.detail["changes"] if change["field"] == "conditions")
+        assert (change["before"], change["after"]) == (
+            {"https://acme.example.com/env": "masked"},
+            {"email": "changed", "https://acme.example.com/env": "changed"},
+        )
 
     def test_admin_trusts_their_own_issuer_by_its_subject(self) -> None:
         response = self.client.post(self.url, _custom_payload(issuer=f"{_CUSTOM_ISSUER}/"), format="json")
@@ -879,6 +901,25 @@ class TestCustomIssuerPolicyAPI(APIBaseTest):
                 {},
                 "conditions",
             ),
+            (
+                "github_subject_with_a_value_that_reads_like_a_claim_name",
+                {
+                    "subject": "repo:acme/deploy:workflow:event_name:ref:refs/heads/main",
+                    "conditions": {"repository_id": "7"},
+                },
+                {},
+                "conditions",
+            ),
+            (
+                "gitlab_job_project_subject_without_the_source_project",
+                {
+                    "subject": "job_project_path:acme/deploy:ref_type:branch:ref:main",
+                    "conditions": {"job_project_id": "42"},
+                },
+                {},
+                "conditions",
+            ),
+            ("issuer_publishes_a_short_rsa_key", {}, {"keys": [_SHORT_RSA_JWK]}, "issuer"),
             ("issuer_publishes_no_keys", {}, {"keys": []}, "issuer"),
         ]
     )
@@ -974,12 +1015,15 @@ class TestCustomIssuerPolicyAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("issuer_refuses_its_own_discovery_document", {"issuer": "https://idp.other.example.com"}, False),
-            ("issuers_key_url_unreachable", {"jwks_uri": f"{_CUSTOM_ISSUER}/new-keys"}, True),
+            ("issuer_refuses_its_own_discovery_document", {"issuer": "https://idp.other.example.com"}, None, False),
+            ("issuers_key_url_unreachable", {"jwks_uri": f"{_CUSTOM_ISSUER}/new-keys"}, None, True),
+            ("issuers_key_url_has_a_server_error", {"jwks_uri": f"{_CUSTOM_ISSUER}/new-keys"}, 503, True),
+            ("issuers_key_url_not_found", {"jwks_uri": f"{_CUSTOM_ISSUER}/new-keys"}, 404, False),
+            ("issuers_key_url_redirects", {"jwks_uri": f"{_CUSTOM_ISSUER}/new-keys"}, 302, False),
         ]
     )
-    def test_a_failed_save_keeps_the_cached_keys_only_when_the_issuer_didnt_answer(
-        self, _name: str, change: dict[str, str], keeps_keys: bool
+    def test_a_failed_save_keeps_the_cached_keys_only_when_a_retry_can_succeed(
+        self, _name: str, change: dict[str, str], key_status: int | None, keeps_keys: bool
     ) -> None:
         self.client.post(self.url, _custom_payload(), format="json")
         cached = _cached_issuer(_CUSTOM_ISSUER)
@@ -987,7 +1031,7 @@ class TestCustomIssuerPolicyAPI(APIBaseTest):
 
         with patch(
             "posthog.api.oauth.client_assertion.fetch_json_document",
-            side_effect=JSONDocumentFetchError("The JWKS endpoint did not return HTTP 200"),
+            side_effect=JSONDocumentFetchError("The JWKS endpoint did not return HTTP 200", status_code=key_status),
         ):
             response = self.client.post(self.url, _custom_payload(subject="app:invoices"), format="json")
 
@@ -997,11 +1041,6 @@ class TestCustomIssuerPolicyAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            (
-                "issuer_read_running",
-                lambda organization_id: [f"{_READ_LOCK_PREFIX}{_CUSTOM_ISSUER}"],
-                "PostHog is reading this issuer's signing keys right now. Wait a minute, then save again.",
-            ),
             (
                 "organization_reads_in_flight",
                 lambda organization_id: [
@@ -1026,6 +1065,25 @@ class TestCustomIssuerPolicyAPI(APIBaseTest):
         assert refused.status_code == status.HTTP_400_BAD_REQUEST, refused.json()
         assert refused.json()["detail"] == message
         assert retried.status_code == status.HTTP_201_CREATED, retried.json()
+
+    @parameterized.expand([("read_ends", 1, status.HTTP_201_CREATED), ("read_outlasts_its_deadlines", None, 400)])
+    def test_a_save_waits_for_a_read_of_the_issuer_someone_else_started(
+        self, _name: str, release_after_waits: int | None, expected_status: int
+    ) -> None:
+        lock = f"{_READ_LOCK_PREFIX}{_CUSTOM_ISSUER}"
+        cache.add(lock, True)
+        waits: list[float] = []
+
+        def wait(seconds: float) -> None:
+            waits.append(seconds)
+            if len(waits) == release_after_waits:
+                cache.delete(lock)
+
+        with patch("posthog.workload_identity.custom_issuer.time.sleep", side_effect=wait):
+            response = self.client.post(self.url, _custom_payload(), format="json")
+
+        assert response.status_code == expected_status, response.json()
+        assert "reading this issuer" not in str(response.json())
 
     @patch("posthog.workload_identity.custom_issuer.SAVE_READS_PER_ORGANIZATION_PER_MINUTE", 1)
     def test_saves_that_read_issuers_are_limited_per_organization_failed_ones_included(self) -> None:
@@ -1142,6 +1200,27 @@ class TestCustomIssuerPolicyAPI(APIBaseTest):
         assert second.status_code == status.HTTP_201_CREATED, second.json()
         assert re_enabled.status_code == status.HTTP_400_BAD_REQUEST, re_enabled.json()
         assert re_enabled.json()["attr"] == "subject"
+
+    def test_the_refresh_checks_the_rollout_once_per_author_however_many_policies_they_made(self) -> None:
+        for number in range(5):
+            WorkloadTrustPolicy.objects.for_team(self.team.id).create(
+                team=self.team,
+                name=f"Service {number}",
+                provider="custom_oidc",
+                issuer=_CUSTOM_ISSUER,
+                subject=f"app:service-{number}",
+                subject_name=f"app:service-{number}",
+                conditions={"https://acme.example.com/env": "production"},
+                scopes=["annotation:write"],
+                created_by=self.user,
+            )
+
+        with patch(
+            "posthog.workload_identity.custom_issuer.posthog_feature_flag_enabled", return_value=False
+        ) as rollout:
+            listed = trusted_custom_issuers()
+
+        assert (listed, rollout.call_count) == ([], 1)
 
     @parameterized.expand([("plan_removed", {"plan": []}), ("rollout_off", {"flag": False})])
     def test_the_refresh_skips_issuers_of_organizations_that_lost_access(self, _name: str, change: dict) -> None:

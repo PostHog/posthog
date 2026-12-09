@@ -10,6 +10,7 @@ Error messages name the document with `what` and never the address a host resolv
 to show to the person who published the URL.
 """
 
+import os
 import json
 import socket
 import threading
@@ -84,7 +85,8 @@ class _FetchDeadline:
 
     def __init__(self, seconds: float) -> None:
         self.expired = False
-        self._sockets: list[socket.socket] = []
+        self._closed = False
+        self._handles: list[socket.socket] = []
         self._lock = threading.Lock()
         self._timer = threading.Timer(seconds, self._expire)
         self._timer.daemon = True
@@ -96,25 +98,37 @@ class _FetchDeadline:
 
     def __exit__(self, *exc_info: object) -> None:
         self._timer.cancel()
+        with self._lock:
+            self._closed = True
+            for handle in self._handles:
+                handle.close()
         _current_deadline.reset(self._token)
 
     def track(self, sock: socket.socket) -> None:
+        """Watch a new TCP connection through a duplicate of its descriptor. Wrapping the connection in TLS, for
+        the document host or for an https:// proxy, detaches `sock`, but the duplicate still names the same
+        connection, and shutting it down ends every read on it, including one inside a TLS handshake."""
+        handle = socket.socket(fileno=os.dup(sock.fileno()))
         with self._lock:
-            self._sockets.append(sock)
+            if self._closed:
+                handle.close()
+                return
+            self._handles.append(handle)
             if self.expired:
-                _shut_down(sock)
+                _shut_down(handle)
 
     def _expire(self) -> None:
         with self._lock:
+            if self._closed:
+                return
             self.expired = True
-            for sock in self._sockets:
-                _shut_down(sock)
+            for handle in self._handles:
+                _shut_down(handle)
 
 
-def _shut_down(sock: socket.socket) -> None:
-    # The plain socket's method, because a TLS socket's own one also tears down TLS state the reading thread uses.
+def _shut_down(handle: socket.socket) -> None:
     with contextlib.suppress(OSError):
-        socket.socket.shutdown(sock, socket.SHUT_RDWR)
+        handle.shutdown(socket.SHUT_RDWR)
 
 
 _current_deadline: ContextVar[_FetchDeadline | None] = ContextVar("json_document_fetch_deadline", default=None)
@@ -135,11 +149,6 @@ class _DeadlineHTTPConnection(HTTPConnection):
 class _DeadlineHTTPSConnection(HTTPSConnection):
     def _new_conn(self) -> socket.socket:
         return _track_new_socket(super()._new_conn())
-
-    def connect(self) -> None:
-        super().connect()
-        # Wrapping in TLS detaches the socket `_new_conn` returned, so the deadline watches its replacement.
-        _track_new_socket(self.sock)
 
 
 class _DeadlineHTTPConnectionPool(urllib3.HTTPConnectionPool):
@@ -189,7 +198,9 @@ def fetch_json_document(
         # `get` returns. A response hook runs first, so the body is never read.
         if response.is_redirect or response.is_permanent_redirect:
             response.close()
-            raise JSONDocumentFetchError(f"{what} endpoint returned a redirect, and redirects are not allowed")
+            raise JSONDocumentFetchError(
+                f"{what} endpoint returned a redirect, and redirects are not allowed", status_code=response.status_code
+            )
 
     try:
         with _FetchDeadline(timeout_seconds * 2) as deadline, pinned_session(url) as session:

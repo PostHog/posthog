@@ -9,6 +9,7 @@ takes a signature check and policy lookups that an untrusted one doesn't, so res
 Every fetch goes through `fetch_json_document`.
 """
 
+import time
 import ipaddress
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -19,6 +20,8 @@ from django.core.cache import cache
 from django.db.models import QuerySet
 
 import structlog
+from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicKey
+from jwt import PyJWKSet
 from prometheus_client import Counter
 
 from posthog.constants import AvailableFeature
@@ -36,6 +39,7 @@ from posthog.security.pinned_requests import SSRFBlockedError
 from posthog.security.url_validation import UNRESOLVED_HOST_REASON
 from posthog.workload_identity.providers import (
     CUSTOM_OIDC,
+    MIN_RSA_KEY_BITS,
     WorkloadProvider,
     custom_oidc_provider,
     get_workload_provider_by_issuer,
@@ -64,6 +68,7 @@ _SAVE_READS_PREFIX = "workload_custom_issuer_save_reads:"
 MAX_ISSUERS_PER_ORGANIZATION = 10
 # A save waits for the issuer's two fetches, so this caps the web workers one organization's saves hold at once.
 SAVE_READS_IN_FLIGHT_PER_ORGANIZATION = 2
+READ_WAIT_POLL_SECONDS = 0.5
 # Outlasts both fetches' deadlines, so a slot a crashed request held frees itself.
 SAVE_READ_SLOT_SECONDS = 60
 _SAVE_READ_SLOT_PREFIX = "workload_custom_issuer_save_read_slot:"
@@ -148,10 +153,16 @@ def _issuer_cache_key(issuer: str) -> str:
 
 
 def _no_answer(error: BaseException) -> bool:
-    """Whether a document fetch failed before the issuer answered, so a retry can succeed. A DNS lookup that
-    timed out or failed counts, unlike one that found no such host. HTTP 410 says the document is gone for good."""
+    """Whether a document fetch failed in a way a retry can fix, so the cached keys stay: no answer, a timeout, a
+    rate limit or a server error. A DNS lookup that timed out or failed counts, unlike one that found no such host.
+    A redirect, a missing document or any other answer from the issuer counts as its answer."""
     if isinstance(error, JSONDocumentFetchError):
-        return error.status_code != HTTPStatus.GONE
+        status = error.status_code
+        return (
+            status is None
+            or status in (HTTPStatus.REQUEST_TIMEOUT, HTTPStatus.TOO_MANY_REQUESTS)
+            or status >= HTTPStatus.INTERNAL_SERVER_ERROR
+        )
     cause = error.__cause__
     return isinstance(cause, SSRFBlockedError) and str(cause) == UNRESOLVED_HOST_REASON and not cause.host_not_found
 
@@ -252,22 +263,43 @@ def custom_issuer_policy_live(team: Team, author: User | None) -> bool:
     ) and custom_issuer_rollout_reaches_author(team, author)
 
 
+class _PolicyOwnerLiveness:
+    """`custom_issuer_policy_live` for a project and a policy author, checked once per pair. The refresh reads the
+    distinct (issuer, project, author) rows instead of every policy, so an organization that makes many policies,
+    or loses the plan feature or the rollout while it has them, adds no work per policy."""
+
+    def __init__(self) -> None:
+        self._answers: dict[tuple[int, int | None], bool] = {}
+
+    def __call__(self, team_id: int, author_id: int | None) -> bool:
+        key = (team_id, author_id)
+        if key not in self._answers:
+            team = (
+                Team.objects.select_related("organization")
+                .only("id", "organization__id", "organization__available_product_features")
+                .get(pk=team_id)
+            )
+            author = User.objects.only("id", "distinct_id", "email").filter(pk=author_id).first() if author_id else None
+            self._answers[key] = custom_issuer_policy_live(team, author)
+        return self._answers[key]
+
+
 def _issuer_is_trusted(issuer: str) -> bool:
     """Whether a live, enabled policy still trusts the issuer, checked before a queued refresh fetches it."""
-    policies = _trusted_policies().filter(issuer=issuer).select_related("team__organization", "created_by")
-    return any(custom_issuer_policy_live(policy.team, policy.created_by) for policy in policies.iterator())
+    live = _PolicyOwnerLiveness()
+    owners = _trusted_policies().filter(issuer=issuer).order_by().values_list("team_id", "created_by_id").distinct()
+    return any(live(team_id, author_id) for team_id, author_id in owners.iterator())
 
 
 def trusted_custom_issuers() -> list[str]:
     """Every issuer an enabled policy trusts whose organization still has the plan feature and the rollout,
     which the refresh reads. An organization that lost either makes PostHog fetch nothing more."""
+    live = _PolicyOwnerLiveness()
     issuers: set[str] = set()
-    # Streamed, because many policies can share an issuer and only the first eligible one per issuer matters.
-    for policy in (
-        _trusted_policies().select_related("team__organization", "created_by").order_by().iterator(chunk_size=500)
-    ):
-        if policy.issuer not in issuers and custom_issuer_policy_live(policy.team, policy.created_by):
-            issuers.add(policy.issuer)
+    owners = _trusted_policies().order_by().values_list("issuer", "team_id", "created_by_id").distinct()
+    for issuer, team_id, author_id in owners.iterator(chunk_size=500):
+        if issuer not in issuers and live(team_id, author_id):
+            issuers.add(issuer)
     return sorted(issuers)
 
 
@@ -300,6 +332,22 @@ def check_issuer_quota(issuer: str, *, organization_id: str, policy_id: str | No
         )
 
 
+def _read_issuer_when_free(issuer: str) -> dict | None:
+    """Read the issuer, first waiting for a read of it that the refresh or another save started. The save doesn't
+    report that read, because it would tell this organization that another one trusts the issuer. A read ends
+    within both fetches' total deadlines, each twice its timeout, so the wait is that long at most."""
+    # Deferred for the same import cycle as in `_read_issuer`.
+    from posthog.api.oauth.client_assertion import JWKS_FETCH_TIMEOUT_SECONDS  # noqa: PLC0415
+
+    waits = int(2 * (DISCOVERY_FETCH_TIMEOUT_SECONDS + JWKS_FETCH_TIMEOUT_SECONDS) / READ_WAIT_POLL_SECONDS)
+    for _ in range(waits + 1):
+        entry = _read_issuer(issuer)
+        if entry is not None:
+            return entry
+        time.sleep(READ_WAIT_POLL_SECONDS)
+    return None
+
+
 def check_custom_issuer(issuer: str, *, organization_id: str, policy_id: str | None = None) -> None:
     """Read the issuer's discovery document and keys now, past the cache. An admin learns about a broken issuer
     when they save the policy rather than when a workload first asks for a token, and a key the issuer removed
@@ -316,15 +364,21 @@ def check_custom_issuer(issuer: str, *, organization_id: str, policy_id: str | N
             raise CustomIssuerError(
                 "Your organization is already checking other issuers. Wait a moment, then save again."
             )
-        entry = _read_issuer(issuer)
+        entry = _read_issuer_when_free(issuer)
     if entry is None:
-        raise CustomIssuerError(
-            "PostHog is reading this issuer's signing keys right now. Wait a minute, then save again."
-        )
+        raise CustomIssuerError("PostHog couldn't check this issuer in time. Wait a minute, then save again.")
     if not entry["jwks"]["keys"]:
         raise CustomIssuerError(
             f"The issuer publishes no signing keys at {url_without_query(entry['jwks_uri'])}. Publish a key, then save "
             "again."
+        )
+    if any(
+        isinstance(key.key, RSAPublicKey) and key.key.key_size < MIN_RSA_KEY_BITS
+        for key in PyJWKSet.from_dict(entry["jwks"]).keys
+    ):
+        raise CustomIssuerError(
+            f"The issuer publishes an RSA key shorter than {MIN_RSA_KEY_BITS} bits at "
+            f"{url_without_query(entry['jwks_uri'])}. Replace it with a longer key, then save again."
         )
 
 

@@ -73,6 +73,8 @@ REGISTRY_JWKS_MAX_KEYS = 32
 # Claims the exchange verifies itself, or that differ on every token, so a policy condition on them never
 # holds.
 RESERVED_CONDITION_CLAIMS = frozenset({"iss", "sub", "aud", "exp", "nbf", "iat", "jti"})
+# PyJWT verifies with an RSA key of any size, so PostHog refuses shorter ones itself.
+MIN_RSA_KEY_BITS = 2048
 
 
 @frozen
