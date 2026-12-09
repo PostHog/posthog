@@ -41,6 +41,7 @@ from products.cdp.backend.api.test.test_hog_function_templates import MOCK_NODE_
 from products.cdp.backend.filters import RUNTIME_CONTRACT
 from products.cdp.backend.flag_gated_templates import gated_template_enabled
 from products.cdp.backend.models.hog_functions.hog_function import HogFunction
+from products.cdp.backend.templates.discord import template_discord
 from products.cdp.backend.templates.fixtures import template_slack
 from products.cdp.backend.templates.hog_function_template import sync_template_to_db
 from products.cdp.backend.test.liquid_validate_fake import (
@@ -10815,3 +10816,94 @@ class TestOptOutOfMessagesActionValidation(APIBaseTest):
         response = self._request("patch", f"/{flow.id}", {"status": "active"})
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+
+
+OTHER_WEBHOOK_URL = "https://webhook.site/def"
+
+
+class TestWebhookUrlStepValidation(APIBaseTest):
+    def setUp(self):
+        super().setUp()
+        sync_template_to_db(template_discord.template)
+
+    def _actions(self, url: str, template_id: str = template_discord.template.id) -> list[dict]:
+        step = {
+            "id": "action_1",
+            "name": "action_1",
+            "type": "function",
+            "config": {
+                "template_id": template_id,
+                "inputs": {"webhookUrl": {"value": url}, "content": {"value": "Hello"}},
+            },
+        }
+        return [_TRIGGER, step]
+
+    def test_refuses_a_new_webhook_url(self) -> None:
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/hog_flows",
+            {"name": "Discord", "status": "active", "actions": self._actions(OTHER_WEBHOOK_URL), "edges": []},
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert response.json() == {
+            "attr": "actions__1__inputs__webhookUrl",
+            "code": "invalid_input",
+            "detail": template_discord.WEBHOOK_URL_ERROR,
+            "type": "validation_error",
+        }
+
+    @parameterized.expand(
+        [
+            ("live_step_of_an_active_flow", "active", template_discord.template.id, status.HTTP_200_OK),
+            # A web save of a draft-status flow is lenient, so its stored URL was never checked.
+            ("step_of_a_draft_status_flow", "draft", template_discord.template.id, status.HTTP_400_BAD_REQUEST),
+            ("step_stored_with_another_template", "active", "template-webhook", status.HTTP_400_BAD_REQUEST),
+        ]
+    )
+    def test_keeps_only_a_url_stored_on_an_accepted_step(
+        self, _name: str, stored_status: str, stored_template_id: str, expected: int
+    ) -> None:
+        flow = HogFlow.objects.create(
+            team=self.team,
+            name="Discord",
+            status=stored_status,
+            trigger=_TRIGGER["config"],
+            actions=self._actions(OTHER_WEBHOOK_URL, stored_template_id),
+            edges=[],
+        )
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/hog_flows/{flow.id}",
+            {"status": "active", "actions": self._actions(OTHER_WEBHOOK_URL)},
+        )
+
+        assert response.status_code == expected, response.json()
+
+    def test_refuses_to_publish_a_staged_new_webhook_url(self) -> None:
+        live_url = "https://discord.com/api/webhooks/abc"
+        flow = HogFlow.objects.create(
+            team=self.team,
+            name="Discord",
+            status="active",
+            trigger=_TRIGGER["config"],
+            actions=self._actions(live_url),
+            edges=[],
+        )
+        flows_url = f"/api/projects/{self.team.id}/hog_flows/{flow.id}"
+
+        staged = self.client.patch(flows_url, {"actions": self._actions(OTHER_WEBHOOK_URL), "stage_draft": True})
+        assert staged.status_code == status.HTTP_200_OK, staged.json()
+        with patch(
+            "products.workflows.backend.presentation.views.hog_flow.get_hog_flow_in_flight_count",
+            side_effect=Exception("count service down"),
+        ):
+            preview = self.client.post(f"{flows_url}/publish", {"confirm": False})
+        assert preview.status_code == status.HTTP_200_OK, preview.json()
+        confirm = self.client.post(
+            f"{flows_url}/publish", {"confirm": True, "confirm_token": preview.json()["confirm_token"]}
+        )
+
+        assert confirm.status_code == status.HTTP_400_BAD_REQUEST, confirm.json()
+        assert template_discord.WEBHOOK_URL_ERROR in confirm.json()["detail"], confirm.json()
+        flow.refresh_from_db()
+        assert flow.actions[1]["config"]["inputs"]["webhookUrl"]["value"] == live_url

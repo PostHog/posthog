@@ -1,6 +1,4 @@
-import pytest
-
-from products.cdp.backend.templates.helpers import BaseHogFunctionTemplateTest
+from products.cdp.backend.templates.helpers import SECRET_INPUT_PLACEHOLDER, BaseHogFunctionTemplateTest
 from products.cdp.backend.templates.microsoft_teams.template_microsoft_teams import template as template_microsoft_teams
 
 
@@ -49,50 +47,7 @@ class TestTemplateMicrosoftTeams(BaseHogFunctionTemplateTest):
             },
         )
 
-    def test_only_allow_teams_url(self):
-        for url, allowed in [
-            [
-                "https://prod-180.westus.logic.azure.com:443/workflows/abc/triggers/manual/paths/invoke?api-version=2016-06-01",
-                True,
-            ],
-            [
-                "https://tenant.webhook.office.com/webhookb2/guid1/IncomingWebhook/guid2/guid3",
-                True,
-            ],
-            [
-                "https://region.powerautomate.com/workflows/guid1/triggers/manual/guid2",
-                True,
-            ],
-            [
-                "https://region.flow.microsoft.com/workflows/guid1/triggers/manual/guid2",
-                True,
-            ],
-            [
-                "https://tenant.environment.api.powerplatform.com:443/powerautomate/automations/direct/workflows/guid1/triggers/manual/paths/invoke?api-version=1",
-                True,
-            ],
-            [
-                "https://tenant.environment.api.powerplatform.com/powerautomate/automations/direct/workflows/guid1/triggers/manual/paths/invoke?api-version=1",
-                True,
-            ],
-            [
-                "https://tenant.df.environment.api.powerplatform.com:443/powerautomate/automations/direct/cu/11/workflows/guid1/triggers/manual/paths/invoke?api-version=1",
-                True,
-            ],
-            ["https://webhook.site/def", False],
-            [
-                "https://webhook.site/def#https://prod-180.westus.logic.azure.com:443/workflows/abc/triggers/manual/paths/invoke?api-version=2016-06-01",
-                False,
-            ],
-        ]:
-            if allowed:
-                self.run_function(inputs=self._inputs(webhookUrl=url))
-                assert len(self.get_mock_fetch_calls()) == 1
-                self.mock_fetch.reset_mock()  # Reset mock between tests
-            else:
-                with pytest.raises(Exception) as e:
-                    self.run_function(inputs=self._inputs(webhookUrl=url))
-                assert (
-                    e.value.message  # type: ignore[attr-defined]
-                    == "Invalid URL. The URL should match either Azure Logic Apps format (https://<region>.logic.azure.com:443/workflows/...), Power Platform format (https://<tenant>.webhook.office.com/webhookb2/...), Power Automate format (https://<region>.powerautomate.com/... or https://<region>.flow.microsoft.com/...), or Power Platform environment format (https://<tenant>.environment.api.powerplatform.com:443/powerautomate/automations/direct/[<cluster>/]workflows/...)"
-                )
+    def test_sends_to_a_secret_placeholder_url(self):
+        self.run_function(inputs=self._inputs(webhookUrl=SECRET_INPUT_PLACEHOLDER))
+
+        assert [call[0] for call in self.get_mock_fetch_calls()] == [SECRET_INPUT_PLACEHOLDER]

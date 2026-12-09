@@ -407,8 +407,7 @@ def strip_userinfo(url: str) -> str:
 
 
 # Hosts that hand out a Microsoft Teams incoming webhook. Dots are escaped and the host is anchored
-# at both ends, so a registrable lookalike such as `evilpowerautomate.com` cannot match. The CDP
-# Teams template matches the same hosts with unescaped dots, so its patterns are not reusable here.
+# at both ends, so a registrable lookalike such as `evilpowerautomate.com` cannot match.
 _TEAMS_LOGIC_APPS_HOST = re.compile(r"^(?:[a-z0-9-]+\.)+logic\.azure\.com$")
 _TEAMS_CONNECTOR_HOST = re.compile(r"^(?:[a-z0-9-]+\.)+webhook\.office\.com$")
 _TEAMS_POWER_AUTOMATE_HOST = re.compile(r"^(?:[a-z0-9-]+\.)+(?:powerautomate\.com|flow\.microsoft\.com)$")
@@ -447,6 +446,28 @@ def is_microsoft_teams_webhook_url(url: str) -> bool:
     if _TEAMS_POWER_PLATFORM_HOST.match(host):
         return path.startswith("/powerautomate/automations/direct/") and "/workflows/" in path
     return False
+
+
+def is_discord_webhook_url(url: str) -> bool:
+    """Whether a URL is a Discord webhook URL.
+
+    Checks the scheme, host and path only, with no name resolution, as `is_microsoft_teams_webhook_url`
+    does. Anything that then delivers to the URL must still run the full SSRF validation.
+    """
+    if has_authority_bypass_chars(url):
+        return False
+    try:
+        parsed = urlparse.urlparse(url)
+        port = parsed.port
+    except ValueError:
+        return False
+    return (
+        parsed.scheme == "https"
+        and parsed.hostname == "discord.com"
+        and port in (None, 443)
+        and parsed.username is None
+        and parsed.path.startswith("/api/webhooks/")
+    )
 
 
 def _dev_bypass_enabled() -> bool:

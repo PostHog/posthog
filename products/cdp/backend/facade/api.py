@@ -30,7 +30,7 @@ from products.cdp.backend.models.hog_functions import HogFunction
 
 _B = "products.cdp.backend."
 
-_LAZY = {"HogFunctionSerializer": "api.hog_function"}
+_LAZY = {"HogFunctionSerializer": "api.hog_function", "webhook_url_error": "templates.input_rules"}
 
 __all__ = [
     *sorted(_LAZY),

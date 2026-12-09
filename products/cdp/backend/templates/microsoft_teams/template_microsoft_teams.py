@@ -1,5 +1,12 @@
 from products.cdp.backend.templates.hog_function_template import HogFunctionTemplateDC
 
+WEBHOOK_URL_ERROR = (
+    "Invalid URL. The URL should match either Azure Logic Apps format (https://<region>.logic.azure.com:443/workflows/...), "
+    "Power Platform format (https://<tenant>.webhook.office.com/webhookb2/...), "
+    "Power Automate format (https://<region>.powerautomate.com/... or https://<region>.flow.microsoft.com/...), "
+    "or Power Platform environment format (https://<tenant>.environment.api.powerplatform.com:443/powerautomate/automations/direct/[<cluster>/]workflows/...)"
+)
+
 template: HogFunctionTemplateDC = HogFunctionTemplateDC(
     status="stable",
     free=True,
@@ -11,14 +18,6 @@ template: HogFunctionTemplateDC = HogFunctionTemplateDC(
     category=["Customer Success"],
     code_language="hog",
     code="""
-if (not match(inputs.webhookUrl, '^https://[^/]+.logic.azure.com:443/workflows/[^/]+/triggers/manual/paths/invoke?.*') and
-    not match(inputs.webhookUrl, '^https://[^/]+.webhook.office.com/webhookb2/[^/]+/IncomingWebhook/[^/]+/[^/]+') and
-    not match(inputs.webhookUrl, '^https://[^/]+.powerautomate.com/[^/]+') and
-    not match(inputs.webhookUrl, '^https://[^/]+.flow.microsoft.com/[^/]+') and
-    not match(inputs.webhookUrl, '^https://[^/]+.environment.api.powerplatform.com(:443)?/powerautomate/automations/direct/(.*/)?workflows/.*')) {
-    throw Error('Invalid URL. The URL should match either Azure Logic Apps format (https://<region>.logic.azure.com:443/workflows/...), Power Platform format (https://<tenant>.webhook.office.com/webhookb2/...), Power Automate format (https://<region>.powerautomate.com/... or https://<region>.flow.microsoft.com/...), or Power Platform environment format (https://<tenant>.environment.api.powerplatform.com:443/powerautomate/automations/direct/[<cluster>/]workflows/...)')
-}
-
 let res := fetch(inputs.webhookUrl, {
     'body': {
         'type': 'message',

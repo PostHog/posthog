@@ -58,6 +58,11 @@ def mock_transpile(code: str, type: str = "site") -> str:
     return code
 
 
+# Stands in for the value Hog reads in place of a secret input. Like the real placeholder, it is opaque
+# and matches no URL pattern, so a template that branches on the secret's shape takes the wrong branch.
+SECRET_INPUT_PLACEHOLDER = "posthog-secret-placeholder:3f9a1c"
+
+
 if TYPE_CHECKING:
     _MixinBase = SimpleTestCase
 else:
