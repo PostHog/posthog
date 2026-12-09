@@ -788,14 +788,6 @@ class ExternalDataSourceSerializers(UserAccessControlSerializerMixin, serializer
             for field in source.connection_host_fields
         )
 
-        # If the SSH tunnel's connection target changed, also require credentials. Without this an
-        # editor could swap in a tunnel that routes the backend's auth to an attacker-controlled
-        # server, exfiltrating the stored database credentials (VERIA-311).
-        ssh_tunnel_changed = "ssh_tunnel" in incoming_job_inputs and helpers.ssh_tunnel_connection_changed(
-            existing_job_inputs.get("ssh_tunnel"),
-            incoming_job_inputs.get("ssh_tunnel"),
-        )
-
         # Some sources decide where a secret goes in settings other than a named host field, such as
         # Custom's manifest. The source names the secrets such an update must re-supply, so an editor
         # who can't read a stored secret can't send it somewhere new. The API never names the source type.
@@ -807,24 +799,22 @@ class ExternalDataSourceSerializers(UserAccessControlSerializerMixin, serializer
         # row-backed secrets are preserved (not re-entered) on this update.
         preserved_row_backed_credentials = source.has_preserved_row_backed_credentials(instance, incoming_job_inputs)
 
-        if connection_host_changed or ssh_tunnel_changed or credentials_to_reenter:
-            gate_sensitive_fields = (
-                sensitive_fields - helpers._CREATION_ONLY_SECRET_FIELDS
-                if connection_host_changed or ssh_tunnel_changed
-                else set(credentials_to_reenter)
+        nested_auth_containers = (*helpers._NESTED_AUTH_CONTAINERS, *declared_field_names.switch_groups)
+        credentials_preserved = preserved_row_backed_credentials or helpers.has_preserved_credentials(
+            secrets_base,
+            incoming_job_inputs,
+            sensitive_fields - helpers._CREATION_ONLY_SECRET_FIELDS,
+            nested_containers=nested_auth_containers,
+        )
+        if credentials_to_reenter and (
+            preserved_row_backed_credentials
+            or helpers.has_preserved_credentials(
+                secrets_base, incoming_job_inputs, set(credentials_to_reenter), nested_containers=nested_auth_containers
             )
-            preserved_credentials = helpers.has_preserved_credentials(
-                secrets_base,
-                incoming_job_inputs,
-                gate_sensitive_fields,
-                nested_containers=(*helpers._NESTED_AUTH_CONTAINERS, *declared_field_names.switch_groups),
-            )
-            if preserved_credentials or preserved_row_backed_credentials:
-                if ssh_tunnel_changed:
-                    raise ValidationError("Changing the SSH tunnel requires re-entering your database credentials.")
-                if connection_host_changed:
-                    raise ValidationError("Changing the connection host requires re-entering your credentials.")
-                raise ValidationError("Changing these settings requires re-entering your credentials.")
+        ):
+            raise ValidationError("Changing these settings requires re-entering your credentials.")
+        if credentials_preserved and connection_host_changed:
+            raise ValidationError("Changing the connection host requires re-entering your credentials.")
 
         # Preserve sensitive credentials not explicitly provided (API response omits them for security)
         for key in sensitive_fields:
@@ -919,6 +909,21 @@ class ExternalDataSourceSerializers(UserAccessControlSerializerMixin, serializer
         if not is_valid:
             raise ValidationError(f"Invalid source config: {', '.join(errors)}")
 
+        source_config: Config = source.parse_config(new_job_inputs)
+        try:
+            stored_config: Config | None = source.parse_config(existing_job_inputs)
+        except Exception:
+            stored_config = None
+
+        # Compare parsed configs, because the probe below opens the tunnel the parser builds from either the
+        # nested or the flat `ssh_tunnel_*` keys. A new tunnel could send the preserved login elsewhere (VERIA-311).
+        if (
+            requested_reference is None
+            and credentials_preserved
+            and helpers.ssh_tunnel_target_changed(stored_config, source_config)
+        ):
+            raise ValidationError("Changing the SSH tunnel requires re-entering your database credentials.")
+
         # Clearing a multi-schema source's namespace migrates legacy rows to qualified naming.
         old_schema = detect_sql_schema_clear_transition(
             source_type=instance.source_type,
@@ -928,7 +933,6 @@ class ExternalDataSourceSerializers(UserAccessControlSerializerMixin, serializer
         if old_schema is not None:
             apply_sql_warehouse_schema_clear_migration(instance, old_schema)
 
-        source_config: Config = source.parse_config(new_job_inputs)
         validated_job_inputs = source.serialize_config(source_config)
 
         # The settings form resubmits the whole connection config on every save, so changing an
@@ -937,11 +941,11 @@ class ExternalDataSourceSerializers(UserAccessControlSerializerMixin, serializer
         # leaving nothing to do but retry. Compare the parsed config against what's stored so the
         # probe below only runs when the connection actually changed. Direct query sources still
         # probe on every save: the same call refreshes their schemas and connection metadata.
+        # A stored config that no longer parses can't be compared, so treat it as changed and
+        # let the probe run rather than skipping validation on a config we can't read.
         try:
-            stored_job_inputs = source.serialize_config(source.parse_config(existing_job_inputs))
+            stored_job_inputs = source.serialize_config(stored_config) if stored_config is not None else None
         except Exception:
-            # A stored config that no longer parses can't be compared, so treat it as changed and
-            # let the probe run rather than skipping validation on a config we can't read.
             stored_job_inputs = None
         connection_config_changed = stored_job_inputs is None or stored_job_inputs != validated_job_inputs
 

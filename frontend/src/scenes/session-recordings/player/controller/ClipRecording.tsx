@@ -9,9 +9,12 @@ import { LemonSegmentedSelect } from 'lib/lemon-ui/LemonSegmentedSelect'
 import { cn } from 'lib/utils/css-classes'
 import { colonDelimitedDuration } from 'lib/utils/durations'
 import { sessionRecordingPlayerLogic } from 'scenes/session-recordings/player/sessionRecordingPlayerLogic'
+import { playerUsesWatchLayout } from 'scenes/session-recordings/playlist/replayLayout'
 
 import { ExporterFormat } from '~/types'
 
+import { playerSettingsLogic } from '../playerSettingsLogic'
+import { QuillClipPanel } from '../watch/QuillClipPanel'
 import { MIN_CLIP_DURATION_SECONDS, clipDurationOptions, clipWindowSeconds } from './clipRange'
 
 interface ClipTimes {
@@ -36,8 +39,9 @@ function calculateClipTimes(currentTimeMs: number | null, sessionDurationMs: num
 }
 
 export function ClipOverlay(): JSX.Element | null {
-    const { currentPlayerTime, sessionPlayerData, showingClipParams, sessionRecordingId } =
+    const { currentPlayerTime, sessionPlayerData, showingClipParams, sessionRecordingId, logicProps } =
         useValues(sessionRecordingPlayerLogic)
+    const { replayLayout } = useValues(playerSettingsLogic)
     const { getClip, setShowingClipParams } = useActions(sessionRecordingPlayerLogic)
     const [duration, setDuration] = useState(MIN_CLIP_DURATION_SECONDS)
     const [format, setFormat] = useState(ExporterFormat.MP4)
@@ -57,6 +61,31 @@ export function ClipOverlay(): JSX.Element | null {
 
     if (!showingClipParams) {
         return null
+    }
+
+    const createDisabledReason = durationOptions.some((option) => option.value === duration)
+        ? undefined
+        : 'Pick one of the durations above'
+    const createClip = (): void => {
+        getClip(format, duration, filename)
+        setShowingClipParams(false)
+    }
+
+    if (playerUsesWatchLayout(replayLayout, logicProps)) {
+        return (
+            <QuillClipPanel
+                startClip={startClip}
+                endClip={endClip}
+                current={current}
+                format={format}
+                onFormatChange={setFormat}
+                duration={duration}
+                onDurationChange={setDuration}
+                durationOptions={durationOptions}
+                createDisabledReason={createDisabledReason}
+                onCreate={createClip}
+            />
+        )
     }
 
     return (
@@ -103,17 +132,10 @@ export function ClipOverlay(): JSX.Element | null {
             </div>
 
             <LemonButton
-                onClick={() => {
-                    getClip(format, duration, filename)
-                    setShowingClipParams(false)
-                }}
+                onClick={createClip}
                 type="primary"
                 className="mt-3 mx-auto"
-                disabledReason={
-                    durationOptions.some((option) => option.value === duration)
-                        ? undefined
-                        : 'Pick one of the durations above'
-                }
+                disabledReason={createDisabledReason}
                 data-attr="replay-clip-create"
             >
                 Create clip

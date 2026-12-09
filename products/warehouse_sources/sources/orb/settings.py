@@ -63,6 +63,7 @@ def _fanout(
     resolve_param: str,
     child_params: Optional[dict[str, str]] = None,
     skip_refused_parents: bool = False,
+    parent_params: Optional[dict[str, str]] = None,
 ) -> DependentEndpointConfig:
     # A parent deleted between the parent listing and its child fetch 404s; skip it rather
     # than failing the whole fan-out.
@@ -87,7 +88,7 @@ def _fanout(
         include_from_parent=["id"],
         parent_field_renames={"id": resolve_param},
         # Set here as well as through page_size_param, because unpaginated children send no page size.
-        parent_params={"limit": DEFAULT_PAGE_SIZE},
+        parent_params={"limit": DEFAULT_PAGE_SIZE, **(parent_params or {})},
         child_params=child_params or {},
         child_response_actions=child_response_actions,
     )
@@ -101,6 +102,12 @@ def _customer_fanout(
 
 def _subscription_fanout(skip_refused_parents: bool = False) -> DependentEndpointConfig:
     return _fanout("Subscriptions", "subscription_id", skip_refused_parents=skip_refused_parents)
+
+
+def _coupon_fanout() -> DependentEndpointConfig:
+    # The coupon listing returns only active coupons unless asked, and archived coupons keep their
+    # redemptions.
+    return _fanout("Coupons", "coupon_id", parent_params={"show_archived": "true"})
 
 
 # Orb list endpoints. All return `{"data": [...], "pagination_metadata": {...}}`, are
@@ -259,6 +266,39 @@ ORB_ENDPOINTS: dict[str, OrbEndpointConfig] = {
         name="DimensionalPriceGroups",
         path="/dimensional_price_groups",
         table_name="dimensional_price_groups",
+    ),
+    "LicenseTypes": OrbEndpointConfig(
+        name="LicenseTypes",
+        path="/license_types",
+        table_name="license_types",
+    ),
+    # Orb lists licenses only for one subscription, through a required subscription_id query param.
+    # Full refresh, because deactivating a license sets its end_date and status.
+    "Licenses": OrbEndpointConfig(
+        name="Licenses",
+        path="/licenses?subscription_id={subscription_id}",
+        table_name="licenses",
+        partition_key="start_date",
+        primary_keys=["subscription_id", "id"],
+        fanout=_subscription_fanout(),
+    ),
+    # Orb lists only the active top-ups of a customer, so a deactivated top-up leaves the table on
+    # the next full refresh.
+    "CreditTopUps": OrbEndpointConfig(
+        name="CreditTopUps",
+        path="/customers/{customer_id}/credits/top_ups",
+        table_name="credit_top_ups",
+        primary_keys=["customer_id", "id"],
+        fanout=_customer_fanout(),
+    ),
+    # One full subscription object for each subscription that redeemed the coupon.
+    "CouponSubscriptions": OrbEndpointConfig(
+        name="CouponSubscriptions",
+        path="/coupons/{coupon_id}/subscriptions",
+        table_name="coupon_subscriptions",
+        partition_key="created_at",
+        primary_keys=["coupon_id", "id"],
+        fanout=_coupon_fanout(),
     ),
 }
 
