@@ -294,7 +294,9 @@ from products.signals.backend.scout_harness.tools.scratchpad import (
     assert_skill_may_forget,
     discard,
     forget,
+    is_spend_suggestion_key,
     record_not_in_use_write,
+    record_spend_suggestion_write,
     remember,
     search_scratchpad,
 )
@@ -2371,6 +2373,8 @@ class SignalScratchpadViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         # project, including a sibling scout's.
         if is_not_in_use and sandbox_run_id is not None:
             record_not_in_use_write(run_id=sandbox_run_id, team_id=team_id)
+        if sandbox_run_id is not None and is_spend_suggestion_key(data["key"]):
+            record_spend_suggestion_write(run_id=sandbox_run_id, team_id=team_id, key=data["key"])
         return Response(ScratchpadEntrySerializer(entry.as_dict()).data, status=status.HTTP_200_OK)
 
     @validated_request(

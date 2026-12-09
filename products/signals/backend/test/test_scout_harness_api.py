@@ -96,7 +96,7 @@ from products.signals.backend.scout_harness.tools import structured_output as st
 from products.signals.backend.scout_harness.tools.lighthouse import MAX_AUDITS_PER_RUN, RUN_AUDIT_COUNT_KEY
 from products.signals.backend.scout_harness.tools.profile import compute_project_profile
 from products.signals.backend.scout_harness.tools.runs import RUN_SUMMARY_LEAD_CHARS, run_summary_lead
-from products.signals.backend.scout_harness.tools.scratchpad import NOT_IN_USE_WRITES_KEY
+from products.signals.backend.scout_harness.tools.scratchpad import NOT_IN_USE_WRITES_KEY, SPEND_SUGGESTION_WRITES_KEY
 from products.signals.backend.scout_harness.tools.structured_output import STRUCTURED_OUTPUT_COUNT_KEY
 from products.signals.backend.scout_harness.trial_state import initial_trial_state
 from products.signals.backend.spend_reporting import SpendReporting
@@ -3035,18 +3035,40 @@ class TestScoutHarnessScratchpadAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("not_in_use_key", "not-in-use:feature-flags", None, 1),
-            ("not_in_use_key_body_names_a_sibling_run", "not-in-use:feature-flags", "sibling", 1),
-            ("pattern_key", "pattern:feature-flags:baseline", None, None),
+            ("not_in_use_key", "not-in-use:feature-flags", NOT_IN_USE_WRITES_KEY, None, 1),
+            (
+                "not_in_use_key_body_names_a_sibling_run",
+                "not-in-use:feature-flags",
+                NOT_IN_USE_WRITES_KEY,
+                "sibling",
+                1,
+            ),
+            ("pattern_key", "pattern:feature-flags:baseline", NOT_IN_USE_WRITES_KEY, None, None),
+            ("own_spend_suggestion", "improve:{skill}:spend", SPEND_SUGGESTION_WRITES_KEY, None, 1),
+            (
+                "own_spend_suggestion_body_names_a_sibling_run",
+                "improve:{skill}:spend",
+                SPEND_SUGGESTION_WRITES_KEY,
+                "sibling",
+                1,
+            ),
+            (
+                "other_scouts_spend_suggestion",
+                "improve:signals-scout-other:spend",
+                SPEND_SUGGESTION_WRITES_KEY,
+                None,
+                None,
+            ),
+            ("own_skill_suggestion", "improve:{skill}:noisy-threshold", SPEND_SUGGESTION_WRITES_KEY, None, None),
         ]
     )
-    def test_remember_counts_not_in_use_writes_against_the_sandbox_run(
-        self, _name: str, key: str, body_run: str | None, expected: int | None
+    def test_remember_counts_closeout_and_spend_writes_against_the_sandbox_run(
+        self, _name: str, key: str, counter_key: str, body_run: str | None, expected: int | None
     ) -> None:
         sandbox_run = _make_run(self.team)
         sibling_run = _make_run(self.team)
         _authenticate_as_scout(self, sandbox_task_id=sandbox_run.task_run.task_id)
-        body: dict = {"key": key, "content": "Product is off for this project."}
+        body: dict = {"key": key.format(skill=sandbox_run.skill_name), "content": "Product is off for this project."}
         if body_run == "sibling":
             body["run_id"] = str(sibling_run.id)
 
@@ -3055,8 +3077,8 @@ class TestScoutHarnessScratchpadAPI(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK, response.json()
         sandbox_run.refresh_from_db()
         sibling_run.refresh_from_db()
-        assert (sandbox_run.metadata or {}).get(NOT_IN_USE_WRITES_KEY) == expected
-        assert NOT_IN_USE_WRITES_KEY not in (sibling_run.metadata or {})
+        assert (sandbox_run.metadata or {}).get(counter_key) == expected
+        assert counter_key not in (sibling_run.metadata or {})
 
 
 class TestScoutHarnessScratchpadDiscardAPI(APIBaseTest):
@@ -6489,6 +6511,7 @@ class TestScoutRunDerivedMetadata(APIBaseTest):
             "has_self_validation",
             "has_structured_output",
             "has_not_in_use_closeout",
+            "has_spend_suggestion",
         }
 
     @parameterized.expand(
@@ -6513,6 +6536,17 @@ class TestScoutRunDerivedMetadata(APIBaseTest):
         assert flags["has_chart"] is expected
         assert flags["has_emit_report"] is authored
         assert flags["has_edit_report"] is not authored
+
+    @parameterized.expand(
+        [
+            ("wrote_spend_suggestion", {SPEND_SUGGESTION_WRITES_KEY: 1}, True),
+            ("no_spend_suggestion", {}, False),
+        ]
+    )
+    def test_spend_suggestion_flag_reads_the_run_counter(self, _name: str, metadata: dict, expected: bool) -> None:
+        run = _make_run(self.team, metadata=metadata)
+
+        assert self._stamp(run)["has_spend_suggestion"] is expected
 
     @parameterized.expand(
         [

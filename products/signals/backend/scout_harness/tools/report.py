@@ -130,6 +130,7 @@ from products.signals.backend.scout_harness.tools.report_quality import (
     repair_report_brief,
     repair_suggested_prompts,
 )
+from products.signals.backend.scout_harness.tools.scratchpad import run_wrote_spend_suggestion
 from products.signals.backend.scout_harness.trial_gateway import create_trial_gateway_token, revoke_trial_gateway_token
 from products.signals.backend.scout_report import (
     INFERRED_REPOSITORY_REASON,
@@ -1932,12 +1933,21 @@ def _forwarded_summary(summary: str | None) -> str | None:
 # Values of the `report_kind` classification property on the report-channel lifecycle events.
 REPORT_KIND_SELF_IMPROVEMENT = "self_improvement"
 REPORT_KIND_FINDING = "finding"
+# Values of the `self_improvement_topic` classification property.
+SELF_IMPROVEMENT_TOPIC_SPEND = "spend"
+SELF_IMPROVEMENT_TOPIC_SKILL = "skill"
 
 
-def _report_classification_props(effective_title: str | None, effective_brief: str | None = None) -> dict[str, Any]:
+def _report_classification_props(
+    effective_title: str | None,
+    effective_brief: str | None = None,
+    self_improvement_topic: str | None = None,
+) -> dict[str, Any]:
     """Derived classification dimensions stamped on both report-channel lifecycle events (and their
     customer-facing copies): `report_kind` (enum, breakdown-friendly) + `is_self_improvement_report`
-    (bool, filter-friendly) + `has_brief` (whether the report holds a brief after the call). Classified server-side off the title contract the prompt mandates
+    (bool, filter-friendly) + `has_brief` (whether the report holds a brief after the call) +
+    `self_improvement_topic` (`spend` / `skill`, null for a report that is not a self-improvement
+    report; see `_self_improvement_topic`). Classified server-side off the title contract the prompt mandates
     (`SELF_IMPROVEMENT_REPORT_TITLE_PREFIX`, matched leniently via `prompt.is_self_improvement_title`) rather
     than scout-declared, so the flag can't be omitted by the model and needs no tool-schema change.
     This helper is the single extension point for future derived telemetry dimensions — add them here
@@ -1947,7 +1957,28 @@ def _report_classification_props(effective_title: str | None, effective_brief: s
         "report_kind": REPORT_KIND_SELF_IMPROVEMENT if is_self_improvement else REPORT_KIND_FINDING,
         "is_self_improvement_report": is_self_improvement,
         "has_brief": bool(effective_brief),
+        "self_improvement_topic": self_improvement_topic if is_self_improvement else None,
     }
+
+
+def _self_improvement_topic(*, author: ReportAuthor, title: str | None) -> str | None:
+    """The topic of a self-improvement report a call filed or edited, else None.
+
+    `spend` when the run behind the call has already written its own `improve:<skill>:spend`
+    scratchpad entry, else `skill`. Derived from the run's writes rather than the title, so the
+    spend-awareness prompt needs no title contract. Nothing is stored on the report, so each event
+    describes the run that made the call. Best-effort: the report write has committed, so a failed
+    read leaves the event without a topic.
+    """
+    if not is_self_improvement_title(title):
+        return None
+    run = author.scout_run
+    try:
+        spend = run is not None and run_wrote_spend_suggestion(run_id=run.id, team_id=run.team_id)
+    except Exception:
+        logger.warning("signals_scout: failed to read spend suggestion writes", extra=author.log_extra())
+        return None
+    return SELF_IMPROVEMENT_TOPIC_SPEND if spend else SELF_IMPROVEMENT_TOPIC_SKILL
 
 
 # Customer-facing copies of the report-channel lifecycle events, captured into the scout's *own team*
@@ -2161,7 +2192,7 @@ def _capture_report_emitted(
         outcome = "suppressed"
     properties = {
         **author.event_properties(),
-        **_report_classification_props(title, brief),
+        **_report_classification_props(title, brief, _self_improvement_topic(author=author, title=title)),
         "report_id": result.report_id,
         "status": result.status,
         "outcome": outcome,
@@ -2242,9 +2273,10 @@ def _capture_report_edited(
     streams stay quiet rather than telling a CDP destination a report changed when it didn't."""
     if not result.changed:
         return None
+    topic = _self_improvement_topic(author=author, title=result.report_title)
     properties = {
         **author.event_properties(),
-        **_report_classification_props(result.report_title, result.report_brief),
+        **_report_classification_props(result.report_title, result.report_brief, topic),
         "report_id": result.report_id,
         "updated_fields": result.updated_fields,
         "note_appended": result.note_appended,

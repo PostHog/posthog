@@ -115,6 +115,7 @@ from products.signals.backend.scout_harness.tools.scratchpad import (
     ScratchpadCounts,
     count_live_entries_created_by,
     has_live_entry_created_by,
+    run_wrote_spend_suggestion,
 )
 from products.signals.backend.scout_harness.trial_launch import (
     TrialLaunch,
@@ -696,13 +697,7 @@ async def _arun_signals_scout(
         # after fixing its skill.
         if trial is None:
             await database_sync_to_async(_clear_failure_streak, thread_sensitive=False)(config.pk)
-        outcome_properties = (
-            await database_sync_to_async(complete_first_report_investigation, thread_sensitive=False)(
-                team.id, str(run_id)
-            )
-            if experiment is not None
-            else {}
-        )
+        outcome_properties = await _run_outcome_properties(team=team, run_id=run_id, experiment=experiment)
         _capture_run_finished(
             team=team,
             config=config,
@@ -778,13 +773,7 @@ async def _arun_signals_scout(
             emitted_count, _ = await database_sync_to_async(_read_run_metrics, thread_sensitive=False)(
                 run_id, team.parent_team_id or team.id
             )
-            outcome_properties = (
-                await database_sync_to_async(complete_first_report_investigation, thread_sensitive=False)(
-                    team.id, str(run_id)
-                )
-                if experiment is not None
-                else {}
-            )
+            outcome_properties = await _run_outcome_properties(team=team, run_id=run_id, experiment=experiment)
             _capture_run_finished(
                 team=team,
                 config=config,
@@ -853,13 +842,7 @@ async def _arun_signals_scout(
             if triggered_by == TRIGGERED_BY_SCHEDULE
             else None
         )
-        outcome_properties = (
-            await database_sync_to_async(complete_first_report_investigation, thread_sensitive=False)(
-                team.id, str(run_id)
-            )
-            if experiment is not None
-            else {}
-        )
+        outcome_properties = await _run_outcome_properties(team=team, run_id=run_id, experiment=experiment)
         _capture_run_finished(
             team=team,
             config=config,
@@ -2211,6 +2194,32 @@ def _read_run_metrics(run_id: Any, team_id: int) -> tuple[int, str | None]:
         return 0, None
     emitted_count, task_run_id = row
     return emitted_count or 0, str(task_run_id) if task_run_id else None
+
+
+async def _run_outcome_properties(
+    *, team: Team, run_id: UUID, experiment: FirstReportExperiment | None
+) -> dict[str, Any]:
+    properties = (
+        await database_sync_to_async(complete_first_report_investigation, thread_sensitive=False)(team.id, str(run_id))
+        if experiment is not None
+        else {}
+    )
+    return {
+        **properties,
+        **await database_sync_to_async(_spend_suggestion_properties, thread_sensitive=False)(
+            run_id, team.parent_team_id or team.id
+        ),
+    }
+
+
+def _spend_suggestion_properties(run_id: UUID, team_id: int) -> dict[str, bool]:
+    # Read from the counter rather than `derived.has_spend_suggestion`, because a failed run is
+    # never finalized and so never gets the derived stamp.
+    try:
+        return {"has_spend_suggestion": run_wrote_spend_suggestion(run_id=run_id, team_id=team_id)}
+    except Exception:
+        logger.warning("signals_scout: failed to read spend suggestion writes", extra={"run_id": str(run_id)})
+        return {}
 
 
 def _capture_run_started(
