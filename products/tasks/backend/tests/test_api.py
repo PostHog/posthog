@@ -19258,6 +19258,40 @@ class TestSandboxEnvironmentAPI(BaseTaskAPITest):
     def detail_url(self, env_id):
         return f"{self.base_url}{env_id}/"
 
+    @parameterized.expand(
+        [
+            ("create", status.HTTP_403_FORBIDDEN),
+            ("partial_update", status.HTTP_403_FORBIDDEN),
+            ("destroy", status.HTTP_403_FORBIDDEN),
+            ("retrieve", status.HTTP_200_OK),
+        ]
+    )
+    def test_sandbox_cannot_change_sandbox_environments(self, action, expected_status):
+        environment = SandboxEnvironment.objects.create(
+            team=self.team,
+            created_by=self.user,
+            name="Starting env",
+            network_access_level=SandboxEnvironment.NetworkAccessLevel.TRUSTED,
+        )
+        environment_count = SandboxEnvironment.objects.filter(team=self.team).count()
+        client = self._sandbox_oauth_client(self.create_task().id)
+
+        if action == "create":
+            response = client.post(
+                self.base_url, {"name": "From a sandbox", "network_access_level": "full"}, format="json"
+            )
+        elif action == "partial_update":
+            response = client.patch(self.detail_url(environment.id), {"network_access_level": "full"}, format="json")
+        elif action == "destroy":
+            response = client.delete(self.detail_url(environment.id))
+        else:
+            response = client.get(self.detail_url(environment.id))
+
+        self.assertEqual(response.status_code, expected_status)
+        self.assertEqual(SandboxEnvironment.objects.filter(team=self.team).count(), environment_count)
+        environment.refresh_from_db()
+        self.assertEqual(environment.network_access_level, SandboxEnvironment.NetworkAccessLevel.TRUSTED)
+
     def test_create_environment(self):
         response = self.client.post(
             self.base_url,
