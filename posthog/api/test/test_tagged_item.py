@@ -15,7 +15,7 @@ from posthog.api.tagged_item import (
     BulkUpdateTagsRequestSerializer,
     BulkUpdateTagsUUIDRequestSerializer,
 )
-from posthog.models import ActivityLog, Organization, Tag, Team
+from posthog.models import ActivityLog, Organization, OrganizationMembership, Tag, Team
 from posthog.models.tagged_item import TaggedItem
 
 from products.dashboards.backend.models.dashboard import Dashboard
@@ -127,6 +127,29 @@ class TestTaggedItemSerializerMixin(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK
         assert response.json()["results"] == ["dashboard-000", "dashboard-001"]
         assert response.json()["next"] is not None
+
+    def test_member_can_search_tag_verification_without_changing_the_legacy_response(self) -> None:
+        membership = OrganizationMembership.objects.get(user=self.user, organization=self.organization)
+        membership.level = OrganizationMembership.Level.MEMBER
+        membership.save(update_fields=["level"])
+        another_project = Team.objects.create(organization=Organization.objects.create(name="Another organization"))
+        Tag.objects.create(name="account-preferred", team=self.team, is_verified=True)
+        Tag.objects.create(name="account-standard", team=self.team)
+        Tag.objects.create(name="account-private", team=another_project, is_verified=True)
+        url = f"/api/projects/{self.team.id}/tags"
+
+        params: dict[str, str | int] = {"search": "ACCOUNT", "limit": 1}
+        response = self.client.get(f"{url}/details/", params)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["count"], 2)
+        self.assertEqual(response.json()["results"], [{"tag": "account-preferred", "is_verified": True}])
+        second_page = self.client.get(response.json()["next"])
+        self.assertEqual(second_page.json()["results"], [{"tag": "account-standard", "is_verified": False}])
+        self.assertEqual(self.client.get(url).json(), ["account-preferred", "account-standard"])
+        self.assertIn(
+            self.client.get(f"/api/projects/{another_project.id}/tags/details/").status_code,
+            [403, 404],
+        )
 
 
 class TestBulkUpdateTags(APIBaseTest):

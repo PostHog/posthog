@@ -4,13 +4,16 @@ from posthog.test.base import APIBaseTest
 from unittest.mock import patch
 
 from django.core.cache.backends.locmem import LocMemCache
+from django.test import override_settings
 
 from parameterized import parameterized
+from rest_framework.response import Response
 
 from posthog.api.tag_definition import TagMutationBurstRateThrottle, TagMutationSustainedRateThrottle
 from posthog.api.tagged_item import apply_bulk_tag_changes
 from posthog.constants import INTERNAL_BOT_EMAIL_SUFFIX
 from posthog.models import OrganizationMembership, PersonalAPIKey, Tag, Team, User
+from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.rate_limit import PersonalApiKeyOrUserRateThrottle
 from posthog.tag_management import merge_tags
 from posthog.utils import feature_flag_bootstrap
@@ -18,6 +21,7 @@ from posthog.utils import feature_flag_bootstrap
 from products.dashboards.backend.models.dashboard import Dashboard
 
 
+@override_settings(PERSISTED_FEATURE_FLAGS=[])
 class TestTagDefinitions(APIBaseTest):
     def setUp(self) -> None:
         super().setUp()
@@ -42,7 +46,8 @@ class TestTagDefinitions(APIBaseTest):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["count"], 2)
         self.assertEqual(
-            response.json()["results"], [{"id": str(self.target.id), "name": "customer", "usage_count": 1}]
+            response.json()["results"],
+            [{"id": str(self.target.id), "name": "customer", "usage_count": 1, "is_verified": False}],
         )
         self.assertIsNotNone(response.json()["next"])
 
@@ -54,7 +59,7 @@ class TestTagDefinitions(APIBaseTest):
         ]
         self.assertEqual(names, ["aardvark", "customer", "customers"])
 
-    @parameterized.expand(["get", "patch", "delete", "preview", "merge"])
+    @parameterized.expand(["get", "patch", "delete", "preview", "merge", "verification"])
     def test_flag_off_rejects_every_management_operation(self, operation: str) -> None:
         with patch("posthog.tag_management_access.posthoganalytics.feature_enabled", return_value=False):
             self.assertEqual(self._request(operation).status_code, 404)
@@ -101,7 +106,7 @@ class TestTagDefinitions(APIBaseTest):
         self.assertEqual(actual["groups"], expected["groups"])
         self.assertEqual(actual["group_properties"], expected["group_properties"])
 
-    @parameterized.expand(["get", "patch", "delete", "preview", "merge"])
+    @parameterized.expand(["get", "patch", "delete", "preview", "merge", "verification"])
     def test_tab_environment_survives_another_tabs_environment_switch(self, operation: str) -> None:
         environment = Team.objects.create(organization=self.organization, project_id=self.team.project_id)
         self.assertEqual(self.client.get("/api/users/@me/").json()["team"]["id"], self.team.id)
@@ -123,7 +128,7 @@ class TestTagDefinitions(APIBaseTest):
         self.assertEqual(response.status_code, 404)
         self.evaluate_flag.assert_not_called()
 
-    @parameterized.expand(["get", "patch", "delete", "preview", "merge"])
+    @parameterized.expand(["get", "patch", "delete", "preview", "merge", "verification"])
     def test_member_cannot_manage_tags(self, operation: str) -> None:
         self.membership.level = OrganizationMembership.Level.MEMBER
         self.membership.save()
@@ -133,7 +138,7 @@ class TestTagDefinitions(APIBaseTest):
         [
             (throttle_class, operation)
             for throttle_class in [TagMutationBurstRateThrottle, TagMutationSustainedRateThrottle]
-            for operation in ["patch", "delete", "merge"]
+            for operation in ["patch", "delete", "merge", "verification"]
         ]
     )
     def test_session_mutation_limits_leave_reads_available(
@@ -148,17 +153,19 @@ class TestTagDefinitions(APIBaseTest):
             self.assertEqual(self._request(operation).status_code, 429)
             self.assertEqual(self.client.get(self.url).status_code, 200)
 
-    @parameterized.expand(["get", "patch", "delete", "preview", "merge"])
+    @parameterized.expand(["get", "patch", "delete", "preview", "merge", "verification"])
     def test_personal_api_keys_cannot_manage_tags(self, operation: str) -> None:
         PersonalAPIKey.objects.create(user=self.user, label="test", secure_value="tag-management-test", scopes=["*"])
         self.client.logout()
         self.client.credentials(HTTP_AUTHORIZATION="Bearer tag-management-test")
         self.assertIn(self._request(operation).status_code, [401, 403])
 
-    def _request(self, operation: str):
+    def _request(self, operation: str) -> Response:
         detail = f"{self.url}{self.source.id}/"
         if operation == "patch":
             return self.client.patch(detail, {"name": "renamed"})
+        if operation == "verification":
+            return self.client.patch(f"{detail}verification/", {"is_verified": True}, format="json")
         if operation == "delete":
             return self.client.delete(detail)
         if operation == "preview":
@@ -203,10 +210,13 @@ class TestTagDefinitions(APIBaseTest):
 
     def test_rename_normalization_and_collision(self) -> None:
         detail = f"{self.url}{self.source.id}/"
+        self.assertEqual(self._request("verification").status_code, 200)
         self.assertEqual(self.client.patch(detail, {"name": "  CUSTOMER  "}).status_code, 400)
         response = self.client.patch(detail, {"name": "  New name  "})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["name"], "new name")
+        self.assertEqual(response.json()["id"], str(self.source.id))
+        self.assertIs(response.json()["is_verified"], True)
 
     def test_rename_requires_a_name(self) -> None:
         self.assertEqual(self.client.patch(f"{self.url}{self.source.id}/", {}).status_code, 400)
@@ -220,22 +230,82 @@ class TestTagDefinitions(APIBaseTest):
     def test_delete_rechecks_usage(self) -> None:
         dashboard = Dashboard.objects.create(team=self.team, name="dashboard")
         dashboard.tagged_items.create(tag=self.source)
+        self.assertEqual(self._request("verification").status_code, 200)
+        target_url = f"{self.url}{self.target.id}/"
+        self.assertEqual(
+            self.client.patch(f"{target_url}verification/", {"is_verified": True}, format="json").status_code, 200
+        )
         self.assertEqual(self.client.delete(f"{self.url}{self.source.id}/").status_code, 400)
         self.assertTrue(dashboard.tagged_items.filter(tag=self.source).exists())
-        self.assertEqual(self.client.delete(f"{self.url}{self.target.id}/").status_code, 204)
+        self.assertEqual(self.client.delete(target_url).status_code, 204)
 
     def test_merge_returns_actual_outcome_after_preview(self) -> None:
         detail = f"{self.url}{self.source.id}/"
         response = self.client.get(f"{detail}merge_preview/", {"target_id": str(self.target.id)})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["source_count"], 0)
+        self.assertIs(response.json()["tag"]["is_verified"], False)
+        self.assertEqual(self._request("verification").status_code, 200)
         dashboard = Dashboard.objects.create(team=self.team, name="dashboard")
         dashboard.tagged_items.create(tag=self.source)
         response = self.client.post(f"{detail}merge/", {"target_id": str(self.target.id)})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["moved_count"], 1)
         self.assertEqual(response.json()["usage_count"], 1)
+        self.assertIs(response.json()["tag"]["is_verified"], True)
         self.assertFalse(Tag.objects.filter(id=self.source.id).exists())
+
+    def test_verification_persists_and_logs_only_changes(self) -> None:
+        self.evaluate_flag.side_effect = lambda key, *args, **kwargs: key == "tag-management"
+        detail = f"{self.url}{self.source.id}/"
+        verification = f"{detail}verification/"
+        self.assertEqual(self.client.patch(verification, {}, format="json").status_code, 400)
+        for verified in [True, True, False]:
+            response = self.client.patch(verification, {"is_verified": verified}, format="json")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(
+                response.json(),
+                {"id": str(self.source.id), "name": self.source.name, "usage_count": 0, "is_verified": verified},
+            )
+            self.assertIs(self.client.get(detail).json()["is_verified"], verified)
+
+        logs = list(
+            ActivityLog.objects.filter(scope="Tag", item_id=str(self.source.id), activity="updated").order_by(
+                "created_at"
+            )
+        )
+        self.assertEqual(len(logs), 2)
+        for log, (operation, verified) in zip(logs, [("verify", True), ("unverify", False)], strict=True):
+            log_detail = log.detail
+            assert log_detail is not None
+            self.assertEqual(log.user_id, self.user.id)
+            self.assertEqual(log_detail["context"]["operation"], operation)
+            self.assertEqual(
+                log_detail["changes"][0],
+                {"type": "Tag", "action": "changed", "field": "is_verified", "before": not verified, "after": verified},
+            )
+
+    def test_picker_lists_the_same_verified_tag_after_final_unassignment_with_management_off(self) -> None:
+        dashboard = Dashboard.objects.create(team=self.team, name="dashboard")
+        dashboard.tagged_items.create(tag=self.source)
+        self.assertEqual(self._request("verification").status_code, 200)
+
+        self.evaluate_flag.return_value = False
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/dashboards/bulk_update_tags/",
+            {"ids": [dashboard.id], "action": "remove", "tags": [self.source.name]},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["updated"][0]["tags"], [])
+        picker = self.client.get(f"/api/projects/{self.team.id}/tags/details/", {"search": self.source.name})
+        self.assertEqual(picker.json()["results"], [{"tag": self.source.name, "is_verified": True}])
+
+        self.evaluate_flag.return_value = True
+        response = self.client.get(self.url, {"search": self.source.name})
+        self.assertEqual(
+            response.json()["results"],
+            [{"id": str(self.source.id), "name": self.source.name, "usage_count": 0, "is_verified": True}],
+        )
 
     @parameterized.expand(["missing", "cross_team", "system"])
     def test_invalid_destination_never_changes_source(self, kind: str) -> None:
@@ -263,6 +333,10 @@ class TestTagDefinitions(APIBaseTest):
         other = Team.objects.create(organization=self.organization)
         tag = Tag.objects.create(team=other, name="other")
         self.assertEqual(self.client.patch(f"{self.url}{tag.id}/", {"name": "renamed"}).status_code, 404)
+        self.assertEqual(
+            self.client.patch(f"{self.url}{tag.id}/verification/", {"is_verified": True}, format="json").status_code,
+            404,
+        )
         self.assertEqual(self.client.delete(f"{self.url}{tag.id}/").status_code, 404)
         self.assertEqual(
             self.client.post(f"{self.url}{tag.id}/merge/", {"target_id": str(self.target.id)}).status_code, 404

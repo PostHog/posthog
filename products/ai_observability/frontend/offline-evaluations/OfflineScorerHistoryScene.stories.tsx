@@ -19,9 +19,13 @@ const meta: Meta<typeof OfflineScorerHistoryScene> = {
     decorators: [
         mswDecorator({
             get: {
-                '/api/projects/:team/tags': ({ request }) => {
-                    const tags = ['quality', 'production', 'regression', 'support']
-                    return new URL(request.url).searchParams.has('limit') ? { results: tags, next: null } : tags
+                '/api/projects/:team/tags/details/': {
+                    results: ['quality', 'production', 'regression', 'support'].map((tag) => ({
+                        tag,
+                        is_verified: false,
+                    })),
+                    next: null,
+                    count: 4,
                 },
                 '/api/projects/:project/llm_analytics/score_definitions/:definition/': OFFLINE_STORY_DEFINITION,
                 '/api/projects/:project/llm_analytics/score_definitions/:definition/versions/': {

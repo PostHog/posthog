@@ -13,8 +13,8 @@ import { initKeaTests } from '~/test/init'
 
 import { TAG_PAGE_SIZE, tagsLogic } from './tagsLogic'
 
-const source = { id: '00000000-0000-0000-0000-000000000001', name: 'customers', usage_count: 2 }
-const target = { id: '00000000-0000-0000-0000-000000000002', name: 'customer', usage_count: 1 }
+const source = { id: '00000000-0000-0000-0000-000000000001', name: 'customers', usage_count: 2, is_verified: false }
+const target = { id: '00000000-0000-0000-0000-000000000002', name: 'customer', usage_count: 1, is_verified: false }
 
 describe('tagsLogic', () => {
     let logic: ReturnType<typeof tagsLogic.build>
@@ -133,6 +133,60 @@ describe('tagsLogic', () => {
         await expectLogic(logic, () => logic.actions.submitMerge()).toFinishAllListeners()
         expect(attempts).toBe(2)
         expect(logic.values.tagToMerge).toBeNull()
+    })
+
+    it('reconciles a lost verification response with the saved tag', async () => {
+        await expectLogic(logic).toFinishAllListeners()
+        const verified = { ...source, is_verified: true }
+        let writes = 0
+        useMocks({
+            patch: {
+                '/api/projects/:projectId/tag_definitions/:id/verification/': async ({ request }) => {
+                    expect(await request.json()).toEqual({ is_verified: true })
+                    writes += 1
+                    return [502, {}]
+                },
+            },
+            get: {
+                '/api/projects/:projectId/tag_definitions/:id/': verified,
+                '/api/projects/:projectId/tag_definitions/': { count: 1, results: [verified] },
+            },
+        })
+        await expectLogic(logic, () => {
+            logic.actions.submitVerification(source)
+            logic.actions.submitVerification(source)
+        }).toFinishAllListeners()
+        expect(writes).toBe(1)
+        expect(logic.values.mutation).toBe('verify')
+        expect(logic.values.mutationError).toBeNull()
+        expect(logic.values.tagPage?.results).toEqual([verified])
+    })
+
+    it('unverifies a tag only after confirmation', async () => {
+        await expectLogic(logic).toFinishAllListeners()
+        const verified = { ...source, is_verified: true }
+        const writes: unknown[] = []
+        useMocks({
+            patch: {
+                '/api/projects/:projectId/tag_definitions/:id/verification/': async ({ request }) => {
+                    writes.push(await request.json())
+                    return source
+                },
+            },
+        })
+
+        await expectLogic(logic, () => logic.actions.submitVerification(verified)).toFinishAllListeners()
+        expect(logic.values.tagToUnverify).toEqual(verified)
+        logic.actions.closeModals()
+        await expectLogic(logic, () => logic.actions.confirmUnverify()).toFinishAllListeners()
+        expect(writes).toEqual([])
+
+        await expectLogic(logic, () => {
+            logic.actions.submitVerification(verified)
+            logic.actions.confirmUnverify()
+        }).toFinishAllListeners()
+        expect(writes).toEqual([{ is_verified: false }])
+        expect(logic.values.tagToUnverify).toBeNull()
     })
 
     it('waits for the project ID and uses it instead of the child environment ID', async () => {

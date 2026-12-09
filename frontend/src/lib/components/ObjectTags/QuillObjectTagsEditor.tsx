@@ -59,7 +59,7 @@ export function QuillObjectTagsEditor({
                     onClose={() => tagPages.setOpen(false)}
                     onInputChange={tagPages.setSearch}
                     loading={saving || pagesLoading}
-                    options={tagPages.tags.map(({ tag }) => tag).filter((tag) => !tags.includes(tag))}
+                    options={tagPages.tags.filter(({ tag }) => !tags.includes(tag))}
                     error={tagPages.error ? "Couldn't load tags." : undefined}
                     onRetry={tagPages.retry}
                     onScrollEnd={tagPages.loadMore}

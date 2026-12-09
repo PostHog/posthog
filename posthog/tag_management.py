@@ -46,7 +46,7 @@ class TagMergeResult:
 
 @frozen(slots=False)
 class TagManagementContext(ActivityContextBase):
-    operation: Literal["rename", "merge", "delete"]
+    operation: Literal["rename", "merge", "delete", "verify", "unverify"]
     source_id: str
     source_name: str
     target_id: str | None = None
@@ -186,6 +186,13 @@ def merge_tags(team_id: int, source_id: UUID, target_id: UUID, actor: User) -> T
             items.bulk_create(new_items)
             models.QuerySet.delete(items.filter(id__in=[item.id for item in batch]))
             bulk_log_activity(log_entries, using=using, strict=True)
+        changes = [
+            Change(type="Tag", action="changed", field="assignments", before=str(source_id), after=str(target_id))
+        ]
+        if source.is_verified and not target.is_verified:
+            Tag.objects.using(using).filter(team_id=team_id, id=target_id).update(is_verified=True)
+            target.is_verified = True
+            changes.append(Change(type="Tag", action="changed", field="is_verified", before=False, after=True))
         source.delete(using=using)
         moved_count = preview.source_count - preview.overlap_count
         _log_mutation(
@@ -202,7 +209,7 @@ def merge_tags(team_id: int, source_id: UUID, target_id: UUID, actor: User) -> T
                 overlap_count=preview.overlap_count,
                 usage_count=preview.result_count,
             ),
-            [Change(type="Tag", action="changed", field="assignments", before=str(source_id), after=str(target_id))],
+            changes,
             using=using,
         )
         return TagMergeResult(
@@ -266,20 +273,49 @@ def rename_tag(team_id: int, tag_id: UUID, name: str, actor: User) -> Tag:
         raise ValidationError("A tag with this name already exists. Merge into it instead.") from error
 
 
+def set_tag_verification(team_id: int, tag_id: UUID, is_verified: bool, actor: User) -> Tag:
+    with tag_assignment_transaction([team_id]) as using, defer_activity_log_events():
+        tag = _get_tags(team_id, [tag_id], using=using, lock=True)[tag_id]
+        if tag.is_verified == is_verified:
+            return tag
+        previous_verification = tag.is_verified
+        Tag.objects.using(using).filter(team_id=team_id, id=tag_id).update(is_verified=is_verified)
+        tag.is_verified = is_verified
+        _log_mutation(
+            tag,
+            actor,
+            "updated",
+            TagManagementContext(
+                operation="verify" if is_verified else "unverify", source_id=str(tag_id), source_name=tag.name
+            ),
+            [
+                Change(
+                    type="Tag",
+                    action="changed",
+                    field="is_verified",
+                    before=previous_verification,
+                    after=is_verified,
+                )
+            ],
+            using=using,
+        )
+        return tag
+
+
 def delete_unused_tags(team_id: int, tag_ids: Collection[UUID]) -> list[UUID]:
     if not tag_ids:
         return []
     with tag_assignment_transaction([team_id]) as using:
         tags = list(
             Tag.objects.using(using)
-            .filter(team_id=team_id, id__in=tag_ids)
+            .filter(team_id=team_id, id__in=tag_ids, is_verified=False)
             .order_by("id")
             .select_for_update(of=("self",))
         )
         # Recheck after acquiring the locks because a waiting statement can have a stale snapshot.
         unused = (
             Tag.objects.using(using)
-            .filter(team_id=team_id, id__in=[tag.id for tag in tags])
+            .filter(team_id=team_id, id__in=[tag.id for tag in tags], is_verified=False)
             .exclude(tagged_items__isnull=False)
         )
         deleted = list(unused.order_by("id").values_list("id", flat=True))

@@ -12,6 +12,7 @@ from django.test.utils import CaptureQueriesContext
 
 from parameterized import parameterized
 
+from posthog.api.tagged_item import replace_tags_on_object
 from posthog.models import Tag, TaggedItem, Team
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.tag import tag_assignment_transaction
@@ -22,6 +23,7 @@ from posthog.tag_management import (
     get_merge_preview,
     merge_tags,
     rename_tag,
+    set_tag_verification,
 )
 from posthog.test.waiting import wait_until
 
@@ -72,6 +74,17 @@ class TestTagManagement(BaseTest):
         result = merge_tags(self.team.id, self.source.id, self.target.id, self.user)
         self.assertEqual(result.moved_count, 1)
         self.assertTrue(event.tagged_items.filter(tag=self.target).exists())
+
+    @parameterized.expand([(False, False), (True, False), (False, True), (True, True)])
+    def test_merge_keeps_verification_from_either_tag(self, source_verified: bool, target_verified: bool) -> None:
+        set_tag_verification(self.team.id, self.source.id, source_verified, self.user)
+        set_tag_verification(self.team.id, self.target.id, target_verified, self.user)
+
+        result = merge_tags(self.team.id, self.source.id, self.target.id, self.user)
+
+        self.target.refresh_from_db()
+        self.assertEqual(result.tag.id, self.target.id)
+        self.assertIs(self.target.is_verified, source_verified or target_verified)
 
     def test_preview_counts_assignments_in_one_statement(self) -> None:
         dashboard = Dashboard.objects.create(team=self.team, name="dashboard")
@@ -207,6 +220,25 @@ class TestTagManagement(BaseTest):
         self.assertEqual(deleted, [self.source.id])
         self.assertTrue(Tag.objects.filter(id=self.target.id).exists())
         self.assertTrue(Tag.objects.filter(id=other.id).exists())
+
+    def test_final_unassignment_keeps_verified_tag_and_cleans_up_unverified_tag(self) -> None:
+        dashboard = Dashboard.objects.create(team=self.team, name="dashboard")
+        replace_tags_on_object([self.source.name, self.target.name], dashboard)
+        set_tag_verification(self.team.id, self.source.id, True, self.user)
+
+        replace_tags_on_object([], dashboard)
+
+        self.source.refresh_from_db()
+        self.assertTrue(self.source.is_verified)
+        self.assertFalse(self.source.tagged_items.exists())
+        self.assertFalse(Tag.objects.filter(id=self.target.id).exists())
+
+        set_tag_verification(self.team.id, self.source.id, False, self.user)
+        self.source.refresh_from_db()
+        self.assertFalse(self.source.is_verified)
+        replace_tags_on_object([self.source.name], dashboard)
+        replace_tags_on_object([], dashboard)
+        self.assertFalse(Tag.objects.filter(id=self.source.id).exists())
 
     def test_management_rejects_cross_team_and_reserved_tags(self) -> None:
         other_team = Team.objects.create(organization=self.organization)
@@ -419,6 +451,36 @@ class TestTagManagementTransactions(NonAtomicBaseTest):
             self.assertEqual(future.result(timeout=10), [])
         self.assertTrue(Tag.objects.filter(id=target.id).exists())
         self.assertTrue(dashboard.tagged_items.filter(tag=target).exists())
+
+    def test_final_unassignment_waits_for_verification_and_keeps_the_tag(self) -> None:
+        tag = Tag.objects.create(team=self.team, name="preferred")
+        dashboard = Dashboard.objects.create(team=self.team, name="dashboard")
+        dashboard.tagged_items.create(tag=tag)
+        ready = Event()
+        pids: list[int] = []
+
+        def unassign() -> None:
+            close_old_connections()
+            try:
+                with connection.cursor() as cursor:
+                    cursor.execute("SELECT pg_backend_pid()")
+                    pids.append(cursor.fetchone()[0])
+                ready.set()
+                replace_tags_on_object([], dashboard)
+            finally:
+                connection.close()
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            with transaction.atomic():
+                set_tag_verification(self.team.id, tag.id, True, self.user)
+                future = executor.submit(unassign)
+                self.assertTrue(ready.wait(10))
+                self._wait_for_blocked_writer(pids[0])
+            future.result(timeout=10)
+
+        tag.refresh_from_db()
+        self.assertTrue(tag.is_verified)
+        self.assertFalse(tag.tagged_items.exists())
 
     @parameterized.expand([False, True])
     def test_assignment_waits_for_cleanup_lock_and_survives(self, bulk: bool) -> None:

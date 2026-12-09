@@ -1112,6 +1112,7 @@
          "posthog_taggeditem"."team_id",
          "posthog_tag"."id",
          "posthog_tag"."name",
+         "posthog_tag"."is_verified",
          "posthog_tag"."team_id"
   FROM "posthog_taggeditem"
   INNER JOIN "posthog_tag" ON ("posthog_taggeditem"."tag_id" = "posthog_tag"."id")
@@ -1704,6 +1705,7 @@
          "posthog_taggeditem"."team_id",
          "posthog_tag"."id",
          "posthog_tag"."name",
+         "posthog_tag"."is_verified",
          "posthog_tag"."team_id"
   FROM "posthog_taggeditem"
   INNER JOIN "posthog_tag" ON ("posthog_taggeditem"."tag_id" = "posthog_tag"."id")
@@ -3410,6 +3412,7 @@
          "posthog_taggeditem"."team_id",
          "posthog_tag"."id",
          "posthog_tag"."name",
+         "posthog_tag"."is_verified",
          "posthog_tag"."team_id"
   FROM "posthog_taggeditem"
   INNER JOIN "posthog_tag" ON ("posthog_taggeditem"."tag_id" = "posthog_tag"."id")
@@ -4022,6 +4025,7 @@
          "posthog_taggeditem"."team_id",
          "posthog_tag"."id",
          "posthog_tag"."name",
+         "posthog_tag"."is_verified",
          "posthog_tag"."team_id"
   FROM "posthog_taggeditem"
   INNER JOIN "posthog_tag" ON ("posthog_taggeditem"."tag_id" = "posthog_tag"."id")
@@ -5168,6 +5172,7 @@
          "posthog_taggeditem"."team_id",
          "posthog_tag"."id",
          "posthog_tag"."name",
+         "posthog_tag"."is_verified",
          "posthog_tag"."team_id"
   FROM "posthog_taggeditem"
   INNER JOIN "posthog_tag" ON ("posthog_taggeditem"."tag_id" = "posthog_tag"."id")
@@ -7340,6 +7345,7 @@
          "posthog_taggeditem"."team_id",
          "posthog_tag"."id",
          "posthog_tag"."name",
+         "posthog_tag"."is_verified",
          "posthog_tag"."team_id"
   FROM "posthog_taggeditem"
   INNER JOIN "posthog_tag" ON ("posthog_taggeditem"."tag_id" = "posthog_tag"."id")
@@ -8028,6 +8034,7 @@
          "posthog_taggeditem"."team_id",
          "posthog_tag"."id",
          "posthog_tag"."name",
+         "posthog_tag"."is_verified",
          "posthog_tag"."team_id"
   FROM "posthog_taggeditem"
   INNER JOIN "posthog_tag" ON ("posthog_taggeditem"."tag_id" = "posthog_tag"."id")
@@ -10847,6 +10854,7 @@
          "posthog_taggeditem"."team_id",
          "posthog_tag"."id",
          "posthog_tag"."name",
+         "posthog_tag"."is_verified",
          "posthog_tag"."team_id"
   FROM "posthog_taggeditem"
   INNER JOIN "posthog_tag" ON ("posthog_taggeditem"."tag_id" = "posthog_tag"."id")
@@ -15283,6 +15291,7 @@
          "posthog_taggeditem"."team_id",
          "posthog_tag"."id",
          "posthog_tag"."name",
+         "posthog_tag"."is_verified",
          "posthog_tag"."team_id"
   FROM "posthog_taggeditem"
   INNER JOIN "posthog_tag" ON ("posthog_taggeditem"."tag_id" = "posthog_tag"."id")
@@ -19667,6 +19676,7 @@
          "posthog_taggeditem"."team_id",
          "posthog_tag"."id",
          "posthog_tag"."name",
+         "posthog_tag"."is_verified",
          "posthog_tag"."team_id"
   FROM "posthog_taggeditem"
   INNER JOIN "posthog_tag" ON ("posthog_taggeditem"."tag_id" = "posthog_tag"."id")
@@ -24276,6 +24286,7 @@
          "posthog_taggeditem"."team_id",
          "posthog_tag"."id",
          "posthog_tag"."name",
+         "posthog_tag"."is_verified",
          "posthog_tag"."team_id"
   FROM "posthog_taggeditem"
   INNER JOIN "posthog_tag" ON ("posthog_taggeditem"."tag_id" = "posthog_tag"."id")
@@ -28611,6 +28622,7 @@
          "posthog_taggeditem"."team_id",
          "posthog_tag"."id",
          "posthog_tag"."name",
+         "posthog_tag"."is_verified",
          "posthog_tag"."team_id"
   FROM "posthog_taggeditem"
   INNER JOIN "posthog_tag" ON ("posthog_taggeditem"."tag_id" = "posthog_tag"."id")
@@ -31582,6 +31594,7 @@
          "posthog_taggeditem"."team_id",
          "posthog_tag"."id",
          "posthog_tag"."name",
+         "posthog_tag"."is_verified",
          "posthog_tag"."team_id"
   FROM "posthog_taggeditem"
   INNER JOIN "posthog_tag" ON ("posthog_taggeditem"."tag_id" = "posthog_tag"."id")
@@ -35042,6 +35055,7 @@
          "posthog_taggeditem"."team_id",
          "posthog_tag"."id",
          "posthog_tag"."name",
+         "posthog_tag"."is_verified",
          "posthog_tag"."team_id"
   FROM "posthog_taggeditem"
   INNER JOIN "posthog_tag" ON ("posthog_taggeditem"."tag_id" = "posthog_tag"."id")

@@ -1377,6 +1377,10 @@ export const TagDefinitionsMergeCreateBody = /* @__PURE__ */ zod.object({
     target_id: zod.uuid().describe('Existing destination tag in the same project.'),
 })
 
+export const TagDefinitionsVerificationPartialUpdateBody = /* @__PURE__ */ zod.object({
+    is_verified: zod.boolean().describe('Whether to keep the tag when unused.'),
+})
+
 /**
  * Guess which filter picker tab a search belongs to, so the picker can suggest or promote it.
  * @summary Classify a filter picker search

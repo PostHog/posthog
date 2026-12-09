@@ -19,9 +19,13 @@ import {
     ItemContent,
     ItemTitle,
     Skeleton,
+    Tooltip,
+    TooltipContent,
+    TooltipTrigger,
 } from '@posthog/quill'
 
 import { QuillTablePagination } from 'lib/components/QuillTablePagination/QuillTablePagination'
+import { VERIFIED_TAG_DESCRIPTION, VerifiedTagIcon } from 'lib/components/VerifiedTagIcon'
 
 import type { TagDefinitionApi } from '~/generated/core/api.schemas'
 
@@ -29,11 +33,20 @@ import { DeleteTagModalQuill } from './DeleteTagModalQuill'
 import { MergeTagModalQuill } from './MergeTagModalQuill'
 import { RenameTagModalQuill } from './RenameTagModalQuill'
 import { TAG_PAGE_SIZE, TagOrdering, tagsLogic } from './tagsLogic'
+import { UnverifyTagModalQuill } from './UnverifyTagModalQuill'
 
 export function TagsTableQuill(): JSX.Element {
     const { tagPage, tagPageLoading, search, page, ordering, listError, mutationLoading } = useValues(tagsLogic)
-    const { setSearch, setPage, setOrdering, loadTagDefinitions, openRename, openMerge, openDelete } =
-        useActions(tagsLogic)
+    const {
+        setSearch,
+        setPage,
+        setOrdering,
+        loadTagDefinitions,
+        openRename,
+        openMerge,
+        openDelete,
+        submitVerification,
+    } = useActions(tagsLogic)
     const pageCount = Math.max(1, Math.ceil((tagPage?.count ?? 0) / TAG_PAGE_SIZE))
     const columns: ColumnDef<TagDefinitionApi>[] = [
         {
@@ -41,8 +54,18 @@ export function TagsTableQuill(): JSX.Element {
             header: 'Name',
             meta: { expand: true },
             cell: ({ row }) => (
-                <span className="block max-w-64 truncate" title={row.original.name}>
-                    {row.original.name}
+                <span className="flex items-center gap-1">
+                    <span className="max-w-64 truncate" title={row.original.name}>
+                        {row.original.name}
+                    </span>
+                    {row.original.is_verified && (
+                        <Tooltip>
+                            <TooltipTrigger render={<span className="inline-flex" tabIndex={0} />}>
+                                <VerifiedTagIcon quill />
+                            </TooltipTrigger>
+                            <TooltipContent>{VERIFIED_TAG_DESCRIPTION}</TooltipContent>
+                        </Tooltip>
+                    )}
                 </span>
             ),
         },
@@ -74,6 +97,9 @@ export function TagsTableQuill(): JSX.Element {
                     <DropdownMenuContent align="end">
                         <DropdownMenuItem onClick={() => openMerge(tag)}>Merge into another tag</DropdownMenuItem>
                         <DropdownMenuItem onClick={() => openRename(tag)}>Rename</DropdownMenuItem>
+                        <DropdownMenuItem onClick={() => submitVerification(tag)}>
+                            {tag.is_verified ? 'Unverify tag' : 'Verify tag'}
+                        </DropdownMenuItem>
                         <DropdownMenuSeparator />
                         <DropdownMenuItem
                             variant="destructive"
@@ -166,6 +192,7 @@ export function TagsTableQuill(): JSX.Element {
             <RenameTagModalQuill />
             <MergeTagModalQuill />
             <DeleteTagModalQuill />
+            <UnverifyTagModalQuill />
         </section>
     )
 }

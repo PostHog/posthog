@@ -3,6 +3,7 @@ import '@testing-library/jest-dom'
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Provider } from 'kea'
+import { useState } from 'react'
 
 import { initKeaTests } from '~/test/init'
 
@@ -43,10 +44,22 @@ describe('TagSelect', () => {
         const loadTags = jest
             .fn()
             .mockRejectedValueOnce(new Error('Request failed'))
-            .mockResolvedValue({ results: [{ tag: 'available' }], hasMore: false })
+            .mockResolvedValue({
+                results: [
+                    { tag: 'available', count: 2, is_verified: true },
+                    { tag: 'ordinary', count: 1, is_verified: false },
+                ],
+                hasMore: false,
+            })
+
+        function ControlledTagSelect(): JSX.Element {
+            const [value, setValue] = useState<string[]>([])
+            return <TagSelect value={value} onChange={setValue} loadTags={loadTags} />
+        }
+
         render(
             <Provider>
-                <TagSelect value={[]} onChange={jest.fn()} loadTags={loadTags} />
+                <ControlledTagSelect />
             </Provider>
         )
 
@@ -54,8 +67,11 @@ describe('TagSelect', () => {
         await userEvent.click(
             await screen.findByText("Couldn't load tags. Try again.", { selector: '.LemonButton__content' })
         )
-        await waitFor(() => expect(screen.getByLabelText('available')).toBeInTheDocument())
+        const verified = await screen.findByLabelText('available (2). Verified tag')
+        expect(screen.getByLabelText('ordinary (1)')).toHaveAttribute('role', 'checkbox')
         expect(screen.queryByText('Clear selection')).not.toBeInTheDocument()
+        await userEvent.click(verified)
+        expect(screen.getByLabelText('available (2). Verified tag')).toHaveAttribute('aria-checked', 'true')
         expect(loadTags).toHaveBeenCalledTimes(2)
     })
 

@@ -392,6 +392,7 @@ export const defaultMocks: Mocks = {
         '/api/environments/:team_id/llm_prompts/resolve/': {},
         '/api/environments/:team_id/llm_analytics/': {},
         '/api/projects/:team_id/tags/': tagsMock,
+        '/api/projects/:team_id/tags/details/': EMPTY_PAGINATED_RESPONSE,
     },
     post: {
         'https://us.i.posthog.com/e/': posthogCORSResponse,

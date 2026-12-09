@@ -10,7 +10,15 @@ import { ResourceTagFilter } from './ResourceTagFilter'
 describe('ResourceTagFilter', () => {
     beforeEach(() => {
         initKeaTests()
-        useMocks({ get: { '/api/projects/:teamId/tags': { results: ['quality', 'production'], next: null } } })
+        useMocks({
+            get: {
+                '/api/projects/:teamId/tags/details/': {
+                    results: ['quality', 'production'].map((tag) => ({ tag, is_verified: false })),
+                    next: null,
+                    count: 2,
+                },
+            },
+        })
     })
     afterEach(() => cleanup())
 

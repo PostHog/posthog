@@ -15,6 +15,9 @@ import {
     useComboboxAnchor,
 } from '@posthog/quill'
 
+import type { TagOption } from '../tagSelectLogic'
+import { VERIFIED_TAG_DESCRIPTION, VerifiedTagIcon } from '../VerifiedTagIcon'
+
 const SCROLL_END_THRESHOLD_PX = 64
 
 type TagsComboboxProps = {
@@ -31,7 +34,7 @@ type TagsComboboxProps = {
     /** Called when the list scrolls near its end, to load the next page. */
     onScrollEnd?: () => void
     loadingMore?: boolean
-    options?: string[]
+    options?: readonly (string | TagOption)[]
     placeholder?: string
     autoFocus?: boolean
     disabled?: boolean
@@ -83,6 +86,10 @@ function TagsComboboxInner({
     const [inputValue, setInputValue] = useState('')
     const createPrefix = `__create__${useId()}:`
     const trimmed = inputValue.trim()
+    const optionNames = options.map((option) => (typeof option === 'string' ? option : option.tag))
+    const verifiedTags = new Set(
+        options.flatMap((option) => (typeof option === 'string' || !option.is_verified ? [] : [option.tag]))
+    )
     // While matches load, Enter would pick "Create" over an existing tag that hasn't arrived yet.
     // After a failed search, the Create row would hide the error and its retry.
     const showCreateItem =
@@ -91,10 +98,10 @@ function TagsComboboxInner({
         !error &&
         trimmed.length > 0 &&
         !value.includes(trimmed) &&
-        !options.includes(trimmed)
+        !optionNames.includes(trimmed)
 
     // Synthetic items list: existing options + (optionally) the "Create X" sentinel at the bottom.
-    const items: string[] = [...options]
+    const items = optionNames
     const createSentinel = `${createPrefix}${trimmed}`
     if (showCreateItem) {
         items.push(createSentinel)
@@ -157,6 +164,7 @@ function TagsComboboxInner({
                 onRetry={onRetry}
                 onScrollEnd={onScrollEnd}
                 loadingMore={loadingMore}
+                verifiedTags={verifiedTags}
             />
         </Combobox>
     )
@@ -179,6 +187,7 @@ function TagsComboboxBody({
     onRetry,
     onScrollEnd,
     loadingMore,
+    verifiedTags,
 }: {
     id?: string
     placeholder?: string
@@ -196,6 +205,7 @@ function TagsComboboxBody({
     onRetry?: () => void
     onScrollEnd?: () => void
     loadingMore?: boolean
+    verifiedTags: ReadonlySet<string>
 }): JSX.Element {
     const anchor = useComboboxAnchor()
     return (
@@ -273,9 +283,18 @@ function TagsComboboxBody({
                                 </ComboboxItem>
                             )
                         }
+                        const verified = verifiedTags.has(item)
                         return (
-                            <ComboboxItem key={item} value={item}>
-                                {item}
+                            <ComboboxItem
+                                key={item}
+                                value={item}
+                                title={item}
+                                tooltip={verified ? VERIFIED_TAG_DESCRIPTION : undefined}
+                            >
+                                <span className="flex min-w-0 items-center gap-1">
+                                    <span className="truncate">{item}</span>
+                                    {verified && <VerifiedTagIcon quill />}
+                                </span>
                             </ComboboxItem>
                         )
                     }}

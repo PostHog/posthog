@@ -37,7 +37,7 @@ export function AnalyticsTagsDialog(): JSX.Element {
                     <TagsCombobox
                         value={draftTags}
                         onChange={setDraftTags}
-                        options={tagPages.tags.map(({ tag }) => tag).filter((tag) => !draftTags.includes(tag))}
+                        options={tagPages.tags.filter(({ tag }) => !draftTags.includes(tag))}
                         loading={tagPages.awaitingFirstPage || tagPages.pageLoading}
                         onOpen={() => tagPages.setOpen(true)}
                         onClose={() => tagPages.setOpen(false)}

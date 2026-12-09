@@ -124,7 +124,7 @@ describe('SavedInsightsFilters Created by dropdown', () => {
     it('shows tag skeletons while tags load', async () => {
         useMocks({
             get: {
-                '/api/projects/:team_id/tags/': () => new Promise(() => {}),
+                '/api/projects/:team_id/tags/details/': () => new Promise(() => {}),
             },
         })
         renderFilters()

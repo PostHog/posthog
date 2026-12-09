@@ -53,9 +53,13 @@ const meta: Meta<typeof AIObservabilityScorersScene> = {
         ),
         mswDecorator({
             get: {
-                '/api/projects/:team/tags': ({ request }) => {
-                    const tags = ['production', 'quality', 'regression', 'support']
-                    return new URL(request.url).searchParams.has('limit') ? { results: tags, next: null } : tags
+                '/api/projects/:team/tags/details/': {
+                    results: ['production', 'quality', 'regression', 'support'].map((tag) => ({
+                        tag,
+                        is_verified: false,
+                    })),
+                    next: null,
+                    count: 4,
                 },
                 '/api/projects/:team/llm_analytics/score_definitions/': {
                     results: [

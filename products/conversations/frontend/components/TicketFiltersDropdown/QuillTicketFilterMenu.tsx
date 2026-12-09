@@ -13,6 +13,7 @@ import {
 } from '@posthog/quill'
 
 import { useTagPages } from 'lib/components/useTagPages'
+import { VERIFIED_TAG_DESCRIPTION, VerifiedTagIcon } from 'lib/components/VerifiedTagIcon'
 
 import { supportTicketsSceneLogic } from '../../scenes/tickets/supportTicketsSceneLogic'
 import {
@@ -57,14 +58,22 @@ function TagFilterSubMenu({
 }): JSX.Element {
     const { tags, pageLoading, error, setOpen, setSearch, loadMore, retry } = useTagPages(useId())
     // A picked tag stays listed when the loaded page doesn't hold it, so it can be unpicked.
-    const tagNames = [...new Set([...selected, ...tags.map((option) => option.tag)])]
+    const tagOptions = new Map(selected.map((tag) => [tag, { tag, is_verified: false }]))
+    for (const option of tags) {
+        tagOptions.set(option.tag, { tag: option.tag, is_verified: !!option.is_verified })
+    }
 
     return (
         <FilterSearchSubMenu
             label={label}
             allLabel={allLabel}
             pluralNoun="tags"
-            options={tagNames.map((tag) => ({ value: tag, label: tag }))}
+            options={Array.from(tagOptions.values(), ({ tag, is_verified }) => ({
+                value: tag,
+                label: tag,
+                icon: is_verified ? <VerifiedTagIcon quill /> : undefined,
+                tooltip: is_verified ? VERIFIED_TAG_DESCRIPTION : undefined,
+            }))}
             selected={selected}
             onChange={onChange}
             loading={pageLoading}

@@ -4,6 +4,7 @@ import { LemonInputSelect, LemonInputSelectProps } from '@posthog/lemon-ui'
 
 import { LoadTags } from './tagSelectLogic'
 import { useTagPages } from './useTagPages'
+import { VERIFIED_TAG_DESCRIPTION, VerifiedTagIcon } from './VerifiedTagIcon'
 
 type TagsInputSelectProps = Pick<
     LemonInputSelectProps,
@@ -39,7 +40,17 @@ export function TagsInputSelect({
             mode="multiple"
             allowCustomValues
             value={value}
-            options={tags.map(({ tag }) => ({ key: tag, label: tag }))}
+            options={tags.map(({ tag, is_verified }) => ({
+                key: tag,
+                label: tag,
+                tooltip: is_verified ? VERIFIED_TAG_DESCRIPTION : undefined,
+                labelComponent: is_verified ? (
+                    <span className="inline-flex items-center gap-1">
+                        {tag}
+                        <VerifiedTagIcon />
+                    </span>
+                ) : undefined,
+            }))}
             onChange={onChange}
             onFocus={() => setOpen(true)}
             onInputChange={setSearch}

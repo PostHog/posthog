@@ -27,6 +27,7 @@ export interface FilterOption<Value extends string = string> {
     value: Value
     label: string
     icon?: React.ReactNode
+    tooltip?: React.ReactNode
     /** A muted note after the label, such as "(you)". */
     hint?: string
 }
@@ -213,6 +214,7 @@ function FilterOptionRows<Value extends string>({
                         )
                     }
                     title={option.label}
+                    tooltip={option.tooltip}
                     data-attr={dataAttr}
                 >
                     {option.icon}
