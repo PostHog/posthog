@@ -791,6 +791,20 @@ class TestCustomIssuerPolicyAPI(APIBaseTest):
             patcher.start()
             self.addCleanup(patcher.stop)
 
+    def test_the_activity_log_names_the_changed_conditions_without_their_values(self) -> None:
+        created = self.client.post(self.url, _custom_payload(), format="json").json()
+        conditions = {"https://acme.example.com/env": "staging", "email": "deploy-bot@acme.example.com"}
+
+        with self.captureOnCommitCallbacks(execute=True):
+            self.client.patch(f"{self.url}{created['id']}/", {"conditions": conditions}, format="json")
+
+        update = ActivityLog.objects.get(scope="WorkloadTrustPolicy", item_id=created["id"], activity="updated")
+        change = next(change for change in update.detail["changes"] if change["field"] == "conditions")
+        assert (change["before"], change["after"]) == (
+            {"https://acme.example.com/env": "masked"},
+            {"email": "changed", "https://acme.example.com/env": "changed"},
+        )
+
     def test_admin_trusts_their_own_issuer_by_its_subject(self) -> None:
         response = self.client.post(self.url, _custom_payload(issuer=f"{_CUSTOM_ISSUER}/"), format="json")
 

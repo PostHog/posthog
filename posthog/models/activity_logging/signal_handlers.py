@@ -37,6 +37,7 @@ from posthog.models.activity_logging.activity_log import (
     changes_between,
     field_name_overrides,
     log_activity,
+    mask_dict_values,
 )
 from posthog.models.activity_logging.model_activity import (
     get_current_trigger,
@@ -581,6 +582,17 @@ def _log_workload_trust_activity(
     instance = after_update or before_update
     if instance is None:
         return
+    changes = changes_between(scope, previous=before_update, current=after_update)
+    if instance.provider == _custom_oidc_provider_key():
+        # A custom issuer's claims can hold personal data, such as an email address. Project members can read the
+        # activity log, while only organization admins can read the policy, so the log keeps the claim names and
+        # marks which values changed.
+        changes = [
+            dataclasses.replace(change, **dataclasses.asdict(mask_dict_values(change.before, change.after)))
+            if change.field == "conditions"
+            else change
+            for change in changes
+        ]
     log_activity(
         organization_id=instance.team.organization_id,
         team_id=instance.team_id,
@@ -589,11 +601,15 @@ def _log_workload_trust_activity(
         item_id=instance.pk,
         scope=scope,
         activity=activity,
-        detail=Detail(
-            name=instance.name,
-            changes=changes_between(scope, previous=before_update, current=after_update),
-        ),
+        detail=Detail(name=instance.name, changes=changes),
     )
+
+
+def _custom_oidc_provider_key() -> str:
+    # Deferred, because the providers module imports egress code that loads models while this module registers.
+    from posthog.workload_identity.providers import WorkloadProviderKey  # noqa: PLC0415
+
+    return WorkloadProviderKey.CUSTOM_OIDC
 
 
 @mutable_receiver(model_activity_signal, sender=WorkloadTrustPolicy)
