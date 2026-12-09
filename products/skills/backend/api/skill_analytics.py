@@ -6,7 +6,7 @@ import structlog
 from rest_framework.request import Request
 
 from posthog.event_usage import report_user_action
-from posthog.models import Team, User
+from posthog.models import Organization, Team, User
 
 from ..models.skills import LLMSkill
 
@@ -21,10 +21,15 @@ def record_skill_event(
     team: Team,
     request: Request,
     props: dict[str, Any],
+    organization: Organization | None = None,
 ) -> None:
-    """Log a skill write and report it as a product event, with the same properties on both."""
+    """Log a skill write and report it as a product event, with the same properties on both.
+
+    Without ``organization`` the event's organization group is the user's current one, which differs
+    from the team's when the request names a project in another organization.
+    """
     logger.info(log_event, team_id=team.id, user_id=user.id, **props)
-    report_user_action(user, action, props, team=team, request=request)
+    report_user_action(user, action, props, team=team, organization=organization, request=request)
 
 
 def file_extension(path: str) -> str:

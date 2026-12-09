@@ -10,46 +10,17 @@
 import * as zod from 'zod'
 
 /**
- * ViewSet for managing external references to session recordings.
- * Supports creating issues in Linear, GitHub, and Gitlab from session replays.
+ * Create issues in Linear, GitHub, GitLab or Jira that link to a session recording.
  */
-export const SessionRecordingExternalReferencesCreateBody = /* @__PURE__ */ zod
-    .object({
-        integration_id: zod.number(),
-        config: zod.unknown(),
-        session_recording_id: zod.string(),
-    })
-    .describe(
-        "Serializer for linking session recordings to external issue trackers.\nReuses error tracking's integration infrastructure"
-    )
-
-/**
- * ViewSet for managing external references to session recordings.
- * Supports creating issues in Linear, GitHub, and Gitlab from session replays.
- */
-export const SessionRecordingExternalReferencesUpdateBody = /* @__PURE__ */ zod
-    .object({
-        integration_id: zod.number(),
-        config: zod.unknown(),
-        session_recording_id: zod.string(),
-    })
-    .describe(
-        "Serializer for linking session recordings to external issue trackers.\nReuses error tracking's integration infrastructure"
-    )
-
-/**
- * ViewSet for managing external references to session recordings.
- * Supports creating issues in Linear, GitHub, and Gitlab from session replays.
- */
-export const SessionRecordingExternalReferencesPartialUpdateBody = /* @__PURE__ */ zod
-    .object({
-        integration_id: zod.number().optional(),
-        config: zod.unknown().optional(),
-        session_recording_id: zod.string().optional(),
-    })
-    .describe(
-        "Serializer for linking session recordings to external issue trackers.\nReuses error tracking's integration infrastructure"
-    )
+export const SessionRecordingExternalReferencesCreateBody = /* @__PURE__ */ zod.object({
+    integration_id: zod.number().describe('The id of a Linear, GitHub, GitLab or Jira integration of this project.'),
+    session_recording_id: zod.string().describe('The session id of the recording to link.'),
+    config: zod
+        .unknown()
+        .describe(
+            "The issue to create, in the provider's shape: a title and a description or body, plus the repository (GitHub), team (Linear) or project_key (Jira). A timestamp in seconds links the issue to that moment of the recording."
+        ),
+})
 
 export const sessionRecordingPlaylistsCreateBodyNameMax = 400
 

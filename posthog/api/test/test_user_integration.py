@@ -1250,6 +1250,7 @@ class TestUserIntegrationEndpoints(APIBaseTest):
     ):
         # Verify-access call returns 200 → user has access to the installation.
         mock_verify_get.return_value = MagicMock(status_code=200)
+        mock_verify_get.return_value.json.return_value = {"role": "admin", "state": "active"}
         mock_user_from_code.return_value = _authorization()
         mock_install_info = MagicMock(status_code=200)
         mock_install_info.json.return_value = {"account": {"type": "Organization", "login": "acme"}}
@@ -1260,6 +1261,10 @@ class TestUserIntegrationEndpoints(APIBaseTest):
             "repository_selection": "all",
         }
         mock_client_request.side_effect = [mock_install_info, mock_access_token]
+        if policy.startswith("new_member"):
+            mock_client_request.side_effect = lambda endpoint, method="GET", **kwargs: (
+                mock_access_token if endpoint.endswith("/access_tokens") else mock_install_info
+            )
 
         self.organization_membership.level = OrganizationMembership.Level.ADMIN
         self.organization_membership.save()
@@ -1337,6 +1342,102 @@ class TestUserIntegrationEndpoints(APIBaseTest):
         self.assertIn(f"/project/{self.team.pk}/integrations/github", location)
         self.assertIn("installation_id=12345", location)
         self.assertIn(f"integration_id={team_integration.id}", location)
+
+    @parameterized.expand(
+        [
+            ("organization_owner", "admin", None, False, True),
+            ("organization_member", "member", None, False, False),
+            ("member_whose_install_request_was_approved", "member", "12345", False, True),
+            ("member_with_request_approved_for_another_installation", "member", "999", False, False),
+            ("member_linked_only_in_inaccessible_project", "member", None, True, False),
+        ]
+    )
+    @override_settings(GITHUB_APP_CLIENT_ID="client_id", GITHUB_APP_CLIENT_SECRET="client_secret")
+    @patch("posthog.egress.transport.transport.requests.request")
+    @patch("posthog.models.integration.github.GitHubIntegration.client_request")
+    @patch("posthog.models.integration.github.GitHubIntegration.github_user_from_code")
+    def test_github_link_callback_team_oauth_first_link_requires_installation_owner(
+        self,
+        _name,
+        organization_role,
+        approved_request_installation_id,
+        linked_in_inaccessible_project,
+        expect_linked,
+        mock_user_from_code,
+        mock_client_request,
+        mock_github_get,
+    ):
+        if linked_in_inaccessible_project:
+            self.organization.available_product_features = [{"key": AvailableFeature.ACCESS_CONTROL}]
+            self.organization.save()
+            self.organization_membership.level = OrganizationMembership.Level.MEMBER
+            self.organization_membership.save()
+            private_team = Team.objects.create(organization=self.organization, name="Private project")
+            AccessControl.objects.create(
+                team=private_team, resource="project", resource_id=str(private_team.id), access_level="none"
+            )
+            Integration.objects.create(
+                team=private_team,
+                kind="github",
+                integration_id="12345",
+                config={"installation_id": "12345"},
+                sensitive_config={"access_token": "ghs_private_project"},
+            )
+        if approved_request_installation_id is not None:
+            GitHubInstallRequest.objects.create(
+                user=self.user,
+                github_user_id=99,
+                github_login="octocat",
+                status=GitHubInstallRequest.Status.APPROVED,
+                installation_id=approved_request_installation_id,
+            )
+
+        def github_get(method, url, **kwargs):
+            response = MagicMock(status_code=200, headers={})
+            if "/user/memberships/orgs/acme" in url:
+                response.json.return_value = {"role": organization_role, "state": "active"}
+            else:
+                response.json.return_value = {"total_count": 1, "repositories": []}
+            return response
+
+        mock_github_get.side_effect = github_get
+        mock_user_from_code.return_value = _authorization()
+        install_info = MagicMock(status_code=200)
+        install_info.json.return_value = {"account": {"type": "Organization", "login": "acme", "id": 9}}
+        access_token = MagicMock(status_code=201)
+        access_token.json.return_value = {
+            "token": "ghs_install_token",
+            "expires_at": "2099-01-01T00:00:00Z",
+            "repository_selection": "all",
+        }
+        mock_client_request.side_effect = lambda endpoint, method="GET", **kwargs: (
+            access_token if endpoint.endswith("/access_tokens") else install_info
+        )
+
+        state = "tok_team_oauth_first_link"
+        store_unified_authorize_state(
+            GitHubAuthorizeState(
+                token=state,
+                flow=FlowKind.TEAM_OAUTH,
+                user_id=self.user.id,
+                team_id=self.team.pk,
+                installation_id="12345",
+                next_url=f"/project/{self.team.pk}/integrations/github",
+            ),
+        )
+
+        response = self.client.get("/complete/github-link/", {"code": "test_code", "state": state})
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(
+            Integration.objects.filter(team=self.team, kind="github", integration_id="12345").exists(), expect_linked
+        )
+        self.assertEqual(
+            UserIntegration.objects.filter(user=self.user, kind="github", integration_id="12345").exists(),
+            expect_linked,
+        )
+        if not expect_linked:
+            self.assertIn("installation_owner_required", response["Location"])
 
 
 class TestGetGithubLoginPrecedence(APIBaseTest):
@@ -1457,7 +1558,7 @@ class TestUserGitHubIntegration(APIBaseTest):
         expected_rotated: bool,
         mock_post,
     ):
-        mock_response = MagicMock()
+        mock_response = MagicMock(status_code=200)
         mock_response.json.return_value = {
             "access_token": "gho_new",
             **refresh_token_field,
@@ -1483,7 +1584,7 @@ class TestUserGitHubIntegration(APIBaseTest):
     def test_refresh_clears_expiry_metadata_when_github_omits_expiry_fields(self, mock_post):
         """Non-expiring tokens omit expires_in / refresh_token_expires_in; stale DB expiries must be cleared."""
         # https://app.graphite.com/github/pr/PostHog/posthog/55303#comment-PRRC_kwDODg-Tdc67nmop
-        mock_response = MagicMock()
+        mock_response = MagicMock(status_code=200)
         mock_response.json.return_value = {
             "access_token": "gho_non_expiring",
             "refresh_token": "ghr_rotated",
@@ -1510,7 +1611,7 @@ class TestUserGitHubIntegration(APIBaseTest):
     @override_settings(GITHUB_APP_CLIENT_ID="client_id", GITHUB_APP_CLIENT_SECRET="client_secret")
     @patch("posthog.models.user_integration.requests.post")
     def test_refresh_keeps_the_row_and_flags_it_on_unrecoverable_error(self, mock_post):
-        mock_response = MagicMock()
+        mock_response = MagicMock(status_code=200)
         mock_response.json.return_value = {"error": "bad_refresh_token"}
         mock_post.return_value = mock_response
 
@@ -1526,6 +1627,39 @@ class TestUserGitHubIntegration(APIBaseTest):
         self.assertNotIn("user_refresh_token", row.sensitive_config)
         self.assertTrue(UserGitHubIntegration(row, source="test", priority=Priority.CRITICAL).needs_reauthorization)
 
+    @parameterized.expand(
+        [
+            ("github_server_error", 500, ValueError("not json"), (GitHubIntegrationError, 500)),
+            (
+                "github_server_error_with_oauth_error",
+                503,
+                {"error": "bad_refresh_token"},
+                (GitHubIntegrationError, 503),
+            ),
+            ("unexpected_client_error", 400, {"error": "unexpected_error"}, (Exception, None)),
+        ]
+    )
+    @override_settings(GITHUB_APP_CLIENT_ID="client_id", GITHUB_APP_CLIENT_SECRET="client_secret")
+    @patch("posthog.models.user_integration.requests.post")
+    def test_refresh_failure_is_typed_only_on_github_server_errors(
+        self, _name: str, status_code: int, body: Any, expected: tuple[type[Exception], int | None], mock_post
+    ):
+        mock_response = MagicMock(status_code=status_code)
+        if isinstance(body, Exception):
+            mock_response.json.side_effect = body
+        else:
+            mock_response.json.return_value = body
+        mock_post.return_value = mock_response
+
+        gh = self._make_integration()
+        with self.assertRaises(Exception) as raised:
+            gh.refresh_user_access_token()
+
+        self.assertEqual((type(raised.exception), getattr(raised.exception, "status_code", None)), expected)
+        gh.integration.refresh_from_db()
+        self.assertEqual(gh.user_refresh_token, "ghr_refresh")
+        self.assertFalse(gh.needs_reauthorization)
+
     def test_get_usable_user_access_token_raises_when_refresh_token_expired(self):
         now = int(time.time())
         gh = self._make_integration(user_refresh_token_expires_at=now - 1)
@@ -1539,7 +1673,7 @@ class TestUserGitHubIntegration(APIBaseTest):
     @override_settings(GITHUB_APP_CLIENT_ID="client_id", GITHUB_APP_CLIENT_SECRET="client_secret")
     @patch("posthog.models.user_integration.requests.post")
     def test_get_usable_user_access_token_refreshes_when_expired(self, mock_post):
-        mock_response = MagicMock()
+        mock_response = MagicMock(status_code=200)
         mock_response.json.return_value = {
             "access_token": "gho_refreshed",
             "refresh_token": "ghr_new",

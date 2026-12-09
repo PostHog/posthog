@@ -159,9 +159,10 @@ fn validate_value(operator: OperatorType, value: Option<&Value>) -> Result<(), P
     let valid = match operator {
         Regex | NotRegex | Icontains | NotIcontains | StartsWith | NotStartsWith | EndsWith
         | NotEndsWith => value.is_some_and(Value::is_string),
-        Gt | Gte | Lt | Lte => {
-            value.is_some_and(|v| v.is_string() || v.as_f64().is_some_and(f64::is_finite))
-        }
+        // The evaluator reads a string with `str::parse`, which also accepts `inf` and `NaN`.
+        Gt | Gte | Lt | Lte => value
+            .and_then(|v| v.as_f64().or_else(|| v.as_str()?.parse().ok()))
+            .is_some_and(f64::is_finite),
         IcontainsMulti | NotIcontainsMulti => value
             .and_then(Value::as_array)
             .is_some_and(|items| items.iter().all(Value::is_string)),

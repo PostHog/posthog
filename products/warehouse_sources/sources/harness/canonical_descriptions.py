@@ -129,6 +129,17 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "notes": "Notes text of the pipeline execution.",
         },
     },
+    "license_usage": {
+        "description": "Current Continuous Delivery license usage of the Harness account, with one row for each license type.",
+        "docs_url": "https://apidocs.harness.io/usage/getlicenseusage",
+        "columns": {
+            "account_identifier": "Identifier of the Harness account.",
+            "module": "Harness module of the license usage, such as CD.",
+            "cd_license_type": "License type of the usage: SERVICES or SERVICE_INSTANCES.",
+            "timestamp": "Time of the usage report in milliseconds since the Unix epoch.",
+            "class_name": "Type of the license usage object.",
+        },
+    },
     "execution_annotations": {
         "description": "Annotations on pipeline executions in the selected Harness project.",
         "docs_url": "https://apidocs.harness.io/pipeline-execution-details/getpipelineexecutionannotations",

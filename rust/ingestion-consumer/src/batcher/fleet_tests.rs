@@ -9,9 +9,9 @@ use super::retry_policy::RetryPolicy;
 use super::state_machine::BatcherStateMachine;
 use super::test_support::message;
 use super::worker_assigner::WorkerAssigner;
-use crate::aperture::{ring_slice, sorted_ring};
-use crate::routing::{Candidate, Router, RoutingStrategy};
-use crate::worker_registry::WorkerId;
+use common_worker_routing::aperture::{ring_slice, sorted_ring};
+use common_worker_routing::routing::{Candidate, Router, RoutingStrategy};
+use common_worker_routing::worker_registry::WorkerId;
 
 const LATENCY_BUDGET: Duration = Duration::from_secs(1);
 const SLOW_RTT: Duration = Duration::from_secs(2);

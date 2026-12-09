@@ -17,6 +17,7 @@ import {
     type AutoresearchTrainingRunKickoffReasonEnumApi,
 } from '../generated/api.schemas'
 import { RunFeatureComparison } from './RunFeatureComparison'
+import { RunVerdict } from './RunVerdict'
 
 // Derived from the field rather than the standalone enum: this pending/running/completed/failed
 // set is shared with another product, so the generated enum does not carry an autoresearch name.
@@ -162,6 +163,7 @@ export function TrainingRunRow({
                         )}
                     </div>
                     {detail && <div className="text-xs text-secondary">{detail}</div>}
+                    <RunVerdict run={run} />
                 </div>
             </div>
             {isExpanded && (

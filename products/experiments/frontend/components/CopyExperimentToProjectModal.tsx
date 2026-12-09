@@ -45,6 +45,7 @@ export function CopyExperimentToProjectModal({
     const [selectedTeamId, setSelectedTeamId] = useState<number | null>(null)
     const [experimentName, setExperimentName] = useState('')
     const [flagKey, setFlagKey] = useState('')
+    // oxlint-disable-next-line react-doctor/rerender-state-only-in-handlers
     const [flagKeyManuallyEdited, setFlagKeyManuallyEdited] = useState(false)
     const [isExistingFlag, setIsExistingFlag] = useState(false)
     const [showReuseFlag, setShowReuseFlag] = useState(false)

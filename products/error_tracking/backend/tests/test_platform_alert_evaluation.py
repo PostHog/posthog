@@ -7,8 +7,11 @@ from unittest.mock import patch
 
 from parameterized import parameterized
 
+from posthog.models import Organization, User
+from posthog.models.organization import OrganizationMembership
 from posthog.models.scoping import team_scope
 
+from products.access_control.backend.facade.testing import create_role
 from products.alerts_platform.backend.facade import testing as platform_testing
 from products.alerts_platform.backend.facade.api import create_configuration, record_outcomes, slot_of
 from products.alerts_platform.backend.facade.contracts import (
@@ -47,6 +50,7 @@ class TestErrorTrackingAlertEvaluation(BaseTest):
         event_uuid: uuid.UUID | None = None,
         issue_id: uuid.UUID | None = None,
         assignee: dict[str, str] | None = None,
+        severity: str | None = None,
         actor: str | None = None,
     ) -> str:
         actor = actor or ("ingestion" if event_uuid or kind == "created" else "user")
@@ -58,7 +62,7 @@ class TestErrorTrackingAlertEvaluation(BaseTest):
             data=data or {},
             snapshot={
                 "status": status,
-                "severity": None,
+                "severity": severity,
                 "name": name,
                 "assignee": assignee,
                 "first_seen": "2026-11-01T00:00:00+00:00",
@@ -248,14 +252,64 @@ class TestErrorTrackingAlertEvaluation(BaseTest):
 
         assert self._firing_keys(outcome) == {issue}
 
-    def test_a_message_links_the_issue_by_fingerprint(self) -> None:
-        issue = ErrorTrackingIssue.objects.create(team=self.team, name="TypeError")
+    @parameterized.expand(
+        [
+            "absent",
+            "user",
+            "unnamed_user",
+            "blank_named_user",
+            "role",
+            "former_member",
+            "inactive_user",
+            "foreign_user",
+            "foreign_role",
+            "missing_role",
+        ]
+    )
+    def test_a_message_keeps_its_fingerprint_and_optional_issue_metadata(self, assignment: str) -> None:
+        issue = ErrorTrackingIssue.objects.create(team=self.team, name="TypeError", severity="low")
         ErrorTrackingIssueFingerprintV2.objects.create(team=self.team, issue=issue, fingerprint="fingerprint-a")
-        self._change("created", at=DUE_AT - dt.timedelta(seconds=90), issue_id=issue.id)
+        assignee = None
+        expected = {"fingerprint": "fingerprint-a"}
+        if assignment != "absent":
+            organization = (
+                Organization.objects.create(name="Other organization")
+                if assignment.startswith("foreign_")
+                else self.organization
+            )
+            if assignment in ("role", "foreign_role", "missing_role"):
+                role_id = (
+                    uuid.uuid4()
+                    if assignment == "missing_role"
+                    else create_role(organization_id=organization.id, name="Backend")
+                )
+                assignee = {"type": "role", "id": str(role_id)}
+            else:
+                first_name = {"unnamed_user": "", "blank_named_user": " \n "}.get(assignment, "Casey Example")
+                user = User.objects.create_and_join(organization, "assignee@example.com", None, first_name)
+                assignee = {"type": "user", "id": str(user.id)}
+                if assignment == "former_member":
+                    OrganizationMembership.objects.filter(organization=organization, user=user).delete()
+                if assignment == "inactive_user":
+                    user.is_active = False
+                    user.save(update_fields=["is_active"])
+            expected["severity"] = "high"
+            if assignment == "user":
+                expected["assignee_name"] = "Casey Example"
+            elif assignment == "role":
+                expected["assignee_name"] = "Backend"
+        self._change(
+            "created",
+            at=DUE_AT - dt.timedelta(seconds=90),
+            issue_id=issue.id,
+            assignee=assignee,
+            severity="high" if assignment != "absent" else None,
+        )
 
         [outcome] = self._outcomes({"condition": {"triggers": ["issue_created"]}})
 
-        assert [group.source_detail for group in outcome.groups] == [{"fingerprint": "fingerprint-a"}]
+        assert [group.source_detail for group in outcome.groups] == [expected]
+        assert set(outcome.groups[0].labels) == {"issue_id", "issue_name", "trigger"}
 
     def test_a_check_past_the_batch_budget_records_nothing(self) -> None:
         self._change("created", at=DUE_AT - dt.timedelta(seconds=90))
@@ -264,32 +318,42 @@ class TestErrorTrackingAlertEvaluation(BaseTest):
         assert self._outcomes({"condition": {"triggers": ["issue_created"]}}) == ()
 
     def test_an_older_change_that_matches_the_filters_still_fires_its_issue(self) -> None:
+        earlier_assignee = self._create_user("earlier@example.com", first_name="Earlier Example")
+        later_assignee = self._create_user("later@example.com", first_name="Later Example")
         issue = uuid.uuid4()
         self._change(
             "assignee_changed",
             at=DUE_AT - dt.timedelta(seconds=100),
             issue_id=issue,
-            assignee={"type": "user", "id": "1"},
+            assignee={"type": "user", "id": str(earlier_assignee.id)},
+            severity="critical",
         )
         self._change(
             "assignee_changed",
             at=DUE_AT - dt.timedelta(seconds=80),
             issue_id=issue,
-            assignee={"type": "user", "id": "2"},
+            assignee={"type": "user", "id": str(later_assignee.id)},
+            severity="low",
         )
 
-        fired = self._fired(
+        [outcome] = self._outcomes(
             {
                 "condition": {"triggers": ["issue_assigned"]},
                 "filters": {
                     "properties": [
-                        {"key": "assignee", "value": ['{"type":"user","id":1}'], "operator": "exact", "type": "event"}
+                        {
+                            "key": "assignee",
+                            "value": [f'{{"type":"user","id":{earlier_assignee.id}}}'],
+                            "operator": "exact",
+                            "type": "event",
+                        }
                     ]
                 },
             }
         )
 
-        assert fired == {str(issue)}
+        assert self._firing_keys(outcome) == {str(issue)}
+        assert outcome.groups[0].source_detail == {"severity": "critical", "assignee_name": "Earlier Example"}
 
     def test_a_missing_exception_leaves_issue_filters_to_decide(self) -> None:
         issue = self._change("created", at=DUE_AT - dt.timedelta(seconds=90), event_uuid=uuid.uuid4())

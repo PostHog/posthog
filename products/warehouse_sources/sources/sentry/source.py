@@ -371,7 +371,7 @@ class SentrySource(ResumableSource[SentrySourceConfig, SentryResumeConfig]):
 
     def get_non_retryable_errors(self) -> dict[str, str | None]:
         return {
-            "401 Client Error": "Invalid Sentry auth token. Please update your token and reconnect.",
+            "401 Client Error": "Your Sentry auth token is invalid or has been revoked. Create a new personal token in your Sentry account settings, then reconnect.",
             "403 Client Error": "Sentry token is missing required scopes. Make sure it includes the scopes required for your schemas — the full set is: "
             + ", ".join(REQUIRED_SENTRY_SCOPES)
             + ".",

@@ -31,10 +31,16 @@ ENDPOINTS = cast(
             "data_selector_required": True,
             "paginator": "single_page",
         },
+        "proxy_traffic": {
+            "path": "/users-proxies/geolocation/traffic",
+            "data_selector": "$",
+            "data_selector_required": True,
+            "paginator": "single_page",
+        },
     },
 )
 
-# Tags, folders, deleted profiles and cloud usage are scoped to one workspace per request,
+# Tags, folders, members, deleted profiles and cloud usage are scoped to one workspace per request,
 # so these endpoints fan out over `workspaces` and bind its id into `{workspace_id}`.
 WORKSPACE_ENDPOINTS = cast(
     dict[str, Endpoint],
@@ -50,6 +56,12 @@ WORKSPACE_ENDPOINTS = cast(
         "folders": {
             "path": "/workspaces/{workspace_id}",
             "data_selector": "folders",
+            "data_selector_required": True,
+            "paginator": "single_page",
+        },
+        "workspace_members": {
+            "path": "/workspaces/{workspace_id}",
+            "data_selector": "members",
             "data_selector_required": True,
             "paginator": "single_page",
         },
@@ -70,8 +82,10 @@ WORKSPACE_ENDPOINTS = cast(
 PRIMARY_KEYS: dict[str, list[str]] = {
     "tags": ["workspace_id", "id"],
     "folders": ["workspace_id", "id"],
+    "workspace_members": ["workspace_id", "id"],
     "deleted_profiles": ["workspace_id", "profileId"],
     "cloud_usage_daily": ["workspace_id", "date"],
+    "proxy_traffic": ["proxy_type"],
 }
 
 INCREMENTAL_FIELDS: dict[str, list[IncrementalField]] = {

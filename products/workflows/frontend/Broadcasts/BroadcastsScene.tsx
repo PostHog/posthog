@@ -29,7 +29,6 @@ import { ImportFromAnotherToolButton } from '../OptOuts/ImportFromAnotherToolBut
 import { ProviderImportModal } from '../OptOuts/ProviderImportModal'
 import { ProviderImportRunBanner } from '../OptOuts/ProviderImportRunBanner'
 import { SendCalendar } from '../SendCalendar/SendCalendar'
-import { SendCalendarTabLabel } from '../SendCalendar/SendCalendarTabLabel'
 import { useMessagingSurfaceArrival } from '../useMessagingSurfaceArrival'
 import { NewWorkflowModal } from '../Workflows/NewWorkflowModal'
 import { BroadcastAudienceSuggestions } from './audienceSuggestions/BroadcastAudienceSuggestions'
@@ -119,7 +118,7 @@ export function BroadcastsScene(): JSX.Element {
                 tabs={[
                     broadcastsTab,
                     {
-                        label: <SendCalendarTabLabel />,
+                        label: 'Calendar',
                         key: 'calendar',
                         link: urls.broadcasts('calendar'),
                         content: <SendCalendar />,

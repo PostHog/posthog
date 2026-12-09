@@ -1815,7 +1815,11 @@ export class ClaudeAcpAgent extends BaseAcpAgent {
                 );
               } else {
                 stopReason = "refusal";
-                settleActive({ stopReason: "refusal", usage: sessionUsage() });
+                settleActive({
+                  stopReason: "refusal",
+                  usage: sessionUsage(),
+                  _meta: { errorCategory: "upstream_request_rejected" },
+                });
               }
               break;
             }

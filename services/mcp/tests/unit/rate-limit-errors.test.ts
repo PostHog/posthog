@@ -86,14 +86,11 @@ describe('outbound 429 handling', () => {
     })
 
     describe('ApiClient on 429', () => {
-        const build429 = (headers?: Record<string, string>): Response =>
-            new Response(
-                JSON.stringify({ type: 'throttled_error', code: 'throttled', detail: 'Request was throttled.' }),
-                {
-                    status: 429,
-                    headers,
-                }
-            )
+        const build429 = (headers?: Record<string, string>, code = 'throttled'): Response =>
+            new Response(JSON.stringify({ type: 'throttled_error', code, detail: 'Request was throttled.' }), {
+                status: 429,
+                headers,
+            })
 
         const stubFetch = (...responses: Response[]): ReturnType<typeof vi.fn> => {
             const mockFetch = vi.fn()
@@ -136,17 +133,20 @@ describe('outbound 429 handling', () => {
             expect(mockFetch).toHaveBeenCalledTimes(2)
         })
 
-        it('falls back to jittered backoff when Retry-After is missing', async () => {
-            const mockFetch = stubFetch(build429(), new Response('{}', { status: 200 }))
+        it.each(['throttled', 'agent_run_rate_limited'])(
+            'falls back to jittered backoff when Retry-After is missing (code %s)',
+            async (code) => {
+                const mockFetch = stubFetch(build429(undefined, code), new Response('{}', { status: 200 }))
 
-            const resultPromise = buildClient().users().me()
-            // Jittered first-retry delay falls in [1000, 2000]ms.
-            await vi.advanceTimersByTimeAsync(2000)
-            const result = await resultPromise
+                const resultPromise = buildClient().users().me()
+                // Jittered first-retry delay falls in [1000, 2000]ms.
+                await vi.advanceTimersByTimeAsync(2000)
+                const result = await resultPromise
 
-            expect(result.success).toBe(true)
-            expect(mockFetch).toHaveBeenCalledTimes(2)
-        })
+                expect(result.success).toBe(true)
+                expect(mockFetch).toHaveBeenCalledTimes(2)
+            }
+        )
 
         it('returns PostHogRateLimitError after exhausting retries', async () => {
             const mockFetch = stubFetch()

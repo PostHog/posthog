@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -11,7 +12,13 @@ from parameterized import parameterized
 from pydantic import ValidationError
 from rest_framework import status
 
-from products.alerts_platform.backend.facade.contracts import AlertEventKind, AnnouncedTransition
+from products.alerts_platform.backend.facade.contracts import (
+    AlertEventKind,
+    AnnouncedTransition,
+    MessageLink,
+    SlackMessageContent,
+)
+from products.error_tracking.backend.platform_alerts.registration import render_slack_message
 from products.error_tracking.backend.platform_alerts.source_config import (
     MAX_ALERT_PROPERTY_FILTERS,
     MAX_ALERT_SOURCE_CONFIG_BYTES,
@@ -21,6 +28,7 @@ from products.error_tracking.backend.platform_alerts.wording import describe_tra
 
 _NEW_ISSUES = {"triggers": ["issue_created"]}
 _ISSUE_GROUPING = {"mode": "by_result_labels", "keys": ["issue_id"]}
+_EXAMPLE_PROJECT = MessageLink(label="Example app", url="http://localhost:8010/project/1")
 
 
 class TestErrorTrackingAlertConfig(SimpleTestCase):
@@ -225,3 +233,192 @@ class TestErrorTrackingAlertWording(SimpleTestCase):
         }
         assert description.data_link is not None
         assert description.data_link.url == expected_url
+
+        content = render_slack_message(
+            team_id=1,
+            transition=transition,
+            alert_name="Production errors",
+            alert_url="http://localhost:8010/project/1/error-tracking",
+            project=None,
+            image=None,
+        )
+        assert content is not None
+        assert content.blocks[-1]["elements"][0]["url"] == expected_url
+
+
+class TestErrorTrackingAlertSlack(SimpleTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.transition = AnnouncedTransition(
+            grouping_key="issue-1",
+            kind=AlertEventKind.FIRING,
+            episode_started_at=datetime(2026, 11, 17, tzinfo=UTC),
+            value=None,
+            labels={"issue_id": "issue-1", "issue_name": "TypeError: x is undefined", "trigger": "issue_created"},
+            condition={"triggers": ["issue_created"]},
+            source_config={"condition": {"triggers": ["issue_created"]}},
+            error_message=None,
+            occurred_at=datetime(2026, 11, 17, tzinfo=UTC),
+        )
+
+    def _render(
+        self,
+        *,
+        transition: AnnouncedTransition | None = None,
+        alert_name: str = "Production errors",
+        project: MessageLink | None = _EXAMPLE_PROJECT,
+    ) -> SlackMessageContent | None:
+        return render_slack_message(
+            team_id=1,
+            transition=transition or self.transition,
+            alert_name=alert_name,
+            alert_url="http://localhost:8010/project/1/error-tracking",
+            project=project,
+            image=None,
+        )
+
+    @parameterized.expand(
+        [
+            ("issue_created", AlertEventKind.FIRING, "A new issue was created."),
+            ("issue_reopened", AlertEventKind.APPEARED, "This issue was reopened."),
+            ("issue_assigned", AlertEventKind.FIRING, "This issue was assigned."),
+        ]
+    )
+    def test_issue_first_card_names_the_change_and_links_to_the_issue(
+        self, trigger: str, kind: AlertEventKind, summary: str
+    ) -> None:
+        transition = replace(self.transition, kind=kind, labels={**self.transition.labels, "trigger": trigger})
+
+        content = self._render(transition=transition)
+
+        assert content is not None
+        assert not content.attachments
+        assert content.blocks[0]["type"] == "header"
+        assert content.blocks[0]["text"]["text"] == transition.labels["issue_name"]
+        assert content.blocks[1]["text"]["text"] == summary
+        metadata = content.blocks[2]["elements"][0]["text"]
+        assert "<http://localhost:8010/project/1/error-tracking|Production errors>" in metadata
+        assert "<http://localhost:8010/project/1|Example app>" in metadata
+        actions = content.blocks[-1]["elements"]
+        assert len(actions) == 1
+        assert actions[0]["text"]["text"] == "View issue"
+        assert actions[0]["url"] == "http://localhost:8010/project/1/error-tracking/issue-1"
+        for value in (summary, transition.labels["issue_name"], "Production errors", "Example app"):
+            assert value in content.text
+
+    @parameterized.expand(
+        [
+            ("errored", AlertEventKind.ERRORED, "issue_created"),
+            ("broken", AlertEventKind.BROKEN, "issue_created"),
+            ("resolved", AlertEventKind.RESOLVED, "issue_created"),
+            ("delivery_test", AlertEventKind.FIRING, ""),
+            ("unknown_trigger", AlertEventKind.FIRING, "future_trigger"),
+        ]
+    )
+    def test_non_issue_notifications_keep_the_platform_layout(
+        self, _name: str, kind: AlertEventKind, trigger: str
+    ) -> None:
+        transition = replace(self.transition, kind=kind, labels={**self.transition.labels, "trigger": trigger})
+
+        assert self._render(transition=transition) is None
+
+    @parameterized.expand(
+        [
+            (
+                "mentions",
+                "<!channel> <https://example.com/hidden|safe> & @here",
+                "&lt;!channel&gt; &lt;https://example.com/hidden|safe&gt; &amp; @here",
+            ),
+            ("bare_urls", "https://example.com/path www.example.com", "https://example.com/path www.example.com"),
+            ("long_escaped_names", "&<" * 2000, "&amp;&lt;" * 20),
+            ("long_unicode_names", "😀" * 500, "😀" * 40),
+        ]
+    )
+    def test_untrusted_names_stay_literal_and_fit_slack_blocks(
+        self, _name: str, value: str, escaped_prefix: str
+    ) -> None:
+        transition = replace(
+            self.transition,
+            labels={**self.transition.labels, "issue_name": value},
+            source_detail={"severity": "high", "assignee_name": value},
+        )
+
+        content = self._render(
+            transition=transition,
+            alert_name=value,
+            project=MessageLink(label=value, url="http://localhost:8010/project/1"),
+        )
+
+        assert content is not None
+        assert content.parse == "none"
+        assert content.blocks[0]["text"]["type"] == "plain_text"
+        assert len(content.blocks[0]["text"]["text"]) <= 150
+        text_objects = [content.blocks[1]["text"]]
+        text_objects.extend(
+            element for block in content.blocks if block["type"] == "context" for element in block["elements"]
+        )
+        for text in text_objects:
+            assert text["verbatim"] is True
+            assert len(text["text"]) <= 3000
+            assert "<!channel>" not in text["text"]
+            assert "<https://example.com/hidden|safe>" not in text["text"]
+        assert escaped_prefix in content.blocks[2]["elements"][0]["text"]
+        assert "<!channel>" not in content.text
+        assert "<https://example.com/hidden|safe>" not in content.text
+        if len(value) > 150:
+            assert "…" in content.blocks[0]["text"]["text"]
+            assert escaped_prefix in content.blocks[1]["text"]["text"]
+
+    @parameterized.expand(
+        [
+            ("low", {"severity": "low"}, "Severity: Low"),
+            ("medium", {"severity": "medium"}, "Severity: Medium"),
+            (
+                "high_user",
+                {"severity": "high", "assignee_name": "Casey Example"},
+                "Severity: High · Assignee: Casey Example",
+            ),
+            (
+                "critical_role",
+                {"severity": "critical", "assignee_name": "Backend"},
+                "Severity: Critical · Assignee: Backend",
+            ),
+            ("assignee_only", {"assignee_name": "Backend"}, "Assignee: Backend"),
+            ("unknown_severity", {"severity": "urgent", "assignee_name": "Backend"}, "Assignee: Backend"),
+            ("absent", {}, None),
+            ("empty", {"severity": None, "assignee_name": " \n "}, None),
+            ("invalid", {"severity": 7, "assignee_name": []}, None),
+        ]
+    )
+    def test_optional_severity_and_assignee_metadata(
+        self, _name: str, source_detail: dict[str, Any], expected: str | None
+    ) -> None:
+        content = self._render(transition=replace(self.transition, source_detail=source_detail))
+
+        assert content is not None
+        contexts = [block for block in content.blocks if block["type"] == "context"]
+        if expected is not None:
+            assert len(contexts) == 2
+            assert contexts[0]["elements"][0]["text"] == expected
+            assert contexts[0]["elements"][0]["verbatim"] is True
+            for detail in expected.split(" · "):
+                assert detail in content.text
+        else:
+            assert len(contexts) == 1
+            assert "Severity:" not in content.text
+            assert "Assignee:" not in content.text
+
+    @parameterized.expand([("missing", None), ("empty", ""), ("blank", " \n ")])
+    def test_missing_issue_metadata_links_to_the_issue_list(self, _name: str, issue_name: str | None) -> None:
+        labels = {"trigger": "issue_created"}
+        if issue_name is not None:
+            labels["issue_name"] = issue_name
+        transition = replace(self.transition, grouping_key="", labels=labels)
+
+        content = self._render(transition=transition, project=None)
+
+        assert content is not None
+        assert content.blocks[0]["text"]["text"] == "Unnamed issue"
+        assert "Project:" not in content.blocks[2]["elements"][0]["text"]
+        assert content.blocks[-1]["elements"][0]["text"]["text"] == "View issues"
+        assert content.blocks[-1]["elements"][0]["url"] == "http://localhost:8010/project/1/error-tracking"

@@ -77,12 +77,12 @@ export type KafkaConsumerBaseConfig = Pick<
 
 /**
  * Real-time lanes process live events and share `main`'s processing-time SLO.
- * Delayed lanes process backfilled or async events on their own timeline. The
+ * Delayed lanes process backfilled events on their own timeline. The
  * distinction is load-bearing for processing-time logic like dedup, so the lane
  * type is derived from these two sets to keep the categorization in one place.
  */
 export const REALTIME_INGESTION_LANES = ['main', 'overflow', 'turbo', 'team2'] as const
-export const DELAYED_INGESTION_LANES = ['historical', 'async'] as const
+export const DELAYED_INGESTION_LANES = ['historical'] as const
 
 export type IngestionLane = (typeof REALTIME_INGESTION_LANES)[number] | (typeof DELAYED_INGESTION_LANES)[number]
 

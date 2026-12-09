@@ -6,6 +6,7 @@ if TYPE_CHECKING:
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 
+from posthog.models.activity_logging.model_activity import ModelActivityMixin
 from posthog.models.scoping.root_mixin import TeamScopedRootMixin
 from posthog.models.utils import UUIDModel, uuid7
 
@@ -606,7 +607,7 @@ class AutoresearchRun(PipelineScopedModel):
         ]
 
 
-class AutoresearchProjectSettings(TeamScopedRootMixin, UUIDModel):
+class AutoresearchProjectSettings(ModelActivityMixin, TeamScopedRootMixin, UUIDModel):
     """Choices a project makes for autoresearch as a whole, one row per project.
 
     No row and a null value both mean the project has made no choice, so the limits from the

@@ -41,9 +41,15 @@ TEAMS_CARD_TEXT_BUDGET = 20000
 
 
 _INLINE_CODE = re.compile(r"(?<!`)`([^`\n]+)`(?!`)")
+# A code span shows its contents as typed, so once its backticks become bold markers they must not read as Markdown.
+_BOLD_SPAN_MARKUP = re.compile(r"([\\`*_\[\]()<>~!#|])")
 
 
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+
+
+def _bold_span(match: re.Match[str]) -> str:
+    return "**" + _BOLD_SPAN_MARKUP.sub(r"\\\1", match.group(1)) + "**"
 
 
 def bold_inline_code(markdown: str) -> str:
@@ -58,7 +64,7 @@ def bold_inline_code(markdown: str) -> str:
         if opening and (not fence or opening.group(1).startswith(fence)):
             fence = "" if fence else opening.group(1)
         elif not fence:
-            lines[index] = _INLINE_CODE.sub(r"**\1**", line)
+            lines[index] = _INLINE_CODE.sub(_bold_span, line)
     return "\n".join(lines)
 
 

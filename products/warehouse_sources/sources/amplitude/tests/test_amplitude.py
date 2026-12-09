@@ -530,6 +530,7 @@ class TestParseChartDate:
     @parameterized.expand(
         [
             ("iso", "2025-12-30", date(2026, 1, 5), date(2025, 12, 30)),
+            ("iso_midnight_datetime", "2025-12-30T00:00:00", date(2026, 1, 5), date(2025, 12, 30)),
             ("dated_label_same_year", "Jan 04, 2026", date(2026, 1, 5), date(2026, 1, 4)),
             ("dated_label_previous_year", "Dec 31, 2025", date(2026, 1, 5), date(2025, 12, 31)),
             ("month_day_year_comma", "Dec 04, 2026", date(2026, 12, 4), date(2026, 12, 4)),
@@ -733,7 +734,7 @@ class TestDashboardCharts:
                     {
                         "series": [[312.5, None]],
                         "seriesMeta": [{"segmentIndex": 0}],
-                        "xValues": ["2025-12-31", "Jan 05, 2026"],
+                        "xValues": ["2025-12-31T00:00:00", "2026-01-05T00:00:00"],
                     }
                 ],
                 [None],

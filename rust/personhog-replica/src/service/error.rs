@@ -84,7 +84,7 @@ mod tests {
         let snapshotter = recorder.snapshotter();
         let _guard = metrics::set_default_local_recorder(&recorder);
 
-        let status = log_and_convert_error(err, "delete_persons");
+        let status = log_and_convert_error(err, "delete_tombstoned_persons");
 
         assert_eq!(status.code(), expected_code);
         assert_eq!(

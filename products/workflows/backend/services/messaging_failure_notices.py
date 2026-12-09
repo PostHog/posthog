@@ -1,3 +1,4 @@
+from collections.abc import Collection
 from datetime import UTC, date, datetime, time, timedelta
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -10,6 +11,8 @@ import posthoganalytics
 from posthog.dataclasses import frozen
 from posthog.models import OrganizationMembership, Team, User
 from posthog.models.scoping.manager import resolve_effective_team_id
+from posthog.ph_client import feature_enabled_or_false
+from posthog.utils import get_instance_region
 
 from products.access_control.backend.facade import api as access_control
 from products.authorization.backend.facade import api as authorization
@@ -27,9 +30,10 @@ from products.workflows.backend.facade.contracts import MessagingFailure, Report
 from products.workflows.backend.facade.enums import MessagingFailureKind, NoticeSkipReason
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
 from products.workflows.backend.models.messaging_notices import MessagingFailureDigestEntry, MessagingNoticeEpisode
-from products.workflows.backend.services.workflow_viewers import users_who_can_view_workflow
+from products.workflows.backend.services.workflow_viewers import users_who_can_view_workflow, workflows_user_can_view
 
 MESSAGING_FAILURE_NOTICES_FLAG = "messaging-failure-notices"
+MESSAGING_FAILURE_SWEEP_FLAG = "messaging-failure-sweep"
 REMINDER_INTERVAL = timedelta(days=7)
 DIGEST_CUTOFF = time(15, 0)
 
@@ -207,6 +211,16 @@ def notice_text(
     )
 
 
+def sweep_enabled() -> bool:
+    return feature_enabled_or_false(
+        MESSAGING_FAILURE_SWEEP_FLAG,
+        "internal_messaging_failure_sweep",
+        person_properties={"region": get_instance_region()},
+        only_evaluate_locally=True,
+        send_feature_flag_events=False,
+    )
+
+
 class FlagEvaluationUnavailable(Exception):
     pass
 
@@ -236,6 +250,39 @@ def notices_enabled(team: Team, *, only_evaluate_locally: bool = False, raise_wh
 def is_muted(user: User, team: Team) -> bool:
     disabled = user.notification_settings.get("messaging_failures_disabled", {})
     return bool(disabled.get(str(team.project_id), False) or disabled.get(str(team.id), False))
+
+
+def still_wanted(user: User, entries: Collection[MessagingFailureDigestEntry]) -> dict[tuple[int, str], str]:
+    source_team_ids = {entry.source_team_id for entry in entries}
+    if not source_team_ids:
+        return {}
+    teams = Team.objects.select_related("organization", "project").in_bulk(source_team_ids)
+    workflow_ids_by_team: dict[int, set[str]] = {}
+    for entry in entries:
+        workflow_ids_by_team.setdefault(entry.source_team_id, set()).add(entry.episode.resource_id)
+    wanted: dict[tuple[int, str], str] = {}
+    with authorization.authorization_session():
+        for source_team_id, workflow_ids in workflow_ids_by_team.items():
+            team = teams.get(source_team_id)
+            if (
+                team is None
+                or team.organization.is_pending_deletion
+                or team.organization.is_active is False
+                or is_muted(user, team)
+                or not notices_enabled(team, raise_when_unknown=True)
+            ):
+                continue
+            workflows = [
+                (str(workflow_id), created_by_id)
+                for workflow_id, created_by_id in HogFlow.objects.filter(
+                    team_id=team.id, id__in=workflow_ids
+                ).values_list("id", "created_by_id")
+            ]
+            if not workflows:
+                continue
+            readable = workflows_user_can_view(team, user, workflows)
+            wanted.update(((team.id, workflow_id), team.project.name) for workflow_id in readable)
+    return wanted
 
 
 def digest_date_for(moment: datetime) -> date:

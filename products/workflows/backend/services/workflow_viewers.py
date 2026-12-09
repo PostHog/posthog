@@ -26,6 +26,31 @@ def users_who_can_view_workflow(
         ]
 
 
+def workflows_user_can_view(team: Team, user: User, workflows: Collection[tuple[str, int | None]]) -> set[str]:
+    """The ids of `workflows`, given as (id, creator id), that `users_who_can_view_workflow` would let `user` view."""
+    if not workflows or OrganizationDomain.objects.is_user_blocked_by_domain_enforcement(user, team.organization):
+        return set()
+    subject = Subject(user_id=user.pk)
+    project = Resource.project(team.id)
+    all_workflows = Resource(type=ResourceType.HOG_FLOW, project_id=team.id)
+    with authorization.authorization_session():
+        return {
+            workflow_id
+            for workflow_id, created_by_id in workflows
+            if _can_view_workflow(
+                subject,
+                project,
+                all_workflows,
+                Resource(
+                    type=ResourceType.HOG_FLOW,
+                    id=str(UUID(workflow_id)),
+                    project_id=team.id,
+                    created_by_id=created_by_id,
+                ),
+            )
+        }
+
+
 def _can_view_workflow(subject: Subject, project: Resource, workflows: Resource, workflow: Resource) -> bool:
     in_project, on_workflows, on_workflow = authorization.check(
         [

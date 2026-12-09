@@ -81,7 +81,7 @@ export function useSqlChartModel<
     const series = useMemo(
         () =>
             withCategoryBarColors(
-                ySeriesData ? buildSeries(ySeriesData, visualizationType, chartSettings.showValuesOnSeries) : [],
+                ySeriesData ? buildSeries(ySeriesData, visualizationType, chartSettings) : [],
                 xData?.data ?? [],
                 visualizationType,
                 chartSettings,

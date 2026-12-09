@@ -15,7 +15,6 @@ vi.mock('@/resources', () => ({
 import type { ApiClient } from '@/api/client'
 import {
     MCP_EXEC_SKILLS_FEATURE_FLAG,
-    MCP_SERVED_SKILLS_LIST_FLAG,
     MCP_TIME_SERIES_CHARTS_FLAG,
 } from '@/hono/constants'
 import type { GetStartedVariant } from '@/hono/get-started'
@@ -39,6 +38,8 @@ import { POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY, type State } from '@/tools/type
 import { APP_DATA_META_KEY } from '@/ui-apps/types'
 
 import { makeToolExecutorState, mockApi } from '../shared/test-utils'
+
+const OPEN_SERVED_SKILL = [...PRODUCT_SERVED_SKILLS].find(([, entry]) => !entry.feature_flag && !entry.consumers)![0]
 
 // A tool with a renderable (dispatchable) UI app — used to exercise the render-ui path.
 const uiAppTool = {
@@ -275,6 +276,30 @@ describe('ToolExecutor', () => {
                 '{"detail":"File \'refs/guide.md\' not found in skill \'real-skill\'."}',
                 'No file "refs/guide.md" in the skill "real-skill".',
             ],
+            [
+                'skill-get',
+                { skill_name: 'missing-skill' },
+                '{"detail":"Any wording the store chooses.","type":"skill_not_found"}',
+                'No skill named "missing-skill" in this project\'s skills store.',
+            ],
+            [
+                'skill-file-get',
+                { skill_name: 'real-skill', file_path: 'refs/guide.md' },
+                '{"detail":"Any wording the store chooses.","type":"skill_file_not_found"}',
+                'No file "refs/guide.md" in the skill "real-skill".',
+            ],
+            [
+                'skill-file-get',
+                { skill_name: 'x not found in skill', file_path: 'refs/guide.md' },
+                '{"detail":"Skill with name \'x not found in skill\' not found.","type":"skill_not_found"}',
+                'No skill named "x not found in skill" in this project\'s skills store.',
+            ],
+            [
+                'skill-get',
+                { skill_name: 'missing-skill' },
+                '{"type":"invalid_request","code":"not_found","detail":"Skill with name \'missing-skill\' not found.","attr":null}',
+                'No skill named "missing-skill" in this project\'s skills store.',
+            ],
         ])('answers a %s miss with the plain message in tools mode', async (name, args, body, expected) => {
             const state = makeToolExecutorState([{ name }], { context: skillMissContext(args.skill_name, body) })
 
@@ -310,6 +335,7 @@ describe('ToolExecutor', () => {
                 const skillExecutor = new ToolExecutor(catalog, new InstructionsBuilder(''), {
                     getCatalog: () => skills,
                     getServedSkills: () => PRODUCT_SERVED_SKILLS,
+                    isInRelease: (name: string) => skills.has(name),
                 } as any)
                 const useExec = mode === 'exec'
                 // Exec dispatches through the real tool objects, so the roster has to
@@ -346,11 +372,12 @@ describe('ToolExecutor', () => {
             const skillExecutor = new ToolExecutor(catalog, new InstructionsBuilder(''), {
                 getCatalog: () => skills,
                 getServedSkills: () => PRODUCT_SERVED_SKILLS,
+                isInRelease: (name: string) => skills.has(name),
             } as any)
             const tools = catalog.getFilteredTools({ scopes: ['*'] }).filter((tool) => tool.name === 'skill-get')
             const state = makeToolExecutorState(tools as any, {
                 useSingleExec: true,
-                toolFeatureFlags: { [MCP_EXEC_SKILLS_FEATURE_FLAG]: true, [MCP_SERVED_SKILLS_LIST_FLAG]: true },
+                toolFeatureFlags: { [MCP_EXEC_SKILLS_FEATURE_FLAG]: true },
                 context: skillMissContext(unlistedSkill, `{"detail":"Skill with name '${unlistedSkill}' not found."}`),
             })
 
@@ -512,7 +539,7 @@ describe('ToolExecutor', () => {
             async ({ isClaudeChatHost, skillsEnabled, consumer, expectGuides, expectSkills }) => {
                 const skills = new SkillCatalog([
                     {
-                        name: 'sample-skill',
+                        name: OPEN_SERVED_SKILL,
                         description: 'A sample skill.',
                         files: [makeSkillFile('SKILL.md', '# Sample skill')],
                     },
@@ -520,6 +547,7 @@ describe('ToolExecutor', () => {
                 const skillExecutor = new ToolExecutor(catalog, new InstructionsBuilder(''), {
                     getCatalog: () => skills,
                     getServedSkills: () => PRODUCT_SERVED_SKILLS,
+                    isInRelease: (name: string) => skills.has(name),
                 } as any)
                 const state = makeToolExecutorState([], {
                     useSingleExec: true,
@@ -822,7 +850,7 @@ describe('ToolExecutor', () => {
             async ({ skillsEnabled, consumer, expectLearn }) => {
                 const skills = new SkillCatalog([
                     {
-                        name: 'sample-skill',
+                        name: OPEN_SERVED_SKILL,
                         description: 'A sample skill.',
                         files: [makeSkillFile('SKILL.md', '# Sample skill')],
                     },
@@ -831,6 +859,7 @@ describe('ToolExecutor', () => {
                 const skillExecutor = new ToolExecutor(catalog, instructionsBuilder, {
                     getCatalog: () => skills,
                     getServedSkills: () => PRODUCT_SERVED_SKILLS,
+                    isInRelease: (name: string) => skills.has(name),
                 } as any)
                 const state = makeToolExecutorState([], {
                     toolFeatureFlags: { [MCP_EXEC_SKILLS_FEATURE_FLAG]: skillsEnabled },
@@ -853,14 +882,14 @@ describe('ToolExecutor', () => {
 
                 const call = (command: string): Promise<{ content: { text: string }[]; isError?: boolean }> =>
                     skillExecutor.handleToolCall({ name: 'learn', arguments: { command } }, state) as any
-                const result = await call('posthog:sample-skill')
+                const result = await call(`posthog:${OPEN_SERVED_SKILL}`)
                 if (!expectLearn) {
                     expect(result.isError).toBe(true)
                     expect(result.content[0]!.text).toBe('Tool learn not found')
                     return
                 }
                 expect(result.content[0]!.text).toContain('# Sample skill')
-                expect((await call('learn posthog:sample-skill')).content[0]!.text).toContain('# Sample skill')
+                expect((await call(`learn posthog:${OPEN_SERVED_SKILL}`)).content[0]!.text).toContain('# Sample skill')
             }
         )
 
@@ -1086,7 +1115,10 @@ describe('ToolExecutor', () => {
     describe('get-started', () => {
         const githubConnectUrl = 'https://us.posthog.com/integrations/connect/github/?project_id=7&connect_from=mcp'
         const hogSteps = 'Run `hog setup` in the folder'
-        const setupPrompt = 'Set up PostHog with https://posthog.com/install.sh'
+        const setupPrompt =
+            'Set up PostHog with https://posthog.com/install.sh. Ask me before you turn on session replay.'
+        const setupMessage =
+            'Run `hog setup` to add PostHog to this app. Use my PostHog project 7 on US Cloud. Ask me before you turn on session replay.'
 
         function getStartedState(options: {
             vendorClient: string
@@ -1300,6 +1332,7 @@ describe('ToolExecutor', () => {
                 ingestedEvent: false,
                 hasEvents: false,
                 hogPrompt: setupPrompt,
+                hogSetupMessage: setupMessage,
                 promptInText: true,
             },
             {
@@ -1307,6 +1340,7 @@ describe('ToolExecutor', () => {
                 ingestedEvent: true,
                 hasEvents: true,
                 hogPrompt: setupPrompt,
+                hogSetupMessage: setupMessage,
                 promptInText: false,
             },
             {
@@ -1314,6 +1348,7 @@ describe('ToolExecutor', () => {
                 orgFreshness: [{ team_id: 7, freshness: 'live' }],
                 hasEvents: true,
                 hogPrompt: setupPrompt,
+                hogSetupMessage: setupMessage,
                 promptInText: false,
             },
             {
@@ -1321,6 +1356,7 @@ describe('ToolExecutor', () => {
                 orgFreshness: null,
                 hasEvents: false,
                 hogPrompt: setupPrompt,
+                hogSetupMessage: setupMessage,
                 promptInText: false,
             },
             {
@@ -1328,7 +1364,10 @@ describe('ToolExecutor', () => {
                 apiHost: 'https://eu.i.posthog.com',
                 ingestedEvent: false,
                 hasEvents: false,
-                hogPrompt: 'Set up PostHog with https://posthog.com/install.sh. My PostHog account is on the EU cloud.',
+                hogPrompt:
+                    'Set up PostHog with https://posthog.com/install.sh. My PostHog account is on the EU cloud. Ask me before you turn on session replay.',
+                hogSetupMessage:
+                    'Run `hog setup` to add PostHog to this app. Use my PostHog project 7 on EU Cloud. Ask me before you turn on session replay.',
                 promptInText: true,
             },
         ])(
@@ -1339,6 +1378,7 @@ describe('ToolExecutor', () => {
                 orgFreshness,
                 hasEvents,
                 hogPrompt,
+                hogSetupMessage,
                 promptInText,
             }) => {
                 const cardArm = getStartedState({
@@ -1379,6 +1419,7 @@ describe('ToolExecutor', () => {
                     shellAccess: card?.shell_access,
                     githubConnectUrl: card?.github_connect_url,
                     hogPrompt: card?.hog_prompt,
+                    hogSetupMessage: card?.hog_setup_message,
                     snippetHasToken: card?.snippet.includes("posthog.init('phc_example', {"),
                     snippetHasHost: card?.snippet.includes(`api_host: '${apiHost}'`),
                 }).toEqual({
@@ -1390,6 +1431,7 @@ describe('ToolExecutor', () => {
                     shellAccess: 'no',
                     githubConnectUrl,
                     hogPrompt,
+                    hogSetupMessage,
                     snippetHasToken: true,
                     snippetHasHost: true,
                 })

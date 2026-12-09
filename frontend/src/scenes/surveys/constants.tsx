@@ -65,6 +65,7 @@ export const INTRO_SCREEN_TEXT_FIELDS = [
 
 export const INTRO_SCREEN_DEFAULT_BUTTON_TEXT = 'Get started'
 export const BACK_BUTTON_DEFAULT_TEXT = 'Back'
+export const SKIP_BUTTON_DEFAULT_TEXT = 'Skip'
 
 // Create SurveyMatchTypeLabels using allOperatorsMapping
 export const SurveyMatchTypeLabels = {
