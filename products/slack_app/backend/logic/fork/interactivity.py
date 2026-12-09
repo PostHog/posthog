@@ -112,8 +112,8 @@ def _open_channel_picker(payload: dict) -> None:
 
 
 def _dispatch_stop(payload: dict) -> None:
-    """Hand the stop to Celery. A cancel signals Temporal and calls the sandbox, which can take longer
-    than the three seconds Slack gives this request."""
+    """Hand the stop to Celery. The stop calls the sandbox, which can take longer than the three
+    seconds Slack gives this request."""
     from products.slack_app.backend.tasks import (
         stop_slack_thread_task,  # noqa: PLC0415 — tasks.py imports api.py, which imports this module
     )

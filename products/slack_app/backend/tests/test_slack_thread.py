@@ -1039,8 +1039,8 @@ class TestForkMenuOnReplies(SimpleTestCase):
 
     @parameterized.expand(
         [
-            ("forking_and_stop", True, "run-1", ["Fork to DM", "Fork to channel", "Stop task"]),
-            ("stop_without_the_fork_scopes", False, "run-1", ["Stop task"]),
+            ("forking_and_stop", True, "run-1", ["Fork to DM", "Fork to channel", "Stop agent"]),
+            ("stop_without_the_fork_scopes", False, "run-1", ["Stop agent"]),
             ("no_run_means_no_task_to_stop", True, None, ["Fork to DM", "Fork to channel"]),
             ("nothing_to_offer", False, None, None),
         ]

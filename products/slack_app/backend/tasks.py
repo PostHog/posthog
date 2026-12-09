@@ -57,7 +57,7 @@ def mirror_slack_message_event(
 
 @shared_task(ignore_result=True)
 def stop_slack_thread_task(*, payload: dict[str, Any]) -> None:
-    """Stop the task behind a thread, for a click on "Stop task" in the menu under a reply.
+    """Stop the agent in a thread, for a click on "Stop agent" in the menu under a reply.
 
     No retries: the clicker gets an answer either way, and can click again.
     """

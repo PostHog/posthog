@@ -233,7 +233,7 @@ def is_slack_app_channel_context_enabled(integration: IntegrationRecord) -> bool
 
 
 def is_slack_app_stop_button_enabled(integration: IntegrationRecord) -> bool:
-    """Gate for the "Stop task" option in the menu under a reply. The menu is built for every reader of
+    """Gate for the "Stop agent" option in the menu under a reply. The menu is built for every reader of
     the thread, so no distinct ID is passed."""
     return _workspace_flag_enabled(
         SLACK_APP_STOP_BUTTON_FLAG,

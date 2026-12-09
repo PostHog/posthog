@@ -1,9 +1,9 @@
-"""Stopping the task behind a thread from the menu under a reply.
+"""Stopping the agent in a thread from the menu under a reply.
 
-A stop is the same cancel the task page sends: it interrupts the agent's turn, tells the run's
-workflow to finish as cancelled, and lets that workflow clean up the sandbox. It is not a kill.
-A terminated workflow would skip that clean-up and leave the run marked as running. The next
-mention in the thread starts a new run, which the mention flow already resumes from a cancelled one.
+A stop sends the agent the same `cancel` command as the Stop button in PostHog Desktop and PostHog AI.
+The command interrupts the turn in progress, and the run and its sandbox stay alive. The next message in
+the thread continues the same session with all its context. Cancelling the whole run would end the
+session, and the next message would start a new run that has only a summary of the old one.
 
 The menu is on a reply that every reader of the thread can see, so the clicker must resolve to a
 PostHog user with access to the task's project. The stop runs as that user.
@@ -17,16 +17,14 @@ from products.slack_app.backend.logic.fork.menu import clicked_integration_id
 
 logger = structlog.get_logger(__name__)
 
-STOP_CANCEL_SOURCE = "slack_stop_button"
-
-NOTHING_TO_STOP = "There's no task in this thread to stop."
-NO_ACCESS = "Only members of this task's PostHog project can stop it."
-ALREADY_STOPPED = "This task has already finished or stopped."
-STOP_FAILED = "Couldn't stop this task. Try again, or stop it from the task page in PostHog."
+NOTHING_TO_STOP = "There's no agent working in this thread."
+NO_ACCESS = "Only members of this task's PostHog project can stop the agent."
+ALREADY_FINISHED = "This task has already finished."
+STOP_FAILED = "Couldn't stop the agent. Try again, or stop it from the task page in PostHog."
 
 
 def stopped_note(slack_user_id: str) -> str:
-    return f"<@{slack_user_id}> stopped this task. Mention me in this thread to continue."
+    return f"<@{slack_user_id}> stopped the agent. Mention me in this thread to continue."
 
 
 def stop_thread_task(payload: dict[str, Any]) -> None:
@@ -38,7 +36,7 @@ def stop_thread_task(payload: dict[str, Any]) -> None:
     from products.slack_app.backend.models import SlackThreadTaskMapping
     from products.slack_app.backend.services.integration_resolver import load_integrations, resolve_user_for_workspace
     from products.slack_app.backend.services.workspace_integrations import get_workspace_integration
-    from products.tasks.backend.facade import cancellation as tasks_cancellation
+    from products.tasks.backend.facade import api as tasks_api
 
     channel = (payload.get("channel") or {}).get("id")
     message = payload.get("message") or {}
@@ -91,30 +89,25 @@ def stop_thread_task(payload: dict[str, Any]) -> None:
         reply(NO_ACCESS)
         return
 
+    if run.is_terminal:
+        capture("already_finished", task_id=str(run.task_id), task_run_id=str(run.id))
+        reply(ALREADY_FINISHED)
+        return
+
     try:
-        outcome, _ = tasks_cancellation.cancel_task_run(
-            run.id,
-            run.task_id,
-            run.team_id,
-            reason="Stopped from Slack",
-            source=STOP_CANCEL_SOURCE,
-            requested_by_user_id=user.id,
-            requested_by_distinct_id=user.distinct_id,
-        )
+        auth_token = tasks_api.create_sandbox_connection_token(run.id, user.id, user.distinct_id)
+        stopped = tasks_api.send_cancel(run.id, auth_token=auth_token).success
     except Exception:
         logger.exception("slack_app_stop_cancel_failed", task_run_id=str(run.id))
-        outcome = "error"
-    capture(outcome, posthog_user=user, task_id=str(run.task_id), task_run_id=str(run.id))
+        stopped = False
+    capture("stopped" if stopped else "failed", posthog_user=user, task_id=str(run.task_id), task_run_id=str(run.id))
 
-    if outcome == "accepted":
-        # Posted where the whole thread sees it, because a cancelled run posts nothing in Slack, and
-        # without this note the other people in the thread see the agent go quiet with no reason.
-        try:
-            slack.client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=stopped_note(slack_user_id))
-        except Exception:
-            logger.warning("slack_app_stop_note_failed", exc_info=True)
-    elif outcome == "already_terminal":
-        reply(ALREADY_STOPPED)
-    else:
-        logger.warning("slack_app_stop_refused", task_run_id=str(run.id), outcome=outcome)
+    if not stopped:
         reply(STOP_FAILED)
+        return
+    # Posted where the whole thread sees it, so that the other people in the thread know why the
+    # agent stopped and who stopped it.
+    try:
+        slack.client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=stopped_note(slack_user_id))
+    except Exception:
+        logger.warning("slack_app_stop_note_failed", exc_info=True)

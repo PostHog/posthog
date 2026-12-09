@@ -497,8 +497,8 @@ class TestForkMenuBlock(SimpleTestCase):
     @parameterized.expand(
         [
             ("fork_only", {}, ["Fork to DM", "Fork to channel"]),
-            ("fork_and_stop", {"stop": True}, ["Fork to DM", "Fork to channel", "Stop task"]),
-            ("stop_only", {"fork": False, "stop": True}, ["Stop task"]),
+            ("fork_and_stop", {"stop": True}, ["Fork to DM", "Fork to channel", "Stop agent"]),
+            ("stop_only", {"fork": False, "stop": True}, ["Stop agent"]),
         ]
     )
     def test_menu_is_a_bare_overflow_element_carrying_the_integration(self, _name, kwargs, labels):

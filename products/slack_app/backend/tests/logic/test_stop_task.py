@@ -11,7 +11,7 @@ from posthog.models.team.team import Team
 from posthog.models.user import User
 
 from products.slack_app.backend.logic.stop_task import (
-    ALREADY_STOPPED,
+    ALREADY_FINISHED,
     NO_ACCESS,
     NOTHING_TO_STOP,
     STOP_FAILED,
@@ -64,11 +64,11 @@ class TestStopThreadTask(TestCase):
             ],
         }
 
-    def _run(self, payload: dict, *, clicker: User | None = None, flag: bool = True, cancel_outcome="accepted"):
+    def _run(self, payload: dict, *, clicker: User | None = None, flag: bool = True, agent_answer=True):
         slack = MagicMock()
-        cancel = MagicMock(return_value=(cancel_outcome, None))
-        if isinstance(cancel_outcome, Exception):
-            cancel.side_effect = cancel_outcome
+        cancel = MagicMock(return_value=MagicMock(success=agent_answer))
+        if isinstance(agent_answer, Exception):
+            cancel.side_effect = agent_answer
         clicker = clicker or self.user
         with (
             patch("posthog.models.integration.SlackIntegration", return_value=slack),
@@ -77,38 +77,48 @@ class TestStopThreadTask(TestCase):
             patch("products.slack_app.backend.api._post_slack_user_ephemeral") as ephemeral,
             patch("products.slack_app.backend.api.resolve_posthog_user_from_event", return_value=clicker),
             patch("products.slack_app.backend.api.get_slack_email_for_user", return_value=clicker.email),
-            patch("products.tasks.backend.facade.cancellation.cancel_task_run", cancel),
+            patch("products.tasks.backend.facade.api.create_sandbox_connection_token", return_value="token") as mint,
+            patch("products.tasks.backend.facade.api.send_cancel", cancel),
         ):
             stop_thread_task(payload)
         self.captured = [c.kwargs["outcome"] for c in capture.call_args_list]
         self.ephemerals = [c.args[4] for c in ephemeral.call_args_list]
+        self.mint = mint
         return slack, cancel
 
-    def test_a_stop_cancels_the_threads_run_as_the_clicker_and_tells_the_thread(self):
+    def test_a_stop_interrupts_the_threads_run_as_the_clicker_and_tells_the_thread(self):
         slack, cancel = self._run(self._payload())
 
-        assert cancel.call_args.args == (self.run.id, self.task.id, self.team.id)
-        assert cancel.call_args.kwargs["requested_by_user_id"] == self.user.id
-        assert cancel.call_args.kwargs["requested_by_distinct_id"] == "alice-distinct-id"
+        self.mint.assert_called_once_with(self.run.id, self.user.id, "alice-distinct-id")
+        cancel.assert_called_once_with(self.run.id, auth_token="token")
         slack.client.chat_postMessage.assert_called_once_with(
             channel="C_THREAD", thread_ts="111.1", text=stopped_note("U_ALICE")
         )
         assert self.ephemerals == []
-        assert self.captured == ["accepted"]
+        assert self.captured == ["stopped"]
 
     @parameterized.expand(
         [
-            ("already_terminal", "already_terminal", ALREADY_STOPPED),
-            ("unavailable", "unavailable", STOP_FAILED),
-            ("not_cloud", "not_cloud", STOP_FAILED),
-            ("cancel_raised", RuntimeError("temporal down"), STOP_FAILED),
+            ("agent_refused", False),
+            ("sandbox_unreachable", RuntimeError("connection refused")),
         ]
     )
-    def test_a_stop_that_does_not_take_tells_only_the_clicker(self, _name, cancel_outcome, message):
-        slack, _cancel = self._run(self._payload(), cancel_outcome=cancel_outcome)
+    def test_a_stop_the_agent_does_not_take_tells_only_the_clicker(self, _name, agent_answer):
+        slack, _cancel = self._run(self._payload(), agent_answer=agent_answer)
 
         slack.client.chat_postMessage.assert_not_called()
-        assert self.ephemerals == [message]
+        assert self.ephemerals == [STOP_FAILED]
+        assert self.captured == ["failed"]
+
+    def test_a_finished_run_is_not_sent_a_cancel(self):
+        TaskRun = apps.get_model("tasks", "TaskRun")
+        TaskRun.objects.filter(id=self.run.id).update(status=TaskRun.Status.COMPLETED)
+
+        slack, cancel = self._run(self._payload())
+
+        cancel.assert_not_called()
+        slack.client.chat_postMessage.assert_not_called()
+        assert self.ephemerals == [ALREADY_FINISHED]
 
     def test_a_reader_from_another_project_on_the_same_workspace_cannot_stop_the_task(self):
         other_org = Organization.objects.create(name="Other")

@@ -54,7 +54,7 @@ def fork_menu_element(integration_id: int, *, fork: bool = True, stop: bool = Fa
         options.append(_menu_option("Fork to DM", integration_id, FORK_TARGET_DM))
         options.append(_menu_option("Fork to channel", integration_id, FORK_TARGET_CHANNEL))
     if stop:
-        options.append(_menu_option("Stop task", integration_id, MENU_TARGET_STOP))
+        options.append(_menu_option("Stop agent", integration_id, MENU_TARGET_STOP))
     return {"type": "overflow", "action_id": FORK_THREAD_ACTION_ID, "options": options}
 
 
