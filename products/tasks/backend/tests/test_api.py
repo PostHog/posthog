@@ -2769,6 +2769,9 @@ class TestTaskAPI(BaseTaskAPITest):
             ("run", "other_authorship", False),
             ("run", "bot_personal_connection", False),
             ("run", "other_custom_image", False),
+            ("run", "older_connection", True),
+            ("run", "newer_connection", False),
+            ("run", "newer_personal_connection", False),
             ("run", "resume", False),
             ("create", "same", True),
             ("create", "other_repository", False),
@@ -2795,6 +2798,18 @@ class TestTaskAPI(BaseTaskAPITest):
         if case in ("other_authorship", "other_gitlab_connection", "bot_personal_connection"):
             parent_state["pr_authorship_mode"] = "bot"
         parent.create_run(environment=TaskRun.Environment.CLOUD, extra_state=parent_state)
+        shared_connection = None
+        if case in ("older_connection", "newer_connection"):
+            shared_connection = Integration.objects.create(team=self.team, kind="github", integration_id="123")
+            age = timedelta(hours=-1 if case == "older_connection" else 1)
+            Integration.objects.filter(id=shared_connection.id).update(created_at=django_timezone.now() + age)
+            parent.github_integration = shared_connection
+            parent.save(update_fields=["github_integration"])
+        if case == "newer_personal_connection":
+            personal_connection = _grant_user_github_access(self.user)
+            UserIntegration.objects.filter(id=personal_connection.id).update(
+                created_at=django_timezone.now() + timedelta(hours=1)
+            )
         client = self._starter_client(parent.id)
         repository = "posthog/beta" if case == "other_repository" else "posthog/alpha"
         chosen_environment = other_environment if case == "other_environment" else environment
@@ -2810,6 +2825,9 @@ class TestTaskAPI(BaseTaskAPITest):
             child = Task.objects.get(id=response.json()["id"])
         else:
             child = self._task_in_repository(repository)
+            if shared_connection is not None:
+                child.github_integration = shared_connection
+                child.save(update_fields=["github_integration"])
             if case == "other_github_connection":
                 child.github_integration = Integration.objects.create(
                     team=self.team, kind="github", integration_id="123"

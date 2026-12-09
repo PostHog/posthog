@@ -290,6 +290,17 @@ def _repository_access(task: "Task", state: dict) -> tuple:
     )
 
 
+def _connected_after(access: tuple, moment: datetime) -> bool:
+    from posthog.models.user_integration import UserIntegration
+
+    team_connection, personal_connection, repository_connection, _repositories, _authorship = access
+    team_connections = [connection for connection in (team_connection, repository_connection) if connection is not None]
+    return (
+        Integration.objects.filter(id__in=team_connections, created_at__gt=moment).exists()
+        or UserIntegration.objects.filter(id=personal_connection, created_at__gt=moment).exists()
+    )
+
+
 class TaskGitHubApiResumeError(ValueError):
     def __init__(self) -> None:
         super().__init__("Scoped GitHub API runs cannot be resumed into a successor")
@@ -1307,8 +1318,8 @@ class Task(Taggable, DeletedMetaFields, models.Model):
                 if starting_run is None or not starting_run.shares_access_with(task, state):
                     raise RunAccessMismatchError(
                         "A run started from a sandbox must use the same repositories and GitHub or GitLab "
-                        "connection as the run that starts it. Its sandbox environment and custom image must be "
-                        "the same ones or none."
+                        "connection as the run that starts it, and the connection must be older than that run. "
+                        "Its sandbox environment and custom image must be the same ones or none."
                     )
             # Every run creation flows through here, so this is where team/user default AI run
             # preferences apply when the caller didn't pin a runtime selection.
@@ -3063,7 +3074,8 @@ class TaskRun(models.Model):
         for key in ("sandbox_environment_id", "custom_image_id"):
             if state.get(key) is not None and str(state[key]) != own_state.get(key):
                 return False
-        return _repository_access(task, state) == _repository_access(self.task, own_state)
+        access = _repository_access(task, state)
+        return access == _repository_access(self.task, own_state) and not _connected_after(access, self.created_at)
 
     def has_limited_github_access(self) -> bool:
         state = self.state or {}
