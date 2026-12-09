@@ -145,7 +145,7 @@ impl FlagAccess {
 
     /// Django's `has_permission` for a view with `requires_resource_level_access`: access to the
     /// project, and viewer access to the feature flag resource itself. A grant on single flags
-    /// does not count, because the caller receives every flag.
+    /// does not count.
     pub fn allows_all_flags(&self) -> bool {
         match self {
             Self::NoMembership => false,

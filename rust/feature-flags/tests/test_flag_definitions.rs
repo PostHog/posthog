@@ -4464,6 +4464,8 @@ struct HiddenFlagRow {
     non_numeric_rule: bool,
     cohort_rules: bool,
     dependents: bool,
+    /// Whether a rule denies the config version 2 flag that only the v2 feed serves.
+    deny_rules_flag: bool,
     /// The keys the response holds, or `None` for a 403.
     served: Option<&'static [&'static str]>,
     /// Whether the caller's hidden ids change the ETag.
@@ -4480,6 +4482,7 @@ const ROW: HiddenFlagRow = HiddenFlagRow {
     non_numeric_rule: false,
     cohort_rules: false,
     dependents: false,
+    deny_rules_flag: false,
     served: Some(&["other", "cohort_flag", "target"]),
     hides: false,
 };
@@ -4506,6 +4509,7 @@ const UNHIDDEN_FLAGS: &[&str] = &["other", "cohort_flag"];
 #[case::row_8_denied_cohort(HiddenFlagRow { cohort_rules: true, ..ROW })]
 #[case::row_9_non_numeric_rule(HiddenFlagRow { target_rules: &[("none", false)], non_numeric_rule: true, ..ROW })]
 #[case::row_10_resource_none(HiddenFlagRow { target_rules: &[("viewer", true)], flag_resource_none: true, served: None, ..ROW })]
+#[case::row_11_denied_rules_flag(HiddenFlagRow { deny_rules_flag: true, hides: true, ..ROW })]
 #[tokio::test]
 async fn test_personal_api_key_hides_denied_flags(
     #[case] row: HiddenFlagRow,
@@ -4552,6 +4556,19 @@ async fn test_personal_api_key_hides_denied_flags(
     if row.flag_resource_none {
         common::insert_access_control(&context, team.id, "feature_flag", None, "none", None, None)
             .await;
+    }
+    let rules_flag_id = insert_flag(&context, team.id, "rules_flag", None, false).await;
+    if row.deny_rules_flag {
+        common::insert_access_control(
+            &context,
+            team.id,
+            "feature_flag",
+            Some(&rules_flag_id.to_string()),
+            "none",
+            None,
+            None,
+        )
+        .await;
     }
     let cohort_id = "424242";
     if row.cohort_rules {
@@ -4619,6 +4636,7 @@ async fn test_personal_api_key_hides_denied_flags(
     if v2 {
         let mut definitions = legacy;
         definitions["flags"].as_array_mut().unwrap().push(json!({
+            "id": rules_flag_id,
             "key": "rules_flag",
             "active": true,
             "filters": {"version": 2, "return_type": "boolean", "default_value": false, "rules": []},
@@ -4627,7 +4645,9 @@ async fn test_personal_api_key_hides_denied_flags(
             .populate_definitions_v2_entry(team.id, &definitions, V2_ETAG)
             .await
             .unwrap();
-        expected.push("rules_flag");
+        if !row.deny_rules_flag {
+            expected.push("rules_flag");
+        }
     }
     expected.sort_unstable();
 

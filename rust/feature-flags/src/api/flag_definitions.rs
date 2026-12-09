@@ -1182,6 +1182,7 @@ mod tests {
     #[case::direct_dependent(&[2], &["a", "d", "e", "f"])]
     #[case::dependent_only(&[3], &["a", "b", "d", "e", "f"])]
     #[case::hidden_key_only_in_a_chain(&[5], &["a", "c", "b", "d"])]
+    #[case::two_hidden(&[1, 5], &["d"])]
     fn test_remove_hidden_flags(#[case] hidden: &[i32], #[case] expected: &[&str]) {
         // Django writes an empty chain for a cycle. "c" depends on "b" and comes before it, so
         // the removal of "c" for "a" takes a second pass. "d" holds a flag-shaped payload, not a
@@ -1205,6 +1206,14 @@ mod tests {
             .map(|flag| flag["key"].as_str().unwrap())
             .collect();
         assert_eq!(keys, expected);
+    }
+
+    #[test]
+    fn test_caller_etag_depends_on_the_hidden_ids() {
+        assert_eq!(caller_etag("e", &[]), "e");
+        assert_eq!(caller_etag("e", &[1, 2]), caller_etag("e", &[1, 2]));
+        assert_ne!(caller_etag("e", &[1]), caller_etag("e", &[1, 2]));
+        assert_ne!(caller_etag("e", &[1]), caller_etag("e", &[2]));
     }
 
     #[rstest]
