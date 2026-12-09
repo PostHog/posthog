@@ -2,7 +2,12 @@ import pytest
 from unittest import mock
 
 from products.warehouse_sources.sources.bing_ads._config import BingAdsSourceConfig
-from products.warehouse_sources.sources.bing_ads.source import BingAdsSource
+from products.warehouse_sources.sources.bing_ads.source import (
+    BING_ADS_CONNECTION_REJECTED_ERROR,
+    BING_ADS_INTEGRATION_MISSING_ERROR,
+    BING_ADS_TOKEN_MISSING_ERROR,
+    BingAdsSource,
+)
 from products.warehouse_sources.sources.bing_ads.utils import BingAdsResumeConfig
 from products.warehouse_sources.sources.sdk import (
     IncrementalFieldType,
@@ -66,7 +71,7 @@ class TestBingAdsSource:
         [
             # A deleted/disconnected integration is an expected user state — surface a clean
             # "reconnect" message and do NOT report it to error tracking.
-            (ValueError("Integration not found: 162559"), "Bing Ads integration not found", False),
+            (ValueError("Integration not found: 162559"), BING_ADS_INTEGRATION_MISSING_ERROR, False),
             # Anything else is genuinely unexpected and must still be captured.
             (Exception("OAuth error"), "Failed to validate Bing Ads credentials", True),
         ],
@@ -249,12 +254,12 @@ class TestBingAdsSource:
             (
                 "Failed to fetch customer ID: Exception: Server raised fault: 'Invalid client data.' "
                 "(AuthenticationTokenExpired: token expired)",
-                "could not authenticate",
+                BING_ADS_CONNECTION_REJECTED_ERROR,
                 "Invalid client data",
             ),
             (
                 "Failed to list Bing Ads accounts: OAuthTokenRequestException: invalid_grant The grant",
-                "reconnect your Bing Ads integration",
+                BING_ADS_CONNECTION_REJECTED_ERROR,
                 "invalid_grant",
             ),
         ],
@@ -315,8 +320,39 @@ class TestBingAdsSource:
 
     @mock.patch.object(BingAdsSource, "get_oauth_integration", side_effect=ValueError("Integration not found: 1"))
     def test_get_oauth_accounts_missing_integration_asks_to_reconnect(self, _mock_get_oauth):
-        with pytest.raises(IntegrationAccountListingError, match="reconnect"):
+        with pytest.raises(IntegrationAccountListingError) as exc_info:
             self.source.get_oauth_accounts(integration_id=1, team_id=self.team_id)
+
+        assert str(exc_info.value) == BING_ADS_INTEGRATION_MISSING_ERROR
+
+    @pytest.mark.parametrize(
+        "access_token,refresh_token",
+        [
+            (None, "test_refresh_token"),
+            ("test_access_token", None),
+            (None, None),
+        ],
+    )
+    @mock.patch(
+        "products.warehouse_sources.sources.bing_ads.source.credentials_service.get_secrets",
+        return_value={
+            "BING_ADS_DEVELOPER_TOKEN": "dev-token",
+            "BING_ADS_CLIENT_ID": "test_client_id",
+            "BING_ADS_CLIENT_SECRET": "test_client_secret",
+        },
+    )
+    @mock.patch("products.warehouse_sources.sources.bing_ads.source.BingAdsClient")
+    @mock.patch.object(BingAdsSource, "get_oauth_integration")
+    def test_get_oauth_accounts_missing_token_asks_to_reconnect(
+        self, mock_get_oauth, mock_client_cls, _mock_secret, access_token, refresh_token
+    ):
+        mock_get_oauth.return_value = mock.MagicMock(access_token=access_token, refresh_token=refresh_token)
+
+        with pytest.raises(IntegrationAccountListingError) as exc_info:
+            self.source.get_oauth_accounts(integration_id=1, team_id=self.team_id)
+
+        assert str(exc_info.value) == BING_ADS_TOKEN_MISSING_ERROR
+        mock_client_cls.return_value.list_accounts.assert_not_called()
 
     def test_hourly_tables_start_unselected(self):
         schemas = self.source.get_schemas(self.valid_config, self.team_id)

@@ -41,6 +41,17 @@ BING_ADS_INCREMENTAL_LOOKBACK_SECONDS: dict[str, int] = {
     BingAdsResource.DESTINATION_URL_PERFORMANCE_REPORT.value: 15 * 24 * 60 * 60,
 }
 
+BING_ADS_CONNECTION_REJECTED_ERROR = (
+    "Bing Ads rejected your connection, which may have expired or been revoked. "
+    "Reconnect your Bing Ads integration, then try again."
+)
+BING_ADS_INTEGRATION_MISSING_ERROR = (
+    "Your Bing Ads integration was disconnected. Reconnect your Bing Ads integration, then try again."
+)
+BING_ADS_TOKEN_MISSING_ERROR = (
+    "Your Bing Ads connection is incomplete. Reconnect your Bing Ads integration, then try again."
+)
+
 # The account picker runs before the user enters an Account ID, so the sync-time guidance does not apply there.
 BING_ADS_LISTING_MESSAGE_OVERRIDES: dict[str, str] = {
     "Invalid client data": (
@@ -79,10 +90,7 @@ class BingAdsSource(ResumableSource[BingAdsSourceConfig, BingAdsResumeConfig], O
         # Transient SDK errors (network, Bing outage, rate limits) propagate as their
         # original exception class and stay retryable — see BingAdsClient.get_customer_id,
         # which wraps the underlying error as `ValueError("Failed to fetch customer ID: <ExcType>: <msg>")`.
-        auth_friendly = (
-            "PostHog could not authenticate with Bing Ads. The connected account's OAuth credentials "
-            "are revoked, expired, or no longer have access. Please reconnect your Bing Ads integration."
-        )
+        auth_friendly = BING_ADS_CONNECTION_REJECTED_ERROR
         # Specific Azure AD error code surfaced when the tenant lacks a service principal for the
         # Microsoft Advertising API application. Reconnecting won't help — the org admin has to consent
         # on behalf of the tenant — so the generic "reconnect your integration" message is misleading.
@@ -140,7 +148,7 @@ class BingAdsSource(ResumableSource[BingAdsSourceConfig, BingAdsResumeConfig], O
             # Raised by OAuthMixin.get_oauth_integration as `ValueError("Integration not found: <id>")`;
             # the id is volatile, so match only the stable prefix. Retrying can't recreate the row —
             # the customer has to reconnect.
-            "Integration not found": "The linked Bing Ads integration no longer exists. Please reconnect your Bing Ads integration.",
+            "Integration not found": BING_ADS_INTEGRATION_MISSING_ERROR,
             # Non-numeric Account ID — the user entered their alphanumeric Account Number instead
             # of the numeric Account ID. Retrying can't fix a bad config value, so flag it and surface
             # actionable guidance. The matched phrase is the stable prefix of the message raised in
@@ -150,8 +158,8 @@ class BingAdsSource(ResumableSource[BingAdsSourceConfig, BingAdsResumeConfig], O
                 "instead. Use the aid= value from your Microsoft Advertising web app URL."
             ),
             # Deterministic credential/config errors raised in source_for_pipeline.
-            "Bing Ads access token not found": "Bing Ads OAuth access token is missing. Please reconnect your Bing Ads integration.",
-            "Bing Ads refresh token not found": "Bing Ads OAuth refresh token is missing. Please reconnect your Bing Ads integration.",
+            "Bing Ads access token not found": BING_ADS_TOKEN_MISSING_ERROR,
+            "Bing Ads refresh token not found": BING_ADS_TOKEN_MISSING_ERROR,
             "Bing Ads developer token not configured": None,
             # A report request that names a column not valid for its report type comes back as a coded
             # WebFault (InvalidReportColumn), surfaced by _wrap_with_fault_detail. This is deterministic —
@@ -255,7 +263,7 @@ class BingAdsSource(ResumableSource[BingAdsSourceConfig, BingAdsResumeConfig], O
                 # The integration was deleted/disconnected while the source still references it —
                 # an expected user state, not an error worth reporting (get_oauth_integration raises
                 # ValueError("Integration not found: <id>")).
-                return False, "Bing Ads integration not found. Please reconnect your Bing Ads integration."
+                return False, BING_ADS_INTEGRATION_MISSING_ERROR
             capture_exception(e)
             return False, f"Failed to validate Bing Ads credentials: {str(e)}"
 
@@ -277,9 +285,7 @@ class BingAdsSource(ResumableSource[BingAdsSourceConfig, BingAdsResumeConfig], O
         except ValueError as e:
             # get_oauth_integration raises ValueError for a missing/foreign integration id — an
             # actionable customer-side state (deleted/disconnected), not a server bug.
-            raise IntegrationAccountListingError(
-                "The linked Bing Ads integration could not be found. Please reconnect your Bing Ads integration."
-            ) from e
+            raise IntegrationAccountListingError(BING_ADS_INTEGRATION_MISSING_ERROR) from e
 
         secrets = credentials_service.get_secrets(
             ["BING_ADS_DEVELOPER_TOKEN", "BING_ADS_CLIENT_ID", "BING_ADS_CLIENT_SECRET"]
@@ -287,14 +293,8 @@ class BingAdsSource(ResumableSource[BingAdsSourceConfig, BingAdsResumeConfig], O
         developer_token = secrets["BING_ADS_DEVELOPER_TOKEN"]
         if not developer_token:
             raise ValueError("Bing Ads developer token not configured")
-        if not integration.access_token:
-            raise IntegrationAccountListingError(
-                "Bing Ads access token not found. Please reconnect your Bing Ads integration."
-            )
-        if not integration.refresh_token:
-            raise IntegrationAccountListingError(
-                "Bing Ads refresh token not found. Please reconnect your Bing Ads integration."
-            )
+        if not integration.access_token or not integration.refresh_token:
+            raise IntegrationAccountListingError(BING_ADS_TOKEN_MISSING_ERROR)
 
         client = BingAdsClient(
             access_token=integration.access_token,
