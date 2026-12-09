@@ -58,7 +58,10 @@ function denied(path: string): Error {
 }
 
 const OK = { name: 'Hedgebox' }
-const REJECTED = { status: 401 }
+const REJECTED = {
+    status: 401,
+    hint: 'PostHog rejected the token. Someone may have revoked it. Run `hog auth login` to get a new one.',
+}
 
 function tokenRequests(runtime: FakeRuntime): FakeRuntime['requests'] {
     return runtime.requests.filter((request) => request.url === `${EU}/oauth/token/`)
@@ -140,7 +143,10 @@ describe('OAuth credentials', () => {
 
         const outcome = await api.get('', z.unknown()).catch((error: unknown) => error)
 
-        expect(outcome).toMatchObject(REJECTED)
+        expect(outcome).toMatchObject({
+            status: 401,
+            hint: 'PostHog rejected the key. Someone may have deleted it. Run `hog auth login` to get a new one.',
+        })
         expect(runtime.requests).toHaveLength(1)
     })
 
