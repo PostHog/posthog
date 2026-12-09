@@ -338,6 +338,11 @@ class TranspilerError(Exception):
     pass
 
 
+TRANSPILE_TIMEOUT_SECONDS = 30
+TRANSPILE_MAX_INPUT_BYTES = 1_000_000
+TRANSPILE_MAX_OLD_SPACE_MB = 1024
+
+
 def transpile(input_string: str, type: Literal["site", "frontend"] = "site") -> Optional[str]:
     from posthog.settings.base_variables import BASE_DIR
 
@@ -345,15 +350,25 @@ def transpile(input_string: str, type: Literal["site", "frontend"] = "site") -> 
     if type not in ["site", "frontend"]:
         raise Exception('Invalid type. Must be "site" or "frontend".')
 
-    process = subprocess.Popen(
-        ["node", transpiler_path, "--type", type], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE
-    )
-    stdout, stderr = process.communicate(input=input_string.encode())
+    input_bytes = input_string.encode()
+    if len(input_bytes) > TRANSPILE_MAX_INPUT_BYTES:
+        raise TranspilerError(f"Source exceeds the maximum size of {TRANSPILE_MAX_INPUT_BYTES} bytes")
 
-    if process.returncode != 0:
-        error = stderr.decode()
-        raise TranspilerError(error)
-    return stdout.decode()
+    try:
+        result = subprocess.run(
+            ["node", f"--max-old-space-size={TRANSPILE_MAX_OLD_SPACE_MB}", transpiler_path, "--type", type],
+            input=input_bytes,
+            capture_output=True,
+            timeout=TRANSPILE_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        raise TranspilerError(f"Transpiler timed out after {TRANSPILE_TIMEOUT_SECONDS} seconds")
+    if result.returncode < 0:
+        raise TranspilerError("Transpiler ran out of memory or was killed")
+    if result.returncode != 0:
+        raise TranspilerError(result.stderr.decode(errors="replace"))
+    return result.stdout.decode()
 
 
 class PluginSourceFileManager(models.Manager):
