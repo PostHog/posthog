@@ -1051,6 +1051,7 @@ const inboxReportsList = (): ToolBase<
                 pickResponseFields(item, [
                     'id',
                     'title',
+                    'brief',
                     'summary_lead',
                     'repo_slug',
                     'tags',

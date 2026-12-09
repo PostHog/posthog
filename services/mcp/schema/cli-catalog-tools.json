@@ -30453,6 +30453,7 @@
                 "fields": [
                     "id",
                     "title",
+                    "brief",
                     "summary_lead",
                     "repo_slug",
                     "tags",
