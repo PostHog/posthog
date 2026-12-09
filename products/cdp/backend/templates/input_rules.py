@@ -1,5 +1,5 @@
 from collections.abc import Callable, Iterable
-from typing import Any
+from typing import Any, cast
 
 from posthog.hogql import ast
 from posthog.hogql.parser import parse_string_template
@@ -47,7 +47,8 @@ def _fixed_url(item: dict[str, Any]) -> str | None:
     if item.get("templating") == "liquid":
         return None if "{{" in url or "{%" in url else url
     if "bytecode" in item:
-        node = parse_string_template(url)
+        # Typed as a Call, but a template without placeholders parses to a Constant.
+        node = cast(ast.Expr, parse_string_template(url))
         return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
     return url
 

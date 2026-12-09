@@ -1502,7 +1502,8 @@ def _accepted_inputs_by_action(
         if not isinstance(stored_action, dict) or not stored_action.get("id"):
             continue
         config = stored_action.get("config") or {}
-        inputs = config.get("inputs") if isinstance(config.get("inputs"), dict) else {}
+        raw_inputs = config.get("inputs")
+        inputs = raw_inputs if isinstance(raw_inputs, dict) else {}
         result[stored_action["id"]] = (
             config.get("template_id") or "",
             {**inputs, **(secrets.get(stored_action["id"]) or {})},
