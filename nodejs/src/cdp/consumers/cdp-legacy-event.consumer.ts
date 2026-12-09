@@ -507,7 +507,9 @@ export class CdpLegacyEventsConsumer extends CdpConsumerBase<CdpLegacyEventsCons
                     this.legacyWebhookService.parseBatch(messages),
                     this._parseKafkaBatch(messages),
                 ])
-                const webhookBatch = this.legacyWebhookService.processEvents(webhookEvents)
+                const webhookBatch = this.legacyWebhookService.processEvents(
+                    this.organizationAdmission.admitted(webhookEvents, (event) => event.teamId, 'hog_function_trigger')
+                )
                 const pluginBatch = await this.processBatch(invocations)
                 return {
                     backgroundTask: Promise.all([webhookBatch.backgroundTask, pluginBatch.backgroundTask]).then(() =>
