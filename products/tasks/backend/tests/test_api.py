@@ -2764,6 +2764,7 @@ class TestTaskAPI(BaseTaskAPITest):
             ("run", "other_github_connection", False),
             ("run", "other_gitlab_connection", False),
             ("run", "other_authorship", False),
+            ("run", "resume", False),
             ("create", "same", True),
             ("create", "other_repository", False),
         ]
@@ -2793,6 +2794,7 @@ class TestTaskAPI(BaseTaskAPITest):
         repository = "posthog/beta" if case == "other_repository" else "posthog/alpha"
         chosen_environment = other_environment if case == "other_environment" else environment
         run_settings = {"sandbox_environment_id": str(chosen_environment.id)}
+        earlier_runs = 0
 
         if path == "create":
             response = client.post(
@@ -2810,12 +2812,19 @@ class TestTaskAPI(BaseTaskAPITest):
                 child.save(update_fields=["github_integration"])
             if case == "other_gitlab_connection":
                 self._connect_gitlab(child)
+            if case == "resume":
+                earlier = child.create_run(
+                    environment=TaskRun.Environment.CLOUD, extra_state={**parent_state, "run_source": "agent"}
+                )
+                earlier.status = TaskRun.Status.COMPLETED
+                earlier.save(update_fields=["status"])
+                run_settings["resume_from_run_id"] = str(earlier.id)
+                earlier_runs = 1
             response = client.post(f"/api/projects/@current/tasks/{child.id}/run/", run_settings, format="json")
-            self.assertEqual(
-                response.status_code, status.HTTP_200_OK if starts else status.HTTP_400_BAD_REQUEST, response.json()
-            )
+            refused = status.HTTP_403_FORBIDDEN if case == "resume" else status.HTTP_400_BAD_REQUEST
+            self.assertEqual(response.status_code, status.HTTP_200_OK if starts else refused, response.json())
 
-        self.assertEqual(child.runs.count(), 1 if starts else 0, response.json())
+        self.assertEqual(child.runs.count(), earlier_runs + (1 if starts else 0), response.json())
         self.assertEqual(mock_workflow.called, starts)
 
     @parameterized.expand(

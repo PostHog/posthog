@@ -1848,6 +1848,8 @@ class TaskViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                 run_source = previous_source
         sandbox_starter: tasks_contracts.SandboxRunStarter | None = None
         if is_sandbox_origin_request(request):
+            if resume_id:
+                return _sandbox_run_disabled_response()
             sandbox_starter_or_response = self._sandbox_run_starter(request, endpoint="run", target_task_id=pk)
             if isinstance(sandbox_starter_or_response, Response):
                 return sandbox_starter_or_response
