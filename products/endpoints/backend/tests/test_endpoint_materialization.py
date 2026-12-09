@@ -2858,6 +2858,31 @@ class TestEndpointMaterialization(ClickhouseTestMixin, APIBaseTest):
         version = endpoint.get_version()
         self.assertIsNone(version.saved_query_id)
 
+    def test_enable_materialization_refuses_a_view_name_a_warehouse_table_holds(self):
+        DataWarehouseTable.objects.create(
+            team=self.team,
+            name="shadowed_v1",
+            columns={"id": {"hogql": "StringDatabaseField", "clickhouse": "String", "valid": True}},
+            format=DataWarehouseTable.TableFormat.Parquet,
+            url_pattern="s3://test-bucket/shadowed/*.parquet",
+        )
+        endpoint = create_endpoint_with_version(
+            name="shadowed",
+            team=self.team,
+            query={"kind": "HogQLQuery", "query": "SELECT 'public' AS id"},
+            created_by=self.user,
+            is_active=True,
+        )
+
+        response = self.client.patch(
+            f"/api/environments/{self.team.id}/endpoints/{endpoint.name}/",
+            {"is_materialized": True},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.json())
+        self.assertFalse(DataWarehouseSavedQuery.objects.filter(team=self.team, name="shadowed_v1").exists())
+
     @parameterized.expand(
         [
             ("current_version", {"query": "SELECT id FROM denied_source"}, {}),

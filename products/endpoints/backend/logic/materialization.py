@@ -18,6 +18,7 @@ from rest_framework.request import Request
 
 from posthog.hogql import ast
 from posthog.hogql.context import HogQLContext
+from posthog.hogql.database.database import Database
 from posthog.hogql.errors import ExposedHogQLError, TableAccessDeniedError
 from posthog.hogql.parser import parse_select
 from posthog.hogql.printer import to_printed_hogql
@@ -389,6 +390,10 @@ class EndpointMaterializationService:
         name = version.materialized_view_name
         existing = DataWarehouseSavedQuery.objects.filter(name=name, team=self.team, deleted=False).first()
         if existing is None:
+            if Database.create_for(team=self.team, bypass_warehouse_access_control=True).has_table(name):
+                raise ValidationError(
+                    f"A table named '{name}' already exists. Rename the endpoint before enabling materialization."
+                )
             return DataWarehouseSavedQuery(
                 name=name,
                 team=self.team,
