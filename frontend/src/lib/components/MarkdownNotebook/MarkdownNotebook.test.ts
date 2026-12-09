@@ -6544,13 +6544,60 @@ Keep after`),
 
         onChange.mockClear()
         selectTextAcrossNodes(getFirstTextNode(bodyCells[0]), 1, getFirstTextNode(bodyCells[1]), 1)
-        const event = beforeInputInContentEditable(bodyCells[0], 'deleteContentBackward')
+        const event = beforeInputInContentEditable(bodyCells[0], 'deleteWordBackward')
 
-        // No model handler claims a cross-cell range yet, so the native edit (which would
+        // No model handler claims a cross-cell word deletion, so the native edit (which would
         // merge React-managed cells and crash the next commit) must be dropped.
         expect(event.defaultPrevented).toBe(true)
         expect(bodyCells.map((cell) => cell.textContent)).toEqual(['one', 'two'])
         expect(onChange).not.toHaveBeenCalled()
+    })
+
+    it('clears the selected text in every table cell a selection crosses', () => {
+        const onChange = jest.fn()
+        const { container } = render(
+            createElement(MarkdownNotebook, {
+                value: withNotebookTitle('| a | b |\n| --- | --- |\n| one | two |\n| three | four |'),
+                onChange,
+            })
+        )
+        const cells = Array.from(container.querySelectorAll('.MarkdownNotebook__table-cell-content')) as HTMLElement[]
+        const [one, , three] = cells.slice(2)
+
+        onChange.mockClear()
+        selectTextAcrossNodes(getFirstTextNode(one), 1, getFirstTextNode(three), 2)
+        const event = beforeInputInContentEditable(one, 'deleteContentBackward')
+
+        expect(event.defaultPrevented).toBe(true)
+        expect(onChange).toHaveBeenLastCalledWith(`${TEST_NOTEBOOK_TITLE_MARKDOWN}
+
+| a | b |
+| --- | --- |
+| o |  |
+| ree | four |`)
+    })
+
+    it('replaces a cross-cell table selection with typed text in the first cell', () => {
+        const onChange = jest.fn()
+        const { container } = render(
+            createElement(MarkdownNotebook, {
+                value: withNotebookTitle('| a | b |\n| --- | --- |\n| one | two |'),
+                onChange,
+            })
+        )
+        const cells = Array.from(container.querySelectorAll('.MarkdownNotebook__table-cell-content')) as HTMLElement[]
+        const [one, two] = cells.slice(2)
+
+        onChange.mockClear()
+        selectTextAcrossNodes(getFirstTextNode(one), 1, getFirstTextNode(two), 1)
+        const event = beforeInputInContentEditable(one, 'insertText', 'X')
+
+        expect(event.defaultPrevented).toBe(true)
+        expect(onChange).toHaveBeenLastCalledWith(`${TEST_NOTEBOOK_TITLE_MARKDOWN}
+
+| a | b |
+| --- | --- |
+| oX | wo |`)
     })
 
     it('deletes a Cmd+A selection that includes component blocks', () => {
