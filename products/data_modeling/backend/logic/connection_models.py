@@ -277,8 +277,8 @@ def run_checked_against_connection_builds(
         change()
         for view in built_views:
             compiled_after = _compiled_build(team, view)
-            if compiled_after is not None and compiled_after != compiled_before[view.pk]:
-                _assert_user_can_change_build(team, view, user, missing_scopes)
+            if compiled_after != compiled_before[view.pk]:
+                _assert_user_can_change_build(team, view, user, missing_scopes, compiles=compiled_after is not None)
 
 
 def _built_connection_views(team: "Team") -> list[DataWarehouseSavedQuery]:
@@ -298,14 +298,15 @@ def _compiled_build(team: "Team", view: DataWarehouseSavedQuery) -> DirectCompil
 
 
 def _assert_user_can_change_build(
-    team: "Team", view: DataWarehouseSavedQuery, user: "User", missing_scopes: frozenset[str]
+    team: "Team", view: DataWarehouseSavedQuery, user: "User", missing_scopes: frozenset[str], *, compiles: bool
 ) -> None:
     connection_id = str(view.engine.connection_id)
     source = _postgres_connection(team, connection_id)
     if not source.view_materialization_enabled:
         return
     _assert_user_can_edit_source(source, user, missing_scopes, JOIN_SOURCE_EDIT_ACCESS_REFUSAL)
-    assert_user_can_read_connection_build(team, view.sql, connection_id, user)
+    if compiles:
+        assert_user_can_read_connection_build(team, view.sql, connection_id, user)
 
 
 def _feeds_a_connection_build(saved_query: DataWarehouseSavedQuery) -> bool:

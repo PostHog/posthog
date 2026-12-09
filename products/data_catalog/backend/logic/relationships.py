@@ -38,6 +38,7 @@ from posthog.errors import ExposedCHQueryError
 from posthog.exceptions_capture import capture_exception
 from posthog.models import Team, User
 
+from products.data_modeling.backend.facade import api as modeling_api
 from products.data_tools.backend.facade.models import DataWarehouseJoin
 
 from ..facade.enums import RelationshipStatus
@@ -132,7 +133,11 @@ def propose_relationship(
 
 
 def accept_proposal(
-    proposal: RelationshipProposal, user: Optional[User], request: "Request | None" = None
+    proposal: RelationshipProposal,
+    user: User,
+    request: "Request | None" = None,
+    *,
+    missing_scopes: frozenset[str] = frozenset(),
 ) -> RelationshipProposal:
     with transaction.atomic():
         # Serialize concurrent accepts of this proposal.
@@ -145,7 +150,7 @@ def accept_proposal(
         _acquire_accessor_lock(proposal)
         existing_join = _get_exact_existing_join(proposal)
         _probe_join(proposal, user, existing_join=existing_join)
-        join = existing_join or _create_join(proposal, user)
+        join = existing_join or _create_join_checked_against_connection_builds(proposal, user, missing_scopes)
 
         proposal.status = RelationshipStatus.ACCEPTED
         proposal.reviewed_by = user
@@ -260,6 +265,16 @@ def _get_exact_existing_join(proposal: RelationshipProposal) -> Optional[DataWar
 
 def _normalize_configuration(configuration: object) -> object:
     return configuration if isinstance(configuration, dict) else {}
+
+
+def _create_join_checked_against_connection_builds(
+    proposal: RelationshipProposal, user: User, missing_scopes: frozenset[str]
+) -> DataWarehouseJoin:
+    created: list[DataWarehouseJoin] = []
+    modeling_api.run_checked_against_connection_builds(
+        proposal.team, user, lambda: created.append(_create_join(proposal, user)), missing_scopes=missing_scopes
+    )
+    return created[0]
 
 
 def _create_join(proposal: RelationshipProposal, user: Optional[User]) -> DataWarehouseJoin:

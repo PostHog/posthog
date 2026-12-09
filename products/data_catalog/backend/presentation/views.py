@@ -16,7 +16,7 @@ from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
 from rest_framework import mixins, status, viewsets
 from rest_framework.decorators import action as drf_action
-from rest_framework.exceptions import NotFound, PermissionDenied
+from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.filters import SearchFilter
 from rest_framework.pagination import LimitOffsetPagination
 from rest_framework.request import Request
@@ -24,6 +24,8 @@ from rest_framework.response import Response
 from rest_framework.settings import api_settings
 from rest_framework.throttling import BaseThrottle
 from rest_framework.views import APIView
+
+from posthog.hogql.errors import ExposedHogQLError, ResolutionError, TableAccessDeniedError
 
 from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.pagination import PrecountedLimitOffsetPagination
@@ -49,6 +51,8 @@ from posthog.rate_limit import (
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import Resource
 from products.authorization.backend.facade.enums import Action, ResourceType
+from products.data_modeling.backend.facade import api as modeling_api
+from products.data_modeling.backend.facade.contracts import CONNECTION_BUILD_SCOPE
 
 from ..facade import api
 from ..facade.enums import HOGQL_DEFINITION_KIND, INSIGHT_DEFINITION_KINDS, NODE_DEFINITION_KINDS
@@ -637,7 +641,17 @@ class RelationshipProposalViewSet(
             raise PermissionDenied("You need query access to accept a relationship proposal.")
         if not self.user_access_control.check_access_level_for_resource("warehouse_view", "editor"):
             raise PermissionDenied("You need warehouse view edit access to accept a relationship proposal.")
-        proposal = api.accept_proposal(self.get_object(), cast(User, request.user), request=request)
+        try:
+            proposal = api.accept_proposal(
+                self.get_object(),
+                cast(User, request.user),
+                request=request,
+                missing_scopes=frozenset(scopes_caller_lacks(request, [CONNECTION_BUILD_SCOPE])),
+            )
+        except (TableAccessDeniedError, modeling_api.MaterializationForbiddenError) as e:
+            raise PermissionDenied(str(e))
+        except (ExposedHogQLError, ResolutionError) as e:
+            raise ValidationError(str(e))
         return Response(self.get_serializer(proposal).data)
 
     @extend_schema(request=RelationshipRejectSerializer, responses={200: RelationshipProposalSerializer})

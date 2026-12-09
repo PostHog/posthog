@@ -49,6 +49,7 @@ from posthog.models.scoping import team_scope
 from posthog.rate_limit import ModelRenameBurstRateThrottle
 
 from products.access_control.backend.models.access_control import AccessControl
+from products.data_catalog.backend.facade import api as data_catalog_api
 from products.data_modeling.backend.facade.api import (
     TRINO_INCREMENTAL_SCOPE,
     ModelRenameBlocked,
@@ -646,10 +647,12 @@ class TestSavedQuery(APIBaseTest):
             ("to_a_table_the_editor_reads", "editor", "customers", 200),
             ("to_a_table_the_editor_is_denied", "editor", "secrets", 403),
             ("by_a_source_viewer", "viewer", "customers", 403),
+            ("deleted_by_a_source_editor", "editor", None, 204),
+            ("deleted_by_a_source_viewer", "viewer", None, 403),
         ]
     )
     def test_moving_a_join_that_a_connection_build_reads_is_checked(
-        self, _name: str, source_access_level: str, joining_table_name: str, expected_status: int
+        self, _name: str, source_access_level: str, joining_table_name: str | None, expected_status: int
     ) -> None:
         source = self._direct_postgres_source_with_orders(view_materialization_enabled=True)
         tables = {
@@ -686,14 +689,62 @@ class TestSavedQuery(APIBaseTest):
             AccessControl.objects.create(
                 team=self.team, resource="warehouse_table", resource_id=str(tables["secrets"].id), access_level="none"
             )
-            response = self.client.patch(
-                f"/api/environments/{self.team.id}/warehouse_view_links/{join.id}/",
-                {"joining_table_name": joining_table_name},
-            )
+            join_url = f"/api/environments/{self.team.id}/warehouse_view_links/{join.id}/"
+            if joining_table_name is None:
+                response = self.client.delete(join_url)
+            else:
+                response = self.client.patch(join_url, {"joining_table_name": joining_table_name})
 
         self.assertEqual(response.status_code, expected_status, response.content)
-        join.refresh_from_db()
-        self.assertEqual(join.joining_table_name, joining_table_name if expected_status == 200 else "orders")
+        remaining_join = DataWarehouseJoin.objects.filter(id=join.id).exclude(deleted=True).first()
+        if expected_status == 403:
+            self.assertEqual(remaining_join and remaining_join.joining_table_name, "orders")
+        else:
+            self.assertEqual(remaining_join and remaining_join.joining_table_name, joining_table_name)
+
+    def test_a_source_viewer_cannot_accept_a_catalog_join_that_changes_a_connection_build(self) -> None:
+        source = self._direct_postgres_source_with_orders(view_materialization_enabled=True)
+        DataWarehouseTable.objects.create(
+            name="orders",
+            format="Parquet",
+            team=self.team,
+            url_pattern="s3://bucket/orders/*",
+            columns={"id": {"hogql": "IntegerDatabaseField", "clickhouse": "Int64", "valid": True}},
+        )
+        with team_scope(self.team.id):
+            join = DataWarehouseJoin.objects.create(
+                team=self.team,
+                source_table_name="orders",
+                source_table_key="id",
+                joining_table_name="orders",
+                joining_table_key="id",
+                field_name="match",
+            )
+        with patch(
+            "posthoganalytics.feature_enabled", side_effect=lambda key, *_, **__: key == CONNECTION_MODELS_FEATURE_FLAG
+        ):
+            saved = self._save_view_on_connection(
+                source, "SELECT id, match.amount AS matched_amount FROM orders", columns=("id", "matched_amount")
+            )
+            DataWarehouseSavedQuery.objects.filter(id=saved.json()["id"]).update(is_materialized=True)
+            join.delete()
+            proposal = data_catalog_api.propose_relationship(
+                team=self.team,
+                user=self.user,
+                source_table_name="orders",
+                source_table_key="id",
+                joining_table_name="orders",
+                joining_table_key="id",
+                field_name="match",
+            )
+            log_in_with_access_to_source(self, source, "viewer")
+            with patch("products.data_catalog.backend.logic.relationships.execute_hogql_query"):
+                response = self.client.post(
+                    f"/api/environments/{self.team.id}/data_catalog/relationship_proposals/{proposal.id}/accept/"
+                )
+
+        self.assertEqual(response.status_code, 403, response.content)
+        self.assertFalse(DataWarehouseJoin.objects.filter(team=self.team, field_name="match").exists())
 
     @parameterized.expand(
         [
