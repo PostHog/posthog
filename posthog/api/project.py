@@ -1722,19 +1722,29 @@ class ProjectViewSet(
 
         return [permission() for permission in permissions]
 
-    def safely_get_object(self, queryset):
+    def safely_get_object(self, queryset: QuerySet) -> Project:
         lookup_value = self.kwargs[self.lookup_field]
         if lookup_value == "@current":
             team = getattr(self.request.user, "team", None)
             if team is None:
                 raise exceptions.NotFound()
-            # This branch answers from the user's own state instead of the scoped queryset. A project
-            # that moved between organizations leaves that state naming a project the token's
-            # organizations no longer cover, so apply the same restriction the queryset would have.
+            # This branch answers from the user's own state instead of the scoped queryset, so apply the
+            # restrictions the queryset would have. A project that moved between organizations leaves that
+            # state naming a project the token's organizations no longer cover. On the organization-nested
+            # route, permission checks evaluate the caller against the URL's organization, so both the project
+            # and the team those checks read must belong to it.
+            project = team.project
             scoped_organizations = get_authenticator_scoped_organization_ids(self.request.successful_authenticator)
-            if scoped_organizations and str(team.organization_id) not in scoped_organizations:
+            if scoped_organizations and not {str(team.organization_id), str(project.organization_id)}.issubset(
+                scoped_organizations
+            ):
                 raise exceptions.NotFound()
-            return team.project
+            url_organization_id = self.parents_query_dict.get("organization_id")
+            if url_organization_id is not None and {str(team.organization_id), str(project.organization_id)} != {
+                str(url_organization_id)
+            }:
+                raise exceptions.NotFound()
+            return project
 
         filter_kwargs = {self.lookup_field: lookup_value}
         try:

@@ -28,6 +28,7 @@ from posthog.credentials_service.settings_fallback import get_or_settings
 from posthog.event_usage import report_user_signed_up
 from posthog.exceptions_capture import capture_exception
 from posthog.helpers.email_utils import EmailLookupHandler, EmailNormalizer
+from posthog.helpers.normal_login import NormalLoginRequiredReason, normal_login_required_reason
 from posthog.models.activity_logging.personal_api_key_utils import OrganizationAdminKeyActionContext
 from posthog.models.oauth import (
     OAuthAccessToken,
@@ -37,6 +38,7 @@ from posthog.models.oauth import (
     lock_oauth_connection,
 )
 from posthog.models.organization import Organization, OrganizationMembership
+from posthog.models.organization_domain import OrganizationDomain
 from posthog.models.organization_provisioning import OrganizationProvisioning
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.team.team import Team
@@ -301,6 +303,19 @@ def resolve_team_for_existing_user(user: User, requested_team_id: int | None = N
     return Team.objects.create_with_data(initiating_user=user, organization=organization)
 
 
+def login_policy_refusal_reason(user: User) -> NormalLoginRequiredReason | None:
+    """Return why `user` must not get a credential or session from this namespace, or None when it may.
+
+    These are issued without a login, so they must not skip the second factor or SSO the account would face
+    there. An organization that enforces 2FA counts even before the user enrolls a device, because without a
+    password the 2FA setup step would let the holder enroll their own device.
+    """
+    reason = normal_login_required_reason(user)
+    if reason is None and user.organizations.filter(enforce_2fa=True).exists():
+        return NormalLoginRequiredReason.TWO_FACTOR_REQUIRED
+    return reason
+
+
 def handle_existing_user(
     request_id: str,
     user: User,
@@ -332,6 +347,12 @@ def handle_existing_user(
     if not user.is_active:
         capture_provisioning_event(
             "account_request", "user_inactive", region=region, kyc_email_verified=kyc_email_verified
+        )
+        raise SpecError("forbidden", ACCOUNT_NOT_LINKABLE_MESSAGE, request_id=request_id, status=403)
+    normal_login_reason = login_policy_refusal_reason(user)
+    if normal_login_reason is not None:
+        capture_provisioning_event(
+            "account_request", normal_login_reason.value, region=region, kyc_email_verified=kyc_email_verified
         )
         raise SpecError("forbidden", ACCOUNT_NOT_LINKABLE_MESSAGE, request_id=request_id, status=403)
 
@@ -386,6 +407,11 @@ def handle_new_user(
     # over-long value fails at the DB layer as an uncaught TypeError/DataError
     # (500) where the spec calls for a 400 invalid_request.
     org_name = configuration.get("organization_name") or f"{PARTNER_LABEL} ({email})"
+
+    # A user on this domain can only sign in through SSO, so the code exchange would refuse the new account.
+    if OrganizationDomain.objects.get_sso_enforcement_for_email_address(email):
+        capture_provisioning_event("account_request", NormalLoginRequiredReason.SSO_ENFORCED.value, region=region)
+        raise SpecError("forbidden", ACCOUNT_NOT_LINKABLE_MESSAGE, request_id=request_id, status=403)
 
     stripe_app = _stripe_app_for_account_request(request_id)
 
