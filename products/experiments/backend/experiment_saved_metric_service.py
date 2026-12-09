@@ -5,18 +5,27 @@ from uuid import uuid4
 
 from django.db import transaction
 
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from posthog.models.team.team import Team
 
+from products.experiments.backend.metric_resolution import apply_saved_metric_overrides
 from products.experiments.backend.metric_utils import without_action_names
 from products.experiments.backend.metric_validation import (
     extract_entity_nodes,
     parse_and_validate_metric,
     validate_metric_action_ids,
 )
-from products.experiments.backend.models.experiment import ExperimentSavedMetric, saved_metric_has_legacy_query
-from products.experiments.backend.warehouse_access_control import validate_warehouse_metrics
+from products.experiments.backend.models.experiment import (
+    ExperimentSavedMetric,
+    ExperimentToSavedMetric,
+    saved_metric_has_legacy_query,
+)
+from products.experiments.backend.warehouse_access_control import (
+    changed_metric_definitions,
+    enforce_metrics_compile,
+    validate_warehouse_metrics,
+)
 from products.experiments.backend.warehouse_native_sources import (
     validate_metric_warehouse_native_sources,
     validate_saved_metric_query_against_linked_experiments,
@@ -79,6 +88,9 @@ class ExperimentSavedMetricService:
             )
             validate_metric_warehouse_native_sources([update_data["query"]], team=self.team, user=self.user)
 
+        if "query" in update_data:
+            self._enforce_linked_experiments_compile(saved_metric, update_data["query"])
+
         for attr, value in update_data.items():
             setattr(saved_metric, attr, value)
 
@@ -86,6 +98,24 @@ class ExperimentSavedMetricService:
             saved_metric.save()
 
         return saved_metric
+
+    def _enforce_linked_experiments_compile(self, saved_metric: ExperimentSavedMetric, query: dict) -> None:
+        links = (
+            ExperimentToSavedMetric.objects.filter(saved_metric=saved_metric, experiment__team_id=self.team.id)
+            .exclude(experiment__deleted=True)
+            .select_related("experiment__team", "experiment__feature_flag")
+        )
+        for link in links:
+            previous = [apply_saved_metric_overrides(saved_metric.query, link.metadata)] if saved_metric.query else []
+            current = [apply_saved_metric_overrides(query, link.metadata)]
+            changed = changed_metric_definitions(previous, current, exposure_changed=False)
+            if not changed:
+                continue
+            try:
+                enforce_metrics_compile(link.experiment, changed, user=self.user)
+            except (PermissionDenied, ValidationError) as error:
+                detail = error.detail[0] if isinstance(error.detail, list) else error.detail
+                raise type(error)(f'On the experiment "{link.experiment.name}": {detail}')
 
     @transaction.atomic
     def delete_saved_metric(self, saved_metric: ExperimentSavedMetric) -> None:

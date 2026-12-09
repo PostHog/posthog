@@ -42,6 +42,7 @@ from products.approvals.backend.exceptions import ApprovalRequired
 from products.approvals.backend.models import ApprovalPolicy, ChangeRequest
 from products.cohorts.backend.models.cohort import Cohort
 from products.event_definitions.backend.models.event_definition import EventDefinition
+from products.experiments.backend.experiment_saved_metric_service import ExperimentSavedMetricService
 from products.experiments.backend.experiment_service import (
     ExperimentService,
     _deprecated_fields_in_request,
@@ -2249,7 +2250,12 @@ class TestExperimentService(APIBaseTest):
             name: ExperimentSavedMetric.objects.create(
                 team=self.team,
                 name=name,
-                query={"kind": "ExperimentMetric", "metric_type": "mean", "uuid": f"{name}-uuid", "event": "$pageview"},
+                query={
+                    "kind": "ExperimentMetric",
+                    "metric_type": "mean",
+                    "uuid": f"{name}-uuid",
+                    "source": {"kind": "EventsNode", "event": "$pageview"},
+                },
             )
             for name in ("sm-1", "sm-2")
         }
@@ -8308,7 +8314,7 @@ class TestExperimentServiceWarehouseMetricAccess(APIBaseTest):
             team=self.team,
             credential=credential,
             url_pattern="s3://bucket/restricted/*",
-            columns={"id": "String"},
+            columns={"id": "String", "ds": "DateTime"},
         )
         # Deny this member every warehouse object (warehouse_table inherits the warehouse_objects resource).
         AccessControl.objects.create(team=self.team, resource="warehouse_objects", access_level="none")
@@ -8327,15 +8333,135 @@ class TestExperimentServiceWarehouseMetricAccess(APIBaseTest):
             },
         }
 
-    def test_create_experiment_with_restricted_warehouse_metric_is_denied(self):
+    def _hogql_reads_table(self) -> str:
+        return f"(select toFloat(length(id)) from {self.table.name} limit 1)"
+
+    def _restricted_hogql_payloads(self) -> dict[str, dict]:
+        pageviews = {"kind": "EventsNode", "event": "$pageview"}
+        return {
+            "dw_node": {"metrics": [self._dw_metric()]},
+            "math_hogql": {
+                "metrics": [
+                    {
+                        "kind": "ExperimentMetric",
+                        "metric_type": "mean",
+                        "source": {**pageviews, "math": "hogql", "math_hogql": f"sum({self._hogql_reads_table()})"},
+                    }
+                ]
+            },
+            "hogql_property": {
+                "metrics": [
+                    {
+                        "kind": "ExperimentMetric",
+                        "metric_type": "mean",
+                        "source": {
+                            **pageviews,
+                            "properties": [{"type": "hogql", "key": f"{self._hogql_reads_table()} > 0"}],
+                        },
+                    }
+                ]
+            },
+            "exposure_criteria": {
+                "metrics": [{"kind": "ExperimentMetric", "metric_type": "mean", "source": pageviews}],
+                "exposure_criteria": {
+                    "exposure_config": {
+                        "kind": "ExperimentEventExposureConfig",
+                        "event": "$pageview",
+                        "properties": [{"type": "hogql", "key": f"{self._hogql_reads_table()} > 0"}],
+                    }
+                },
+            },
+        }
+
+    @parameterized.expand([("dw_node",), ("math_hogql",), ("hogql_property",), ("exposure_criteria",)])
+    def test_create_experiment_reading_restricted_table_is_denied(self, payload_name: str):
         service = ExperimentService(team=self.team, user=self.user)
         with pytest.raises(PermissionDenied):
             service.create_experiment(
                 name="DW experiment",
                 feature_flag_key="dw-create",
-                metrics=[self._dw_metric()],
                 allow_unknown_events=True,
+                **self._restricted_hogql_payloads()[payload_name],
             )
+        assert not Experiment.objects.filter(team=self.team, name="DW experiment").exists()
+
+    @parameterized.expand(
+        [
+            ("math_hogql", False),
+            ("hogql_property", False),
+            ("exposure_criteria", False),
+            ("math_hogql_on_launch", True),
+        ]
+    )
+    def test_update_experiment_reading_restricted_table_is_denied(self, payload_name: str, launch: bool):
+        service = ExperimentService(team=self.team, user=self.user)
+        experiment = service.create_experiment(name="E", feature_flag_key="dw-update-hogql", allow_unknown_events=True)
+        update = dict(self._restricted_hogql_payloads()[payload_name.removesuffix("_on_launch")])
+        if launch:
+            update["start_date"] = timezone.now()
+        with pytest.raises(PermissionDenied):
+            service.update_experiment(experiment, update, allow_unknown_events=True)
+        experiment.refresh_from_db()
+        assert not experiment.metrics
+        assert not (experiment.exposure_criteria or {}).get("exposure_config")
+        assert experiment.start_date is None
+        assert experiment.feature_flag.active is False
+
+    def test_update_experiment_with_metric_that_does_not_compile_is_refused(self):
+        service = ExperimentService(team=self.team, user=self.user)
+        experiment = service.create_experiment(name="E", feature_flag_key="dw-update-broken", allow_unknown_events=True)
+        broken_metric = {
+            "kind": "ExperimentMetric",
+            "metric_type": "mean",
+            "source": {
+                "kind": "EventsNode",
+                "event": "$pageview",
+                "properties": [{"type": "hogql", "key": "not_a_column_or_function(1) > 0"}],
+            },
+        }
+        with pytest.raises(ValidationError, match="can't be calculated"):
+            service.update_experiment(experiment, {"metrics": [broken_metric]}, allow_unknown_events=True)
+        experiment.refresh_from_db()
+        assert not experiment.metrics
+
+    def test_update_that_keeps_the_metric_queries_does_not_compile_them(self):
+        service = ExperimentService(team=self.team, user=self.user)
+        experiment = service.create_experiment(name="E", feature_flag_key="dw-update-rename", allow_unknown_events=True)
+        restricted_metric = {
+            **self._restricted_hogql_payloads()["math_hogql"]["metrics"][0],
+            "uuid": "authored-by-admin",
+        }
+        Experiment.objects.filter(pk=experiment.pk).update(metrics=[restricted_metric])
+        experiment.refresh_from_db()
+
+        updated = service.update_experiment(experiment, {"name": "Renamed"}, allow_unknown_events=True)
+
+        assert updated.name == "Renamed"
+
+    def test_updating_linked_saved_metric_to_read_restricted_table_is_denied(self):
+        saved_metric = ExperimentSavedMetric.objects.create(
+            team=self.team,
+            created_by=self.user,
+            name="Pageviews",
+            query={
+                "kind": "ExperimentMetric",
+                "metric_type": "mean",
+                "source": {"kind": "EventsNode", "event": "$pageview"},
+            },
+        )
+        ExperimentService(team=self.team, user=self.user).create_experiment(
+            name="Linked",
+            feature_flag_key="dw-saved-update",
+            saved_metrics_ids=[{"id": saved_metric.id, "metadata": {"type": "primary"}}],
+            allow_unknown_events=True,
+        )
+        restricted_query = self._restricted_hogql_payloads()["math_hogql"]["metrics"][0]
+        with pytest.raises(PermissionDenied):
+            ExperimentSavedMetricService(team=self.team, user=self.user).update_saved_metric(
+                saved_metric, {"query": restricted_query}
+            )
+        saved_metric.refresh_from_db()
+        assert saved_metric.query["source"].get("math") is None
 
     def test_update_experiment_with_restricted_warehouse_metric_is_denied(self):
         flag = FeatureFlag.objects.create(

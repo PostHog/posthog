@@ -4,7 +4,7 @@ import json
 import time
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
-from copy import deepcopy
+from copy import copy, deepcopy
 from datetime import date, datetime, timedelta
 from enum import Enum
 from typing import Any, Literal, TypedDict, get_args
@@ -107,7 +107,12 @@ from products.experiments.backend.metric_calculation.config import (
     stamp_calculation_keys,
 )
 from products.experiments.backend.metric_calculation.results import DailyTimeseries, MetricResultStore
-from products.experiments.backend.metric_resolution import MetricRole, find_metric_dict
+from products.experiments.backend.metric_resolution import (
+    MetricRole,
+    apply_saved_metric_overrides,
+    find_metric_dict,
+    get_effective_experiment_metrics,
+)
 from products.experiments.backend.metric_utils import filter_metric_group_ids_by_event
 from products.experiments.backend.metric_validation import (
     defined_event_names,
@@ -135,7 +140,11 @@ from products.experiments.backend.presentation.list_filters import parse_tag_nam
 from products.experiments.backend.result_serialization import strip_step_sessions
 from products.experiments.backend.running_time_target import valid_minimum_detectable_effect
 from products.experiments.backend.task_profiles import CLEANUP
-from products.experiments.backend.warehouse_access_control import validate_warehouse_metrics
+from products.experiments.backend.warehouse_access_control import (
+    changed_metric_definitions,
+    enforce_metrics_compile,
+    validate_warehouse_metrics,
+)
 from products.experiments.backend.warehouse_native_sources import (
     validate_experiment_warehouse_native_sources,
     warehouse_native_exposure_config,
@@ -1389,6 +1398,12 @@ class ExperimentService:
         if saved_metrics_ids:
             self._sync_saved_metrics(experiment, saved_metrics_ids, serializer_context)
 
+        enforce_metrics_compile(
+            experiment,
+            [metric.definition for metric in get_effective_experiment_metrics(experiment)],
+            user=self.user,
+        )
+
         # Defer the analytics capture until after commit so create_experiment's @transaction.atomic
         # doesn't hold posthog_experiment / posthog_filesystem locks open across an external SDK call.
         transaction.on_commit(
@@ -1923,6 +1938,44 @@ class ExperimentService:
             for link in experiment.experimenttosavedmetric_set.select_related("saved_metric")
             if link.saved_metric.query
         ]
+
+    def _enforce_changed_metrics_compile(
+        self, experiment: Experiment, update_data: dict, saved_metric_links: list[dict] | None
+    ) -> None:
+        stored_metrics = get_effective_experiment_metrics(experiment)
+        previous = [metric.definition for metric in stored_metrics]
+        current = [
+            metric
+            for field in ("metrics", "metrics_secondary")
+            for metric in (update_data.get(field, getattr(experiment, field)) or [])
+            if isinstance(metric, dict)
+        ]
+        if saved_metric_links is None:
+            current += [metric.definition for metric in stored_metrics if metric.source == "saved"]
+        else:
+            queries = {
+                saved_metric.id: saved_metric.query
+                for saved_metric in ExperimentSavedMetric.objects.filter(
+                    id__in=[link["id"] for link in saved_metric_links], team_id=self.team.id
+                ).only("query")
+            }
+            current += [
+                apply_saved_metric_overrides(queries[link["id"]], link.get("metadata"))
+                for link in saved_metric_links
+                if queries.get(link["id"])
+            ]
+        changed = changed_metric_definitions(
+            previous,
+            current,
+            exposure_changed="exposure_criteria" in update_data
+            and update_data["exposure_criteria"] != experiment.exposure_criteria,
+        )
+        if not changed:
+            return
+        candidate = copy(experiment)
+        for attr, value in update_data.items():
+            setattr(candidate, attr, value)
+        enforce_metrics_compile(candidate, changed, user=self.user)
 
     def _collect_saved_metric_queries(self, saved_metrics_ids: list | None) -> list[dict]:
         """Query definitions of the attached saved metrics, so their tables get the same warehouse
@@ -4000,6 +4053,10 @@ class ExperimentService:
         # launch/pause/resume/ship_variant, which gate the flag write non-atomically
         # for the same reason. The flag write does not depend on any of the
         # experiment-state writes below, so hoisting it is safe.
+        # Before the flag writes below, which commit on their own, so a refused update changes nothing.
+        self._enforce_changed_metrics_compile(
+            experiment, update_data, saved_metrics_data if update_saved_metrics else None
+        )
         self._sync_feature_flag_on_update(
             experiment, update_data, feature_flag, context, update_feature_flag_params, feature_flag_config
         )

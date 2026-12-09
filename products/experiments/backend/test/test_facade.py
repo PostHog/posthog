@@ -189,7 +189,7 @@ class TestCreateExperiment(APIBaseTest):
                 }
             ],
             stats_config={"method": "bayesian"},
-            exposure_criteria={"filter_test_accounts": True},
+            exposure_criteria={"filterTestAccounts": True},
             archived=False,
             deleted=False,
             allow_unknown_events=True,
