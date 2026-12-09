@@ -12,6 +12,7 @@ from django.utils.text import slugify
 
 import structlog
 import posthoganalytics
+from pydantic import ValidationError
 
 from posthog.clickhouse.client.connection import ClickHouseUser
 from posthog.dataclasses import frozen
@@ -780,10 +781,33 @@ def _has_unimplemented_work(report: SignalReport) -> bool:
     return 0 < revisions <= MAX_SCOUT_CONTENT_REVISIONS and revisions > (report.implemented_at_revision_count or 0)
 
 
+def _research_holds_implementation(team_id: int, report_id: str) -> bool:
+    # Read the writer so a newly stored hold cannot lag behind automatic dispatch.
+    content = (
+        SignalReportArtefact.objects.using("default")
+        .filter(team_id=team_id, report_id=report_id, type="implementation_decision")
+        .order_by("-created_at", "-id")
+        .values_list("content", flat=True)
+        .first()
+    )
+    if content is None:
+        return False
+    try:
+        decision = ImplementationDecision.model_validate_json(content)
+    except ValidationError:
+        return True
+    return decision.blocked_reason == "unrecovered_research"
+
+
 def _resolve_supersede(
     report: SignalReport, decision: ImplementationDecision | None, *, retry_verification: bool = False
 ) -> SupersedeDecision:
-    if decision is None or not decision_is_current(report, decision) or not targets_still_eligible(report, decision):
+    if (
+        _research_holds_implementation(report.team_id, str(report.id))
+        or decision is None
+        or not decision_is_current(report, decision)
+        or not targets_still_eligible(report, decision)
+    ):
         return NO_SUPERSEDE
     artefact = (
         SignalReportArtefact.objects.filter(team_id=report.team_id, report_id=report.id, type="implementation_decision")
@@ -896,6 +920,8 @@ def _create_implementation_task_if_absent(
         if report is None:
             return False
         if not assignment_side_effects_allowed(team_id=team_id, report_id=report_id):
+            return False
+        if _research_holds_implementation(team_id, report_id):
             return False
         if (
             expected_reviewers is not None
@@ -1518,6 +1544,8 @@ async def maybe_autostart_implementation_task(
     if report is None:
         logger.info("self-driving auto-start skipped", report_id=report_id, team_id=team_id, reason="report gone")
         return AutostartOutcome(status="cancelled", reason="Report no longer exists")
+    if await database_sync_to_async(_research_holds_implementation)(team_id, report_id):
+        return AutostartOutcome(status="blocked", reason="Review the research before starting implementation")
     assignment = await database_sync_to_async(ReviewerRules.read_for_report)(team_id=team_id, report_id=report_id)
     if assignment.state.reviewers_id is not None:
         reviewers_content, authorization = await _latest_reviewers_content(

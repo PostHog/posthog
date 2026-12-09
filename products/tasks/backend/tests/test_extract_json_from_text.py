@@ -1,4 +1,5 @@
 import pytest
+from unittest.mock import patch
 
 from parameterized import parameterized
 
@@ -55,9 +56,23 @@ class TestExtractJsonFromText:
             ),
         ]
     )
-    def test_classifies_unparseable_text(self, _name, text, expected_message, required_keys=None):
-        with pytest.raises(ValueError, match=expected_message):
+    def test_classifies_unparseable_text(
+        self, _name: str, text: str, expected_message: str, required_keys: set[str] | None = None
+    ) -> None:
+        with pytest.raises(ValueError, match=expected_message) as raised:
             extract_json_from_text(text, label="initial turn", required_keys=required_keys)
+        if _name == "prose_only":
+            assert str(raised.value) == "No JSON in initial turn: end-turn text was prose with no JSON object"
+
+    def test_decoder_recursion_failure_is_a_redacted_parse_error(self) -> None:
+        with (
+            patch("json.JSONDecoder.raw_decode", side_effect=RecursionError("private rejected content")),
+            pytest.raises(ValueError, match="decoder nesting limit") as raised,
+        ):
+            extract_json_from_text(JSON_STR, label="initial turn")
+        assert raised.value.__context__ is None
+        assert raised.value.__cause__ is None
+        assert "private" not in str(raised.value)
 
     @parameterized.expand(
         [

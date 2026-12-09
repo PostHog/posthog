@@ -33,6 +33,7 @@ from products.signals.backend.artefact_schemas import (
     FIXED_DISMISSAL_REASONS,
     REOPENABLE_DISMISSAL_REASONS,
     ArtefactContent,
+    ImplementationDecision,
     NoteArtefact,
     RelatedTo,
     ReportLink,
@@ -113,7 +114,11 @@ from products.signals.backend.startup_failure import (
     reconcile_research_startups,
     startup_failure_message,
 )
-from products.signals.backend.supersession import research_implementation_context
+from products.signals.backend.supersession import (
+    NO_IMPLEMENTATION_CONTEXT,
+    ImplementationResearchContext,
+    research_implementation_context,
+)
 from products.signals.backend.task_profiles import RESEARCH
 from products.signals.backend.temporal import report_safety_judge
 from products.signals.backend.temporal.agentic import (
@@ -812,7 +817,7 @@ def _append_agentic_report_artefacts(
     service = ReviewerRules(team=Team.objects.get(id=team_id), report_id=report_id)
     with transaction.atomic():
         # Priority edits take the same lock, so a correction cannot arrive between this check and append.
-        SignalReport.objects.select_for_update().get(id=report_id, team_id=team_id)
+        report = SignalReport.objects.select_for_update().get(id=report_id, team_id=team_id)
         priority_adjusted_mid_run = any(isinstance(draft.content, PriorityAssessment) for draft in artefacts) and (
             _priority_adjusted_since(team_id, report_id, priority_judgment_id)
         )
@@ -821,6 +826,15 @@ def _append_agentic_report_artefacts(
         )
         wrote_reviewers = False
         for draft in artefacts:
+            if (
+                isinstance(draft.content, ImplementationDecision)
+                and draft.content.research_run_count is not None
+                and (
+                    draft.content.research_run_count != report.run_count
+                    or draft.content.research_started_at != report.last_run_at
+                )
+            ):
+                continue
             if isinstance(draft.content, RepoSelectionResult) and (
                 selection_replaced
                 or (draft.content.discovery_scope is not None and repo_selection_set_by_person(team_id, report_id))
@@ -1005,6 +1019,7 @@ async def _persist_agentic_report_artefacts(
     reviewer_proposal: ReviewerProposal | None = None,
     reviewer_selection_enabled: bool = False,
     signals: list[SignalData] | None = None,
+    implementation_context: ImplementationResearchContext = NO_IMPLEMENTATION_CONTEXT,
 ) -> None:
     reviewer_resolution = None
     reviewers_content: list[ReviewerContent] = []
@@ -1129,6 +1144,27 @@ async def _persist_agentic_report_artefacts(
         ),
         *(ArtefactDraft(content=content, attribution=research_attribution) for content in result.new_artefacts),
     ]
+    if result.research_recovered is not None:
+        if not result.research_recovered or implementation_context.run_count is None:
+            artefacts = [draft for draft in artefacts if not isinstance(draft.content, ImplementationDecision)]
+        if not result.research_recovered or (
+            implementation_context.run_count is not None and result.effective_implementation_decision() is None
+        ):
+            artefacts.append(
+                ArtefactDraft(
+                    content=ImplementationDecision(
+                        supersede=False,
+                        reason="Research recovered structured findings."
+                        if result.research_recovered
+                        else "Review the research before starting implementation.",
+                        blocked_reason=None if result.research_recovered else "unrecovered_research",
+                        research_run_count=implementation_context.run_count,
+                        research_started_at=implementation_context.started_at,
+                        content_revision_count=implementation_context.content_revision_count,
+                    ),
+                    attribution=ArtefactAttribution.system(),
+                )
+            )
     if result.verification_note is not None:
         artefacts.append(ArtefactDraft(content=result.verification_note, attribution=research_attribution))
     if research_outcome == "research_cleared" and decision is not None:
@@ -1660,6 +1696,7 @@ async def _run_agentic_report(input: RunAgenticReportInput) -> RunAgenticReportO
                 reviewer_proposal=reviewer_proposal,
                 reviewer_selection_enabled=reviewer_selection_enabled,
                 signals=input.signals,
+                implementation_context=implementation_context,
             )
         # The workflow moves the report on this choice, so a person's actionability must drive it
         # as well as stay the latest artefact.

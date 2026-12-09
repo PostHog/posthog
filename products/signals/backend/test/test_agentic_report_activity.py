@@ -34,11 +34,17 @@ from products.signals.backend.artefact_schemas import (
     DISMISSAL_REASON_WRONG_REPO,
     Dismissal,
     ImplementationAssessment,
+    ImplementationDecision,
     ImplementationTarget,
     NoteArtefact,
     RelatedTo,
     ReportLink,
     SourceIssue,
+)
+from products.signals.backend.auto_start import (
+    ImplementationReportContent,
+    _create_implementation_task_if_absent,
+    maybe_autostart_implementation_task,
 )
 from products.signals.backend.enums import ReportLinkKind, SignalSourceProduct, SignalSourceType
 from products.signals.backend.models import (
@@ -2569,9 +2575,9 @@ async def test_verification_correction_persists_before_pr_merge(
         )
     assert raw.await_count == 3 + (correction_attempt + 1 if correction_attempt is not None else 5)
     correction_prompt = raw.await_args_list[-1].args[0]
-    assert "probe_hints" in correction_prompt
-    assert "at most 5 items" in correction_prompt
-    assert "7" in correction_prompt
+    assert '"loc": ["checks"]' in correction_prompt
+    assert '"type": "too_long"' in correction_prompt
+    assert "Probe 0" not in correction_prompt
     assert "Correct only the verification plan" in correction_prompt
     assert "Do not do more research" in correction_prompt
     assert result.effective_findings() == [finding]
@@ -2822,7 +2828,9 @@ async def test_run_multi_turn_research_ends_session_when_followup_fails():
         ),
     ],
 )
-async def test_run_multi_turn_research_survives_a_failed_supersede_turn(supersede_outcome):
+async def test_run_multi_turn_research_survives_a_failed_supersede_turn(
+    supersede_outcome: RuntimeError | ImplementationAssessment,
+) -> None:
     """The supersede turn is asked last, after every finding, judgment, title and summary is in
     hand, and the decision is optional downstream. A raise there used to end the session as failed
     and discard a research run whose activity budget is four hours."""
@@ -2841,18 +2849,26 @@ async def test_run_multi_turn_research_survives_a_failed_supersede_turn(supersed
         ],
     )
     presentation = ReportPresentationOutput(title="New title", summary="New summary")
+    verification = FixVerificationOutput(current_state="Confirm the issue.", outcome="Confirm the fix.")
     by_label = {
         "signal_2_of_2": SignalFinding(signal_id="sig-2", relevant_code_paths=[], data_queried="", verified=True),
         "actionability": ActionabilityUpdate(previous_assessment_correct=True),
         "priority": PriorityUpdate(previous_assessment_correct=True),
         "presentation": presentation,
-        "fix_verification": FixVerificationOutput(current_state="Confirm the issue.", outcome="Confirm the fix."),
+        "fix_verification": verification,
         "supersede": supersede_outcome,
     }
 
     async def fake_send_followup(
-        message, model, *, label="", validation_context=None, json_retry_prompt=None, max_json_retries=1
-    ):
+        message: str,
+        model: type[object],
+        *,
+        label: str = "",
+        validation_context: dict[str, object] | None = None,
+        json_retry_prompt: str | None = None,
+        max_json_retries: int = 1,
+        fallback_from_text: Callable[[str], object] | None = None,
+    ) -> object:
         outcome = by_label[label]
         if isinstance(outcome, Exception):
             raise outcome
@@ -2888,7 +2904,7 @@ async def test_run_multi_turn_research_survives_a_failed_supersede_turn(supersed
         )
 
     assert (result.title, result.summary) == ("New title", "New summary")
-    assert result.verification_note == by_label["fix_verification"].to_note()
+    assert result.verification_note == verification.to_note()
     session.end.assert_awaited_once()
     assert "status" not in session.end.await_args.kwargs
     decided = result.effective_implementation_decision()
@@ -2910,7 +2926,9 @@ async def test_run_multi_turn_research_survives_a_failed_supersede_turn(supersed
         (ActionabilityChoice.NOT_ACTIONABLE, False),
     ],
 )
-async def test_run_multi_turn_research_only_asks_about_the_pr_when_actionable(actionability, expects_supersede_turn):
+async def test_run_multi_turn_research_only_asks_about_the_pr_when_actionable(
+    actionability: ActionabilityChoice, expects_supersede_turn: bool
+) -> None:
     """Auto-start is the decision's only consumer and it takes immediately-actionable reports only,
     so asking on the other two outcomes buys a sandbox turn nothing can read."""
     signals = _build_signals()
@@ -2947,8 +2965,15 @@ async def test_run_multi_turn_research_only_asks_about_the_pr_when_actionable(ac
     asked_labels: list[str] = []
 
     async def fake_send_followup(
-        message, model, *, label="", validation_context=None, json_retry_prompt=None, max_json_retries=1
-    ):
+        message: str,
+        model: type[object],
+        *,
+        label: str = "",
+        validation_context: dict[str, object] | None = None,
+        json_retry_prompt: str | None = None,
+        max_json_retries: int = 1,
+        fallback_from_text: Callable[[str], object] | None = None,
+    ) -> object:
         asked_labels.append(label)
         return by_label[label]
 
@@ -3288,3 +3313,261 @@ async def test_implementation_chooses_from_the_finished_report_and_respects_late
     )
     assert latest is not None
     assert latest.repository == ("example/corrected" if target_replaced else "example/app")
+
+
+@pytest.mark.parametrize("code_available", [False, True])
+@pytest.mark.parametrize("bad_signals", [(0,), (1,), (0, 1)])
+@pytest.mark.parametrize("corrected", [False, True])
+@pytest.mark.parametrize("previously_actionable", [False, True])
+@pytest.mark.parametrize("already_addressed", [False, True])
+async def test_research_recovers_prose_signal_turns(
+    code_available: bool,
+    bad_signals: tuple[int, ...],
+    corrected: bool,
+    previously_actionable: bool,
+    already_addressed: bool,
+) -> None:
+    signals = _build_signals()[:2]
+    findings = [
+        SignalFinding(
+            signal_id=signal.signal_id, relevant_code_paths=[], data_queried="Checked evidence", verified=True
+        )
+        for signal in signals
+    ]
+    replies = []
+    for index, finding in enumerate(findings):
+        envelope = json.dumps(
+            {"previous_finding_correct": False, "finding": {**finding.model_dump(), "recovery_failed": True}}
+        )
+        replies.extend(
+            ["Unstructured conclusion"] * 2 + [envelope if corrected else "Final unstructured conclusion"]
+            if index in bad_signals
+            else [envelope]
+        )
+    actionability = ActionabilityAssessment(
+        explanation="The issue has a clear fix.",
+        actionability=ActionabilityChoice.IMMEDIATELY_ACTIONABLE,
+        already_addressed=already_addressed,
+    )
+    replies.extend(
+        [
+            json.dumps({"previous_assessment_correct": True})
+            if previously_actionable
+            else actionability.model_dump_json(),
+            PriorityAssessment(explanation="Affects research.", priority=Priority.P2).model_dump_json(),
+            json.dumps({"title": "Research result", "summary": "Research completed"}),
+            FixVerificationOutput(current_state="Confirm the issue.", outcome="Confirm the fix.").model_dump_json(),
+        ]
+    )
+    fallback_only = not corrected and len(bad_signals) == len(signals)
+    pr_url = "https://github.com/example/app/pull/1"
+    if code_available and previously_actionable and not fallback_only and not already_addressed:
+        replies.append(ImplementationAssessment(obsolete_pr_urls=[pr_url], reason="The fix changed.").model_dump_json())
+    session = MultiTurnSession(task=Mock(id="research-task"), task_run=Mock(id="research-run"))
+    initial = replies.pop(0)
+    with (
+        patch.object(MultiTurnSession, "start_raw", AsyncMock(return_value=(session, initial))),
+        patch.object(MultiTurnSession, "send_followup_raw", AsyncMock(side_effect=replies)),
+        patch.object(MultiTurnSession, "end", AsyncMock()),
+    ):
+        context = Mock(team_id=1, repository="example/app" if code_available else None, repositories=[])
+        result = await run_multi_turn_research(
+            signals,
+            context,
+            agent_checks_enabled=True,
+            previous_report_research=(
+                ReportResearchOutput(
+                    title="Previous research", summary="Previous summary", new_artefacts=[actionability]
+                )
+                if previously_actionable
+                else None
+            ),
+            implementation_context=ImplementationResearchContext(
+                candidates=(
+                    ImplementationTarget(
+                        task_id=UUID(int=1),
+                        run_id=UUID(int=2),
+                        pr_url=pr_url,
+                        head_sha="abc",
+                        automation_artefact_id=UUID(int=3),
+                    ),
+                ),
+                run_count=2,
+                started_at=datetime(2026, 1, 1, tzinfo=UTC),
+            ),
+        )
+    recovered = result.effective_findings()
+    assert len(recovered) == 2
+    for index, finding in enumerate(recovered):
+        if corrected or index not in bad_signals:
+            assert finding == findings[index]
+        else:
+            assert finding.signal_id == signals[index].signal_id
+            assert finding.verified is False
+            assert finding.recovery_failed is True
+            assert finding.relevant_code_paths == []
+            assert finding.relevant_commit_hashes == {}
+            assert finding.data_queried == (
+                "Structured research output could not be recovered. Review the research task transcript."
+            )
+    assert "Unstructured conclusion" not in result.model_dump_json()
+    assert "Final unstructured conclusion" not in result.model_dump_json()
+    assert result.effective_actionability().actionability == (
+        ActionabilityChoice.REQUIRES_HUMAN_INPUT if fallback_only else ActionabilityChoice.IMMEDIATELY_ACTIONABLE
+    )
+    assert result.effective_actionability().already_addressed is already_addressed
+    assert result.research_recovered is not fallback_only
+    if fallback_only:
+        assert result.checks is None
+        assert result.verification_note is None
+    decision = result.effective_implementation_decision()
+    if code_available and previously_actionable and not fallback_only and not already_addressed:
+        assert decision is not None
+        assert [target.pr_url for target in decision.targets] == [pr_url]
+    else:
+        assert decision is None
+    assert result.summary == "Research completed"
+
+
+async def test_confirmed_recovery_placeholder_keeps_the_research_hold() -> None:
+    signals = _build_signals()[:1]
+    finding = SignalFinding(
+        signal_id=signals[0].signal_id,
+        relevant_code_paths=[],
+        verified=False,
+        recovery_failed=True,
+        data_queried="Structured research output could not be recovered.",
+    )
+    previous = ReportResearchOutput(
+        title="Previous report",
+        summary="Previous summary",
+        new_artefacts=[
+            finding,
+            ActionabilityAssessment(
+                actionability=ActionabilityChoice.IMMEDIATELY_ACTIONABLE,
+                already_addressed=True,
+                explanation="Already handled.",
+            ),
+        ],
+    )
+    session = MultiTurnSession(task=Mock(id="research-task"), task_run=Mock(id="research-run"))
+    replies = [
+        '{"previous_assessment_correct": true}',
+        PriorityAssessment(explanation="Affects research.", priority=Priority.P2).model_dump_json(),
+        '{"title": "Research result", "summary": "Research completed"}',
+    ]
+    with (
+        patch.object(
+            MultiTurnSession, "start_raw", AsyncMock(return_value=(session, '{"previous_finding_correct": true}'))
+        ),
+        patch.object(MultiTurnSession, "send_followup_raw", AsyncMock(side_effect=replies)),
+        patch.object(MultiTurnSession, "end", AsyncMock()),
+    ):
+        result = await run_multi_turn_research(
+            signals,
+            Mock(team_id=1, repository="example/app", repositories=[]),
+            previous_report_research=previous,
+            agent_checks_enabled=True,
+        )
+    assert result.research_recovered is False
+    assert result.effective_findings() == [finding]
+    assert result.effective_actionability().already_addressed is True
+    assert result.checks is None
+    assert result.checks_error is None
+    assert result.verification_note is None
+
+
+@pytest.mark.django_db(transaction=True)
+async def test_research_hold_survives_an_older_human_judgment_and_clears_after_recovery(
+    ateam: Team,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "products.signals.backend.auto_start.tasks_facade.create_and_run_task",
+        Mock(side_effect=AssertionError("Unexpected implementation dispatch")),
+    )
+    human_user = await User.objects.acreate(email="research-reviewer@example.com")
+    await OrganizationMembership.objects.acreate(user=human_user, organization_id=ateam.organization_id)
+    report = await SignalReport.objects.acreate(
+        team=ateam,
+        title="Research result",
+        summary="Research summary",
+        status="ready",
+        run_count=2,
+        last_run_at=datetime(2026, 1, 2, tzinfo=UTC),
+    )
+    current_pass = ImplementationResearchContext(run_count=2, started_at=report.last_run_at)
+    human = ActionabilityAssessment(
+        actionability=ActionabilityChoice.IMMEDIATELY_ACTIONABLE, already_addressed=False, explanation="Human decision."
+    )
+    await database_sync_to_async(SignalReportArtefact.append_status)(
+        team_id=ateam.id,
+        report_id=str(report.id),
+        content=human,
+        attribution=ArtefactAttribution.from_user(human_user.id),
+        reevaluate_autostart=False,
+    )
+    result = _build_research_output()
+    result.research_recovered = False
+    selection = RepoSelectionResult(repository=None, reason="No repository selected.")
+    await _persist_agentic_report_artefacts(
+        ateam.id, str(report.id), result, selection, implementation_context=current_pass
+    )
+    stored = await SignalReportArtefact.alatest_content(
+        team_id=ateam.id, report_id=str(report.id), model=ImplementationDecision
+    )
+    assert stored is not None and stored.blocked_reason == "unrecovered_research"
+    assert (
+        await SignalReportArtefact.alatest_content(
+            team_id=ateam.id, report_id=str(report.id), model=ActionabilityAssessment
+        )
+        == human
+    )
+    assert report.title is not None and report.summary is not None
+    outcome = await maybe_autostart_implementation_task(
+        team_id=ateam.id,
+        report_id=str(report.id),
+        repository="example/app",
+        title=report.title,
+        summary=report.summary,
+        actionability=human,
+        reviewers_content=[],
+        priority=PriorityAssessment(explanation="Affects users.", priority=Priority.P2),
+    )
+    assert outcome.status == "blocked"
+    assert outcome.reason == "Review the research before starting implementation"
+    created = await database_sync_to_async(_create_implementation_task_if_absent)(
+        team_id=ateam.id,
+        report_id=str(report.id),
+        title=report.title,
+        description="Implement the fix.",
+        expected_content=ImplementationReportContent.from_report(report),
+        user_id=human_user.id,
+        repository="example/app",
+        base_branch=None,
+    )
+    assert created is False
+    result.research_recovered = True
+    await _persist_agentic_report_artefacts(ateam.id, str(report.id), result, selection)
+    stored = await SignalReportArtefact.alatest_content(
+        team_id=ateam.id, report_id=str(report.id), model=ImplementationDecision
+    )
+    assert stored is not None and stored.blocked_reason == "unrecovered_research"
+    await _persist_agentic_report_artefacts(
+        ateam.id,
+        str(report.id),
+        result,
+        selection,
+        implementation_context=ImplementationResearchContext(run_count=1, started_at=datetime(2026, 1, 1, tzinfo=UTC)),
+    )
+    stored = await SignalReportArtefact.alatest_content(
+        team_id=ateam.id, report_id=str(report.id), model=ImplementationDecision
+    )
+    assert stored is not None and stored.blocked_reason == "unrecovered_research"
+    await _persist_agentic_report_artefacts(
+        ateam.id, str(report.id), result, selection, implementation_context=current_pass
+    )
+    stored = await SignalReportArtefact.alatest_content(
+        team_id=ateam.id, report_id=str(report.id), model=ImplementationDecision
+    )
+    assert stored is not None and stored.blocked_reason is None

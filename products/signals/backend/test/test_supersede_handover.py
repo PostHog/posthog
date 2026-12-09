@@ -37,6 +37,7 @@ from products.signals.backend.supersession import (
     TargetVerificationUnavailable,
     append_handover,
     automated_targets,
+    decision_is_current,
     latest_handover,
     pending_replacement,
     reconcile_replacement,
@@ -227,6 +228,30 @@ class TestSupersedeHandover(BaseTest):
         run.output = {"pr_url": NEW_PR, "pr_state": "open"}
         run.save(update_fields=["status", "output"])
         return run
+
+    @parameterized.expand([("lookup_succeeds", False), ("lookup_fails", True)])
+    def test_research_context_preserves_the_pass_when_pr_lookup_fails(self, _name: str, lookup_fails: bool) -> None:
+        with (
+            patch(
+                "products.signals.backend.supersession.automated_targets",
+                side_effect=RuntimeError("lookup unavailable"),
+            )
+            if lookup_fails
+            else nullcontext()
+        ):
+            context = research_implementation_context(self.team.id, str(self.report.id))
+        assert context.run_count == self.report.run_count
+        assert context.started_at == self.report.last_run_at
+        assert context.content_revision_count == (self.report.content_revision_count or 0)
+        if lookup_fails:
+            assert context.candidates == ()
+
+    def test_blocked_research_decision_cannot_authorize_a_replacement(self) -> None:
+        decision = self.decision()
+        assert decision_is_current(self.report, decision)
+        assert not decision_is_current(
+            self.report, decision.model_copy(update={"blocked_reason": "unrecovered_research"})
+        )
 
     @parameterized.expand([("unchanged", False), ("revised_again", True)])
     def test_scout_replacement_is_bound_to_its_content_revision(self, _name: str, revised_again: bool) -> None:

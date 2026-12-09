@@ -1500,7 +1500,15 @@ def extract_json_from_text(text: str | None, label: str, required_keys: Collecti
     if text is None:
         raise ValueError(f"Text to extract JSON from ({label}) is None")
 
-    values, truncated = _collect_json_values(text)
+    try:
+        values, truncated = _collect_json_values(text)
+    except RecursionError:
+        values, truncated = [], False
+        recursion_failed = True
+    else:
+        recursion_failed = False
+    if recursion_failed:
+        raise ValueError("Agent JSON output exceeded the decoder nesting limit")
     if required_keys:
         # The answer comes last, so a cut-off object at the end is the answer and an earlier match is not.
         if truncated:
@@ -1526,4 +1534,4 @@ def extract_json_from_text(text: str | None, label: str, required_keys: Collecti
         raise TruncatedAgentOutputError(label)
     if "```" in text:
         raise ValueError(f"No valid JSON in {label}: text has a code fence but its contents did not parse as JSON")
-    raise ValueError(f"No JSON in {label}: end-turn text was prose with no JSON object (starts with {stripped[:60]!r})")
+    raise ValueError(f"No JSON in {label}: end-turn text was prose with no JSON object")
