@@ -31,6 +31,7 @@ const summary = (uid: string): BoardListItemApi => ({
 
 describe('boardListSceneLogic', () => {
     let deleted: string[]
+    let deleteStatus: number
     let requests: URLSearchParams[]
     let pages: Record<string, [number, BoardListItemApi[]] | 'fail'>
     let logic: ReturnType<typeof boardListSceneLogic.build>
@@ -44,6 +45,7 @@ describe('boardListSceneLogic', () => {
 
     beforeEach(async () => {
         deleted = []
+        deleteStatus = 204
         requests = []
         pages = { '0': [2, [summary('2'), summary('1')]] }
         initKeaTests()
@@ -62,37 +64,33 @@ describe('boardListSceneLogic', () => {
             delete: {
                 '/api/projects/:team_id/dashboard_v2/boards/:uid/': ({ params }) => {
                     deleted.push(params.uid as string)
-                    return [204]
+                    return [deleteStatus, {}]
                 },
             },
         })
     })
 
     afterEach(() => {
-        jest.useRealTimers()
         logic.unmount()
     })
 
     it.each([
-        { undo: false, expectedDeleted: ['1'], expectedUids: ['2'] },
-        { undo: true, expectedDeleted: [], expectedUids: ['2', '1'] },
-    ])('deletes only once the undo window passes (undo: $undo)', async ({ undo, expectedDeleted, expectedUids }) => {
-        await mountAt(urls.dashboardsV2())
-        // Fake only the undo window: the mocked API needs real timers to answer.
-        jest.useFakeTimers()
-        logic.actions.deleteBoard(summary('1'))
-        expect(logic.values.boards.map((board) => board.uid)).toEqual(['2'])
-        if (undo) {
-            logic.actions.undoDeleteBoard(summary('1'))
+        { status: 204, expectedUids: ['2'] },
+        { status: 500, expectedUids: ['2', '1'] },
+    ])(
+        'hides a deleted board, and shows it again when the delete fails ($status)',
+        async ({ status, expectedUids }) => {
+            deleteStatus = status
+            await mountAt(urls.dashboardsV2())
+            logic.actions.deleteBoard(summary('1'))
+            expect(logic.values.boards.map((board) => board.uid)).toEqual(['2'])
+
+            await expectLogic(logic).toFinishAllListeners()
+
+            expect(deleted).toEqual(['1'])
+            expect(logic.values.boards.map((board) => board.uid)).toEqual(expectedUids)
         }
-
-        jest.advanceTimersByTime(10_000)
-        jest.useRealTimers()
-        await expectLogic(logic).toFinishAllListeners()
-
-        expect(deleted).toEqual(expectedDeleted)
-        expect(logic.values.boards.map((board) => board.uid)).toEqual(expectedUids)
-    })
+    )
 
     it('loads the next page from the loaded length and skips boards already shown', async () => {
         // A board deleted elsewhere shifted the next page up by one, so it repeats board 1.

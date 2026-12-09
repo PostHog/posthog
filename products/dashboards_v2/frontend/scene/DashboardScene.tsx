@@ -38,7 +38,7 @@ import { createChartPanel } from '../panels/chart/createChartPanel'
 import { ACCENT_COLORS } from '../panels/core/accentColors'
 import { markdownPanel } from '../panels/markdown/markdownSpec'
 import { createQueryBatchRunner } from '../query/queryBatchRunner'
-import { boardListSceneLogic, UNDO_WINDOW_MS } from './boardListSceneLogic'
+import { deleteBoardWithUndo } from './boardListSceneLogic'
 import {
     type DashboardSceneLogicProps,
     KITCHEN_SINK_CUSTOM_PANEL,
@@ -155,12 +155,9 @@ function useTileLinks(
 }
 
 function deleteBoard(board: Board): void {
-    // Held past the list's undo window, so the delete is sent even if the list closes first. Leaving this scene
-    // sends any unsaved edit right away, well before the delete.
-    const unmount = boardListSceneLogic.mount()
-    boardListSceneLogic.actions.deleteBoard(board)
+    // Leaving first sends any unsaved edit ahead of the delete, so it does not fail against a deleted board.
     router.actions.push(urls.dashboardsV2())
-    setTimeout(unmount, UNDO_WINDOW_MS + 5000)
+    void deleteBoardWithUndo(board)
 }
 
 function DashboardV2(): JSX.Element {
