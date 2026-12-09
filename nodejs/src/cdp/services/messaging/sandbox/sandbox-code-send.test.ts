@@ -677,6 +677,7 @@ describe('a transactional email sent from code on the sandbox sender', () => {
         const services = createCdpCoreServices(hub, createCdpConsumerDeps(hub))
         const paginator = new RerunPaginatorService(
             clickhouse,
+            Clickhouse.createCredential(),
             services.hogFunctionManager,
             services.hogFlowManager,
             services.invocationResultsService.invocationResultsRowsService,

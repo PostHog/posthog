@@ -57,6 +57,7 @@ members = [
   "common/hogvm",
   "common/ingestion-response",
   "common/ingestion_warnings",
+  "connector-gateway-router",
   "deltalite/core",
   "deltalite/python",
   "hogql/parser",

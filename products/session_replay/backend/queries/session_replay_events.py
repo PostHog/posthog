@@ -2,7 +2,7 @@ import re
 import json
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from django.core.cache import cache
 
@@ -20,10 +20,7 @@ from posthog.clickhouse.query_tagging import Feature, Product, tag_queries
 from posthog.models.event.new_events_schema import use_new_events_schema
 from posthog.models.team import Team
 
-from products.access_control.backend.property_access_control import (
-    get_restricted_property_names,
-    strip_restricted_properties,
-)
+from products.access_control.backend.facade import api as access_control_api
 from products.event_definitions.backend.facade.enums import PropertyDefinitionType
 from products.session_replay.backend.facade.contracts import DEFAULT_EVENT_FIELDS, SessionEventsPage
 from products.session_replay.backend.models.metadata import ONGOING_SESSION_WINDOW_MINUTES, RecordingMetadata
@@ -116,6 +113,30 @@ def _filter_to_diagnostic_properties(properties: dict) -> dict:
     }
 
 
+def _without_restricted_paths(value: Any, restricted: set[str]) -> Any:
+    # Mirrors HogQL's masking: a rule on `a.b` hides `b` inside `a` and inside each element of an `a` array, and a rule
+    # on `a` hides the flat key `a.b`. The native JSON column stores a flat dotted key as `a%2Eb`, so decode it first.
+    if not restricted:
+        return value
+    rules = [tuple(rule.replace("%2E", ".").split(".")) for rule in restricted]
+    return _mask(value, rules, ())
+
+
+def _mask(value: Any, rules: list[tuple[str, ...]], path: tuple[str, ...]) -> Any:
+    if isinstance(value, list):
+        return [_mask(item, rules, path) for item in value]
+    if not isinstance(value, dict):
+        return value
+    kept = {}
+    for key, child in value.items():
+        child_path = (*path, *str(key).replace("%2E", ".").split("."))
+        if any(child_path[: len(rule)] == rule for rule in rules):
+            continue
+        descendant_rules = [rule for rule in rules if rule[: len(child_path)] == child_path]
+        kept[key] = _mask(child, descendant_rules, child_path) if descendant_rules else child
+    return kept
+
+
 def get_latest_session_event_properties(session_id: str, team: Team, user: Optional["User"] = None) -> Optional[dict]:
     """The most recent event's recording-diagnostic properties for a session, for the capture diagnostics panel.
 
@@ -148,7 +169,7 @@ def _latest_session_event_properties_between(
     )
 
     tag_queries(product=Product.REPLAY, feature=Feature.QUERY, team_id=team.pk)
-    restricted_properties = get_restricted_property_names(
+    restricted_properties = access_control_api.get_restricted_property_names(
         team_id=team.pk, user=user, property_type=PropertyDefinitionType.EVENT
     )
     if use_new_events_schema(team.pk):
@@ -175,12 +196,9 @@ def _latest_session_event_properties_between(
             return None
         properties = {key: json.loads(value) for key, value in zip(property_names, rows[0][:-1]) if value is not None}
         properties = {key: value for key, value in properties.items() if value is not None and value != ""}
-        properties.update(
-            strip_restricted_properties(
-                _filter_to_diagnostic_properties(json.loads(rows[0][-1])), restricted_properties
-            )
-        )
-        return properties
+        temporary_properties = _filter_to_diagnostic_properties(json.loads(rows[0][-1]))
+        properties.update(temporary_properties)
+        return _without_restricted_paths(properties, restricted_properties)
 
     query = HogQLQuery(
         query="""

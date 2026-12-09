@@ -6,7 +6,8 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from django.conf import settings
-from django.db.models import Q, QuerySet
+from django.db.models import CharField, Func, Q, QuerySet
+from django.db.models.fields.json import KeyTransform
 from django.http.response import HttpResponseBase
 from django.utils.timezone import now
 
@@ -105,7 +106,15 @@ def _session_recording_exports(team_id: int) -> QuerySet[ExportedAsset]:
     return (
         ExportedAsset.objects.filter(team_id=team_id)
         .filter(export_context__has_key="session_recording_id")
-        .exclude(export_context__session_recording_id__isnull=True)
+        .alias(
+            session_recording_id_type=Func(
+                KeyTransform("session_recording_id", "export_context"),
+                function="jsonb_typeof",
+                output_field=CharField(),
+            )
+        )
+        # Older exports stored numeric ids, and malformed ones stored lists or objects, which can't name a recording.
+        .filter(session_recording_id_type__in=("string", "number"))
         .exclude(export_context__session_recording_id="")
     )
 
@@ -117,7 +126,8 @@ def exported_session_recording_ids(*, team_id: int) -> list[str]:
         .order_by("-created_at")
         .values_list("export_context__session_recording_id", flat=True)
     )
-    return list(dict.fromkeys(ids))
+    # Older exports stored numeric ids, and callers pass these on as recording ids, which are strings.
+    return list(dict.fromkeys(str(recording_id) for recording_id in ids))
 
 
 def count_exported_session_recordings(*, team_id: int) -> int:

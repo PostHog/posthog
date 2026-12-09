@@ -1,8 +1,8 @@
 import json
 import asyncio
-from collections.abc import Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Any, Optional
 
@@ -38,6 +38,7 @@ from products.tasks.backend.temporal.patches import ci_follow_up_actionable_gate
 from products.tasks.backend.temporal.process_task.activities.agent_egress import (
     AgentEgressProbeInput,
     await_agent_egress_git,
+    await_agent_egress_github_api,
 )
 from products.tasks.backend.temporal.process_task.activities.get_pr_babysit_snapshot import (
     GetPrBabysitSnapshotInput,
@@ -162,6 +163,8 @@ _PATCH_ID_GIT_EGRESS_CLONE_CONCURRENCY = "tasks-git-egress-clone-concurrency"
 _PATCH_ID_SHARED_STARTUP_TIMING = "tasks-shared-startup-timing"
 _PATCH_ID_BACKGROUND_SLACK_AND_TRACK = "tasks-background-slack-and-track"
 _PATCH_ID_CHECKOUT_BRANCH_ON_UNRESTORED_RESUME = "tasks-checkout-branch-on-unrestored-resume"
+_PATCH_ID_CREDENTIAL_REFRESH_READ_ACCESS = "tasks-credential-refresh-read-access"
+_CREDENTIAL_REFRESH_READ_ACCESS_UNPATCHED_SINCE = datetime(2026, 12, 8, 13, 28, tzinfo=UTC)
 
 
 class _TaskCompletedDuringSandboxCreation(Exception):
@@ -1307,7 +1310,13 @@ class ProcessTaskWorkflow(PostHogWorkflow):
                 if (
                     workflow.patched("tasks-agent-egress-observation")
                     and self.context.agent_egress_observation_config
-                    and (not self._git_egress_required() or self._agent_egress_observation_task is None)
+                    and (
+                        self._agent_egress_observation_task is None
+                        or (
+                            not self._git_egress_required()
+                            and not workflow.patched("agent-egress-independent-api-readiness")
+                        )
+                    )
                 ):
                     self._agent_egress_observation_task = asyncio.create_task(self._observe_egress(sandbox_id))
                 if self._agent_shadow_launched:
@@ -2143,6 +2152,27 @@ class ProcessTaskWorkflow(PostHogWorkflow):
         )
         return context
 
+    async def _await_egress_grant(
+        self, activity_fn: Callable[[AgentEgressProbeInput], Awaitable[None]], sandbox_id: str
+    ) -> None:
+        await workflow.execute_activity(
+            activity_fn,
+            AgentEgressProbeInput(
+                config_path=self.context.agent_egress_observation_config or "",
+                team_id=self.context.team_id,
+                run_id=self.context.run_id,
+                sandbox_id=sandbox_id,
+                enrollment=True,
+            ),
+            start_to_close_timeout=timedelta(seconds=10),
+            schedule_to_close_timeout=timedelta(minutes=6),
+            retry_policy=RetryPolicy(
+                initial_interval=timedelta(seconds=1),
+                maximum_interval=timedelta(seconds=5),
+                non_retryable_error_types=["ValueError"],
+            ),
+        )
+
     async def _get_sandbox_for_repository(self) -> GetSandboxForRepositoryOutput:
         prepared = await workflow.execute_activity(
             prepare_sandbox_for_repository,
@@ -2253,23 +2283,18 @@ class ProcessTaskWorkflow(PostHogWorkflow):
             if used_snapshot:
                 raise ValueError("Git egress requires a fresh sandbox")
             self._agent_egress_observation_task = asyncio.create_task(self._observe_egress(created.sandbox_id))
-            await workflow.execute_activity(
-                await_agent_egress_git,
-                AgentEgressProbeInput(
-                    config_path=self.context.agent_egress_observation_config or "",
-                    team_id=self.context.team_id,
-                    run_id=self.context.run_id,
-                    sandbox_id=created.sandbox_id,
-                    enrollment=True,
-                ),
-                start_to_close_timeout=timedelta(seconds=10),
-                schedule_to_close_timeout=timedelta(minutes=6),
-                retry_policy=RetryPolicy(
-                    initial_interval=timedelta(seconds=1),
-                    maximum_interval=timedelta(seconds=5),
-                    non_retryable_error_types=["ValueError"],
-                ),
-            )
+            await self._await_egress_grant(await_agent_egress_git, created.sandbox_id)
+
+        if (
+            self.context.agent_egress_enrollment_enabled
+            and self.context.github_api_read_access_requested
+            and workflow.patched("agent-egress-independent-api-readiness")
+        ):
+            if used_snapshot:
+                raise ValueError("GitHub API egress requires a fresh sandbox")
+            if self._agent_egress_observation_task is None:
+                self._agent_egress_observation_task = asyncio.create_task(self._observe_egress(created.sandbox_id))
+            await self._await_egress_grant(await_agent_egress_github_api, created.sandbox_id)
 
         can_clone_without_integration = is_public_sandbox_repo(prepared.repository)
         has_clone_credentials = (
@@ -3320,9 +3345,21 @@ class ProcessTaskWorkflow(PostHogWorkflow):
         )
 
     def _spawn_credential_refresh(self, sandbox_id: str) -> asyncio.Task[None] | None:
-        if not (self.context.has_github_credentials or self.context.github_read_access or self._git_egress_required()):
+        if not (
+            self.context.has_github_credentials
+            or self._read_access_credential_refresh_enabled()
+            or self._git_egress_required()
+        ):
             return None
         return asyncio.ensure_future(self._run_credential_refresh_until_sandbox_gone(sandbox_id))
+
+    def _read_access_credential_refresh_enabled(self) -> bool:
+        if not self.context.github_read_access:
+            return False
+        started_on_unpatched_build = workflow.info().start_time >= _CREDENTIAL_REFRESH_READ_ACCESS_UNPATCHED_SINCE
+        if started_on_unpatched_build:
+            return True
+        return workflow.patched(_PATCH_ID_CREDENTIAL_REFRESH_READ_ACCESS)
 
     async def _restore_sandbox_connection_state(
         self, sandbox_id: str, sandbox_url: str, connect_token: str | None, jwt_kid: str | None
