@@ -20840,20 +20840,26 @@ class TestSandboxCustomImageAPI(BaseTaskAPITest):
         with patch("posthoganalytics.get_feature_flag_payload", return_value=None):
             self.assertEqual(self.client.get(self.base_url).status_code, status.HTTP_403_FORBIDDEN)
 
-    @parameterized.expand(["create", "builder_task"])
-    def test_sandbox_oauth_cannot_start_builder_session(self, endpoint):
+    @parameterized.expand(["create", "builder_task", "build"])
+    @patch("products.tasks.backend.temporal.client.execute_build_sandbox_image_workflow")
+    def test_sandbox_oauth_cannot_start_builder_session_or_build(self, endpoint, mock_build_workflow):
         image = _make_custom_image(team=self.team, user=self.user)
         client = self._sandbox_oauth_client(self.create_task().id)
         task_count = Task.objects.count()
 
         if endpoint == "create":
             response = client.post(self.base_url, {"name": "From a sandbox"}, format="json")
-        else:
+        elif endpoint == "builder_task":
             response = client.post(self.detail_url(image.id) + "builder_task/")
+        else:
+            response = client.post(
+                self.detail_url(image.id) + "build/", {"spec_yaml": "version: 1\napt_packages: [jq]\n"}, format="json"
+            )
 
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
         self.assertEqual(Task.objects.count(), task_count)
         self.assertEqual(SandboxCustomImage.objects.for_team(self.team.id).count(), 1)
+        mock_build_workflow.assert_not_called()
 
     def test_create_with_repository_seeds_builder(self):
         response = self.client.post(

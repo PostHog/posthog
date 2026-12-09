@@ -5752,6 +5752,8 @@ class SandboxCustomImageViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet)
     )
     @action(detail=True, methods=["post"], required_scopes=["task:write"])
     def build(self, request, pk=None, **kwargs):
+        if is_sandbox_origin_request(request):
+            return _sandbox_run_disabled_response()
         serializer = SandboxCustomImageBuildSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         try:
