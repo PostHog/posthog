@@ -386,6 +386,10 @@ for example, a discovery pass followed by per-item research, then assessment and
 2. **Follow up** – `session.send_followup(prompt, Shape)` sends additional prompts within the same sandbox session. Each response is validated against the provided schema. The session retries once on empty responses. A turn the agent marks as a content refusal raises `AgentTurnFailed` with category `upstream_request_rejected` and is not resent.
 3. **End** – `session.end()` signals the sandbox workflow to shut down. With `status="failed"` and no `error_type`, it records `upstream_request_rejected` as the run's failure cause when the last turn was refused.
 
+The agent marks Claude refusals, Codex policy blocks, and OpenAI's high-risk cyber activity errors as content refusals.
+An OpenAI error that opens with a 429 or 5xx status is handled as a normal provider failure instead.
+For these refusals, the session, the run error, and Slack show the fixed message "Request flagged for potentially high-risk cyber activity" rather than the provider's text, so echoed prompt text isn't stored.
+
 ### Example
 
 ```python
