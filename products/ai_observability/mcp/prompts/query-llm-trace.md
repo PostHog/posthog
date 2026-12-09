@@ -2,6 +2,15 @@ Fetch a single LLM trace by its trace ID for deep inspection. Returns the trace 
 
 By default the response returns the retained event properties, subject to response size limits. Set `detail` to `"summary"` for metadata alone when browsing a trace, with no prompts or outputs in it.
 
+## Data retention
+
+AI data lives in two places with different retention:
+
+- `events` keeps the metadata (model, provider, tokens, cost, latency, error flags, trace and span IDs) for the project's normal event retention.
+- `posthog.ai_events` keeps the large content fields (`$ai_input`, `$ai_output`, `$ai_output_choices`, `$ai_tools`, `$ai_input_state`, `$ai_output_state`) for 30 days by default.
+
+So a trace older than the content retention window still shows up with its costs and timings, but its prompts and outputs are empty. That means the content aged out, not that the call sent nothing. For trends, costs or counts over longer periods, query the metadata on `events` with `execute-sql` or `query-trends`.
+
 Use cases:
 
 - Inspect the full input/output of each generation in a trace
@@ -11,6 +20,8 @@ Use cases:
 - Analyze token usage and costs per generation
 
 CRITICAL: This tool requires a `traceId`. Get the trace ID from `query-llm-traces-list` results first.
+
+Leave `kind` out. The tool fills it in. If you do send it, it must be `TraceQuery` (no "s"). `TracesQuery` belongs to `query-llm-traces-list`.
 
 # Response shape
 
@@ -62,7 +73,6 @@ Generations (`$ai_generation`) and embeddings (`$ai_embedding`) are always leaf 
 
 ```json
 {
-  "kind": "TraceQuery",
   "traceId": "c9222e05-8708-41b8-98ea-d4a21849e761"
 }
 ```
@@ -73,7 +83,6 @@ If the trace is old, provide a date range to help the query find it efficiently:
 
 ```json
 {
-  "kind": "TraceQuery",
   "traceId": "c9222e05-8708-41b8-98ea-d4a21849e761",
   "dateRange": { "date_from": "-30d" }
 }

@@ -49,7 +49,8 @@
             "type": "number"
         },
         "product": {
-            "description": "Required `ai_product` key to scope the tool / model / trace breakdowns to a single product. Only the following products are currently supported: posthog_code.",
+            "default": "posthog_code",
+            "description": "The PostHog AI product to break down. Defaults to `posthog_code`, currently the only supported value.",
             "maxLength": 64,
             "minLength": 1,
             "type": "string"
@@ -60,6 +61,5 @@
             "type": "boolean"
         }
     },
-    "required": ["product"],
     "type": "object"
 }
