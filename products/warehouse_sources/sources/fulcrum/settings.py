@@ -24,6 +24,8 @@ class FulcrumEndpointConfig:
     # Set when the endpoint only exists under a parent resource and has to be fanned out.
     fanout: Optional[DependentEndpointConfig] = None
     page_size: int = 1000  # Fulcrum caps per_page at 20000; keep pages small to bound memory
+    # Fields removed from every row before it is stored, e.g. third-party credentials.
+    drop_fields: tuple[str, ...] = ()
     should_sync_default: bool = True
 
     @property
@@ -178,6 +180,21 @@ FULCRUM_ENDPOINTS: dict[str, FulcrumEndpointConfig] = {
         data_key="audio",  # note: singular wrapper key, not "audios"
         primary_keys=["access_key"],
         partition_key="created_at",
+    ),
+    "sketches": FulcrumEndpointConfig(
+        name="sketches",
+        path="/sketches.json",
+        data_key="sketches",
+        primary_keys=["access_key"],
+        partition_key="created_at",
+    ),
+    # Map layers. `access_token` is the layer's credential for its tile provider, so it is not stored.
+    "layers": FulcrumEndpointConfig(
+        name="layers",
+        path="/layers.json",
+        data_key="layers",
+        partition_key="created_at",
+        drop_fields=("access_token",),
     ),
 }
 

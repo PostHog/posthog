@@ -836,15 +836,6 @@ class UserSerializer(serializers.ModelSerializer):
                 )
         return value
 
-    @staticmethod
-    def _save_profile_fields(instance: User, values: dict[str, object]) -> list[str]:
-        for field, value in values.items():
-            setattr(instance, field, value)
-        fields = list(values)
-        if fields:
-            instance.save(update_fields=fields)
-        return fields
-
     def update(self, instance: "User", validated_data: Any) -> Any:
         # Update current_organization and current_team
         current_organization = validated_data.pop("set_current_organization", None)
@@ -919,7 +910,7 @@ class UserSerializer(serializers.ModelSerializer):
             email_verification_code_verifier.send_code(instance, target_email=new_email)
             report_user_email_change_requested(cast(User, instance), verification_required=True)
 
-        if validated_data.get("notification_settings"):
+        if "notification_settings" in validated_data:
             validated_data["partial_notification_settings"] = validated_data.pop("notification_settings")
 
         # Update password
@@ -929,7 +920,10 @@ class UserSerializer(serializers.ModelSerializer):
         )
 
         old_passkeys_enabled_for_2fa = instance.passkeys_enabled_for_2fa
-        updated_attrs = self._save_profile_fields(instance, validated_data)
+        updated_attrs = list(validated_data.keys())
+        for field, value in validated_data.items():
+            setattr(instance, field, value)
+        instance.save(update_fields=updated_attrs)
 
         if password:
             # nosemgrep: python.django.security.audit.unvalidated-password.unvalidated-password (validated in validate_password_change above)
@@ -1729,13 +1723,13 @@ class UserViewSet(
             OAuthAccessTokenAuthentication,
         ],
     )
-    def hedgehog_config(self, request, **kwargs):
+    def hedgehog_config(self, request: Request, **kwargs: object) -> Response:
         instance = self.get_object()
         if request.method == "GET":
             return Response(instance.hedgehog_config or {})
         else:
             instance.hedgehog_config = request.data
-            instance.save()
+            instance.save(update_fields=["hedgehog_config"])
             return Response(instance.hedgehog_config)
 
     # Deprecated - use two_factor_start_setup instead

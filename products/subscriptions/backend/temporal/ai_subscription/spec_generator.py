@@ -15,11 +15,13 @@ from django.db.models.functions import Coalesce
 import structlog
 import posthoganalytics
 from langchain_core.runnables import RunnableConfig
+from markdown_it import MarkdownIt
 from pydantic import ValidationError
 
 from posthog.schema import CachedTeamTaxonomyQueryResponse, SubscriptionAIPromptMaxLength, TeamTaxonomyQuery
 
 from posthog.hogql import ast
+from posthog.hogql.database.schema.events import EventsTable
 from posthog.hogql.errors import BaseHogQLError
 from posthog.hogql.functions import find_hogql_function
 from posthog.hogql.parser import parse_select
@@ -47,7 +49,9 @@ from products.subscriptions.backend.temporal.ai_subscription.prompts import (
     PLAN_COVERAGE_SUFFIX,
     PLAN_GENERATION_PROMPT,
     PLAN_REPAIR_SUFFIX,
+    PLAN_TEMPLATE_SUFFIX,
     PLANNER_PROMPT_NAME,
+    TEMPLATE_COMPILE_PROMPT,
     prepend_hogql_query_writing_rules,
     render_prompt,
     resolve_prompt,
@@ -58,6 +62,9 @@ from products.subscriptions.backend.temporal.ai_subscription.schemas import (
     MAX_CHART_CATEGORIES,
     MAX_CHARTS_PER_REPORT,
     MAX_QUERY_PLAN_STEPS,
+    MAX_TEMPLATE_SLOTS,
+    TEMPLATE_SLOT_TOKEN,
+    CompiledTemplate,
     CoverageItem,
     CoveredQueryPlan,
     CoveredQueryPlanStep,
@@ -66,6 +73,9 @@ from products.subscriptions.backend.temporal.ai_subscription.schemas import (
     QueryPlan,
     QueryPlanStep,
     RelevantEvents,
+    ReportTemplate,
+    parse_slot_token,
+    slot_markdown_contexts,
 )
 
 from ee.hogai.core.ai_event_truncation import ai_event_truncator
@@ -122,11 +132,21 @@ COMPARE_WINDOW_START_PLACEHOLDER = "{{compare_window_start}}"
 WINDOW_FILTER_PLACEHOLDERS = (DATE_RANGE_PLACEHOLDER, COMPARE_DATE_RANGE_PLACEHOLDER)
 WINDOW_BOUND_PLACEHOLDERS = (WINDOW_START_PLACEHOLDER, WINDOW_END_PLACEHOLDER, COMPARE_WINDOW_START_PLACEHOLDER)
 WINDOW_PLACEHOLDERS = (*WINDOW_FILTER_PLACEHOLDERS, *WINDOW_BOUND_PLACEHOLDERS)
+# A slot id is a column alias in the planner's HogQL. An alias named like a window placeholder or an
+# events column would be read in its place, so `count() AS timestamp` breaks `WHERE {{date_range}}`.
+_RESERVED_SLOT_IDS = frozenset([placeholder[2:-2] for placeholder in WINDOW_PLACEHOLDERS] + list(EventsTable().fields))
+_RESERVED_SLOT_SUFFIX = "_value"
 _SILENT_ON_FAILURE_SUFFIXES = ("OrNull", "OrZero")
 _PLACEHOLDER_TOKEN = re.compile(r"\{\{[^{}]*\}\}|[{<][^{}<>A-Za-z_]*[A-Za-z_][^{}<>]*[}>]")
+# The gap forms a user writes in a template line. `[N]` is not followed by `(`, which would make it a link.
+_TEMPLATE_GAP = re.compile(
+    rf"{_PLACEHOLDER_TOKEN.pattern}|\[(?:[^\w\[\]\n]|_)*[^\W_][^\[\]\n]*\](?!\()|_{{3,}}|\b(?:X{{2,}}|x{{2,}})\b"
+)
+_MARKDOWN_RULE = re.compile(r"_{3,}")
+_BARE_URL = re.compile(r"(?:https?://|www\.)\S*", re.IGNORECASE)
 # Bumping invalidates every frozen plan (they lazily re-plan on next delivery), so prompt/harness
 # improvements reach existing subscriptions instead of only new ones.
-AI_QUERY_PLAN_VERSION = 9
+AI_QUERY_PLAN_VERSION = 10
 
 
 DEFAULT_PLANNER_MODEL = "gpt-6-luna"
@@ -134,6 +154,8 @@ DEFAULT_SYNTHESIS_MODEL = "gpt-6-luna"
 LLM_REASONING_EFFORT = "low"
 _PLANNER_LLM_TIMEOUT_SECONDS = 90.0
 _COVERAGE_LLM_TIMEOUT_SECONDS = 45.0
+_TEMPLATE_COMPILE_LLM_TIMEOUT_SECONDS = 45.0
+_TEMPLATE_COMPILE_ATTEMPTS = 2
 _EVENT_SELECTION_LLM_TIMEOUT_SECONDS = 30.0
 _COMPARISON_PLACEHOLDERS = (COMPARE_DATE_RANGE_PLACEHOLDER, COMPARE_WINDOW_START_PLACEHOLDER)
 AI_SUBSCRIPTION_AI_PRODUCT = "subscriptions"
@@ -224,6 +246,7 @@ class StoredPlanInvalidError(Exception):
 class StoredQueryPlanEnvelope:
     plan: QueryPlan
     relevant_events: tuple[str, ...]
+    template: Optional[ReportTemplate] = None
 
 
 def validate_stored_query_plan(ai_query_plan: object) -> StoredQueryPlanEnvelope:
@@ -254,7 +277,18 @@ def validate_stored_query_plan(ai_query_plan: object) -> StoredQueryPlanEnvelope
     else:
         raise StoredPlanInvalidError("Stored query plan relevant events are malformed.")
 
-    return StoredQueryPlanEnvelope(plan=plan, relevant_events=relevant_events)
+    raw_template = ai_query_plan.get("template")
+    try:
+        template = ReportTemplate.model_validate(raw_template) if raw_template is not None else None
+    except ValidationError as exc:
+        raise StoredPlanInvalidError("Stored report template is malformed.") from exc
+    if template is not None and (
+        set(template.bindings) != set(template.slot_ids())
+        or any(binding.step_index >= len(plan.steps) for binding in template.bindings.values())
+    ):
+        raise StoredPlanInvalidError("Stored report template bindings are malformed.")
+
+    return StoredQueryPlanEnvelope(plan=plan, relevant_events=relevant_events, template=template)
 
 
 def get_ai_query_plan_status(ai_query_plan: object | None) -> AIQueryPlanStatus:
@@ -932,6 +966,208 @@ def _merge_repair_steps(
     return remaining[: max(0, MAX_QUERY_PLAN_STEPS - len(repair))] + list(repair[:MAX_QUERY_PLAN_STEPS])
 
 
+def validated_report_template(compiled: CompiledTemplate, cleaned_prompt: str) -> Optional[ReportTemplate]:
+    """Accept a compiled template only when each layout line is a prompt line with its gaps renamed."""
+    if not compiled.is_template:
+        return None
+    layout = TEMPLATE_SLOT_TOKEN.sub(_unreserved_slot_token, compiled.layout.strip("\n"))
+    try:
+        template = ReportTemplate(layout=layout)
+    except ValidationError:
+        return None
+    slot_ids = template.slot_ids()
+    # A reused id would show one value in two gaps the user may have meant as different values.
+    if not slot_ids or len(slot_ids) > MAX_TEMPLATE_SLOTS or len(set(slot_ids)) != len(slot_ids):
+        return None
+    if _table_cell_bound(template.layout) > _MAX_TEMPLATE_TABLE_CELLS:
+        return None
+    # Event values fill slots, so a slot in a URL would let anyone who can send events choose where a link goes.
+    if slot_markdown_contexts(template.layout).in_link_destination or any(
+        TEMPLATE_SLOT_TOKEN.search(url) for url in _BARE_URL.findall(template.layout)
+    ):
+        return None
+    if _has_stray_backtick(template.layout) or not _slot_code_spans_hold(template.layout):
+        return None
+    prompt_lines = [line.strip() for line in cleaned_prompt.splitlines()]
+    matched = _matched_prompt_lines(template.layout, prompt_lines)
+    if matched is None or _drops_a_template_line(prompt_lines, matched, slot_ids):
+        return None
+    return template
+
+
+# The parser pads every table row to the header's width, so a short layout can still expand into
+# millions of tokens.
+_MAX_TEMPLATE_TABLE_CELLS = 2000
+
+
+def _table_cell_bound(layout: str) -> int:
+    """An upper bound on the cells a parse of the layout's tables could produce."""
+    # A table row needs no pipe of its own, so every line counts toward the widest row.
+    lines = layout.splitlines()
+    widest = max(line.count("|") for line in lines) if lines else 0
+    return len(lines) * (widest + 1) if widest else 0
+
+
+def _slot_code_spans_hold(layout: str) -> bool:
+    """Whether every slot stays inside a code span when the slots outside one arrive backticked."""
+    in_code = slot_markdown_contexts(layout).in_code
+    wrapped = TEMPLATE_SLOT_TOKEN.sub(
+        lambda match: match.group(0) if match.start() in in_code else f"`{match.group(0)}`", layout
+    )
+    return len(slot_markdown_contexts(wrapped).in_code) == len(TEMPLATE_SLOT_TOKEN.findall(layout))
+
+
+def _has_stray_backtick(layout: str) -> bool:
+    """Whether the layout has a backtick outside a code span, which a filled value's backticks could pair with."""
+    tokens = MarkdownIt("commonmark", {"html": False}).enable("table").parse(layout)
+    return any(child.type == "text" and "`" in child.content for token in tokens for child in token.children or ())
+
+
+def _matched_prompt_lines(layout: str, prompt_lines: Sequence[str]) -> Optional[list[int]]:
+    """The prompt line index of each non-blank layout line, in order, or None when one has no match."""
+    position = 0
+    matched: list[int] = []
+    for line in layout.splitlines():
+        literals = TEMPLATE_SLOT_TOKEN.split(line.strip())[::3]
+        if literals == [""]:
+            continue
+        # A gap the compile pass left in the user's own syntax would be delivered as literal text.
+        if not _is_markdown_rule(line) and any(_TEMPLATE_GAP.search(literal) for literal in literals):
+            return None
+        # A line with no text of its own would match any prompt line, such as an instruction.
+        if not any(literal.strip() for literal in literals):
+            return None
+        found = _find_line_with_gaps(prompt_lines, literals, start=position)
+        if found is None:
+            return None
+        matched.append(found)
+        position = found + 1
+    return matched
+
+
+def _find_line_with_gaps(prompt_lines: Sequence[str], literals: Sequence[str], *, start: int) -> Optional[int]:
+    return next(
+        (index for index in range(start, len(prompt_lines)) if _is_line_with_gaps(prompt_lines[index], literals)),
+        None,
+    )
+
+
+def _drops_a_template_line(prompt_lines: Sequence[str], matched: Sequence[int], slot_ids: Sequence[str]) -> bool:
+    # A dropped line would be frozen and miss its value on every delivery. Inside the template's block
+    # no line may be skipped; further away, only a line that names one of its gaps counts, because
+    # `<event name>` in an instruction is not a gap.
+    paragraph = _paragraph(prompt_lines, matched[0], matched[-1])
+    gap_names = _gap_names(slot_ids)
+    kept = set(matched)
+    for index, prompt_line in enumerate(prompt_lines):
+        if index in kept or not prompt_line:
+            continue
+        if matched[0] < index < matched[-1]:
+            return True
+        if (index in paragraph and _has_gap(prompt_line)) or _names_a_gap(prompt_line, gap_names):
+            return True
+    return False
+
+
+def _is_markdown_rule(line: str) -> bool:
+    return _MARKDOWN_RULE.fullmatch(line.strip()) is not None
+
+
+def _has_gap(line: str) -> bool:
+    return not _is_markdown_rule(line) and _TEMPLATE_GAP.search(line) is not None
+
+
+def _paragraph(lines: Sequence[str], first: int, last: int) -> range:
+    while first > 0 and lines[first - 1]:
+        first -= 1
+    while last < len(lines) - 1 and lines[last + 1]:
+        last += 1
+    return range(first, last + 1)
+
+
+def _gap_names(slot_ids: Sequence[str]) -> set[str]:
+    stems = (slot_id.removesuffix(_RESERVED_SLOT_SUFFIX) for slot_id in slot_ids)
+    return set(slot_ids) | {stem for stem in stems if stem in _RESERVED_SLOT_IDS}
+
+
+def _names_a_gap(line: str, gap_names: set[str]) -> bool:
+    return any(_placeholder_name(token.group()) in gap_names for token in _TEMPLATE_GAP.finditer(line))
+
+
+def _placeholder_name(token: str) -> str:
+    """`{Total signups:2}` → `total_signups`, the form a compiled slot id takes."""
+    name = token.strip("{}<>[]").split(":", 1)[0]
+    return re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
+
+
+def _unreserved_slot_token(match: re.Match[str]) -> str:
+    slot_id, decimal_places = parse_slot_token(match)
+    if slot_id not in _RESERVED_SLOT_IDS:
+        return match.group()
+    suffix = f":{decimal_places}" if decimal_places is not None else ""
+    return f"{{{{{slot_id}{_RESERVED_SLOT_SUFFIX}{suffix}}}}}"
+
+
+def _is_line_with_gaps(line: str, literals: Sequence[str]) -> bool:
+    """Whether `line` is the literals in order with at least one character in each gap between them."""
+    # Not a `.+?`-joined regex: that backtracks exponentially on a long user-written near-match.
+    if len(literals) == 1:
+        return line == literals[0]
+    first, *middle, last = literals
+    if not line.startswith(first):
+        return False
+    position = len(first)
+    for literal in middle:
+        found = line.find(literal, position + 1)
+        if found == -1:
+            return False
+        position = found + len(literal)
+    return line.endswith(last) and len(line) - len(last) > position
+
+
+@frozen
+class TemplateCompilation:
+    template: Optional[ReportTemplate]
+    # Only a model failure may pass next time. A prompt whose layout failed validation twice fails the
+    # same way again, so the plan freezes without a template and later deliveries skip this pass.
+    retry: bool = False
+
+
+def compile_report_template(
+    *,
+    cleaned_prompt: str,
+    team: Team,
+    user: User,
+    trace_correlation_id: Optional[Union[int, str]] = None,
+) -> TemplateCompilation:
+    llm, config = _planning_llm(
+        team=team,
+        user=user,
+        stage="template_compile",
+        timeout=_TEMPLATE_COMPILE_LLM_TIMEOUT_SECONDS,
+        trace_correlation_id=trace_correlation_id,
+    )
+    structured_llm = llm.with_structured_output(CompiledTemplate, method="json_schema", include_raw=False)
+    messages = [("system", render_prompt(TEMPLATE_COMPILE_PROMPT, {"cleaned_prompt": cleaned_prompt}))]
+    for attempt in range(_TEMPLATE_COMPILE_ATTEMPTS):
+        # Synthesis still writes a report without a template, so a failure here must not fail delivery.
+        try:
+            compiled = structured_llm.invoke(messages, config=config)
+        except Exception:
+            logger.warning("ai_subscription.template_compile_failed", team_id=team.id)
+            return TemplateCompilation(template=None, retry=True)
+        if not isinstance(compiled, CompiledTemplate):
+            logger.warning("ai_subscription.template_compile_malformed", team_id=team.id)
+            return TemplateCompilation(template=None, retry=True)
+        if not compiled.is_template:
+            return TemplateCompilation(template=None)
+        template = validated_report_template(compiled, cleaned_prompt)
+        logger.info("ai_subscription.template_compile", team_id=team.id, attempt=attempt, accepted=template is not None)
+        if template is not None:
+            return TemplateCompilation(template=template)
+    return TemplateCompilation(template=None)
+
+
 def generate_query_plan(
     *,
     cleaned_prompt: str,
@@ -939,6 +1175,7 @@ def generate_query_plan(
     team: Team,
     user: User,
     trace_correlation_id: Optional[Union[int, str]] = None,
+    template: Optional[ReportTemplate] = None,
 ) -> GeneratedQueryPlan:
     # One planner call at low reasoning effort drops items the prompt asks for, most often the
     # previous-period comparison. A separate coverage pass lists those items first, and a
@@ -958,6 +1195,8 @@ def generate_query_plan(
         raise PromptRejectedError("Coverage pass returned a malformed checklist.")
 
     base_prompt = _planner_base_prompt(team, context_blob, cleaned_prompt)
+    if template is not None:
+        base_prompt += render_prompt(PLAN_TEMPLATE_SUFFIX, {"layout": template.layout})
     planner_llm, planner_config = _planning_llm(
         team=team,
         user=user,
@@ -1039,17 +1278,24 @@ def build_enriched_prompt(
         relevant_events=relevant_events,
         core_memory_text=_load_core_memory_text(team, user),
     )
+    compilation = compile_report_template(
+        cleaned_prompt=cleaned, team=team, user=user, trace_correlation_id=trace_correlation_id
+    )
+    template = compilation.template
     generated = generate_query_plan(
         cleaned_prompt=cleaned,
         context_blob=context_blob,
         team=team,
         user=user,
         trace_correlation_id=trace_correlation_id,
+        template=template,
     )
     return EnrichedPromptSpec(
         cleaned_prompt=cleaned,
         context_blob=context_blob,
         plan=generated.plan,
+        template=template,
+        template_retry=compilation.retry,
         relevant_events=relevant_events,
         coverage_complete=not generated.uncovered_item_ids,
     )
@@ -1085,5 +1331,6 @@ def build_frozen_prompt(
         cleaned_prompt=cleaned,
         context_blob=context_blob,
         plan=stored_plan.plan,
+        template=stored_plan.template,
         relevant_events=list(stored_plan.relevant_events),
     )

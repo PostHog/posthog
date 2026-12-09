@@ -54,7 +54,7 @@ export const RECOMMENDATION_RULE_DESCRIPTIONS: Record<MarketingAnalyticsRecommen
     search_settings:
         'Search campaigns that spend on search partners or the Display Network at 1.5 times or more the cost per Google Ads conversion on Google Search.',
     ad_copy:
-        'Search ad groups with at least 1% of spend that have no enabled responsive search ad, or, with 1,000 or more impressions a month, only one enabled responsive search ad, or none rated Good or Excellent for ad strength.',
+        'Search ad groups with at least 1% of spend that have no enabled responsive search ad, that have keywords Google rates below average for expected click-through rate or ad relevance, or, with 1,000 or more impressions a month, only one enabled responsive search ad, or none rated Good or Excellent for ad strength.',
 }
 
 // Completes "Benchmark $40, ...".
@@ -421,6 +421,12 @@ const DATA_GAP_TABLES: DataGapTable[] = [
         table: 'ad_group_overview_stats',
         coveredBy: 'ad_group_stats',
         purpose: 'measure the spend of each ad group.',
+        rules: ['ad_copy'],
+    },
+    {
+        table: 'keyword',
+        purpose:
+            'find ad groups whose keywords Google rates below average for expected click-through rate or ad relevance.',
         rules: ['ad_copy'],
     },
     {

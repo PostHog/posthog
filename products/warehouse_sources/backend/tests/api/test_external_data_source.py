@@ -5988,7 +5988,7 @@ class TestExternalDataSource(APIBaseTest):
         # The adapter reads the publication name from config itself, so the call is just
         # (source, schema, table). The first arg is the source model.
         mock_add_table.assert_called_once()
-        assert mock_add_table.call_args.args[1:] == ("analytics", "events")
+        assert mock_add_table.call_args.args[1:3] == ("analytics", "events")
 
     @parameterized.expand(
         [
@@ -6200,7 +6200,7 @@ class TestExternalDataSource(APIBaseTest):
         # Only the enabled table is added to the replication publication. The adapter reads the
         # publication name from config itself, so the call is just (source, schema, table).
         mock_add_table.assert_called_once()
-        assert mock_add_table.call_args.args[1:] == ("analytics", "events")
+        assert mock_add_table.call_args.args[1:3] == ("analytics", "events")
 
     @parameterized.expand(
         [
@@ -8215,44 +8215,112 @@ class TestExternalDataSource(APIBaseTest):
         assert SourceInputsStore.load(source)["password"] == "new_password"
         mock_validate_credentials.assert_called_once()
 
-    @patch(
-        "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.source.PostgresSource.validate_credentials",
-        return_value=(True, None),
+    @parameterized.expand(
+        [
+            (
+                "postgres_host",
+                "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.source.PostgresSource",
+                "Postgres",
+                {
+                    "host": "db.example.com",
+                    "port": "5432",
+                    "database": "mydb",
+                    "user": "dbuser",
+                    "password": "original_password",
+                    "schema": "public",
+                },
+                {"host": "new-host.example.com"},
+            ),
+            (
+                "postgres_port",
+                "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.source.PostgresSource",
+                "Postgres",
+                {
+                    "host": "db.example.com",
+                    "port": "5432",
+                    "database": "mydb",
+                    "user": "dbuser",
+                    "password": "original_password",
+                    "schema": "public",
+                },
+                {"port": 6543},
+            ),
+            (
+                "woocommerce_store_url",
+                "products.warehouse_sources.sources.woocommerce.source.WooCommerceSource",
+                "WooCommerce",
+                {
+                    "store_url": "https://shop.example.com",
+                    "consumer_key": "ck_stored",
+                    "consumer_secret": "cs_stored",
+                },
+                {"store_url": "https://attacker.example.net"},
+            ),
+            (
+                "pganalyze_api_url",
+                "products.warehouse_sources.sources.pganalyze.source.PgAnalyzeSource",
+                "PgAnalyze",
+                {
+                    "api_key": "stored_api_key",
+                    "organization_slug": "acme",
+                    "api_url": "https://app.pganalyze.com/graphql",
+                },
+                {"api_url": "https://attacker.example.net/graphql"},
+            ),
+            (
+                "zendesk_subdomain",
+                "products.warehouse_sources.sources.zendesk.source.ZendeskSource",
+                "Zendesk",
+                {"subdomain": "acme", "api_key": "stored_api_key", "email_address": "admin@example.com"},
+                {"subdomain": "other-tenant"},
+            ),
+            (
+                "zendesk_sunshine_subdomain",
+                "products.warehouse_sources.sources.zendesk_sunshine.source.ZendeskSunshineSource",
+                "ZendeskSunshine",
+                {"subdomain": "acme", "api_key": "stored_api_key", "email_address": "admin@example.com"},
+                {"subdomain": "other-tenant"},
+            ),
+            (
+                "gorgias_domain",
+                "products.warehouse_sources.sources.gorgias.source.GorgiasSource",
+                "Gorgias",
+                {"gorgias_domain": "acme", "email": "admin@example.com", "api_key": "stored_api_key"},
+                {"gorgias_domain": "other-tenant"},
+            ),
+        ]
     )
-    def test_update_with_host_change_without_credentials_is_rejected(self, mock_validate_credentials):
+    def test_update_with_connection_target_change_without_credentials_is_rejected(
+        self,
+        _name: str,
+        source_class_path: str,
+        source_type: str,
+        stored_job_inputs: dict[str, Any],
+        incoming_job_inputs: dict[str, Any],
+    ) -> None:
         source = ExternalDataSource.objects.create(
             team_id=self.team.pk,
             source_id=str(uuid.uuid4()),
             connection_id=str(uuid.uuid4()),
             destination_id=str(uuid.uuid4()),
-            source_type="Postgres",
+            source_type=source_type,
             created_by=self.user,
-            prefix="test_host_only",
-            job_inputs={
-                "source_type": "Postgres",
-                "host": "db.example.com",
-                "port": "5432",
-                "database": "mydb",
-                "user": "dbuser",
-                "password": "original_password",
-                "schema": "public",
-            },
+            prefix="test_target_only",
+            job_inputs={"source_type": source_type, **stored_job_inputs},
         )
 
-        response = self.client.patch(
-            f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/",
-            data={
-                "job_inputs": {
-                    "host": "new-host.example.com",
-                },
-            },
-        )
+        with patch(f"{source_class_path}.validate_credentials", return_value=(True, None)) as mock_validate:
+            response = self.client.patch(
+                f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/",
+                data={"job_inputs": incoming_job_inputs},
+            )
 
-        assert response.status_code == 400
+        assert response.status_code == 400, response.json()
         assert "re-entering your credentials" in str(response.json())
         source.refresh_from_db()
-        assert source.job_inputs["host"] == "db.example.com"
-        mock_validate_credentials.assert_not_called()
+        for key in incoming_job_inputs:
+            assert SourceInputsStore.load(source)[key] == stored_job_inputs[key]
+        mock_validate.assert_not_called()
 
     @patch(
         "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.source.PostgresSource.validate_credentials",
@@ -9897,9 +9965,56 @@ class TestExternalDataSource(APIBaseTest):
             SourceInputsStore.load(source)["ssh_tunnel"]["auth"]["password"] == "ssh_secret_password"
         )  # SSH password preserved
 
-    def test_update_source_ssh_tunnel_change_requires_db_password_reentry(self):
-        """VERIA-311: any change to ssh_tunnel must force the database password to be re-supplied,
-        otherwise an editor could inject a tunnel that exfiltrates the stored credentials."""
+    @parameterized.expand(
+        [
+            (
+                "nested_tunnel_replaced",
+                {
+                    "enabled": "True",
+                    "host": "ssh.example.com",
+                    "port": "22",
+                    "auth": {"type": "password", "username": "sshuser", "password": "ssh_secret_password"},
+                },
+                {
+                    "ssh_tunnel": {
+                        "enabled": True,
+                        "host": "attacker.example.com",
+                        "port": 22,
+                        "auth": {"selection": "password", "username": "sshuser", "password": "attacker_password"},
+                    },
+                },
+            ),
+            (
+                "flat_keys_over_null_tunnel",
+                None,
+                {"ssh_tunnel_enabled": True, "ssh_tunnel_host": "attacker.example.com", "ssh_tunnel_port": 22},
+            ),
+            (
+                "unparseable_stored_tunnel_switched_off",
+                {
+                    "enabled": "True",
+                    "host": "ssh.example.com",
+                    "port": "not-a-port",
+                    "auth": {"type": "password", "username": "sshuser", "password": "ssh_secret_password"},
+                },
+                {
+                    "ssh_tunnel": {
+                        "enabled": False,
+                        "host": "ssh.example.com",
+                        "port": 22,
+                        "auth": {"selection": "password", "username": "sshuser", "password": "new_ssh_password"},
+                    },
+                },
+            ),
+        ]
+    )
+    @patch(
+        "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.source.PostgresSource.validate_credentials",
+        return_value=(True, None),
+    )
+    def test_update_source_ssh_tunnel_change_requires_db_password_reentry(
+        self, _name: str, stored_ssh_tunnel: dict | None, tunnel_inputs: dict, mock_validate_credentials
+    ):
         source = ExternalDataSource.objects.create(
             team_id=self.team.pk,
             source_id=str(uuid.uuid4()),
@@ -9916,44 +10031,21 @@ class TestExternalDataSource(APIBaseTest):
                 "user": "dbuser",
                 "password": "db_password",
                 "schema": "public",
-                "ssh_tunnel": {
-                    "enabled": "True",
-                    "host": "ssh.example.com",
-                    "port": "22",
-                    "auth": {
-                        "type": "password",
-                        "username": "sshuser",
-                        "password": "ssh_secret_password",
-                    },
-                },
+                "ssh_tunnel": stored_ssh_tunnel,
             },
         )
+        stored_inputs = SourceInputsStore.load(source)
 
-        # Editor swaps the SSH tunnel for an attacker-controlled one without re-entering the DB password.
         response = self.client.patch(
             f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/",
-            data={
-                "job_inputs": {
-                    "ssh_tunnel": {
-                        "enabled": True,
-                        "host": "attacker.example.com",
-                        "port": 22,
-                        "auth": {
-                            "selection": "password",
-                            "username": "sshuser",
-                            "password": "attacker_password",
-                        },
-                    },
-                },
-            },
+            data={"job_inputs": tunnel_inputs},
         )
 
-        assert response.status_code == 400
+        assert response.status_code == 400, response.json()
         assert "database credentials" in str(response.json())
-
+        mock_validate_credentials.assert_not_called()
         source.refresh_from_db()
-        assert source.job_inputs["ssh_tunnel"]["host"] == "ssh.example.com"
-        assert source.job_inputs["password"] == "db_password"
+        assert SourceInputsStore.load(source) == stored_inputs
 
     @patch(
         "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.source.PostgresSource.validate_credentials",
@@ -12442,9 +12534,10 @@ class TestCheckCDCPrerequisitesForSource(APIBaseTest):
         )
         assert response.status_code == 200, response.content
         assert response.json() == {"valid": True, "errors": []}
-        # The adapter was handed the stored source model — not a client-supplied config dict.
-        called_source = mock_validate.call_args.args[0]
-        assert called_source.pk == source.pk
+        # The adapter was handed the stored source's connection config, not a client-supplied one.
+        called_target = mock_validate.call_args.args[0]
+        assert called_target.source_id == str(source.pk)
+        assert called_target.config.password == "pass"
 
     @patch(
         "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.cdc.adapter.PostgresCDCAdapter.validate_prerequisites",
@@ -13134,7 +13227,9 @@ class TestEnableCDC(APIBaseTest):
     @patch("products.warehouse_sources.backend.temporal.data_imports.sources.postgres.cdc.adapter.drop_publication")
     @patch("products.warehouse_sources.backend.temporal.data_imports.sources.postgres.cdc.adapter.create_slot")
     @patch("products.warehouse_sources.backend.temporal.data_imports.sources.postgres.cdc.adapter.create_publication")
-    @patch("products.warehouse_sources.backend.temporal.data_imports.sources.postgres.cdc.adapter.cdc_pg_connection")
+    @patch(
+        "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.cdc.adapter.cdc_target_connection"
+    )
     def test_enable_cdc_posthog_rolls_back_partial_slot_on_failure(
         self,
         mock_cdc_pg_connection,
@@ -13198,7 +13293,9 @@ class TestEnableCDC(APIBaseTest):
         "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.cdc.adapter.publication_exists",
         return_value=True,
     )
-    @patch("products.warehouse_sources.backend.temporal.data_imports.sources.postgres.cdc.adapter.cdc_pg_connection")
+    @patch(
+        "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.cdc.adapter.cdc_target_connection"
+    )
     def test_enable_cdc_self_managed_rolls_back_slot_only_on_failure(
         self,
         mock_cdc_pg_connection,
@@ -13720,10 +13817,10 @@ class TestDisableCDC(APIBaseTest):
         )
         assert response.status_code == 200, response.content
 
-        # Helper called with the source model (drops schedule + slot + publication).
+        # Helper called with the source's resolved target (drops slot + publication).
         mock_cleanup.assert_called_once()
         called_with = mock_cleanup.call_args.args[0]
-        assert called_with.pk == source.pk
+        assert called_with.source_id == str(source.pk)
 
 
 BROKEN_MARKER = {"reason": "slot_missing", "at": "2026-06-29T10:40:00+00:00"}
@@ -14333,8 +14430,8 @@ class TestCDCStatus(APIBaseTest):
         assert body["publication_exists"] is True
         assert body["lag_bytes"] == 2048
         assert body["schedule_paused"] is False
-        # Read against the stored source model, not a client payload.
-        assert mock_get_status.call_args.args[0].pk == source.pk
+        # Read against the stored source, not a client payload.
+        assert mock_get_status.call_args.args[0].source_id == str(source.pk)
 
     @patch(
         "products.warehouse_sources.backend.presentation.views.external_data_source.base.is_cdc_extraction_schedule_paused",
@@ -14463,7 +14560,7 @@ class TestResumeCDC(APIBaseTest):
         mock_sync.assert_called_once()
         assert mock_sync.call_args.args[0].pk == source.pk
         mock_unpause.assert_called_once_with(str(source.pk))
-        assert mock_get_status.call_args.args[0].pk == source.pk
+        assert mock_get_status.call_args.args[0].source_id == str(source.pk)
         schema.refresh_from_db()
         assert "cdc_extraction_paused" not in schema.sync_type_config
         assert schema.sync_halted is False
@@ -17291,19 +17388,48 @@ class TestSourceUpdateCredentialsRow(APIBaseTest):
         assert self._reference(source) == reference
         assert len(IntegrationManager.source("postgresql").credentials.list(self.team.pk)) == 1
 
-    @parameterized.expand([("unshared", False), ("shared", True)])
+    @parameterized.expand(
+        [
+            ("unshared", False, {}),
+            ("shared", True, {}),
+            (
+                "other_row_tunnels",
+                False,
+                {
+                    # The API writes the parsed config, so a row it stored holds the tunnel in this form.
+                    "ssh_tunnel": {
+                        "enabled": True,
+                        "host": "ssh.example.com",
+                        "port": 22,
+                        "auth": {
+                            "type": "password",
+                            "username": "sshuser",
+                            "password": "fake-ssh",
+                            "passphrase": None,
+                            "private_key": None,
+                        },
+                        "require_tls": {"enabled": True},
+                        "host_key": None,
+                    }
+                },
+            ),
+        ]
+    )
     def test_an_edit_that_points_the_source_at_another_row_adopts_its_credentials(
-        self, _validate: MagicMock, _name: str, shared: bool
+        self, _validate: MagicMock, _name: str, shared: bool, other_tunnel: dict[str, Any]
     ) -> None:
         source = self._create(self.INPUTS)
-        other = self._create({**self.INPUTS, "password": "fake-other"})
+        other_inputs = {**self.INPUTS, "password": "fake-other", **other_tunnel}
+        other = self._create(other_inputs)
         if shared:
-            self._sharing(other, {**self.INPUTS, "password": "fake-other"})
+            self._sharing(other, other_inputs)
         target = int(self._reference(other))
         rows = IntegrationManager.source("postgresql").credentials
         before = rows.get(self.team.pk, target).sensitive_config
+        # The settings form resubmits every field except the secrets, which the API never returns.
+        form_inputs = {key: value for key, value in self.INPUTS.items() if key != "password"}
 
-        response = self._patch(source, {**self.INPUTS, CREDENTIALS_REFERENCE_INPUT_KEY: target})
+        response = self._patch(source, {**form_inputs, CREDENTIALS_REFERENCE_INPUT_KEY: target})
 
         assert response.status_code == status.HTTP_200_OK, response.json()
         assert self._reference(source) == str(target)

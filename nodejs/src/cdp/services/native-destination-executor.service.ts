@@ -24,6 +24,7 @@ import {
     readFetchResponseText,
 } from '../utils/cdp-fetch'
 import { createInvocationResult } from '../utils/invocation-utils'
+import { OrganizationAdmission } from './organization-admission'
 
 const nativeDestinationExecutionDuration = new Histogram({
     name: 'cdp_native_execution_duration_ms',
@@ -60,11 +61,18 @@ const convertFetchResponse = (response: FetchResponse, text: string): Response =
  */
 
 export class NativeDestinationExecutorService {
-    constructor(private serverConfig: CdpFetchConfig) {}
+    constructor(
+        private serverConfig: CdpFetchConfig,
+        private organizationAdmission?: OrganizationAdmission
+    ) {}
 
     public async execute(
         invocation: CyclotronJobInvocationHogFunction
     ): Promise<CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>> {
+        const canceled = this.organizationAdmission?.canceledRun(invocation)
+        if (canceled) {
+            return canceled
+        }
         const result = createInvocationResult<CyclotronJobInvocationHogFunction>(invocation)
         // Debug logs dump the resolved inputs and request options, which carry integration secrets and
         // credential headers. The logs reach the test API response and stored function logs.

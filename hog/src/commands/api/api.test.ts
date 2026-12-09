@@ -339,6 +339,22 @@ describe('hog api', () => {
         }
     )
 
+    test('a rejected key from the environment points at the variable, not at a new login', async () => {
+        const library = fakeLibrary(['*'], {
+            callResult: { ok: false, error: { code: 'api_error', message: 'Invalid personal API key', status: 401 } },
+        })
+
+        const result = await runHog(['api', 'call', 'insight-create', '{}'], {
+            env: TEST_CREDENTIALS,
+            apiTools: library,
+        })
+
+        expect(result.error()).toMatchObject({
+            code: 'http_401',
+            hint: 'Check that HOG_PERSONAL_API_KEY holds a valid personal API key.',
+        })
+    })
+
     test.each([
         ['a tool it has never heard of', [], 'unknown_tool', 'If the tool is new, update hog to the latest version'],
         [

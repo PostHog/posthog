@@ -12,7 +12,7 @@ import fs from 'fs/promises'
 import { LRUCache } from 'lru-cache'
 import { Counter } from 'prom-client'
 
-import { EncryptionCodec } from '~/common/temporal/codec'
+import { EncryptionCodec, generatePayloadEncoder } from '~/common/temporal/codec'
 import { isCloud, isDevEnv } from '~/common/utils/env-utils'
 import { parseJSON } from '~/common/utils/json-parse'
 import { logger } from '~/common/utils/logger'
@@ -20,6 +20,8 @@ import { logger } from '~/common/utils/logger'
 import { RawKafkaEvent } from '../../types'
 import { AIObservabilityConfig } from '../config'
 import { EvaluationTarget, EvaluationTargetConfig, ResolvedSettleConfig } from '../types'
+
+generatePayloadEncoder()
 
 export type TemporalServiceConfig = Pick<
     AIObservabilityConfig,
