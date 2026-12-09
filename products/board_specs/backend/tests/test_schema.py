@@ -35,9 +35,15 @@ class TestBoardSchemaUpgrade(SimpleTestCase):
 
 
 class TestBoardDescriptionLimit(SimpleTestCase):
-    @parameterized.expand([(MAX_BOARD_DESCRIPTION_LENGTH, False), (MAX_BOARD_DESCRIPTION_LENGTH + 1, True)])
-    def test_a_save_refuses_a_description_over_the_limit(self, length: int, refused: bool) -> None:
-        spec: dict[str, Any] = {"version": CURRENT_SCHEMA_VERSION, "description": "x" * length, "tabs": []}
+    @parameterized.expand(
+        [
+            ("at_limit", "x" * MAX_BOARD_DESCRIPTION_LENGTH, False),
+            ("over_limit", "x" * (MAX_BOARD_DESCRIPTION_LENGTH + 1), True),
+            ("not_text", ["x" * (MAX_BOARD_DESCRIPTION_LENGTH + 1)], True),
+        ]
+    )
+    def test_a_save_refuses_a_description_over_the_limit(self, _name: str, description: Any, refused: bool) -> None:
+        spec: dict[str, Any] = {"version": CURRENT_SCHEMA_VERSION, "description": description, "tabs": []}
 
         if refused:
             with self.assertRaises(BoardSpecInvalid):

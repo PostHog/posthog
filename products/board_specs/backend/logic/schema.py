@@ -93,7 +93,9 @@ def check_size(spec: dict[str, Any]) -> None:
 
 def check_description(spec: dict[str, Any]) -> None:
     description = spec.get("description")
-    if isinstance(description, str) and len(description) > MAX_BOARD_DESCRIPTION_LENGTH:
+    if description is not None and not isinstance(description, str):
+        raise BoardSpecInvalid("The board description must be text.")
+    if description is not None and len(description) > MAX_BOARD_DESCRIPTION_LENGTH:
         raise BoardSpecInvalid(
             f"The board description is {len(description)} characters. The limit is {MAX_BOARD_DESCRIPTION_LENGTH}."
         )

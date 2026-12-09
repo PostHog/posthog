@@ -165,7 +165,9 @@ function QueryField({
             {text === null ? (
                 <Field>
                     <FieldLabel>Insight query</FieldLabel>
-                    <pre className="ChartEditor__query-json">{JSON.stringify(query.query, null, 2)}</pre>
+                    <pre className="ChartEditor__query-json ph-replay-block ph-no-capture">
+                        {JSON.stringify(query.query, null, 2)}
+                    </pre>
                     <FieldDescription>Edit this query in the insight it came from.</FieldDescription>
                 </Field>
             ) : (
@@ -228,6 +230,7 @@ function QueryField({
                     id={`${id}-legend`}
                     size="sm"
                     value={target.legend}
+                    maxLength={1000}
                     placeholder="Name from the query"
                     disabledReason={disabledReason}
                     data-attr="dashboard-v2-chart-editor-query-legend"
