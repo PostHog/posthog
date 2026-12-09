@@ -395,6 +395,15 @@ function unsupportedQuery(query: Json, display: unknown): string | undefined {
     if (source?.kind === 'TrendsQuery' && typeof display === 'string' && own(UNFRAMED_TRENDS_DISPLAYS, display)) {
         return UNFRAMED_TRENDS_DISPLAYS[display]
     }
+    const breakdowns = source?.breakdownFilter?.breakdowns
+    if (
+        display === 'WorldMap' &&
+        Array.isArray(breakdowns) &&
+        breakdowns.length >= 2 &&
+        breakdowns.some((b: Json) => String(b?.property).startsWith('$geoip_subdivision_1_'))
+    ) {
+        return 'region maps'
+    }
     // The query batch endpoint runs queries on ClickHouse only, and refuses a target longer than `MAX_QUERY_TEXT`.
     if (
         [query, source].some(
@@ -431,6 +440,15 @@ function resolveRef(node: Json, definitions: QuerySchemaDefinitions): Json {
     return resolved
 }
 
+// A branch can itself be a union, such as `AnyPropertyFilter` beside a nested group in a property group's items.
+function flattenUnion(union: Json[], definitions: QuerySchemaDefinitions): Json[] {
+    return union.flatMap((branch: Json) => {
+        const resolved = resolveRef(branch, definitions)
+        const nested = resolved?.anyOf ?? resolved?.oneOf
+        return Array.isArray(nested) ? flattenUnion(nested, definitions) : [resolved]
+    })
+}
+
 /** The one schema branch that describes this value, or undefined when it can't be told apart. */
 function schemaFor(value: Json, node: Json, definitions: QuerySchemaDefinitions): Json {
     const resolved = resolveRef(node, definitions)
@@ -438,9 +456,9 @@ function schemaFor(value: Json, node: Json, definitions: QuerySchemaDefinitions)
     if (!Array.isArray(union)) {
         return resolved
     }
-    const branches = union
-        .map((branch: Json) => resolveRef(branch, definitions))
-        .filter((branch: Json) => branch?.type === 'object' && branch.properties)
+    const branches = flattenUnion(union, definitions).filter(
+        (branch: Json) => branch?.type === 'object' && branch.properties
+    )
     const byKind = branches.filter((branch: Json) => branch.properties.kind?.const === value?.kind)
     if (byKind.length === 1) {
         return byKind[0]

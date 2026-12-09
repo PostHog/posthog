@@ -342,7 +342,25 @@ describe('importPostHog', () => {
         expect(report.tiles[0].title).toBe(title)
     })
 
+    it('keeps a region map as a note, since boards only draw countries', () => {
+        const query: any = trends('WorldMap')
+        query.source.breakdownFilter = {
+            breakdowns: [{ property: '$geoip_country_code' }, { property: '$geoip_subdivision_1_code' }],
+        }
+        const { report: converting } = importPostHog({ tiles: [insightTile('Regions', query)] }, [])
+        expect(converting.tiles[0].status).toBe('unsupported')
+    })
+
     it('drops fields the query schema no longer has, so the query still runs', () => {
+        const groupedProperties = {
+            type: 'AND',
+            values: [
+                {
+                    type: 'OR',
+                    values: [{ type: 'event', key: '$browser', operator: 'exact', value: ['Chrome'] }],
+                },
+            ],
+        }
         const saved = {
             kind: 'InsightVizNode',
             full: null,
@@ -350,6 +368,7 @@ describe('importPostHog', () => {
                 kind: 'TrendsQuery',
                 series: [{ kind: 'EventsNode', event: 'signed_up', math: null, removedField: 1 }],
                 trendsFilter: { display: 'ActionsLineGraph', showGridLines: false, showLegend: false },
+                properties: groupedProperties,
             },
         }
         const { dashboard: converted, report: converting } = importPostHog(
@@ -365,6 +384,7 @@ describe('importPostHog', () => {
                 kind: 'TrendsQuery',
                 series: [{ kind: 'EventsNode', event: 'signed_up', math: null }],
                 trendsFilter: { display: 'ActionsLineGraph', showLegend: false },
+                properties: groupedProperties,
             },
         })
         expect(tile.panel.config.viz).toEqual({ type: 'line', options: { showGrid: false } })
