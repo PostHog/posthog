@@ -41,6 +41,7 @@ from products.replay_vision.backend.observation_requests import (
     complete_settled_requests,
     recording_viewer_access,
     request_progress,
+    request_progress_many,
     start_waiting_requests,
     unanswered_reasons,
 )
@@ -583,6 +584,38 @@ class TestCompleteSettledRequests(APIBaseTest):
         assert first.completed_at is not None
         assert second.completed_at is None
         assert cache.get(_SWEEP_CURSOR_KEY) == (first.created_at.isoformat(), str(first.id))
+
+    @patch("products.replay_vision.backend.observation_requests._SWEEP_PAGE_MAX_SESSIONS", 2)
+    @patch("products.replay_vision.backend.observation_requests.produce_internal_event")
+    def test_a_page_names_no_more_sessions_than_its_budget(self, _produce: MagicMock) -> None:
+        for n in range(3):
+            self._request({f"s{n}a": "skipped_quota", f"s{n}b": "skipped_quota"})
+
+        with patch(
+            "products.replay_vision.backend.observation_requests.request_progress_many", wraps=request_progress_many
+        ) as progress:
+            assert complete_settled_requests() == 3
+
+        assert [sum(len(r.session_ids) for r in call.args[0]) for call in progress.call_args_list] == [2, 2, 2]
+
+    @patch("products.replay_vision.backend.observation_requests._SWEEP_PAGE_SIZE", 1)
+    @patch("products.replay_vision.backend.observation_requests.produce_internal_event")
+    def test_a_page_canceled_on_two_ticks_running_is_skipped(self, _produce: MagicMock) -> None:
+        stuck = self._request({"s1": "skipped_quota"})
+        behind = self._request({"s2": "skipped_quota"})
+
+        def cancel_stuck_page(requests: Any, **kwargs: Any) -> Any:
+            if requests[0].id == stuck.id:
+                raise OperationalError("statement failed") from psycopg.errors.QueryCanceled()
+            return request_progress_many(requests, **kwargs)
+
+        with patch(
+            "products.replay_vision.backend.observation_requests.request_progress_many", side_effect=cancel_stuck_page
+        ):
+            assert [complete_settled_requests() for _ in range(3)] == [0, 0, 1]
+
+        behind.refresh_from_db()
+        assert behind.completed_at is not None
 
     @patch("products.replay_vision.backend.observation_requests._SWEEP_PAGE_SIZE", 1)
     @patch("products.replay_vision.backend.observation_requests.produce_internal_event")

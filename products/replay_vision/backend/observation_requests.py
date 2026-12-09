@@ -66,6 +66,8 @@ COMPLETED_EVENT = "$replay_vision_request_completed"
 
 
 _SWEEP_PAGE_SIZE = 500
+# Requests carry up to 200 sessions each, and a page's progress read names every one of them in one statement.
+_SWEEP_PAGE_MAX_SESSIONS = 5_000
 
 # The longest a request waits for its sessions to end before scanning what has been recorded so far.
 MAX_SESSION_END_WAIT = timedelta(hours=6)
@@ -89,6 +91,7 @@ _DELIVERY_TIMEOUT_SECONDS = 10
 # The completion sweep stops this long before the query budget ends, so its last page can flush and stamp.
 _STAMP_HEADROOM_SECONDS = _DELIVERY_TIMEOUT_SECONDS + 5
 _SWEEP_CURSOR_KEY = "replay_vision:completion_sweep_cursor"
+_SWEEP_CANCELED_PAGE_KEY = "replay_vision:completion_sweep_canceled_page"
 _WRITER = "default"
 _SWEEP_CURSOR_TTL_SECONDS = 60 * 60
 
@@ -522,14 +525,16 @@ def complete_settled_requests(
     cursor = start
     wrapped = start is None
     completed = 0
+    page: list[ReplayObservationRequest] = []
     try:
         while time.monotonic() < deadline:
+            page = []
             page_qs = open_requests
             if cursor is not None:
                 page_qs = page_qs.filter(_after(cursor))
             if wrapped and start is not None:
                 page_qs = page_qs.exclude(_after(start))
-            page = list(page_qs[:_SWEEP_PAGE_SIZE])
+            page = _within_session_budget(list(page_qs[:_SWEEP_PAGE_SIZE]))
             if not page:
                 if wrapped:
                     _store_sweep_cursor(None)
@@ -549,8 +554,32 @@ def complete_settled_requests(
         if not is_query_canceled(err):
             raise
         logger.warning("replay_vision.observation_request.completion_sweep_canceled", completed=completed)
+        if page and _canceled_on_last_tick_too(page[0].id):
+            # A page canceled twice running would hold the cursor forever, so skip it until the sweep wraps around.
+            logger.warning("replay_vision.observation_request.completion_sweep_skipped_page", size=len(page))
+            cursor = (page[-1].created_at, page[-1].id)
     _store_sweep_cursor(cursor)
     return completed
+
+
+def _within_session_budget(requests: list[ReplayObservationRequest]) -> list[ReplayObservationRequest]:
+    sessions = 0
+    for index, request in enumerate(requests):
+        sessions += len(request.session_ids)
+        if sessions > _SWEEP_PAGE_MAX_SESSIONS and index > 0:
+            return requests[:index]
+    return requests
+
+
+def _canceled_on_last_tick_too(first_request_id: Any) -> bool:
+    try:
+        if cache.get(_SWEEP_CANCELED_PAGE_KEY) == str(first_request_id):
+            cache.delete(_SWEEP_CANCELED_PAGE_KEY)
+            return True
+        cache.set(_SWEEP_CANCELED_PAGE_KEY, str(first_request_id), timeout=_SWEEP_CURSOR_TTL_SECONDS)
+    except Exception:
+        logger.warning("replay_vision.observation_request.sweep_cursor_unavailable", exc_info=True)
+    return False
 
 
 def _after(cursor: tuple[datetime, Any]) -> Q:
