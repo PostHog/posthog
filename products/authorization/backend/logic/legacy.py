@@ -111,6 +111,22 @@ def permissions(resource: Resource, subject: Subject | None, context: Context | 
     return frozenset(action for action, allowed in zip(actions, results, strict=True) if allowed)
 
 
+def check_any_object(resource: Resource, action: Action, subject: Subject | None) -> bool:
+    if resource.id is not None or resource.project_id is None or resource.type in MEMBERSHIP_LEVELS:
+        raise ValueError("An object rule check needs an object type and its project_id, without an id.")
+    level = RESOURCE_LEVELS.get(action)
+    if level is None or action == Action.MANAGE_ACCESS:
+        raise ValueError(f"{action} does not apply to object rules.")
+    session = current() or Session()
+    principal = _principal(session, subject)
+    if principal is None:
+        return False
+    access = _access(session, principal, resource.project_id)
+    if access is None:
+        return False
+    return access.has_any_specific_access_for_resource(_scope(resource.type), required_level=level)
+
+
 def property_access_levels(
     session: Session, project_id: int, subject: Subject | None
 ) -> dict[str, PropertyAccessLevel] | None:

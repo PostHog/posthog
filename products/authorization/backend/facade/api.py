@@ -99,6 +99,21 @@ def check(
     return legacy.check(requests, context)
 
 
+def check_any_object(
+    *,
+    resource: contracts.Resource,
+    action: Action,
+    subject: contracts.Subject | None = None,
+) -> bool:
+    """Return whether an object rule lets the subject take the action on at least one object of the resource's type.
+
+    `resource` names a type and its `project_id`, without an `id`. Any role or member rule on an object counts,
+    before the rules on that object resolve against each other. An org admin always passes. A list endpoint admits a
+    user this way when the type itself denies them, so ask this to match who such a list lets in.
+    """
+    return legacy.check_any_object(resource, action, subject)
+
+
 def permissions(
     *,
     resource: contracts.Resource,

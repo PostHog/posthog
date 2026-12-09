@@ -1,11 +1,8 @@
 from django.db.models import QuerySet, TextField
 from django.db.models.functions import Cast
 
-from posthog.models.team.team import Team
-from posthog.models.user import User
 from posthog.permissions import filter_visible_project_objects
 
-from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import ObjectIds, Resource, Subject
 from products.authorization.backend.facade.enums import Action, ResourceType
@@ -39,15 +36,8 @@ def readable_flag_item_ids(*, team_id: int, user_id: int) -> QuerySet | None:
     # role or member rule. It refuses anyone else before it applies the creator exemption.
     resource = Resource(type=ResourceType.FEATURE_FLAG, project_id=team_id)
     subject = Subject(user_id=user_id)
-    team = Team.objects.filter(pk=team_id).first()
-    user = User.objects.filter(pk=user_id).first()
-    if (
-        team is not None
-        and user is not None
-        and (
-            authorization.check(resource=resource, action=Action.VIEW, subject=subject)
-            or UserAccessControl(user=user, team=team).has_any_specific_access_for_resource("feature_flag", "viewer")
-        )
+    if authorization.check(resource=resource, action=Action.VIEW, subject=subject) or authorization.check_any_object(
+        resource=resource, action=Action.VIEW, subject=subject
     ):
         flags = filter_visible_project_objects(flags, team_id=team_id, include_all_if_admin=True, user_id=user_id)
     else:

@@ -168,6 +168,53 @@ class TestCheckMatchesCurrentRules(BaseTest):
 
     @parameterized.expand(
         [
+            ("no_rules", OrganizationMembership.Level.MEMBER, []),
+            ("resource_none", OrganizationMembership.Level.MEMBER, ["resource_none"]),
+            ("member_viewer_on_object", OrganizationMembership.Level.MEMBER, ["resource_none", "member_viewer"]),
+            ("member_none_on_object", OrganizationMembership.Level.MEMBER, ["resource_none", "member_none"]),
+            (
+                "role_viewer_and_member_none_on_object",
+                OrganizationMembership.Level.MEMBER,
+                ["resource_none", "role_viewer", "member_none"],
+            ),
+            ("org_admin", OrganizationMembership.Level.ADMIN, ["resource_none"]),
+        ]
+    )
+    def test_any_object_check_matches_v1(
+        self, _name: str, level: OrganizationMembership.Level, rules: list[str]
+    ) -> None:
+        self.organization_membership.level = level
+        self.organization_membership.save()
+        dashboard_id = str(self.dashboard.id)
+        if "resource_none" in rules:
+            self._rule("dashboard", "none")
+        if "member_viewer" in rules:
+            self._rule("dashboard", "viewer", dashboard_id, member=True)
+        if "member_none" in rules:
+            self._rule("dashboard", "none", dashboard_id, member=True)
+        if "role_viewer" in rules:
+            role_id = create_role(organization_id=self.organization.id, name="Viewers")
+            add_role_member(role_id=role_id, user_id=self.user.id)
+            create_access_control(
+                team_id=self.team.id,
+                resource="dashboard",
+                resource_id=dashboard_id,
+                access_level="viewer",
+                role_id=role_id,
+            )
+
+        result = authorization.check_any_object(
+            resource=Resource(type=ResourceType.DASHBOARD, project_id=self.team.id),
+            action=Action.VIEW,
+            subject=Subject(user_id=self.user.id),
+        )
+
+        assert result == UserAccessControl(self.user, self.team).has_any_specific_access_for_resource(
+            "dashboard", "viewer"
+        )
+
+    @parameterized.expand(
+        [
             ("denied", True, "none", None, False, False),
             ("read_only", True, "read", None, True, False),
             ("member_override", True, "none", "read_write", True, True),
