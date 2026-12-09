@@ -2116,8 +2116,10 @@ class TestWarmTaskResumeSandbox(APIBaseTest):
         assert warm_run.state["resume_from_import_run"] is True
         assert "imported_from" not in warm_run.state
 
-    @parameterized.expand(["release", None])
-    def test_warms_and_activates_a_successor_for_the_latest_terminal_run(self, base_branch):
+    @parameterized.expand([("release", False), (None, False), ("release", True)])
+    def test_warms_and_activates_a_successor_for_the_latest_terminal_run(
+        self, base_branch, source_became_another_users
+    ):
         task = Task.objects.create(
             team=self.team,
             title="",
@@ -2170,8 +2172,13 @@ class TestWarmTaskResumeSandbox(APIBaseTest):
         assert warm_run.state["pr_authorship_mode"] == "bot"
         execute_workflow.assert_called_once()
         assert execute_workflow.call_args.kwargs.get("create_pr", True) is True
+        if source_became_another_users:
+            TaskRun.update_state_atomic(terminal.id, updates={"sole_sandbox_user_id": self.user.id + 1})
 
-        with patch(f"{FACADE}.signal_task_run_user_message", return_value=True) as signal:
+        with (
+            patch(f"{FACADE}.signal_task_run_user_message", return_value=True) as signal,
+            patch(f"{FACADE}._trigger_task_processing_workflow", return_value=None),
+        ):
             result = facade.run_task(
                 task.id,
                 self.team.id,
@@ -2188,6 +2195,11 @@ class TestWarmTaskResumeSandbox(APIBaseTest):
             )
 
         assert result is not None and result.error is None
+        if source_became_another_users:
+            signal.assert_not_called()
+            assert result.run_id != warm_run.id
+            assert "resume_from_run_id" not in TaskRun.objects.get(id=result.run_id).state
+            return
         assert result.run_id == warm_run.id
         assert task.runs.count() == 2
         signal.assert_called_once()
@@ -2336,20 +2348,45 @@ class TestWarmTaskResumeSandbox(APIBaseTest):
         # The replacement resumes from the original terminal run, not from the successor handed back.
         assert TaskRun.objects.get(id=second.run_id).state["resume_from_run_id"] == str(terminal.id)
 
-    def test_does_not_warm_an_agent_resume_source(self):
+    @parameterized.expand(
+        [
+            ("an_agent_run", lambda user: {"run_source": "agent"}, False),
+            ("a_run_in_another_users_sandbox", lambda user: {"sole_sandbox_user_id": user.id + 1}, False),
+            ("a_run_in_the_users_own_sandbox", lambda user: {"sole_sandbox_user_id": user.id}, True),
+            (
+                "a_run_in_the_users_own_sandbox_on_a_task_nobody_owns",
+                lambda user: {"sole_sandbox_user_id": user.id},
+                True,
+                False,
+            ),
+        ]
+    )
+    def test_warms_a_resume_source_only_when_its_state_allows(
+        self, _name, source_state, warmed, created_by_the_user=True
+    ):
         task = Task.objects.create(
             team=self.team,
             title="",
             description="",
             origin_product=Task.OriginProduct.POSTHOG_AI,
-            created_by=self.user,
+            created_by=self.user if created_by_the_user else None,
         )
         terminal = self._terminal_run(task)
-        terminal.state = {**terminal.state, "run_source": "agent"}
+        terminal.state = {
+            **terminal.state,
+            "interaction_origin": "slack",
+            "snapshot_external_id": "snapshot-1",
+            "snapshot_mount_path": DEFAULT_SANDBOX_WORKING_DIR,
+            **source_state(self.user),
+        }
         terminal.save(update_fields=["state"])
 
-        assert self._warm_resume(task, terminal) is None
-        assert task.runs.count() == 1
+        warm = self._warm_resume(task, terminal)
+
+        assert (warm is not None) is warmed
+        assert task.runs.count() == (2 if warmed else 1)
+        if warm is not None:
+            assert TaskRun.objects.get(id=warm.run_id).state["snapshot_external_id"] == "snapshot-1"
 
     def test_does_not_warm_from_a_source_the_task_has_moved_past(self):
         # The relaxation above must not become a wildcard: a terminal run that is not a released

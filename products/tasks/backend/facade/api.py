@@ -10619,6 +10619,8 @@ def warm_task_resume_sandbox(
         # reject this resume source with TaskOwnershipChangedError. Skip warming; the cold resume path
         # reports the friendly error when the person submits.
         return None
+    if sandbox_recorded_for_another_user(previous_run.state, user_id):
+        return None
     latest_run = task.latest_run
     latest_state = (latest_run.state or {}) if latest_run is not None else {}
     latest_is_expected_source = latest_run is not None and latest_run.id == previous_run.id
@@ -10896,6 +10898,7 @@ def run_task(
     previous_run: TaskRun | None = None
     previous_state = None
     previous_is_import_run = False
+    resumes_another_users_session = False
     if resume_from_run_id:
         previous_run = task.runs.filter(id=resume_from_run_id).first()
         if previous_run is None:
@@ -10911,6 +10914,7 @@ def run_task(
                 )
             )
         previous_state = parse_run_state(previous_run.state)
+        resumes_another_users_session = sandbox_recorded_for_another_user(previous_run.state, user_id)
         if previous_state.run_source == RunSource.AGENT:
             run_source = RunSource.AGENT
         previous_branch = previous_state.pr_base_branch
@@ -11015,6 +11019,7 @@ def run_task(
         or scheduled_at is not None
         or run_source == RunSource.AGENT
         or validated_data.get("client_platform") == "mobile"
+        or resumes_another_users_session
         else _idling_warm_run_for_task(task, posthog_mcp_scopes)
     )
     # A warm sandbox was started before the plan choice, so it holds no run-scoped subscription token.
@@ -11190,9 +11195,9 @@ def run_task(
             extra_state[PRIOR_RUN_SUMMARY_STATE_KEY] = previous_run.task_summary
         if previous_run.task_tags:
             extra_state[PRIOR_RUN_TAGS_STATE_KEY] = previous_run.task_tags
-        if not is_pi_task:
+        if not is_pi_task and not resumes_another_users_session:
             extra_state["resume_from_run_id"] = str(resume_from_run_id)
-            extra_state.update(prev_state.resume_snapshot_carry_state(user_id=task.created_by_id))
+            extra_state.update(prev_state.resume_snapshot_carry_state(user_id=user_id))
             if previous_is_import_run:
                 extra_state["resume_from_import_run"] = True
 
@@ -11443,7 +11448,7 @@ def run_task(
                 scheduled_at=scheduled_at,
                 _trial_admission=trial_admission,
             )
-            if is_pi_task and resume_from_run_id:
+            if is_pi_task and resume_from_run_id and not resumes_another_users_session:
                 assert previous_run is not None
                 _attach_pi_resume_session(task_run, previous_run)
             if report_id_for_slot_check is not None:

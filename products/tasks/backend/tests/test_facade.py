@@ -53,6 +53,7 @@ from products.tasks.backend.models import (
     SandboxSession,
     Task,
     TaskRun,
+    TaskSession,
     TaskWorkflowDispatch,
 )
 from products.tasks.backend.prompts import WIZARD_HEAD_BRANCH_PLACEHOLDER, build_wizard_pr_agent_prompt
@@ -1630,6 +1631,54 @@ class TestFacadeReadsAndMappers(TestCase):
             self.assertNotIn("snapshot_external_id", new_run.state)
             self.assertNotIn("snapshot_kind", new_run.state)
             self.assertNotIn("snapshot_mount_path", new_run.state)
+
+    @parameterized.expand(
+        [
+            ("its_sandbox_user", Task.Runtime.ACP, 0, True),
+            ("another_user", Task.Runtime.ACP, 1, False),
+            ("its_sandbox_user_on_pi", Task.Runtime.PI, 0, True),
+            ("another_user_on_pi", Task.Runtime.PI, 1, False),
+            ("its_sandbox_user_who_did_not_create_the_task", Task.Runtime.ACP, 0, True, False),
+        ]
+    )
+    def test_run_task_resumes_a_slack_session_only_for_its_sandbox_user(
+        self,
+        _name: str,
+        runtime: Task.Runtime,
+        sandbox_user_offset: int,
+        session_resumed: bool,
+        created_by_the_user: bool = True,
+    ):
+        task = self._make_task(runtime=runtime, created_by=self.user if created_by_the_user else None)
+        previous_run = TaskRun.objects.create(
+            task=task,
+            team=self.team,
+            status=TaskRun.Status.COMPLETED,
+            active_task_session=TaskSession.create_for_task(task),
+            state={
+                "interaction_origin": "slack",
+                "sole_sandbox_user_id": self.user.id + sandbox_user_offset,
+                "snapshot_external_id": "im-dir",
+                "snapshot_kind": "directory",
+                "snapshot_mount_path": "/tmp/workspace",
+            },
+        )
+
+        with patch("products.tasks.backend.facade.api._trigger_task_processing_workflow", return_value=None):
+            result = facade.run_task(
+                task.id,
+                self.team.id,
+                self.user.id,
+                validated_data={"mode": "interactive", "resume_from_run_id": str(previous_run.id)},
+            )
+
+        assert result is not None and result.error is None
+        new_run = task.runs.exclude(id=previous_run.id).get()
+        if runtime == Task.Runtime.PI:
+            assert (new_run.active_task_session_id == previous_run.active_task_session_id) is session_resumed
+        else:
+            assert (new_run.state.get("resume_from_run_id") == str(previous_run.id)) is session_resumed
+            assert (new_run.state.get("snapshot_external_id") == "im-dir") is session_resumed
 
     def test_run_task_pi_resume_carries_the_prior_summary(self):
         task = self._make_task(runtime=Task.Runtime.PI)
