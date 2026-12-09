@@ -178,16 +178,19 @@ def _watch_connections(adapter: HTTPAdapter) -> None:
 
 def _trim_response_headers(adapter: HTTPAdapter) -> None:
     """Drop the headers requests parses while it builds the response, before any size check runs: every
-    Set-Cookie, and every Content-Type after the first, which requests joins and parses for a charset. A
-    document fetch needs no cookies and decodes the raw bytes itself, and parsing many large headers takes far
-    more memory than the headers themselves."""
+    Set-Cookie, and repeated Content-Type values, which requests joins and parses for a charset. A document
+    fetch needs no cookies and decodes the raw bytes itself, and parsing many large headers takes far more memory
+    than the headers themselves. Repeats that disagree leave no Content-Type, so a caller that requires a media
+    type refuses the response."""
     build_response = adapter.build_response
 
     def build_trimmed_response(req: requests.PreparedRequest, resp: Any) -> requests.Response:
         resp.headers.discard("Set-Cookie")
         content_types = resp.headers.getlist("Content-Type")
         if len(content_types) > 1:
-            resp.headers["Content-Type"] = content_types[0]
+            resp.headers.discard("Content-Type")
+            if len(set(content_types)) == 1:
+                resp.headers["Content-Type"] = content_types[0]
         # requests reads cookies from the http.client message, not from urllib3's copy of the headers.
         original = getattr(resp, "_original_response", None)
         if original is not None:
