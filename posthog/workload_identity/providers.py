@@ -532,8 +532,10 @@ CUSTOM_OIDC = WorkloadProvider(
     subject_claim=_CUSTOM_SUBJECT_CLAIM,
     subject_name_claim=_CUSTOM_SUBJECT_CLAIM,
     condition_claims=(),
-    recorded_claims=(WorkloadClaim(name="sub", label="Subject"),),
-    actor_label_template="{sub}",
+    # Nothing from the token is recorded, because its subject can be an email address. The exchange names the
+    # policy as the workload instead.
+    recorded_claims=(),
+    actor_label_template="",
     run_url_template=None,
     docs_url="https://posthog.com/docs/api/oidc",
     free_condition_claims=True,

@@ -61,6 +61,7 @@ from posthog.workload_identity.custom_issuer import (
     custom_issuer_names_subject,
     custom_issuer_provider_for,
     custom_issuer_rollout_reaches,
+    custom_issuer_still_publishes,
 )
 from posthog.workload_identity.providers import (
     MIN_RSA_KEY_BITS,
@@ -251,7 +252,8 @@ def _issuer_not_allowed(issuer: str) -> WorkloadExchangeError:
         WorkloadExchangeErrorCode.ISSUER_NOT_ALLOWED,
         f"PostHog doesn't trust OIDC tokens from issuer {issuer!r}. Only the supported providers, and custom "
         "issuers that a policy in this project trusts, are trusted. A custom issuer's token must be signed by one "
-        "of the keys the issuer publishes.",
+        f"of the keys the issuer publishes, have the audience {workload_site_url()}, be unexpired, and name a "
+        "subject a policy trusts.",
         details={"issuer": issuer[:255], "supported_providers": supported},
     )
 
@@ -377,32 +379,9 @@ def _signing_key(provider: WorkloadProvider, subject_token: str) -> PyJWK:
     return key
 
 
-def _signed_subject_is_named(team: Team, provider: WorkloadProvider, subject_token: str) -> bool:
-    """Whether a policy in the project names the subject of a custom issuer token whose signature checks out,
-    read without the claim checks that refused the token."""
-    try:
-        key = _signing_key(provider, subject_token)
-        claims = jwt.decode(
-            subject_token,
-            key=key,
-            algorithms=[key.algorithm_name],
-            options={"verify_exp": False, "verify_aud": False, "verify_iat": False, "verify_nbf": False},
-        )
-    except (WorkloadExchangeError, jwt.PyJWTError):
-        return False
-    subject = _claim_string(claims.get("sub"))
-    return subject is not None and custom_issuer_names_subject(team, provider.issuer, subject)
-
-
 def _verify_subject_token(subject_token: str, provider: WorkloadProvider) -> tuple[VerifiedWorkload, int]:
     """Verify the OIDC token and return what it says about the workload and its expiry, or raise."""
-    is_custom = provider.key == WorkloadProviderKey.CUSTOM_OIDC
-    try:
-        key = _signing_key(provider, subject_token)
-    except WorkloadExchangeError:
-        if is_custom:
-            raise _issuer_not_allowed(provider.issuer)
-        raise
+    key = _signing_key(provider, subject_token)
     audience = workload_site_url()
     try:
         claims = jwt.decode(
@@ -426,9 +405,6 @@ def _verify_subject_token(subject_token: str, provider: WorkloadProvider) -> tup
         raise WorkloadExchangeError(WorkloadExchangeErrorCode.TOKEN_INVALID, f"The OIDC token has no {e.claim} claim.")
     except jwt.PyJWTError as e:
         logger.info("workload_token_exchange_rejected", provider=provider.key, error_type=type(e).__name__)
-        # PyJWT checks the signature before the claims, so the errors above all come from a signed token.
-        if is_custom:
-            raise _issuer_not_allowed(provider.issuer)
         raise WorkloadExchangeError(WorkloadExchangeErrorCode.TOKEN_INVALID, "The OIDC token could not be verified.")
 
     if normalize_issuer(str(claims.get("iss") or "")) != normalize_issuer(provider.issuer):
@@ -580,15 +556,9 @@ def exchange_workload_token(*, subject_token: str, subject_token_type: str, reso
     try:
         workload, oidc_expires_at = _verify_subject_token(subject_token, provider)
     except WorkloadExchangeError as error:
-        # An expired or wrong-audience token from a shared issuer would otherwise tell anyone holding one which
-        # projects trust the issuer.
-        team = project() if provider.key == WorkloadProviderKey.CUSTOM_OIDC else None
-        if (
-            team is not None
-            and provider.key == WorkloadProviderKey.CUSTOM_OIDC
-            and error.code != WorkloadExchangeErrorCode.ISSUER_NOT_ALLOWED
-            and not _signed_subject_is_named(team, provider, subject_token)
-        ):
+        # Every refused custom issuer token reads the same, so a caller holding an expired token, or one issued
+        # for another service, can't learn whether a policy in the project names its subject.
+        if provider.key == WorkloadProviderKey.CUSTOM_OIDC:
             raise _issuer_not_allowed(provider.issuer) from error
         raise
     team = project()
@@ -606,6 +576,12 @@ def exchange_workload_token(*, subject_token: str, subject_token_type: str, reso
             else custom_issuer_names_subject(team, provider.issuer, workload.subject)
         )
         if not known:
+            raise _issuer_not_allowed(provider.issuer)
+        # A save reads the issuer before it writes the policy, so a policy this exchange matched can be newer
+        # than the keys it verified with. The cache is read again so a key that save withdrew can't authorize it.
+        if policy is not None and not custom_issuer_still_publishes(
+            provider.issuer, _signing_key(provider, subject_token)._jwk_data
+        ):
             raise _issuer_not_allowed(provider.issuer)
     if team is None or policy is None:
         claims_sent = workload.claims_sent(provider)
@@ -654,6 +630,13 @@ def exchange_workload_token(*, subject_token: str, subject_token_type: str, reso
     if expires_at <= now:
         raise WorkloadExchangeError(WorkloadExchangeErrorCode.TOKEN_INVALID, "The OIDC token has expired.")
     site_url = _site_url()
+    # A custom issuer's subject can be an email address. Activity rows record the workload, and any project
+    # member can read them, while only admins can read the policy, so the rows name the policy instead.
+    subject, subject_name = (
+        (str(policy.pk), policy.name)
+        if provider.key == WorkloadProviderKey.CUSTOM_OIDC
+        else (workload.subject, workload.subject_name)
+    )
     payload: dict[str, Any] = {
         "iss": site_url,
         "aud": site_url,
@@ -667,8 +650,8 @@ def exchange_workload_token(*, subject_token: str, subject_token_type: str, reso
         "scope": " ".join(scopes),
         "workload": {
             "provider": provider.key,
-            "subject": workload.subject,
-            "subject_name": workload.subject_name,
+            "subject": subject,
+            "subject_name": subject_name,
             "claims": workload.recorded_claims,
         },
         "jti": str(uuid.uuid4()),

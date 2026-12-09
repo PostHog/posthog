@@ -491,7 +491,10 @@ def custom_issuer_provider_for(team: Team, issuer: str) -> WorkloadProvider | No
     issuer = normalize_issuer(issuer)
     if custom_issuer_url_error(issuer) is not None:
         return None
-    if not team.organization.is_feature_available(AvailableFeature.CUSTOM_OIDC_ISSUERS):
+    # A deactivated organization keeps its policies, and its workloads' tokens act as its owner, so they stop
+    # here. Only False is deactivated, the way permissions read it.
+    organization = team.organization
+    if organization.is_active is False or not organization.is_feature_available(AvailableFeature.CUSTOM_OIDC_ISSUERS):
         return None
     # Read before the policy lookup, and whether or not a policy trusts the issuer, so a trusted issuer does the
     # same database and cache work as an untrusted one.
@@ -506,6 +509,23 @@ def custom_issuer_provider_for(team: Team, issuer: str) -> WorkloadProvider | No
     if cached is None:
         EXCHANGE_WITHOUT_KEYS_COUNTER.labels(reason="not_read").inc()
         raise CustomIssuerError("PostHog hasn't read this issuer's signing keys yet.")
-    if not cached["jwks"]["keys"]:
+    jwks = cached["jwks"] if _key_url_allowed(cached["jwks_uri"]) else {"keys": []}
+    if not jwks["keys"]:
         EXCHANGE_WITHOUT_KEYS_COUNTER.labels(reason="no_keys").inc()
-    return custom_oidc_provider(issuer, cached["jwks_uri"], cached["jwks"])
+    return custom_oidc_provider(issuer, cached["jwks_uri"], jwks)
+
+
+def _key_url_allowed(jwks_uri: str) -> bool:
+    """Whether keys read from `jwks_uri` can still verify. A host added to the throwaway list after the read
+    stops its cached keys at once, rather than when the cache entry expires."""
+    # Deferred because `posthog.api.oauth` imports its views, which import the token exchange, which imports this
+    # module.
+    from posthog.api.oauth.cimd import is_throwaway_host  # noqa: PLC0415
+
+    return not is_throwaway_host(jwks_uri)
+
+
+def custom_issuer_still_publishes(issuer: str, key: dict) -> bool:
+    """Whether the issuer's cached keys, read now, still hold `key`."""
+    cached = _cached_issuer(normalize_issuer(issuer))
+    return cached is not None and _key_url_allowed(cached["jwks_uri"]) and key in cached["jwks"]["keys"]

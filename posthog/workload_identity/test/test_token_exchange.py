@@ -44,6 +44,7 @@ from posthog.tasks.tasks import refresh_workload_custom_issuers
 from posthog.test.authentication_checks import covers_authentication
 from posthog.token_bucket import Budget, TEST_reset_scripts
 from posthog.workload_identity import token_exchange
+from posthog.workload_identity.custom_issuer import _cached_issuer, _issuer_cache_key
 from posthog.workload_identity.grant_types import TOKEN_EXCHANGE_GRANT_TYPE
 from posthog.workload_identity.test.fixtures import (
     FAKE_WORKLOAD_ISSUER,
@@ -758,7 +759,7 @@ class TestCustomIssuerTokenExchange(APIBaseTest):
             },
         )
 
-    def test_a_trusted_custom_issuer_gets_a_token_that_names_its_subject(self) -> None:
+    def test_a_trusted_custom_issuer_gets_a_token_whose_activity_names_the_policy_not_the_subject(self) -> None:
         response = self._exchange(_custom_token())
         token = response.json()["access_token"]
         self.client.logout()
@@ -775,13 +776,15 @@ class TestCustomIssuerTokenExchange(APIBaseTest):
         self.keys_fetch.assert_not_called()
         assert created.status_code == status.HTTP_201_CREATED, created.json()
         entry = ActivityLog.objects.filter(scope="Annotation", item_id=str(created.json()["id"])).get()
-        assert entry.client == "workload:app:billing-sync"
+        assert entry.client == "workload:Billing sync"
         assert entry.detail is not None
         trigger_payload = entry.detail["trigger"]["payload"]
-        assert (trigger_payload["provider_name"], trigger_payload["actor_label"]) == (
+        assert (trigger_payload["provider_name"], trigger_payload["actor_label"], trigger_payload["claims"]) == (
             "Custom OIDC issuer",
-            "app:billing-sync",
+            "Billing sync",
+            {},
         )
+        assert "app:billing-sync" not in json.dumps(entry.detail)
 
     @parameterized.expand(
         [
@@ -809,14 +812,16 @@ class TestCustomIssuerTokenExchange(APIBaseTest):
                 "lives_longer_than_an_hour",
                 {},
                 {"iat": int(time.time()), "exp": int(time.time()) + 3601},
-                "workload_token_invalid",
+                "workload_issuer_not_allowed",
             ),
             (
                 "more_claims_than_posthog_reads",
                 {},
                 {f"https://acme.example.com/claim-{index}": "x" for index in range(100)},
-                "workload_token_invalid",
+                "workload_issuer_not_allowed",
             ),
+            ("organization_deactivated", {"organization_active": False}, {}, "workload_issuer_not_allowed"),
+            ("key_url_host_blocked_after_the_read", {"key_host_blocked": True}, {}, "workload_issuer_not_allowed"),
         ]
     )
     def test_exchange_refuses(
@@ -825,6 +830,16 @@ class TestCustomIssuerTokenExchange(APIBaseTest):
         if "plan" in setup:
             self.organization.available_product_features = setup["plan"]
             self.organization.save()
+        elif "organization_active" in setup:
+            self.organization.is_active = setup["organization_active"]
+            self.organization.save()
+        elif "key_host_blocked" in setup:
+            entry = _cached_issuer(_CUSTOM_ISSUER)
+            assert entry is not None
+            cache.set(_issuer_cache_key(_CUSTOM_ISSUER), {**entry, "jwks_uri": "https://keys.blocked.example/keys"})
+            blocked = patch("posthog.api.oauth.cimd.THROWAWAY_HOST_SUFFIXES", frozenset({"blocked.example"}))
+            blocked.start()
+            self.addCleanup(blocked.stop)
         elif "flag" in setup:
             self.flag_enabled = setup["flag"]
         elif setup.get("team") == "other":
@@ -840,6 +855,19 @@ class TestCustomIssuerTokenExchange(APIBaseTest):
         assert response.json()["error_code"] == error_code, response.json()
         if error_code == "workload_issuer_not_allowed":
             self.discovery.assert_not_called()
+
+    def test_a_key_a_save_withdrew_while_the_exchange_ran_cant_authorize_the_policy(self) -> None:
+        match_policy = token_exchange.find_matching_policy
+
+        def withdraw_keys_then_match(*args: Any) -> WorkloadTrustPolicy | None:
+            self.keys_fetch.return_value = ({"keys": []}, None)
+            refresh_workload_custom_issuers()
+            return match_policy(*args)
+
+        with patch.object(token_exchange, "find_matching_policy", side_effect=withdraw_keys_then_match):
+            response = self._exchange(_custom_token())
+
+        assert response.json()["error_code"] == "workload_issuer_not_allowed", response.json()
 
     def test_claims_too_long_to_match_a_condition_stay_out_of_the_policy_lookup(self) -> None:
         long_value = "v" * (CONDITION_VALUE_MAX_LENGTH + 1)
@@ -922,14 +950,14 @@ class TestCustomIssuerTokenExchange(APIBaseTest):
             (
                 "expired_named_subject",
                 {"exp": int(time.time()) - 600, "iat": int(time.time()) - 1200},
-                "workload_token_invalid",
+                "workload_issuer_not_allowed",
             ),
             (
                 "expired_unnamed_subject",
                 {"sub": "app:other", "exp": int(time.time()) - 600, "iat": int(time.time()) - 1200},
                 "workload_issuer_not_allowed",
             ),
-            ("wrong_audience_named_subject", {"aud": "https://elsewhere.example.com"}, "workload_audience_mismatch"),
+            ("wrong_audience_named_subject", {"aud": "https://elsewhere.example.com"}, "workload_issuer_not_allowed"),
             (
                 "wrong_audience_unnamed_subject",
                 {"sub": "app:other", "aud": "https://elsewhere.example.com"},
@@ -937,7 +965,7 @@ class TestCustomIssuerTokenExchange(APIBaseTest):
             ),
         ]
     )
-    def test_claim_errors_after_the_signature_name_the_problem_only_for_a_subject_a_policy_names(
+    def test_claim_errors_after_the_signature_read_like_an_untrusted_issuer_whatever_the_subject(
         self, _name: str, claim_overrides: dict[str, Any], error_code: str
     ) -> None:
         response = self._exchange(_custom_token(**claim_overrides))
