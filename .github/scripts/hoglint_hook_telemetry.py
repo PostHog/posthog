@@ -71,6 +71,10 @@ TELEMETRY_KEY_LENGTH = 64
 MAX_WARM_OUTCOME_BYTES = 1024
 WARM_TRIGGERS = ("post-checkout", "post-merge", "post-rewrite", "post-commit")
 WARM_WORD_STATUSES = ("timeout", "not_installed")
+# Bounds on the numbers in the outcome file, past which a value reads as None: a warm stops at its
+# 300 s deadline, a push waits at most a minute, and a warm marker lives 14 days.
+MAX_WARM_SECONDS = 3600
+MAX_WARM_AGE_SECONDS = 30 * 24 * 3600
 # compare's JSON says where each summary came from only in words: a stored summary that stood in for
 # the scan starts with STORED_SUMMARY, and a base scan that ran ends with BASE_SCAN_RAN.
 STORED_SUMMARY = "the stored summary "
@@ -229,23 +233,33 @@ class WarmOutcome:
         return data if isinstance(data, dict) else {}
 
     @staticmethod
-    def seconds(value: Any) -> int | None:
-        return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+    def bounded(value: Any, limit: int) -> int | None:
+        if isinstance(value, str):
+            value = int(value) if value.isascii() and value.isdigit() and len(value) <= 10 else None
+        if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= limit:
+            return value
+        return None
+
+    @staticmethod
+    def status(value: Any) -> str | None:
+        """An exit code 0 to 255 or a word the warm writes."""
+        if value in WARM_WORD_STATUSES:
+            return value
+        if isinstance(value, str) and WarmOutcome.bounded(value, 255) is not None:
+            return value
+        return None
 
     def properties(self) -> dict[str, Any]:
         data = self.read()
         trigger = data.get("trigger")
-        status = data.get("status")
-        if not (isinstance(status, str) and ((status.isdigit() and len(status) <= 3) or status in WARM_WORD_STATUSES)):
-            status = None
-        ended_at = self.seconds(data.get("ended_at"))
+        ended_at = self.bounded(data.get("ended_at"), int(time.time()))
         age = int(time.time()) - ended_at if ended_at is not None else None
         return {
             "warm_trigger": trigger if trigger in WARM_TRIGGERS else None,
-            "warm_status": status,
-            "warm_seconds": self.seconds(data.get("seconds")),
-            "warm_age_s": age if age is not None and age >= 0 else None,
-            "warm_waited_s": int(self.waited_s) if self.waited_s and self.waited_s.isdigit() else None,
+            "warm_status": self.status(data.get("status")),
+            "warm_seconds": self.bounded(data.get("seconds"), MAX_WARM_SECONDS),
+            "warm_age_s": age if age is not None and age <= MAX_WARM_AGE_SECONDS else None,
+            "warm_waited_s": self.bounded(self.waited_s, MAX_WARM_SECONDS),
         }
 
 

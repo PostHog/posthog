@@ -1,11 +1,13 @@
 #!/bin/sh
-[ -f "$(dirname "$0")/_/husky.sh" ] && . "$(dirname "$0")/_/husky.sh"
+# This hook only starts a background warm, so it does not source .husky/_/husky.sh: sandboxed code can
+# write that file, and the hook runs outside the sandbox. HUSKY=0 still turns it off.
+[ "${HUSKY:-}" = "0" ] && exit 0
 
 # The fallback for a merge base that no checkout, merge or rebase warmed: start
 # Hoglint's background check of it (bin/helpers/hoglint-command.sh), which ends
 # at once when the merge base is done.
 # Resolve the helpers relative to this hook file, not cwd, as .husky/post-checkout explains.
-HOOK_DIR="$(cd "$(dirname "$0")" && pwd)"
+HOOK_DIR="$(cd "${0%/*}" && pwd)"
 if [ -f "$HOOK_DIR/../bin/helpers/hoglint-command.sh" ]; then
     . "$HOOK_DIR/../bin/helpers/hoglint-command.sh"
     posthog_hoglint_warm post-commit "$HOOK_DIR"

@@ -106,27 +106,21 @@ posthog_hoglint_warm_paths() {
     _ph_warm_outcome="$_ph_warm_dir/$1-$2.outcome"
 }
 
-# Succeed when a live warm holds the lock $1. A lock older than six minutes is stale whatever its pid
-# says, because a warm ends within its 300 s deadline and a reboot reuses pids. The warm writes its
-# pid right after it takes the lock, so a lock with no pid counts as live for its first minute.
+# Succeed when the lock $1 may belong to a running warm. A warm ends within its 300 s deadline, so a
+# lock older than six minutes is left over from one that died. Only its age is read: the lock sits
+# where sandboxed code can write, so the pre-push hook opens nothing in it.
 posthog_hoglint_warm_lock_live() {
-    [ -d "$1" ] || return 1
-    [ -n "$(find "$1" -prune -mmin +6 2>/dev/null)" ] && return 1
-    _ph_warm_pid=""
-    [ -f "$1/pid" ] && read -r _ph_warm_pid <"$1/pid"
-    if [ -n "$_ph_warm_pid" ]; then
-        kill -0 "$_ph_warm_pid" 2>/dev/null
-        return
-    fi
-    [ -z "$(find "$1" -prune -mmin +1 2>/dev/null)" ]
+    [ -d "$1" ] && [ -z "$(find "$1" -prune -mmin +6 2>/dev/null)" ]
 }
 
 # Record how the warm ended for the pre-push event: trigger $1, status $2 (hoglint's exit code,
-# timeout or not_installed), started at $3 in epoch seconds.
+# timeout or not_installed), started at $3 in epoch seconds. A new file renamed into place, so a
+# pipe or a link someone put at the path is replaced, not written through.
 posthog_hoglint_warm_outcome() {
     _ph_now="$(date +%s)"
+    _ph_new="$(mktemp "$_ph_warm_dir/.outcome.XXXXXX")" || return 0
     printf '{"trigger": "%s", "status": "%s", "seconds": %s, "ended_at": %s}\n' \
-        "$1" "$2" "$((_ph_now - $3))" "$_ph_now" >"$_ph_warm_outcome"
+        "$1" "$2" "$((_ph_now - $3))" "$_ph_now" >"$_ph_new" && mv -f "$_ph_new" "$_ph_warm_outcome"
 }
 
 # The detached warm, started by posthog_hoglint_warm inside bin/dev-sandbox, in the checkout's root,
@@ -145,8 +139,12 @@ posthog_hoglint_warm_run() {
     posthog_hoglint_warm_paths "$_ph_base" "$_ph_pin" || return 0
     [ -e "$_ph_warm_done" ] && return 0
     mkdir -p "$_ph_warm_dir" 2>/dev/null || return 0
+    # One warm at a time per machine: a bisect or a script that checks out commit after commit would
+    # otherwise start a full scan for each.
+    for _ph_other in "$_ph_warm_dir"/*.lock; do
+        posthog_hoglint_warm_lock_live "$_ph_other" && return 0
+    done
     mkdir "$_ph_warm_lock" 2>/dev/null || return 0
-    echo "$$" >"$_ph_warm_lock/pid"
     _ph_started="$(date +%s)"
     posthog_find_hoglint "$(cd "$1/../.." && pwd)" "$_ph_pin"
     if [ -z "$hoglint_bin" ]; then
@@ -170,28 +168,39 @@ posthog_hoglint_warm_run() {
 
 # Start a warm of HEAD's merge base with origin/master and return at once, with no output. $1 names
 # the trigger (post-checkout, post-merge, post-rewrite or post-commit), and $2 is the hook's
-# directory. A checkout or commit inside a rebase or merge starts none. post-rewrite and post-merge
-# start one at its end, and git still holds rebase-merge or MERGE_HEAD while they run, so they skip
-# that check. The warm gets no terminal and no pipe of git's, so git never waits on it, and `nohup`
-# keeps it alive when the terminal closes, because macOS has no `setsid`. git hands its hooks
-# GIT_INDEX_FILE and GIT_DIR, among others, and the warm drops them: hoglint checks the base out with
-# `git worktree add`, which would otherwise write that checkout into the developer's index.
-posthog_hoglint_warm() {
+# directory. A checkout or commit inside a rebase, merge or bisect starts none. post-rewrite and
+# post-merge start one at the end of theirs, and git still holds rebase-merge or MERGE_HEAD while
+# they run, so they skip that check. The warm gets no terminal and no pipe of git's, so git never
+# waits on it, and `nohup` keeps it alive when the terminal closes, because macOS has no `setsid`.
+# git hands its hooks GIT_INDEX_FILE and GIT_DIR, among others, and the warm drops them: hoglint
+# checks the base out with `git worktree add`, which would otherwise write that checkout into the
+# developer's index.
+#
+# Nothing before the sandbox resolves a command through the developer's PATH, which starts with a
+# venv that sandboxed code can write: git comes from git's own exec path, which git sets for its
+# hooks, and the rest from the system directories. Only the sandboxed warm gets the developer's
+# PATH. The function body is a subshell, so the pinned PATH never reaches the rest of the hook. The
+# warm itself starts only when the sandbox holds: on macOS, sandboxed code cannot read the global
+# preferences file, so a warm that can read it was not confined and stops. Linux has no such file
+# and no dev sandbox.
+posthog_hoglint_warm() (
     [ "${HOGLINT_WARM_DISABLED:-}" = "1" ] && return 0
     [ "${HOGLINT_PRE_PUSH_DISABLED:-}" = "1" ] && return 0
     [ -n "${CI:-}" ] && return 0
+    [ -x "$2/../bin/dev-sandbox" ] || return 0
+    _ph_dev_path="$PATH"
+    PATH="${GIT_EXEC_PATH:+$GIT_EXEC_PATH:}/usr/bin:/bin"
     _ph_git="$(git rev-parse --git-dir --show-toplevel 2>/dev/null)" || return 0
     { read -r _ph_git_dir; read -r _ph_root; } <<EOF
 $_ph_git
 EOF
     case "$1" in
         post-checkout | post-commit)
-            for _ph_marker in rebase-merge rebase-apply MERGE_HEAD; do
+            for _ph_marker in rebase-merge rebase-apply MERGE_HEAD BISECT_LOG; do
                 [ -e "$_ph_git_dir/$_ph_marker" ] && return 0
             done
             ;;
     esac
-    [ -x "$2/../bin/dev-sandbox" ] || return 0
     # bin/dev-sandbox lets the sandbox read only the clone that holds it and that clone's main clone.
     # With an absolute core.hooksPath, a linked worktree elsewhere is neither, so its warm could read
     # nothing: there is none, and the next commit in the worktree, which runs its own hooks, starts it.
@@ -199,15 +208,14 @@ EOF
     (
         unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
             GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_IMPLICIT_WORK_TREE
-        export PH_WARM_HELPERS="$2/../bin/helpers" PH_WARM_TRIGGER="$1"
         # bin/dev-sandbox takes one command string, so the arguments travel in the environment.
-        # nohup and nice by absolute path: they run before the sandbox exists, and PATH starts with
-        # the flox venv, which sandboxed code can write.
+        export PH_WARM_HELPERS="$2/../bin/helpers" PH_WARM_TRIGGER="$1" PATH="$_ph_dev_path"
         cd "$_ph_root" && exec /usr/bin/nohup /usr/bin/nice -n 19 "$2/../bin/dev-sandbox" \
-            '. "$PH_WARM_HELPERS/worktree-borrow.sh" && . "$PH_WARM_HELPERS/hoglint-command.sh" && posthog_hoglint_warm_run "$PH_WARM_HELPERS" "$PH_WARM_TRIGGER"'
+            '{ : <"$HOME/Library/Preferences/.GlobalPreferences.plist"; } 2>/dev/null && exit 0
+            . "$PH_WARM_HELPERS/worktree-borrow.sh" && . "$PH_WARM_HELPERS/hoglint-command.sh" && posthog_hoglint_warm_run "$PH_WARM_HELPERS" "$PH_WARM_TRIGGER"'
     ) </dev/null >/dev/null 2>&1 &
     return 0
-}
+)
 
 # Wait for a warm of merge base $1 and hoglint version $2 to end, at most $3 seconds by the clock. A
 # compare started while the warm runs would scan the same base a second time. Prints one line when it
@@ -216,6 +224,7 @@ EOF
 posthog_hoglint_warm_wait() {
     hoglint_warm_waited=0
     posthog_hoglint_warm_paths "$1" "$2" || return 0
+    [ "${HOGLINT_WARM_DISABLED:-}" = "1" ] && return 0
     posthog_hoglint_warm_lock_live "$_ph_warm_lock" || return 0
     echo "pre-push: waiting for hoglint's background check of the merge base"
     _ph_since="$(date +%s)"

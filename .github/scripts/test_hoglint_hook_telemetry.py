@@ -1,6 +1,7 @@
 import os
 import sys
 import json
+import time
 import types
 import argparse
 import subprocess
@@ -248,12 +249,12 @@ class TestRunProperties:
         "outcome, waited, expected",
         [
             (
-                '{"trigger": "post-merge", "status": "0", "seconds": 41, "ended_at": 1000}',
+                '{"trigger": "post-merge", "status": "0", "seconds": 41, "ended_at": RECENT}',
                 "12",
                 {"warm_trigger": "post-merge", "warm_status": "0", "warm_seconds": 41, "warm_waited_s": 12},
             ),
             (
-                '{"trigger": "post-checkout", "status": "timeout", "seconds": 300, "ended_at": 1000}',
+                '{"trigger": "post-checkout", "status": "timeout", "seconds": 300, "ended_at": RECENT}',
                 "0",
                 {"warm_trigger": "post-checkout", "warm_status": "timeout", "warm_seconds": 300, "warm_waited_s": 0},
             ),
@@ -272,15 +273,27 @@ class TestRunProperties:
                 "3",
                 {"warm_trigger": None, "warm_status": None, "warm_seconds": None, "warm_waited_s": 3},
             ),
+            (
+                '{"trigger": "post-merge", "status": "256", "seconds": 1000000000, "ended_at": 99999999999}',
+                "99999",
+                {"warm_trigger": "post-merge", "warm_status": None, "warm_seconds": None, "warm_waited_s": None},
+            ),
         ],
-        ids=["warmed_after_merge", "warm_timed_out", "no_warm", "tampered_values", "oversized_file"],
+        ids=[
+            "warmed_after_merge",
+            "warm_timed_out",
+            "no_warm",
+            "tampered_values",
+            "oversized_file",
+            "implausible_numbers",
+        ],
     )
     def test_the_pre_push_event_carries_the_merge_base_warm(
         self, outcome: str | None, waited: str, expected: dict[str, Any], repo: Path, tmp_path: Path
     ) -> None:
         path = tmp_path / "warm.outcome"
         if outcome is not None:
-            path.write_text(outcome)
+            path.write_text(outcome.replace("RECENT", str(int(time.time()) - 60)))
         report = {"format": 1, "command": "compare", "base": {"source": ""}, "head": {"source": ""}}
         properties = properties_of(repo, report, 0, hook="pre-push", warm_outcome=str(path), warm_waited_s=waited)
         assert {key: properties[key] for key in expected} == expected

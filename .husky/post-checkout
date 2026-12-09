@@ -7,7 +7,7 @@
 # Resolve the helpers relative to this hook file, not cwd: core.hooksPath may
 # be absolute (hook file lives in the main clone) or relative (worktree's own
 # checkout), and cwd is always the active worktree, which may not contain them.
-HOOK_DIR="$(cd "$(dirname "$0")" && pwd)"
+HOOK_DIR="$(cd "${0%/*}" && pwd)"
 
 # Start Hoglint's background check of the new merge base, so the first push
 # of this branch finds it stored (bin/helpers/hoglint-command.sh).
