@@ -27,6 +27,7 @@ import type {
 } from 'products/customer_analytics/frontend/generated/api.schemas'
 
 import { customPropertyDefinitionsLogic } from './customPropertyDefinitionsLogic'
+import { CustomPropertyDescription } from './CustomPropertyDescription'
 import { CustomPropertyModal } from './CustomPropertyModal'
 import { CustomPropertySyncRuns } from './CustomPropertySyncRuns'
 import { labelForDisplayType, type SourceSyncStatusLevel, sourceSyncStatus } from './customPropertyTypes'
@@ -192,7 +193,11 @@ export function CustomPropertiesConfig(): JSX.Element {
             title: 'Description',
             dataIndex: 'description',
             render: (_, definition) =>
-                definition.description ? definition.description : <span className="text-secondary">—</span>,
+                definition.description ? (
+                    <CustomPropertyDescription description={definition.description} />
+                ) : (
+                    <span className="text-secondary">—</span>
+                ),
         },
         {
             title: (

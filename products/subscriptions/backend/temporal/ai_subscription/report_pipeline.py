@@ -1,4 +1,5 @@
 import re
+import math
 import asyncio
 import hashlib
 import contextlib
@@ -6,6 +7,7 @@ import dataclasses
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from decimal import Decimal
 from enum import StrEnum
 from typing import Any, Optional, Union
 
@@ -33,7 +35,7 @@ from posthog.slo.types import SloArea, SloOperation
 from posthog.sync import database_sync_to_async
 
 from products.subscriptions.backend.facade.contracts import PromptRejectedError
-from products.subscriptions.backend.logic.report_text import REPORT_TEXT_INSTRUCTIONS, ReportDocument
+from products.subscriptions.backend.logic.report_text import REPORT_TEXT_INSTRUCTIONS, ReportDocument, inline_code
 from products.subscriptions.backend.models.subscription import AIQueryPlanStatus
 from products.subscriptions.backend.temporal.ai_subscription.charts import (
     SPEC_INVALID_DROP_REASONS,
@@ -59,11 +61,16 @@ from products.subscriptions.backend.temporal.ai_subscription.schemas import (
     MAX_CHART_TITLE_LENGTH,
     MAX_CHARTS_PER_REPORT,
     MAX_QUERY_PLAN_STEPS,
+    TEMPLATE_SLOT_TOKEN,
     EnrichedPromptSpec,
     HogQLFix,
     QueryPlan,
     QueryPlanStep,
+    ReportTemplate,
+    SlotBinding,
     StepChart,
+    parse_slot_token,
+    slot_markdown_contexts,
 )
 from products.subscriptions.backend.temporal.ai_subscription.spec_generator import (
     AI_QUERY_PLAN_VERSION,
@@ -268,12 +275,23 @@ class QueryStepDiagnostic:
 
 
 @dataclass(frozen=True)
+class StepValues:
+    """What a template slot can read from one step. A failed step has no columns."""
+
+    columns: tuple[str, ...] = ()
+    # Column values by alias when the step returned at most one row; no rows reads as NULLs.
+    single_row: Optional[dict[str, Any]] = None
+    rewritten: bool = False
+
+
+@dataclass(frozen=True)
 class StepOutcome:
     rendered: str
     diagnostic: QueryStepDiagnostic
     has_rows: bool
     chart: Optional[ValidatedChart] = None
     source_urls: tuple[str, ...] = ()
+    values: StepValues = dataclasses.field(default_factory=StepValues)
 
 
 @dataclass(frozen=True)
@@ -284,6 +302,7 @@ class PlanExecution:
     charts: list[ValidatedChart]
     source_urls: tuple[str, ...] = ()
     no_rows_count: int = 0
+    step_values: list[StepValues] = dataclasses.field(default_factory=list)
 
 
 @frozen
@@ -298,6 +317,7 @@ class AiReportResult:
     # Immutable account of the plan state for this delivery. The delivery activity persists this
     # after confirming that a newly generated plan was actually saved on the subscription.
     query_plan_status: AIQueryPlanStatus = AIQueryPlanStatus.NOT_FROZEN
+    drop_frozen_plan: bool = False
 
 
 async def generate_ai_report(
@@ -350,10 +370,13 @@ async def generate_ai_report(
                 spec = await _plan(team=team, user=user, prompt=prompt, window=window, trace_id=trace_correlation_id)
                 freshly_planned = True
             # A report that will not show its charts must not build or render them: each render is a
-            # headless PNG export holding a slot in a pool every concurrent report shares.
-            charts_enabled_for_team = include_charts and await database_sync_to_async(
-                charts_enabled, thread_sensitive=False
-            )(team, user)
+            # headless PNG export holding a slot in a pool every concurrent report shares. A template is
+            # the whole report, so it shows no charts.
+            charts_enabled_for_team = (
+                spec.template is None
+                and include_charts
+                and await database_sync_to_async(charts_enabled, thread_sensitive=False)(team, user)
+            )
             execution = await _execute_plan(
                 spec, team, user, window, trace_correlation_id, charts_enabled_for_team=charts_enabled_for_team
             )
@@ -361,6 +384,10 @@ async def generate_ai_report(
             chart_spec_failures = sum(
                 1 for diagnostic in diagnostics if diagnostic.chart_dropped_reason in SPEC_INVALID_DROP_REASONS
             )
+            binding = _bound_template(spec, execution, freshly_planned=freshly_planned)
+            template = binding.template
+            if binding.stale:
+                logger.warning("ai_report.frozen_template_slot_renamed", trace_correlation_id=trace_correlation_id)
             ranked = sorted(charts, key=lambda chart: chart.spec.importance, reverse=True)
             selected, dropped = ranked[:MAX_CHARTS_PER_REPORT], ranked[MAX_CHARTS_PER_REPORT:]
             if dropped:
@@ -373,14 +400,16 @@ async def generate_ai_report(
             no_step_has_rows = execution.no_rows_count > 0 and (
                 execution.no_rows_count + failed_count == len(spec.plan.steps)
             )
-            synthesis_task = asyncio.ensure_future(
-                _no_rows_report(execution.rendered, include_manage_link=include_manage_link)
-                if no_step_has_rows
-                else _synthesize(spec, execution.rendered, team, user, trace_correlation_id, execution.source_urls)
-            )
             render_task = asyncio.ensure_future(render_charts(selected, team=team, user=user))
             try:
-                report = await synthesis_task
+                if template is not None:
+                    report = _fill_report_template(template, execution.step_values)
+                elif no_step_has_rows:
+                    report = await _no_rows_report(execution.rendered, include_manage_link=include_manage_link)
+                else:
+                    report = await _synthesize(
+                        spec, execution.rendered, team, user, trace_correlation_id, execution.source_urls
+                    )
             except BaseException:
                 render_task.cancel()
                 with contextlib.suppress(BaseException):
@@ -438,6 +467,8 @@ async def generate_ai_report(
             no_rows_count=execution.no_rows_count,
             coverage_complete=spec.coverage_complete,
             prompt_sets_own_date_bounds=_prompt_sets_own_date_bounds(prompt),
+            template=template,
+            retry_template=spec.template_retry or binding.retry,
         )
         query_plan_status = resolve_ai_query_plan_status(
             initial_status=initial_query_plan_status,
@@ -451,6 +482,7 @@ async def generate_ai_report(
             plan_to_persist=plan_to_persist,
             charts=tuple(rendered_charts),
             query_plan_status=query_plan_status,
+            drop_frozen_plan=binding.stale,
         )
 
 
@@ -483,6 +515,8 @@ def _plan_to_freeze(
     no_rows_count: int = 0,
     coverage_complete: bool = True,
     prompt_sets_own_date_bounds: bool = False,
+    template: Optional[ReportTemplate] = None,
+    retry_template: bool = False,
 ) -> Optional[dict]:
     # Steps already carry their final HogQL by this point — see the write-back in `run_step`.
     # Never freeze a plan the next delivery is better off re-planning: a plan with any failed step would
@@ -517,6 +551,11 @@ def _plan_to_freeze(
     if not coverage_complete:
         logger.warning("ai_report.plan_coverage_incomplete_not_frozen", trace_correlation_id=trace_correlation_id)
         return None
+    # The next delivery may still fill the template, and a frozen plan without one would send every later
+    # report through the synthesis model.
+    if retry_template:
+        logger.warning("ai_report.template_fell_back_not_frozen", trace_correlation_id=trace_correlation_id)
+        return None
     if chart_failure_count:
         logger.warning(
             "ai_report.plan_had_chart_failures_not_frozen",
@@ -533,7 +572,14 @@ def _plan_to_freeze(
     # Versioned envelope: bumping AI_QUERY_PLAN_VERSION lazily re-plans every frozen subscription.
     # relevant_events travels with the plan so the reuse path rebuilds the same property-aware
     # context_blob the fixer relies on (an events-only blob makes the fixer schema-blind).
-    return {"version": AI_QUERY_PLAN_VERSION, "plan": plan.model_dump(), "relevant_events": list(relevant_events)}
+    envelope: dict = {
+        "version": AI_QUERY_PLAN_VERSION,
+        "plan": plan.model_dump(),
+        "relevant_events": list(relevant_events),
+    }
+    if template is not None:
+        envelope["template"] = template.model_dump()
+    return envelope
 
 
 async def _plan(
@@ -585,6 +631,170 @@ async def _execute_plan(
     except Exception as exc:
         # per-step failures degrade to placeholders in run_step; this catches orchestration failure
         raise AiReportStageError(ReportStage.QUERY, exc) from exc
+
+
+SLOT_NOT_COMPUTED = "could not be computed"
+SLOT_NO_DATA = "no data"
+_SLOT_TEXT_MAX_LENGTH = 200
+# Numbers, dates and ids returned as strings. No `_`, because `_x_` renders as italics.
+_PLAIN_SLOT_TEXT = re.compile(r"(?:[^\W_]|[.,:/%\- ])*")
+_LIST_MARKER = re.compile(r"[-+*]|\d+[.)]")
+_URL_START = re.compile(r"https?://|www\.", re.IGNORECASE)
+# Slack autolinks a bare domain such as `123.com`. A top-level domain starts with a letter, so `1.5` stays plain.
+_DOTTED_WORD = re.compile(r"[^\W_]\.[^\W\d_]")
+_IPV4_HOST = re.compile(r"(?<![\w.])\d{1,3}(?:\.\d{1,3}){3}(?![\w.])")
+
+
+def _slot_text(
+    value: Any,
+    decimal_places: Optional[int] = None,
+    *,
+    in_code_span: bool = False,
+    in_table: bool = False,
+    beside_dot: bool = False,
+) -> str:
+    """Return the text a slot shows, or an empty string when the value cannot be shown."""
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return str(value).lower()
+    if isinstance(value, int | float | Decimal):
+        return _number_slot_text(value, decimal_places)
+    text = _untrusted_slot_text(value)
+    if in_table:
+        # The table parser splits cells on every unescaped pipe, even inside a code span.
+        text = text.replace("|", "\\|")
+    if not text or in_code_span or _is_plain_slot_text(text, beside_dot=beside_dot):
+        return text
+    # A code span, as the synthesis path uses for names, shows `#`, `*` and `[link](url)` as typed.
+    return inline_code(text)
+
+
+def _number_slot_text(value: int | float | Decimal, decimal_places: Optional[int]) -> str:
+    if isinstance(value, Decimal):
+        value = float(value)
+    if decimal_places is not None:
+        # ClickHouse drops trailing zeros, so a query cannot return "1,234.50" itself.
+        return f"{value:,.{decimal_places}f}" if math.isfinite(value) else ""
+    if isinstance(value, int):
+        return f"{value:,}"
+    if not math.isfinite(value):
+        return ""
+    # Keep the query's digits (0.012 must not become 0.01). Rounding hides float noise such as
+    # 0.30000000000000004, and Decimal keeps 1e12 out of scientific notation.
+    text = format(Decimal(repr(round(value, 10))), ",f")
+    return text.rstrip("0").rstrip(".") if "." in text else text
+
+
+def _untrusted_slot_text(value: Any) -> str:
+    # Anyone with the public project token can write event values, and no model sits between a slot and
+    # its recipients. Slack reads `<!channel>` as a mention. Delivery defangs a URL by wrapping it in
+    # backticks, which would close this slot's code span, so drop the scheme; strip it after sanitizing,
+    # and repeatedly, because removing a character can join the text around it into a new scheme.
+    text = sanitize_user_text(re.sub(r"[<>`]", "", str(value)), _SLOT_TEXT_MAX_LENGTH)
+    while (stripped := _URL_START.sub("", text)) != text:
+        text = stripped
+    return text.strip()
+
+
+def _is_plain_slot_text(text: str, *, beside_dot: bool) -> bool:
+    return (
+        bool(_PLAIN_SLOT_TEXT.fullmatch(text))
+        and not _LIST_MARKER.fullmatch(text.split(" ", 1)[0])
+        and not _DOTTED_WORD.search(text)
+        and not _IPV4_HOST.search(text)
+        # The text beside a slot can complete a domain, such as `evil` + `.com/login`.
+        and not (beside_dot or text.startswith(".") or text.endswith("."))
+    )
+
+
+def _fill_report_template(template: ReportTemplate, step_values: Sequence[StepValues]) -> str:
+    layout = template.layout
+    in_code = slot_markdown_contexts(layout).in_code
+
+    def slot(match: re.Match[str]) -> str:
+        text = slot_value(match)
+        backslashes = len(layout[: match.start()]) - len(layout[: match.start()].rstrip("\\"))
+        if backslashes % 2 and match.start() not in in_code:
+            # The layout's backslash would escape the slot's first character, such as a code span's opening
+            # backtick. Escaping the backslash itself shows it as typed and leaves the slot text intact.
+            return "\\" + text
+        return text
+
+    def slot_value(match: re.Match[str]) -> str:
+        slot_id, decimal_places = parse_slot_token(match)
+        binding = template.bindings.get(slot_id)
+        # Only the bound step counts: another step's column with the same name measures something else.
+        row = step_values[binding.step_index].single_row if binding else None
+        if binding is None or row is None or binding.column not in row:
+            return SLOT_NOT_COMPUTED
+        line_start = layout.rfind("\n", 0, match.start()) + 1
+        line_end = layout.find("\n", match.end())
+        if line_end == -1:
+            line_end = len(layout)
+        line = layout[line_start:line_end]
+        in_table = "|" in TEMPLATE_SLOT_TOKEN.sub("", line)
+        beside_dot = layout[match.start() - 1 : match.start()] == "." or layout[match.end() : match.end() + 1] == "."
+        return (
+            _slot_text(
+                row[binding.column],
+                decimal_places,
+                # A second pair of backticks inside the template's own code span would close it early.
+                in_code_span=match.start() in in_code,
+                in_table=in_table,
+                beside_dot=beside_dot,
+            )
+            or SLOT_NO_DATA
+        )
+
+    return TEMPLATE_SLOT_TOKEN.sub(slot, layout)
+
+
+@dataclass(frozen=True)
+class TemplateBinding:
+    template: Optional[ReportTemplate] = None
+    retry: bool = False
+    # The query fixer rewrote a frozen step and the new query lost a slot column or its single row.
+    stale: bool = False
+
+
+def _bound_template(spec: EnrichedPromptSpec, execution: PlanExecution, *, freshly_planned: bool) -> TemplateBinding:
+    if spec.template is None:
+        return TemplateBinding()
+    if not freshly_planned:
+        # A frozen template stays in use when a query fails, so the layout does not change between deliveries.
+        # An unchanged query that returns several rows only shows the slot as not computed: event data
+        # decides the row count, and must not force a billable re-plan.
+        stale = any(
+            execution.step_values[binding.step_index].rewritten
+            and (
+                binding.column not in execution.step_values[binding.step_index].columns
+                or execution.step_values[binding.step_index].single_row is None
+            )
+            for binding in spec.template.bindings.values()
+        )
+        return TemplateBinding(template=spec.template, stale=stale)
+    # Each slot needs exactly one source step: with none it would show a placeholder forever, and with two
+    # it could switch metrics when one fails. A NULL value still binds.
+    bindings: dict[str, SlotBinding] = {}
+    missing: list[str] = []
+    ambiguous: list[str] = []
+    for slot_id in spec.template.slot_ids():
+        sources = [index for index, values in enumerate(execution.step_values) if slot_id in values.columns]
+        if not sources:
+            missing.append(slot_id)
+        elif len(sources) == 1:
+            # A step that returned several rows this run still binds: the row count comes from event data,
+            # so the slot shows as not computed now instead of freezing the plan without its template.
+            bindings[slot_id] = SlotBinding(step_index=sources[0], column=slot_id)
+        else:
+            ambiguous.append(slot_id)
+    if missing or ambiguous:
+        logger.warning("ai_report.template_slots_unbound", missing=missing, ambiguous=ambiguous)
+        # A plan that splits a slot across steps is frozen for synthesis, so later
+        # deliveries do not compile and plan again only to fail the same way.
+        return TemplateBinding(retry=bool(missing))
+    return TemplateBinding(template=spec.template.model_copy(update={"bindings": bindings}))
 
 
 async def _synthesize(
@@ -777,6 +987,15 @@ def _compose_synthesis_human_message(spec: EnrichedPromptSpec, rendered_results:
     )
 
 
+def _slot_row(
+    columns: Sequence[str], results: Sequence[Sequence[Any]], slot_columns: frozenset[str]
+) -> Optional[dict[str, Any]]:
+    if len(results) > 1:
+        return None
+    row = results[0] if results else [None] * len(columns)
+    return {column: value for column, value in zip(columns, row) if column in slot_columns}
+
+
 async def _run_steps(
     spec: EnrichedPromptSpec,
     team: Team,
@@ -786,6 +1005,8 @@ async def _run_steps(
     charts_enabled_for_team: bool = False,
 ) -> PlanExecution:
     executor = AssistantQueryExecutor(team, datetime.now(tz=UTC), user=user)
+    # Only slot columns are kept, so a wide single row is not held in memory until the report finishes.
+    slot_columns = frozenset(spec.template.slot_ids()) if spec.template else frozenset()
     # Cap simultaneous ClickHouse scans per report; excess steps queue until a slot frees.
     step_semaphore = asyncio.Semaphore(_MAX_CONCURRENT_STEPS)
 
@@ -817,6 +1038,7 @@ async def _run_steps(
                 # Write the succeeding query (post any fix-LLM rewrite, still window-agnostic) back onto
                 # the step so `_plan_to_freeze` freezes what actually ran — a no-op unless the fix LLM
                 # rewrote it. A failed step keeps the planner's original, never a broken rewrite.
+                rewritten = current_hogql != step.hogql
                 step.hogql = current_hogql
                 try:
                     chart, chart_dropped_reason = _validate_step_chart(
@@ -829,7 +1051,9 @@ async def _run_steps(
                 except Exception:
                     logger.warning("ai_report.chart_validation_error", step_index=step_index, exc_info=True)
                     chart, chart_dropped_reason = None, ChartFailureReason.VALIDATION_ERROR
-                has_rows = bool(query_result.response.get("results"))
+                results = query_result.response.get("results") or []
+                columns = query_result.response.get("columns") or []
+                has_rows = bool(results)
                 if has_rows:
                     # result values are attacker-influenceable (public project tokens) — strip framing markers
                     safe_formatted = strip_llm_framing_markers(query_result.formatted, per_step_cap)
@@ -857,6 +1081,11 @@ async def _run_steps(
                     ),
                     chart=chart,
                     has_rows=has_rows,
+                    values=StepValues(
+                        columns=tuple(columns),
+                        single_row=_slot_row(columns, results, slot_columns),
+                        rewritten=rewritten,
+                    ),
                     source_urls=tuple(
                         dict.fromkeys(
                             value
@@ -937,6 +1166,7 @@ async def _run_steps(
         charts=[outcome.chart for outcome in step_results if outcome.chart is not None],
         source_urls=tuple(dict.fromkeys(url for outcome in step_results for url in outcome.source_urls))[:100],
         no_rows_count=sum(1 for outcome in step_results if outcome.diagnostic.ok and not outcome.has_rows),
+        step_values=[outcome.values for outcome in step_results],
     )
 
 
