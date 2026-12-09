@@ -154,7 +154,8 @@ class EgressActivities:
         "authority_lost",
     ],
 )
-async def test_delayed_git_publication_keeps_lease_live_and_obeys_termination(outcome: str) -> None:
+@pytest.mark.parametrize("grant_kind", ["git", "github_api"])
+async def test_delayed_grant_publication_keeps_lease_live_and_obeys_termination(outcome: str, grant_kind: str) -> None:
     activities = EgressActivities("completed", cleanup_fails=False)
     publishing = asyncio.Event()
     release_publication = asyncio.Event()
@@ -168,7 +169,11 @@ async def test_delayed_git_publication_keeps_lease_live_and_obeys_termination(ou
         nonlocal lease_expires_at, first_lease_expires_at
         lease_expires_at = (await environment.get_current_time() + AGENT_EGRESS_LEASE_DURATION).timestamp()
         first_lease_expires_at = lease_expires_at
-        return replace(await activities.prepare(input), publish_git_read_grant=True)
+        return replace(
+            await activities.prepare(input),
+            publish_git_read_grant=grant_kind == "git",
+            publish_github_api_read_grant=grant_kind == "github_api",
+        )
 
     @activity.defn(name="renew_agent_egress")
     async def renew(input: AgentEgressExecutionInput) -> None:
