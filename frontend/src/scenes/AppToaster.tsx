@@ -17,6 +17,9 @@ function ToastifyToaster(): JSX.Element {
     return (
         <ToastContainer
             autoClose={6000}
+            // react-toastify pauses on every window blur and resumes only on a window focus. Focus that moves
+            // into an iframe on the page fires the blur but no focus, so the toast stays paused and never closes.
+            pauseOnFocusLoss={false}
             transition={Slide}
             closeButton={<ToastCloseButton />}
             position="bottom-right"
