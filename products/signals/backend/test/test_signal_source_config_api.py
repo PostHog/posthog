@@ -307,8 +307,14 @@ class TestSignalSourceConfigAPI(APIBaseTest):
             format="json",
         )
         assert response.status_code == status.HTTP_201_CREATED, response.json()
-        assert response.json()["config"] == config
-        assert SignalSourceConfig.objects.get(id=response.json()["id"]).config == config
+        # Turning on a source that reads warehouse tables also stores the default sync frequency, and the
+        # user who stored it, which the response leaves out.
+        stored = {**config, "sync_frequency": "1hour"}
+        assert response.json()["config"] == stored
+        assert SignalSourceConfig.objects.get(id=response.json()["id"]).config == {
+            **stored,
+            "sync_frequency_authorized_by": self.user.id,
+        }
 
     # --- List ---
 
@@ -907,6 +913,11 @@ class TestSignalSourceConfigSerializerValidation(SimpleTestCase):
             ({"config": {}, "config_remove": []},),
             ({"config_set": {"steering": None}},),
             ({"config_set": {"linear_team_ids": "invalid"}},),
+            ({"config_set": {"sync_frequency": "5min"}},),
+            # The stored authorizer of a sync frequency is set by the server only.
+            ({"config_set": {"sync_frequency_authorized_by": 1}},),
+            ({"config_remove": ["sync_frequency_authorized_by"]},),
+            ({"config": {"sync_frequency": "1hour", "sync_frequency_authorized_by": 1}},),
         ]
     )
     def test_invalid_config_key_updates(self, data: dict[str, object]) -> None:

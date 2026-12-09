@@ -9,6 +9,7 @@ from temporalio.common import RetryPolicy
 
 from posthog.hogql.database.database import get_data_warehouse_table_name
 
+from posthog.exceptions_capture import capture_exception
 from posthog.models import Team
 from posthog.sync import database_sync_to_async
 from posthog.temporal.common.base import PostHogWorkflow
@@ -18,6 +19,7 @@ from products.signals.backend.emission import get_signal_config
 from products.signals.backend.emission.fetch_window import complete_fetch, fetch_records
 from products.signals.backend.emission.pipeline import run_signal_pipeline
 from products.signals.backend.emission.steering import afetch_source_config
+from products.signals.backend.source_sync_frequency import apply_to_first_import
 from products.warehouse_sources.backend.facade.hooks import EmitSignalsActivityInputs
 from products.warehouse_sources.backend.facade.models import ExternalDataSchema
 
@@ -46,6 +48,11 @@ async def emit_data_import_signals_activity(inputs: EmitSignalsActivityInputs) -
         # Before the record fetch: fetchers record emission optimistically, so a failure after
         # they return would permanently skip this batch on the Temporal retry.
         source_config = await afetch_source_config(team.id, config.source_product, config.source_type)
+        if inputs.last_synced_at is None:
+            # A table added after its source was turned on takes the source's frequency on its first import.
+            await database_sync_to_async(_apply_source_sync_frequency, thread_sensitive=False)(
+                team.id, inputs.schema_id, source_config
+            )
         fetcher_context = {
             "table_name": get_data_warehouse_table_name(schema.source, schema.table.name),
             "last_synced_at": inputs.last_synced_at,
@@ -64,6 +71,15 @@ async def emit_data_import_signals_activity(inputs: EmitSignalsActivityInputs) -
         )
         await database_sync_to_async(complete_fetch, thread_sensitive=False)(fetched)
         return result
+
+
+def _apply_source_sync_frequency(team_id: int, schema_id: uuid.UUID, source_config: dict[str, Any]) -> None:
+    # The frequency is a convenience, so a failure must not cost this import its signals.
+    try:
+        apply_to_first_import(team_id, schema_id, source_config)
+    except Exception as error:
+        capture_exception(error)
+        logger.exception("Could not apply the source sync frequency to a new table", schema_id=str(schema_id))
 
 
 async def _fetch_schema_and_team(schema_id: uuid.UUID, team_id: int) -> tuple[ExternalDataSchema, Team]:

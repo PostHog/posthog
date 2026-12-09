@@ -39,14 +39,18 @@ from products.signals.backend.contracts import (
     ALERT_SCOPE_KEY,
     ALERT_SCOPE_SOURCE,
     DEFAULT_NOT_ACTIONABLE_KEY,
+    DEFAULT_SOURCE_SYNC_FREQUENCY,
     HOGQL_FILTER_KEY,
     ISSUE_FILTER_SOURCES,
     ISSUE_FILTERS_KEY,
     SCOPE_CONFIG_KEYS,
     SCOPE_ID_MAX_LENGTH,
     SCOPE_IDS_MAX_COUNT,
+    SOURCE_SYNC_FREQUENCIES,
     STEERING_KEY,
     STEERING_MAX_LENGTH,
+    SYNC_FREQUENCY_AUTHORIZED_BY_KEY,
+    SYNC_FREQUENCY_KEY,
     AlertScope,
     alert_patterns_problem,
     scope_ids_problem,
@@ -128,6 +132,7 @@ from products.signals.backend.source_filters import (
     saved_filter_fingerprint,
 )
 from products.signals.backend.source_issues import source_issues_by_report
+from products.signals.backend.source_sync_frequency import warehouse_source_types
 from products.warehouse_sources.backend.facade.models import ExternalDataSchema
 from products.warehouse_sources.backend.facade.types import ExternalDataSchemaStatus
 
@@ -295,6 +300,17 @@ _SOURCE_CONFIG_HELP_TEXT = (
     "compiles the filter and ignores any bytecode sent with it. Save the same filter on all three "
     "error tracking rows with `config_set`, and remove it with `config_remove`. Filters apply to "
     "future signals only, and they decide which issues are eligible. They are not a spend cap. "
+    "Sources that read data warehouse tables accept `sync_frequency`: how often those tables sync, "
+    f"one of {', '.join(f'`{frequency}`' for frequency in SOURCE_SYNC_FREQUENCIES)}. "
+    "New records reach the inbox only after their table syncs. "
+    f"Turning a source on without a value stores `{DEFAULT_SOURCE_SYNC_FREQUENCY}` and makes slower tables "
+    "sync that often. Saving a value, saving it again or removing it with `config_remove` sets every syncing table "
+    "of the source to it, and needs editor access to data warehouse sources and to those tables, and the "
+    "`external_data_source:write` scope. A whole `config` that leaves the key out keeps the stored value. A table "
+    "added later takes the value on its first sync if that makes it faster and the person who stored the value "
+    "can still edit that table. The schedule belongs to the table, so a change also applies wherever "
+    "else the table is used. Full-refresh tables, CDC tables and tables that sync faster than every 15 minutes "
+    "keep their schedule. Other sources reject this key. "
     "The product analytics source (`source_product=analytics`, `source_type=anomaly_investigation`) "
     "accepts `alert_scope`: `investigated_only` (default) turns only insight alerts that the "
     "investigation agent confirmed into signals, `all_firing_alerts` also includes alerts "
@@ -369,6 +385,12 @@ class SourceFilterRunStatusSerializer(serializers.Serializer):
     )
 
 
+def _refuse_server_owned_config_keys(attrs: dict) -> None:
+    for written_keys in (attrs.get("config"), attrs.get("config_set"), attrs.get("config_remove")):
+        if isinstance(written_keys, dict | list) and SYNC_FREQUENCY_AUTHORIZED_BY_KEY in written_keys:
+            raise serializers.ValidationError({"config": f"{SYNC_FREQUENCY_AUTHORIZED_BY_KEY} is set by PostHog"})
+
+
 class SignalSourceConfigSerializer(serializers.ModelSerializer):
     status = serializers.SerializerMethodField(
         help_text=(
@@ -419,6 +441,15 @@ class SignalSourceConfigSerializer(serializers.ModelSerializer):
         self._data_import_statuses_by_team: dict[int, dict[_DataImportSchema, set[str]] | None] = {}
         # Absent key means "not read yet", a `None` value means the read failed.
         self._filter_state_rows_by_team: dict[int, dict[SourceKey, list[SignalSourceFilterState]] | None] = {}
+
+    def to_representation(self, instance: SignalSourceConfig) -> dict[str, Any]:
+        representation = super().to_representation(instance)
+        config = representation.get("config")
+        if isinstance(config, dict) and SYNC_FREQUENCY_AUTHORIZED_BY_KEY in config:
+            representation["config"] = {
+                key: value for key, value in config.items() if key != SYNC_FREQUENCY_AUTHORIZED_BY_KEY
+            }
+        return representation
 
     @extend_schema_field(serializers.ChoiceField(choices=SIGNAL_SOURCE_CONFIG_STATUSES, allow_null=True))
     def get_status(self, obj: SignalSourceConfig) -> str | None:
@@ -489,6 +520,7 @@ class SignalSourceConfigSerializer(serializers.ModelSerializer):
         source_product = attrs.get("source_product", getattr(self.instance, "source_product", None))
         source_type = attrs.get("source_type", getattr(self.instance, "source_type", None))
         enabled = attrs.get("enabled", getattr(self.instance, "enabled", False))
+        _refuse_server_owned_config_keys(attrs)
         if "config_set" in attrs or "config_remove" in attrs:
             if self.instance is None:
                 raise serializers.ValidationError("config_set and config_remove are only supported on update.")
@@ -541,6 +573,15 @@ class SignalSourceConfigSerializer(serializers.ModelSerializer):
                 problem = alert_patterns_problem(config[patterns_key])
                 if problem is not None:
                     raise serializers.ValidationError({"config": f"{patterns_key} {problem}"})
+            if SYNC_FREQUENCY_KEY in config:
+                if not source_product or not source_type or not warehouse_source_types(source_product, source_type):
+                    raise serializers.ValidationError(
+                        {"config": f"{SYNC_FREQUENCY_KEY} is only supported on sources that read warehouse tables"}
+                    )
+                if config[SYNC_FREQUENCY_KEY] not in SOURCE_SYNC_FREQUENCIES:
+                    raise serializers.ValidationError(
+                        {"config": f"{SYNC_FREQUENCY_KEY} must be one of: {', '.join(SOURCE_SYNC_FREQUENCIES)}"}
+                    )
             scope_key = SCOPE_CONFIG_KEYS.get((source_product, source_type)) if source_product and source_type else None
             if scope_key is not None and scope_key in config:
                 problem = scope_ids_problem(config[scope_key])

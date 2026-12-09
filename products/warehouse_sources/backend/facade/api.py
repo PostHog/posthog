@@ -105,6 +105,9 @@ __all__ = [
     "list_revenue_source_settings",
     "get_schema",
     "list_schemas_for_source",
+    "list_syncing_schemas",
+    "editable_schema_ids",
+    "may_edit_sources",
     "github_repositories_syncing",
     "list_imported_schema_snapshots",
     "source_locations_for_tables",
@@ -172,6 +175,8 @@ _LAZY = {
     "github_repositories_for_job_inputs": "github_warehouse_repos",
     "github_source_credential": "github_warehouse_repos",
     "reconcile_github_repositories": "github_warehouse_repos",
+    # Re-issues a Temporal schedule, so temporalio stays off the ``django.setup()`` path.
+    "set_schema_sync_frequency": "logic.sync_frequency",
 }
 
 
@@ -460,6 +465,75 @@ def get_schema(schema_id: UUID, team_id: int) -> contracts.ExternalDataSchema:
 def list_schemas_for_source(source_id: UUID, team_id: int) -> list[contracts.ExternalDataSchema]:
     qs = _ExternalDataSchema.objects.select_related("source").filter(team_id=team_id, source_id=source_id)
     return [_to_schema(s) for s in qs]
+
+
+def list_syncing_schemas(team_id: int, source_types: Collection[str]) -> list[contracts.ExternalDataSchema]:
+    """The tables that live sources of these types sync, across every source of the team."""
+    qs = (
+        _ExternalDataSchema.objects.select_related("source")
+        .filter(team_id=team_id, should_sync=True, source__source_type__in=list(source_types))
+        .exclude(deleted=True)
+        .exclude(source__deleted=True)
+    )
+    return [_to_schema(s) for s in qs]
+
+
+def editable_schema_ids(team_id: int, schema_ids: Collection[UUID], subject: Subject | None = None) -> frozenset[UUID]:
+    """The ids among ``schema_ids`` whose sync settings ``subject`` may change, checked through the authorization SDK.
+
+    Mirrors the schema API: editor on the table's source, and editor on its warehouse table, which falls back
+    to the source. A schema with no table yet needs the source only. ``subject=None`` is the request's user.
+    """
+    rows = list(
+        _ExternalDataSchema.objects.filter(team_id=team_id, id__in=schema_ids).values_list(
+            "id", "source_id", "source__created_by_id", "table_id", "table__created_by_id"
+        )
+    )
+    requests: list[CheckRequest] = []
+    for _schema_id, source_id, source_created_by_id, table_id, table_created_by_id in rows:
+        requests.append(
+            CheckRequest(
+                resource=Resource(
+                    type=ResourceType.EXTERNAL_DATA_SOURCE,
+                    id=str(source_id),
+                    project_id=team_id,
+                    created_by_id=source_created_by_id,
+                ),
+                action=Action.EDIT,
+                subject=subject,
+            )
+        )
+        if table_id is not None:
+            requests.append(
+                CheckRequest(
+                    resource=Resource(
+                        type=ResourceType.WAREHOUSE_TABLE,
+                        id=str(table_id),
+                        project_id=team_id,
+                        created_by_id=table_created_by_id,
+                        parent=Parent(type=ResourceType.EXTERNAL_DATA_SOURCE, id=str(source_id)),
+                    ),
+                    action=Action.EDIT,
+                    subject=subject,
+                )
+            )
+    allowed = iter(authorization.check(requests)) if requests else iter(())
+    editable: set[UUID] = set()
+    for schema_id, _source_id, _source_created_by_id, table_id, _table_created_by_id in rows:
+        source_ok = next(allowed)
+        table_ok = next(allowed) if table_id is not None else True
+        if source_ok and table_ok:
+            editable.add(schema_id)
+    return frozenset(editable)
+
+
+def may_edit_sources(team_id: int, subject: Subject | None = None) -> bool:
+    """Whether ``subject`` has editor access to data warehouse sources in the project, checked through the SDK."""
+    return authorization.check(
+        resource=Resource(type=ResourceType.EXTERNAL_DATA_SOURCE, project_id=team_id),
+        action=Action.EDIT,
+        subject=subject,
+    )
 
 
 def github_repositories_syncing(team_id: int, endpoint: str) -> frozenset[str]:
