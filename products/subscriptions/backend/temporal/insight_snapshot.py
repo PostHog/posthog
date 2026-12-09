@@ -246,8 +246,20 @@ def _execute_and_serialize_insight_query(
         return out
 
     ck = insight_result.cache_key
+    query_results = _serialize_insight_result(insight_result)
+    source = query_json.get("source", query_json) if isinstance(query_json, dict) else None
+    if (
+        isinstance(source, dict)
+        and source.get("kind") == "RecordingsQuery"
+        and isinstance(query_results["result"], list)
+    ):
+        # Delivery history is readable by members the creator's email access doesn't cover.
+        query_results["result"] = [
+            {key: value for key, value in row.items() if key != "email"} if isinstance(row, dict) else row
+            for row in query_results["result"]
+        ]
     out = {
-        "query_results": _serialize_insight_result(insight_result),
+        "query_results": query_results,
         "cache_key": ck,
     }
     if ck:

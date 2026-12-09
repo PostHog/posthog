@@ -154,3 +154,21 @@ def test_snapshot_records_the_effective_interval_of_time_series(query: dict, exp
         )
 
     assert snapshot.get("interval") == expected
+
+
+def test_recordings_snapshot_leaves_out_person_emails() -> None:
+    insight = MagicMock(id=1, short_id="sample", name="Recordings", description="")
+    insight.get_effective_query.return_value = {"kind": "RecordingsQuery"}
+    result = _build_insight_result(result=[{"id": "s1", "email": "person@example.com"}], cache_key="key")
+    with (
+        patch("products.subscriptions.backend.temporal.insight_snapshot.assert_creator_can_run"),
+        patch(
+            "products.subscriptions.backend.temporal.insight_snapshot.calculate_for_query_based_insight",
+            return_value=result,
+        ),
+    ):
+        snapshot = build_insight_delivery_snapshot(
+            insight=insight, team=MagicMock(), dashboard=None, tile=None, user=MagicMock()
+        )
+
+    assert snapshot["query_results"]["result"] == [{"id": "s1"}]
