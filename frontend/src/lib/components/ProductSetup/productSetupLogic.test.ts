@@ -2,12 +2,14 @@ import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 
 import { SetupTaskId } from 'lib/components/ProductSetup'
+import { ToastButton, lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
+import { useMocks } from '~/mocks/jest'
 import { ProductKey } from '~/queries/schema/schema-general'
 import { initKeaTests } from '~/test/init'
-import { ActivationTaskStatus, TeamType } from '~/types'
+import { ActivationTaskStatus, ReplayTabs, TeamType } from '~/types'
 
 import { globalSetupLogic } from './globalSetupLogic'
 import { productSetupLogic } from './productSetupLogic'
@@ -153,5 +155,68 @@ describe('productSetupLogic', () => {
         } finally {
             aiLogic.unmount()
         }
+    })
+
+    describe('watch your first recording', () => {
+        let replayLogic: ReturnType<typeof productSetupLogic.build>
+
+        beforeEach(() => {
+            replayLogic = productSetupLogic({ productKey: ProductKey.SESSION_REPLAY })
+            replayLogic.mount()
+        })
+
+        afterEach(() => {
+            replayLogic.unmount()
+        })
+
+        it('opens the newest recording', async () => {
+            useMocks({
+                get: {
+                    '/api/environments/:team_id/session_recordings': { results: [{ id: 'newest' }], has_next: false },
+                },
+            })
+            await expectLogic(replayLogic, () =>
+                replayLogic.actions.runTask(SetupTaskId.WatchSessionRecording)
+            ).toFinishAllListeners()
+
+            expect(router.values.location.pathname).toContain(urls.replay(ReplayTabs.Home))
+            expect(router.values.searchParams.sessionRecordingId).toBe('newest')
+        })
+
+        it('keeps a recording the user picked while the lookup ran', async () => {
+            useMocks({
+                get: {
+                    '/api/environments/:team_id/session_recordings': () => {
+                        router.actions.replace(router.values.location.pathname, { sessionRecordingId: 'picked' })
+                        return [200, { results: [{ id: 'newest' }], has_next: false }]
+                    },
+                },
+            })
+            await expectLogic(replayLogic, () =>
+                replayLogic.actions.runTask(SetupTaskId.WatchSessionRecording)
+            ).toFinishAllListeners()
+
+            expect(router.values.searchParams.sessionRecordingId).toBe('picked')
+        })
+
+        it('points to recording settings when there are no recordings', async () => {
+            const shownButtons: (ToastButton | undefined)[] = []
+            jest.spyOn(lemonToast, 'info').mockImplementation((_message, options) => {
+                shownButtons.push(options?.button)
+                return 'toast'
+            })
+
+            await expectLogic(replayLogic, () =>
+                replayLogic.actions.runTask(SetupTaskId.WatchSessionRecording)
+            ).toFinishAllListeners()
+
+            expect(router.values.searchParams.sessionRecordingId).toBeUndefined()
+            expect(shownButtons.map((b) => b?.label)).toEqual(['Check recording settings'])
+            const button = shownButtons[0]
+
+            button?.action()
+
+            expect(router.values.location.pathname).toContain(urls.replaySettings())
+        })
     })
 })
