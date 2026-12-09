@@ -911,7 +911,9 @@ tools:
             aggregation window; for session previews, pass target_config.quiet_period_seconds to match its quiet period.
             For numeric or categorical evaluations, pass the saved output_type and output_config. Returns per-sample raw
             boolean, numeric, or categorical results, N/A when allowed, errors, reasoning, and input/output previews.
-            Use this to validate Hog code before creating or updating a 'hog' type evaluation.
+            Use this to validate Hog code before creating or updating a 'hog' type evaluation. Random samples come
+            from the last 7 days. To test a failure you already found, pass its IDs in sample_ids: pinned units can be
+            as old as the project's AI events retention (30 days by default).
     llma-evaluation-update:
         operation: evaluations_partial_update
         enabled: true
