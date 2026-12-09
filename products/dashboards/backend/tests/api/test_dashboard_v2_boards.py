@@ -350,6 +350,17 @@ class TestDashboardV2Boards(APIBaseTest):
             resolve_object_names("dashboard_v2_board", [granted["id"]], self.team.id)[granted["id"]].name == "Granted"
         )
 
+    def test_access_settings_name_no_board_outside_the_preview(self) -> None:
+        board = self._create(_board("Roadmap")).json()
+        self.client.force_login(self._member())
+        search = f"/api/projects/{self.team.pk}/access_control_object_search?resource=dashboard_v2_board&search=road"
+
+        assert [row["id"] for row in self.client.get(search).json()["results"]] == [board["id"]]
+        self.flag_on = False
+        res = self.client.get(search)
+        assert res.status_code == status.HTTP_200_OK, res.json()
+        assert res.json()["results"] == []
+
     def test_a_board_viewer_cannot_raise_their_own_access_through_central_settings(self) -> None:
         board = self._create(_board("Shared")).json()
         member = self._member()
