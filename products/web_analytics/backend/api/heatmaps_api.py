@@ -80,6 +80,7 @@ from products.web_analytics.backend.api.heatmaps_utils import (
     capture_image_within_limits,
     heatmaps_flag_enabled,
 )
+from products.web_analytics.backend.capture_settings import effective_capture_settings
 from products.web_analytics.backend.heatmap_history import (
     HEATMAP_HISTORY_MANUAL_COOLDOWN,
     HEATMAP_HISTORY_RETENTION,
@@ -272,6 +273,23 @@ def literal_wildcard_url_pattern(value: str) -> str:
         _UNESCAPED_REGEX_CHARS.sub(lambda m: f"\\{m.group(1)}" if m.group(1) else m.group(0), segment)
         for segment in trimmed.split("*")
     )
+
+
+def capture_window_predicate(
+    effective_from: datetime, effective_to: datetime | None, capture_mode: str, patterns: list[str]
+) -> ast.Expr | None:
+    window: list[ast.Expr] = [parse_expr("timestamp >= {ef}", {"ef": Constant(value=effective_from)})]
+    if effective_to is not None:
+        window.append(parse_expr("timestamp < {et}", {"et": Constant(value=effective_to)}))
+    if capture_mode == TeamHeatmapConfig.CaptureMode.URL_ALLOWLIST:
+        if not patterns:
+            return None
+        url_terms: list[ast.Expr] = [
+            parse_expr("match(current_url, {rx})", {"rx": Constant(value=capture_allowlist_pattern_to_regex(pattern))})
+            for pattern in patterns
+        ]
+        window.append(ast.Or(exprs=url_terms) if len(url_terms) > 1 else url_terms[0])
+    return ast.And(exprs=window) if len(window) > 1 else window[0]
 
 
 def capture_allowlist_pattern_to_regex(pattern: str) -> str:
@@ -889,10 +907,8 @@ class HeatmapViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     def _capture_allowlist_predicates(
         self, date_from: date | datetime, date_to: date | datetime | None
     ) -> List[ast.Expr]:  # noqa: UP006
-        if not settings.HEATMAP_URL_ALLOWLIST_ENFORCEMENT_ENABLED:
-            return []
-        config = TeamHeatmapConfig.objects.filter(team_id=self.team.pk).first()
-        if config is None or config.capture_enforcement_started_at is None:
+        started = settings.HEATMAP_URL_ALLOWLIST_ENFORCEMENT_STARTED_AT
+        if not settings.HEATMAP_URL_ALLOWLIST_ENFORCEMENT_ENABLED or started is None:
             return []
 
         range_start = datetime.combine(date_from - timedelta(days=1), time.min, tzinfo=UTC)
@@ -903,25 +919,26 @@ class HeatmapViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             range_end = datetime.combine(date_to + timedelta(days=2), time.min, tzinfo=UTC)
             versions = versions.filter(effective_from__lt=range_end)
 
-        or_terms: list[ast.Expr] = [
-            parse_expr("timestamp < {started}", {"started": Constant(value=config.capture_enforcement_started_at)})
-        ]
+        windows: list[ast.Expr | None] = []
+        first_saved_at = (
+            HeatmapCaptureConfigVersion.objects.for_team(self.team.pk)
+            .order_by("effective_from")
+            .values_list("effective_from", flat=True)
+            .first()
+        )
+        if first_saved_at is None or first_saved_at > started:
+            unconfigured = effective_capture_settings(self.team, None)
+            windows.append(
+                capture_window_predicate(started, first_saved_at, unconfigured.capture_mode, unconfigured.url_allowlist)
+            )
         for version in versions.order_by("effective_from"):
-            window: list[ast.Expr] = [parse_expr("timestamp >= {ef}", {"ef": Constant(value=version.effective_from)})]
-            if version.effective_to is not None:
-                window.append(parse_expr("timestamp < {et}", {"et": Constant(value=version.effective_to)}))
-            if version.mode == TeamHeatmapConfig.CaptureMode.URL_ALLOWLIST:
-                if not version.patterns:
-                    continue
-                url_terms = [
-                    parse_expr(
-                        "match(current_url, {rx})",
-                        {"rx": Constant(value=capture_allowlist_pattern_to_regex(pattern))},
-                    )
-                    for pattern in version.patterns
-                ]
-                window.append(ast.Or(exprs=url_terms) if len(url_terms) > 1 else url_terms[0])
-            or_terms.append(ast.And(exprs=window) if len(window) > 1 else window[0])
+            windows.append(
+                capture_window_predicate(version.effective_from, version.effective_to, version.mode, version.patterns)
+            )
+        or_terms: list[ast.Expr] = [
+            parse_expr("timestamp < {started}", {"started": Constant(value=started)}),
+            *(window for window in windows if window is not None),
+        ]
         return [ast.Or(exprs=or_terms) if len(or_terms) > 1 else or_terms[0]]
 
     def _compute_fold_summary(self, exprs: List[ast.Expr]) -> dict[str, Any]:  # noqa: UP006
