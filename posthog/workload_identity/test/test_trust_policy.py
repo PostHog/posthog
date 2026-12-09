@@ -789,19 +789,23 @@ class TestCustomIssuerPolicyAPI(APIBaseTest):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def test_the_activity_log_names_the_changed_conditions_without_their_values(self) -> None:
+    def test_the_activity_log_names_the_changed_fields_without_their_values(self) -> None:
         created = self.client.post(self.url, _custom_payload(), format="json").json()
-        conditions = {"https://acme.example.com/env": "staging", "email": "deploy-bot@acme.example.com"}
+        change = {
+            "subject": "deploy-bot@acme.example.com",
+            "conditions": {"https://acme.example.com/env": "staging", "email": "deploy-bot@acme.example.com"},
+        }
 
         with self.captureOnCommitCallbacks(execute=True):
-            self.client.patch(f"{self.url}{created['id']}/", {"conditions": conditions}, format="json")
+            self.client.patch(f"{self.url}{created['id']}/", change, format="json")
 
         update = ActivityLog.objects.get(scope="WorkloadTrustPolicy", item_id=created["id"], activity="updated")
-        change = next(change for change in update.detail["changes"] if change["field"] == "conditions")
-        assert (change["before"], change["after"]) == (
+        logged = {entry["field"]: (entry["before"], entry["after"]) for entry in update.detail["changes"]}
+        assert logged["conditions"] == (
             {"https://acme.example.com/env": "masked"},
             {"email": "changed", "https://acme.example.com/env": "changed"},
         )
+        assert logged["subject"] == logged["subject_name"] == ("masked", "masked")
 
     def test_admin_trusts_their_own_issuer_by_its_subject(self) -> None:
         response = self.client.post(self.url, _custom_payload(issuer=f"{_CUSTOM_ISSUER}/"), format="json")
@@ -1082,6 +1086,22 @@ class TestCustomIssuerPolicyAPI(APIBaseTest):
 
         assert response.status_code == expected_status, response.json()
         assert "reading this issuer" not in str(response.json())
+
+    @patch("posthog.workload_identity.custom_issuer.SAVE_READS_PER_MINUTE", 1)
+    def test_saves_refused_for_a_busy_organization_leave_the_shared_budget_alone(self) -> None:
+        slots = [
+            f"{_SAVE_READ_SLOT_PREFIX}{self.organization.id}:{slot}"
+            for slot in range(SAVE_READS_IN_FLIGHT_PER_ORGANIZATION)
+        ]
+        for slot in slots:
+            cache.add(slot, True)
+
+        refused = [self.client.post(self.url, _custom_payload(), format="json") for _ in range(3)]
+        cache.delete_many(slots)
+        saved = self.client.post(self.url, _custom_payload(), format="json")
+
+        assert [response.status_code for response in refused] == [status.HTTP_400_BAD_REQUEST] * 3
+        assert saved.status_code == status.HTTP_201_CREATED, saved.json()
 
     @patch("posthog.workload_identity.custom_issuer.SAVE_READS_PER_ORGANIZATION_PER_MINUTE", 1)
     def test_saves_that_read_issuers_are_limited_per_organization_failed_ones_included(self) -> None:

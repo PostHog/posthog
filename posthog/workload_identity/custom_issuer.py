@@ -297,13 +297,15 @@ def check_custom_issuer(issuer: str, *, organization_id: str, policy_id: str | N
         raise CustomIssuerError(
             "Your organization checked too many issuers in the last minute. Wait a minute, then save again."
         )
-    if not _within_budget(f"{_SAVE_READS_PREFIX}all", SAVE_READS_PER_MINUTE):
-        raise CustomIssuerError("PostHog is checking too many issuers right now. Wait a minute, then save again.")
     with _save_read_slot(organization_id) as acquired:
         if not acquired:
             raise CustomIssuerError(
                 "Your organization is already checking other issuers. Wait a moment, then save again."
             )
+        # Charged once the organization holds a slot, so its refused attempts can't use up every organization's
+        # budget.
+        if not _within_budget(f"{_SAVE_READS_PREFIX}all", SAVE_READS_PER_MINUTE):
+            raise CustomIssuerError("PostHog is checking too many issuers right now. Wait a minute, then save again.")
         entry = _read_issuer_when_free(issuer)
     if entry is None:
         raise CustomIssuerError("PostHog couldn't check this issuer in time. Wait a minute, then save again.")
