@@ -420,6 +420,20 @@ describe('createFeatureFlagHooks batch check', () => {
         expect(await cache.get(firstBatch)).toBeUndefined()
     })
 
+    it('counts a zero-padded project ID as the same project', async () => {
+        vi.useFakeTimers({ now: NOW, toFake: ['Date'] })
+        launchFlagEvaluatesTo(true)
+        const { context } = batchContext(minutesAgo(1, 2, 3, 4))
+        const padded = {
+            ...context,
+            stateManager: { ...context.stateManager, getProjectId: async () => '007' },
+        } as unknown as Context
+
+        const result = (await createFeatureFlagHooks.afterResponse(padded, {}, OFF_FLAG)) as Record<string, unknown>
+
+        expect(result._agentNote).toBe(`${BATCH_NOTE} ${OFF_NOTE}`)
+    })
+
     it('shows the note once when two creates reach the batch size together', async () => {
         vi.useFakeTimers({ now: NOW, toFake: ['Date'] })
         launchFlagEvaluatesTo(true)

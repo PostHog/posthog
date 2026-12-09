@@ -98,9 +98,13 @@ function batchNotedKey(projectId: string, startedAt: number): `flagBatchNoted:${
     return `flagBatchNoted:${batchId}` as const
 }
 
+function canonicalProjectId(projectId: string): string {
+    return /^\d+$/.test(projectId) ? String(Number(projectId)) : projectId
+}
+
 async function isNewBatch(context: Context): Promise<boolean> {
     try {
-        const projectId = await context.stateManager.getProjectId()
+        const projectId = canonicalProjectId(String(await context.stateManager.getProjectId()))
         const key = `flagBatch:${projectId}` as const
         const now = Date.now()
         const saved = await context.cache.get(key)
