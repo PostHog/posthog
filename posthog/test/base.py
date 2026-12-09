@@ -454,6 +454,12 @@ def clean_varying_query_parts(query, replace_all_numbers):
         r"events__override.person_id, events.person_id), '00000000-0000-0000-0000-000000000000')",
         query,
     )
+    # PREWHERE or(in(events.person_id, tuple('0176be33-...')), globalIn(events.distinct_id, (... in(person_distinct_id_overrides.person_id, tuple('0176be33-...')))))
+    query = re.sub(
+        r"person_id, tuple\('[0-9a-f-]{36}'(?:, '[0-9a-f-]{36}')*\)",
+        lambda match: re.sub(r"'[0-9a-f-]{36}'", "'00000000-0000-0000-0000-000000000000'", match.group(0)),
+        query,
+    )
     query = re.sub(
         "and current_person_id = '[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}'",
         r"AND current_person_id = '00000000-0000-0000-0000-000000000000'",
