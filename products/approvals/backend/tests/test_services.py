@@ -3,6 +3,7 @@ from datetime import timedelta
 from posthog.test.base import APIBaseTest, BaseTest
 from unittest.mock import MagicMock, patch
 
+from django.db import InterfaceError, connection
 from django.utils import timezone
 
 from parameterized import parameterized
@@ -10,6 +11,7 @@ from parameterized import parameterized
 from posthog.constants import AvailableFeature
 from posthog.models import OrganizationMembership
 
+from products.approvals.backend.actions.feature_flags import EnableFeatureFlagAction
 from products.approvals.backend.exceptions import ApplyFailed, InvalidStateError, PreconditionFailed
 from products.approvals.backend.models import ApprovalPolicy, ChangeRequest, ChangeRequestState, ValidationStatus
 from products.approvals.backend.services import ChangeRequestService, apply_change_request
@@ -200,6 +202,57 @@ class TestApplyApprovedEncryptedPayloads(APIBaseTest):
         change_request.refresh_from_db()
         assert change_request.updated_at is not None
         assert change_request.updated_at > old_updated_at
+
+    @parameterized.expand(
+        [
+            (
+                "database_error_raised_by_the_action",
+                EnableFeatureFlagAction,
+                "apply",
+                "query",
+                "An unexpected error stopped the change",
+            ),
+            ("database_error_wrapped_by_the_action", FeatureFlag, "save", "query", "Serializer save failed"),
+            (
+                "interface_error",
+                EnableFeatureFlagAction,
+                "apply",
+                "interface",
+                "An unexpected error stopped the change",
+            ),
+            (
+                "unknown_error_raised_by_the_action",
+                EnableFeatureFlagAction,
+                "apply",
+                "connection",
+                "An unexpected error stopped the change",
+            ),
+            ("unknown_error_wrapped_by_the_action", FeatureFlag, "save", "connection", "Serializer save failed"),
+        ]
+    )
+    def test_apply_keeps_unknown_error_text_out_of_the_change_request(
+        self, _name, target, failing_step, failure, expected
+    ):
+        flag = self._encrypted_flag()
+        change_request = self._change_request(flag, {"true": flag_payload_codec().encrypt(b'"next"').decode("utf-8")})
+
+        def fail(*args, **kwargs):
+            if failure == "interface":
+                raise InterfaceError("cursor already closed on internal-db-host")
+            if failure == "connection":
+                raise ConnectionError("Connection to internal-cache-host:6379 lost")
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT 1 / 0")
+
+        with patch.object(target, failing_step, side_effect=fail):
+            with self.assertRaises(ApplyFailed) as error:
+                apply_change_request(change_request)
+
+        for internal_text in ("division by zero", "internal-db-host", "internal-cache-host"):
+            assert internal_text not in str(error.exception)
+        change_request.refresh_from_db()
+        assert change_request.state == ChangeRequestState.FAILED
+        assert change_request.apply_error == expected
 
 
 class TestApplyRechecksOwnership(APIBaseTest):

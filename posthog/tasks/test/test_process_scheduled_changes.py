@@ -5,7 +5,7 @@ import tempfile
 import zoneinfo
 import importlib
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
@@ -14,6 +14,7 @@ import time_machine
 from posthog.test.base import APIBaseTest, QueryMatchingTest, snapshot_postgres_queries
 from unittest.mock import patch
 
+from django.db import DatabaseError, OperationalError, connection, router, transaction
 from django.test import SimpleTestCase
 
 from parameterized import parameterized
@@ -22,7 +23,11 @@ from posthog.constants import AvailableFeature
 from posthog.models import Organization, User
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.team import Team
-from posthog.tasks.process_scheduled_changes import process_scheduled_changes, resolve_schedule_timezone
+from posthog.tasks.process_scheduled_changes import (
+    MAX_RETRY_ATTEMPTS,
+    process_scheduled_changes,
+    resolve_schedule_timezone,
+)
 
 from products.access_control.backend.facade.contracts import PropertyAccessLevel
 from products.access_control.backend.facade.testing import (
@@ -287,6 +292,429 @@ class TestProcessScheduledChanges(APIBaseTest, QueryMatchingTest):
         assert applying.failure_reason is None
         assert applying.executed_at is not None
 
+    def _failing_and_applying_changes(self) -> tuple[FeatureFlag, FeatureFlag, ScheduledChange, ScheduledChange]:
+        broken_flag = FeatureFlag.objects.create(
+            name="broken", key="broken-flag", active=False, filters={"groups": []}, team=self.team
+        )
+        other_flag = FeatureFlag.objects.create(
+            name="other", key="other-flag", active=False, filters={"groups": []}, team=self.team
+        )
+        failing, applying = (
+            ScheduledChange.objects.create(
+                team=self.team,
+                record_id=flag.id,
+                model_name="FeatureFlag",
+                payload={"operation": "update_status", "value": True},
+                scheduled_at=(datetime.now(UTC) - timedelta(seconds=seconds_ago)),
+            )
+            for flag, seconds_ago in ((broken_flag, 60), (other_flag, 30))
+        )
+        return broken_flag, other_flag, failing, applying
+
+    @parameterized.expand(
+        [
+            ("dispatch_raises", "dispatch", "raised", "DataError", False),
+            ("dispatch_replaces_the_error", "dispatch", "replaced_by_another_error", "ValueError", False),
+            (
+                "dispatch_replaces_a_failed_orm_write",
+                "dispatch",
+                "orm_write_replaced_by_another_error",
+                "ValueError",
+                False,
+            ),
+            ("completing_save_raises", "completing_save", "raised", "DataError", False),
+            ("expired_schedule_save_raises", "expired_schedule_save", "raised", "DataError", False),
+        ]
+    )
+    def test_a_database_error_fails_its_row_without_blocking_the_batch(
+        self, _name: str, where: str, how: str, error_type: str, permanent: bool
+    ) -> None:
+        broken_flag, other_flag, failing, applying = self._failing_and_applying_changes()
+        if where == "expired_schedule_save":
+            failing.is_recurring = True
+            failing.recurrence_interval = "daily"
+            failing.end_date = datetime.now(UTC) - timedelta(seconds=1)
+            failing.save()
+        dispatch = FeatureFlag.scheduled_changes_dispatcher
+        save = ScheduledChange.save
+
+        def abort_transaction() -> None:
+            try:
+                # A failed ORM write marks the savepoint for rollback, and a raw cursor error does not.
+                with (
+                    transaction.mark_for_rollback_on_error()
+                    if how == "orm_write_replaced_by_another_error"
+                    else nullcontext()
+                ):
+                    with connection.cursor() as cursor:
+                        cursor.execute("SELECT 1 / 0")
+            except DatabaseError:
+                if how == "raised":
+                    raise
+                raise ValueError("Invalid payload")
+
+        def dispatch_or_abort(flag: FeatureFlag, *args: Any, **kwargs: Any) -> None:
+            if flag.id == broken_flag.id:
+                abort_transaction()
+            return dispatch(flag, *args, **kwargs)
+
+        def save_or_abort(row: ScheduledChange, *args: Any, **kwargs: Any) -> None:
+            # Only the save that completes the row fails. The save that records the failure goes through.
+            if row.id == failing.id and row.executed_at is not None and row.failure_reason is None:
+                abort_transaction()
+            return save(row, *args, **kwargs)
+
+        if where == "dispatch":
+            failure = patch.object(
+                FeatureFlag, "scheduled_changes_dispatcher", autospec=True, side_effect=dispatch_or_abort
+            )
+        else:
+            failure = patch.object(ScheduledChange, "save", autospec=True, side_effect=save_or_abort)
+        with failure:
+            process_scheduled_changes()
+
+        other_flag.refresh_from_db()
+        broken_flag.refresh_from_db()
+        failing.refresh_from_db()
+        applying.refresh_from_db()
+        assert other_flag.active is True
+        assert broken_flag.active is False
+        assert applying.executed_at is not None
+        assert failing.failure_reason is not None
+        failure = json.loads(failing.failure_reason)
+        assert failure["error_type"] == error_type
+        assert failure["error"] == "A database error stopped the scheduled change"
+        assert failing.failure_count == 1
+        assert (failing.executed_at is not None) is permanent
+
+    def test_a_record_id_that_is_not_an_integer_fails_without_blocking_the_batch(self) -> None:
+        _broken_flag, other_flag, failing, applying = self._failing_and_applying_changes()
+        # str.isdigit() accepts a superscript two, and int() rejects it.
+        ScheduledChange.objects.filter(pk=failing.pk).update(record_id="\u00b2")
+
+        process_scheduled_changes()
+
+        other_flag.refresh_from_db()
+        failing.refresh_from_db()
+        applying.refresh_from_db()
+        assert other_flag.active is True
+        assert applying.executed_at is not None
+        assert failing.failure_reason is not None
+
+    def test_a_failure_is_recorded_from_the_connection_that_locked_the_row(self) -> None:
+        broken_flag, other_flag, failing, applying = self._failing_and_applying_changes()
+        dispatch = FeatureFlag.scheduled_changes_dispatcher
+        db_for_read = router.db_for_read
+
+        def dispatch_or_fail(flag: FeatureFlag, *args: Any, **kwargs: Any) -> None:
+            if flag.id == broken_flag.id:
+                raise ValueError("Invalid payload")
+            return dispatch(flag, *args, **kwargs)
+
+        def no_replica_reads_of_a_locked_row(model: type, **hints: Any) -> str | None:
+            if model is ScheduledChange and "instance" in hints:
+                raise AssertionError("A locked ScheduledChange was re-read through the read router")
+            return db_for_read(model, **hints)
+
+        with (
+            patch.object(FeatureFlag, "scheduled_changes_dispatcher", autospec=True, side_effect=dispatch_or_fail),
+            patch.object(router, "db_for_read", side_effect=no_replica_reads_of_a_locked_row),
+        ):
+            process_scheduled_changes()
+
+        other_flag.refresh_from_db()
+        failing.refresh_from_db()
+        assert other_flag.active is True
+        assert failing.failure_reason is not None
+        assert json.loads(failing.failure_reason)["error_type"] == "ValueError"
+
+    @parameterized.expand([("same_spelling", "{}"), ("padded_record_id", "000{}"), ("signed_record_id", "+{}")])
+    def test_a_retrying_change_holds_back_later_changes_to_the_same_record(self, _name: str, spelling: str) -> None:
+        flag = FeatureFlag.objects.create(
+            name="held", key="held-flag", active=False, filters={"groups": []}, team=self.team
+        )
+        enable, disable = (
+            ScheduledChange.objects.create(
+                team=self.team,
+                record_id=record_id,
+                model_name="FeatureFlag",
+                payload={"operation": "update_status", "value": value},
+                scheduled_at=datetime.now(UTC) - timedelta(seconds=seconds_ago),
+            )
+            for value, seconds_ago, record_id in ((True, 60, str(flag.id)), (False, 30, spelling.format(flag.id)))
+        )
+        dispatch = FeatureFlag.scheduled_changes_dispatcher
+
+        def abort_the_enable(flag: FeatureFlag, payload: dict[str, Any], *args: Any, **kwargs: Any) -> None:
+            if payload["value"] is True:
+                with connection.cursor() as cursor:
+                    cursor.execute("SELECT 1 / 0")
+            return dispatch(flag, payload, *args, **kwargs)
+
+        with patch.object(FeatureFlag, "scheduled_changes_dispatcher", autospec=True, side_effect=abort_the_enable):
+            process_scheduled_changes()
+
+        enable.refresh_from_db()
+        disable.refresh_from_db()
+        assert enable.executed_at is None
+        assert enable.failure_count == 1
+        assert disable.executed_at is None
+
+        process_scheduled_changes()
+
+        enable.refresh_from_db()
+        disable.refresh_from_db()
+        flag.refresh_from_db()
+        assert enable.executed_at is not None
+        assert disable.executed_at is not None
+        assert flag.active is False
+
+    @parameterized.expand(
+        [
+            ("status_that_is_not_a_boolean", {"operation": "update_status", "value": "sometimes"}),
+            ("status_that_is_null", {"operation": "update_status", "value": None}),
+            ("status_that_is_an_object", {"operation": "update_status", "value": {"active": True}}),
+            ("variants_value_that_is_not_an_object", {"operation": "update_variants", "value": "control"}),
+            ("variants_that_are_not_a_list", {"operation": "update_variants", "value": {"variants": "control"}}),
+            ("variant_that_is_not_an_object", {"operation": "update_variants", "value": {"variants": ["control"]}}),
+            (
+                "variant_payloads_that_are_not_an_object",
+                {"operation": "update_variants", "value": {"variants": [], "payloads": ["control"]}},
+            ),
+            (
+                "variant_payloads_that_are_an_empty_list",
+                {"operation": "update_variants", "value": {"variants": [], "payloads": []}},
+            ),
+            (
+                "variant_without_a_key",
+                {"operation": "update_variants", "value": {"variants": [{"rollout_percentage": 100}]}},
+            ),
+            (
+                "variant_with_a_boolean_rollout",
+                {
+                    "operation": "update_variants",
+                    "value": {
+                        "variants": [{"key": "a", "rollout_percentage": True}, {"key": "b", "rollout_percentage": 99}]
+                    },
+                },
+            ),
+            (
+                "variants_with_rollouts_outside_the_range",
+                {
+                    "operation": "update_variants",
+                    "value": {
+                        "variants": [{"key": "a", "rollout_percentage": -10}, {"key": "b", "rollout_percentage": 110}]
+                    },
+                },
+            ),
+            (
+                "variant_with_a_reserved_key",
+                {"operation": "update_variants", "value": {"variants": [{"key": "$false", "rollout_percentage": 100}]}},
+            ),
+            (
+                "variant_with_a_name_that_is_not_a_string",
+                {
+                    "operation": "update_variants",
+                    "value": {"variants": [{"key": "a", "name": 7, "rollout_percentage": 100}]},
+                },
+            ),
+        ]
+    )
+    def test_a_malformed_change_fails_once_and_does_not_hold_back_a_later_change(
+        self, _name: str, malformed_payload: dict[str, Any]
+    ) -> None:
+        flag = FeatureFlag.objects.create(
+            name="malformed", key="malformed-flag", active=False, filters={"groups": []}, team=self.team
+        )
+        malformed, enable = (
+            ScheduledChange.objects.create(
+                team=self.team,
+                record_id=flag.id,
+                model_name="FeatureFlag",
+                payload=payload,
+                scheduled_at=datetime.now(UTC) - timedelta(seconds=seconds_ago),
+                created_by=self.user,
+            )
+            for payload, seconds_ago in ((malformed_payload, 60), ({"operation": "update_status", "value": True}, 30))
+        )
+
+        process_scheduled_changes()
+
+        malformed.refresh_from_db()
+        enable.refresh_from_db()
+        flag.refresh_from_db()
+        assert malformed.executed_at is not None
+        assert malformed.failure_count == 1
+        assert enable.executed_at is not None
+        assert enable.failure_reason is None
+        assert flag.active is True
+
+    def test_a_reserved_key_the_flag_already_stores_does_not_end_a_condition_change(self) -> None:
+        variants = [{"key": "$false", "rollout_percentage": 100}]
+        flag = FeatureFlag.objects.create(
+            key="legacy-flag", filters={"groups": [], "multivariate": {"variants": variants}}, team=self.team
+        )
+        condition = {"properties": [], "rollout_percentage": 100}
+        change = ScheduledChange.objects.create(
+            team=self.team,
+            record_id=flag.id,
+            model_name="FeatureFlag",
+            payload={"operation": "add_release_condition", "value": {"groups": [condition]}},
+            scheduled_at=datetime.now(UTC) - timedelta(seconds=30),
+            created_by=self.user,
+        )
+
+        process_scheduled_changes()
+
+        change.refresh_from_db()
+        assert change.executed_at is None
+        assert change.failure_reason is not None
+        assert json.loads(change.failure_reason)["error_classification"] == "recoverable"
+
+    @parameterized.expand([("true", True), ("false", False), ("1", True), (0, False)])
+    def test_a_status_change_applies_each_boolean_spelling_the_flag_api_accepts(
+        self, value: Any, expected: bool
+    ) -> None:
+        flag = FeatureFlag.objects.create(
+            name="spelled", key="spelled-flag", active=not expected, filters={"groups": []}, team=self.team
+        )
+        change = ScheduledChange.objects.create(
+            team=self.team,
+            record_id=flag.id,
+            model_name="FeatureFlag",
+            payload={"operation": "update_status", "value": value},
+            scheduled_at=datetime.now(UTC) - timedelta(seconds=30),
+            created_by=self.user,
+        )
+
+        process_scheduled_changes()
+
+        change.refresh_from_db()
+        flag.refresh_from_db()
+        assert change.failure_reason is None
+        assert flag.active is expected
+
+    @contextmanager
+    def _after_sweep_queries(self, changes: dict[str, Any]) -> Iterator[None]:
+        """Runs each change once, after the first sweep query whose SQL contains its key.
+
+        ROW_NUMBER marks the query that ranks the batch, and SKIP LOCKED marks the query that locks it.
+        """
+        pending = dict(changes)
+
+        def run_after_query(execute: Any, sql: str, params: Any, many: bool, context: Any) -> Any:
+            result = execute(sql, params, many, context)
+            for marker in [marker for marker in pending if marker in sql]:
+                pending.pop(marker)()
+            return result
+
+        with connection.execute_wrapper(run_after_query):
+            yield
+
+    def test_a_change_paused_after_the_batch_query_does_not_hold_back_a_later_change(self) -> None:
+        flag = FeatureFlag.objects.create(
+            name="held", key="held-flag", active=False, filters={"groups": []}, team=self.team
+        )
+        disable, enable = (
+            ScheduledChange.objects.create(
+                team=self.team,
+                record_id=flag.id,
+                model_name="FeatureFlag",
+                payload={"operation": "update_status", "value": value},
+                scheduled_at=datetime.now(UTC) - timedelta(seconds=seconds_ago),
+            )
+            for value, seconds_ago in ((False, 60), (True, 30))
+        )
+
+        def pause_the_disable() -> None:
+            ScheduledChange.objects.filter(pk=disable.pk).update(is_recurring=False, recurrence_interval="daily")
+
+        with self._after_sweep_queries({"ROW_NUMBER": pause_the_disable}):
+            process_scheduled_changes()
+
+        disable.refresh_from_db()
+        enable.refresh_from_db()
+        flag.refresh_from_db()
+        assert disable.executed_at is None
+        assert enable.executed_at is not None
+        assert flag.active is True
+
+    def test_an_unlocked_change_of_a_deactivated_organization_holds_back_a_later_change(self) -> None:
+        flag = FeatureFlag.objects.create(
+            name="held", key="held-flag", active=False, filters={"groups": []}, team=self.team
+        )
+        enable, disable = (
+            ScheduledChange.objects.create(
+                team=self.team,
+                record_id=flag.id,
+                model_name="FeatureFlag",
+                payload={"operation": "update_status", "value": value},
+                scheduled_at=datetime.now(UTC) - timedelta(seconds=seconds_ago),
+            )
+            for value, seconds_ago in ((True, 60), (False, 30))
+        )
+        far_future = datetime.now(UTC) + timedelta(days=1)
+
+        # One connection cannot hold a row lock against itself, so the enable is not due while the lock query runs.
+        def keep_the_enable_out_of_the_lock_query() -> None:
+            ScheduledChange.objects.filter(pk=enable.pk).update(scheduled_at=far_future)
+
+        def deactivate_the_organization() -> None:
+            ScheduledChange.objects.filter(pk=enable.pk).update(scheduled_at=enable.scheduled_at)
+            Organization.objects.filter(pk=self.organization.pk).update(is_active=False)
+
+        with self._after_sweep_queries(
+            {"ROW_NUMBER": keep_the_enable_out_of_the_lock_query, "SKIP LOCKED": deactivate_the_organization}
+        ):
+            process_scheduled_changes()
+
+        enable.refresh_from_db()
+        disable.refresh_from_db()
+        assert enable.executed_at is None
+        assert disable.executed_at is None
+
+    def test_a_database_error_selecting_the_batch_fails_the_sweep(self) -> None:
+        self._failing_and_applying_changes()
+
+        def fail_the_batch_query(execute: Any, sql: str, params: Any, many: bool, context: Any) -> Any:
+            if "ROW_NUMBER" in sql:
+                raise OperationalError("canceling statement due to statement timeout")
+            return execute(sql, params, many, context)
+
+        with connection.execute_wrapper(fail_the_batch_query), self.assertRaises(OperationalError):
+            process_scheduled_changes()
+
+    def test_a_database_error_recording_a_failure_does_not_block_the_batch(self) -> None:
+        broken_flag, other_flag, failing, applying = self._failing_and_applying_changes()
+        dispatch = FeatureFlag.scheduled_changes_dispatcher
+        save = ScheduledChange.save
+
+        def dispatch_or_fail(flag: FeatureFlag, *args: Any, **kwargs: Any) -> None:
+            if flag.id == broken_flag.id:
+                raise ValueError("Invalid payload")
+            return dispatch(flag, *args, **kwargs)
+
+        def abort_recording_save(row: ScheduledChange, *args: Any, **kwargs: Any) -> None:
+            if row.id == failing.id and row.failure_reason is not None:
+                with connection.cursor() as cursor:
+                    cursor.execute("SELECT 1 / 0")
+            return save(row, *args, **kwargs)
+
+        with (
+            patch.object(FeatureFlag, "scheduled_changes_dispatcher", autospec=True, side_effect=dispatch_or_fail),
+            patch.object(ScheduledChange, "save", autospec=True, side_effect=abort_recording_save),
+        ):
+            process_scheduled_changes()
+
+        other_flag.refresh_from_db()
+        failing.refresh_from_db()
+        applying.refresh_from_db()
+        assert other_flag.active is True
+        assert applying.executed_at is not None
+        assert failing.executed_at is None
+        assert failing.failure_reason is None
+        assert failing.failure_count == 0
+
     @parameterized.expand(
         [
             ("deleted_cohort", "unrecoverable", "has been deleted"),
@@ -366,7 +794,7 @@ class TestProcessScheduledChanges(APIBaseTest, QueryMatchingTest):
         assert failure_reason is not None  # For mypy type narrowing
         failure_data = json.loads(failure_reason)
         self.assertEqual(failure_data["error"], "Invalid payload")
-        self.assertEqual(failure_data["error_type"], "Exception")
+        self.assertEqual(failure_data["error_type"], "InvalidScheduledChange")
         self.assertIn("hostname", failure_data)
         # Note: scheduled_change_id, model, team_id, etc. are already in the ScheduledChange table columns
 
@@ -640,10 +1068,18 @@ class TestProcessScheduledChanges(APIBaseTest, QueryMatchingTest):
         assert failure_reason is not None  # For mypy type narrowing
         failure_data = json.loads(failure_reason)
         self.assertEqual(failure_data["error_type"], "OperationalError")
-        self.assertEqual(failure_data["error"], "Connection timeout")
+        self.assertEqual(failure_data["error"], "A database error stopped the scheduled change")
         self.assertTrue(failure_data["will_retry"])  # Should indicate will retry
         self.assertEqual(failure_data["retry_count"], 1)
         self.assertEqual(failure_data["error_classification"], "recoverable")
+
+        process_scheduled_changes()
+
+        updated_scheduled_change.refresh_from_db()
+        feature_flag.refresh_from_db()
+        assert updated_scheduled_change.executed_at is not None
+        assert updated_scheduled_change.failure_reason is None
+        assert feature_flag.active is True
 
     @parameterized.expand(
         [
@@ -767,9 +1203,7 @@ class TestProcessScheduledChanges(APIBaseTest, QueryMatchingTest):
             patch.object(FeatureFlag, "scheduled_changes_dispatcher") as mock_dispatcher,
             patch("posthog.tasks.process_scheduled_changes.capture_exception") as mock_capture,
         ):
-            from django.db import OperationalError
-
-            mock_dispatcher.side_effect = OperationalError("Database connection lost")
+            mock_dispatcher.side_effect = ConnectionError("Connection to internal-cache-host:6379 lost")
 
             # Process the scheduled change - should hit max retry limit
             process_scheduled_changes()
@@ -791,9 +1225,8 @@ class TestProcessScheduledChanges(APIBaseTest, QueryMatchingTest):
         assert failure_reason is not None  # For mypy type narrowing
         failure_data = json.loads(failure_reason)
 
-        # Should contain the actual error details, not just "max retries exceeded"
-        self.assertEqual(failure_data["error"], "Database connection lost")
-        self.assertEqual(failure_data["error_type"], "OperationalError")
+        self.assertEqual(failure_data["error"], "An unexpected error stopped the scheduled change")
+        self.assertEqual(failure_data["error_type"], "ConnectionError")
         self.assertEqual(failure_data["error_classification"], "recoverable")
         self.assertFalse(failure_data["will_retry"])  # Won't retry due to limit
         self.assertTrue(failure_data["retry_exhausted"])  # Indicates limit reached
@@ -1258,7 +1691,10 @@ class TestProcessScheduledChanges(APIBaseTest, QueryMatchingTest):
         feature_flag.refresh_from_db()
         self.assertEqual(feature_flag.filters["multivariate"]["variants"], initial_variants)
 
-    def test_scheduled_changes_dispatcher_allows_variants_with_empty_payloads(self) -> None:
+    @parameterized.expand([("empty_object", {}, {}), ("null", None, None)])
+    def test_scheduled_changes_dispatcher_allows_variants_with_empty_payloads(
+        self, _name: str, empty_payloads: dict | None, stored_payloads: dict | None
+    ) -> None:
         """Test that scheduled_changes_dispatcher allows variants with empty payloads (multivariate flag without payloads)"""
         # Create initial feature flag
         initial_variants = [
@@ -1289,7 +1725,7 @@ class TestProcessScheduledChanges(APIBaseTest, QueryMatchingTest):
             "operation": "update_variants",
             "value": {
                 "variants": new_variants,
-                "payloads": {},  # Empty payloads should be allowed
+                "payloads": empty_payloads,
             },
         }
 
@@ -1299,7 +1735,7 @@ class TestProcessScheduledChanges(APIBaseTest, QueryMatchingTest):
         # Verify the flag was updated correctly
         feature_flag.refresh_from_db()
         self.assertEqual(feature_flag.filters["multivariate"]["variants"], new_variants)
-        self.assertEqual(feature_flag.filters["payloads"], {})
+        self.assertEqual(feature_flag.filters["payloads"], stored_payloads)
 
     def test_scheduled_changes_dispatcher_validates_variant_keys_exist(self) -> None:
         """Test that scheduled_changes_dispatcher validates that variants have keys"""
@@ -1330,9 +1766,7 @@ class TestProcessScheduledChanges(APIBaseTest, QueryMatchingTest):
         with self.assertRaises(ValueError) as context:
             feature_flag.scheduled_changes_dispatcher(invalid_payload, self.user)
 
-        # Verify it mentions the issue with variant keys
-        error_message = str(context.exception)
-        self.assertIn("don't match variant keys", error_message)
+        self.assertIn("each variant needs a string key", str(context.exception))
 
     def test_failure_reason_truncation_preserves_json(self) -> None:
         """Test that failure reason truncation preserves valid JSON structure"""
@@ -1551,6 +1985,67 @@ class TestProcessScheduledChanges(APIBaseTest, QueryMatchingTest):
         self.assertIsNone(scheduled_change.last_executed_at)
         self.assertEqual(feature_flag.active, True)  # Unchanged
 
+    @parameterized.expand(
+        [
+            ("paused_interval", {"recurrence_interval": "daily"}),
+            ("paused_cron", {"cron_expression": "0 9 * * *"}),
+        ]
+    )
+    @patch("posthog.tasks.process_scheduled_changes.BATCH_SIZE", 2)
+    def test_paused_schedules_do_not_hold_back_later_changes(self, _name: str, recurrence: dict[str, str]) -> None:
+        paused_flag = FeatureFlag.objects.create(
+            name="Paused Flag", key="paused-flag", active=True, filters={"groups": []}, team=self.team
+        )
+        for _ in range(2):
+            ScheduledChange.objects.create(
+                team=self.team,
+                record_id=paused_flag.id,
+                model_name="FeatureFlag",
+                payload={"operation": "update_status", "value": False},
+                scheduled_at=datetime.now(UTC) - timedelta(days=30),
+                is_recurring=False,
+                **recurrence,
+            )
+        later_flag = FeatureFlag.objects.create(
+            name="Later Flag", key="later-flag", active=False, filters={"groups": []}, team=self.team
+        )
+        ScheduledChange.objects.create(
+            team=self.team,
+            record_id=later_flag.id,
+            model_name="FeatureFlag",
+            payload={"operation": "update_status", "value": True},
+            scheduled_at=datetime.now(UTC) - timedelta(seconds=30),
+        )
+
+        process_scheduled_changes()
+
+        later_flag.refresh_from_db()
+        paused_flag.refresh_from_db()
+        self.assertTrue(later_flag.active)
+        self.assertTrue(paused_flag.active)
+
+    @parameterized.expand([("blank_interval", {"recurrence_interval": ""}), ("blank_cron", {"cron_expression": ""})])
+    def test_one_time_change_with_blank_recurrence_fields_executes(self, _name: str, blank: dict[str, str]) -> None:
+        feature_flag = FeatureFlag.objects.create(
+            name="Blank Flag", key="blank-flag", active=False, filters={"groups": []}, team=self.team
+        )
+        scheduled_change = ScheduledChange.objects.create(
+            team=self.team,
+            record_id=feature_flag.id,
+            model_name="FeatureFlag",
+            payload={"operation": "update_status", "value": True},
+            scheduled_at=datetime.now(UTC) - timedelta(seconds=30),
+            is_recurring=False,
+            **blank,
+        )
+
+        process_scheduled_changes()
+
+        feature_flag.refresh_from_db()
+        scheduled_change.refresh_from_db()
+        self.assertTrue(feature_flag.active)
+        self.assertIsNotNone(scheduled_change.executed_at)
+
     @time_machine.travel("2024-01-15T09:00:00Z", tick=False)
     def test_recurring_schedule_executes_multiple_times(self) -> None:
         """Recurring schedule should execute each time its scheduled_at is due."""
@@ -1571,6 +2066,7 @@ class TestProcessScheduledChanges(APIBaseTest, QueryMatchingTest):
             scheduled_at=datetime(2024, 1, 15, 9, 0, tzinfo=UTC),
             is_recurring=True,
             recurrence_interval="daily",
+            failure_count=MAX_RETRY_ATTEMPTS - 1,
         )
 
         # First execution
@@ -1578,6 +2074,8 @@ class TestProcessScheduledChanges(APIBaseTest, QueryMatchingTest):
         scheduled_change.refresh_from_db()
         feature_flag.refresh_from_db()
         self.assertEqual(feature_flag.active, False)
+        # The next occurrence gets the whole retry budget.
+        self.assertEqual(scheduled_change.failure_count, 0)
         self.assertEqual(scheduled_change.scheduled_at, datetime(2024, 1, 16, 9, 0, tzinfo=UTC))
 
         # Manually enable the flag (simulating manual override)

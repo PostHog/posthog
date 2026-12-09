@@ -1,7 +1,7 @@
 from typing import Any, Optional
 
 from products.approvals.backend.actions.base import BaseAction
-from products.approvals.backend.exceptions import ApplyFailed, PreconditionFailed
+from products.approvals.backend.exceptions import ApplyFailed, PreconditionFailed, apply_failed
 from products.approvals.backend.ownership import scope_by_owner_enabled
 
 
@@ -163,7 +163,7 @@ class UpdateExperimentHoldoutAction(ExperimentHoldoutActionBase):
             # update() rewrites every linked flag and the holdout row in one transaction.
             return serializer.update(holdout, desired_changes)
         except Exception as e:
-            raise ApplyFailed(f"Holdout update failed: {str(e)}")
+            raise apply_failed("Holdout update failed", e) from e
 
     @classmethod
     def _serializer_context(cls, holdout, context: Optional[dict[str, Any]]) -> dict[str, Any]:
@@ -229,7 +229,7 @@ class DeleteExperimentHoldoutAction(ExperimentHoldoutActionBase):
         try:
             delete_holdout_and_clear_flags(holdout, user=user, request=(context or {}).get("request"))
         except Exception as e:
-            raise ApplyFailed(f"Holdout delete failed: {str(e)}")
+            raise apply_failed("Holdout delete failed", e) from e
         return None
 
     @classmethod

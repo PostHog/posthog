@@ -14,7 +14,7 @@ from posthog.exceptions import Conflict
 from posthog.models.activity_logging.activity_log import Trigger
 
 from products.approvals.backend.actions.base import BaseAction
-from products.approvals.backend.exceptions import ApplyFailed, PreconditionFailed
+from products.approvals.backend.exceptions import ApplyFailed, PreconditionFailed, apply_failed
 from products.approvals.backend.flag_payloads import ENCRYPTED_PAYLOADS_KEY, withhold_encrypted_payloads
 from products.approvals.backend.ownership import OWNER_KIND_UNOWNED, owner_in_scope, owner_kind_changed
 from products.feature_flags.backend.api.feature_flag import (
@@ -242,7 +242,7 @@ def _apply_create(validated_intent: dict[str, Any], context: Optional[dict[str, 
         with transaction.atomic():
             return serializer.save()
     except Exception as e:
-        raise ApplyFailed(f"Serializer save failed: {str(e)}")
+        raise apply_failed("Serializer save failed", e) from e
 
 
 _OWNER_KIND_ATTR = "_approval_owner_kind"
@@ -603,7 +603,7 @@ class FeatureFlagActionBase(BaseAction):
             try:
                 flag = serializer.save(last_modified_by=user)
             except Exception as e:
-                raise ApplyFailed(f"Serializer save failed: {str(e)}")
+                raise apply_failed("Serializer save failed", e) from e
 
         return flag
 
@@ -960,7 +960,7 @@ class UpdateFeatureFlagAction(BaseAction):
             try:
                 flag = serializer.save(last_modified_by=user)
             except Exception as e:
-                raise ApplyFailed(f"Serializer save failed: {str(e)}")
+                raise apply_failed("Serializer save failed", e) from e
 
         return flag
 

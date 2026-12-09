@@ -75,11 +75,15 @@ def capture_exception(error=None, additional_properties=None):
 
     properties.update(celery_properties())
 
+    # Callers often pass an error after its handler exits, when sys.exc_info() no longer holds it.
+    # An error that was never raised has no traceback, so the log keeps the active one.
+    exc_info = error if isinstance(error, BaseException) and error.__traceback__ is not None else True
+
     if api_key:
         uuid = posthog_capture_exception(error, properties=properties)
 
         # Only log if captured
         if uuid is not None:
-            logger.exception(error, event_id=uuid)
+            logger.exception(error, event_id=uuid, exc_info=exc_info)
     else:
-        logger.exception(error)
+        logger.exception(error, exc_info=exc_info)

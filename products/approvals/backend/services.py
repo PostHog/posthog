@@ -9,6 +9,7 @@ from prometheus_client import Counter
 
 from posthog.api.utils import ServiceRequest
 from posthog.event_usage import report_user_action
+from posthog.exceptions import user_facing_error_text
 from posthog.models import User
 from posthog.scopes.catalog import API_SCOPE_OBJECTS, APIScopeObject
 
@@ -122,6 +123,9 @@ def _assert_requester_still_has_access(change_request: ChangeRequest, context: d
         "The person who requested this change no longer has edit access to the resource, "
         "so it cannot be applied. Ask them to request it again if their access is restored."
     )
+
+
+_UNEXPECTED_APPLY_ERROR = "An unexpected error stopped the change"
 
 
 def apply_change_request(change_request: ChangeRequest, request=None) -> Any:
@@ -272,9 +276,10 @@ def apply_change_request(change_request: ChangeRequest, request=None) -> Any:
         raise
 
     except Exception as e:
+        message = user_facing_error_text(e) or _UNEXPECTED_APPLY_ERROR
         if change_request.state != ChangeRequestState.FAILED:
             change_request.state = ChangeRequestState.FAILED
-            change_request.apply_error = str(e)
+            change_request.apply_error = message
             change_request.save(update_fields=["state", "apply_error", "updated_at"])
 
         logger.error(
@@ -285,7 +290,7 @@ def apply_change_request(change_request: ChangeRequest, request=None) -> Any:
             },
             exc_info=True,
         )
-        raise ApplyFailed(f"Apply failed: {str(e)}")
+        raise ApplyFailed(f"Apply failed: {message}")
 
 
 @dataclass

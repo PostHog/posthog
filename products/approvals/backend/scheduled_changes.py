@@ -11,6 +11,7 @@ change. The applier then keys off that binding (see ``process_scheduled_changes`
 
 import logging
 from typing import TYPE_CHECKING, Any, NamedTuple, Optional
+from uuid import UUID
 
 from django.db import transaction
 from django.http import HttpRequest
@@ -238,7 +239,7 @@ def _unbound_change_is_now_gated(scheduled_change: "ScheduledChange", flag: "Fea
     return _detect_gated_action(flag, scheduled_change.payload, scheduled_change.created_by) is not None
 
 
-def _expire_change_request(change_request: ChangeRequest, scheduled_change: "ScheduledChange", reason: str) -> None:
+def _expire_change_request(change_request: ChangeRequest, scheduled_change_id: int, reason: str) -> None:
     """Expire a scheduled change's bound CR (terminal state) and notify its requester.
 
     Centralizes the expire → save → log → notify ritual shared by the fire-window-closed (PENDING)
@@ -251,11 +252,11 @@ def _expire_change_request(change_request: ChangeRequest, scheduled_change: "Sch
     surrounding transaction later rolls back.
     """
     change_request.state = ChangeRequestState.EXPIRED
-    change_request.save(update_fields=["state"])
+    change_request.save(update_fields=["state", "updated_at"])
     logger.info(
         reason,
         extra={
-            "scheduled_change_id": scheduled_change.id,
+            "scheduled_change_id": scheduled_change_id,
             "change_request_id": str(change_request.id),
         },
     )
@@ -267,12 +268,43 @@ def _expire_change_request(change_request: ChangeRequest, scheduled_change: "Sch
             logger.warning(
                 "Failed to send change-request expiry notification for scheduled change",
                 extra={
-                    "scheduled_change_id": scheduled_change.id,
+                    "scheduled_change_id": scheduled_change_id,
                     "change_request_id": str(change_request.id),
                 },
             )
 
     transaction.on_commit(_notify)
+
+
+def close_change_request_of_ended_schedule(
+    *, change_request_id: UUID, team_id: int, scheduled_change_id: int, reason: str
+) -> None:
+    """A pending or approved request blocks a new request for the same change.
+    So a request that outlives its schedule would keep the editor from scheduling a replacement.
+    The approval votes stay on the request.
+
+    An approved request becomes FAILED with the reason, because the approved change did not apply.
+    A request that nobody approved expires instead.
+    """
+    # A missing row or a request of another team is a broken binding. It must not abort the caller's transaction.
+    change_request = ChangeRequest.objects.select_for_update().filter(pk=change_request_id, team_id=team_id).first()
+    if change_request is None or change_request.state not in (ChangeRequestState.PENDING, ChangeRequestState.APPROVED):
+        return
+    # The read uses the connection that locked the request, because a replica does not see the caller's open transaction.
+    # A schedule of another team cannot apply the request, so it does not keep the request live.
+    live_schedules = change_request.scheduled_changes.using(change_request._state.db).filter(
+        team_id=team_id, executed_at__isnull=True
+    )
+    if live_schedules.exclude(pk=scheduled_change_id).exists():
+        return
+    if change_request.state == ChangeRequestState.PENDING:
+        _expire_change_request(
+            change_request, scheduled_change_id, "Expired pending change request of a scheduled change that ended"
+        )
+        return
+    change_request.state = ChangeRequestState.FAILED
+    change_request.apply_error = reason
+    change_request.save(update_fields=["state", "apply_error", "updated_at"])
 
 
 def apply_gated_scheduled_change(scheduled_change: "ScheduledChange", flag: "FeatureFlag") -> bool:
@@ -325,7 +357,7 @@ def apply_gated_scheduled_change(scheduled_change: "ScheduledChange", flag: "Fea
         # Time window closed with no approval — expire the request (terminal) and skip the change.
         _expire_change_request(
             change_request,
-            scheduled_change,
+            scheduled_change.id,
             "Expired pending change request for scheduled change past its fire window",
         )
         return False
@@ -340,7 +372,7 @@ def apply_gated_scheduled_change(scheduled_change: "ScheduledChange", flag: "Fea
         # and can be days out) would clear it.
         _expire_change_request(
             change_request,
-            scheduled_change,
+            scheduled_change.id,
             "Expired approved-but-stale change request for scheduled change",
         )
         return False

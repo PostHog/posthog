@@ -6,19 +6,21 @@ from uuid import UUID
 from posthog.test.base import APIBaseTest
 from unittest.mock import patch
 
+from django.db import connection
 from django.utils import timezone
 
 from parameterized import parameterized
 
 from posthog.constants import AvailableFeature
-from posthog.models import User
-from posthog.tasks.process_scheduled_changes import process_scheduled_changes
+from posthog.models import Organization, Team, User
+from posthog.tasks.process_scheduled_changes import MAX_RETRY_ATTEMPTS, process_scheduled_changes
 
 from products.access_control.backend.facade.testing import (
     create_access_control,
     create_property_access_control,
     delete_property_access_control_rule,
 )
+from products.approvals.backend import scheduled_changes
 from products.approvals.backend.models import ApprovalPolicy, ChangeRequest, ChangeRequestState, ValidationStatus
 from products.approvals.backend.services import ChangeRequestService
 from products.cohorts.backend.models.cohort import Cohort
@@ -257,7 +259,8 @@ class TestScheduledChangeGating(APIBaseTest):
         scheduled.refresh_from_db()
         assert scheduled.executed_at is not None
 
-    def test_unbound_schedule_that_becomes_gated_by_drift_is_not_applied(self, _mock_enabled):
+    @parameterized.expand([("first_attempt", False), ("retry_after_a_failure", True)])
+    def test_unbound_schedule_that_becomes_gated_by_drift_is_not_applied(self, _mock_enabled, _name, failed_before):
         # Stale-read bypass: scheduling an enable while the flag is already active binds no CR (the
         # change is a no-op at scheduling time, so the enable policy never fires). If the flag is
         # disabled before the fire window, dispatching ungated would re-enable it with the enable
@@ -283,6 +286,9 @@ class TestScheduledChangeGating(APIBaseTest):
         flag.active = False
         flag.save()
         scheduled.scheduled_at = timezone.now() - timedelta(seconds=30)
+        if failed_before:
+            scheduled.failure_count = 1
+            scheduled.failure_reason = json.dumps({"error": "timeout", "will_retry": True})
         scheduled.save()
 
         process_scheduled_changes()
@@ -290,6 +296,12 @@ class TestScheduledChangeGating(APIBaseTest):
         flag.refresh_from_db()
         # The enable must not have applied — a policy now gates it and it was never approved.
         assert flag.active is False
+        scheduled.refresh_from_db()
+        assert scheduled.executed_at is not None
+        assert scheduled.failure_reason is not None
+        failure = json.loads(scheduled.failure_reason)
+        assert failure["error"] == "A policy now requires approval for this change, so it did not run."
+        assert failure["will_retry"] is False
 
     @parameterized.expand(
         [
@@ -710,6 +722,41 @@ class TestScheduledChangeGating(APIBaseTest):
             created_by=self.user,
         )
 
+    @patch("posthog.tasks.process_scheduled_changes.BATCH_SIZE", 2)
+    def test_deferred_recurring_schedules_do_not_hold_back_other_projects(self, _mock_enabled):
+        # A policy gates each unbound recurring enable because the flag is disabled. The pending CR of the
+        # future schedule makes each re-gate raise ApprovalRequired. The rows therefore stay due.
+        self._enable_policy()
+        flag = self._disabled_flag()
+        self._schedule(flag, {"operation": "update_status", "value": True}, timezone.now() + timedelta(hours=1))
+        deferred = [self._recurring_enable_schedule(flag, gated=False) for _ in range(2)]
+
+        other_org = Organization.objects.create(name="Other Org")
+        other_team = Team.objects.create(organization=other_org, name="Other Team")
+        other_user = User.objects.create_and_join(other_org, "other@example.com", "password123")
+        other_flag = FeatureFlag.objects.create(
+            team=other_team, key="other-flag", filters={"groups": []}, active=False, created_by=other_user
+        )
+        ScheduledChange.objects.create(
+            team=other_team,
+            record_id=str(other_flag.id),
+            model_name="FeatureFlag",
+            payload={"operation": "update_status", "value": True},
+            scheduled_at=timezone.now() - timedelta(seconds=10),
+            created_by=other_user,
+        )
+
+        process_scheduled_changes()
+
+        other_flag.refresh_from_db()
+        assert other_flag.active is True
+        for row in deferred:
+            row.refresh_from_db()
+            assert row.executed_at is None
+            assert row.scheduled_at < timezone.now()
+            assert row.failure_count == 0
+            assert row.failure_reason is None
+
     def test_regate_recurring_binds_fresh_cr_when_policy_applies(self, _mock_enabled):
         # regate_recurring_scheduled_change re-evaluates the flag's current state for the next
         # occurrence. With a matching policy enabled it binds a fresh pending CR — this is what lets
@@ -933,8 +980,146 @@ class TestScheduledChangeGating(APIBaseTest):
         flag.refresh_from_db()
         assert flag.active is False
 
-    @parameterized.expand([("one_time", False), ("recurring", True)])
-    def test_failed_approved_apply_ends_only_a_one_time_schedule(self, _mock_enabled, _name: str, recurring: bool):
+    @parameterized.expand([("only_schedule", False), ("another_teams_schedule_shares_it", True)])
+    def test_a_schedule_that_runs_out_of_retries_releases_its_approved_change_request(
+        self, _mock_enabled, _name: str, shared_across_teams: bool
+    ):
+        self._enable_policy()
+        flag = self._disabled_flag()
+        enable = {"operation": "update_status", "value": True}
+        scheduled = self._schedule(flag, enable, timezone.now() - timedelta(seconds=30))
+        approved_cr = scheduled.change_request
+        assert approved_cr is not None
+        ChangeRequestService(approved_cr, self.user).approve()
+        if shared_across_teams:
+            other_team = Team.objects.create(organization=self.organization, name="Other Team")
+            ScheduledChange.objects.create(
+                team=other_team,
+                record_id=str(flag.id),
+                model_name="FeatureFlag",
+                payload=enable,
+                scheduled_at=timezone.now() + timedelta(days=1),
+                created_by=self.user,
+                change_request=approved_cr,
+            )
+        ScheduledChange.objects.filter(pk=scheduled.pk).update(failure_count=MAX_RETRY_ATTEMPTS - 1)
+        apply = scheduled_changes.apply_change_request
+
+        def apply_then_abort(change_request: ChangeRequest) -> Any:
+            result = apply(change_request)
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT 1 / 0")
+            return result
+
+        with patch.object(scheduled_changes, "apply_change_request", side_effect=apply_then_abort):
+            process_scheduled_changes()
+
+        scheduled.refresh_from_db()
+        approved_cr.refresh_from_db()
+        assert scheduled.executed_at is not None
+        assert approved_cr.state == ChangeRequestState.FAILED
+        assert approved_cr.apply_error == "The scheduled change failed: A database error stopped the scheduled change"
+        assert FeatureFlag.objects.get(pk=flag.pk).active is False
+        replacement = self._gate(flag, enable)
+        assert replacement is not None
+        assert replacement.id != approved_cr.id
+
+    @parameterized.expand([("pending", False), ("approved", True)])
+    def test_a_schedule_that_passes_its_end_date_closes_its_change_request(
+        self, _mock_enabled, _name: str, approved: bool
+    ):
+        self._enable_policy()
+        flag = self._disabled_flag()
+        scheduled = self._recurring_enable_schedule(flag, gated=True)
+        bound_cr = scheduled.change_request
+        assert bound_cr is not None
+        if approved:
+            ChangeRequestService(bound_cr, self.user).approve()
+        ScheduledChange.objects.filter(pk=scheduled.pk).update(end_date=timezone.now() - timedelta(seconds=1))
+        bound_cr.refresh_from_db()
+        updated_at_before_the_sweep = bound_cr.updated_at
+
+        with (
+            patch.object(scheduled_changes, "send_approval_expired_notification") as notify,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            process_scheduled_changes()
+
+        scheduled.refresh_from_db()
+        bound_cr.refresh_from_db()
+        assert scheduled.executed_at is not None
+        assert FeatureFlag.objects.get(pk=flag.pk).active is False
+        # The expiry copy says that the request missed its approvals, which is false for an approved request.
+        if approved:
+            assert bound_cr.state == ChangeRequestState.FAILED
+            assert bound_cr.apply_error == "The schedule passed its end date before the change ran."
+            notify.assert_not_called()
+        else:
+            assert bound_cr.state == ChangeRequestState.EXPIRED
+            notify.assert_called_once()
+        assert bound_cr.updated_at > updated_at_before_the_sweep
+        replacement = self._gate(flag, {"operation": "update_status", "value": True})
+        assert replacement is not None
+        assert replacement.id != bound_cr.id
+
+    def test_a_schedule_that_fails_for_good_expires_its_pending_change_request(self, _mock_enabled):
+        self._enable_policy()
+        flag = self._disabled_flag()
+        scheduled = self._schedule(flag, {"operation": "update_status", "value": True}, timezone.now())
+        pending_cr = scheduled.change_request
+        assert pending_cr is not None
+        flag.delete()
+
+        with (
+            patch.object(scheduled_changes, "send_approval_expired_notification") as notify,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            process_scheduled_changes()
+
+        scheduled.refresh_from_db()
+        pending_cr.refresh_from_db()
+        assert scheduled.executed_at is not None
+        assert pending_cr.state == ChangeRequestState.EXPIRED
+        notify.assert_called_once()
+
+    def test_a_schedule_bound_to_another_teams_change_request_ends_without_blocking_the_sweep(self, _mock_enabled):
+        self._enable_policy()
+        flag = self._disabled_flag()
+        enable = {"operation": "update_status", "value": True}
+        misbound = self._schedule(flag, enable, timezone.now() - timedelta(seconds=60))
+        foreign_cr = misbound.change_request
+        assert foreign_cr is not None
+        ChangeRequestService(foreign_cr, self.user).approve()
+        other_team = Team.objects.create(organization=self.organization, name="Other Team")
+        ChangeRequest.objects.filter(pk=foreign_cr.pk).update(team=other_team)
+        ungated_flag = FeatureFlag.objects.create(
+            team=self.team, key="ungated-flag", filters={"groups": []}, active=True, created_by=self.user
+        )
+        applying = ScheduledChange.objects.create(
+            team=self.team,
+            record_id=str(ungated_flag.id),
+            model_name="FeatureFlag",
+            payload={"operation": "update_status", "value": False},
+            scheduled_at=timezone.now() - timedelta(seconds=30),
+            created_by=self.user,
+        )
+
+        process_scheduled_changes()
+
+        misbound.refresh_from_db()
+        applying.refresh_from_db()
+        foreign_cr.refresh_from_db()
+        assert misbound.executed_at is not None
+        assert applying.executed_at is not None
+        assert FeatureFlag.objects.get(pk=ungated_flag.pk).active is False
+        assert foreign_cr.state == ChangeRequestState.APPROVED
+
+    @parameterized.expand(
+        [("one_time", False, False), ("recurring", True, False), ("recurring_made_one_time", True, True)]
+    )
+    def test_failed_approved_apply_ends_only_a_one_time_schedule(
+        self, _mock_enabled, _name: str, recurring: bool, made_one_time: bool
+    ):
         self._enable_policy()
         flag = self._disabled_flag()
         enable = {"operation": "update_status", "value": True}
@@ -958,10 +1143,16 @@ class TestScheduledChangeGating(APIBaseTest):
         assert (scheduled.executed_at is None) is recurring
         assert FeatureFlag.objects.get(pk=flag.pk).active is False
 
+        if made_one_time:
+            ScheduledChange.objects.filter(pk=scheduled.pk).update(is_recurring=False, recurrence_interval=None)
+
         process_scheduled_changes()
 
         scheduled.refresh_from_db()
-        if recurring:
+        if made_one_time:
+            assert scheduled.executed_at is not None
+            assert json.loads(scheduled.failure_reason or "{}")["error_type"] == "PreconditionFailed"
+        elif recurring:
             assert scheduled.failure_reason is None
             assert scheduled.failure_count == 0
             assert scheduled.executed_at is None

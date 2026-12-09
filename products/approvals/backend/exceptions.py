@@ -1,4 +1,4 @@
-from posthog.exceptions import ApprovedChangeNotApplied
+from posthog.exceptions import ApprovedChangeNotApplied, UserFacingError, user_facing_error_text
 
 
 class ApprovalException(Exception):
@@ -17,6 +17,12 @@ class ApplyFailed(ApprovalException, ApprovedChangeNotApplied):
     """Raised when applying an approved change fails"""
 
     pass
+
+
+def apply_failed(summary: str, cause: Exception) -> ApplyFailed:
+    """Project members read the message, so it carries the text of the cause only when that text is user facing."""
+    detail = user_facing_error_text(cause)
+    return ApplyFailed(f"{summary}: {detail}" if detail else summary)
 
 
 class InvalidIntent(ApprovalException):
@@ -56,7 +62,7 @@ class ApprovalRequired(ApprovalException):
         super().__init__(message)
 
 
-class PolicyConflict(ApprovalException):
+class PolicyConflict(ApprovalException, UserFacingError):
     """
     Raised when a single change would require approval under more than one policy.
 

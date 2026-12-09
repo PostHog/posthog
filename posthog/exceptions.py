@@ -2,6 +2,7 @@ import random
 from collections.abc import Sequence
 from typing import Any, Optional, Protocol, TypedDict
 
+from django.core.exceptions import ObjectDoesNotExist
 from django.http.request import HttpRequest
 from django.http.response import JsonResponse
 
@@ -28,8 +29,26 @@ class UnspecifiedCompressionFallbackParsingError(Exception):
     pass
 
 
-class ApprovedChangeNotApplied(Exception):
+class UserFacingError(Exception):
+    """An error whose message our code wrote for the members of the project that the error concerns."""
+
+
+class ApprovedChangeNotApplied(UserFacingError):
     """An approved change request failed to apply. The request is marked failed and never applies again."""
+
+
+class InvalidScheduledChange(UserFacingError, ValueError):
+    """A scheduled change holds data that fails the same way on every retry."""
+
+
+def user_facing_error_text(error: BaseException) -> str | None:
+    """Return the message of an error whose text is safe to show to project members, and None for any other error.
+
+    The text of any other error can name internal hosts or quote stored values.
+    """
+    if isinstance(error, UserFacingError | APIException | ObjectDoesNotExist):
+        return str(error)
+    return None
 
 
 class QuotaLimitExceeded(APIException):

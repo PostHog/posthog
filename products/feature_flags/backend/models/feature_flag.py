@@ -12,6 +12,7 @@ from django.http import HttpRequest
 from django.utils import timezone
 
 from posthog.constants import ENRICHED_DASHBOARD_INSIGHT_IDENTIFIER
+from posthog.exceptions import InvalidScheduledChange
 from posthog.migration_helpers import deprecate_field
 from posthog.models.activity_logging.model_activity import ModelActivityMixin
 from posthog.models.file_system.constants import DEFAULT_SURFACE
@@ -36,7 +37,13 @@ from products.feature_flags.backend.facade.rules import (
     experiment_rule_variant_count_jsonpath,
     experiment_rule_variant_counts,
 )
-from products.feature_flags.backend.reserved_variant_keys import non_string_variants, unheld_non_string_variant
+from products.feature_flags.backend.reserved_variant_keys import (
+    is_reserved_variant_key,
+    non_string_variants,
+    reserved_variant_key_message,
+    unheld_non_string_variant,
+    variant_keys,
+)
 from products.feature_flags.backend.variant_rollout import format_variant_rollout_sum, variant_rollout_sum_is_100
 
 if TYPE_CHECKING:
@@ -585,14 +592,23 @@ class FeatureFlag(Taggable, FileSystemSyncMixin, ModelActivityMixin, RootTeamMix
 
     def scheduled_changes_dispatcher(
         self,
-        payload,
+        payload: dict[str, Any],
         user: Optional[AbstractBaseUser] = None,
         scheduled_change_id: Optional[int] = None,
-    ):
+    ) -> None:
         from products.feature_flags.backend.facade.api import update_flag
 
         if "operation" not in payload or "value" not in payload:
-            raise Exception("Invalid payload")
+            raise InvalidScheduledChange("Invalid payload")
+
+        # An InvalidScheduledChange ends the schedule on its first failure. The same payload fails the same way on every retry.
+        if payload["operation"] == "update_status":
+            from rest_framework import serializers
+
+            try:
+                serializers.BooleanField().run_validation(payload["value"])
+            except serializers.ValidationError:
+                raise InvalidScheduledChange("Invalid payload: the value of update_status must be true or false")
 
         # Store scheduled change context on the instance for activity logging
         if scheduled_change_id is not None:
@@ -609,31 +625,58 @@ class FeatureFlag(Taggable, FileSystemSyncMixin, ModelActivityMixin, RootTeamMix
         # as errors at fire time.
         if payload["operation"] == "update_variants":
             variant_data = payload["value"]
+            if not isinstance(variant_data, dict):
+                raise InvalidScheduledChange("Invalid payload: the value of update_variants must be an object")
             new_variants = variant_data.get("variants", [])
             new_payloads = variant_data.get("payloads", {})
+            if not isinstance(new_variants, list) or not all(isinstance(variant, dict) for variant in new_variants):
+                raise InvalidScheduledChange("Invalid payload: variants must be a list of objects")
+            if new_payloads is not None and not isinstance(new_payloads, dict):
+                raise InvalidScheduledChange("Invalid payload: payloads must be an object or null")
+            # These mirror the flag serializer's variant rules, which the sweep would otherwise retry.
+            for variant in new_variants:
+                rollout = variant.get("rollout_percentage")
+                if (
+                    not isinstance(variant.get("key"), str)
+                    or not isinstance(variant.get("name"), str | None)
+                    or isinstance(rollout, bool)
+                    or not isinstance(rollout, int | float)
+                    or not 0 <= rollout <= 100
+                ):
+                    raise InvalidScheduledChange(
+                        "Invalid payload: each variant needs a string key, a string or null name, "
+                        "and a rollout_percentage between 0 and 100"
+                    )
+
+            # The flag API also rejects a reserved key that the stored flag already holds. That error is retried,
+            # so only a reserved key that this payload supplies ends the schedule at once.
+            held = set(variant_keys(self.filters))
+            reserved = next((v["key"] for v in new_variants if is_reserved_variant_key(v["key"], held=held)), None)
+            if reserved is not None:
+                raise InvalidScheduledChange(f"Invalid payload: {reserved_variant_key_message(reserved)}")
 
             if new_variants:
                 total_rollout = sum(variant.get("rollout_percentage", 0) for variant in new_variants)
                 if not variant_rollout_sum_is_100(total_rollout):
-                    raise ValueError(
+                    raise InvalidScheduledChange(
                         f"Invalid variant rollout percentages: sum is "
                         f"{format_variant_rollout_sum(total_rollout)}, must be 100"
                     )
 
-            variant_keys = {v.get("key") for v in new_variants}
+            new_variant_keys = {v.get("key") for v in new_variants}
             payload_keys = set(new_payloads.keys()) if new_payloads else set()
 
             # Only validate payload-variant key matching if both exist and are non-empty
             # Allow no payloads (for variants without payloads) or empty variants
-            if payload_keys and variant_keys and not payload_keys.issubset(variant_keys):
-                invalid_keys = payload_keys - variant_keys
-                raise ValueError(f"Payload keys {invalid_keys} don't match variant keys {variant_keys}")
+            if payload_keys and new_variant_keys and not payload_keys.issubset(new_variant_keys):
+                invalid_keys = payload_keys - new_variant_keys
+                raise InvalidScheduledChange(f"Payload keys {invalid_keys} don't match variant keys {new_variant_keys}")
 
         # Shape the payload through the shared builder the approval gate also uses, so the applied
         # change is exactly the one the gate evaluated.
         serializer_data = build_scheduled_change_serializer_data(self, payload)
         if serializer_data is None:
-            raise Exception(f"Unrecognized operation: {payload['operation']}")
+            raise InvalidScheduledChange(f"Unrecognized operation: {payload['operation']}")
 
         from products.feature_flags.backend.api.feature_flag import SCHEDULED_FLAG_CHANGE_APPLY
 
