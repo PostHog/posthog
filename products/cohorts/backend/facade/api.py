@@ -299,13 +299,6 @@ class CohortSummary:
     is_realtime: bool
 
 
-def realtime_cohorts_available(*, team_id: int) -> bool:
-    """Whether the team's users can use realtime cohorts, in workflows and flags."""
-    from products.cohorts.backend.realtime_teams import is_serving_team
-
-    return is_serving_team(team_id)
-
-
 def find_cohort_by_description_prefix(*, team_id: int, prefix: str) -> CohortSummary | None:
     """The oldest cohort of the team that is not deleted and whose description starts with `prefix`."""
     # Reads the writer, so a cohort created a moment ago by another import is found despite replica lag.

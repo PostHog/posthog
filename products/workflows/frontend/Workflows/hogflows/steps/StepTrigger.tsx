@@ -46,10 +46,11 @@ import { teamLogic } from 'scenes/teamLogic'
 
 import { PropertyFilterType } from '~/types'
 
+import { useRealtimeCohortsServing } from 'products/cohorts/frontend/realtime/useRealtimeCohortsServing'
 import { accountsColumnConfigLogic } from 'products/customer_analytics/frontend/components/Accounts/accountsColumnConfigLogic'
-import { ACCOUNT_CUSTOM_PROPERTY_OPERATOR_ALLOWLIST } from 'products/customer_analytics/frontend/components/Accounts/accountsPropertyFilters'
 // Side-effect imports: register product-specific trigger types
 import 'products/workflows/frontend/Workflows/hogflows/registry/triggers'
+import { ACCOUNT_CUSTOM_PROPERTY_OPERATOR_ALLOWLIST } from 'products/customer_analytics/frontend/components/Accounts/accountsPropertyFilters'
 
 import { workflowLogic } from '../../workflowLogic'
 import { HogFlowEventFilters, HogFlowPropertyFilters, WORKFLOW_OPERATOR_ALLOWLIST } from '../filters/HogFlowFilters'
@@ -220,6 +221,7 @@ export function StepTriggerConfiguration({ node }: { node: Node<TriggerAction> }
     const { setWorkflowActionConfig, setWorkflowValue } = useActions(workflowLogic)
     const { actionValidationErrorsById } = useValues(workflowLogic)
     const { featureFlags } = useValues(featureFlagLogic)
+    const realtimeCohortsServing = useRealtimeCohortsServing()
 
     const type = node.data.config.type
     const displayType = getTriggerDisplayType(node.data.config)
@@ -265,6 +267,8 @@ export function StepTriggerConfiguration({ node }: { node: Node<TriggerAction> }
             },
             ...getRegisteredTriggerTypes()
                 .filter((t) => !t.featureFlag || featureFlags[t.featureFlag])
+                // A saved cohort trigger keeps its type after the project leaves the beta.
+                .filter((t) => !t.requiresRealtimeCohorts || realtimeCohortsServing || t.value === displayType)
                 .map((t) => ({
                     label: t.label,
                     description: t.description,
@@ -274,7 +278,7 @@ export function StepTriggerConfiguration({ node }: { node: Node<TriggerAction> }
                 })),
         ]
         return items
-    }, [featureFlags])
+    }, [featureFlags, realtimeCohortsServing, displayType])
 
     const selectedItem = allTriggerItems.find((item) => item.value === displayType)
 
@@ -283,11 +287,12 @@ export function StepTriggerConfiguration({ node }: { node: Node<TriggerAction> }
     const registeredMatch = getRegisteredTriggerTypes().find((t) => t.matchConfig?.(node.data.config))
 
     const handleSelect = (value: string): void => {
+        if (value === displayType) {
+            return
+        }
         // The frequency hash lives on the workflow, not the trigger config, and hashes are
         // trigger-specific ({person.id} vs event-keyed) — a stale one silently disables masking.
-        if (value !== displayType) {
-            setWorkflowValue('trigger_masking', null)
-        }
+        setWorkflowValue('trigger_masking', null)
         const registered = getRegisteredTriggerTypes().find((t) => t.value === value)
         if (registered) {
             setWorkflowActionConfig(node.id, registered.buildConfig())
@@ -722,6 +727,7 @@ function StepTriggerConfigurationBatch({
     const { workflow } = useValues(workflowLogic)
     const { featureFlags } = useValues(featureFlagLogic)
     const { currentTeam } = useValues(teamLogic)
+    const realtimeCohortsServing = useRealtimeCohortsServing()
     const logicProps: BatchTriggerLogicProps = {
         ...batchTriggerLogicProps(action.id, config.filters, workflow),
         // A realtime cohort has to be the only condition, so picking one replaces the others.
@@ -774,7 +780,7 @@ function StepTriggerConfigurationBatch({
                         orFiltering
                         sendAllKeyUpdates
                         allowRelativeDateOptions
-                        hideBehavioralCohorts={!featureFlags[FEATURE_FLAGS.WORKFLOWS_COHORT_CONDITIONS]}
+                        hideBehavioralCohorts={!realtimeCohortsServing}
                         logicalRowDivider
                         onChange={(properties) =>
                             partialSetWorkflowActionConfig(action.id, {

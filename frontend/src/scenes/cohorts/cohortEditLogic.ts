@@ -27,7 +27,7 @@ import { SetupTaskId, globalSetupLogic } from 'lib/components/ProductSetup'
 import { ENTITY_MATCH_TYPE, FEATURE_FLAGS } from 'lib/constants'
 import { scrollToFormError } from 'lib/forms/scrollToFormError'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
-import { FeatureFlagsSet, featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { preflightLogic } from 'lib/logic/preflightLogic'
 import { eventUsageLogic } from 'lib/utils/eventUsageLogic'
 import { getCurrentTeamId } from 'lib/utils/getAppContext'
@@ -74,6 +74,7 @@ import {
     PropertyFilterType,
     PropertyOperator,
     PropertyType,
+    TeamType,
 } from '~/types'
 
 import { cohortsCreate, cohortsRealtimeCreate, cohortsUsedInRetrieve } from 'products/cohorts/frontend/generated/api'
@@ -92,8 +93,10 @@ import {
 } from 'products/cohorts/frontend/realtime/realtimeReadiness'
 import { personsLogic } from 'products/persons/frontend/logics/personsLogic'
 
+import type { FeatureFlagsSet } from '../../lib/logic/featureFlagLogic'
 import type { UserBasicType } from '../../types'
 import type { PreflightStatus } from '../../types'
+import type { TeamPublicType } from '../../types'
 
 export type CohortLogicProps = {
     id?: CohortType['id']
@@ -131,6 +134,7 @@ export interface cohortEditLogicValues {
     featureFlags: FeatureFlagsSet // featureFlagLogic
     preflight: PreflightStatus | null // preflightLogic
     currentProjectId: number | string // teamLogic
+    currentTeam: TeamPublicType | TeamType | null // teamLogic
     activeTab: CohortEditTab
     canRemovePersonFromCohort: boolean | undefined
     cohort: CohortType
@@ -583,7 +587,10 @@ export interface cohortEditLogicMeta {
         csvMaxBytes: (preflight: PreflightStatus | null) => number
         hasAddUsersMenu: (cohort: CohortType, staticCohortMode: StaticCohortMode) => boolean
         isCalculatingOrPending: (cohort: CohortType, isPendingCalculation: boolean) => boolean
-        realtimeSwitchAction: (cohort: CohortType, featureFlags: FeatureFlagsSet) => CohortRealtimeSwitchAction | null
+        realtimeSwitchAction: (
+            cohort: CohortType,
+            currentTeam: TeamPublicType | TeamType | null
+        ) => CohortRealtimeSwitchAction | null
     }
 }
 
@@ -607,7 +614,14 @@ export const cohortEditLogic = kea<cohortEditLogicType>([
     key((props) => (props.id === 'new' || !props.id ? 'new' : props.id)),
     path(['scenes', 'cohorts', 'cohortLogicEdit']),
     connect(() => ({
-        values: [teamLogic, ['currentProjectId'], preflightLogic, ['preflight'], featureFlagLogic, ['featureFlags']],
+        values: [
+            teamLogic,
+            ['currentProjectId', 'currentTeam'],
+            preflightLogic,
+            ['preflight'],
+            featureFlagLogic,
+            ['featureFlags'],
+        ],
         actions: [
             teamLogic,
             ['refreshCurrentTeam'],
@@ -930,8 +944,8 @@ export const cohortEditLogic = kea<cohortEditLogicType>([
             },
         ],
         realtimeSwitchAction: [
-            (s) => [s.cohort, s.featureFlags],
-            (cohort: CohortType, featureFlags: FeatureFlagsSet): CohortRealtimeSwitchAction | null => {
+            (s) => [s.cohort, s.currentTeam],
+            (cohort: CohortType, currentTeam: TeamPublicType | TeamType | null): CohortRealtimeSwitchAction | null => {
                 switch (cohort.realtime?.state) {
                     case 'off':
                         return canTurnOnRealtime(cohort.realtime) ? 'turn_on' : null
@@ -947,10 +961,7 @@ export const cohortEditLogic = kea<cohortEditLogicType>([
                         }
                         // Flags read person criteria straight off the person, so only workflows read this
                         // cohort's realtime membership. A cohort whose criteria can't be realtime can't be turned on.
-                        if (
-                            !featureFlags[FEATURE_FLAGS.WORKFLOWS_COHORT_CONDITIONS] ||
-                            cohort.cohort_type !== 'realtime'
-                        ) {
+                        if (currentTeam?.realtime_cohorts?.access !== 'serving' || cohort.cohort_type !== 'realtime') {
                             return null
                         }
                         return 'turn_on'

@@ -71,13 +71,16 @@ describe('StepTriggerConfiguration', () => {
         cleanup()
     })
 
-    function renderTrigger(properties: NonNullable<HogFlowAction['filters']>['properties']): void {
+    function renderTrigger(
+        properties: NonNullable<HogFlowAction['filters']>['properties'],
+        config: TriggerAction['config'] = { type: 'event', filters: { events: [], properties } }
+    ): void {
         const action = {
             id: 'trigger_node',
             type: 'trigger',
             name: 'Trigger',
             description: '',
-            config: { type: 'event', filters: { events: [], properties } },
+            config,
         } as TriggerAction
         render(
             <BindLogic logic={workflowLogic} props={LOGIC_PROPS}>
@@ -124,6 +127,25 @@ describe('StepTriggerConfiguration', () => {
             const trigger = workflowLogic(LOGIC_PROPS).values.workflow.trigger as EventTriggerConfig
             expect(trigger.filters?.events?.map((event) => event.id)).toEqual(['$feature_flag_called'])
         })
+    })
+
+    it('keeps a saved cohort trigger when it is reselected outside the realtime cohorts beta', () => {
+        const config = { type: 'cohort', cohort_id: 7, transition: 'left' } as TriggerAction['config']
+        workflowLogic(LOGIC_PROPS).actions.setWorkflowActionConfig('trigger_node', config)
+        renderTrigger([], config)
+
+        fireEvent.click(screen.getByText('Cohort membership'))
+        fireEvent.click(screen.getAllByText('Cohort membership').at(-1)!)
+
+        expect(workflowLogic(LOGIC_PROPS).values.workflow.trigger).toEqual(config)
+    })
+
+    it('offers no cohort trigger to an event trigger outside the realtime cohorts beta', () => {
+        renderTrigger([])
+
+        fireEvent.click(screen.getByText('Event'))
+
+        expect(screen.queryByText('Cohort membership')).not.toBeInTheDocument()
     })
 
     it('shows a global HogQL property filter stored on the event trigger', async () => {

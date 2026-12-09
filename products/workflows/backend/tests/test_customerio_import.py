@@ -1127,16 +1127,17 @@ class TestWorkflowImportAPI(APIBaseTest):
         source = _onboarding_campaign()
         campaign = {**source.campaign, "type": "seg_attr", "trigger": {"and": [{"segment": {"id": 7}}]}}
         rules = {"and": [_attribute_rule({"field": "plan", "operator": "eq", "value": "pro"})]}
-        response = self._post(
-            {
-                "source": "customerio",
-                "campaigns": [
-                    {"campaign": campaign, "actions": source.actions, "templates": list(source.templates.values())}
-                ],
-                "segment_cohorts": {"7": cohort.id},
-                "segments": [{"id": "7", "name": "Beta list", "type": "dynamic", "conditions": rules}],
-            }
-        )
+        with self.settings(REALTIME_COHORT_TEAM_ALLOWLIST=str(self.team.id)):
+            response = self._post(
+                {
+                    "source": "customerio",
+                    "campaigns": [
+                        {"campaign": campaign, "actions": source.actions, "templates": list(source.templates.values())}
+                    ],
+                    "segment_cohorts": {"7": cohort.id},
+                    "segments": [{"id": "7", "name": "Beta list", "type": "dynamic", "conditions": rules}],
+                }
+            )
 
         assert response.status_code == 200, response.json()
         result = response.json()["results"][0]
@@ -1146,7 +1147,7 @@ class TestWorkflowImportAPI(APIBaseTest):
         assert response.json()["segment_cohorts"] == []
         assert self._imported_cohorts() == []
 
-    def _segment_import(self, key: str | None = None, **overrides: Any) -> dict[str, Any]:
+    def _segment_import(self, key: str | None = None, in_beta: bool = True, **overrides: Any) -> dict[str, Any]:
         source = _onboarding_campaign()
         segment_trigger = {
             **source.campaign,
@@ -1178,7 +1179,7 @@ class TestWorkflowImportAPI(APIBaseTest):
             **overrides,
         }
         headers = {"authorization": f"Bearer {key}"} if key else {}
-        with self.settings(REALTIME_COHORT_TEAM_ALLOWLIST=str(self.team.id)):
+        with self.settings(REALTIME_COHORT_TEAM_ALLOWLIST=str(self.team.id) if in_beta else "none"):
             response = self.client.post(
                 f"/api/projects/{self.team.id}/workflow_imports/", body, format="json", headers=headers
             )
@@ -1324,7 +1325,6 @@ class TestWorkflowImportAPI(APIBaseTest):
             ("an API key without the cohort scope", {"scopes": ["hog_flow:write"]}, "cohort:write"),
             ("a user without cohort access", {"cohort_access": False}, "edit access to cohorts"),
             ("a project without realtime cohorts", {"realtime": False}, "Real-time cohorts aren't available"),
-            ("an organization without cohort triggers", {"cohort_triggers": False}, "Cohort triggers aren't available"),
         ]
     )
     def test_segment_that_cannot_become_a_cohort_keeps_the_note(
@@ -1343,18 +1343,7 @@ class TestWorkflowImportAPI(APIBaseTest):
             overrides["segments"] = [{"id": "16", "name": "Active trials", "type": "dynamic", "conditions": rules}]
         if not case.get("cohort_access", True):
             self._limit_import_access("cohort")
-        cohort_triggers = case.get("cohort_triggers", True)
-        with (
-            patch(
-                "products.workflows.backend.presentation.views.workflow_import_drafts.realtime_cohorts_available",
-                return_value=case.get("realtime", True),
-            ),
-            patch(
-                "products.workflows.backend.presentation.views.workflow_import_drafts.cohort_conditions_rolled_out",
-                return_value=cohort_triggers,
-            ),
-        ):
-            response = self._segment_import(key=key, **overrides)
+        response = self._segment_import(key=key, in_beta=case.get("realtime", True), **overrides)
 
         assert [item["status"] for item in response["segment_cohorts"]] == ["not_converted"]
         assert reason in response["segment_cohorts"][0]["reason"]

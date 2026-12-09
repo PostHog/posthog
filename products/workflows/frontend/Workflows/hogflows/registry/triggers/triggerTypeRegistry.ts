@@ -37,6 +37,8 @@ export type TriggerTypeDefinition = {
     /** Group label for sectioning in the trigger type dropdown (e.g. 'Surveys', 'Support') */
     group?: string
     featureFlag?: FeatureFlagKey
+    /** Offered only to projects in the realtime cohorts beta */
+    requiresRealtimeCohorts?: boolean
     /** Return true if this trigger type owns the given event-type config */
     matchConfig?: (config: any) => boolean
     /** Build the initial config when this trigger type is selected */
