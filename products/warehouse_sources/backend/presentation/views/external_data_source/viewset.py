@@ -21,7 +21,7 @@ from posthog.hogql.database.database import Database
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.models.user import User
 from posthog.models.utils import strict_fetch
-from posthog.permissions import AccessControlPermission, APIScopePermission, TeamMemberAccessPermission, is_service_auth
+from posthog.permissions import AccessControlPermission, APIScopePermission, TeamMemberAccessPermission
 from posthog.rate_limit import (
     CustomSourceAIBuilderBurstThrottle,
     CustomSourceAIBuilderDailyThrottle,
@@ -179,8 +179,6 @@ class ExternalDataSourceViewSet(
     @action(methods=["GET"], detail=False, pagination_class=None, filter_backends=[])
     def exists(self, request: Request, **kwargs: object) -> Response:
         queryset = self.filter_queryset(self.get_queryset())
-        if not is_service_auth(request):
-            queryset = self.user_access_control.filter_queryset_by_access_level(queryset)
         return Response(ExternalDataSourceExistsSerializer({"exists": queryset.exists()}).data)
 
     @extend_schema(responses=ExternalDataSourceSyncStateSerializer)
@@ -191,8 +189,6 @@ class ExternalDataSourceViewSet(
         A client that polls the list can compare fingerprints and refetch the list only when it changed.
         """
         sources = self.get_queryset().select_related(None).prefetch_related(None)
-        if not is_service_auth(request):
-            sources = self.user_access_control.filter_queryset_by_access_level(sources)
         source_rows = list(
             sources.values_list("id", "status", "prefix", "description", "latest_completed_run_at").order_by("id")
         )

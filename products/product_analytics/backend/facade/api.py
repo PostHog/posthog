@@ -221,8 +221,9 @@ def insight_serializer_alerts_prefetch(*, insight_path: str) -> Prefetch:
 
 
 def recently_viewed_insights(*, team_id: int, user_id: int, limit: int) -> list[Insight]:
-    """The insights this viewer looked at most recently, newest first, deleted ones left out.
+    """The insights this viewer looked at most recently, newest first.
 
+    Deleted insights and insights the viewer may no longer open are left out.
     Each one carries the viewer's own ``last_viewed_at`` rather than the team-wide latest.
     """
     return logic.recently_viewed_insights(team_id=team_id, user_id=user_id, limit=limit)

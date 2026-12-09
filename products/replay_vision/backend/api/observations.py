@@ -1162,6 +1162,15 @@ class ReplayObservationViewSet(
             viewer_id=self.request.user.id,
         ).order_by("-created_at", "id")
 
+    def _filter_queryset_by_access_level(self, queryset: QuerySet) -> QuerySet:
+        # The generic filter matches replay_scanner grants against observation ids, so it drops every row
+        # for a member whose only scanner access is an object grant. Only list applies it: stats keeps
+        # counting for that member, and list must not show those rows until it also applies each
+        # recording's own access rules.
+        if self.action == "list":
+            return super()._filter_queryset_by_access_level(queryset)
+        return queryset
+
     def filter_queryset(self, queryset: QuerySet[ReplayObservation]) -> QuerySet[ReplayObservation]:
         # List filters scope prev/next neighbors only; the observation itself must always resolve on a detail read.
         if self.action in {"retrieve", "signal_reports"}:

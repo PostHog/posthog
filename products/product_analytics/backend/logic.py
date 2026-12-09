@@ -14,6 +14,7 @@ from django.utils.timezone import now
 from pydantic import JsonValue
 
 from posthog.ingress.dispatch.database import bounded_statement_timeout
+from posthog.permissions import filter_visible_project_objects
 
 from products.actions.backend.facade.enums import ACTION_REFERENCE_JSONPATH, ACTIONS_ARRAY_JSONPATH
 from products.product_analytics.backend.facade.contracts import (
@@ -145,8 +146,11 @@ def with_last_viewed_at(insights: QuerySet) -> QuerySet:
 
 
 def recently_viewed_insights(*, team_id: int, user_id: int, limit: int) -> list[Insight]:
+    viewable = filter_visible_project_objects(
+        Insight.objects.filter(team_id=team_id), team_id=team_id, user_id=user_id, include_all_if_admin=False
+    )
     views = (
-        InsightViewed.objects.filter(team_id=team_id, user_id=user_id)
+        InsightViewed.objects.filter(team_id=team_id, user_id=user_id, insight__in=viewable)
         .select_related("insight")
         .exclude(insight__deleted=True)
         .only("insight", "last_viewed_at")

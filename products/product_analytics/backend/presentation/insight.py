@@ -128,6 +128,7 @@ from posthog.models.tagged_item import TaggedItem
 from posthog.models.team.team import Team
 from posthog.permissions import (
     TeamMemberStrictManagementPermission,
+    filter_visible_project_objects,
     get_authenticator_scoped_team_ids,
     get_authenticator_scopes,
 )
@@ -2510,12 +2511,19 @@ class InsightViewSet(
 
         return queryset.order_by(order)
 
+    def _insights_visible_to_user(self, insights: QuerySet[Insight]) -> QuerySet[Insight]:
+        return filter_visible_project_objects(insights, team_id=self.team.pk, include_all_if_admin=False)
+
     @action(methods=["GET"], detail=False)
     def my_last_viewed(self, request: request.Request, *args, **kwargs) -> Response:
         """
         Returns basic details about the last 5 insights viewed by this user. Most recently viewed first.
         """
-        recently_viewed = recently_viewed_insights(team_id=self.team.pk, user_id=cast(User, request.user).pk, limit=5)
+        recently_viewed = recently_viewed_insights(
+            team_id=self.team.pk,
+            user_id=cast(User, request.user).pk,
+            limit=5,
+        )
 
         response = InsightBasicSerializer(recently_viewed, many=True)
         return Response(data=response.data, status=status.HTTP_200_OK)
@@ -2941,10 +2949,12 @@ When set, the specified dashboard's filters and date range override will be appl
         insight_ids: list[int] = request.validated_data["insight_ids"]
 
         visible_insight_ids = list(
-            Insight.objects.filter(
-                id__in=insight_ids,
-                team__project_id=self.team.project_id,
-                deleted=False,
+            self._insights_visible_to_user(
+                Insight.objects.filter(
+                    id__in=insight_ids,
+                    team__project_id=self.team.project_id,
+                    deleted=False,
+                )
             ).values_list("id", flat=True)
         )
 

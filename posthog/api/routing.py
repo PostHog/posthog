@@ -600,8 +600,15 @@ class TeamAndOrgViewSetMixin(_GenericViewSet):
             queryset = stable_queryset_ordering(queryset)
         return super().paginate_queryset(queryset)
 
+    def _is_collection_action(self) -> bool:
+        if self.action == "list":
+            return True
+        # A custom action with detail=False never calls get_object(), so the object permission
+        # check never runs for it. This filter is the only access control on the rows it returns.
+        return getattr(self, "detail", None) is False and self.action != "create"
+
     def _filter_queryset_by_access_level(self, queryset: QuerySet) -> QuerySet:
-        if self.action != "list":
+        if not self._is_collection_action():
             # NOTE: If we are getting an individual object then we don't filter it out here - this is handled by the permission logic
             # The reason being, that if we filter out here already, we can't load the object which is required for checking access controls for it
             return queryset
@@ -617,7 +624,8 @@ class TeamAndOrgViewSetMixin(_GenericViewSet):
             return queryset
 
         # NOTE: Half implemented - for admins, they may want to include listing of results that are not accessible (like private resources)
-        include_all_if_admin = self.request.GET.get("admin_include_all") == "true"
+        # Custom collection actions ignore the parameter, so it cannot widen what they return.
+        include_all_if_admin = self.action == "list" and self.request.GET.get("admin_include_all") == "true"
 
         # Projects, dashboards, feature flags: org admins have implicit access; list must match retrieve (see issue #44364).
         if self.scope_object in ("project", "dashboard", "feature_flag"):
