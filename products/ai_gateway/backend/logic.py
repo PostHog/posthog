@@ -56,6 +56,8 @@ from .facade.contracts import (
     DevUserUsage,
     MintedDevToken,
     OrganizationAccess,
+    OrganizationLedgerEntry,
+    OrganizationLedgerPage,
     OrganizationProductSpend,
     OrganizationWallet,
     OrganizationWalletUnavailable,
@@ -986,6 +988,33 @@ def organization_wallet(org_id: str, start: date, end: date) -> OrganizationWall
         raise OrganizationWalletUnavailable("The AI gateway internal API is not configured in this region.") from exc
     except gateway_internal_client.AIGatewayInternalError as exc:
         raise OrganizationWalletUnavailable(f"The wallet is unavailable: {exc}") from exc
+
+
+def organization_ledger(org_id: str, limit: int, cursor: str | None) -> OrganizationLedgerPage:
+    try:
+        page = gateway_internal_client.get_org_ledger(org_id, limit, cursor)
+        return OrganizationLedgerPage(
+            entries=[
+                OrganizationLedgerEntry(
+                    when=_gateway_time(row.when, "when"),
+                    kind=row.kind,
+                    team_id=row.team_id,
+                    amount_usd=_gateway_usd(row.amount_usd, "amount_usd"),
+                    list_cost_usd=None
+                    if row.list_cost_usd is None
+                    else _gateway_usd(row.list_cost_usd, "list_cost_usd"),
+                    charge_kind=row.charge_kind,
+                    pool_type=row.pool_type,
+                    reference=row.reference,
+                )
+                for row in page.rows
+            ],
+            next_cursor=page.next_cursor,
+        )
+    except gateway_internal_client.AIGatewayNotConfigured as exc:
+        raise OrganizationWalletUnavailable("The AI gateway internal API is not configured in this region.") from exc
+    except gateway_internal_client.AIGatewayInternalError as exc:
+        raise OrganizationWalletUnavailable(f"Ledger entries are unavailable: {exc}") from exc
 
 
 @frozen
