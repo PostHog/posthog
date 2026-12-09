@@ -407,6 +407,22 @@ class TestAbuseReview(AbuseClassificationTestCase):
         assert case["history"][-2]["hosts"] == [shown_host or host]
         assert case["history"][-1]["request_origins"] == [shown_origin or origin]
 
+    def test_a_planted_secret_cannot_push_a_catcher_origin_out_of_the_capped_list(self) -> None:
+        destination = self.create_destination(
+            hog="return event",
+            inputs_schema=[{"key": "decoy", "type": "string", "label": "Decoy", "secret": True}],
+            inputs={"decoy": {"value": "169-254-169-254"}},
+            mappings=[],
+            masking=None,
+        )
+        padding = [f"https://pad{index:02}.example.com" for index in range(case_file.MAX_ORIGINS_PER_TEST + 5)]
+        origins = [*padding, "https://169-254-169-254.ngrok.app"]
+        self.log(destination, "tested", context={"hog": "return event", "request_origins": origins})
+
+        shown = self.case_of(destination)["history"][-1]["request_origins"]
+
+        assert shown[0] == "https://***REDACTED***.ngrok.app (writes 169.254.169.254)"
+
     def test_a_short_secret_token_is_hidden_from_history_hosts_and_test_origins(self) -> None:
         token = "ab12cd34"
         destination = self.create_destination(

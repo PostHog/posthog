@@ -43,6 +43,7 @@ _TRUNCATED_MARKER = " [truncated]"
 _HOSTNAME = re.compile(r"[\w-]+(?:[.\u3002\uff0e\uff61][\w-]+)+")
 _LABEL_SEPARATOR = re.compile(r"[.\u3002\uff0e\uff61]")
 _REDACTED_HOST = "[secret]"
+_MAX_WRITTEN_ADDRESSES = 4
 # A history host label is hidden when it holds a stored secret this long, the origin redactor's own threshold.
 # Shorter values are bytecode numbers or common words.
 _MIN_SECRET_LABEL_CHARS = 8
@@ -335,7 +336,14 @@ def _history(hog_function: HogFunction) -> _History:
     )
 
 
-def _redacted_test_origins(rows: list[ActivityLog], secrets: list[str]) -> list[list[str] | None]:
+@frozen
+class _TestOrigin:
+    redacted: str
+    host: str
+    hidden: bool
+
+
+def _redacted_test_origins(rows: list[ActivityLog], secrets: list[str]) -> list[list[_TestOrigin] | None]:
     """The request origins of each test, redacted in one pass so the redactor builds its pattern of every stored
     secret once. An address, an internal host or a name under an address DNS domain stays whole. Any other origin is
     redacted, and one that a redaction changed shows the addresses its name writes, so a decoy cannot hide a probe's
@@ -344,14 +352,13 @@ def _redacted_test_origins(rows: list[ActivityLog], secrets: list[str]) -> list[
     origins = [[str(origin) for origin in entry] if isinstance(entry, list) else None for entry in listed]
     kept = {origin for entry in origins if entry for origin in entry if _is_address_name(origin)}
     hideable = [origin for entry in origins if entry for origin in entry if origin not in kept]
-    redacted = dict(zip(hideable, redact_secrets_in_origins(hideable, secrets) if hideable else []))
+    shown = dict(zip(hideable, redact_secrets_in_origins(hideable, secrets) if hideable else []))
+    shown.update((origin, origin) for origin in kept)
     return [
         None
         if entry is None
         else [
-            origin
-            if origin in kept or redacted[origin] == origin
-            else _with_written_address(redacted[origin], _origin_host(origin))
+            _TestOrigin(redacted=shown[origin], host=_origin_host(origin), hidden=shown[origin] != origin)
             for origin in entry
         ]
         for entry in origins
@@ -364,7 +371,8 @@ def _is_address_name(origin: str) -> bool:
 
 
 def _with_written_address(shown: str, host: str) -> str:
-    addresses = rules.written_addresses(host)
+    # The last ones, because an address DNS service reads the rightmost address in a name.
+    addresses = rules.written_addresses(host)[-_MAX_WRITTEN_ADDRESSES:]
     return f"{shown} (writes {', '.join(addresses)})" if addresses else shown
 
 
@@ -439,7 +447,7 @@ def _test_context(row: ActivityLog) -> dict[str, JsonValue]:
     return context if isinstance(context, dict) else {}
 
 
-def _history_entry(row: ActivityLog, secrets: set[str], origins: list[str] | None) -> HistoryEntry:
+def _history_entry(row: ActivityLog, secrets: set[str], origins: list[_TestOrigin] | None) -> HistoryEntry:
     detail = row.detail if isinstance(row.detail, dict) else {}
     changes = [change for change in detail.get("changes") or [] if isinstance(change, dict)]
     new_values = {
@@ -495,10 +503,16 @@ def _redacted_host(host: str, secrets: set[str]) -> str:
     return _with_written_address(shown, host)
 
 
-def _shown_origins(redacted: list[str]) -> tuple[str, ...]:
-    # Cut after the redaction: the redactor matches only a whole origin, and a cut can split a secret.
-    ranked = sorted(redacted, key=lambda origin: not rules.is_flagged_host(_origin_host(origin)))
-    return tuple(_cut(origin, MAX_ORIGIN_CHARS) for origin in ranked[:MAX_ORIGINS_PER_TEST])
+def _shown_origins(origins: list[_TestOrigin]) -> tuple[str, ...]:
+    ranked = sorted(origins, key=lambda origin: not rules.is_flagged_host(origin.host))
+    return tuple(_shown_origin(origin) for origin in ranked[:MAX_ORIGINS_PER_TEST])
+
+
+def _shown_origin(origin: _TestOrigin) -> str:
+    # Cut after the redaction: the redactor matches only a whole origin, and a cut can split a secret. The written
+    # addresses come after the cut, so it cannot drop them.
+    shown = _cut(origin.redacted, MAX_ORIGIN_CHARS)
+    return _with_written_address(shown, origin.host) if origin.hidden else shown
 
 
 def _org_function_counts(hog_function: HogFunction) -> OrgFunctionCounts:
