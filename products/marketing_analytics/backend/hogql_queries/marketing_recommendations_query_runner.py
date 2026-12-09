@@ -57,6 +57,7 @@ from products.marketing_analytics.backend.hogql_queries.marketing_recommendation
     BELOW_AVERAGE,
     DISAPPROVED,
     GOOGLE_ADS_ACCOUNT_LABEL,
+    KEYWORD_MAX_CHARACTERS,
     LIMITED_APPROVALS,
     QUALITY_KEYWORDS_SHOWN,
     RATED_AD_STRENGTHS,
@@ -1113,10 +1114,10 @@ class MarketingAnalyticsRecommendationsQueryRunner(
         rows = self._select(
             """
             SELECT toString(ad_group_id),
-                arraySlice(arraySort(groupUniqArrayIf(lower(trim(ad_group_criterion_keyword_text)), toString({ctr}) = {below_average})), 1, {shown}),
-                uniqExactIf(lower(trim(ad_group_criterion_keyword_text)), toString({ctr}) = {below_average}),
-                arraySlice(arraySort(groupUniqArrayIf(lower(trim(ad_group_criterion_keyword_text)), toString({relevance}) = {below_average})), 1, {shown}),
-                uniqExactIf(lower(trim(ad_group_criterion_keyword_text)), toString({relevance}) = {below_average})
+                arraySlice(arraySort(groupUniqArrayIf({keyword}, toString({ctr}) = {below_average})), 1, {shown}),
+                uniqExactIf({keyword}, toString({ctr}) = {below_average}),
+                arraySlice(arraySort(groupUniqArrayIf({keyword}, toString({relevance}) = {below_average})), 1, {shown}),
+                uniqExactIf({keyword}, toString({relevance}) = {below_average})
             FROM {table}
             WHERE toString(ad_group_criterion_status) = 'ENABLED' AND trim(ad_group_criterion_keyword_text) != ''
             GROUP BY ad_group_id
@@ -1127,6 +1128,16 @@ class MarketingAnalyticsRecommendationsQueryRunner(
             relevance=self._field(table, "ad_group_criterion_quality_info_creative_quality_score"),
             below_average=ast.Constant(value=BELOW_AVERAGE),
             shown=ast.Constant(value=QUALITY_KEYWORDS_SHOWN),
+            keyword=ast.Call(
+                name="left",
+                args=[
+                    ast.Call(
+                        name="lower",
+                        args=[ast.Call(name="trim", args=[ast.Field(chain=["ad_group_criterion_keyword_text"])])],
+                    ),
+                    ast.Constant(value=KEYWORD_MAX_CHARACTERS),
+                ],
+            ),
         )
         return {
             row[0]: BelowAverageKeywords(

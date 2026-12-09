@@ -35,6 +35,7 @@ from products.marketing_analytics.backend.hogql_queries.marketing_analytics_tabl
     MarketingAnalyticsTableQueryRunner,
 )
 from products.marketing_analytics.backend.hogql_queries.marketing_recommendations import (
+    KEYWORD_MAX_CHARACTERS,
     FlaggedAd,
     Keyword,
     OrganicQueryStats,
@@ -845,7 +846,7 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
             "12,crm,ENABLED,AVERAGE,BELOW_AVERAGE\n"
             "12,crm tool,ENABLED,BELOW_AVERAGE,ABOVE_AVERAGE\n"
             "12,best crm,ENABLED,BELOW_AVERAGE,ABOVE_AVERAGE\n"
-            "12,crm app,ENABLED,BELOW_AVERAGE,ABOVE_AVERAGE\n",
+            f"12,crm app{' pro' * 30},ENABLED,BELOW_AVERAGE,ABOVE_AVERAGE\n",
         )
 
         with patch(f"{MarketingAnalyticsRecommendationsQueryRunner.__module__}.ROW_LIMIT", row_limit):
@@ -886,7 +887,7 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
                 [
                     "It spent $200 in the selected dates",
                     'Google rates the expected click-through rate below average for 4 keywords, such as "best crm", '
-                    '"crm app" and "crm software"',
+                    f'"{("crm app" + " pro" * 30)[:KEYWORD_MAX_CHARACTERS]}" and "crm software"',
                 ],
             ),
         ][:ad_groups_read]
