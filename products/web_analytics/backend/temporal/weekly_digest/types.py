@@ -36,6 +36,7 @@ class WAWeeklyDigestInput:
     fast_path_batch_size: int = 200
     parity_sample_rate: float = 0.02
     emails_per_hour: int | None = None
+    use_weekly_snapshots: bool = False
 
     def validation_error(self) -> str | None:
         if self.emails_per_hour is not None and not (_is_number(self.emails_per_hour) and self.emails_per_hour >= 1):
@@ -65,6 +66,7 @@ class DigestBatchInput:
     use_batch_path: bool = False
     parity_sample_rate: float = 0.02
     emails_per_hour: int | None = None
+    snapshot_anchor: str | None = None
 
 
 @dataclasses.dataclass(frozen=False)
