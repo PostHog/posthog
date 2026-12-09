@@ -244,8 +244,18 @@ def _without_template_credentials(content: HogFunctionContent) -> HogFunctionCon
     if not hidden:
         return content
     shown: JsonValue = {"value": _CREDENTIAL_HIDDEN}
-    inputs = {key: shown if key in hidden else entry for key, entry in content.inputs.items()}
-    return replace(content, inputs=inputs)
+
+    def masked(inputs: dict[str, JsonValue]) -> dict[str, JsonValue]:
+        return {key: shown if key in hidden else entry for key, entry in inputs.items()}
+
+    def masked_mapping(mapping: JsonValue) -> JsonValue:
+        if isinstance(mapping, dict) and isinstance(inputs := mapping.get("inputs"), dict):
+            return {**mapping, "inputs": masked(inputs)}
+        return mapping
+
+    # A mapping's inputs override the function's at run time, so they can hold the same credential.
+    mappings = [masked_mapping(mapping) for mapping in content.mappings]
+    return replace(content, inputs=masked(content.inputs), mappings=mappings)
 
 
 def _without_url_credentials(value: JsonValue) -> JsonValue:

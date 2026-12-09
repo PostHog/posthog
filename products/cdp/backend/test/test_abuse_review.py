@@ -282,7 +282,7 @@ class TestAbuseReview(AbuseClassificationTestCase):
                 {
                     "name": "Orders",
                     "inputs_schema": [{"key": "token", "type": "string", "label": "Token", "secret": True}],
-                    "inputs": {"token": {"value": legacy_secret}},
+                    "inputs": {"token": {"value": legacy_secret}, "hook": {"value": f"hooks/catch/2/{webhook_token}/"}},
                 }
             ],
         )
