@@ -15,6 +15,8 @@ from posthog.models.organization import OrganizationMembership
 from posthog.models.team import Team
 from posthog.models.user import User
 
+from products.access_control.backend.facade.object_names import resolve_object_names
+from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.access_control.backend.models.access_control import AccessControl
 from products.board_specs.backend.facade.contracts import CURRENT_SCHEMA_VERSION, MAX_BOARD_SPEC_BYTES
 from products.dashboards.backend.facade import api
@@ -291,17 +293,24 @@ class TestDashboardV2Boards(APIBaseTest):
     def test_an_object_rule_of_none_hides_a_board_from_other_members(self) -> None:
         shown = self._create(_board("Shown")).json()
         hidden = self._create(_board("Hidden")).json()
-        AccessControl.objects.create(
-            team=self.team, resource="dashboard", resource_id=hidden["id"], access_level="none"
-        )
-        self.client.force_login(self._member())
+        member = self._member()
+        ruled = self.client.put(f"{self._url(hidden['uid'])}access_controls/", {"access_level": "none"}, format="json")
+        assert ruled.status_code == status.HTTP_200_OK, ruled.json()
+        assert AccessControl.objects.filter(resource="dashboard_v2_board", resource_id=hidden["id"]).exists()
+        self.client.force_login(member)
 
         assert [row["uid"] for row in self.client.get(self._url()).json()["results"]] == [shown["uid"]]
         assert self.client.get(self._url(hidden["uid"])).status_code in (403, 404)
         patched = self.client.put(self._url(hidden["uid"]), {"spec": _board("x")}, format="json")
         assert patched.status_code in (403, 404)
+        # Classic dashboard filters compare integer ids, so a board rule must not reach them.
+        classic = self.client.get(f"/api/projects/{self.team.pk}/dashboards/")
+        assert classic.status_code == status.HTTP_200_OK, classic.json()
         activity = self.client.get(f"/api/projects/{self.team.id}/activity_log/?scope=Dashboard").json()["results"]
         assert {row["detail"]["name"] for row in activity} == {"Shown"}
+        rules = self.client.get(f"/api/projects/{self.team.id}/access_control_default_objects")
+        assert rules.status_code == status.HTTP_200_OK, rules.json()
+        assert rules.json()["results"] == []
 
         admin = User.objects.create_and_join(self.organization, "admin@posthog.com", "password")
         OrganizationMembership.objects.filter(user=admin).update(level=OrganizationMembership.Level.ADMIN)
@@ -318,7 +327,7 @@ class TestDashboardV2Boards(APIBaseTest):
         for board, level in ((granted, "viewer"), (editable, "editor")):
             AccessControl.objects.create(
                 team=self.team,
-                resource="dashboard",
+                resource="dashboard_v2_board",
                 resource_id=board["id"],
                 access_level=level,
                 organization_member=membership,
@@ -331,6 +340,53 @@ class TestDashboardV2Boards(APIBaseTest):
             ("Granted", "viewer"),
         ]
         assert self.client.get(self._url(granted["uid"])).json()["user_access_level"] == "viewer"
+        # The boards scene opens on this, so a board grant alone must count as access.
+        assert (
+            UserAccessControl(user=member, team=self.team).effective_access_level_for_resource("dashboard_v2_board")
+            == "viewer"
+        )
+        # Central access settings name the rule's board, which they need to edit or remove it.
+        assert (
+            resolve_object_names("dashboard_v2_board", [granted["id"]], self.team.id)[granted["id"]].name == "Granted"
+        )
+
+    def test_access_settings_name_no_board_outside_the_preview(self) -> None:
+        board = self._create(_board("Roadmap")).json()
+        self.client.force_login(self._member())
+        search = "/api/projects/@current/access_control_object_search?resource=dashboard_v2_board&search=road"
+
+        assert [row["id"] for row in self.client.get(search).json()["results"]] == [board["id"]]
+        self.flag_on = False
+        res = self.client.get(search)
+        assert res.status_code == status.HTTP_200_OK, res.json()
+        assert res.json()["results"] == []
+
+    def test_a_board_viewer_cannot_raise_their_own_access_through_central_settings(self) -> None:
+        board = self._create(_board("Shared")).json()
+        member = self._member()
+        membership = OrganizationMembership.objects.get(user=member)
+        AccessControl.objects.create(
+            team=self.team,
+            resource="dashboard_v2_board",
+            resource_id=board["id"],
+            access_level="viewer",
+            organization_member=membership,
+        )
+        self.client.force_login(member)
+
+        res = self.client.put(
+            f"/api/projects/{self.team.pk}/access_control_object_rules",
+            {
+                "resource": "dashboard_v2_board",
+                "resource_id": board["id"],
+                "access_level": "manager",
+                "organization_member": str(membership.id),
+            },
+            format="json",
+        )
+
+        assert res.status_code == status.HTTP_403_FORBIDDEN, res.json()
+        assert not AccessControl.objects.filter(resource_id=board["id"], access_level="manager").exists()
 
     @patch(
         "products.dashboards.backend.v2.panel_access.PANEL_ACCESS_RULES",

@@ -715,7 +715,7 @@ class BoardListQuery:
 
 @dataclass(frozen=True)
 class BoardListAccess:
-    """Which boards a list may show the viewer, read from access control under the `dashboard` resource.
+    """Which boards a list may show the viewer, read from access control under the `dashboard_v2_board` resource.
 
     Object rules for a board name its row `id`, a UUID, so they never collide with a classic dashboard's integer id.
     With `only_allowed` the viewer has no resource-level access and sees the allowed boards and their own.

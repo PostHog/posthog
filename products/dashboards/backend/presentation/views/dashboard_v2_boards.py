@@ -18,6 +18,7 @@ from posthog.models.user import User
 from posthog.permissions import dashboard_v2_enabled, is_service_auth
 
 from products.access_control.backend.facade.contracts import ObjectAccessRef
+from products.access_control.backend.presentation.access_control import AccessControlViewSetMixin
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import Resource, Subject
 from products.authorization.backend.facade.enums import Action, ResourceType
@@ -79,7 +80,7 @@ class _BoardListSerializer(serializers.ListSerializer):
 
 def _access_ref(board: BoardSummary) -> ObjectAccessRef:
     return ObjectAccessRef(
-        resource="dashboard", id=str(board.id), team_id=board.team_id, created_by_id=board.created_by_id
+        resource="dashboard_v2_board", id=str(board.id), team_id=board.team_id, created_by_id=board.created_by_id
     )
 
 
@@ -87,7 +88,9 @@ _ACCESS_LEVELS = ((Action.MANAGE_ACCESS, "manager"), (Action.EDIT, "editor"), (A
 
 
 class BoardSummarySerializer(serializers.Serializer):
-    id = serializers.UUIDField(help_text="The board's row id. Object access rules on the `dashboard` resource use it.")
+    id = serializers.UUIDField(
+        help_text="The board's row id. Object access rules on the `dashboard_v2_board` resource use it."
+    )
     uid = serializers.CharField(help_text="Identifier of the board in URLs. Unique among the project's live boards.")
     title = serializers.CharField(help_text="The document's `title` when it was last saved.")
     tags = serializers.ListField(
@@ -127,7 +130,10 @@ class BoardSummarySerializer(serializers.Serializer):
             return None
         allowed = authorization.permissions(
             resource=Resource(
-                type=ResourceType.DASHBOARD, id=str(obj.id), project_id=obj.team_id, created_by_id=obj.created_by_id
+                type=ResourceType.DASHBOARD_V2_BOARD,
+                id=str(obj.id),
+                project_id=obj.team_id,
+                created_by_id=obj.created_by_id,
             ),
             subject=Subject(user_id=request.user.id),
         )
@@ -256,12 +262,12 @@ def _conflict(error: BoardVersionConflict) -> Conflict:
     )
 
 
-class DashboardV2BoardViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
+class DashboardV2BoardViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, viewsets.GenericViewSet):
     """Saved `dashboard-v2` boards. Each board is one JSON document."""
 
-    # Boards share the `dashboard` resource: resource-level access to dashboards covers boards too, and an object
-    # rule names a board by its row UUID, which never equals a classic dashboard's integer id.
-    scope_object = "dashboard"
+    # Boards inherit resource-level access from `dashboard`, and a `dashboard` token scope covers them. Object rules
+    # name a board's UUID, so they live on this resource: the classic dashboard filters compare integer ids.
+    scope_object = "dashboard_v2_board"
     scope_object_read_actions = ["list", "retrieve", "versions"]
     scope_object_write_actions = ["create", "update", "destroy", "restore", "undelete"]
     pagination_class = _BoardPagination
@@ -294,7 +300,7 @@ class DashboardV2BoardViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         if is_service_auth(self.request):
             return None
         # Org admins have implicit access to every dashboard, so the list must match retrieve, as for classic ones.
-        access = self.user_access_control.list_access_filter("dashboard", include_all_if_admin=True)
+        access = self.user_access_control.list_access_filter("dashboard_v2_board", include_all_if_admin=True)
         if access is None:
             return None
         return BoardListAccess(

@@ -187,6 +187,23 @@ class TestActivityLogsSqlRestrictions(BaseTest):
         )
         self.assertNotIn("_dashboard_v2_boards", hogql)
 
+    def test_board_rows_follow_rules_on_the_board_resource(self):
+        self.organization.available_product_features = [
+            {"key": "audit_logs", "name": "Audit logs", "limit": 30, "unit": "days"},
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": "Access control"},
+        ]
+        self.organization.save()
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+        board_id = "0190a000-0000-7000-8000-000000000001"
+        AccessControl.objects.create(
+            team=self.team, resource="dashboard_v2_board", resource_id=board_id, access_level="none"
+        )
+
+        _, values = self._print()
+
+        self.assertIn([board_id], list(values.values()))
+
     def test_printing_a_query_without_activity_logs_costs_no_extra_query(self):
         # The organization load is lazy: an ordinary HogQL query must not pay a Postgres round trip.
         # Print once first, so the process-global primary-key cache is warm either way and this does

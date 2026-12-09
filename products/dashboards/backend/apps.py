@@ -27,3 +27,44 @@ class DashboardsConfig(AppConfig):
         register_model("DashboardTile", DashboardTile)
         register_model("DashboardWidget", DashboardWidget)
         register_model("Text", Text)
+
+        from products.access_control.backend.facade.object_names import (  # noqa: PLC0415
+            register_object_visibility_filter,
+        )
+
+        # A board title is as private as the board, so access settings and rule audit entries must not name one
+        # for a member who cannot open it.
+        def _access_rule_target_ids(team_id: int, user_id: int | None, sandboxed: bool) -> list[str]:
+            from posthog.models import Team, User  # noqa: PLC0415
+            from posthog.permissions import dashboard_v2_enabled  # noqa: PLC0415
+
+            from products.authorization.backend.facade import api as authorization  # noqa: PLC0415
+            from products.authorization.backend.facade.contracts import Resource, Subject  # noqa: PLC0415
+            from products.authorization.backend.facade.enums import Action, ResourceType  # noqa: PLC0415
+            from products.dashboards.backend.facade.contracts import BoardListAccess  # noqa: PLC0415
+            from products.dashboards.backend.v2.boards import visible_board_ids  # noqa: PLC0415
+
+            if user_id is None:
+                return []
+            # The boards API is a 404 outside the preview, so settings must not name a board there either.
+            user = User.objects.filter(pk=user_id).first()
+            team = Team.objects.filter(pk=team_id).first()
+            if team is None or not dashboard_v2_enabled(team, user):
+                return []
+            # QUERY, so an org admin gets every board, as the boards list gives them.
+            allowed = authorization.list_objects(
+                resource=Resource(type=ResourceType.DASHBOARD_V2_BOARD, project_id=team_id),
+                action=Action.QUERY,
+                subject=Subject(user_id=user_id),
+            )
+            return visible_board_ids(
+                team_id,
+                BoardListAccess(
+                    viewer_id=user_id,
+                    only_allowed=not allowed.excluded,
+                    allowed_ids=frozenset() if allowed.excluded else allowed.ids,
+                    blocked_ids=allowed.ids if allowed.excluded else frozenset(),
+                ),
+            )
+
+        register_object_visibility_filter("dashboard_v2_board", _access_rule_target_ids)
