@@ -1,4 +1,3 @@
-import json
 from datetime import timedelta
 
 from django.utils.timezone import now
@@ -11,6 +10,7 @@ from posthog.api.documentation import _FallbackSerializer
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.query_tagging import Feature, Product, tags_context
+from posthog.models.ingestion_warnings.details import load_warning_details
 
 
 class IngestionWarningsViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
@@ -72,7 +72,7 @@ def _calculate_summaries(warning_events):
                 {
                     "type": warning_type,
                     "timestamp": timestamp,
-                    "details": json.loads(details),
+                    "details": load_warning_details(warning_type, details),
                 }
                 for details, timestamp in examples
             ],
