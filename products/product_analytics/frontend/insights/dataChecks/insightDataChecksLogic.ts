@@ -12,11 +12,11 @@ import type { FeatureFlagsSet } from 'lib/logic/featureFlagLogic'
 import { uuid } from 'lib/utils/dom'
 import { getCurrentTeamId } from 'lib/utils/getAppContext'
 import { objectsEqual } from 'lib/utils/objects'
+import { openAiPrompt } from 'lib/utils/openAiPrompt'
 import { insightDataLogic } from 'scenes/insights/insightDataLogic'
 import { insightLogic } from 'scenes/insights/insightLogic'
 import { insightVizDataLogic } from 'scenes/insights/insightVizDataLogic'
 import type { QuerySourceUpdate } from 'scenes/insights/insightVizDataLogic'
-import { autoRunMaxPrompt } from 'scenes/max/maxPrompt'
 import { teamLogic } from 'scenes/teamLogic'
 
 import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
@@ -662,7 +662,7 @@ export const insightDataChecksLogic: LogicWrapper<insightDataChecksLogicType> = 
             if (values.postHogAIOpen) {
                 return
             }
-            actions.openSidePanel(SidePanelTab.Max, autoRunMaxPrompt(postHogAIPromptOf(check)))
+            void openAiPrompt(postHogAIPromptOf(check))
             posthog.capture('insight data check fix applied', { check: check.key, fix: 'posthog_ai' })
         },
         excludeFromInsight: ({ check }) => {

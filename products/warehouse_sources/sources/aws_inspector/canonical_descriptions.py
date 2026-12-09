@@ -109,4 +109,16 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "region": "AWS region selected for this source.",
         },
     },
+    "usage_totals": {
+        "description": "Amazon Inspector usage over the last 30 days, with one row for each account and usage type.",
+        "docs_url": "https://docs.aws.amazon.com/inspector/v2/APIReference/API_ListUsageTotals.html",
+        "columns": {
+            "account_id": "AWS account that the usage belongs to.",
+            "type": "Type of scan usage, such as EC2 instance hours or ECR initial scans.",
+            "total": "Total usage of this type over the last 30 days.",
+            "estimated_monthly_cost": "Estimated monthly cost of this usage type.",
+            "currency": "Currency of the estimated cost.",
+            "region": "AWS region selected for this source.",
+        },
+    },
 }

@@ -125,7 +125,7 @@ class AutumnSource(ResumableSource[AutumnSourceConfig, AutumnResumeConfig]):
             label="Autumn",
             caption=(
                 "Sync customers, subscriptions, purchases, balances, the balance ledger, usage events, features, plans, "
-                "entities, invoices, rewards, and licenses from Autumn. "
+                "entities, invoices, rewards, referral programs, licenses, and license assignments from Autumn. "
                 "Create a secret key (`am_sk_...`) in the Autumn dashboard under Developer settings. "
                 "Sandbox and production have separate keys, so use the key for the environment you want to sync."
             ),

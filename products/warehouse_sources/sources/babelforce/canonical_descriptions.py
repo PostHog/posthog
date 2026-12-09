@@ -2,6 +2,25 @@ from products.warehouse_sources.sources.sdk import CanonicalDescriptions
 
 _DOCS_URL = "https://apps.babelforce.com/developer-hub/manager"
 
+_CALL_REPORT_COLUMNS = {
+    "id": "Unique identifier (UUID) of the call.",
+    "session_id": "Identifier of the IVR session the call belongs to.",
+    "date_created": "When the call was created.",
+    "last_updated": "When the call record was last updated.",
+    "type": "Direction of the call: inboundCall or outboundCall.",
+    "queue_name": "Name of the queue the call waited in.",
+    "agent_name": "Name of the agent who handled the call.",
+    "bridged": "Whether the call was bridged to an agent or another endpoint.",
+    "duration": "Total call duration.",
+    "wait_time": "Time the caller waited before the call was bridged.",
+    "queue_wait_time": "Time the call waited in a queue.",
+    "bridge_time": "Time the call was bridged.",
+    "talk_time": "Talk time on the call.",
+    "hold_time": "Time the call was on hold.",
+    "wrapup_time": "Time the agent spent in wrap-up after the call.",
+    "handle_time": "Total time the agent spent handling the call.",
+}
+
 CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
     "calls": {
         "description": "Call reporting records for every inbound and outbound call leg, including timing, state, and finish reason.",
@@ -207,6 +226,90 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "dateCreated": "When the lead was added to the list.",
             "lastUpdated": "When the lead was last updated.",
             "data": "Custom fields carried with the lead.",
+        },
+    },
+    "inbound_call_reports": {
+        "description": "Simple call report for inbound calls: one row per call with its queue, agent, and timing metrics.",
+        "docs_url": _DOCS_URL,
+        "columns": _CALL_REPORT_COLUMNS,
+    },
+    "outbound_call_reports": {
+        "description": "Simple call report for outbound calls: one row per call with its agent and timing metrics.",
+        "docs_url": _DOCS_URL,
+        "columns": _CALL_REPORT_COLUMNS,
+    },
+    "dialer_call_reports": {
+        "description": "Simple call report for calls placed by the outbound dialer: one row per call with its agent and timing metrics.",
+        "docs_url": _DOCS_URL,
+        "columns": _CALL_REPORT_COLUMNS,
+    },
+    "phonebook": {
+        "description": "Phonebook entries that put a name to a phone number.",
+        "docs_url": _DOCS_URL,
+        "columns": {
+            "id": "Unique identifier (UUID) of the phonebook entry.",
+            "label": "Name shown for the number.",
+            "number": "The phone number.",
+            "tags": "Tags that describe the entry.",
+        },
+    },
+    "conferences": {
+        "description": "Conference calls, with their moderator and the members who joined.",
+        "docs_url": _DOCS_URL,
+        "columns": {
+            "id": "Unique identifier (UUID) of the conference.",
+            "state": "State of the conference: created or finished.",
+            "date_created": "When the conference was created.",
+            "last_updated": "When the conference was last updated.",
+            "moderator": "The member who moderates the conference, with their agent and call.",
+            "members": "The members of the conference, each with their state, agent, call, and hold flag.",
+        },
+    },
+    "queue_selections": {
+        "description": "Routing rules of each queue: which agents, agent groups, and tags a queue selects calls for, and when.",
+        "docs_url": _DOCS_URL,
+        "columns": {
+            "id": "Unique identifier (UUID) of the queue selection.",
+            "queue_id": "Identifier of the queue the selection belongs to.",
+            "label": "Name of the selection.",
+            "enabled": "Whether the selection is active.",
+            "continue_on_match": "Whether the queue goes on to the next selection after this one matches.",
+            "continue_on_empty": "Whether the queue goes on to the next selection when this one selects no agent.",
+            "select_last_agent": "Whether the selection prefers the agent who last spoke to the caller.",
+            "priority": "Order in which the queue evaluates its selections.",
+            "date_created": "When the selection was created.",
+            "last_updated": "When the selection was last updated.",
+            "trigger": "Conditions that make the selection apply, with their match type (ALL or ANY).",
+            "groups": "Agent groups the selection routes to.",
+            "tags": "Agent tags the selection routes to.",
+            "agents": "Agents the selection routes to.",
+        },
+    },
+    "users": {
+        "description": "Users of the babelforce account, with their roles.",
+        "docs_url": _DOCS_URL,
+        "columns": {
+            "id": "Unique identifier (UUID) of the user.",
+            "email": "Email address the user signs in with.",
+            "enabled": "Whether the user can sign in.",
+            "roles": "Roles of the user, such as manager, owner, reporter, agent, or supervisor.",
+        },
+    },
+    "audit_logs": {
+        "description": "Audit trail of the create, update, and delete requests made against the account's API resources.",
+        "docs_url": _DOCS_URL,
+        "columns": {
+            "id": "Unique identifier (UUID) of the audit log entry.",
+            "date_created": "When the request was made.",
+            "user": "Username of the user who made the request, if known.",
+            "uri": "API resource URI of the request.",
+            "method": "HTTP method of the request: PUT, POST, or DELETE.",
+            "operation": "Type of change the request made: CREATE, UPDATE, or DELETE.",
+            "resource": "Name of the resource type that changed.",
+            "resource_uuid": "Identifier of the resource that changed.",
+            "resource_payload": "JSON string of the request body.",
+            "item_before": "JSON string of the resource before the request.",
+            "item_after": "JSON string of the resource after the request.",
         },
     },
 }

@@ -33,6 +33,7 @@ from posthog.test.test_journeys import journeys_for
 
 from products.actions.backend.facade.testing import create_action
 from products.cohorts.backend.models.cohort import Cohort
+from products.event_definitions.backend.facade.testing import set_definition_metadata
 from products.event_definitions.backend.models import PropertyDefinition
 
 
@@ -581,16 +582,11 @@ class TestEvents(ClickhouseTestMixin, APIBaseTest):
         )
         flush_persons_and_events()
 
-        # Try to import enterprise model, skip test if not available
-        try:
-            from ee.models.property_definition import EnterprisePropertyDefinition
-
-            # Create hidden property definition - this should hide all values for this property
-            EnterprisePropertyDefinition.objects.create(
-                team=self.team, name="hidden_prop", type=PropertyDefinition.Type.EVENT, hidden=True
-            )
-        except ImportError:
-            self.skipTest("Enterprise features not available")
+        # A hidden property definition hides all values for this property
+        definition = PropertyDefinition.objects.create(
+            team=self.team, name="hidden_prop", type=PropertyDefinition.Type.EVENT
+        )
+        set_definition_metadata("property", definition.pk, hidden=True)
 
         # Test hidden property returns no values
         hidden_response = self.client.get(f"/api/projects/{self.team.id}/events/values/?key=hidden_prop").json()

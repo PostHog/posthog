@@ -203,10 +203,10 @@ Check these four things before a local `run_review`; don't re-derive them from c
    `products/**/*.py` edit — **never start a second worker** (it dies on port 8001 already-in-use).
    The `backend` process must be running too.
 2. **ngrok tunnels up** (only the user can start ngrok): `curl -s http://localhost:4040/api/tunnels`
-   must list all three — `django` → :8010, `gateway` → :3308 (LLM gateway), `mcp` → :8787.
+   must list all three: `django` → :8010, `gateway` → :8080 (AI gateway), `mcp` → :8787.
    Without them the Modal sandboxes can't reach the local backend / gateway / MCP.
-   A tunnel can be up while its local service is down: the `llm-gateway` process can crash at stack
-   boot (exit 127), which shows as HTTP 502 on the gateway tunnel while django/mcp answer 200.
+   A tunnel can be up while its local service is down: the `ai-gateway` process can exit at stack
+   boot, which shows as HTTP 502 on the gateway tunnel while django/mcp answer 200.
    Probe all three from Modal's network, and on a 502 check the process in phrocs and restart it —
    the tunnel itself is fine.
 3. **Target PR is reviewable** — non-fork (fork PRs are rejected at fetch) and open. Drafts ARE
@@ -417,10 +417,6 @@ the round and asks the author to reconsider the approach, because an author and 
 time loop, and most of what a late round flags was already there in the first. A clean turn carries no note. Every
 `reviewhog_review_completed` event carries `review_round`, so convergence (how many rounds a pull request takes before
 a clean turn) reads from the events.
-
-The first review that posts findings on a pull request ends with one more note (`first_review_note` in
-`backend/review_notes.py`). It links the report in the PostHog Review UI (`report_deep_link`). On a Standard review,
-where comment commands run, it also offers `@posthog review --deep`. Later reviews do not repeat the note: the published watermark is set after the first post.
 
 Every finding the turn drops after scope cleaning persists as a `dropped_finding` artefact (`DroppedFindingArtefact`,
 written by `replace_dropped_findings` beside `replace_deduplicated_findings` in the dedup activity): the full finding
@@ -719,7 +715,7 @@ run_sandbox_review (executor.py)
 The PR-branch checkout that ReviewHog depends on is performed by master's
 `get_sandbox_for_repository.py` block (driven by `ctx.branch`, which originates from `TaskRun.branch`), **not**
 by ReviewHog. The contract surface ReviewHog binds to — **imported only through the Tasks facade
-`products.tasks.backend.facade.agents`** (Tasks is an isolated product; hoglint's `public-surface` rule reports any import past its facade) and
+`products.tasks.backend.facade.agents`** (Tasks is an isolated product; Hoglint's `public-surface` rule reports any import past its facade) and
 that any future merge must preserve: `MultiTurnSession.start(prompt, context, model, *, branch, step_name)
 -> (session, model)`, `CustomPromptSandboxContext(team_id, user_id, repository)`, and `session.end()`.
 

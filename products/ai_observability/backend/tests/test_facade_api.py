@@ -39,7 +39,12 @@ from products.ai_observability.backend.logic.traces.summary_store import (
     write_summary,
 )
 from products.ai_observability.backend.logic.traces.trace_export import TraceExportRequest
-from products.ai_observability.backend.logic.traces.trace_queries import FeedbackEventRow, LoadedTrace, TraceEventRow
+from products.ai_observability.backend.logic.traces.trace_queries import (
+    DistributedIdRow,
+    FeedbackEventRow,
+    LoadedTrace,
+    TraceEventRow,
+)
 from products.ai_observability.backend.models.evaluations import Evaluation
 from products.engineering_analytics.backend.facade import api as engineering_analytics_api
 from products.engineering_analytics.backend.facade.contracts import BranchPRMatch, GitHubSourceNotConnectedError
@@ -635,6 +640,47 @@ class TestGetTracePullRequest:
         lookup, resolve_branch = self._lookup(rows, **resolve)
 
         assert (lookup.pull_request, resolve_branch.called) == (None, resolves)
+
+
+AI_TRACE_HEX = "4bf92f3577b34da6a3ce929d0e0e4736"
+ROOT_HEX = "11111111111111111111111111111111"
+STEP_HEX = "22222222222222222222222222222222"
+STEP_SPAN = "00f067aa0ba902b7"
+DISTRIBUTED_ID_ROWS = (
+    DistributedIdRow(
+        uuid="gen-uuid", event="$ai_generation", timestamp=T1, otel_trace_id=STEP_HEX, otel_span_id=STEP_SPAN
+    ),
+    DistributedIdRow(uuid="trace-uuid", event="$ai_trace", timestamp=T0, otel_trace_id=ROOT_HEX, otel_span_id=None),
+)
+
+
+class TestGetTraceDistributedTraces:
+    def _links(self, stored: frozenset[str]) -> tuple[contracts.TraceDistributedTraces, MagicMock]:
+        with (
+            patch.object(api, "load_trace_distributed_id_rows", return_value=DISTRIBUTED_ID_ROWS),
+            patch.object(api, "load_stored_trace_ids", return_value=stored) as load_stored,
+        ):
+            links = api.get_trace_distributed_traces(
+                team=TEAM,  # type: ignore[arg-type]
+                user=None,
+                trace_id=AI_TRACE_HEX,
+                timestamp_hint=T0,
+            )
+        return links, load_stored
+
+    def test_links_the_header_and_steps_tracing_stores(self) -> None:
+        links, load_stored = self._links(frozenset({ROOT_HEX, STEP_HEX}))
+
+        assert load_stored.call_args.args == (TEAM, None, (AI_TRACE_HEX, ROOT_HEX, STEP_HEX))
+        assert links == contracts.TraceDistributedTraces(
+            trace=contracts.DistributedTraceLink(trace_id=ROOT_HEX),
+            steps=[contracts.StepDistributedTraceLink(node_id="gen-uuid", trace_id=STEP_HEX, span_id=STEP_SPAN)],
+        )
+
+    def test_no_links_when_tracing_stores_none(self) -> None:
+        links, _load_stored = self._links(frozenset())
+
+        assert links == contracts.TraceDistributedTraces(trace=None, steps=[])
 
 
 SPAN = "00000000-0000-0000-0000-000000000011"

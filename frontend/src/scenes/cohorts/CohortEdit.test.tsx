@@ -1,11 +1,14 @@
+import { MOCK_TEAM_ID } from 'lib/api.mock'
+
 import '@testing-library/jest-dom'
 
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expectLogic, partial } from 'kea-test-utils'
 
 import { recentTaxonomicFiltersLogic } from 'lib/components/TaxonomicFilter/recentTaxonomicFiltersLogic'
 import { TaxonomicFilterGroupType } from 'lib/components/TaxonomicFilter/types'
+import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import { cohortEditLogic } from 'scenes/cohorts/cohortEditLogic'
 import { NEW_COHORT, NEW_CRITERIA_GROUP } from 'scenes/cohorts/CohortFilters/constants'
 import { BehavioralFilterKey } from 'scenes/cohorts/CohortFilters/types'
@@ -13,7 +16,7 @@ import { urls } from 'scenes/urls'
 
 import { sceneLayoutLogic } from '~/layout/scenes/sceneLayoutLogic'
 import { toPaginatedResponse } from '~/mocks/handlers'
-import { useMocks } from '~/mocks/jest'
+import { recordRequests, useMocks } from '~/mocks/jest'
 import { Mocks } from '~/mocks/utils'
 import { propertyDefinitionsModel } from '~/models/propertyDefinitionsModel'
 import { DataTableNode } from '~/queries/schema/schema-general'
@@ -29,6 +32,7 @@ import {
     PropertyFilterValue,
     PropertyOperator,
     PropertyType,
+    TimeUnitType,
 } from '~/types'
 
 import { CohortCsvUploadModal } from './CohortCsvUploadModal'
@@ -276,9 +280,59 @@ describe('cohortEditLogic', () => {
                 logic.actions.submitCohort()
             }).toDispatchActions(['setCohort', 'submitCohort', 'submitCohortFailure'])
 
-            await new Promise((resolve) => setTimeout(resolve, 10))
+            await new Promise((resolve) => requestAnimationFrame(resolve))
 
             expect(scrollIntoViewSpy).not.toHaveBeenCalled()
+        })
+    })
+
+    describe('scroll to a rendered error', () => {
+        afterEach(() => {
+            cleanup()
+            jest.restoreAllMocks()
+        })
+
+        it('scrolls to the group error of a lone negated criterion instead of showing a toast', async () => {
+            const scrollIntoView = jest.spyOn(Element.prototype, 'scrollIntoView')
+            jest.spyOn(Element.prototype, 'getClientRects').mockReturnValue([{}] as unknown as DOMRectList)
+            const toastError = jest.spyOn(lemonToast, 'error')
+
+            logic = cohortEditLogic({ id: 'new' })
+            logic.mount()
+            logic.actions.setCohort({
+                ...NEW_COHORT,
+                name: 'Never signed up',
+                filters: {
+                    properties: {
+                        id: 'outer',
+                        type: FilterLogicalOperator.Or,
+                        values: [
+                            {
+                                id: 'group',
+                                type: FilterLogicalOperator.And,
+                                values: [
+                                    {
+                                        type: BehavioralFilterKey.Behavioral,
+                                        value: BehavioralEventType.PerformEvent,
+                                        event_type: TaxonomicFilterGroupType.Events,
+                                        key: 'signed up',
+                                        time_value: 30,
+                                        time_interval: TimeUnitType.Day,
+                                        negation: true,
+                                    },
+                                ],
+                            },
+                        ],
+                    },
+                },
+            })
+            render(<CohortEdit id="new" />)
+
+            await userEvent.click(document.querySelector('[data-attr="save-cohort"]') as HTMLElement)
+
+            await waitFor(() => expect(scrollIntoView).toHaveBeenCalled())
+            expect(scrollIntoView.mock.contexts[0]).toHaveClass('CohortCriteriaGroups__matching-group__error')
+            expect(toastError).not.toHaveBeenCalled()
         })
     })
 
@@ -1368,6 +1422,83 @@ describe('cohortEditLogic', () => {
             expect(document.querySelectorAll('.CohortCriteriaRow__Criteria__Field')).toHaveLength(1)
             expect(document.querySelector('.CohortCriteriaRow__Criteria__arrow')).not.toBeInTheDocument()
             expect(screen.getByText("This criterion isn't valid. Choose a new one to replace it.")).toBeInTheDocument()
+        })
+    })
+
+    describe('creating a cohort through the form', () => {
+        afterEach(() => {
+            cleanup()
+        })
+
+        it('posts the typed name and the picked person property criterion', async () => {
+            const create = recordRequests([201, { ...mockCohort, id: 50, name: 'Chrome users' }])
+            useMocks({ post: { '/api/projects/:team_id/cohorts/': create.handler } })
+            const definitions = propertyDefinitionsModel.build()
+            definitions.mount()
+            definitions.actions.updatePropertyDefinitions({
+                'person/$browser': { id: '$browser', name: '$browser', property_type: PropertyType.String },
+            })
+            const recentFilters = recentTaxonomicFiltersLogic.build()
+            recentFilters.mount()
+            recentFilters.actions.clearRecentFilters()
+            recentFilters.actions.recordRecentFilter({
+                groupType: TaxonomicFilterGroupType.PersonProperties,
+                groupName: 'Person properties',
+                value: '$browser',
+                item: { name: '$browser' },
+                propertyFilter: {
+                    type: PropertyFilterType.Person,
+                    key: '$browser',
+                    operator: PropertyOperator.IContains,
+                    value: 'Chrome',
+                },
+            })
+
+            render(<CohortEdit id="new" />)
+            await userEvent.click(document.querySelector('[data-attr="cohort-selector-field-value"]') as HTMLElement)
+            await userEvent.click(
+                await waitFor(
+                    () =>
+                        document.querySelector(
+                            '[data-attr="cohort-personPropertyBehavioral-have_property-type"]'
+                        ) as HTMLElement
+                )
+            )
+            await userEvent.click(await screen.findByText('Choose person property'))
+            const chromeRecent = await waitFor(() => {
+                const row = Array.from(
+                    document.querySelectorAll<HTMLElement>('[data-attr^="prop-filter-suggested_filters-"]')
+                ).find((suggested) => suggested.textContent?.includes('Chrome'))
+                expect(row).toBeTruthy()
+                return row as HTMLElement
+            })
+            await userEvent.click(chromeRecent)
+            const nameField = document.querySelector('[data-attr="scene-title-textarea"]') as HTMLElement
+            fireEvent.change(nameField, { target: { value: 'Chrome users' } })
+            fireEvent.blur(nameField)
+            await userEvent.click(document.querySelector('[data-attr="save-cohort"]') as HTMLElement)
+
+            await waitFor(() => expect(create.requests).toHaveLength(1))
+            const [{ method, path, body }] = create.requests as {
+                method: string
+                path: string
+                body: { name: string; filters: string }
+            }[]
+            expect({ method, path, name: body.name }).toEqual({
+                method: 'POST',
+                path: `/api/projects/${MOCK_TEAM_ID}/cohorts/`,
+                name: 'Chrome users',
+            })
+            expect(JSON.parse(body.filters).properties.values[0].values).toEqual([
+                expect.objectContaining({
+                    type: BehavioralFilterKey.Person,
+                    key: '$browser',
+                    operator: PropertyOperator.IContains,
+                    value: 'Chrome',
+                }),
+            ])
+            recentFilters.unmount()
+            definitions.unmount()
         })
     })
 })

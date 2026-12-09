@@ -123,6 +123,7 @@ from posthog.models.activity_logging.activity_page import (
 )
 from posthog.models.file_system.file_system import delete_files
 from posthog.models.organization import Organization
+from posthog.models.tag import tagify_filter
 from posthog.models.tagged_item import TaggedItem
 from posthog.models.team.team import Team
 from posthog.permissions import (
@@ -181,12 +182,16 @@ from products.dashboards.backend.facade.api import (
     CannotRemoveFromDashboard,
     DashboardNotFound,
     InsightTilePlacement,
+    can_access_dashboard,
     check_insight_tile_limit,
+    create_planned_insight_tiles,
     dashboard_refs,
     hide_tiles_for_insights,
     insight_has_listed_tile,
-    insight_ids_on_dashboard,
+    insight_ids_on_dashboards,
     insights_with_dashboard_edit_access,
+    lock_dashboards_for_tile_add,
+    lock_dashboards_with_hidden_tiles_of,
     plan_insight_tile_placement,
     restore_tiles_for_insights,
     tile_for_insight_on_dashboard,
@@ -196,6 +201,7 @@ from products.dashboards.backend.facade.api import (
     unknown_dashboard_ids,
     update_insight_dashboard_membership,
 )
+from products.dashboards.backend.facade.contracts import InsightTileOnDashboard
 from products.dashboards.backend.presentation.serializers import DashboardTileBasicSerializer
 from products.product_analytics.backend.facade.account_filters import plan_test_account_filter_update
 from products.product_analytics.backend.facade.api import (
@@ -227,6 +233,7 @@ from products.product_analytics.backend.presentation.insight_metadata import (
 )
 from products.product_analytics.backend.presentation.insight_permissions import CanEditInsightDashboards
 from products.product_analytics.backend.presentation.insight_write_validation import validate_insight_write
+from products.product_analytics.backend.presentation.metrics_sql_insight import sql_insight_for_metrics_sql
 from products.product_analytics.backend.presentation.query_concurrency import query_concurrency_slots
 from products.subscriptions.backend.facade.api import delete_insight_subscriptions
 
@@ -881,6 +888,8 @@ class InsightSerializer(InsightBasicSerializer):
         """
         if not value:
             return value
+        if sql_insight := self._sql_insight_for_metrics_sql(value):
+            return sql_insight
         try:
             if value.get("kind") == "HogQLQuery":
                 return schema.DataVisualizationNode(source=schema.HogQLQuery.model_validate(value)).model_dump(
@@ -894,6 +903,12 @@ class InsightSerializer(InsightBasicSerializer):
             pass
         return value
 
+    def _sql_insight_for_metrics_sql(self, value: dict[str, Any]) -> dict[str, Any] | None:
+        get_team = self.context.get("get_team")
+        if get_team is None or value.get("kind") != "MetricsQuery" or value.get("language") != "sql":
+            return None
+        return sql_insight_for_metrics_sql(get_team(), value)
+
     @monitor(feature=Feature.INSIGHT, endpoint="insight", method="POST")
     def create(self, validated_data: dict, *args: Any, **kwargs: Any) -> Insight:
         request = self.context["request"]
@@ -903,41 +918,48 @@ class InsightSerializer(InsightBasicSerializer):
         created_by = validated_data.pop("created_by", request.user)
         dashboard_ids = validated_data.pop("dashboards", None)
 
-        # Validate dashboard access before creating anything: create() runs in autocommit,
-        # so raising mid-way would otherwise leave an orphaned insight (and emit user actions
-        # for tiles that never persist on multi-dashboard requests).
-        placement: InsightTilePlacement | None = None
-        if dashboard_ids is not None:
-            # Per-dashboard limit (analytics.max_insights_per_dashboard) is enforced
-            # in validate(); see InsightSerializer.validate above.
-            try:
-                placement = plan_insight_tile_placement(
-                    dashboard_ids=dashboard_ids,
-                    team_id=team_id,
-                    query=validated_data.get("query"),
-                    user=request.user,
-                    user_access_control=self.user_access_control,
-                )
-            except CannotAddToDashboard as error:
-                raise PermissionDenied(f"You don't have permission to add insights to dashboard: {error.dashboard_id}")
-            except DashboardNotFound:
-                raise serializers.ValidationError("Dashboard not found")
+        # One transaction, so a refused dashboard leaves no orphaned insight, and the dashboard locks
+        # hold the share state checked below until the tiles exist.
+        with transaction.atomic():
+            if dashboard_ids:
+                lock_dashboards_for_tile_add(dashboard_ids)
+            placement: InsightTilePlacement | None = None
+            if dashboard_ids is not None:
+                # Per-dashboard limit (analytics.max_insights_per_dashboard) is enforced
+                # in validate(); see InsightSerializer.validate above.
+                try:
+                    placement = plan_insight_tile_placement(
+                        dashboard_ids=dashboard_ids,
+                        team_id=team_id,
+                        query=validated_data.get("query"),
+                        user=request.user,
+                        user_access_control=self.user_access_control,
+                    )
+                except CannotAddToDashboard as error:
+                    raise PermissionDenied(
+                        f"You don't have permission to add insights to dashboard: {error.dashboard_id}"
+                    )
+                except DashboardNotFound:
+                    raise serializers.ValidationError("Dashboard not found")
 
-            # Counts the field being accepted as write input (even an empty list), after
-            # permission checks so rejected requests don't inflate the metric.
-            _record_deprecated_dashboards_field_used(self.context, usage="write")
+                # Counts the field being accepted as write input (even an empty list), after
+                # permission checks so rejected requests don't inflate the metric.
+                _record_deprecated_dashboards_field_used(self.context, usage="write")
 
-        insight = Insight.objects.create(
-            team_id=team_id,
-            created_by=created_by,
-            last_modified_by=request.user,
-            **validated_data,
-        )
+            insight = Insight.objects.create(
+                team_id=team_id,
+                created_by=created_by,
+                last_modified_by=request.user,
+                **validated_data,
+            )
+
+            if placement is not None:
+                create_planned_insight_tiles(placement, insight_id=insight.id)
 
         record_insight_view(insight_id=insight.pk, team_id=team_id, user_id=request.user.pk)
 
         if placement is not None:
-            for dashboard in placement.create_tiles(insight):
+            for dashboard in placement.dashboards:
                 report_user_action(
                     self.context["request"].user,
                     "dashboard tile added",
@@ -973,6 +995,13 @@ class InsightSerializer(InsightBasicSerializer):
         # `instance` was read before this transaction and save() writes every field, so a PATCH applied
         # to it would write back stale values of fields it did not send. A no-key lock serializes writers
         # without blocking inserts of rows that reference the insight.
+        if not validated_data.get("deleted") and validated_data.get("dashboards"):
+            # A tile add reads the dashboard's share state, which share enable changes under the dashboard
+            # lock, and share enable locks the dashboard before the insight.
+            lock_dashboards_for_tile_add(validated_data["dashboards"])
+        elif "query" in validated_data:
+            # The query check reads each dashboard's filters, which a dashboard edit changes under this lock.
+            lock_dashboards_for_tile_add(list(instance.dashboard_tiles.values_list("dashboard_id", flat=True)))
         try:
             instance.refresh_from_db(
                 from_queryset=Insight.objects_including_soft_deleted.select_related(
@@ -1119,7 +1148,8 @@ class InsightSerializer(InsightBasicSerializer):
 
         try:
             change = update_insight_dashboard_membership(
-                insight=instance,
+                insight_id=instance.id,
+                insight_team_id=instance.team_id,
                 dashboard_ids=dashboard_ids,
                 query=query,
                 user=self.context["request"].user,
@@ -1721,7 +1751,7 @@ class InsightSerializer(InsightBasicSerializer):
             dashboard_tile = None
 
         if not dashboard_tile and dashboard:
-            dashboard_tile = tile_for_render(insight=insight, dashboard=dashboard)
+            dashboard_tile = tile_for_render(insight_id=insight.id, dashboard_id=dashboard.id)
 
         return dashboard_tile
 
@@ -1747,6 +1777,8 @@ class MCPInsightSerializer(InsightSerializer):
         return super().validate(attrs)
 
     def validate_query(self, value: dict[str, Any] | None) -> dict[str, Any]:
+        if value and (sql_insight := self._sql_insight_for_metrics_sql(value)):
+            return sql_insight
         # Raw HogQL → DataVisualizationNode
         try:
             return schema.DataVisualizationNode(source=schema.HogQLQuery.model_validate(value)).model_dump(
@@ -2544,7 +2576,7 @@ class InsightViewSet(
             .order_by("-view_count", "-last_modified_at", "-id")
         )
 
-        queryset = self._filter_queryset_by_access_level(queryset)
+        queryset = self._filter_collection_by_access_level(queryset)
         # Fetch one extra row to know if a next page exists without a separate count query.
         queryset = queryset[offset : offset + limit + 1]
         queryset = queryset.annotate(last_viewed_at=Max("insightviewed__last_viewed_at"))
@@ -2619,8 +2651,9 @@ class InsightViewSet(
             elif key == "events":
                 events_filter = request.GET["events"]
                 events = json.loads(events_filter) if events_filter else []
-                for event in events:
-                    queryset = queryset.filter(Q(query_metadata__events__contains=[event]))
+                if events:
+                    # Containment on the whole column, so the GIN index on query_metadata applies.
+                    queryset = queryset.filter(query_metadata__contains={"events": events})
             elif key == "properties":
                 property_names = parse_property_names_param(request.GET["properties"])
                 if property_names:
@@ -2689,9 +2722,19 @@ class InsightViewSet(
                 dashboards_filter = request.GET["dashboards"]
                 if dashboards_filter:
                     dashboards_ids = json.loads(dashboards_filter)
-                    for dashboard_id in dashboards_ids:
-                        # filter by dashboards one at a time so the filter is AND not OR
-                        queryset = queryset.filter(id__in=insight_ids_on_dashboard(dashboard_id))
+                    if not isinstance(dashboards_ids, list) or not all(
+                        (isinstance(dashboard_id, int) and not isinstance(dashboard_id, bool))
+                        or (isinstance(dashboard_id, str) and dashboard_id.isascii() and dashboard_id.isdigit())
+                        for dashboard_id in dashboards_ids
+                    ):
+                        raise ValidationError(
+                            {"dashboards": "Dashboards must be a list of dashboard IDs, such as [1, 2]."}
+                        )
+                    dashboards_ids = [int(dashboard_id) for dashboard_id in dashboards_ids]
+                    if dashboards_ids:
+                        # An insight must be on every listed dashboard, so the filter is AND, not OR.
+                        insight_ids_by_dashboard = insight_ids_on_dashboards(dashboards_ids, team_id=self.team.id)
+                        queryset = queryset.filter(id__in=frozenset.intersection(*insight_ids_by_dashboard.values()))
             elif key == "tags":
                 tags_filter = request.GET["tags"]
                 if tags_filter:
@@ -2699,7 +2742,9 @@ class InsightViewSet(
                     if tags_list:
                         # A semi-join returns one row per insight, so the list needs no
                         # `.distinct()` sort over the wide insight JSON columns.
-                        matching_tags = TaggedItem.objects.matching_outer(Insight).filter(tag__name__in=tags_list)
+                        matching_tags = TaggedItem.objects.matching_outer(Insight).filter(
+                            tag__name__in=tagify_filter(tags_list)
+                        )
                         queryset = queryset.filter(Exists(matching_tags))
             elif key == "created_by":
                 created_by_filter = request.GET["created_by"]
@@ -2765,7 +2810,7 @@ When set, the specified dashboard's filters and date range override will be appl
         instance = self.get_object()
         serializer_context = self.get_serializer_context()
 
-        dashboard_tile: Any = None
+        dashboard_tile: InsightTileOnDashboard | None = None
         dashboard_id = request.query_params.get("from_dashboard", None)
         if dashboard_id is not None:
             dashboard_tile = tile_for_insight_on_dashboard(insight_id=instance.id, dashboard_id=dashboard_id)
@@ -2776,10 +2821,10 @@ When set, the specified dashboard's filters and date range override will be appl
                     authenticator,
                     SharingAccessTokenAuthentication | SharingPasswordProtectedAuthentication,
                 ):
-                    can_view_dashboard = authenticator.sharing_configuration.dashboard_id == dashboard_tile.dashboard_id
+                    can_view_dashboard = authenticator.sharing_configuration.dashboard_id == dashboard_tile.dashboard.id
                 else:
-                    can_view_dashboard = self.user_access_control.check_access_level_for_object(
-                        dashboard_tile.dashboard, "viewer"
+                    can_view_dashboard = can_access_dashboard(
+                        dashboard_tile.dashboard, user_access_control=self.user_access_control
                     )
 
                 if not can_view_dashboard:
@@ -2804,12 +2849,7 @@ When set, the specified dashboard's filters and date range override will be appl
 
         if dashboard_tile is not None:
             serialized_data["color"] = dashboard_tile.color
-            layouts = dashboard_tile.layouts
-            # workaround because DashboardTiles layouts were migrated as stringified JSON :/
-            if isinstance(layouts, str):
-                layouts = json.loads(layouts)
-
-            serialized_data["layouts"] = layouts
+            serialized_data["layouts"] = dashboard_tile.layouts
 
         response = Response(serialized_data)
 
@@ -3136,6 +3176,8 @@ When set, the specified dashboard's filters and date range override will be appl
             insight_ids = [insight.id for insight in insights]
 
             with transaction.atomic():
+                # Before the insight row locks, in the order share enable takes them.
+                lock_dashboards_with_hidden_tiles_of(insight_ids)
                 Insight.objects_including_soft_deleted.filter(
                     id__in=insight_ids, team__project_id=self.team.project_id
                 ).update(deleted=False, last_modified_at=now(), last_modified_by=current_user)
@@ -3144,7 +3186,7 @@ When set, the specified dashboard's filters and date range override will be appl
                 ).select_related("team")
                 for insight in restored_insights:
                     insight.sync_file_system()
-                restore_tiles_for_insights(insight_ids, user_access_control=self.user_access_control)
+                restore_tiles_for_insights(insight_ids, user=current_user, user_access_control=self.user_access_control)
 
                 activity_log_entries: list[LogActivityEntry] = []
                 for insight in insights:

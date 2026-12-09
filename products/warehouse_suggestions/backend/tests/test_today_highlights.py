@@ -18,8 +18,8 @@ from posthog.models import User
 from products.access_control.backend.models.access_control import AccessControl
 from products.data_catalog.backend.facade.api import PendingGroup, PendingKind, TeamPendingReview
 from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
-from products.today.backend.facade.contracts import HighlightContext
-from products.today.backend.facade.enums import HighlightLabel
+from products.highlights.backend.facade.contracts import HighlightContext
+from products.highlights.backend.facade.enums import HighlightLabel
 from products.today.backend.facade.testing import highlight_context
 from products.warehouse_suggestions.backend import today_highlights
 from products.warehouse_suggestions.backend.facade.contracts import SuggestionDraft

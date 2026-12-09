@@ -3,12 +3,15 @@ import http from 'http'
 import { AddressInfo } from 'net'
 import path from 'path'
 
+import { closeHub, createHub } from '~/common/utils/db/hub'
+import { PostgresUse } from '~/common/utils/db/postgres'
 import { parseJSON } from '~/common/utils/json-parse'
+import { Hub } from '~/types'
 
 import { LoadedCard, load } from '../cards'
 import type { JournalEntry } from '../judge/judge'
 import { type LiveRamp, watchRamp } from '../judge/ramp'
-import { SeedState, StepGate, drive } from './generator'
+import { SeedState, StepGate, drive, seed } from './generator'
 import { OfferContext, kafkaEmit } from './traffic'
 
 const SMOKE = load(path.join(__dirname, '..', 'cards', 'smoke.yaml'))
@@ -71,7 +74,9 @@ function startDrive(
         sesFeedback = NO_FEEDBACK,
         halt,
         gate,
+        startedAt,
     }: {
+        startedAt?: number
         teamIds?: number[]
         signal?: AbortSignal
         halt?: AbortSignal
@@ -87,6 +92,7 @@ function startDrive(
         cdpApi,
         sesFeedback,
         runId: 'run-a',
+        startedAt,
         halt,
         gate,
     })
@@ -435,7 +441,7 @@ describe('drive', () => {
         }
     })
 
-    it('stops waiting for acknowledgements on an interrupt and leaves the pending units out of the summary and the journal', async () => {
+    it('stops waiting for acknowledgements on an interrupt, leaves the pending units out of the summary and the journal, and marks the summary interrupted', async () => {
         const kafka = heldKafka()
         const interrupt = new AbortController()
         const { driving, journal } = startDrive(cardWith({ ratePerSecond: 50, driveFor: '100ms' }), kafka.produce, {
@@ -451,7 +457,7 @@ describe('drive', () => {
         await jest.advanceTimersByTimeAsync(0)
 
         expect({ summary, journaled: journal.map(({ unitId }) => unitId) }).toMatchObject({
-            summary: { targetUnits: 5, offeredUnits: 2 },
+            summary: { targetUnits: 5, offeredUnits: 2, interrupted: true },
             journaled: ['run-a-1', 'run-a-2'],
         })
     })
@@ -630,7 +636,7 @@ describe('drive', () => {
                     gates: {},
                     judgesRefusals: false,
                     driveStartedAt: startedAt,
-                    profile: {},
+                    admission: {},
                     journal: () => journaled,
                     samples: () => [],
                     host: () => [],
@@ -929,6 +935,22 @@ describe('drive', () => {
         30_000
     )
 
+    it('schedules its units and its step on the clock the caller started the drive on', async () => {
+        const startedAt = Date.now()
+        jest.setSystemTime(startedAt + 50)
+        const { driving, journal } = startDrive(cardWith({ ratePerSecond: 50, driveFor: '100ms' }), ACKNOWLEDGED, {
+            startedAt,
+        })
+
+        await jest.advanceTimersByTimeAsync(100)
+
+        const [step] = (await driving).steps
+        expect({
+            step: [step.startedAt - startedAt, step.endedAt - startedAt],
+            offeredAt: journal.map(({ offeredAt }) => offeredAt - startedAt),
+        }).toEqual({ step: [0, 100], offeredAt: [50, 50, 50, 60, 80] })
+    })
+
     it('offers every unit that fell due during a stall in one turn', async () => {
         const startedAt = Date.now()
         const { driving, journal } = startDrive(cardWith({ ratePerSecond: 1000, driveFor: '1s' }), ACKNOWLEDGED)
@@ -940,6 +962,38 @@ describe('drive', () => {
         await jest.advanceTimersByTimeAsync(1000)
         expect(await driving).toMatchObject({ targetUnits: 1000, offeredUnits: 1000 })
     })
+
+    it.each(['event_email', 'bounce_followup'])(
+        'drives more %s units than one Promise.all or Promise.allSettled takes',
+        async (traffic) => {
+            const cap = 100
+            for (const method of ['all', 'allSettled'] as const) {
+                const real = Promise[method].bind(Promise) as (values: unknown[]) => Promise<unknown>
+                jest.spyOn(Promise, method).mockImplementation(((values: Iterable<unknown>) => {
+                    const listed = [...values]
+                    return listed.length > cap
+                        ? Promise.reject(new RangeError(`Too many elements passed to Promise.${method}`))
+                        : real(listed)
+                }) as never)
+            }
+            try {
+                const { driving, journal } = startDrive(
+                    cardWith({ ratePerSecond: cap + 1, driveFor: '1s', traffic }),
+                    ACKNOWLEDGED,
+                    { sesFeedback: { settled: () => Promise.resolve('no feedback') } }
+                )
+
+                await jest.advanceTimersByTimeAsync(1000)
+
+                expect({ summary: await driving, journaled: journal.length }).toMatchObject({
+                    summary: { targetUnits: cap + 1, offeredUnits: cap + 1 },
+                    journaled: cap + 1,
+                })
+            } finally {
+                jest.restoreAllMocks()
+            }
+        }
+    )
 
     it('picks the same teams for the same seed and other teams for another seed', async () => {
         const firstTeamsFor = async (seed: number): Promise<number[]> => {
@@ -1026,5 +1080,49 @@ describe('drive', () => {
             )
         }
         expect([offeredIn(0), offeredIn(1000)]).toEqual(expected)
+    })
+})
+
+describe('seed', () => {
+    let hub: Hub
+
+    beforeAll(async () => {
+        hub = await createHub()
+    })
+
+    afterAll(async () => {
+        await closeHub(hub)
+    })
+
+    it('seeds each team the heavy workflows its setup asks for, active, of the asked size, and on no event the drive sends', async () => {
+        const loaded = {
+            ...SMOKE,
+            card: { ...SMOKE.card, setup: { teams: 2, hogflows: { count: 3, actionsBytes: 20_000 } } },
+        } satisfies LoadedCard
+
+        const { teamIds, flowIds } = await seed(loaded, hub.postgres, AbortSignal.timeout(30_000))
+
+        const driven = Object.values(flowIds).flatMap((byTeam) => Object.values(byTeam))
+        const { rows } = await hub.postgres.query<{
+            id: string
+            status: string
+            bytes: number
+            events: string[]
+        }>(
+            PostgresUse.COMMON_READ,
+            `SELECT id, status, octet_length(actions::text) AS bytes,
+                ARRAY(SELECT jsonb_array_elements(trigger->'filters'->'events')->>'id') AS events
+             FROM posthog_hogflow WHERE team_id = ANY($1)`,
+            [teamIds],
+            'seededFlows'
+        )
+        const heavy = rows.filter(({ id }) => !driven.includes(id))
+        const drivenEvents = new Set(rows.filter(({ id }) => driven.includes(id)).flatMap(({ events }) => events))
+        expect({
+            heavy: heavy.length,
+            active: heavy.every(({ status }) => status === 'active'),
+            sized: heavy.every(({ bytes }) => bytes >= 20_000 && bytes <= 21_000),
+            onDrivenEvents: heavy.some(({ events }) => events.some((event) => drivenEvents.has(event))),
+        }).toEqual({ heavy: 6, active: true, sized: true, onDrivenEvents: false })
     })
 })

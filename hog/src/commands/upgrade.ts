@@ -4,12 +4,13 @@ import { z } from 'zod'
 
 import { defineCommand } from '@/core/command'
 import { HogError } from '@/core/errors'
-import { escapeControls } from '@/core/output'
+import { escapeControls, type Output } from '@/core/output'
 import type { Runtime } from '@/core/runtime'
 import { parseOrThrow, type ParseFailure } from '@/core/schema'
 import { checkWorker } from '@/error-tracking/worker'
 import { brokenArchive, extractAll } from '@/updates/archive'
-import { rememberRelease } from '@/updates/check'
+import { type Channel, CHANNELS, channelFor, readChannel, writeChannel } from '@/updates/channel'
+import { rememberRelease, upgradeCommandFor } from '@/updates/check'
 import {
     detectInstallMethod,
     type InstallKind,
@@ -26,12 +27,16 @@ const VersionOption = z
     .string()
     .trim()
     .transform((text) => text.replace(/^v/, ''))
-    .refine((text) => parseVersion(text) !== undefined, { error: 'Pass a version like 0.1.2.' })
+    .refine((text) => parseVersion(text) !== undefined, { error: 'Pass a version like 1.0.2.' })
+
+const ChannelOption = z.enum(CHANNELS, { error: 'Pass stable or beta.' })
 
 type Action = 'upgraded' | 'repaired' | 'ran' | 'declined' | 'run_command' | 'explain' | 'up_to_date' | 'available'
 
 interface UpgradeResult {
     action: Action
+    channel: Channel
+    switchedChannel: boolean
     current: string
     latest: string
     updateAvailable: boolean
@@ -160,6 +165,20 @@ async function replaceSelf(runtime: Runtime, method: InstallMethod, manifest: Ma
     }
 }
 
+function switchedEffect(result: UpgradeResult): string[] {
+    return result.switchedChannel ? [`Switched to ${result.channel} releases`] : []
+}
+
+// Moving to stable never installs an older version, so a prerelease stays until a newer stable release.
+function stayNotes(result: UpgradeResult, out: Pick<Output, 'style'>): string[] {
+    if (result.channel !== 'stable' || result.current === result.latest) {
+        return []
+    }
+    return [
+        `hog stays on ${result.current} until a newer stable release is out. Run ${out.style(`hog upgrade --version ${result.latest}`, 'bold')} to go back to ${result.latest} now.`,
+    ]
+}
+
 export default defineCommand({
     description: 'Update hog to the latest version',
     options: {
@@ -170,13 +189,20 @@ export default defineCommand({
             parse: (raw: string, failure: ParseFailure) => parseOrThrow(VersionOption, raw, failure),
             description: 'Install this version instead of the latest one',
         },
+        channel: {
+            type: 'string',
+            placeholder: 'channel',
+            parse: (raw: string, failure: ParseFailure) => parseOrThrow(ChannelOption, raw, failure),
+            description: 'Follow stable or beta releases from now on. beta gets prereleases too',
+        },
     },
     writes: true,
     notes: [
         'hog never updates itself on its own. It replaces its own binary and hog-worker, the program next to it, only when the install script put them there or you downloaded them yourself.',
         'A copy that Homebrew, npm, pnpm or bun installed updates through that package manager: at a terminal hog asks, then runs its command. Agents get the command to run.',
+        'hog follows stable releases unless you pass --channel beta, which it remembers for every later upgrade and update check. Homebrew gets only stable releases.',
     ].join('\n'),
-    examples: ['hog upgrade', 'hog upgrade --check', 'hog upgrade --version 0.1.2'],
+    examples: ['hog upgrade', 'hog upgrade --check', 'hog upgrade --version 1.0.2', 'hog upgrade --channel beta'],
 
     async run({ options, ctx }): Promise<UpgradeResult> {
         const { runtime } = ctx
@@ -195,17 +221,35 @@ export default defineCommand({
                 'Run `brew upgrade hog` for the latest version, or install with the install script to pick a version.'
             )
         }
-        const manifest = await fetchManifest(runtime, { version: options.version })
+        if (options.channel === 'beta' && method.kind === 'homebrew') {
+            throw new HogError(
+                'channel_unsupported',
+                "Homebrew gets only stable releases of hog, so this copy can't follow beta.",
+                'Install hog with the install script or npm to follow beta.'
+            )
+        }
+        const chosen = await readChannel(runtime)
+        const channel = channelFor(method, options.channel ?? chosen)
+        const manifest = await fetchManifest(runtime, { version: options.version, channel })
+        const switchedChannel = options.channel !== undefined && options.channel !== chosen && !options.check
+        if (switchedChannel) {
+            await writeChannel(runtime, channel)
+        }
         if (options.version === undefined) {
-            await rememberRelease(runtime, manifest)
+            await rememberRelease(runtime, manifest, channel)
         }
 
         const current = runtime.build.version
         const updateAvailable =
             options.version === undefined ? isNewer(manifest.version, current) : manifest.version !== current
-        const command = upgradeCommand(method, options.version)
+        const command =
+            options.version === undefined
+                ? upgradeCommandFor(method, channel, manifest.version)
+                : upgradeCommand(method, options.version)
         const result = (action: Action, ran?: string | null): UpgradeResult => ({
             action,
+            channel,
+            switchedChannel,
             current,
             latest: manifest.version,
             updateAvailable,
@@ -268,12 +312,23 @@ export default defineCommand({
         const available = `hog ${result.latest} is available. You have ${result.current}.`
         switch (result.action) {
             case 'up_to_date':
+                if (result.switchedChannel) {
+                    out.report({
+                        result: `Switched to ${result.channel} releases`,
+                        effects:
+                            result.current === result.latest
+                                ? [`hog ${result.current} is the latest ${result.channel} version`]
+                                : [],
+                        notes: stayNotes(result, out),
+                    })
+                    return
+                }
                 out.report({ status: 'unchanged', result: `hog ${result.current} is the latest version` })
                 return
             case 'upgraded':
                 out.report({
                     result: `Updated hog from ${result.current} to ${result.latest}`,
-                    effects: [`Replaced ${path}`],
+                    effects: [...switchedEffect(result), `Replaced ${path}`],
                 })
                 return
             case 'repaired':
@@ -283,7 +338,10 @@ export default defineCommand({
                 })
                 return
             case 'ran':
-                out.report({ result: `Updated hog to ${result.latest}`, effects: [`Ran ${command}`] })
+                out.report({
+                    result: `Updated hog to ${result.latest}`,
+                    effects: [...switchedEffect(result), `Ran ${command}`],
+                })
                 return
             case 'available':
                 out.report({ status: 'unchanged', result: available, notes: [`Run ${command} to update.`] })
@@ -317,5 +375,9 @@ export default defineCommand({
         out.json(result)
     },
 
-    telemetry: ({ result }) => ({ upgrade_action: result.action, upgrade_method: result.method }),
+    telemetry: ({ result }) => ({
+        upgrade_action: result.action,
+        upgrade_method: result.method,
+        upgrade_channel: result.channel,
+    }),
 })

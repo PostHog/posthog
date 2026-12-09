@@ -137,6 +137,17 @@ describe("splitInjectedBlocks", () => {
       },
       text: "Fork: give me a joke please\n\nContinue the work from the fork point.",
     },
+    {
+      name: "Slack channel instructions",
+      content:
+        "<slack_channel_instructions>\nReply in one paragraph.\n</slack_channel_instructions>\n\nfix the flaky test",
+      block: {
+        kind: "slack-channel-instructions",
+        body: "Reply in one paragraph.",
+        attrs: {},
+      },
+      text: "fix the flaky test",
+    },
   ])("peels $name", ({ content, block, text }) => {
     expect(splitInjectedBlocks(content)).toEqual({ blocks: [block], text });
     expect(hasInjectedBlocks(content)).toBe(true);

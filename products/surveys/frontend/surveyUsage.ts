@@ -4,6 +4,8 @@ import { NewSurvey, SURVEY_CREATED_SOURCE } from 'scenes/surveys/constants'
 
 import { MultipleSurveyQuestion, Survey, SurveyQuestionType } from '~/types'
 
+import type { SnapshotUnavailableReasonEnumApi } from 'products/surveys/frontend/generated/api.schemas'
+
 type SurveyConfigurationProperties = {
     events_count: number | undefined
     recurring_survey_iteration_count: number
@@ -102,7 +104,7 @@ export function reportSurveyCreated(
 }
 
 export type SiteThemeCardState = 'available' | 'not_on_site' | 'replay_off'
-export type SiteThemeOutcome = 'suggested' | 'no_recording' | 'unreadable' | 'gave_up'
+export type SiteThemeOutcome = 'suggested' | SnapshotUnavailableReasonEnumApi | 'unreadable' | 'gave_up'
 
 // The team appearance settings and a new survey pass an unsaved survey; $pathname tells them apart.
 export function reportSurveyThemeSelected(survey: Survey | NewSurvey, themeId: string): void {
@@ -111,6 +113,10 @@ export function reportSurveyThemeSelected(survey: Survey | NewSurvey, themeId: s
 
 export function reportSiteThemeCardViewed(surveyId: string, state: SiteThemeCardState): void {
     posthog.capture('survey site theme card viewed', { survey_id: surveyId, card_state: state })
+}
+
+export function reportSiteThemeReplayLinkClicked(surveyId: string): void {
+    posthog.capture('survey site theme replay link clicked', { survey_id: surveyId })
 }
 
 export function reportSiteThemeRequested(surveyId: string): void {

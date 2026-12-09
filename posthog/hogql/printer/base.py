@@ -538,6 +538,12 @@ class BasePrinter(Visitor[str]):
         if not predicates or node_type is None:
             return []
 
+        # A predicate names the table's own columns. `FROM t AS x(a, b)` lets the query give any column any name,
+        # so a predicate resolved against those names can filter the wrong column and let rows through. Resolve it
+        # against the original columns under the same alias, as the team guard does.
+        if isinstance(node_type, ast.ColumnAliasedTableType):
+            node_type = ast.TableAliasType(alias=node_type.alias, table_type=node_type.table_type)
+
         scope = ast.SelectQueryType(tables={"t": node_type})
         return [resolve_types(clone_expr(pred), self.context, self.DIALECT_NAME, [scope]) for pred in predicates]
 
@@ -558,6 +564,15 @@ class BasePrinter(Visitor[str]):
     ) -> ast.Expr | None:
         """Floor scans of events and events-derived tables to the team's retention window. Overridden by the ClickHouse dialect;
         default no-op — the HogQL and warehouse dialects don't enforce events retention."""
+        return None
+
+    def _flag_evaluations_coverage_floor(
+        self,
+        table_type: ast.TableType | ast.LazyTableType,
+        node_type: ast.TableOrSelectType | None,
+    ) -> ast.Expr | None:
+        """Floor scans of `posthog.flag_evaluations` to its coverage start. The ClickHouse dialect overrides it. The
+        default is a no-op, because only that dialect reads the table."""
         return None
 
     def _postgres_retention_floor(
@@ -640,6 +655,9 @@ class BasePrinter(Visitor[str]):
             retention_floor = self._events_retention_floor(table_type, node.type)
             if retention_floor is not None:
                 predicate_exprs = [*predicate_exprs, retention_floor]
+            coverage_floor = self._flag_evaluations_coverage_floor(table_type, node.type)
+            if coverage_floor is not None:
+                predicate_exprs = [*predicate_exprs, coverage_floor]
             postgres_floor = self._postgres_retention_floor(table_type, node.type)
             if postgres_floor is not None:
                 predicate_exprs = [*predicate_exprs, postgres_floor]
@@ -1378,6 +1396,13 @@ class BasePrinter(Visitor[str]):
         return self._unsafe_json_extract_trim_quotes(self.visit(node.expr), self._json_property_args(node.keys))
 
     def visit_sample_expr(self, node: ast.SampleExpr) -> Optional[str]:
+        # The parser accepts a placeholder (`{...}`) in place of the SAMPLE ratio and of its OFFSET, so
+        # `sample_value` and `offset_value` can hold a node that is not a ratio. The code below reads `left` and
+        # `right` from them, so any other node is refused here.
+        for ratio in (node.sample_value, node.offset_value):
+            if ratio is not None and not isinstance(ratio, ast.RatioExpr):
+                raise QueryError(ast.SAMPLE_RATIO_ERROR)
+
         if node.samples_all_rows():
             return None
 
@@ -1389,7 +1414,11 @@ class BasePrinter(Visitor[str]):
 
         return f"SAMPLE {sample_value}{offset_clause}"
 
-    def visit_ratio_expr(self, node: ast.RatioExpr):
+    def visit_ratio_expr(self, node: ast.RatioExpr) -> str:
+        # The two operands are written into the SQL with only a `/` between them. `RatioExpr` checks that they are
+        # numbers when it is built, but an attribute can be assigned after that, so they are checked again here.
+        if not node.holds_only_numbers():
+            raise QueryError(ast.SAMPLE_RATIO_ERROR)
         return self.visit(node.left) if node.right is None else f"{self.visit(node.left)}/{self.visit(node.right)}"
 
     def visit_select_query_alias_type(self, type: ast.SelectQueryAliasType):

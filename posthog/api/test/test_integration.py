@@ -18,8 +18,9 @@ from unittest.mock import ANY, MagicMock, patch
 
 from django.conf import settings
 from django.core.cache import cache
+from django.core.signing import TimestampSigner
 from django.db import connection
-from django.test import override_settings
+from django.test import SimpleTestCase, override_settings
 from django.test.client import Client as HttpClient
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
@@ -28,6 +29,7 @@ import requests
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from fakeredis import FakeConnection
+from loginas import settings as loginas_settings
 from parameterized import parameterized
 from prometheus_client import REGISTRY
 from redis.exceptions import RedisError
@@ -38,6 +40,7 @@ from slack_sdk.errors import SlackApiError
 from slack_sdk.http_retry.builtin_handlers import ConnectionErrorRetryHandler
 from structlog.testing import capture_logs
 
+from posthog.accessible_teams import AccessibleTeams
 from posthog.api.github_callback.personal_state import usable_personal_github_token
 from posthog.api.github_callback.state import store_unified_authorize_state
 from posthog.api.github_callback.team_services import (
@@ -49,6 +52,7 @@ from posthog.api.github_callback.team_services import (
 )
 from posthog.api.github_callback.types import FlowKind, GitHubAuthorizeState
 from posthog.api.integration import IntegrationSerializer, IntegrationViewSet
+from posthog.auth import CONNECTION_MARKER_HEADER, CONNECTION_SCOPES_HEADER
 from posthog.constants import AvailableFeature
 from posthog.credentials_service.errors import (
     CredentialsServiceFailure,
@@ -101,8 +105,10 @@ from posthog.models.user_integration import (
     UserIntegration,
 )
 from posthog.models.utils import hash_key_value
+from posthog.personal_api_key_minting import mint_personal_api_key
 from posthog.rate_limit import GitHubRepositoryRefreshThrottle
 from posthog.slack.channels import is_shared_channel
+from posthog.test.id_jag import id_jag_access_token
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.batch_exports.backend.facade import testing as batch_exports_testing
@@ -476,6 +482,31 @@ class TestSlackIntegration:
         slack = SlackIntegration(self.integration)
 
         assert slack.get_user_by_id("U123") is None
+
+    # Linking a Slack thread reads it with the bot's access, so only someone who could read every
+    # public channel in Slack themselves counts.
+    @parameterized.expand(
+        [
+            ("workspace_member", {"user": {"id": "U1", "team_id": "T_HOME"}}, True),
+            ("guest", {"user": {"id": "U2", "team_id": "T_HOME", "is_restricted": True}}, False),
+            ("single_channel_guest", {"user": {"id": "U3", "team_id": "T_HOME", "is_ultra_restricted": True}}, False),
+            ("other_workspace", {"user": {"id": "U4", "team_id": "T_OTHER"}}, False),
+            ("no_one_with_that_email", SlackApiError("lookup failed", {"error": "users_not_found"}), False),
+        ]
+    )
+    @patch("posthog.models.integration.slack.WebClient")
+    def test_get_member_by_email_finds_only_full_members(self, _name, lookup, expected_found, mock_webclient_class):
+        mock_client = MagicMock()
+        mock_webclient_class.return_value = mock_client
+        if isinstance(lookup, Exception):
+            mock_client.users_lookupByEmail.side_effect = lookup
+        else:
+            mock_client.users_lookupByEmail.return_value = lookup
+        self.integration.integration_id = "T_HOME"
+
+        member = SlackIntegration(self.integration).get_member_by_email("member@example.com")
+
+        assert (member is not None) is expected_found
 
     @patch("posthog.models.integration.slack.WebClient")
     def test_list_channels_without_access(self, mock_webclient_class):
@@ -1374,17 +1405,18 @@ def _read_timeout() -> Exception:
 
 
 @pytest.mark.parametrize(
-    "random_probe,error",
+    "random_probe,external_id,error",
     [
-        (_access_denied(), None),
-        ("allow", "allows access without a required external id"),
-        (ORGANIZATION_SHAPED_EXTERNAL_ID, "allows access without a required external id"),
-        (_read_timeout(), "internal error"),
+        (_access_denied(), "posthog-org-1", None),
+        ("allow", "posthog-org-1", "allows access without a required external id"),
+        (ORGANIZATION_SHAPED_EXTERNAL_ID, "posthog-org-1", "allows access without a required external id"),
+        (_read_timeout(), "posthog-org-1", "internal error"),
+        (_access_denied(), "posthog-org-2", "trust policy allows 'arn:aws:iam::1:role/ours'.*'posthog-org-2'"),
     ],
-    ids=["denied", "allowed", "organization_shaped_wildcard", "timed_out"],
+    ids=["denied", "allowed", "organization_shaped_wildcard", "timed_out", "our_external_id_refused"],
 )
 def test_validate_aws_role_arn_refuses_a_role_other_organizations_could_assume(
-    random_probe: Exception | str, error: str | None
+    random_probe: Exception | str, external_id: str, error: str | None
 ) -> None:
     from posthog.models.integration import IntegrationError
     from posthog.models.integration.aws import validate_aws_role_arn
@@ -1394,10 +1426,10 @@ def test_validate_aws_role_arn_refuses_a_role_other_organizations_could_assume(
     session.client.return_value = sts
     with patch("boto3.client", return_value=sts), patch("boto3.Session", return_value=session):
         if error is None:
-            validate_aws_role_arn("arn:aws:iam::123456789012:role/r", "arn:aws:iam::1:role/ours", "posthog-org-1")
+            validate_aws_role_arn("arn:aws:iam::123456789012:role/r", "arn:aws:iam::1:role/ours", external_id)
         else:
             with pytest.raises(IntegrationError, match=error):
-                validate_aws_role_arn("arn:aws:iam::123456789012:role/r", "arn:aws:iam::1:role/ours", "posthog-org-1")
+                validate_aws_role_arn("arn:aws:iam::123456789012:role/r", "arn:aws:iam::1:role/ours", external_id)
 
 
 class TestAWSRoleBasedIntegration:
@@ -1405,6 +1437,7 @@ class TestAWSRoleBasedIntegration:
         params=[
             (Integration.IntegrationKind.AWS_S3),
             (Integration.IntegrationKind.AWS_REDSHIFT),
+            (Integration.IntegrationKind.AWS_WAREHOUSE_SOURCES),
         ],
         ids=lambda kind: kind.value,
     )
@@ -1412,7 +1445,9 @@ class TestAWSRoleBasedIntegration:
         return request.param
 
     @pytest.fixture(autouse=True)
-    def setup_integration(self, db, aws_integration_kind):
+    def setup_integration(self, db, aws_integration_kind, settings):
+        settings.BATCH_EXPORT_S3_EXTERNAL_ROLE_ARN = "arn:aws:iam::111111111111:role/batch-exports"
+        settings.WAREHOUSE_SOURCES_AWS_ROLE_ARN = "arn:aws:iam::111111111111:role/warehouse-sources"
         self.organization = Organization.objects.create(name="Test Org")
         self.team = Team.objects.create(organization=self.organization, name="Test Team")
         self.user = User.objects.create_and_join(
@@ -1453,6 +1488,16 @@ class TestAWSRoleBasedIntegration:
         assert integration.integration_id == "prod-aws"
         assert integration.config == {"name": "prod-aws", "aws_role_arn": role, **self.extra_config}
         assert integration.sensitive_config == {}
+        our_role = (
+            "warehouse-sources"
+            if self.integration_kind == Integration.IntegrationKind.AWS_WAREHOUSE_SOURCES
+            else "batch-exports"
+        )
+        mock_validate.assert_called_once_with(
+            aws_role_arn=role,
+            our_aws_role_arn=f"arn:aws:iam::111111111111:role/{our_role}",
+            external_id=f"posthog-{self.organization.id}",
+        )
 
     @patch("posthog.models.integration.aws.validate_aws_role_arn")
     def test_create_rejects_invalid_role_arn(self, mock_validate, client: HttpClient):
@@ -1524,6 +1569,31 @@ class TestAWSRoleBasedIntegration:
         assert second.status_code == status.HTTP_400_BAD_REQUEST
         assert "An integration named 'prod-aws' already exists" in second.json()["detail"]
         assert Integration.objects.filter(team=self.team, integration_id="prod-aws").count() == 1
+
+
+@pytest.mark.django_db
+@patch("posthog.models.integration.aws.validate_aws_role_arn")
+def test_aws_warehouse_sources_integration_needs_our_role(mock_validate, client: HttpClient, settings):
+    settings.WAREHOUSE_SOURCES_AWS_ROLE_ARN = ""
+    organization = Organization.objects.create(name="Test Org")
+    team = Team.objects.create(organization=organization, name="Test Team")
+    user = User.objects.create_and_join(
+        organization, "test@posthog.com", "test", level=OrganizationMembership.Level.ADMIN
+    )
+    client.force_login(user)
+
+    response = client.post(
+        f"/api/environments/{team.pk}/integrations",
+        {
+            "kind": Integration.IntegrationKind.AWS_WAREHOUSE_SOURCES,
+            "config": {"name": "prod-aws", "aws_role_arn": "arn:aws:iam::123456789012:role/my-role"},
+        },
+        content_type="application/json",
+    )
+
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+    assert "not available on this PostHog instance" in response.json()["detail"]
+    mock_validate.assert_not_called()
 
 
 S3_COMPATIBLE_ENDPOINT_IPS = {ipaddress.ip_address("93.184.216.34")}
@@ -2011,15 +2081,12 @@ class TestIntegrationAPIKeyAccess:
         assert response.status_code == status.HTTP_200_OK
         assert response.json()["kind"] == "twilio"
 
-    @patch(
-        "posthog.credentials_service.instance_settings.get_instance_settings",
-        return_value={
-            "SLACK_APP_CLIENT_ID": "test-client-id",
-            "SLACK_APP_CLIENT_SECRET": "test-client-secret",
-            "SLACK_APP_SIGNING_SECRET": "test-signing-secret",
-        },
+    @override_settings(
+        SLACK_APP_CLIENT_ID="test-client-id",
+        SLACK_APP_CLIENT_SECRET="test-client-secret",
+        SLACK_APP_SIGNING_SECRET="test-signing-secret",
     )
-    def test_retrieve_slack_integration_with_scope_succeeds(self, _mock_settings, client: HttpClient):
+    def test_retrieve_slack_integration_with_scope_succeeds(self, client: HttpClient):
         slack_integration = Integration.objects.create(
             team=self.team,
             kind="slack",
@@ -2890,19 +2957,29 @@ class TestIntegrationAPIKeyAccess:
         ],
     )
     @override_settings(
+        CACHE_SIGNING_KEYS=["n" * 32],
+        CACHE_REQUIRE_SIGNED_OBJECTS=True,
         CACHES={
             **settings.CACHES,
             "default": {
                 "BACKEND": "django_redis.cache.RedisCache",
                 "LOCATION": "redis://slack-channel-cache-test:6379/0",
-                "OPTIONS": {"CONNECTION_POOL_KWARGS": {"connection_class": FakeConnection}},
+                "OPTIONS": {
+                    "CLIENT_CLASS": "posthog.caching.refused_value_client.RefusedValueAsMissClient",
+                    "SERIALIZER": "posthog.caching.signed_pickle_serializer.SignedPickleSerializer",
+                    "COMPRESSOR": "posthog.caching.zstd_compressor.ZstdCompressor",
+                    "CONNECTION_POOL_KWARGS": {"connection_class": FakeConnection},
+                },
             },
-        }
+        },
     )
     @patch("posthog.api.integration.SlackIntegration")
     def test_channels_action_id_lookup_updates_existing_search_cache(
         self, mock_slack_class: MagicMock, owns_integration: bool, cache_state: str, client: HttpClient
     ) -> None:
+        counter_name = "posthog_redis_cache_value_signature_counter_total"
+        counter_labels = {"outcome": "bad_signature"}
+        before = REGISTRY.get_sample_value(counter_name, counter_labels) or 0.0
         integration = Integration.objects.create(
             team=self.team,
             kind="slack",
@@ -2982,6 +3059,7 @@ class TestIntegrationAPIKeyAccess:
             assert cache.get(cache_key) == cached_data
         else:
             assert cache.get(cache_key) is None
+        assert (REGISTRY.get_sample_value(counter_name, counter_labels) or 0.0) == before
         mock_slack_class.return_value.list_channels.assert_not_called()
 
     # The write-back runs only against Redis, so the default LocMem cache would make the
@@ -4141,7 +4219,7 @@ class TestGitHubIntegrationStateValidation:
 
         assert response.status_code == status.HTTP_201_CREATED
         mock_from_code.assert_called_once_with("oauth-code-abc")
-        mock_verify.assert_called_once_with("12345", "ghu_test")
+        mock_verify.assert_called_once_with("12345", "ghu_test", require_installation_owner=False)
         mock_from_install.assert_called_once_with("12345", self.team.pk, self.user)
         # Token consumed — cannot be reused
         assert cache.get(f"github_authorize:{state_token}") is None
@@ -4786,6 +4864,55 @@ class TestGitHubTeamIntegrationComplete:
         assert "github_setup_error=insufficient_permissions" in response["Location"]
         # The existing integration must be untouched — no member-driven reconnect.
         assert Integration.objects.filter(id=existing.id).count() == 1
+
+    @patch(
+        "products.access_control.backend.facade.user_access_control.UserAccessControl.access_controls_supported", True
+    )
+    @patch("posthog.models.github_integration_base.GitHubIntegrationBase.verify_user_installation_access")
+    @patch("posthog.api.github_callback.team_services.usable_personal_github_token", return_value="gho_member")
+    @patch("posthog.models.integration.github.GitHubIntegration.integration_from_installation_id")
+    def test_setup_callback_ignores_installation_linked_only_in_inaccessible_project(
+        self, mock_from_install, _mock_personal_token, mock_verify, client: HttpClient
+    ):
+        self.organization.available_product_features = [{"key": AvailableFeature.ACCESS_CONTROL}]
+        self.organization.save()
+        private_team = Team.objects.create(organization=self.organization, name="Private project")
+        AccessControl.objects.create(
+            team=private_team, resource="project", resource_id=str(private_team.id), access_level="none"
+        )
+        Integration.objects.create(
+            team=private_team,
+            kind="github",
+            integration_id="12345",
+            config={"installation_id": "12345"},
+            sensitive_config={"access_token": "ghs_private_project"},
+        )
+        member = User.objects.create_and_join(
+            self.organization, "member@posthog.com", "test", level=OrganizationMembership.Level.MEMBER
+        )
+        client.force_login(member)
+        next_path = f"/project/{self.team.pk}/integrations/github"
+        state_token = "member-setup-token"
+        store_unified_authorize_state(
+            GitHubAuthorizeState(
+                token=state_token,
+                flow=FlowKind.TEAM_INSTALL,
+                user_id=member.id,
+                team_id=self.team.pk,
+                next_url=next_path,
+            ),
+        )
+        mock_verify.return_value = True
+        mock_from_install.side_effect = lambda *args, **kwargs: self._team_github_integration()
+
+        response = client.get(
+            "/integrations/github/callback/",
+            {"installation_id": "12345", "state": urlencode({"next": next_path, "token": state_token})},
+        )
+
+        assert response.status_code == status.HTTP_302_FOUND
+        assert not Integration.objects.filter(team=self.team, kind="github", integration_id="12345").exists()
+        mock_from_install.assert_not_called()
 
     @patch("posthog.models.github_integration_base.GitHubIntegrationBase.verify_user_installation_access")
     @patch("posthog.models.integration.github.GitHubIntegration.github_user_from_code")
@@ -5591,7 +5718,7 @@ class TestGitHubTeamIntegrationComplete:
         assert result is not None
         assert mock_from_install.call_args.args[0] == "424242"
         assert mock_from_install.call_args.args[1] == self.team.pk
-        mock_verify.assert_called_once_with("424242", "gho_personal_token")
+        mock_verify.assert_called_once_with("424242", "gho_personal_token", require_installation_owner=True)
         integration = Integration.objects.get(team=self.team, kind="github", integration_id="424242")
         assert integration.config["connecting_user_github_login"] == "personaluser"
 
@@ -5953,6 +6080,90 @@ class TestStripeIntegration:
         assert response.status_code == status.HTTP_201_CREATED
         MockStripeIntegration.assert_called_once_with(created_integration)
         mock_instance.write_posthog_secrets.assert_called_once_with(self.team.pk, self.user)
+
+    @pytest.mark.parametrize(
+        "caller,expected_status,refusal",
+        [
+            ("integration_write_key", status.HTTP_403_FORBIDDEN, "query:read"),
+            ("stripe_scopes_key", status.HTTP_201_CREATED, None),
+            ("id_jag", status.HTTP_403_FORBIDDEN, "outlives it"),
+            ("impersonation", status.HTTP_403_FORBIDDEN, "impersonating"),
+            ("consented_oauth_grant", status.HTTP_201_CREATED, None),
+            ("server_minted_oauth_token", status.HTTP_403_FORBIDDEN, "outlives it"),
+            ("connection_forward", status.HTTP_403_FORBIDDEN, "outlives it"),
+        ],
+    )
+    @patch("posthog.api.integration.StripeIntegration")
+    @patch("posthog.api.integration.OauthIntegration.integration_from_oauth_response")
+    def test_stripe_connect_only_from_a_caller_that_covers_the_token_stripe_receives(
+        self,
+        mock_oauth_response,
+        MockStripeIntegration,
+        caller: str,
+        expected_status: int,
+        refusal: str | None,
+        stripe_settings,
+        client: HttpClient,
+    ):
+        MockStripeIntegration.SCOPES = StripeIntegration.SCOPES
+        mock_oauth_response.return_value = self._create_stripe_integration()
+        stripe_scopes = ["integration:write", *StripeIntegration.SCOPES.split()]
+        headers: dict[str, Any] = {}
+        if caller == "id_jag":
+            token = id_jag_access_token(self.user, self.organization, " ".join(["project:read", *stripe_scopes]))
+            headers = {"HTTP_AUTHORIZATION": f"Bearer {token}"}
+        elif caller in ("consented_oauth_grant", "server_minted_oauth_token", "connection_forward"):
+            app = OAuthApplication.objects.create(
+                name="Test app",
+                client_id="stripe_caller_test_app",
+                client_type=OAuthApplication.CLIENT_CONFIDENTIAL,
+                authorization_grant_type=OAuthApplication.GRANT_AUTHORIZATION_CODE,
+                redirect_uris="https://example.com/callback",
+                algorithm="RS256",
+            )
+            access_token = OAuthAccessToken.objects.create(
+                application=app,
+                token="pha_stripe_caller_test",
+                user=self.user,
+                expires=timezone.now() + timedelta(hours=6),
+                scope=" ".join(stripe_scopes),
+                scoped_teams=[self.team.pk],
+            )
+            # A refresh token is the lineage a consent flow leaves; the server mints run tokens without one.
+            if caller != "server_minted_oauth_token":
+                OAuthRefreshToken.objects.create(
+                    application=app, token="phr_stripe_caller_test", user=self.user, access_token=access_token
+                )
+            headers = {"HTTP_AUTHORIZATION": "Bearer pha_stripe_caller_test"}
+            if caller == "connection_forward":
+                headers[f"HTTP_{CONNECTION_MARKER_HEADER.upper().replace('-', '_')}"] = "1"
+                headers[f"HTTP_{CONNECTION_SCOPES_HEADER.upper().replace('-', '_')}"] = "*"
+        elif caller == "impersonation":
+            client.force_login(self.user)
+            staff = User.objects.create(email="staff@example.com", is_staff=True)
+            session = client.session
+            session[loginas_settings.USER_SESSION_FLAG] = TimestampSigner().sign(str(staff.pk))
+            session.save()
+        else:
+            key_value = "phx_stripe_scope_test"
+            scopes = ["integration:write"] if caller == "integration_write_key" else stripe_scopes
+            PersonalAPIKey.objects.create(
+                label="Test Key", user=self.user, secure_value=hash_key_value(key_value), scopes=scopes
+            )
+            headers = {"HTTP_AUTHORIZATION": f"Bearer {key_value}"}
+
+        response = client.post(
+            f"/api/environments/{self.team.pk}/integrations",
+            {"kind": "stripe", "config": {"code": "oauth_code_123"}},
+            content_type="application/json",
+            **headers,
+        )
+
+        assert response.status_code == expected_status, response.json()
+        if refusal:
+            assert refusal in response.json()["detail"]
+            mock_oauth_response.assert_not_called()
+            MockStripeIntegration.return_value.write_posthog_secrets.assert_not_called()
 
     @patch("posthog.api.integration.StripeIntegration")
     @patch("posthog.api.integration.OauthIntegration.integration_from_oauth_response")
@@ -6434,6 +6645,22 @@ class TestStripeIntegrationOAuthTokens:
             revoked=timezone.now(),
             scoped_teams=[self.team.pk],
         )
+        other_team = Team.objects.create(organization=self.organization, name="Other Team")
+        partner_key, own_key, other_team_partner_key = (
+            mint_personal_api_key(
+                self.user,
+                label="Key",
+                scopes=["query:read"],
+                teams=AccessibleTeams.for_user(self.user, [team.pk]),
+                organization_ids=[str(self.organization.id)],
+                provisioned_by=provisioned_by,
+            ).key
+            for team, provisioned_by in [
+                (self.team, self.oauth_app),
+                (self.team, None),
+                (other_team, self.oauth_app),
+            ]
+        )
         stripe_int = StripeIntegration(integration)
 
         stripe_int._destroy_posthog_oauth_tokens()
@@ -6441,6 +6668,8 @@ class TestStripeIntegrationOAuthTokens:
         assert not OAuthAccessToken.objects.filter(pk=access_token.pk).exists()
         assert not OAuthRefreshToken.objects.filter(pk=refresh_token.pk).exists()
         assert not OAuthRefreshToken.objects.filter(pk=unlinked_refresh_token.pk).exists()
+        assert set(PersonalAPIKey.objects.values_list("id", flat=True)) == {own_key.id, other_team_partner_key.id}
+        assert not PersonalAPIKey.objects.filter(pk=partner_key.pk).exists()
 
     @pytest.mark.parametrize("other_credential", ["other_team_only", "shared_with_this_team"])
     @patch("posthog.models.integration.stripe.get_or_settings")
@@ -7509,6 +7738,57 @@ class TestSlackPostHogCodeKindDeprecated:
         assert "kind" in serializer.errors
 
 
+class TestIntegrationSerializerConfigValidation(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("list", []),
+            ("string", "not-an-object"),
+            ("number", 123),
+        ]
+    )
+    def test_rejects_non_object_config(self, _name: str, invalid_config: Any) -> None:
+        serializer = IntegrationSerializer(data={"kind": "slack", "config": invalid_config})
+
+        assert not serializer.is_valid()
+        assert "config" in serializer.errors
+
+
+class TestOauthIntegrationCreateConfigValidation(APIBaseTest):
+    @parameterized.expand(
+        [
+            ("slack_missing_config", {"kind": "slack"}, "Config must be provided."),
+            ("slack_empty_config", {"kind": "slack", "config": {}}, "Config must be provided."),
+            (
+                "slack_missing_code",
+                {"kind": "slack", "config": {"state": "state"}},
+                "OAuth authorization code must be provided.",
+            ),
+            ("stripe_missing_config", {"kind": "stripe"}, "Config must be provided."),
+            ("stripe_empty_config", {"kind": "stripe", "config": {}}, "Config must be provided."),
+            (
+                "stripe_missing_code",
+                {"kind": "stripe", "config": {"stripe_user_id": "acct_123"}},
+                "OAuth authorization code must be provided.",
+            ),
+            ("salesforce_missing_config", {"kind": "salesforce"}, "Config must be provided."),
+            ("slack_non_object_config", {"kind": "slack", "config": ["bad"]}, "Config must be a JSON object."),
+        ]
+    )
+    def test_create_oauth_integration_rejects_invalid_config(
+        self, _name: str, payload: dict[str, Any], expected_detail: str
+    ) -> None:
+        response = self.client.post(
+            f"/api/environments/{self.team.pk}/integrations/",
+            payload,
+            content_type="application/json",
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert response.json()["attr"] == "config"
+        assert expected_detail in response.json()["detail"]
+        assert not Integration.objects.filter(team=self.team, kind=payload["kind"]).exists()
+
+
 class TestLinearWebhookReconnectField:
     @pytest.fixture(autouse=True)
     def setup_integration(self, db):
@@ -7736,24 +8016,34 @@ class TestGitHubIntegrationUninstall:
         assert response.status_code == status.HTTP_204_NO_CONTENT
         assert not Integration.objects.filter(id=integration.id).exists()
 
+    @pytest.mark.parametrize(
+        "task_title,expected_runs",
+        [
+            ("Fix the login redirect", 'the in-progress background agent task "Fix the login redirect"'),
+            (
+                "[sandbox_prompt:signals_scout:signals-scout-first-report] Find a first report",
+                "an in-progress signals scout run",
+            ),
+            ("[sandbox_prompt:repo_selection] Select the repository", "an in-progress background agent task"),
+            (None, "an in-progress background agent task"),
+        ],
+    )
     @patch("posthog.api.integration.GitHubIntegration.uninstall_app_installation_status")
     @patch("posthog.api.integration.get_in_progress_runs_for_github_integration")
     def test_destroy_github_blocked_while_background_agent_runs_in_progress(
-        self, mock_count, _mock_uninstall, client: HttpClient
+        self, mock_count, _mock_uninstall, client: HttpClient, task_title: str | None, expected_runs: str
     ):
         integration = self._create_github_integration("12345")
         _mock_uninstall.return_value = "uninstalled"
         task_id = uuid4()
-        mock_count.return_value = InProgressGithubRunsDTO(
-            count=3, oldest_task_id=task_id, oldest_task_title="Fix the login redirect"
-        )
+        mock_count.return_value = InProgressGithubRunsDTO(count=3, oldest_task_id=task_id, oldest_task_title=task_title)
 
         client.force_login(self.user)
         response = client.delete(f"/api/environments/{self.team.pk}/integrations/{integration.id}/")
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert response.json()["detail"] == (
-            'This GitHub integration is being used by the in-progress background agent task "Fix the login redirect" '
+            f"This GitHub integration is being used by {expected_runs} "
             f"({settings.SITE_URL}/project/{self.team.pk}/ai?task={task_id}) and 2 other runs. "
             "Wait for them to finish or cancel them before disconnecting it."
         )
@@ -8499,7 +8789,25 @@ class TestPosthogConnectAuthorize:
         response = self._authorize(client, region="EU", scopes="task:read,task:write")
         assert response.status_code == status.HTTP_302_FOUND
         assert response.headers["Location"].startswith("https://eu.posthog.com/oauth/authorize?")
-        assert client.cookies.get("ph_oauth_state") is not None
+        assert any(name.startswith("ph_oauth_state_") for name in client.cookies)
+
+    @override_settings(
+        POSTHOG_CONNECT_BASE_URL_EU="https://eu.posthog.com",
+        POSTHOG_CONNECT_OAUTH_CLIENT_ID_EU="eu-client-id",
+        POSTHOG_CONNECT_OAUTH_CLIENT_SECRET_EU="eu-secret",
+    )
+    def test_parallel_flows_keep_their_own_state_cookie(self, client: HttpClient):
+        client.force_login(self.user)
+        tokens = []
+        for _ in range(2):
+            response = self._authorize(client, region="EU", scopes="task:read")
+            assert response.status_code == status.HTTP_302_FOUND
+            state = parse_qs(urlparse(response.headers["Location"]).query)["state"][0]
+            tokens.append(parse_qs(state)["token"][0])
+
+        assert tokens[0] != tokens[1]
+        for token in tokens:
+            assert client.cookies[f"ph_oauth_state_{token[:16]}"].value == token
 
     @override_settings(
         POSTHOG_CONNECT_BASE_URL_EU="https://eu.posthog.com",
@@ -8573,13 +8881,10 @@ class TestIntegrationSerializerFilesWriteRequestable(APIBaseTest):
         config = {"team": {"name": "Test Workspace"}} if kind == "slack" else {"installation_id": "12345"}
         integration = Integration.objects.create(team=self.team, kind=kind, config=config)
         with (
-            patch(
-                "posthog.credentials_service.instance_settings.get_instance_settings",
-                return_value={
-                    "SLACK_APP_CLIENT_ID": "test-client-id",
-                    "SLACK_APP_CLIENT_SECRET": "test-client-secret",
-                    "SLACK_APP_SIGNING_SECRET": "test-signing-secret",
-                },
+            self.settings(
+                SLACK_APP_CLIENT_ID="test-client-id",
+                SLACK_APP_CLIENT_SECRET="test-client-secret",
+                SLACK_APP_SIGNING_SECRET="test-signing-secret",
             ),
             patch("posthog.api.integration.POSTHOG_SLACK_SCOPE", requested_scope),
         ):
@@ -8983,6 +9288,44 @@ class TestOauthTokenRefreshFailedResponse(APIBaseTest):
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert response.json()["code"] == "integration_token_refresh_failed"
+
+
+@patch("posthog.models.integration.linkedin_ads.requests.request")
+class TestLinkedInAdsAccounts(APIBaseTest):
+    @parameterized.expand(
+        [
+            ("without_elements", 200, {"paging": {"start": 0}}, 200, {"adAccounts": []}),
+            (
+                "rate_limited",
+                429,
+                {"status": 429, "message": "Resource level throttle limit reached"},
+                400,
+                {"detail": "LinkedIn didn't return your ad accounts. Try again in a few minutes."},
+            ),
+        ]
+    )
+    def test_lists_ad_accounts_from_an_unexpected_linkedin_response(
+        self,
+        mock_request: MagicMock,
+        _name: str,
+        linkedin_status: int,
+        linkedin_body: dict,
+        expected_status: int,
+        expected_body: dict,
+    ) -> None:
+        mock_request.return_value = MagicMock(status_code=linkedin_status, json=MagicMock(return_value=linkedin_body))
+        integration = Integration.objects.create(
+            team=self.team,
+            kind="linkedin-ads",
+            integration_id="linkedin-ads-1",
+            config={"expires_in": 3600, "refreshed_at": int(time.time())},
+            sensitive_config={"access_token": "access", "refresh_token": "refresh"},
+        )
+
+        response = self.client.get(f"/api/projects/{self.team.pk}/integrations/{integration.id}/linkedin_ads_accounts/")
+
+        assert response.status_code == expected_status
+        assert response.json().items() >= expected_body.items()
 
 
 @override_settings(GOOGLE_ADS_DEVELOPER_TOKEN="dev_token")

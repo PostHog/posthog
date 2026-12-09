@@ -2,7 +2,6 @@
 set -euo pipefail
 
 export SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(64))')"
-export SKIP_ASYNC_MIGRATIONS_SETUP=1
 export PROMETHEUS_MULTIPROC_DIR=/tmp/posthog_celery_prometheus
 
 exec celery -A posthog worker -Ofair \

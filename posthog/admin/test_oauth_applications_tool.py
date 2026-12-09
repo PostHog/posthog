@@ -4,7 +4,6 @@ from parameterized import parameterized
 
 from posthog.admin.console.oauth_application_panels import DECISION_OPERATION_KEYS
 from posthog.api.oauth.provisioning_review import append_run_log
-from posthog.models.instance_setting import override_instance_config
 from posthog.models.oauth import OAuthApplication
 from posthog.models.oauth_provisioning import ProvisioningConfig
 from posthog.models.oauth_provisioning_review import CIMDProvisioningReview, ProvisioningReviewStatus
@@ -39,14 +38,14 @@ class TestOAuthApplicationsTool(BaseTest):
 
     def test_the_review_page_shows_what_the_run_did(self) -> None:
         review = self._review(ProvisioningReviewStatus.PENDING)
-        review.research_judgment = {"model": "jev-test", "legitimate": 0.61, "malicious": 0.02}
+        review.research_evidence = {"homepage": {"url": "https://example.com/", "title": "Example homepage"}}
         review.save()
-        append_run_log(str(self.app.pk), "research", "Jev: legitimate 0.61, malicious 0.02. Next: needs_human")
+        append_run_log(str(self.app.pk), "research", "Homepage https://example.com/ reachable")
 
         content = self.client.get(f"{TOOL_URL}?review={review.pk}").content.decode()
 
-        assert "Jev: legitimate 0.61, malicious 0.02. Next: needs_human" in content
-        assert "jev-test" in content
+        assert "Homepage https://example.com/ reachable" in content
+        assert "Example homepage" in content
         assert f"cimd-provisioning-review-{self.app.pk}" in content
         assert f"/admin/console/oauth-applications/{self.app.pk}/" in content
 
@@ -163,8 +162,7 @@ class TestOAuthApplicationsTool(BaseTest):
         self.app.organization_link_issuer = link_issuer
         self.app.save()
 
-        with override_instance_config("CIMD_PROVISIONING_REQUIRES_ORGANIZATION", True):
-            content = self.client.get(f"{TOOL_URL}?{query}").content.decode()
+        content = self.client.get(f"{TOOL_URL}?{query}").content.decode()
 
         assert "Waiting Partner" in content
 
@@ -178,8 +176,7 @@ class TestOAuthApplicationsTool(BaseTest):
         self.app._provisioning_config = ProvisioningConfig(active=True, disabled=disabled).model_dump(mode="json")
         self.app.save()
 
-        with override_instance_config("CIMD_PROVISIONING_REQUIRES_ORGANIZATION", True):
-            content = self.client.get(f"/admin/console/oauth-applications/{self.app.pk}/").content.decode()
+        content = self.client.get(f"/admin/console/oauth-applications/{self.app.pk}/").content.decode()
 
         assert label in content
         assert ("Off until it links a PostHog organization" in content) == (not disabled)

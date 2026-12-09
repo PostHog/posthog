@@ -14,9 +14,14 @@ import {
 import { Language } from 'lib/components/CodeSnippet'
 import { LemonMarkdown } from 'lib/lemon-ui/LemonMarkdown'
 
-import type { DataCatalogMetricRunResult } from './MetricDefinition'
 import { QuillMetricCodeBlock, renderQuillMetricCodeBlock } from './QuillMetricCodeBlock'
 import { QuillResultCell } from './QuillResultCell'
+
+export interface DataCatalogMetricRunResult {
+    results?: unknown
+    instructions?: string | null
+    compiled_query?: string | null
+}
 
 function ResultsTable({ results }: { results: unknown }): JSX.Element {
     const rows = Array.isArray(results) ? results : []

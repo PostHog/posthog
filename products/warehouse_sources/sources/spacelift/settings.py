@@ -71,6 +71,8 @@ class SpaceliftEndpointConfig:
     flatten_run_with_stack: bool = False
     # Child connections (e.g. a module's versions) are queried once per parent row.
     parent: SpaceliftParentConfig | None = None
+    # The child field is a plain list with no arguments or pagination (e.g. a worker pool's workers).
+    child_is_list: bool = False
     # Per-resource changes are selected inside searchRuns and flattened to one row per change.
     flatten_run_changes: bool = False
     order_by: dict[str, str] | None = None
@@ -311,6 +313,69 @@ consumers {
 }
 """
 
+WORKER_SELECTION = """
+id
+busy
+drained
+status
+metadata
+createdAt
+availableAt
+"""
+
+# `stackId` and `dependsOnStackId` are deprecated in favour of the nested objects.
+STACK_DEPENDENCY_SELECTION = """
+id
+stack {
+    id
+    name
+}
+dependsOnStack {
+    id
+    name
+}
+referenceCount
+triggerAlways
+references {
+    id
+    inputName
+    outputName
+    type
+    triggerAlways
+}
+"""
+
+BLUEPRINT_SELECTION = """
+id
+ulid
+name
+description
+state
+version
+labels
+space {
+    id
+    name
+}
+deleted
+deploymentsCount
+stackKeys
+inputs {
+    id
+    name
+    description
+    default
+    type
+    options
+}
+rawTemplate
+createdAt
+updatedAt
+publishedAt
+deprecatedAt
+deprecationNote
+"""
+
 CREATED_AT_DESC = {"field": CREATED_AT, "direction": "DESC"}
 
 SPACELIFT_ENDPOINTS: dict[str, SpaceliftEndpointConfig] = {
@@ -420,6 +485,39 @@ SPACELIFT_ENDPOINTS: dict[str, SpaceliftEndpointConfig] = {
         page_size=50,
         order_by=CREATED_AT_DESC,
         primary_keys=["moduleId", "id"],
+        partition_key=CREATED_AT,
+        partition_mode="datetime",
+        partition_format="month",
+    ),
+    # Individual workers of each private worker pool, a point-in-time view of capacity.
+    "workers": SpaceliftEndpointConfig(
+        name="workers",
+        graphql_field="workers",
+        node_selection=WORKER_SELECTION,
+        parent=SpaceliftParentConfig(
+            search_field="searchWorkerPools", lookup_field="workerPool", id_column="workerPoolId"
+        ),
+        child_is_list=True,
+        primary_keys=["workerPoolId", "id"],
+        partition_key=CREATED_AT,
+        partition_mode="datetime",
+        partition_format="month",
+    ),
+    # One row per dependency edge. Every edge is listed under the stack that depends on
+    # the other, so `isDependedOnBy` would only return the same edges again.
+    "stack_dependencies": SpaceliftEndpointConfig(
+        name="stack_dependencies",
+        graphql_field="dependsOn",
+        node_selection=STACK_DEPENDENCY_SELECTION,
+        parent=SpaceliftParentConfig(search_field="searchStacks", lookup_field="stack", id_column="stackId"),
+        child_is_list=True,
+        primary_keys=["stackId", "id"],
+    ),
+    "blueprints": SpaceliftEndpointConfig(
+        name="blueprints",
+        graphql_field="searchBlueprints",
+        node_selection=BLUEPRINT_SELECTION,
+        page_size=50,
         partition_key=CREATED_AT,
         partition_mode="datetime",
         partition_format="month",

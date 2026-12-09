@@ -2,7 +2,12 @@ import { DateTime } from 'luxon'
 
 import { HogFlowAction } from '~/cdp/schema/hogflow'
 
-import { CyclotronJobInvocationHogFlow, CyclotronJobInvocationResult, SandboxEmailOutcome } from '../../../types'
+import {
+    CyclotronJobInvocationHogFlow,
+    CyclotronJobInvocationResult,
+    SandboxEmailOutcome,
+    isEmailQueue,
+} from '../../../types'
 import { EmailStatusService, isTransactionalEmailRun, messageCreatedAtOf } from '../../messaging/email-status.service'
 import { actionIdForLogging, findContinueAction } from '../hogflow-utils'
 import { ActionHandler, ActionHandlerOptions, ActionHandlerResult } from './action.interface'
@@ -165,6 +170,8 @@ export class SandboxEmailActionHandler implements ActionHandler {
 
 const FAILURE_MESSAGES: Record<string, string> = {
     send_rate_limited: 'Too many emails are being sent right now. Send the test again in a moment.',
+    ses_outcome_unknown:
+        "The email service didn't confirm whether it sent the email, so the PostHog test sender didn't retry it. Check the recipient's inbox before you run the step again.",
 }
 
 function failureMessage(reason: string | undefined): string {
@@ -176,6 +183,6 @@ function toStepResult({ outcome, reason, messageId }: SandboxEmailOutcome): Sand
 }
 
 function priorityOutsideEmailQueue(invocation: CyclotronJobInvocationHogFlow): number {
-    const originPriority = invocation.queue === 'email' ? invocation.queueMetadata?.originPriority : undefined
+    const originPriority = isEmailQueue(invocation.queue) ? invocation.queueMetadata?.originPriority : undefined
     return typeof originPriority === 'number' ? originPriority : invocation.queuePriority
 }

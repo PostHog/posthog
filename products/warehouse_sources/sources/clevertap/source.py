@@ -11,12 +11,15 @@ from products.warehouse_sources.sources.clevertap.clevertap import (
 )
 from products.warehouse_sources.sources.clevertap.settings import (
     AUTH_ERROR,
+    CATALOG_ERROR,
+    CATALOG_REQUEST_ERROR,
     CURSOR_ERROR,
     ENDPOINTS,
     EXPORT_ERROR,
     INCREMENTAL_FIELDS,
     PERMISSION_ERROR,
     REPORT_ERROR,
+    SYNC_OFF_BY_DEFAULT,
 )
 from products.warehouse_sources.sources.sdk import (
     CanonicalDescriptions,
@@ -168,6 +171,7 @@ class ClevertapSource(ResumableSource[ClevertapSourceConfig, ClevertapResumeConf
             INCREMENTAL_FIELDS,
             names,
             descriptions={name: definition.description for name, definition in ENDPOINTS.items()},
+            should_sync_default=SYNC_OFF_BY_DEFAULT,
         )
 
     def validate_credentials(
@@ -195,6 +199,8 @@ class ClevertapSource(ResumableSource[ClevertapSourceConfig, ClevertapResumeConf
             "401 Client Error": AUTH_ERROR,
             "403 Client Error": PERMISSION_ERROR,
             AUTH_ERROR: AUTH_ERROR,
+            CATALOG_ERROR: CATALOG_ERROR,
+            CATALOG_REQUEST_ERROR: CATALOG_REQUEST_ERROR,
             PERMISSION_ERROR: PERMISSION_ERROR,
             CURSOR_ERROR: CURSOR_ERROR,
             EXPORT_ERROR: EXPORT_ERROR,

@@ -54,7 +54,10 @@ from products.signals.backend.scout_report.persistence import add_scout_report_r
 
 # Task ORM model needed to build cross-product fixtures; the tasks facade exposes DTOs only.
 from products.tasks.backend.facade import api as tasks_facade
+from products.tasks.backend.facade.repo_selection_types import RepoSelectionResult
 from products.tasks.backend.models import Channel, Task, TaskRun
+
+REVIEWER_TELEMETRY_MODULE = "products.signals.backend.report_generation.reviewer_telemetry"
 
 
 def _attach_github_login(user: User, login: str, *, uid: str | None = None) -> None:
@@ -274,6 +277,79 @@ class TestSignalReportArtefactViewSet(APIBaseTest):
         assert len(data["results"]) == 2
         types = {row["type"] for row in data["results"]}
         assert types == {"suggested_reviewers", "priority_judgment"}
+
+    @parameterized.expand(
+        [
+            ("one_type", "note", False, ["note"]),
+            ("several_types", "signal_finding, note", False, ["note", "signal_finding"]),
+            ("blank_returns_every_readable_type", "", False, ["note", "priority_judgment", "signal_finding"]),
+            ("staff_selects_a_scoring_type", "ranking_score", True, ["ranking_score"]),
+        ]
+    )
+    def test_list_filters_by_type(self, _name: str, type_filter: str, is_staff: bool, expected: list[str]) -> None:
+        self.user.is_staff = is_staff
+        self.user.save()
+        report = self._create_report()
+        for artefact_type in ("signal_finding", "note", "priority_judgment", "ranking_score"):
+            self._create_artefact(report, artefact_type=artefact_type, content={})
+
+        response = self.client.get(self._list_url(str(report.id)), {"type": type_filter})
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert sorted(row["type"] for row in response.json()["results"]) == expected
+        assert response.json()["count"] == len(expected)
+
+    @parameterized.expand(
+        [
+            ("unknown_type", "evidence", True, True, "evidence", frozenset()),
+            (
+                "scoring_type_for_non_staff",
+                "ranking_score",
+                False,
+                True,
+                "ranking_score",
+                SignalReportArtefact.SYSTEM_SCORING_ARTEFACT_TYPES | SignalReportArtefact.INTERNAL_ARTEFACT_TYPES,
+            ),
+            (
+                "internal_type_beside_a_readable_one",
+                "note,check_authoring",
+                False,
+                True,
+                "check_authoring",
+                SignalReportArtefact.SYSTEM_SCORING_ARTEFACT_TYPES | SignalReportArtefact.INTERNAL_ARTEFACT_TYPES,
+            ),
+            (
+                "observation_with_monitoring_off",
+                "check_observation",
+                True,
+                False,
+                "check_observation",
+                frozenset({"check_observation"}),
+            ),
+        ]
+    )
+    def test_list_type_filter_rejects_types_the_caller_cannot_read(
+        self,
+        _name: str,
+        type_filter: str,
+        is_staff: bool,
+        monitoring: bool,
+        invalid: str,
+        hidden: frozenset[str],
+    ) -> None:
+        self.user.is_staff = is_staff
+        self.user.save()
+        report = self._create_report()
+
+        with patch("products.signals.backend.report_content_gates.feature_enabled_or_false", return_value=monitoring):
+            response = self.client.get(self._list_url(str(report.id)), {"type": type_filter})
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert response.json()["attr"] == "type"
+        accepted = sorted(set(SignalReportArtefact.ArtefactType.values) - hidden)
+        assert response.json()["detail"] == (
+            f"Invalid artefact type(s): {invalid}. Accepted values: {', '.join(accepted)}."
+        )
 
     @parameterized.expand([("enabled", True), ("disabled", False)])
     def test_monitoring_observation_reads_and_counts_follow_the_flag(self, _name: str, enabled: bool) -> None:
@@ -660,17 +736,20 @@ class TestSignalReportArtefactViewSet(APIBaseTest):
         self._create_artefact(
             report,
             content=[
-                {"user_uuid": str(teammate.uuid), "github_login": "teammate"},
                 {"user_uuid": str(former.uuid), "github_login": "former"},
+                {"user_uuid": str(teammate.uuid), "github_login": "teammate"},
                 {"user_uuid": str(self.user.uuid)},
             ],
         )
         OrganizationMembership.objects.filter(user=former, organization=self.organization).delete()
 
-        with patch(
-            "products.signals.backend.views.forward_reviewer_correction_note",
-            return_value=ForwardedCorrectionNotes(note_ids=(), targets_resolved=0),
-        ) as mock_forward:
+        with (
+            patch(
+                "products.signals.backend.views.forward_reviewer_correction_note",
+                return_value=ForwardedCorrectionNotes(note_ids=(), targets_resolved=0),
+            ) as mock_forward,
+            patch(f"{REVIEWER_TELEMETRY_MODULE}.posthoganalytics.capture") as capture,
+        ):
             with self.captureOnCommitCallbacks(execute=True):
                 response = self.client.put(
                     f"/api/projects/{self.team.id}/signals/reports/{report.id}/reviewers/",
@@ -691,6 +770,7 @@ class TestSignalReportArtefactViewSet(APIBaseTest):
         (row,) = _recent_reviewer_corrections(self.team)["corrections"]
         assert row["removal_reason_reviewers"] == ["teammate"]
         assert mock_forward.call_args.kwargs["correction"].removed_reviewers == ("teammate",)
+        assert capture.call_args.kwargs["properties"]["removed_reviewer_positions"] == [2]
 
     def test_put_reviewers_autostart_delegates_when_report_complete(self):
         # With actionability + repo + priority + reviewers all present, the reconstruction reaches
@@ -1497,13 +1577,18 @@ class TestSignalReportArtefactViewSet(APIBaseTest):
             caller_entry["user_uuid"] = str(self.user.uuid)
         if by_login:
             caller_entry["github_login"] = "callercase"
-        self._create_artefact(report, content=[caller_entry, {"user_uuid": str(teammate.uuid)}])
+        self._create_artefact(report, content=[{"user_uuid": str(teammate.uuid)}, caller_entry])
 
-        response = self.client.delete(self._leave_reviewers_url(str(report.id)))
+        with (
+            patch(f"{REVIEWER_TELEMETRY_MODULE}.posthoganalytics.capture") as capture,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            response = self.client.delete(self._leave_reviewers_url(str(report.id)))
 
         assert response.status_code == status.HTTP_204_NO_CONTENT
         assert [r["user_uuid"] for r in self._latest_reviewers(report)] == [str(teammate.uuid)]
         assert not self._reviewer_filter_matches(report, self.user)
+        assert capture.call_args.kwargs["properties"]["removed_reviewer_positions"] == [2]
 
     def test_leaving_as_the_default_owner_is_not_a_routing_correction(self):
         report = self._create_report()
@@ -1872,6 +1957,43 @@ class TestSignalReportArtefactLogWriteViewSet(APIBaseTest):
         )
         assert response.status_code == status.HTTP_201_CREATED, response.json()
         assert response.json()["type"] == artefact_type
+
+    @parameterized.expand([("post",), ("patch",)])
+    def test_repo_selection_write_keeps_server_owned_fields(self, method: str) -> None:
+        report = self._create_report()
+        pending = SignalReportArtefact.append_status(
+            team_id=self.team.id,
+            report_id=str(report.id),
+            content=RepoSelectionResult(repository="example/app", reason="Research recommended this repository."),
+            attribution=ArtefactAttribution.system(),
+        )
+        content = {
+            "repository": "example/other",
+            "reason": "Agent rewrite.",
+            "blocked_reason": "not_connected",
+            "discovery_scope": {"source_repositories": [], "require_private_destination": False},
+        }
+        if method == "post":
+            response = self.client.post(
+                self._list_url(str(report.id)),
+                data=json.dumps({"artefact_type": "repo_selection", "content": content}),
+                content_type="application/json",
+            )
+        else:
+            response = self.client.patch(
+                self._detail_url(str(report.id), str(pending.id)),
+                data=json.dumps({"content": content}),
+                content_type="application/json",
+            )
+        assert response.status_code in (status.HTTP_200_OK, status.HTTP_201_CREATED), response.json()
+
+        latest = SignalReportArtefact.objects.filter(report=report, type="repo_selection").latest("created_at")
+        selection = RepoSelectionResult.model_validate_json(latest.content)
+        assert (selection.repository, selection.blocked_reason, selection.discovery_scope) == (
+            "example/other",
+            None,
+            None,
+        )
 
     def test_post_status_type_is_latest_wins(self):
         report = self._create_report()
@@ -2512,6 +2634,10 @@ class TestSignalReportArtefactAttribution(APIBaseTest):
             patch(
                 "products.signals.backend.auto_start.database_sync_to_async",
                 side_effect=lambda f, **kw: sync_to_async(f, thread_sensitive=True),
+            ),
+            patch(
+                "products.signals.backend.github_optional.GitHubIntegration.installation_can_access_repository",
+                return_value=True,
             ),
             patch.object(tasks_facade, "create_and_run_task", side_effect=create_task),
             self.captureOnCommitCallbacks(execute=not scenario.endswith("deferred")),

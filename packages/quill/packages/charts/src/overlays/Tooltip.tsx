@@ -8,6 +8,7 @@ interface TooltipProps<Ctx> {
     context: Ctx
     renderTooltip: (ctx: Ctx) => React.ReactNode
     placement?: 'follow-data' | 'top' | 'cursor'
+    behind?: boolean
 }
 
 const TooltipCaptureContext = createContext<((ctx: TooltipContext) => void) | null>(null)
@@ -26,10 +27,13 @@ export function Tooltip<Meta = unknown, Ctx extends TooltipContext<Meta> = Toolt
     context,
     renderTooltip,
     placement = 'follow-data',
+    behind = false,
 }: TooltipProps<Ctx>): React.ReactElement {
     const { theme } = useChartLayout()
     useTooltipCapture<Meta>()(context)
-    const zIndex = theme.tooltipZIndex ?? DEFAULT_TOOLTIP_Z_INDEX
+    const themeZIndex = theme.tooltipZIndex ?? DEFAULT_TOOLTIP_Z_INDEX
+    // calc() because a theme can give the z-index as a CSS variable.
+    const zIndex = behind ? `calc(${themeZIndex} - 1)` : themeZIndex
     const { left: canvasLeft, top: canvasTop } = context.canvasBounds
     // `cursor` follows the mouse (falling back to the data anchor on non-mousemove rebuilds);
     // `top` pins y to the canvas top; `follow-data` anchors at the hovered data point.

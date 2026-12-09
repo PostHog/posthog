@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { createTask, createTaskRun } from "../../test/fixtures/api";
 import type { Task, TaskRun } from "../../types";
 import {
+  codexConfigOverrides,
   type RunLaunchSources,
   readProductLaunch,
   readRunLaunch,
@@ -72,6 +73,24 @@ describe("run launch", () => {
         finishTool,
         source,
       ]);
+    });
+
+    // A cloud run always gets its policy from the backend, so a missing or
+    // malformed one is a fault, and falling back would drop a tool-only run's shell ban.
+    it.each<[string, string | undefined]>([
+      ["missing", undefined],
+      ["malformed", "{"],
+    ])("refuses a cloud run whose server policy is %s", (_, policy) => {
+      expect(() =>
+        readRunLaunch(
+          sources({
+            env: {
+              POSTHOG_TASK_RUN_ID: "run-1",
+              ...(policy ? { POSTHOG_TASK_RUN_POLICY: policy } : {}),
+            },
+          }),
+        ),
+      ).toThrow("run policy");
     });
 
     it.each<[string, TaskRun | null, string | null]>([
@@ -157,6 +176,38 @@ describe("run launch", () => {
         expected,
         valid,
       ]);
+    });
+  });
+
+  describe("codexConfigOverrides", () => {
+    it.each([
+      ["keeps the codex defaults", {}, undefined],
+      [
+        "raises the sub-agent limit",
+        { codex_max_subagents: 9 },
+        { "agents.max_concurrent_threads_per_session": 9 },
+      ],
+      [
+        "turns off the plan's apps",
+        { codex_apps_disabled: true },
+        { "features.apps": false },
+      ],
+      [
+        "keeps the apps when the key is false",
+        { codex_apps_disabled: false },
+        undefined,
+      ],
+      [
+        "turns off the apps when the run could not be read",
+        null,
+        { "features.apps": false },
+      ],
+    ])("%s", (_name, state, expected) => {
+      const launch = readRunLaunch(
+        sources({ taskRun: state ? runWithState(state) : null }),
+      );
+
+      expect(codexConfigOverrides(launch)).toEqual(expected);
     });
   });
 

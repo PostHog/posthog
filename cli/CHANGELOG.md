@@ -1,5 +1,11 @@
 # posthog-cli
 
+## 0.20.2 — 2026-11-30
+
+### Patch changes
+
+- [7079d785c9b](https://github.com/PostHog/posthog/commit/7079d785c9b364dd3624124f6f1e6511622e46ae) Show tools that require AI consent in API discovery and explain when organization consent blocks a call. — Thanks @richardsolomou!
+
 ## 0.20.1 — 2026-11-18
 
 ### Patch changes

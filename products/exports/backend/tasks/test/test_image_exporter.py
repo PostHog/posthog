@@ -120,6 +120,27 @@ class TestImageExporter(APIBaseTest):
         assert asset.export_context == {**context, **expected}
         assert mock_screenshot.call_args.args[-1] is read_site_style
 
+    @parameterized.expand(
+        [
+            ("recording", {"session_recording_id": "rec-1"}),
+            ("heatmap", {"heatmap_url": "https://example.com/page"}),
+        ]
+    )
+    def test_oversized_viewport_is_bounded_before_the_browser_opens(
+        self, _remove: Any, _open: Any, mock_screenshot: Any, _name: str, target: dict
+    ) -> None:
+        asset = ExportedAsset.objects.create(
+            team=self.team,
+            export_format=ExportedAsset.ExportFormat.PNG,
+            export_context={**target, "width": 10_000_000, "height": 10_000_000},
+        )
+
+        with patch("products.exports.backend.tasks.image_exporter.is_heatmap_url_allowed", return_value=(True, None)):
+            image_exporter._export_rendered_asset(asset)
+
+        viewport = (mock_screenshot.call_args.args[2], mock_screenshot.call_args.args[4])
+        assert viewport == (image_exporter.MAX_WIDTH_PIXELS, 8000)
+
     def test_export_without_renderable_target_raises_invalid_export_context(self, *args: Any) -> None:
         exported_asset = ExportedAsset.objects.create(
             team=self.team,
@@ -1197,6 +1218,41 @@ class TestScreenshotAssetBrowserless(SimpleTestCase):
         assert isinstance(ctx.exception.__cause__, PlaywrightTimeoutError)
         assert "Timeout 30000ms exceeded" in str(ctx.exception.__cause__)
 
+    def test_a_session_reuses_one_connection_and_reconnects_after_a_disconnect(self) -> None:
+        page = MagicMock()
+        page.evaluate.return_value = 600
+        page.screenshot.side_effect = lambda path: Path(path).write_bytes(b"PNG-rendered")
+        dropped_page = MagicMock()
+        dropped_page.goto.side_effect = PlaywrightError("Target page, context or browser has been closed")
+        first_browser, second_browser = MagicMock(), MagicMock()
+        first_browser.new_context.return_value.new_page.side_effect = [page, page, dropped_page]
+        second_browser.new_context.return_value.new_page.return_value = page
+        playwright_cm = MagicMock()
+        connect = playwright_cm.__enter__.return_value.chromium.connect_over_cdp
+        connect.side_effect = [first_browser, second_browser]
+
+        with (
+            TemporaryDirectory() as directory,
+            patch("products.exports.backend.tasks.image_exporter.sync_playwright", return_value=playwright_cm),
+            patch.object(settings, "BROWSERLESS_CDP_URL", "wss://chrome.browserless.io"),
+        ):
+            with image_exporter.BrowserlessRenderSession() as session:
+                for name in ("first", "second"):
+                    session.render(str(Path(directory) / f"{name}.png"), "u", 800, ".ExportedInsight")
+                assert connect.call_count == 1
+
+                with self.assertRaises(BrowserlessUnavailable):
+                    session.render(str(Path(directory) / "dropped.png"), "u", 800, ".ExportedInsight")
+                session.render(str(Path(directory) / "after.png"), "u", 800, ".ExportedInsight")
+
+            rendered = sorted(path.name for path in Path(directory).iterdir())
+
+        assert connect.call_count == 2
+        assert rendered == ["after.png", "first.png", "second.png"]
+        assert first_browser.new_context.return_value.close.call_count == first_browser.new_context.call_count == 3
+        first_browser.close.assert_called_once()
+        second_browser.close.assert_called_once()
+
     @parameterized.expand(
         [
             ("all_stylesheets_loaded", [], {"text_color": "#123456"}),
@@ -1210,6 +1266,64 @@ class TestScreenshotAssetBrowserless(SimpleTestCase):
         page.evaluate.return_value = {"text_color": "#123456"}
 
         assert image_exporter._read_site_style(page, failed_stylesheets) == expected
+
+    def test_render_stops_checking_new_origins_once_dns_budget_is_spent(self) -> None:
+        clock = iter(range(0, 1000, 6))
+        with (
+            patch(
+                "products.exports.backend.tasks.image_exporter.is_render_request_allowed", return_value=True
+            ) as check,
+            patch("products.exports.backend.tasks.image_exporter.time.monotonic", side_effect=lambda: next(clock)),
+        ):
+            is_allowed = image_exporter._render_request_checker()
+            results = [is_allowed(f"https://{i}.slow.example.com/") for i in range(4)]
+
+        assert results == [True, True, False, False]
+        assert check.call_count == 2
+        assert is_allowed("https://0.slow.example.com/again")
+
+    @parameterized.expand(
+        [
+            ("internal_address", "http://169.254.169.254/latest/meta-data/", "goto", True),
+            ("internal_address_during_screenshot", "http://169.254.169.254/latest/meta-data/", "screenshot", True),
+            ("public_address", "https://1.1.1.1/landing", "goto", False),
+        ]
+    )
+    def test_redirect_target_decides_whether_the_render_is_kept(
+        self, _name: str, redirect_target: str, redirect_during: str, expect_rejected: bool
+    ) -> None:
+        page = MagicMock()
+        context = MagicMock()
+        context.new_page.return_value = page
+        browser = MagicMock()
+        browser.new_context.return_value = context
+        playwright_obj = MagicMock()
+        playwright_obj.chromium.connect_over_cdp.return_value = browser
+        sync_playwright_cm = MagicMock()
+        sync_playwright_cm.__enter__.return_value = playwright_obj
+
+        def load_page_that_redirects(*_args: Any, **_kwargs: Any) -> None:
+            on_request = next(call.args[1] for call in context.on.call_args_list if call.args[0] == "request")
+            on_request(MagicMock(url=redirect_target, redirected_from=MagicMock()))
+
+        getattr(page, redirect_during).side_effect = load_page_that_redirects
+        page.evaluate.return_value = 600
+
+        with (
+            patch(
+                "products.exports.backend.tasks.image_exporter.sync_playwright",
+                return_value=sync_playwright_cm,
+            ),
+            patch.object(settings, "BROWSERLESS_CDP_URL", "wss://chrome.browserless.io"),
+        ):
+            if expect_rejected:
+                with self.assertRaises(InvalidExportContext):
+                    image_exporter._screenshot_asset_browserless("p", "u", 800, ".heatmap-exporter")
+            else:
+                image_exporter._screenshot_asset_browserless("p", "u", 800, ".heatmap-exporter")
+
+        if redirect_during == "goto":
+            assert page.screenshot.called is not expect_rejected
 
     @parameterized.expand([("automatic", {}, 2), ("custom_size", {"device_scale_factor": 1}, 1)])
     def test_replay_export_finds_the_player_inside_its_frame_document(
@@ -1258,6 +1372,22 @@ class TestDimensionHelpers(SimpleTestCase):
     )
     def test_resolve_width(self, _name: str, raw_width: Any, screenshot_width: int, expected: int) -> None:
         assert image_exporter._resolve_width(raw_width, screenshot_width, "https://example.com") == expected
+
+    @parameterized.expand(
+        [
+            ("within_bounds", 1440, 1440),
+            ("fraction_rounded", 1023.6, 1024),
+            ("numeric_string", "900", 900),
+            ("above_max_capped", 10_000_000, 3000),
+            ("infinite_uses_default", "1e400", 1400),
+            ("none_uses_default", None, 1400),
+            ("zero_uses_default", 0, 1400),
+            ("bool_uses_default", True, 1400),
+            ("not_a_number_uses_default", "wide", 1400),
+        ]
+    )
+    def test_viewport_dimension(self, _name: str, value: Any, expected: int) -> None:
+        assert image_exporter._viewport_dimension(value, 1400, 3000) == expected
 
     @parameterized.expand(
         [

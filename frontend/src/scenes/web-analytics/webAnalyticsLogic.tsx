@@ -765,7 +765,6 @@ export const webAnalyticsLogic: LogicWrapper<webAnalyticsLogicType> = kea<webAna
                 type: AuthorizedUrlListType.WEB_ANALYTICS,
                 actionId: null,
                 experimentId: null,
-                productTourId: null,
             }),
             [
                 'authorizedUrls',
@@ -797,7 +796,6 @@ export const webAnalyticsLogic: LogicWrapper<webAnalyticsLogicType> = kea<webAna
                 type: AuthorizedUrlListType.WEB_ANALYTICS,
                 actionId: null,
                 experimentId: null,
-                productTourId: null,
             }),
             [
                 'addUrl as addAuthorizedUrl',
@@ -3762,8 +3760,12 @@ export const webAnalyticsLogic: LogicWrapper<webAnalyticsLogicType> = kea<webAna
             '/web/agents': (_, searchParams) => {
                 toAction({ productTab: ProductTab.AGENTS }, searchParams)
             },
-            // The prompt detail page belongs to the AI visibility tab; the prompt detail logic opens the prompt.
+            // The prompt detail page belongs to the AI visibility tab; the prompt and brand detail logics open
+            // their page.
             '/web/ai-visibility/prompts/:promptId': (_, searchParams) => {
+                toAction({ productTab: ProductTab.CONTENT_AUTOPILOT }, searchParams)
+            },
+            '/web/ai-visibility/brands/:brandId': (_, searchParams) => {
                 toAction({ productTab: ProductTab.CONTENT_AUTOPILOT }, searchParams)
             },
             '/web/:productTab': toAction,

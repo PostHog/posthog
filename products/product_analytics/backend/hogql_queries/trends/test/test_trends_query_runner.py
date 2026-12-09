@@ -67,7 +67,10 @@ from posthog.hogql import ast
 from posthog.hogql.constants import MAX_SELECT_RETURNED_ROWS, LimitContext
 from posthog.hogql.database.database import Database
 from posthog.hogql.modifiers import create_default_modifiers_for_team
-from posthog.hogql.query import execute_hogql_query
+from posthog.hogql.multi_query import SharingQuery
+from posthog.hogql.multi_query_execution import MultiQueryExecutor, SharedOutcome
+from posthog.hogql.query import HogQLQueryExecutor, execute_hogql_query
+from posthog.hogql.query_stats import query_stats_scope
 
 from posthog.clickhouse.client.connection import ClickHouseUser
 from posthog.clickhouse.client.execute import sync_execute
@@ -78,6 +81,7 @@ from posthog.hogql_queries.utils.breakdowns import (
     BREAKDOWN_OTHER_DISPLAY,
     BREAKDOWN_OTHER_STRING_LABEL,
 )
+from posthog.models.event.util import bulk_create_events
 from posthog.models.group.util import create_group
 from posthog.models.team.team import Team, WeekStartDay
 from posthog.settings import HOGQL_INCREASED_MAX_EXECUTION_TIME
@@ -85,7 +89,12 @@ from posthog.test.test_utils import create_group_type_mapping_without_created_at
 
 from products.actions.backend.facade.testing import create_action
 from products.cohorts.backend.models.cohort import Cohort
-from products.event_definitions.backend.models.property_definition import PropertyDefinition
+from products.event_definitions.backend.facade.enums import PropertyDefinitionType, PropertyType
+from products.event_definitions.backend.facade.testing import (
+    create_property_definition,
+    property_definition_exists,
+    set_property_type,
+)
 from products.feature_flags.backend.facade.enums import FlagEvaluationsMode
 from products.feature_flags.backend.models.organization_feature_flags_config import OrganizationFeatureFlagsConfig
 from products.product_analytics.backend.hogql_queries.trends.trends_query_runner import TrendsQueryRunner
@@ -145,18 +154,18 @@ class TestTrendsQueryRunner(ClickhouseTestMixin, APIBaseTest):
 
     def _create_events(self, data: list[SeriesFixture]):
         person_result = []
-        properties_to_create: dict[str, str] = {}
+        properties_to_create: dict[str, PropertyType] = {}
         for person in data:
             first_timestamp = person.events[0].timestamps[0]
 
             for key, value in person.properties.items():
                 if key not in properties_to_create:
                     if isinstance(value, bool):
-                        type = "Boolean"
+                        type = PropertyType.Boolean
                     elif isinstance(value, int):
-                        type = "Numeric"
+                        type = PropertyType.Numeric
                     else:
-                        type = "String"
+                        type = PropertyType.String
                     properties_to_create[key] = type
 
             with time_machine.travel(first_timestamp, tick=False):
@@ -181,7 +190,7 @@ class TestTrendsQueryRunner(ClickhouseTestMixin, APIBaseTest):
                     )
 
         for key, value in properties_to_create.items():
-            PropertyDefinition.objects.create(team=self.team, name=key, property_type=value)
+            create_property_definition(team_id=self.team.id, name=key, property_type=value)
 
         return person_result
 
@@ -255,23 +264,23 @@ class TestTrendsQueryRunner(ClickhouseTestMixin, APIBaseTest):
 
         if props is not None:
             for key, value in props.items():
-                prop_def_exists = PropertyDefinition.objects.filter(team=self.team, name=key).exists()
+                prop_def_exists = property_definition_exists(team_id=self.team.id, name=key)
                 if prop_def_exists is False:
                     if isinstance(value, str):
-                        type = "String"
+                        type = PropertyType.String
                     elif isinstance(value, bool):
-                        type = "Boolean"
+                        type = PropertyType.Boolean
                     elif isinstance(value, int):
-                        type = "Numeric"
+                        type = PropertyType.Numeric
                     else:
-                        type = "String"
+                        type = PropertyType.String
 
-                    PropertyDefinition.objects.create(
-                        team=self.team,
+                    create_property_definition(
+                        team_id=self.team.id,
                         name=key,
                         property_type=type,
                         group_type_index=index,
-                        type=PropertyDefinition.Type.GROUP,
+                        type=PropertyDefinitionType.GROUP,
                     )
 
     def _create_test_groups(self):
@@ -508,6 +517,64 @@ class TestTrendsQueryRunner(ClickhouseTestMixin, APIBaseTest):
 
         assert len(response.results) == 2
         assert mock_create_for.call_count == 1
+
+    def test_series_over_the_same_rows_share_one_scan(self) -> None:
+        self._create_test_events()
+        # Make the event scan large enough that CTE reads don't dominate ClickHouse's read_rows statistic.
+        bulk_create_events(
+            [
+                {
+                    "event": "$pageview",
+                    "distinct_id": "p1",
+                    "team": self.team,
+                    "timestamp": datetime(2020, 1, 12, 12),
+                    "properties": {"$browser": "Chrome", "prop": 10},
+                }
+                for _ in range(600)
+            ]
+        )
+        browser = EventPropertyFilter(key="$browser", value="Firefox", operator=PropertyOperator.EXACT)
+        runner = self._create_query_runner(
+            self.default_date_from,
+            self.default_date_to,
+            IntervalType.DAY,
+            [
+                EventsNode(event="$pageview"),
+                EventsNode(event="$pageview", math=BaseMathType.DAU),
+                EventsNode(event="$pageview", math=PropertyMathType.AVG, math_property="prop"),
+                EventsNode(event="$pageview", math=PropertyMathType.AVG, math_property="prop", properties=[browser]),
+            ],
+        )
+        executors = [
+            HogQLQueryExecutor(
+                query_type="TrendsQuery",
+                query=query,
+                team=self.team,
+                modifiers=runner.modifiers,
+                limit_context=runner.limit_context,
+                context=runner.build_hogql_context(),
+            )
+            for query in runner.to_queries()
+        ]
+        multi_query = MultiQueryExecutor()
+        with patch("posthog.hogql.multi_query.posthoganalytics.feature_enabled", return_value=True):
+            prepared = [
+                multi_query.prepare(executor, query_id=str(index), scope_key="request")
+                for index, executor in enumerate(executors)
+            ]
+        [group] = multi_query.plan([query for query in prepared if isinstance(query, SharingQuery)]).groups
+        self.assertEqual((group.rule, group.query_ids), ("base_scan_fusion", ("0", "1", "2", "3")))
+
+        with query_stats_scope() as shared_stats:
+            shared = multi_query.execute_group(executors[0], group)
+        with query_stats_scope() as separate_stats:
+            separate = [executor.execute() for executor in executors]
+
+        self.assertEqual(
+            [outcome.response.results for outcome in shared.values() if isinstance(outcome, SharedOutcome)],
+            [response.results for response in separate],
+        )
+        self.assertLess(shared_stats.rows_read, separate_stats.rows_read)
 
     def test_trends_count(self):
         self._create_test_events()
@@ -3009,7 +3076,7 @@ class TestTrendsQueryRunner(ClickhouseTestMixin, APIBaseTest):
         ]
 
     def test_breakdown_values_limit(self):
-        PropertyDefinition.objects.create(team=self.team, name="breakdown_value", property_type="String")
+        create_property_definition(team_id=self.team.id, name="breakdown_value", property_type=PropertyType.String)
 
         for value in list(range(30)):
             _create_event(
@@ -3097,7 +3164,7 @@ class TestTrendsQueryRunner(ClickhouseTestMixin, APIBaseTest):
         self.assertEqual(len(response.results), 10)
 
     def test_multiple_breakdowns_values_limit(self):
-        PropertyDefinition.objects.create(team=self.team, name="breakdown_value", property_type="String")
+        create_property_definition(team_id=self.team.id, name="breakdown_value", property_type=PropertyType.String)
 
         for value in list(range(30)):
             _create_event(
@@ -3219,7 +3286,7 @@ class TestTrendsQueryRunner(ClickhouseTestMixin, APIBaseTest):
         self.assertEqual(len(response.results), 11)
 
     def test_breakdown_values_world_map_limit(self):
-        PropertyDefinition.objects.create(team=self.team, name="breakdown_value", property_type="String")
+        create_property_definition(team_id=self.team.id, name="breakdown_value", property_type=PropertyType.String)
 
         for value in list(range(250)):
             _create_event(
@@ -6395,7 +6462,7 @@ class TestTrendsQueryRunner(ClickhouseTestMixin, APIBaseTest):
             properties={"$browser": "Safari"},
         )
 
-        PropertyDefinition.objects.create(team=self.team, name="$browser", property_type="String")
+        create_property_definition(team_id=self.team.id, name="$browser", property_type=PropertyType.String)
 
         # has data
         response = self._run_trends_query(
@@ -6504,7 +6571,7 @@ class TestTrendsQueryRunner(ClickhouseTestMixin, APIBaseTest):
             properties={"$browser": "Firefox"},
         )
 
-        PropertyDefinition.objects.create(team=self.team, name="$browser", property_type="String")
+        create_property_definition(team_id=self.team.id, name="$browser", property_type=PropertyType.String)
 
         response = self._run_trends_query(
             "2020-01-10",
@@ -6908,7 +6975,7 @@ class TestTrendsQueryRunner(ClickhouseTestMixin, APIBaseTest):
         ]
 
     def test_trends_with_formula_and_multiple_breakdowns_hide_other_breakdowns(self):
-        PropertyDefinition.objects.create(team=self.team, name="breakdown_value", property_type="String")
+        create_property_definition(team_id=self.team.id, name="breakdown_value", property_type=PropertyType.String)
 
         for value in list(range(30)):
             _create_event(
@@ -7015,11 +7082,7 @@ class TestTrendsQueryRunner(ClickhouseTestMixin, APIBaseTest):
 
         # need to let property be inferred as a different type first and then override
         # to get the `toFloat` cast
-        nullable_prop = PropertyDefinition.objects.get(name="nullable_prop")
-        nullable_prop.property_type = "Numeric"
-        nullable_prop.save()
-
-        nullable_prop = PropertyDefinition.objects.get(name="nullable_prop")
+        set_property_type(team_id=self.team.id, name="nullable_prop", property_type=PropertyType.Numeric)
 
         response = self._run_trends_query(
             "2020-01-08",
@@ -7672,8 +7735,8 @@ class TestTrendsQueryRunner(ClickhouseTestMixin, APIBaseTest):
         Test that the "Other" breakdown correctly sums values across all breakdown values
         that didn't make the top list, rather than taking the maximum.
         """
-        PropertyDefinition.objects.create(team=self.team, name="category", property_type="String")
-        PropertyDefinition.objects.create(team=self.team, name="ram_mb", property_type="Numeric")
+        create_property_definition(team_id=self.team.id, name="category", property_type=PropertyType.String)
+        create_property_definition(team_id=self.team.id, name="ram_mb", property_type=PropertyType.Numeric)
 
         # Create events with many distinct breakdown values to trigger "Other"
         # We'll make sure top 3 categories by sum are A, B, C
@@ -7803,8 +7866,8 @@ class TestTrendsQueryRunner(ClickhouseTestMixin, APIBaseTest):
         Test that the "Other" breakdown with histogram bins and MAX aggregation correctly
         takes the maximum, not sums values.
         """
-        PropertyDefinition.objects.create(team=self.team, name="vcpu", property_type="Numeric")
-        PropertyDefinition.objects.create(team=self.team, name="ram_mb", property_type="Numeric")
+        create_property_definition(team_id=self.team.id, name="vcpu", property_type=PropertyType.Numeric)
+        create_property_definition(team_id=self.team.id, name="ram_mb", property_type=PropertyType.Numeric)
 
         # Create events with various vcpu values that will be binned
         # We'll use MAX aggregation on ram_mb
@@ -7905,8 +7968,8 @@ class TestTrendsQueryRunner(ClickhouseTestMixin, APIBaseTest):
         Test that the "Other" breakdown with histogram bins correctly sums values,
         not takes the maximum.
         """
-        PropertyDefinition.objects.create(team=self.team, name="vcpu", property_type="Numeric")
-        PropertyDefinition.objects.create(team=self.team, name="ram_mb", property_type="Numeric")
+        create_property_definition(team_id=self.team.id, name="vcpu", property_type=PropertyType.Numeric)
+        create_property_definition(team_id=self.team.id, name="ram_mb", property_type=PropertyType.Numeric)
 
         # We'll create events with various vcpu values that will be binned
         # and have different ram_mb values to aggregate

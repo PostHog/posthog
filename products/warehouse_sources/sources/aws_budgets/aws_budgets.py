@@ -12,7 +12,6 @@ from xml.etree.ElementTree import Element
 import requests
 import structlog
 import defusedxml.ElementTree as DET
-from botocore.auth import SigV4Auth
 from botocore.awsrequest import AWSRequest
 from botocore.credentials import Credentials
 from structlog.types import FilteringBoundLogger
@@ -29,6 +28,8 @@ from products.warehouse_sources.sources.aws_budgets.settings import (
     DEFAULT_HISTORY_LOOKBACK_DAYS,
     HISTORY_RESTATEMENT_LOOKBACK_DAYS,
     HISTORY_TIME_UNITS,
+    LIST_ACTIONS_OPERATION,
+    LIST_ACTIONS_PAGE_SIZE,
     REQUEST_TIMEOUT_SECONDS,
     STS_API_VERSION,
     STS_ENDPOINT_URL,
@@ -40,8 +41,10 @@ from products.warehouse_sources.sources.sdk import (
     BoundedRetry,
     ResumableSourceManager,
     SourceResponse,
+    aws_redact_values,
     camel_to_snake,
     make_tracked_session,
+    sign_aws_request,
 )
 
 LOGGER = structlog.get_logger(__name__)
@@ -93,10 +96,13 @@ class AwsBudgetsThrottledError(AwsBudgetsError):
 
 @dataclasses.dataclass(frozen=True)
 class AwsBudgetsResumeConfig:
-    """Where a previous attempt stopped: the page token, plus the budget it was fanning out to."""
+    """Where a previous attempt stopped: the page token, plus the budget or action it was fanning out to."""
 
     next_token: Optional[str] = None
     budget_name: Optional[str] = None
+    action_id: Optional[str] = None
+    # The action fan-out read every page of `action_id`, so a resume starts at the action after it.
+    action_complete: bool = False
 
 
 @dataclasses.dataclass(frozen=True)
@@ -105,6 +111,14 @@ class BudgetRef:
 
     name: str
     time_unit: Optional[str]
+
+
+@dataclasses.dataclass(frozen=True)
+class ActionRef:
+    """The parts of a listed budget action the action history operation needs."""
+
+    budget_name: str
+    action_id: str
 
 
 @dataclasses.dataclass(frozen=True)
@@ -230,6 +244,36 @@ def normalize_notification_rows(budget: BudgetRef, body: dict[str, Any]) -> list
     ]
 
 
+def normalize_action_history_rows(action: ActionRef, body: dict[str, Any]) -> list[dict[str, Any]]:
+    """One row per event in the life of a budget action, with the action as it was at that event."""
+    rows: list[dict[str, Any]] = []
+    for history in body.get("ActionHistories") or []:
+        details = history.get("ActionHistoryDetails") or {}
+        snapshot = details.get("Action") or {}
+        threshold = snapshot.get("ActionThreshold") or {}
+        rows.append(
+            {
+                "budget_name": snapshot.get("BudgetName") or action.budget_name,
+                "action_id": snapshot.get("ActionId") or action.action_id,
+                "timestamp": _parse_timestamp(history.get("Timestamp")),
+                "event_type": history.get("EventType"),
+                "status": history.get("Status"),
+                "message": details.get("Message"),
+                "action_type": snapshot.get("ActionType"),
+                "notification_type": snapshot.get("NotificationType"),
+                "action_threshold_value": threshold.get("ActionThresholdValue"),
+                "action_threshold_type": threshold.get("ActionThresholdType"),
+                # The definition is a union of IAM, SCP and SSM shapes, so it is kept whole.
+                "definition": snapshot.get("Definition"),
+                "execution_role_arn": snapshot.get("ExecutionRoleArn"),
+                "approval_model": snapshot.get("ApprovalModel"),
+                "action_status": snapshot.get("Status"),
+                "subscribers": snapshot.get("Subscribers"),
+            }
+        )
+    return rows
+
+
 def rows_for_budget(
     endpoint_config: AwsBudgetsEndpointConfig, budget: BudgetRef, body: dict[str, Any]
 ) -> list[dict[str, Any]]:
@@ -269,9 +313,8 @@ def error_for_response(response: requests.Response) -> AwsBudgetsError:
     return AwsBudgetsError(text)
 
 
-def make_session(secret_access_key: str, session_token: Optional[str]) -> requests.Session:
-    redact = tuple(value for value in (secret_access_key, session_token) if value)
-    return make_tracked_session(retry=TRANSPORT_RETRY, redact_values=redact)
+def make_session(credentials: Credentials) -> requests.Session:
+    return make_tracked_session(retry=TRANSPORT_RETRY, redact_values=aws_redact_values(credentials))
 
 
 @retry(
@@ -297,7 +340,7 @@ def send_operation(
             "X-Amz-Target": f"{BUDGETS_TARGET_PREFIX}.{operation}",
         },
     )
-    SigV4Auth(credentials, BUDGETS_SIGNING_NAME, BUDGETS_SIGNING_REGION).add_auth(aws_request)
+    sign_aws_request(aws_request, credentials, BUDGETS_SIGNING_NAME, BUDGETS_SIGNING_REGION)
 
     response = session.post(
         BUDGETS_ENDPOINT_URL,
@@ -342,7 +385,7 @@ def fetch_account_id(session: requests.Session, credentials: Credentials) -> str
         data=body,
         headers={"Content-Type": "application/x-www-form-urlencoded; charset=utf-8"},
     )
-    SigV4Auth(credentials, STS_SIGNING_NAME, STS_SIGNING_REGION).add_auth(aws_request)
+    sign_aws_request(aws_request, credentials, STS_SIGNING_NAME, STS_SIGNING_REGION)
 
     response = session.post(
         STS_ENDPOINT_URL,
@@ -451,6 +494,53 @@ def list_budgets(
     return budgets
 
 
+def list_actions(
+    session: requests.Session,
+    credentials: Credentials,
+    account_id: str,
+    resumable_source_manager: ResumableSourceManager[AwsBudgetsResumeConfig],
+    logger: FilteringBoundLogger,
+) -> list[ActionRef]:
+    """Every budget action on the account, sorted by budget name and action id.
+
+    AWS documents no listing order. A fixed order lets a resume continue after a saved action even
+    when that action was deleted between attempts.
+    """
+    payload: dict[str, Any] = {"AccountId": account_id, "MaxResults": LIST_ACTIONS_PAGE_SIZE}
+    actions: list[ActionRef] = []
+    for body, _ in _walk_pages(session, credentials, LIST_ACTIONS_OPERATION, payload, None, logger):
+        for action in body.get("Actions") or []:
+            budget_name = action.get("BudgetName")
+            action_id = action.get("ActionId")
+            if isinstance(budget_name, str) and budget_name and isinstance(action_id, str) and action_id:
+                actions.append(ActionRef(budget_name=budget_name, action_id=action_id))
+        # Nothing is yielded or staged yet, so the committed cursor still covers every written row.
+        resumable_source_manager.safe_point()
+    return sorted(actions, key=lambda action: (action.budget_name, action.action_id))
+
+
+def action_resume_position(
+    actions: list[ActionRef], resume: Optional[AwsBudgetsResumeConfig]
+) -> tuple[int, Optional[str]]:
+    """Where to pick an action fan-out up in the sorted action list.
+
+    A resumed full refresh appends rather than replaces, so a resume never goes back to an action
+    before the saved one, also when the saved action no longer exists.
+    """
+    if resume is None or resume.action_id is None or resume.budget_name is None:
+        return 0, None
+
+    saved = (resume.budget_name, resume.action_id)
+    for index, action in enumerate(actions):
+        key = (action.budget_name, action.action_id)
+        if key == saved:
+            return (index + 1, None) if resume.action_complete else (index, resume.next_token)
+        if key > saved:
+            return index, None
+
+    return len(actions), None
+
+
 def resume_position(budgets: list[BudgetRef], resume: Optional[AwsBudgetsResumeConfig]) -> tuple[int, Optional[str]]:
     """Where to pick a fan-out up. A budget that no longer exists restarts the run."""
     if resume is None or resume.budget_name is None:
@@ -551,10 +641,64 @@ def _fanout_rows(
     resumable_source_manager.clear_state()
 
 
+def _action_history_rows(
+    session: requests.Session,
+    credentials: Credentials,
+    account_id: str,
+    endpoint_config: AwsBudgetsEndpointConfig,
+    resumable_source_manager: ResumableSourceManager[AwsBudgetsResumeConfig],
+    logger: FilteringBoundLogger,
+) -> Iterator[list[dict[str, Any]]]:
+    actions = list_actions(session, credentials, account_id, resumable_source_manager, logger)
+    resume = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
+    index, token = action_resume_position(actions, resume)
+    if resume is not None:
+        logger.debug(f"Resuming AWS Budgets sync. endpoint={endpoint_config.name}, action_index={index}")
+
+    for action in actions[index:]:
+        payload: dict[str, Any] = {
+            "AccountId": account_id,
+            "BudgetName": action.budget_name,
+            "ActionId": action.action_id,
+            "MaxResults": endpoint_config.page_size,
+        }
+
+        try:
+            for body, next_token in _walk_pages(
+                session, credentials, endpoint_config.operation, payload, token, logger
+            ):
+                # Staged before the yield it covers.
+                resumable_source_manager.save_state(
+                    AwsBudgetsResumeConfig(
+                        next_token=next_token,
+                        budget_name=action.budget_name,
+                        action_id=action.action_id,
+                        action_complete=next_token is None,
+                    )
+                )
+                rows = normalize_action_history_rows(action, body)
+                if rows:
+                    yield rows
+                else:
+                    resumable_source_manager.safe_point()
+        except AwsBudgetsError as error:
+            if not _has_code(error, _SKIPPABLE_BUDGET_ERROR_CODES):
+                raise
+            logger.debug(
+                f"Skipping a budget action AWS could not report on. action_id={action.action_id}, error={error}"
+            )
+            resumable_source_manager.save_state(
+                AwsBudgetsResumeConfig(budget_name=action.budget_name, action_id=action.action_id, action_complete=True)
+            )
+            resumable_source_manager.safe_point()
+
+        token = None
+
+    resumable_source_manager.clear_state()
+
+
 def get_rows(
-    aws_access_key_id: str,
-    aws_secret_access_key: str,
-    aws_session_token: Optional[str],
+    credentials: Credentials,
     endpoint: str,
     resumable_source_manager: ResumableSourceManager[AwsBudgetsResumeConfig],
     should_use_incremental_field: bool,
@@ -562,9 +706,14 @@ def get_rows(
     logger: FilteringBoundLogger,
 ) -> Iterator[list[dict[str, Any]]]:
     endpoint_config = AWS_BUDGETS_ENDPOINTS[endpoint]
-    session = make_session(aws_secret_access_key, aws_session_token)
-    credentials = Credentials(aws_access_key_id, aws_secret_access_key, aws_session_token or None)
+    session = make_session(credentials)
     account_id = fetch_account_id(session, credentials)
+
+    if endpoint_config.per_action:
+        yield from _action_history_rows(
+            session, credentials, account_id, endpoint_config, resumable_source_manager, logger
+        )
+        return
 
     if endpoint_config.per_budget:
         yield from _fanout_rows(
@@ -603,6 +752,24 @@ def endpoint_permission_reason(
     reported as reachable, so a blip can't hide tables from the schema picker.
     """
     try:
+        if endpoint_config.per_action:
+            body = send_operation(
+                session, credentials, LIST_ACTIONS_OPERATION, {"AccountId": account_id, "MaxResults": 1}
+            )
+            for action in (body.get("Actions") or [])[:1]:
+                send_operation(
+                    session,
+                    credentials,
+                    endpoint_config.operation,
+                    {
+                        "AccountId": account_id,
+                        "BudgetName": action.get("BudgetName"),
+                        "ActionId": action.get("ActionId"),
+                        "MaxResults": 1,
+                    },
+                )
+            return None
+
         budgets = list_budgets(session, credentials, account_id, 1, LOGGER)
         if not endpoint_config.per_budget:
             return None
@@ -624,14 +791,8 @@ def endpoint_permission_reason(
     return None
 
 
-def probe_endpoint_permissions(
-    aws_access_key_id: str,
-    aws_secret_access_key: str,
-    aws_session_token: Optional[str],
-    endpoints: list[str],
-) -> dict[str, str | None]:
-    session = make_session(aws_secret_access_key, aws_session_token)
-    credentials = Credentials(aws_access_key_id, aws_secret_access_key, aws_session_token or None)
+def probe_endpoint_permissions(credentials: Credentials, endpoints: list[str]) -> dict[str, str | None]:
+    session = make_session(credentials)
 
     try:
         account_id = fetch_account_id(session, credentials)
@@ -649,17 +810,8 @@ def probe_endpoint_permissions(
     return reasons
 
 
-def validate_credentials(
-    aws_access_key_id: str,
-    aws_secret_access_key: str,
-    aws_session_token: Optional[str],
-    schema_name: Optional[str] = None,
-) -> tuple[bool, Optional[str]]:
-    if not aws_access_key_id or not aws_secret_access_key:
-        return False, "AWS access key ID and secret access key are required"
-
-    session = make_session(aws_secret_access_key, aws_session_token)
-    credentials = Credentials(aws_access_key_id, aws_secret_access_key, aws_session_token or None)
+def validate_credentials(credentials: Credentials, schema_name: Optional[str] = None) -> tuple[bool, Optional[str]]:
+    session = make_session(credentials)
 
     try:
         account_id = fetch_account_id(session, credentials)
@@ -687,9 +839,7 @@ def validate_credentials(
 
 
 def aws_budgets_source(
-    aws_access_key_id: str,
-    aws_secret_access_key: str,
-    aws_session_token: Optional[str],
+    credentials: Credentials,
     endpoint: str,
     resumable_source_manager: ResumableSourceManager[AwsBudgetsResumeConfig],
     should_use_incremental_field: bool,
@@ -701,9 +851,7 @@ def aws_budgets_source(
     return SourceResponse(
         name=endpoint,
         items=lambda: get_rows(
-            aws_access_key_id=aws_access_key_id,
-            aws_secret_access_key=aws_secret_access_key,
-            aws_session_token=aws_session_token,
+            credentials=credentials,
             endpoint=endpoint,
             resumable_source_manager=resumable_source_manager,
             should_use_incremental_field=should_use_incremental_field,

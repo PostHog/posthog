@@ -4,14 +4,14 @@ import os
 from datetime import datetime, timedelta
 from typing import Any
 
-from django.conf import settings
+from django.db import transaction
 from django.utils import timezone
 
 import structlog
 
 from posthog.storage import object_storage
 
-from products.tasks.backend.models import Task, TaskRun
+from products.tasks.backend.models import Task, TaskRun, team_task_artifacts_s3_prefix
 from products.tasks.backend.redis import get_tasks_cache
 
 STAGED_TASK_ARTIFACT_CACHE_TTL_SECONDS = 24 * 60 * 60
@@ -31,10 +31,7 @@ def build_task_staged_artifact_cache_key(task_id: str, artifact_id: str) -> str:
 
 def build_task_staged_artifact_storage_path(task: Task, artifact_id: str, name: str) -> str:
     safe_name = get_safe_artifact_name(name)
-    return (
-        f"{settings.OBJECT_STORAGE_TASKS_FOLDER}/artifacts/team_{task.team_id}/task_{task.id}"
-        f"/staged/{artifact_id}/{safe_name}"
-    )
+    return f"{team_task_artifacts_s3_prefix(task.team_id)}task_{task.id}/staged/{artifact_id}/{safe_name}"
 
 
 def build_task_run_artifact_storage_path(task_run: TaskRun, artifact_id: str, name: str) -> str:
@@ -144,3 +141,41 @@ def tag_task_artifact(storage_path: str, *, ttl_days: str, team_id: int, raise_o
         )
         if raise_on_error:
             raise
+
+
+def prepare_scheduled_artifacts(run: TaskRun, artifacts: list[dict], artifact_ids: list[str]) -> None:
+    try:
+        for artifact in artifacts:
+            tag_task_artifact(
+                str(artifact["storage_path"]),
+                ttl_days=RUN_ARTIFACT_TTL_DAYS,
+                team_id=run.team_id,
+                raise_on_error=True,
+            )
+        with transaction.atomic():
+            current = (
+                TaskRun.objects.select_for_update()
+                .values("artifacts", "state", "status")
+                .get(id=run.id, team_id=run.team_id)
+            )
+            if current["status"] != TaskRun.Status.NOT_STARTED or "pending_artifact_retention" not in current["state"]:
+                raise ValueError("Scheduled attachment preparation is no longer active")
+            manifest = list(current["artifacts"] or [])
+            for artifact in artifacts:
+                if not any(
+                    item.get("id") == artifact["id"] or item.get("storage_path") == artifact["storage_path"]
+                    for item in manifest
+                ):
+                    manifest.append(dict(artifact))
+            run.artifacts = manifest
+            run.save(update_fields=["artifacts", "updated_at"])
+            run.state = TaskRun.update_state_atomic(run.id, remove_keys=["pending_artifact_retention"])
+            cache_keys = [
+                build_task_staged_artifact_cache_key(str(run.task_id), artifact_id) for artifact_id in artifact_ids
+            ]
+            transaction.on_commit(lambda: get_tasks_cache().delete_many(cache_keys), robust=True)
+    except Exception:
+        run.mark_failed(
+            "Couldn't prepare scheduled attachments. Try again.", expected_status=TaskRun.Status.NOT_STARTED
+        )
+        raise

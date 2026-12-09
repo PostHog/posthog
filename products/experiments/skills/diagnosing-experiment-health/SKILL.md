@@ -1,5 +1,7 @@
 ---
 name: diagnosing-experiment-health
+metadata:
+  audience: customer
 description: "Runs diagnostics and a health check on one PostHog experiment: its setup, exposures, results and changes during the run. Covers 0 exposures, sample ratio mismatch, lost or uneven exposures, users in multiple variants, identity faults, who the experiment counts, significance traps (peeking, A/A, 'target reached', Bayesian vs Frequentist, sequential, CUPED), mid-run edits, pause and freeze, and survey follow-up.\nTRIGGER when: user asks 'is my experiment healthy / set up right / biased?' or 'why 0 exposures?', asks why it counts different people than their insight, mentions the bias or mismatch warning, an uneven split, significance that flips, numbers that disagree with their SQL, results that changed after an edit, or wants user feedback on an experiment.\nDO NOT TRIGGER when: creating an experiment (use creating-experiments), only configuring rollout (use configuring-experiment-rollout) or metrics (use configuring-experiment-analytics), or only asking lifecycle questions (use managing-experiment-lifecycle)."
 ---
 
@@ -257,4 +259,4 @@ _Exclude from analysis_ / _Use first seen variant_ options of _Multiple variant 
 - **`configuring-experiment-rollout`** — split-change anti-patterns and safe rollout adjustments
 - **`managing-experiment-lifecycle`** — reset, end, or restart when the experiment can't be salvaged in place
 - **`analyzing-experiment-session-replays`** — when the numbers are fine but you need to see the behavior behind them
-- **`debugging-experiments`** — when the question arrives as a support request about someone else's experiment and the answer is a written reply
+- **`debugging-experiments`** — the first stop for a results question: the common causes of uneven or missing exposures, with the data pull and the SRM check

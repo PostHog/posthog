@@ -1,15 +1,10 @@
 # Need to skip autoimporting because this file is severely prone to circular imports errors
 # You should try and make them alphabetically sorted manually if possible
 # isort: skip_file
-from ..session_recordings.models.session_recording import SessionRecording
-from ..session_recordings.models.session_recording_external_reference import SessionRecordingExternalReference
-from ..session_recordings.models.session_recording_playlist import SessionRecordingPlaylist
-from ..session_recordings.models.session_recording_playlist_item import SessionRecordingPlaylistItem
 from ._deprecated_prompts import Prompt, PromptSequence, UserPromptState
 from .activity_logging.activity_log import ActivityLog
 from .activity_logging.notification_viewed import NotificationViewed
 from .async_deletion import AsyncDeletion, DeletionType
-from .async_migration import AsyncMigration, AsyncMigrationError, MigrationStatus
 from .workload_trust_policy import WorkloadTrustPolicy, WorkloadTrustPolicyRequest
 from .column_configuration import ColumnConfiguration
 from .comment import Comment, CommentSlackThread
@@ -97,8 +92,6 @@ __all__ = [
     "OrganizationEntitlementAppliedState",
     "ActivityLog",
     "AsyncDeletion",
-    "AsyncMigration",
-    "AsyncMigrationError",
     "WorkloadTrustPolicy",
     "WorkloadTrustPolicyRequest",
     "CIMDProvisioningReview",
@@ -129,7 +122,6 @@ __all__ = [
     "MaterializedColumnSlot",
     "MaterializedColumnSlotState",
     "MessagingRecord",
-    "MigrationStatus",
     "NotificationViewed",
     "ObjectMediaPreview",
     "Organization",
@@ -163,10 +155,6 @@ __all__ = [
     "ResourceTransfer",
     "SCIMProvisionedUser",
     "SCIMRequestLog",
-    "SessionRecording",
-    "SessionRecordingPlaylist",
-    "SessionRecordingExternalReference",
-    "SessionRecordingPlaylistItem",
     "SharePassword",
     "SharingConfiguration",
     "Tag",

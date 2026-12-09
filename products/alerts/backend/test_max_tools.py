@@ -26,6 +26,7 @@ from products.alerts_platform.backend.facade.api import (
     subscriber_user_ids_by_public_id,
 )
 from products.alerts_platform.backend.facade.contracts import PlatformAlertConfigurationView, SourceKind
+from products.alerts_platform.backend.facade.testing import set_source_config
 from products.product_analytics.backend.facade.models import Insight
 
 from .max_tools import CreateAlertAction, UpdateAlertAction, UpsertAlertTool
@@ -60,10 +61,13 @@ class TestUpsertAlertTool(BaseTest):
         query_kind: str = "TrendsQuery",
         events: tuple[str, ...] = ("$pageview",),
         formula: str | None = None,
+        excludes_incomplete_periods: bool = False,
     ) -> Insight:
         source: dict = {"kind": query_kind, "series": [{"kind": "EventsNode", "event": event} for event in events]}
         if formula is not None:
             source["trendsFilter"] = {"formula": formula}
+        if excludes_incomplete_periods:
+            source["dateRange"] = {"excludeIncompletePeriods": True}
         return await sync_to_async(Insight.objects.create)(
             team=team or self.team,
             name=name,
@@ -118,59 +122,45 @@ class TestUpsertAlertTool(BaseTest):
 
     @pytest.mark.django_db
     @pytest.mark.asyncio
-    async def test_create_alert_success(self):
+    async def test_an_impersonated_create_logs_the_subscription_as_impersonated(self):
         insight = await self._create_insight()
-        tool = self._setup_tool()
+        config: RunnableConfig = {"configurable": {**self._config["configurable"], "is_impersonated": True}}
+        tool = UpsertAlertTool(team=self.team, user=self.user, config=config)
 
-        content, artifact = await tool._arun_impl(
+        _, artifact = await tool._arun_impl(
             action=CreateAlertAction(
-                name="Daily signups below 100",
+                name="Signups below 100",
                 condition_type=AlertConditionType.ABSOLUTE_VALUE,
                 insight_id=insight.id,
                 lower_threshold=100.0,
             )
         )
 
-        assert "created successfully" in content
-        assert artifact["alert_name"] == "Daily signups below 100"
-        assert artifact["insight_id"] == insight.id
-        assert artifact["insight_auto_saved"] is False
-        assert insight.short_id in artifact["alert_url"]
-        assert artifact["alert_url"].startswith("/insights/")
-
-        alert = await sync_to_async(AlertConfiguration.objects.get)(id=artifact["alert_id"])
-        assert alert.name == "Daily signups below 100"
-        assert alert.enabled is True
-        assert alert.calculation_interval == AlertCalculationInterval.DAILY
-
-        threshold = await sync_to_async(lambda: alert.threshold)()
-        assert threshold is not None
-        assert threshold.configuration["bounds"]["lower"] == 100.0
-        assert threshold.configuration["type"] == InsightThresholdType.ABSOLUTE
-
-        subscription = await sync_to_async(AlertSubscription.objects.get)(alert_configuration=alert)
-        assert subscription.user_id == self.user.id
+        logged = [
+            row
+            async for row in ActivityLog.objects.filter(
+                team_id=self.team.id,
+                item_id=artifact["alert_id"],
+                detail__type="alert_subscription_change",
+            ).values_list("activity", "was_impersonated")
+        ]
+        assert logged == [("created", True)]
 
     @pytest.mark.django_db
     @pytest.mark.asyncio
-    async def test_an_alert_created_in_a_team_creating_native_alerts_is_only_on_the_platform_and_updates_there(
-        self,
-    ):
+    async def test_a_created_alert_is_only_on_the_platform_and_updates_there(self):
         insight = await self._create_insight()
         tool = self._setup_tool()
 
-        with mock.patch(
-            "products.alerts.backend.platform_ownership.posthoganalytics.feature_enabled", return_value=True
-        ):
-            content, artifact = await tool._arun_impl(
-                action=CreateAlertAction(
-                    name="Hourly signups below 100",
-                    condition_type=AlertConditionType.ABSOLUTE_VALUE,
-                    insight_id=insight.id,
-                    lower_threshold=100.0,
-                    calculation_interval=AlertCalculationInterval.HOURLY,
-                )
+        content, artifact = await tool._arun_impl(
+            action=CreateAlertAction(
+                name="Hourly signups below 100",
+                condition_type=AlertConditionType.ABSOLUTE_VALUE,
+                insight_id=insight.id,
+                lower_threshold=100.0,
+                calculation_interval=AlertCalculationInterval.HOURLY,
             )
+        )
 
         assert "created successfully" in content, content
         alert_id = UUID(artifact["alert_id"])
@@ -331,8 +321,9 @@ class TestUpsertAlertTool(BaseTest):
         content, artifact = await tool._arun_impl(action=CreateAlertAction(**action_kwargs))
 
         assert "created successfully" in content
-        alert = await sync_to_async(AlertConfiguration.objects.get)(id=artifact["alert_id"])
-        threshold = await sync_to_async(lambda: alert.threshold)()
+        alert = await tool._resolve_alert(artifact["alert_id"])
+        assert alert is not None
+        threshold = alert.threshold
         assert threshold is not None
         assert check(alert, threshold), f"Check failed for {_name}"
 
@@ -372,9 +363,8 @@ class TestUpsertAlertTool(BaseTest):
         assert "created successfully" in content1
         assert "created successfully" in content2
         assert artifact1["alert_id"] != artifact2["alert_id"]
-
-        count = await sync_to_async(AlertConfiguration.objects.filter(insight=insight).count)()
-        assert count == 2
+        created = [await tool._resolve_alert(artifact["alert_id"]) for artifact in (artifact1, artifact2)]
+        assert [alert.insight_id if alert else None for alert in created] == [insight.id, insight.id]
 
     @parameterized.expand(
         [
@@ -466,45 +456,84 @@ class TestUpsertAlertTool(BaseTest):
         insight = await self._create_insight(events=("$pageview", "$pageleave"), formula="A+B")
         tool = self._setup_tool()
 
-        with mock.patch(
-            "products.alerts.backend.platform_ownership.posthoganalytics.feature_enabled",
-            return_value=path == "native_edit",
-        ):
-            if path == "create":
-                alert_id = None
-                content, artifact = await tool._arun_impl(
+        if path == "create":
+            alert_id = None
+            content, artifact = await tool._arun_impl(
+                action=CreateAlertAction(
+                    name="Second formula",
+                    condition_type=AlertConditionType.ABSOLUTE_VALUE,
+                    insight_id=insight.id,
+                    lower_threshold=1.0,
+                    series_index=1,
+                )
+            )
+        else:
+            if path == "edit":
+                alert_id = str((await self._create_alert(insight)).id)
+            else:
+                created_content, created = await tool._arun_impl(
                     action=CreateAlertAction(
-                        name="Second formula",
+                        name="First formula",
                         condition_type=AlertConditionType.ABSOLUTE_VALUE,
                         insight_id=insight.id,
                         lower_threshold=1.0,
-                        series_index=1,
                     )
                 )
-            else:
-                if path == "edit":
-                    alert_id = str((await self._create_alert(insight)).id)
-                else:
-                    created_content, created = await tool._arun_impl(
-                        action=CreateAlertAction(
-                            name="First formula",
-                            condition_type=AlertConditionType.ABSOLUTE_VALUE,
-                            insight_id=insight.id,
-                            lower_threshold=1.0,
-                        )
-                    )
-                    assert "created successfully" in created_content, created_content
-                    alert_id = created["alert_id"]
-                content, artifact = await tool._arun_impl(action=UpdateAlertAction(alert_id=alert_id, series_index=1))
+                assert "created successfully" in created_content, created_content
+                alert_id = created["alert_id"]
+            content, artifact = await tool._arun_impl(action=UpdateAlertAction(alert_id=alert_id, series_index=1))
 
-            assert artifact == {"error": "validation_failed"}, content
-            assert "series_index 1 is out of range (query has 1 series)" in content
-            if alert_id is None:
-                assert not await AlertConfiguration.objects.filter(team=self.team).aexists()
-            else:
-                stored = await tool._resolve_alert(alert_id)
-                assert stored is not None
-                assert (stored.config or {})["series_index"] == 0
+        assert artifact == {"error": "validation_failed"}, content
+        assert "series_index 1 is out of range (query has 1 series)" in content
+        if alert_id is None:
+            assert not await AlertConfiguration.objects.filter(team=self.team).aexists()
+        else:
+            stored = await tool._resolve_alert(alert_id)
+            assert stored is not None
+            assert (stored.config or {})["series_index"] == 0
+
+    @parameterized.expand([("edit",), ("native_edit",)])
+    @pytest.mark.django_db
+    @pytest.mark.asyncio
+    async def test_an_edit_clears_a_stored_ongoing_flag_the_insight_no_longer_allows(self, path):
+        insight = await self._create_insight(excludes_incomplete_periods=True)
+        tool = self._setup_tool()
+        ongoing_config = {"type": "TrendsAlertConfig", "series_index": 0, "check_ongoing_interval": True}
+
+        if path == "edit":
+            alert = await self._create_alert(insight, lower_threshold=None, upper_threshold=100.0)
+            alert_id = str(alert.id)
+            await AlertConfiguration.objects.filter(id=alert.id).aupdate(config=ongoing_config)
+        else:
+            created_content, created = await tool._arun_impl(
+                action=CreateAlertAction(
+                    name="Complete days only",
+                    condition_type=AlertConditionType.ABSOLUTE_VALUE,
+                    insight_id=insight.id,
+                    upper_threshold=100.0,
+                )
+            )
+            assert "created successfully" in created_content, created_content
+            alert_id = created["alert_id"]
+
+            def _store_the_flag() -> None:
+                with team_scope(self.team.id):
+                    copy = get_configuration(
+                        team_id=self.team.id,
+                        source_kinds=[SourceKind.INSIGHT.value],
+                        configuration_id=UUID(alert_id),
+                    )
+                    assert copy is not None
+                    set_source_config(UUID(alert_id), {**copy.source_config, "config": ongoing_config})
+
+            await sync_to_async(_store_the_flag)()
+
+        content, _ = await tool._arun_impl(action=UpdateAlertAction(alert_id=alert_id, name="Renamed"))
+
+        assert "updated successfully" in content, content
+        stored = await tool._resolve_alert(alert_id)
+        assert stored is not None
+        assert (stored.name, (stored.config or {}).get("check_ongoing_interval")) == ("Renamed", False)
 
     @pytest.mark.django_db
     @pytest.mark.asyncio
@@ -874,14 +903,19 @@ class TestUpsertAlertTool(BaseTest):
         assert alert.next_check_at is not None
         assert (alert.next_check_at != datetime(2027, 1, 1, tzinfo=UTC)) is reschedules
 
+    @parameterized.expand([("row_drifted", False), ("row_deleted", True)])
     @pytest.mark.django_db
     @pytest.mark.asyncio
-    async def test_an_edit_to_a_moved_alert_starts_from_its_copy_and_writes_only_the_copy(self):
+    async def test_an_edit_to_a_moved_alert_starts_from_its_copy_and_writes_only_the_copy(self, _name, row_deleted):
         insight = await self._create_insight()
         alert = await self._create_alert(insight, lower_threshold=100.0)
         await sync_to_async(move_to_platform)(alert)
-        # A write that bypasses every API leaves the row apart from the copy.
-        await sync_to_async(AlertConfiguration.objects.filter(id=alert.id).update)(skip_weekend=True)
+        rows = AlertConfiguration.objects.filter(id=alert.id)
+        if row_deleted:
+            await rows.adelete()
+        else:
+            # A write that bypasses every API leaves the row apart from the copy.
+            await rows.aupdate(skip_weekend=True)
 
         content, _ = await self._setup_tool()._arun_impl(
             action=UpdateAlertAction(alert_id=str(alert.id), upper_threshold=200.0)
@@ -900,9 +934,10 @@ class TestUpsertAlertTool(BaseTest):
             {"lower": 100.0, "upper": 200.0},
             False,
         )
-        row = await AlertConfiguration.objects.select_related("threshold").aget(id=alert.id)
-        assert row.threshold is not None
-        assert (row.skip_weekend, row.threshold.configuration["bounds"]) == (True, {"lower": 100.0})
+        if not row_deleted:
+            row = await AlertConfiguration.objects.select_related("threshold").aget(id=alert.id)
+            assert row.threshold is not None
+            assert (row.skip_weekend, row.threshold.configuration["bounds"]) == (True, {"lower": 100.0})
 
     @pytest.mark.django_db
     @pytest.mark.asyncio

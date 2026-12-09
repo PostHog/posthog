@@ -186,7 +186,7 @@ const getSlackUserOptions = (slackUsers: SlackUserApi[]): LemonInputSelectOption
     })
 }
 
-function SlackIntegrationInactiveBanner({ message }: { message: string }): JSX.Element {
+export function SlackIntegrationInactiveBanner({ message }: { message: string }): JSX.Element {
     // Reconnecting overwrites the existing integration, which the API reserves for project admins
     // (`has_team_management_access`). Without this the banner would send a member through OAuth
     // only to have the write rejected at the end.
@@ -597,6 +597,7 @@ export function SlackChannelPicker(props: SlackChannelPickerProps): JSX.Element 
             // Pin into the by-id slot so the post-select bulk reload can't drop the
             // channel from slackChannels and unresolve the label.
             const [channelId] = key.split('|')
+            // oxlint-disable-next-line react-doctor/js-index-maps
             const channel = slackChannels.find((c: SlackChannelType) => c.id === channelId)
             if (channel) {
                 loadSlackChannelByIdSuccess(channel)

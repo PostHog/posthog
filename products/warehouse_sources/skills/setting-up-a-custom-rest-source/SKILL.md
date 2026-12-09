@@ -1,5 +1,7 @@
 ---
 name: setting-up-a-custom-rest-source
+metadata:
+  audience: customer
 description: >
   Connect an arbitrary REST API to the PostHog data warehouse as a Custom source by authoring a JSON manifest, with no
   per-source code. Use when the user points at an API that has no built-in PostHog connector — "import data from this
@@ -20,7 +22,7 @@ per-source Python. The manifest is a `RESTAPIConfig`: the same shape that powers
 incremental cursors for you. Your job is to author a correct manifest and prove it against live data before creating
 the source.
 
-This is a **beta** capability. Caps: at most 50 resources per manifest, and at most 5 Custom sources per project.
+This is a **beta** capability. Caps: at most 50 resources per manifest, and at most 30 Custom sources per project.
 
 ## When to use this skill
 

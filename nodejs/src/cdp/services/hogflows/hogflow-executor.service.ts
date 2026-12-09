@@ -20,9 +20,10 @@ import {
     MinimalAppMetric,
     MinimalLogEntry,
     WarehouseWebhookPayload,
+    isEmailQueue,
 } from '../../types'
 import { convertToHogFunctionFilterGlobal, filterFunctionInstrumented } from '../../utils/hog-function-filtering'
-import { createInvocationResult } from '../../utils/invocation-utils'
+import { createCanceledInvocationResult, createInvocationResult } from '../../utils/invocation-utils'
 import {
     COHORT_MEMBERSHIP_CHANGED_EVENT,
     COHORT_MEMBERSHIP_VERSION_PROPERTY,
@@ -33,7 +34,10 @@ import { HogExecutorExecuteAsyncOptions } from '../hog-executor-async.service'
 import { EmailStatusService } from '../messaging/email-status.service'
 import { EmailValidationService } from '../messaging/email-validation.service'
 import { RecipientPreferencesService } from '../messaging/recipient-preferences.service'
+import { DEACTIVATED_RUN_CANCELED, OrganizationAdmission } from '../organization-admission'
 import { CdpUsageReporterService } from '../usage/cdp-usage-reporter.service'
+import { ABTestAssignmentService } from './ab-test-assignment.service'
+import { ABTestHandler } from './actions/ab_test'
 import { ActionHandler } from './actions/action.interface'
 import { ConditionalBranchHandler, counterHogflowCohortLookupFailure } from './actions/conditional_branch'
 import { DelayHandler } from './actions/delay'
@@ -162,6 +166,7 @@ export function createHogFlowInvocation(
 export class HogFlowExecutorService {
     private readonly actionHandlers: Record<HogFlowAction['type'], ActionHandler>
     private readonly duplicateObserver: HogFlowDuplicateObserverService | null
+    private readonly organizationAdmission?: OrganizationAdmission
     private readonly hogFlowFunctionsService: HogFlowFunctionsService
     private readonly cohortMembershipRepository: CohortMembershipRepository
 
@@ -178,6 +183,8 @@ export class HogFlowExecutorService {
         usageReporter?: CdpUsageReporterService,
         options: {
             awaitedStepsEnabled?: boolean
+            abTestAssignments?: ABTestAssignmentService | null
+            organizationAdmission?: OrganizationAdmission
             sandboxEmail?: {
                 enabled: boolean
                 send?: SandboxEmailStep | null
@@ -188,6 +195,7 @@ export class HogFlowExecutorService {
         this.hogFlowFunctionsService = hogFlowFunctionsService
         this.cohortMembershipRepository = cohortMembershipRepository
         this.duplicateObserver = duplicateObserver ?? null
+        this.organizationAdmission = options.organizationAdmission
         const hogFunctionHandler = new HogFunctionHandler(
             hogFlowFunctionsService,
             recipientPreferencesService,
@@ -230,6 +238,7 @@ export class HogFlowExecutorService {
             delay: new DelayHandler(),
             wait_until_time_window: new WaitUntilTimeWindowHandler(),
             random_cohort_branch: new RandomCohortBranchHandler(),
+            ab_test: new ABTestHandler(options.abTestAssignments ?? null),
             function: hogFunctionHandler,
             function_sms: hogFunctionSmsHandler,
             function_push: hogFunctionPushHandler,
@@ -343,6 +352,10 @@ export class HogFlowExecutorService {
     async execute(
         invocation: CyclotronJobInvocationHogFlow
     ): Promise<CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow>> {
+        const canceled = this.canceledIfDeactivated(invocation)
+        if (canceled) {
+            return canceled
+        }
         let result: CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow> | null = null
         const metrics: MinimalAppMetric[] = []
         const logs: MinimalLogEntry[] = []
@@ -389,11 +402,13 @@ export class HogFlowExecutorService {
 
         const runsOneActionOnly = invocation.queue === SANDBOX_QUEUE
 
+        let emailSentEarlierInDequeue = false
         while (!result || !result.finished) {
             const nextInvocation: CyclotronJobInvocationHogFlow = result?.invocation ?? invocation
 
             // Here we could be continuing the hog function side of things?
-            result = await this.executeCurrentAction(nextInvocation)
+            result = await this.executeCurrentAction(nextInvocation, { emailSentEarlierInDequeue })
+            emailSentEarlierInDequeue ||= !!result.emailSendResult && result.emailSendResult.status !== 'skipped'
 
             if (result.finished) {
                 if (result.error) {
@@ -546,6 +561,15 @@ export class HogFlowExecutorService {
                     message: `Workflow is aborting because ${
                         lastExecutedAction ? actionIdForLogging(lastExecutedAction) : lastExecutedActionId
                     } could not look up cohort membership`,
+                })
+            } else if (result.invocation.state.currentAction?.abTestAssignmentFailed) {
+                shouldAbortAfterError = true
+                logs.push({
+                    level: 'info',
+                    timestamp: DateTime.now(),
+                    message: `Workflow is aborting because ${
+                        lastExecutedAction ? actionIdForLogging(lastExecutedAction) : lastExecutedActionId
+                    } could not get the A/B test variant`,
                 })
             }
         }
@@ -702,6 +726,8 @@ export class HogFlowExecutorService {
                             : `[Person:${invocation.person?.id ?? 'unknown'}|${invocation.person?.name ?? 'unknown'}] matches conversion filters`
                 }
                 break
+            case 'exit_only_at_end':
+                break
         }
 
         if (shouldExit && hogFlow.trigger.type === 'cohort' && triggerMatch === false) {
@@ -730,22 +756,40 @@ export class HogFlowExecutorService {
         return earlyExitResult
     }
 
+    private canceledIfDeactivated(
+        invocation: CyclotronJobInvocationHogFlow
+    ): CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow> | undefined {
+        if (!this.organizationAdmission?.cancels(invocation.teamId, 'hog_flow_dispatch')) {
+            return
+        }
+        return createCanceledInvocationResult(
+            invocation,
+            DEACTIVATED_RUN_CANCELED,
+            invocation.hogFlow
+        ) as CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow>
+    }
+
     public async executeCurrentAction(
         invocation: CyclotronJobInvocationHogFlow,
         options?: {
             hogExecutorOptions?: HogExecutorExecuteAsyncOptions
+            emailSentEarlierInDequeue?: boolean
         }
     ): Promise<CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow>> {
+        const canceled = this.canceledIfDeactivated(invocation)
+        if (canceled) {
+            canceled.skipped = true
+            return canceled
+        }
         // queuePriority is carried over explicitly: createInvocationResult resets it to
         // 0, and the email routing downstream stashes the entry priority as the value to
         // restore when a job leaves the email queue — a reset here would stash 0 for any
         // run whose email action isn't the first action executed.
         const result = createInvocationResult<CyclotronJobInvocationHogFlow>(invocation, {
             queuePriority: invocation.queuePriority,
-            queueMetadata:
-                invocation.queue === 'email'
-                    ? withoutMetadata(invocation.queueMetadata, PER_SEND_METADATA_KEYS)
-                    : undefined,
+            queueMetadata: isEmailQueue(invocation.queue)
+                ? withoutMetadata(invocation.queueMetadata, PER_SEND_METADATA_KEYS)
+                : undefined,
         })
         result.finished = false // Typically we are never finished unless we error or exit
 
@@ -799,6 +843,7 @@ export class HogFlowExecutorService {
                     action: currentAction,
                     result,
                     hogExecutorOptions: options?.hogExecutorOptions,
+                    emailSentEarlierInDequeue: options?.emailSentEarlierInDequeue,
                 })
 
                 // Stored before the error so `on_error: continue` still sees what the step returned.
@@ -1000,7 +1045,8 @@ export class HogFlowExecutorService {
             // entry and drop it.
             if (
                 invocation.state.currentAction?.delayUntilUnresolved ||
-                invocation.state.currentAction?.cohortLookupFailed
+                invocation.state.currentAction?.cohortLookupFailed ||
+                invocation.state.currentAction?.abTestAssignmentFailed
             ) {
                 return
             }

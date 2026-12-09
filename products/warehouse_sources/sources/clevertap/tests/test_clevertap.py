@@ -5,7 +5,12 @@ import time_machine
 
 from products.warehouse_sources.sources.clevertap._config import ClevertapSourceConfig
 from products.warehouse_sources.sources.clevertap.clevertap import ClevertapResumeConfig
-from products.warehouse_sources.sources.clevertap.settings import CURSOR_ERROR, EXPORT_ERROR
+from products.warehouse_sources.sources.clevertap.settings import (
+    CATALOG_NOT_FOUND_ERROR,
+    CATALOG_REQUEST_ERROR,
+    CURSOR_ERROR,
+    EXPORT_ERROR,
+)
 from products.warehouse_sources.sources.clevertap.source import ClevertapSource
 from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, SourceDriver
 
@@ -256,3 +261,139 @@ def test_content_blocks_page_until_the_total() -> None:
         ClevertapResumeConfig(cursor=None, page=2),
         ClevertapResumeConfig(cursor=None, completed=True),
     ]
+
+
+@time_machine.travel("2024-04-04T12:00:00Z", tick=False)
+def test_catalogs_page_from_zero_until_the_total_pages() -> None:
+    result = driver().run(
+        "catalogs",
+        [
+            ScriptedResponse(json={"content": [{"id": 7}], "page": 0, "totalPages": 2}),
+            ScriptedResponse(json={"content": [{"id": 8}], "page": 1, "totalPages": 2}),
+        ],
+    )
+    assert result.raised is None
+    assert {request.path for request in result.requests} == {"/v2/catalogs"}
+    assert result.params("page") == ["0", "1"]
+    assert result.params("sortBy") == ["createdTs", "createdTs"]
+    assert result.params("sortOrder") == ["ASC", "ASC"]
+    assert result.rows == [{"id": 7}, {"id": 8}]
+    assert result.committed_states == [
+        ClevertapResumeConfig(cursor=None, page=1),
+        ClevertapResumeConfig(cursor=None, completed=True),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("first", "raised"),
+    [
+        ({"status": "fail", "error": "Too many requests"}, None),
+        ({"status": "fail", "error": "Unexpected failure"}, CATALOG_REQUEST_ERROR),
+        ({"status": "success"}, "Required data_selector 'content' matched nothing"),
+    ],
+)
+@time_machine.travel("2024-04-04T12:00:00Z", tick=False)
+def test_catalog_body_without_content_retries_or_fails_instead_of_ending_the_walk(
+    first: dict[str, Any], raised: str | None
+) -> None:
+    result = driver().run(
+        "catalogs",
+        [ScriptedResponse(json=first), ScriptedResponse(json={"content": [{"id": 7}], "page": 0, "totalPages": 1})],
+    )
+    if raised is None:
+        assert result.raised is None
+        assert result.rows == [{"id": 7}]
+    else:
+        assert raised in str(result.raised)
+        assert result.rows == []
+        assert len(result.requests) == 1
+
+
+CATALOG_LIST = ScriptedResponse(
+    json={
+        "content": [{"id": 7, "createdAt": 100}, {"id": 8, "createdAt": 200}, {"id": 9, "createdAt": 300}],
+        "page": 0,
+        "totalPages": 1,
+    }
+)
+
+
+SKU_1 = {"identity": "SKU-1", "catalog_id": 7}
+SKU_2 = {"identity": "SKU-2", "catalog_id": 7}
+
+
+@pytest.mark.parametrize(
+    ("resume", "expected_requests", "expected_rows"),
+    [
+        (
+            None,
+            [
+                ("/v2/catalogs/7/products", "0"),
+                ("/v2/catalogs/7/products", "1"),
+                ("/v2/catalogs/8/products", "0"),
+                ("/v2/catalogs/9/products", "0"),
+            ],
+            [SKU_1, SKU_2],
+        ),
+        (
+            ClevertapResumeConfig(cursor=None, catalog_id=7, page=1),
+            [("/v2/catalogs/7/products", "1"), ("/v2/catalogs/8/products", "0"), ("/v2/catalogs/9/products", "0")],
+            [SKU_2],
+        ),
+        (
+            ClevertapResumeConfig(cursor=None, catalog_id=7),
+            [("/v2/catalogs/8/products", "0"), ("/v2/catalogs/9/products", "0")],
+            [],
+        ),
+        (
+            ClevertapResumeConfig(cursor=None, catalog_id=6, catalog_index=1, page=3),
+            [("/v2/catalogs/8/products", "0"), ("/v2/catalogs/9/products", "0")],
+            [],
+        ),
+    ],
+)
+@time_machine.travel("2024-04-04T12:00:00Z", tick=False)
+def test_catalog_products_fan_out_over_catalogs_and_resume_inside_a_catalog(
+    resume: ClevertapResumeConfig | None,
+    expected_requests: list[tuple[str, str]],
+    expected_rows: list[dict[str, Any]],
+) -> None:
+    responses = {
+        ("/v2/catalogs/7/products", "0"): ScriptedResponse(
+            json={"content": [{"identity": "SKU-1"}], "page": 0, "totalPages": 2}
+        ),
+        ("/v2/catalogs/7/products", "1"): ScriptedResponse(
+            json={"content": [{"identity": "SKU-2"}], "page": 1, "totalPages": 2}
+        ),
+        ("/v2/catalogs/8/products", "0"): ScriptedResponse(status=404, body=b"Catalog not found"),
+        ("/v2/catalogs/9/products", "0"): ScriptedResponse(json={"content": [], "page": 0, "totalPages": 0}),
+    }
+    result = driver().run(
+        "catalog_products",
+        [CATALOG_LIST, *[responses[request] for request in expected_requests]],
+        resume_state=resume,
+    )
+    assert result.raised is None
+    assert result.requests[0].path == "/v2/catalogs"
+    assert [(request.path, request.param("page")) for request in result.requests[1:]] == expected_requests
+    assert {request.param("sortBy") for request in result.requests[1:]} == {"identity"}
+    assert result.rows == expected_rows
+    assert result.committed_states[-1] == ClevertapResumeConfig(cursor=None, catalog_id=9, catalog_index=2)
+
+
+@pytest.mark.parametrize(
+    ("resume", "requests", "raised"),
+    [
+        (None, 3, CATALOG_NOT_FOUND_ERROR),
+        (ClevertapResumeConfig(cursor=None, catalog_id=8, catalog_index=1), 1, None),
+    ],
+)
+@time_machine.travel("2024-04-04T12:00:00Z", tick=False)
+def test_catalog_products_fail_only_when_every_listed_catalog_returns_404(
+    resume: ClevertapResumeConfig | None, requests: int, raised: str | None
+) -> None:
+    not_found = ScriptedResponse(status=404, body=b"The specified catalog does not exist.")
+    result = driver().run("catalog_products", [CATALOG_LIST, *[not_found] * requests], resume_state=resume)
+    assert (str(result.raised) if result.raised else None) == raised
+    assert len(result.requests) == 1 + requests
+    assert result.rows == []

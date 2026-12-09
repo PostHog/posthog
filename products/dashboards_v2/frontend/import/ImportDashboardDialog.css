@@ -1,0 +1,11 @@
+.ImportDashboardDialog__body {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+}
+
+/* Between quill's default and wide sizes; doubled to beat quill's own max-width utility. */
+.ImportDashboardDialog.ImportDashboardDialog {
+    width: 100%;
+    max-width: 40rem;
+}

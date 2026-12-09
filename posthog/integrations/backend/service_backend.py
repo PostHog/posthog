@@ -13,21 +13,16 @@ import json
 import time
 import uuid
 import builtins
-import functools
 import threading
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import field
 from datetime import datetime
-from typing import Any, Literal, NoReturn
+from enum import StrEnum
+from typing import Any
 from urllib.parse import quote
 
-from django.conf import settings
-
-import jwt
 import requests
 from cachetools import TTLCache
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from cryptography.hazmat.primitives.serialization import load_pem_private_key
 
 from posthog.credentials_service.callers import CredentialsCaller
 from posthog.dataclasses import frozen
@@ -39,31 +34,27 @@ from posthog.integrations.backend.protocol import (
     SourceRows,
     TokenRefresh,
 )
+from posthog.integrations.backend.service_transport import (
+    REQUEST_ATTEMPTS,
+    REQUEST_TIMEOUT_SECONDS,
+    IntegrationServiceError,
+    ServiceTransport,
+    _VersionMismatch,
+)
 from posthog.integrations.contracts import (
     SOURCE_MARKER_CONFIG_KEY,
     CrossTeamFilter,
     FrozenIntegrationRecord,
-    IntegrationConflict,
     IntegrationNotFound,
     IntegrationPatch,
     IntegrationRecord,
     RepositoryCache,
-    UnsupportedAuthType,
     UpdatedRows,
 )
 from posthog.integrations.secret_reads import UndecryptedIntegrationSecretError
-from posthog.jwt import PosthogJwtAudience
 from posthog.models.integration.auth_types import effective_auth_type
 from posthog.models.integration.model import Integration
-from posthog.security.outbound_proxy import internal_requests
 
-INTEGRATIONS_PATH = "/v1/integrations"
-# Integrations tokens use an asymmetric algorithm, so the service holds only the public key.
-TOKEN_ALGORITHM = "EdDSA"
-# The service rejects a token that lives longer than 60 seconds.
-TOKEN_LIFETIME_SECONDS = 60
-REQUEST_TIMEOUT_SECONDS = 5
-REQUEST_ATTEMPTS = 2
 # The largest page and the largest ref list that one request can ask for.
 PAGE_SIZE = 1000
 MAX_REFS_PER_REQUEST = 200
@@ -72,113 +63,6 @@ MAX_REFS_PER_REQUEST = 200
 WRITE_ATTEMPTS = 3
 RESOLVE_CACHE_TTL_SECONDS = 60
 RESOLVE_CACHE_MAX_ROWS = 10_000
-
-ServiceOp = Literal[
-    "read",
-    "write",
-    "delete",
-    "resolve",
-    "list_across_teams",
-    "read_by_external_id",
-    "write_by_external_id",
-    "delete_by_external_id",
-]
-
-# Keyed by the step of an SDK operation that one token covers. A token with no owner may hold only
-# cross-team ops, so a step that reads rows of every team and a step that resolves the secrets of one
-# team get separate tokens.
-_OPS: dict[str, tuple[ServiceOp, ...]] = {
-    # `resolve` returns a row with its secrets. `read` loads a row whose secret the service cannot decrypt.
-    "get": ("resolve", "read"),
-    "get_many": ("resolve", "read"),
-    "resolve": ("resolve", "read"),
-    "find": ("read",),
-    "list": ("read",),
-    "exists": ("read",),
-    "count": ("read",),
-    "list_across_teams": ("list_across_teams",),
-    "read_by_external_id": ("read_by_external_id",),
-    "create": ("write",),
-    "upsert": ("write",),
-    # A write reads the row first, to check the scope and to send its version in `If-Match`.
-    "update": ("read", "write"),
-    "delete": ("read", "delete"),
-    "update_by_external_id": ("write_by_external_id",),
-    "delete_by_external_id": ("delete_by_external_id",),
-}
-
-
-_CROSS_TEAM_OPS = frozenset(
-    {"list_across_teams", "read_by_external_id", "write_by_external_id", "delete_by_external_id"}
-)
-
-
-def _ops_for(operation: str) -> tuple[ServiceOp, ...]:
-    """The service ops that the token of one step of an SDK operation holds. Each token allows only these."""
-    return _OPS[operation]
-
-
-class IntegrationServiceError(Exception):
-    """The credentials service refused a request, and no SDK exception fits the reason.
-
-    `code` is the error code of the service, for example `forbidden_op` or `validation`. These
-    errors come from configuration or from a bug in the client, not from the row.
-    """
-
-    def __init__(self, code: str, message: str) -> None:
-        super().__init__(f"{code}: {message}")
-        self.code = code
-
-
-@functools.cache
-def _load_signing_key(path: str) -> Ed25519PrivateKey:
-    """Reads the Ed25519 private key of this deployment from a mounted file, once per process."""
-    try:
-        with open(path, "rb") as key_file:
-            key = load_pem_private_key(key_file.read(), password=None)
-    except (OSError, ValueError, TypeError) as error:
-        raise IntegrationServiceError(
-            "unconfigured",
-            f"CREDENTIALS_SERVICE_INTEGRATIONS_SIGNING_KEY_PATH must name a readable PEM Ed25519 private key file ({type(error).__name__})",
-        ) from error
-    if not isinstance(key, Ed25519PrivateKey):
-        raise IntegrationServiceError(
-            "unconfigured", "CREDENTIALS_SERVICE_INTEGRATIONS_SIGNING_KEY_PATH must hold an Ed25519 private key"
-        )
-    return key
-
-
-class IntegrationServiceUnavailable(IntegrationServiceError):
-    """The credentials service did not answer, failed, or could not reach its key service. Retry later."""
-
-
-class _VersionMismatch(IntegrationConflict):
-    """The row changed after the backend read it. A write reads the row again."""
-
-
-def _raise_for_error(response: requests.Response) -> NoReturn:
-    code, message = "unknown", f"status {response.status_code}"
-    try:
-        error = response.json()["error"]
-        code, message = str(error["code"]), str(error.get("message") or message)
-    except (ValueError, KeyError, TypeError):
-        # A rejected token gets a bare 401, with no JSON body.
-        if response.status_code == 401:
-            code = "unauthorized"
-    if code in ("not_found", "forbidden_kind"):
-        # A row of a kind that the token does not name is out of the scope of the accessor.
-        raise IntegrationNotFound(message)
-    if code == "version_mismatch":
-        raise _VersionMismatch(message)
-    if code == "conflict":
-        raise IntegrationConflict(message)
-    if code == "unsupported_auth_type":
-        raise UnsupportedAuthType(message)
-    if code == "unreadable_secret":
-        raise UndecryptedIntegrationSecretError()
-    if code == "kms_unavailable" or response.status_code >= 500:
-        raise IntegrationServiceUnavailable(code, message)
-    raise IntegrationServiceError(code, message)
 
 
 class _SecretsUnavailable(Mapping[str, Any]):
@@ -218,6 +102,24 @@ class _WithheldSecrets(_SecretsUnavailable):
         return IntegrationServiceError(
             "secrets_withheld", "list_across_teams returns rows without secrets. Read the row with get."
         )
+
+
+class UnreturnedSecrets(StrEnum):
+    """Why a record of this backend holds no secrets."""
+
+    UNREADABLE = "unreadable"
+    WITHHELD = "withheld"
+
+
+# eq=False keeps the `__eq__` and the `__hash__` of the parent. A generated hash would hash the config dict and fail.
+@frozen(eq=False)
+class ServiceIntegrationRecord(FrozenIntegrationRecord):
+    """A record of this backend. `source_version` is the Django `row_version` that the service row was copied from.
+
+    None when the service row has no Django source, or the service does not send the field.
+    """
+
+    source_version: int | None = None
 
 
 @frozen
@@ -295,13 +197,19 @@ def _display_name(kind: str, external_id: str | None, config: Mapping[str, objec
     return Integration(kind=kind, integration_id=external_id, config=dict(config)).display_name
 
 
-def _to_record(body: Mapping[str, Any], secrets: Mapping[str, Any]) -> FrozenIntegrationRecord:
+def _source_version(body: Mapping[str, Any]) -> int | None:
+    value = body.get("source_version")
+    # `type() is int` refuses a bool, which is a subclass of int.
+    return value if type(value) is int else None
+
+
+def _to_record(body: Mapping[str, Any], secrets: Mapping[str, Any]) -> ServiceIntegrationRecord:
     legacy_id = body.get("legacy_id")
     if type(legacy_id) is not int:
         # The SDK reads rows by int id. A row that the service created has only a UUID.
         raise IntegrationServiceError("no_legacy_id", f"Integration {body.get('reference')} has no int id")
     kind, external_id, config = body["kind"], body.get("integration_id"), dict(body.get("config") or {})
-    return FrozenIntegrationRecord(
+    return ServiceIntegrationRecord(
         id=legacy_id,
         reference=str(body["reference"]),
         team_id=int(body["team_id"]),
@@ -314,6 +222,7 @@ def _to_record(body: Mapping[str, Any], secrets: Mapping[str, Any]) -> FrozenInt
         created_by_id=body.get("created_by_id"),
         auth_type=str(body["auth_type"]),
         display_name=_display_name(kind, external_id, config),
+        source_version=_source_version(body),
     )
 
 
@@ -365,6 +274,14 @@ def _scope_kinds(scope: RowScope) -> builtins.list[str] | None:
     return None if scope.kinds is None else sorted({kind.kind for kind in scope.kinds})
 
 
+def _filter_teams(row_filter: RowFilter) -> frozenset[int] | None:
+    if row_filter.team_id is not None:
+        return frozenset({row_filter.team_id})
+    if row_filter.team_ids is not None:
+        return frozenset(row_filter.team_ids)
+    return None
+
+
 class ServiceBackend:
     """The rows in the credentials service. Safe to share between threads."""
 
@@ -374,11 +291,38 @@ class ServiceBackend:
         session: requests.Session | None = None,
         caller: CredentialsCaller = CredentialsCaller.INTEGRATIONS,
         clock: Callable[[], float] = time.time,
+        timeout_seconds: float = REQUEST_TIMEOUT_SECONDS,
+        attempts: int = REQUEST_ATTEMPTS,
+        cache_resolved: bool = True,
+        claim_scope_kinds: bool = False,
+        max_rows: int | None = None,
     ) -> None:
-        self._session = session or internal_requests
-        self._caller = caller
+        self._transport = ServiceTransport(
+            session=session, caller=caller, timeout_seconds=timeout_seconds, attempts=attempts
+        )
         # Only the cache reads `clock`. Tokens always use the real time.
         self._cache = _ResolveCache(clock)
+        # False keeps no decrypted secret in memory after a read, and every read sees the current row.
+        self._cache_resolved = cache_resolved
+        # True names the kinds of the scope in every resolve token, so the service refuses, before it
+        # decrypts anything, a request that reaches a row of another kind. The whole request fails.
+        self._claim_scope_kinds = claim_scope_kinds
+        # A `list` that matches more rows raises before it resolves any secret.
+        self._max_rows = max_rows
+
+    @staticmethod
+    def unreturned_secrets(record: IntegrationRecord) -> UnreturnedSecrets | None:
+        """Why the record holds no secrets, or None when it holds the secrets that the service returned.
+
+        Returned secrets never hold the keys that `resolve` hides: `refresh_token`, and `client_secret`
+        of an OAuth row. See `exposedCredentials` in services/credentials-service/src/integrations/record.ts.
+        """
+        secrets = record.sensitive_config
+        if isinstance(secrets, _WithheldSecrets):
+            return UnreturnedSecrets.WITHHELD
+        if isinstance(secrets, _UnreadableSecrets) or not isinstance(secrets, Mapping):
+            return UnreturnedSecrets.UNREADABLE
+        return None
 
     # Transport
 
@@ -391,92 +335,27 @@ class ServiceBackend:
         refs: Iterable[str] | None = None,
         user_id: int | None = None,
     ) -> Callable[[], str]:
-        ops = builtins.list(_ops_for(operation))
-        # Each token has one owner. Only a cross-team token has none.
-        if (team_id is None) != _CROSS_TEAM_OPS.issuperset(ops):
-            raise ValueError(f"Operation {operation!r} and team_id={team_id!r} do not match")
-        kind_claim = None if kinds is None else sorted(set(kinds))
-        ref_claim = None if refs is None else sorted(set(refs))
+        return self._transport.token(operation, team_id=team_id, kinds=kinds, refs=refs, user_id=user_id)
 
-        def mint() -> str:
-            if not settings.CREDENTIALS_SERVICE_URL or not settings.CREDENTIALS_SERVICE_INTEGRATIONS_SIGNING_KEY_PATH:
-                raise IntegrationServiceError(
-                    "unconfigured",
-                    "Set CREDENTIALS_SERVICE_URL and CREDENTIALS_SERVICE_INTEGRATIONS_SIGNING_KEY_PATH",
-                )
-            signing_key = _load_signing_key(settings.CREDENTIALS_SERVICE_INTEGRATIONS_SIGNING_KEY_PATH)
-            issued_at = int(time.time())
-            claims: dict[str, Any] = {
-                "aud": PosthogJwtAudience.CREDENTIALS_SERVICE_INTEGRATIONS.value,
-                "iat": issued_at,
-                "exp": issued_at + TOKEN_LIFETIME_SECONDS,
-                # The service accepts each jti once.
-                "jti": uuid.uuid4().hex,
-                "ops": ops,
-                "caller": str(self._caller),
-            }
-            if team_id is not None:
-                claims["owner"] = {"type": "team", "id": team_id}
-            if kind_claim is not None:
-                claims["kinds"] = kind_claim
-            if ref_claim is not None:
-                claims["refs"] = ref_claim
-            if user_id is not None:
-                claims["user_id"] = user_id
-            return jwt.encode(claims, signing_key, algorithm=TOKEN_ALGORITHM)
-
-        return mint
-
-    def _request(
-        self,
-        method: str,
-        path: str,
-        token: Callable[[], str],
-        *,
-        params: Mapping[str, Any] | None = None,
-        body: Mapping[str, Any] | None = None,
-        headers: Mapping[str, str] | None = None,
-        not_found_ok_on_retry: bool = False,
-    ) -> requests.Response | None:
-        url = f"{settings.CREDENTIALS_SERVICE_URL.rstrip('/')}{INTEGRATIONS_PATH}{path}"
-        for attempt in range(1, REQUEST_ATTEMPTS + 1):
-            # A new token for each attempt: the service may have used the jti of the first one.
-            request_headers = {"Authorization": f"Bearer {token()}", **(headers or {})}
-            try:
-                response = self._session.request(
-                    method, url, params=params, json=body, headers=request_headers, timeout=REQUEST_TIMEOUT_SECONDS
-                )
-            except requests.ConnectionError as error:
-                if attempt < REQUEST_ATTEMPTS:
-                    continue
-                raise IntegrationServiceUnavailable(
-                    "unreachable", f"{method} {path}: {type(error).__name__}"
-                ) from error
-            except requests.RequestException as error:
-                raise IntegrationServiceUnavailable(
-                    "unreachable", f"{method} {path}: {type(error).__name__}"
-                ) from error
-            if response.status_code < 400:
-                return response
-            # The first attempt may have deleted the row before the connection dropped.
-            if not_found_ok_on_retry and attempt > 1 and response.status_code == 404:
-                return None
-            _raise_for_error(response)
-        raise AssertionError("unreachable")
+    def _request(self, method: str, path: str, token: Callable[[], str], **kwargs: Any) -> requests.Response | None:
+        return self._transport.request(method, path, token, **kwargs)
 
     def _json(self, method: str, path: str, token: Callable[[], str], **kwargs: Any) -> Any:
-        response = self._request(method, path, token, **kwargs)
-        try:
-            return response.json() if response is not None else None
-        except ValueError as error:
-            raise IntegrationServiceUnavailable("bad_response", f"{method} {path} did not answer JSON") from error
+        return self._transport.json(method, path, token, **kwargs)
 
     # Secrets
 
     def _resolve(
-        self, operation: str, team_id: int, refs: Iterable[str], *, use_cache: bool = True
+        self,
+        operation: str,
+        team_id: int,
+        refs: Iterable[str],
+        *,
+        use_cache: bool = True,
+        kinds: Iterable[str] | None = None,
     ) -> dict[str, _Resolved]:
         """The rows of the team with these refs, and their secrets. A ref with no row is missing."""
+        use_cache = use_cache and self._cache_resolved
         found: dict[str, _Resolved] = {}
         wanted: builtins.list[str] = []
         for ref in dict.fromkeys(refs):
@@ -487,7 +366,7 @@ class ServiceBackend:
                 wanted.append(ref)
         for chunk in _chunks(wanted, MAX_REFS_PER_REQUEST):
             generation = self._cache.generation()
-            token = self._token(operation, team_id=team_id, refs=chunk)
+            token = self._token(operation, team_id=team_id, refs=chunk, kinds=kinds)
             answer = self._json("POST", "/resolve", token, body={"refs": builtins.list(chunk)})
             resolved = {
                 ref: _Resolved(
@@ -501,8 +380,9 @@ class ServiceBackend:
                 rows = self._json("POST", "/batch-get", token, body={"refs": unreadable})
                 for ref, record in (rows.get("records") or {}).items():
                     resolved[ref] = _Resolved(record=record, credentials=None, expires_at=None)
-            for ref, item in resolved.items():
-                self._cache.put(team_id, ref, item, generation)
+            if self._cache_resolved:
+                for ref, item in resolved.items():
+                    self._cache.put(team_id, ref, item, generation)
             found.update(resolved)
         return found
 
@@ -510,15 +390,27 @@ class ServiceBackend:
     def _secrets(resolved: _Resolved) -> Mapping[str, Any]:
         return _UnreadableSecrets() if resolved.credentials is None else dict(resolved.credentials)
 
-    def _with_secrets(self, rows: Iterable[Mapping[str, Any]]) -> builtins.list[IntegrationRecord]:
+    def _claimed_kinds(self, scope: RowScope) -> builtins.list[str] | None:
+        return _scope_kinds(scope) if self._claim_scope_kinds else None
+
+    def _with_secrets(
+        self, rows: Iterable[Mapping[str, Any]], scope: RowScope, *, team_ids: Collection[int] | None = None
+    ) -> builtins.list[IntegrationRecord]:
+        """The records of the rows, with their secrets. `team_ids` names the teams that the read asked for."""
         rows = builtins.list(rows)
         refs_by_team: dict[int, builtins.list[str]] = {}
         for row in rows:
-            refs_by_team.setdefault(int(row["team_id"]), []).append(str(row["reference"]))
+            row_team_id = int(row["team_id"])
+            # The token of the next request names the team of the row, so a row of a team that the read
+            # did not ask for must not reach it.
+            if team_ids is not None and row_team_id not in team_ids:
+                raise IntegrationServiceError("validation", "The service returned a row of another team")
+            refs_by_team.setdefault(row_team_id, []).append(str(row["reference"]))
+        kinds = self._claimed_kinds(scope)
         resolved = {
             (team_id, ref): item
             for team_id, refs in refs_by_team.items()
-            for ref, item in self._resolve("resolve", team_id, refs).items()
+            for ref, item in self._resolve("resolve", team_id, refs, kinds=kinds).items()
         }
         # A cached resolve older than the listed row holds old secrets. Read those rows again, and build
         # each record from the resolve answer, so its metadata and secrets come from one version.
@@ -528,7 +420,7 @@ class ServiceBackend:
             if key in resolved and resolved[key].record.get("version") != row.get("version"):
                 stale_by_team.setdefault(key[0], []).append(key[1])
         for team_id, refs in stale_by_team.items():
-            fresh = self._resolve("resolve", team_id, refs, use_cache=False)
+            fresh = self._resolve("resolve", team_id, refs, use_cache=False, kinds=kinds)
             for ref in refs:
                 resolved.pop((team_id, ref), None)
             resolved.update({(team_id, ref): item for ref, item in fresh.items()})
@@ -655,7 +547,11 @@ class ServiceBackend:
 
     def get(self, scope: RowScope, *, team_id: int, id: int) -> IntegrationRecord:
         legacy_id = _lookup_id(id)
-        resolved = None if legacy_id is None else self._resolve("get", team_id, [str(legacy_id)]).get(str(legacy_id))
+        resolved = (
+            None
+            if legacy_id is None
+            else self._resolve("get", team_id, [str(legacy_id)], kinds=self._claimed_kinds(scope)).get(str(legacy_id))
+        )
         if resolved is None or not _in_scope(scope, resolved.record):
             raise IntegrationNotFound(f"No integration {id!r} in {scope!r} for team {team_id}")
         return _to_record(resolved.record, self._secrets(resolved))
@@ -665,19 +561,25 @@ class ServiceBackend:
         refs = [str(legacy_id) for legacy_id in (int(id) for id in ids) if legacy_id >= 0]
         records = (
             _to_record(item.record, self._secrets(item))
-            for item in self._resolve("get_many", team_id, refs).values()
+            for item in self._resolve("get_many", team_id, refs, kinds=self._claimed_kinds(scope)).values()
             if _in_scope(scope, item.record)
         )
         return {record.id: record for record in records}
 
     def find(self, scope: RowScope, row_filter: RowFilter) -> IntegrationRecord | None:
-        records = self._with_secrets(self._select("find", scope, row_filter, limit=1))
+        records = self._with_secrets(
+            self._select("find", scope, row_filter, limit=1), scope, team_ids=_filter_teams(row_filter)
+        )
         return records[0] if records else None
 
     def list(
         self, scope: RowScope, row_filter: RowFilter, *, newest_first: bool = False
     ) -> builtins.list[IntegrationRecord]:
-        return self._with_secrets(self._select("list", scope, row_filter, newest_first=newest_first))
+        limit = None if self._max_rows is None else self._max_rows + 1
+        rows = self._select("list", scope, row_filter, newest_first=newest_first, limit=limit)
+        if self._max_rows is not None and len(rows) > self._max_rows:
+            raise IntegrationServiceError("too_many_rows", f"The list matches more than {self._max_rows} rows")
+        return self._with_secrets(rows, scope, team_ids=_filter_teams(row_filter))
 
     def exists(self, scope: RowScope, row_filter: RowFilter) -> bool:
         return bool(self._select("exists", scope, row_filter, limit=1))
@@ -692,7 +594,7 @@ class ServiceBackend:
             if legacy_id is None
             else [row for row in self._by_external_id_pages(scope, external_id) if row.get("legacy_id") == legacy_id]
         )
-        records = self._with_secrets(rows)
+        records = self._with_secrets(rows, scope)
         if not records:
             raise IntegrationNotFound(f"No integration {id!r} with external id {external_id!r} in {scope!r}")
         return records[0]

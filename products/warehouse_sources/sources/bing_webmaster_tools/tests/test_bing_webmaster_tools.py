@@ -10,7 +10,9 @@ import requests
 from products.warehouse_sources.sources.bing_webmaster_tools import bing_webmaster_tools
 from products.warehouse_sources.sources.bing_webmaster_tools._config import BingWebmasterToolsSourceConfig
 from products.warehouse_sources.sources.bing_webmaster_tools.bing_webmaster_tools import (
+    NON_JSON_BODY_EXCERPT_CHARS,
     BingWebmasterToolsError,
+    BingWebmasterToolsNonJSONError,
     _request,
     _stats_row,
     parse_site_urls,
@@ -21,7 +23,12 @@ from products.warehouse_sources.sources.bing_webmaster_tools.bing_webmaster_tool
 from products.warehouse_sources.sources.bing_webmaster_tools.settings import BASE_URL
 from products.warehouse_sources.sources.bing_webmaster_tools.source import BingWebmasterToolsSource
 from products.warehouse_sources.sources.sdk import RetryableHTTPError, max_retry_after_seconds
-from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, SourceDriver, scripted_network
+from products.warehouse_sources.sources.sdk.testing import (
+    ScriptedResponse,
+    SourceDriver,
+    error_message_matches,
+    scripted_network,
+)
 
 _SITES = [
     {
@@ -497,6 +504,169 @@ class TestGetRows:
             {"count": 14, "url": "https://example.com/a", "site_url": "https://example.com/"},
             {"count": 14, "url": "https://example.com/b", "site_url": "https://example.com/"},
         ]
+
+    def test_url_links_fan_out_over_the_most_linked_pages(self):
+        def link_counts_page(counts: dict[str, int]) -> ScriptedResponse:
+            links = [
+                {"__type": "LinkCount:#Microsoft.Bing.Webmaster.Api", "Count": c, "Url": u} for u, c in counts.items()
+            ]
+            return ScriptedResponse(json={"d": {"Links": links, "TotalPages": 2}})
+
+        def link_details_page(details: list[dict[str, Any]]) -> ScriptedResponse:
+            items = [{"__type": "LinkDetail:#Microsoft.Bing.Webmaster.Api", **detail} for detail in details]
+            return ScriptedResponse(
+                json={"d": {"__type": "LinkDetails:#Microsoft.Bing.Webmaster.Api", "Details": items, "TotalPages": 3}}
+            )
+
+        with (
+            mock.patch.object(bing_webmaster_tools, "MAX_URL_LINKS_PAGES", 1),
+            mock.patch.object(bing_webmaster_tools, "MAX_URL_LINKS_RESULT_PAGES", 2),
+        ):
+            result = self._driver().run(
+                "url_links",
+                [
+                    ScriptedResponse(json={"d": _SITES}),
+                    link_counts_page({"https://example.com/quiet": 3}),
+                    link_counts_page({"https://example.com/popular": 9}),
+                    link_details_page(
+                        [
+                            {"AnchorText": "docs", "Url": "https://referrer.example.org/a"},
+                            {"AnchorText": None, "Url": "https://referrer.example.org/b"},
+                        ]
+                    ),
+                    # Bing can list the same referring link again on a later page of results.
+                    link_details_page([{"AnchorText": "docs", "Url": "https://referrer.example.org/a"}]),
+                ],
+            )
+
+        assert result.raised is None
+        url_links_requests = result.requests[3:]
+        assert [(r.param("link"), r.param("page")) for r in url_links_requests] == [
+            ('"https://example.com/popular"', "0"),
+            ('"https://example.com/popular"', "1"),
+        ]
+        assert result.rows == [
+            {
+                "page": "https://example.com/popular",
+                "url": "https://referrer.example.org/a",
+                "anchor_text": "docs",
+                "site_url": "https://example.com/",
+            },
+            {
+                "page": "https://example.com/popular",
+                "url": "https://referrer.example.org/b",
+                "anchor_text": "",
+                "site_url": "https://example.com/",
+            },
+        ]
+
+    def test_url_links_skip_a_page_bing_rejects(self):
+        link_counts = {
+            "Links": [
+                {"Count": 5, "Url": "https://example.com/a"},
+                {"Count": 4, "Url": "https://example.com/b"},
+            ],
+            "TotalPages": 1,
+        }
+        result = self._driver().run(
+            "url_links",
+            [
+                ScriptedResponse(json={"d": _SITES}),
+                ScriptedResponse(json={"d": link_counts}),
+                ScriptedResponse(status=400, json={"ErrorCode": 38, "Message": "ERROR!!! InvalidUrl"}),
+                ScriptedResponse(
+                    json={"d": {"Details": [{"AnchorText": "b", "Url": "https://ref.example.org/"}], "TotalPages": 1}}
+                ),
+            ],
+        )
+
+        assert result.raised is None
+        assert [(row["page"], row["url"]) for row in result.rows] == [
+            ("https://example.com/b", "https://ref.example.org/")
+        ]
+
+    @pytest.mark.parametrize(
+        "result_pages",
+        [
+            # An empty body that every retry gets again is not a rejected URL. A skip would delete the
+            # page's links on this full refresh.
+            [ScriptedResponse(status=200, body=b"")] * 5,
+            # Bing already served the page, so a bad later result page must not cut its links short.
+            [
+                ScriptedResponse(
+                    json={"d": {"Details": [{"AnchorText": "a", "Url": "https://ref.example.org/"}], "TotalPages": 2}}
+                ),
+                *[ScriptedResponse(status=200, body=b"")] * 5,
+            ],
+        ],
+    )
+    def test_url_links_failure_that_is_not_a_rejected_url_fails_the_sync(self, result_pages):
+        result = self._driver().run(
+            "url_links",
+            [
+                ScriptedResponse(json={"d": _SITES}),
+                ScriptedResponse(
+                    json={"d": {"Links": [{"Count": 5, "Url": "https://example.com/a"}], "TotalPages": 1}}
+                ),
+                *result_pages,
+            ],
+        )
+
+        assert isinstance(result.raised, BingWebmasterToolsError)
+
+    @pytest.mark.parametrize(
+        "non_json_reply",
+        [
+            pytest.param(ScriptedResponse(status=200, body=b""), id="empty"),
+            pytest.param(ScriptedResponse(status=200, body=b"<html><body>Error</body></html>"), id="html"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        "endpoint, script, retried_path",
+        [
+            # `None` marks where the non-JSON reply goes.
+            ("sites", [None, ScriptedResponse(json={"d": _SITES})], "GetUserSites"),
+            (
+                "query_stats",
+                [ScriptedResponse(json={"d": _SITES}), None, ScriptedResponse(json={"d": _QUERY_STATS})],
+                "GetQueryStats",
+            ),
+            (
+                "link_counts",
+                [
+                    ScriptedResponse(json={"d": _SITES}),
+                    None,
+                    ScriptedResponse(
+                        json={"d": {"Links": [{"Count": 5, "Url": "https://example.com/a"}], "TotalPages": 1}}
+                    ),
+                ],
+                "GetLinkCounts",
+            ),
+        ],
+    )
+    def test_site_level_call_retries_a_non_json_reply(self, non_json_reply, endpoint, script, retried_path):
+        replies = [non_json_reply if reply is None else reply for reply in script]
+
+        result = self._driver().run(endpoint, replies)
+
+        assert result.raised is None
+        assert result.rows
+        assert result.paths.count(f"/webmaster/api.svc/json/{retried_path}") == 2
+
+    def test_non_json_reply_that_never_clears_says_what_bing_sent(self):
+        body = "<html><body>Service unavailable for /GetQueryStats?apikey=key " + "x" * 500 + "</body></html>"
+        html = ScriptedResponse(status=200, body=body.encode())
+
+        result = self._driver().run("query_stats", [ScriptedResponse(json={"d": _SITES}), *[html] * 5])
+
+        excerpt = body[:NON_JSON_BODY_EXCERPT_CHARS].replace("apikey=key", "apikey=REDACTED")
+        assert isinstance(result.raised, BingWebmasterToolsNonJSONError)
+        assert str(result.raised) == (
+            "Bing Webmaster Tools GetQueryStats returned a non-JSON response "
+            f"(status 200, Content-Type application/json, body {excerpt!r})"
+        )
+        assert error_message_matches(str(result.raised), BingWebmasterToolsSource().get_retryable_errors())
+        assert not error_message_matches(str(result.raised), BingWebmasterToolsSource().get_non_retryable_errors())
 
     def test_crawl_issues_rows_skip_entries_without_url(self):
         issues = [

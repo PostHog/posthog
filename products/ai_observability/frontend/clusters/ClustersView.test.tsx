@@ -1,6 +1,6 @@
 import '@testing-library/jest-dom'
 
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 
@@ -47,6 +47,9 @@ describe('ClustersView', () => {
         try {
             await expectLogic(logic).toFinishAllListeners()
             render(<ClustersView />)
+            expect(screen.getByText('Traces')).toBeVisible()
+            expect(screen.getByText('Generations')).toBeVisible()
+            expect(screen.queryByText('Evaluations')).not.toBeInTheDocument()
             const toggle = await screen.findByLabelText('Clustering enabled')
             expect(toggle).toBeEnabled()
             fireEvent.click(toggle)
@@ -74,6 +77,7 @@ describe('ClustersView', () => {
 describe('cluster setup and jobs', () => {
     setupChartTests()
 
+    const jobId = '019cb7f3-a126-7809-bffc-7f13bffe1325'
     let query: jest.SpyInstance
     let config: { enabled: boolean; event_filters: []; created_at: string; updated_at: string }
 
@@ -83,7 +87,15 @@ describe('cluster setup and jobs', () => {
             get: {
                 '/api/projects/:teamId/llm_analytics/clustering_config/': () => config,
                 '/api/projects/:teamId/llm_analytics/clustering_jobs/': {
-                    results: [{ id: 1, name: 'All traces', analysis_level: 'trace', event_filters: [], enabled: true }],
+                    results: [
+                        {
+                            id: jobId,
+                            name: 'All traces',
+                            analysis_level: 'trace',
+                            event_filters: [],
+                            enabled: true,
+                        },
+                    ],
                 },
             },
             post: {
@@ -112,7 +124,7 @@ describe('cluster setup and jobs', () => {
     })
 
     it.each([
-        ['1', 'Original job name', 'All traces'],
+        [jobId, 'Original job name', 'All traces'],
         ['deleted-job', 'Archived traces', 'Archived traces'],
         [null, null, 'Unassigned run'],
     ])('identifies the run by its job (%s)', async (jobId, jobName, expectedName) => {
@@ -145,6 +157,10 @@ describe('cluster setup and jobs', () => {
             expect(await screen.findByText('All traces')).toBeVisible()
             fireEvent.click(screen.getByText('Add job'))
             expect(await screen.findByText('Create')).toBeVisible()
+            const editor = within(screen.getByRole('dialog'))
+            expect(editor.getByText('Traces')).toBeVisible()
+            expect(editor.getByText('Generations')).toBeVisible()
+            expect(editor.queryByText('Evaluations')).not.toBeInTheDocument()
         }
     )
 

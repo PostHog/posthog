@@ -443,6 +443,7 @@ export function LemonTable<T extends Record<string, any>, K extends BulkSelectio
                         }
                         disabledReason={disabledReason}
                         aria-label={bulkSelection.rowAriaLabel?.(record)}
+                        stopPropagation
                     />
                 )
             },

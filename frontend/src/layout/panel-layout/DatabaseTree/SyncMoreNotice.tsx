@@ -13,6 +13,7 @@ import { ProductIntentContext, ProductKey } from '~/queries/schema/schema-genera
 import { SourceIcon } from 'products/data_warehouse/frontend/shared/components/SourceIcon'
 
 import { panelLayoutLogic } from '../panelLayoutLogic'
+import { SyncMoreNoticeBody } from './SyncMoreNoticeBody'
 
 export const SyncMoreNotice = (): JSX.Element | null => {
     const { hasNonPosthogSources, syncMoreNoticeDismissed, databaseLoading } = useValues(queryDatabaseLogic)
@@ -24,7 +25,7 @@ export const SyncMoreNotice = (): JSX.Element | null => {
         return null
     }
 
-    return (
+    const noSourcesNotice = (
         <LemonBanner type="info" className="h-[265px] min-h-[auto] z-10">
             <div
                 data-attr="sql-editor-source-empty-state"
@@ -68,4 +69,7 @@ export const SyncMoreNotice = (): JSX.Element | null => {
             </div>
         </LemonBanner>
     )
+
+    // The body mounts its source check only when the notice would show, so projects with tables pay no request.
+    return <SyncMoreNoticeBody onDismiss={() => setSyncMoreNoticeDismissed(true)} noSourcesNotice={noSourcesNotice} />
 }

@@ -187,6 +187,12 @@
     @include rich-text-block-styles;
 }
 
+// The quill composer frame paints the surface and the corners, so the text area stays clear.
+.SupportEditor--quill .SupportEditor__content {
+    background-color: transparent;
+    border-radius: 0;
+}
+
 .SupportRichContentPreview {
     // Break long unbreakable strings (URLs, tokens) so a message can't grow wider than the ticket pane.
     overflow-wrap: anywhere;

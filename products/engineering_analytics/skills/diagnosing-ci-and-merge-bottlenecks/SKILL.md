@@ -1,5 +1,8 @@
 ---
 name: diagnosing-ci-and-merge-bottlenecks
+metadata:
+  audience: customer
+  feature_flag: engineering-analytics
 description: 'Diagnoses CI and pull request pipeline health for a GitHub repo with the engineering analytics MCP tools: pull-requests, workflow-health, pr-lifecycle, engineering-analytics-flaky-tests, engineering-analytics-team-ci-health, and the CI cost tools. Use when asked whether CI is getting faster or slower, which GitHub Actions workflow is slow or failing, how long PRs take from open to merge, which open PRs have failing or pending CI, where one pull request is stuck, what a failing test costs, which team owns the flakiest tests, or what CI costs for a PR or workflow. Triggers on "engineering analytics", "is CI getting slower", "slow workflow", "flaky CI", "time to merge", "cycle time", "PR throughput", "failing checks", "where is PR <n> stuck", "CI long pole", "CI cost". For a verdict on one CI failure use investigating-ci-failures. To save these numbers as insights use turning-engineering-analytics-into-insights.'
 ---
 
@@ -43,6 +46,7 @@ Passing only `source_id` reads the source's default repo, not the one you picked
 - Report the median and the p95 together. Never report a mean.
 - `ci` counts the latest run per workflow on the PR's current head SHA. Runs from earlier pushes are not in it.
 - A run's conclusion arrives by webhook and can lag. Report `ci.pending` as unsettled, not as a failure.
+- The webhook can also miss a run's final event. A run with no update for a day counts in `ci.inconclusive`, not `ci.pending`, because its outcome will not arrive.
 - Rows include bots and drafts. Exclude `author.is_bot` and `is_draft` for throughput and merge-time questions.
 - A page holds up to 1000 rows. While `truncated` is true, call again with `offset` increased by `limit`, and keep `date_to` fixed. `author` narrows the list to one handle.
 - No tool in this skill returns review or approval data. Do not infer review behavior from its absence.
@@ -54,10 +58,13 @@ Passing only `source_id` reads the source's default repo, not the one you picked
 - `p50_seconds` and `p95_seconds` cover successful runs only, because failed and cancelled runs end early.
 - Each of these three fields is null when the window has no qualifying runs. Check for null before you compare two windows.
 - `run_scope=pull_request` leaves out fork PRs, because their runs carry no PR attribution.
+- `run_scope=default_branch`, `branch=master` and `branch=main` leave out runs that a pull request event started, so a fork PR whose branch is named `master` never counts as default-branch CI. A run with no recorded event still counts.
 
 ### `pr-lifecycle`
 
 - Each workflow run adds its own `ci_started` and `ci_finished` pair, so a PR with many workflows has many interleaved pairs.
+- The CI events cover every push of the PR and its merge-queue gate runs. The events do not mark which runs are gate runs.
+- A fork PR has no CI events, because its runs carry no PR attribution.
 - Draft and ready transitions appear only when the source syncs the issue-events table, and only for a bounded recent window.
 - `metric_quality` is `partial` because the timeline has no review or comment events. A long gap after fast CI is probably review or idle time, and the data cannot split the two.
 

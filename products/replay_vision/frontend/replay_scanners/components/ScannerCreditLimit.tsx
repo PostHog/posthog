@@ -6,12 +6,13 @@ import { LemonField } from 'lib/lemon-ui/LemonField'
 import { LemonLabel } from 'lib/lemon-ui/LemonLabel'
 
 import { creditsToUsd, formatCredits } from '../../utils/credits'
+import { replayScannerLogic } from '../replayScannerLogic'
 import {
     CreditLimitUnit,
     creditsToObservations,
     observationsToCredits,
-    replayScannerLogic,
-} from '../replayScannerLogic'
+    scannerEstimateLogic,
+} from '../scannerEstimateLogic'
 import { MAX_CREDIT_LIMIT } from '../types'
 
 interface ScannerCreditLimitProps {
@@ -19,8 +20,10 @@ interface ScannerCreditLimitProps {
 }
 
 export function ScannerCreditLimit({ scannerId }: ScannerCreditLimitProps): JSX.Element {
-    const { creditLimitState, scanner } = useValues(replayScannerLogic({ id: scannerId }))
-    const { setScannerValues, setCreditLimitUnit } = useActions(replayScannerLogic({ id: scannerId }))
+    const { scanner } = useValues(replayScannerLogic({ id: scannerId }))
+    const { setScannerValues } = useActions(replayScannerLogic({ id: scannerId }))
+    const { creditLimitState } = useValues(scannerEstimateLogic({ id: scannerId }))
+    const { setCreditLimitUnit } = useActions(scannerEstimateLogic({ id: scannerId }))
     const {
         limit,
         unit,

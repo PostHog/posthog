@@ -1,5 +1,3 @@
-import { DateTime } from 'luxon'
-
 import { instrumented } from '~/common/tracing/tracing-utils'
 import { parseJSON } from '~/common/utils/json-parse'
 import { logger } from '~/common/utils/logger'
@@ -15,13 +13,16 @@ import type {
     MinimalAppMetric,
     MinimalLogEntry,
 } from '../types'
-import { createAddLogFunction, destinationE2eLagMsSummary } from '../utils'
+import { isEmailQueue } from '../types'
+import { createAddLogFunction, destinationE2eLagMsSummary, logEntry } from '../utils'
 import { resolveAwsSigV4Credentials, signAwsRequest } from '../utils/aws-sigv4'
 import {
     MAX_FETCH_RESPONSE_BYTES,
     cdpTrackedFetch,
     fetchErrorDetail,
+    getNextRetryTime,
     isFetchResponseRetriable,
+    parseRetryAfterMs,
 } from '../utils/cdp-fetch'
 import { resolveHmacSha256Secret, signHmacSha256Request } from '../utils/hmac-sha256-signature'
 import { createInvocationResult } from '../utils/invocation-utils'
@@ -41,6 +42,7 @@ import {
 import { EmailService } from './messaging/email.service'
 import { PushNotificationService } from './messaging/push-notification.service'
 import { RecipientTokensService, preferencesTokenSourceForInvocation } from './messaging/recipient-tokens.service'
+import { AdmissionStage, DEACTIVATED_RUN_CANCELED, OrganizationAdmission } from './organization-admission'
 import {
     SELF_LOOP_MAX_DEPTH,
     canCarrySelfLoopDepth,
@@ -78,6 +80,7 @@ export interface HogExecutorAsyncDependencies {
 export type HogExecutorExecuteAsyncOptions = HogExecutorExecuteOptions & {
     maxAsyncFunctions?: number
     maxFetchRetries?: number
+    admissionStage?: AdmissionStage
     // Set only by the editor's test panel ("Run test"), marking this invocation as a test send. Two
     // effects: emails run inline via EmailService instead of routing to the email queue (the test
     // endpoint executes in-process and never enqueues to cyclotron, so routing would leave the job
@@ -98,7 +101,8 @@ export class HogExecutorAsyncService {
     constructor(
         public readonly hogExecutor: HogExecutorService,
         private config: HogExecutorAsyncConfig,
-        private deps: HogExecutorAsyncDependencies
+        private deps: HogExecutorAsyncDependencies,
+        public organizationAdmission?: OrganizationAdmission
     ) {}
 
     @instrumented('hog-executor.executeWithAsyncFunctions')
@@ -106,6 +110,10 @@ export class HogExecutorAsyncService {
         invocation: CyclotronJobInvocationHogFunction,
         options?: HogExecutorExecuteAsyncOptions
     ): Promise<CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>> {
+        const canceled = this.organizationAdmission?.admit(invocation, options?.admissionStage).canceled
+        if (canceled) {
+            return canceled
+        }
         let asyncFunctionCount = 0
         const maxAsyncFunctions = options?.maxAsyncFunctions ?? 1
 
@@ -150,7 +158,7 @@ export class HogExecutorAsyncService {
                 // back to hogflow will be when overall execution time exceeds the
                 // budget, to avoid blocking the queue.
                 if (queueParamsType === 'fetch') {
-                    if (invocation.queue === 'email') {
+                    if (isEmailQueue(invocation.queue)) {
                         // Intermediate results clone away queueMetadata (createInvocationResult
                         // drops it unless the target queue is passed explicitly), so read the
                         // stash through the entry invocation too — it still carries the row's copy.
@@ -171,13 +179,13 @@ export class HogExecutorAsyncService {
                         nextInvocation,
                         options?.isTest ?? false
                     )
-                    if (invocation.queue === 'email' && !result.finished) {
+                    if (isEmailQueue(invocation.queue) && !result.finished) {
                         this.keepPushRetryInEmailQueueOrder(result, invocation)
                     }
                 } else if (queueParamsType === 'email') {
                     // Route to the email queue unless this is a test run: tests execute in-process and
                     // never enqueue, so routing would leave the job unworked.
-                    const routeToEmailQueue = invocation.queue !== 'email' && !options?.isTest
+                    const routeToEmailQueue = !isEmailQueue(invocation.queue) && !options?.isTest
                     if (routeToEmailQueue) {
                         // Stash the entry invocation's priority as the origin, not nextInvocation's:
                         // an earlier execute()/executeFetch() in this loop cloned the invocation and
@@ -189,12 +197,14 @@ export class HogExecutorAsyncService {
                         // through routeEmailToQueue's classification. Refresh the priority from
                         // the current action's metadata so a throttle retry re-queues under this
                         // send's class rather than the previous email action's.
-                        if (invocation.queue === 'email') {
+                        if (isEmailQueue(invocation.queue)) {
                             nextInvocation.queueMetadata = invocation.queueMetadata
                             nextInvocation.queuePriority = getEmailQueuePriority(nextInvocation.hogFunction.metadata)
                         }
                         // isTest is forwarded so a test send stays out of the email's engagement tracking.
-                        result = await this.deps.emailService.executeSendEmail(nextInvocation, options?.isTest ?? false)
+                        result =
+                            this.organizationAdmission?.canceledRun(nextInvocation) ??
+                            (await this.deps.emailService.executeSendEmail(nextInvocation, options?.isTest ?? false))
                     }
                 } else {
                     throw new Error(`Unknown queue type: ${queueParamsType}`)
@@ -240,13 +250,17 @@ export class HogExecutorAsyncService {
      */
     async execute(
         invocation: CyclotronJobInvocationHogFunction,
-        options: HogExecutorExecuteOptions = {},
+        options: HogExecutorExecuteAsyncOptions = {},
         previousResult: HogExecutorPreviousResult = {},
         // Callers outside executeWithAsyncFunctions' loop (e.g. the source-webhooks consumer)
         // run at most one async step per execute() call already, so a no-op budget is safe there.
         consumeInlineAsyncBudget: () => void = () => {}
     ): Promise<CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>> {
-        return this.hogExecutor.execute(
+        const admission = this.organizationAdmission?.admit(invocation, options.admissionStage)
+        if (admission?.canceled) {
+            return admission.canceled
+        }
+        const result = await this.hogExecutor.execute(
             invocation,
             {
                 ...options,
@@ -263,6 +277,11 @@ export class HogExecutorAsyncService {
                     ...options.functions,
                 },
                 onAsyncFunction: async ({ name, args, globals }, result) => {
+                    if (admission?.warehouseWritesOnly && name !== 'produceToWarehouseWebhooks') {
+                        Object.assign(result, { finished: true, canceled: true })
+                        result.logs.push(logEntry('info', DEACTIVATED_RUN_CANCELED))
+                        return
+                    }
                     const handler = getAsyncFunctionHandler(name)
                     if (!handler) {
                         throw new Error(`Unknown async function '${name}'`)
@@ -290,6 +309,10 @@ export class HogExecutorAsyncService {
             },
             previousResult
         )
+        if (admission?.warehouseWritesOnly) {
+            result.capturedPostHogEvents = []
+        }
+        return result
     }
 
     /**
@@ -557,6 +580,10 @@ export class HogExecutorAsyncService {
             fetchParams.body = sentBody
         }
 
+        const canceled = this.organizationAdmission?.canceledRun(invocation)
+        if (canceled) {
+            return canceled
+        }
         const { fetchError, fetchResponse, fetchDuration } = await cdpTrackedFetch({
             url: params.url,
             fetchParams,
@@ -584,12 +611,6 @@ export class HogExecutorAsyncService {
                 : undefined
             const isNonFailure = isNonFailureStatus(fetchResponse?.status, nonFailureConfig)
 
-            const backoffMs = Math.min(
-                this.config.fetchBackoffBaseMs * result.invocation.state.attempts +
-                    Math.floor(Math.random() * this.config.fetchBackoffBaseMs),
-                this.config.fetchBackoffMaxMs
-            )
-
             const canRetry = isFetchResponseRetriable(fetchResponse, fetchError)
             const maxRetries = options?.maxFetchRetries ?? this.config.fetchRetries
             // `canRetry` only says the failure class is retriable. On the last attempt it is still
@@ -615,7 +636,12 @@ export class HogExecutorAsyncService {
                 await fetchResponse?.dump()
                 result.invocation.queueParameters = params
                 result.invocation.queuePriority = invocation.queuePriority + 1
-                result.invocation.queueScheduledAt = DateTime.utc().plus({ milliseconds: backoffMs })
+                result.invocation.queueScheduledAt = getNextRetryTime(
+                    this.config.fetchBackoffBaseMs,
+                    this.config.fetchBackoffMaxMs,
+                    result.invocation.state.attempts,
+                    parseRetryAfterMs(fetchResponse)
+                )
 
                 return result
             } else if (!isNonFailure) {

@@ -45,9 +45,18 @@ import { ChannelType } from 'products/workflows/frontend/Channels/MessageChannel
 
 import type { AvailableSetupTaskIdsEnumApi } from '../../generated/core/api.schemas'
 import type { PreflightStatus, UserBasicType } from '../../types'
-import { ICONS, getIntegrationNameFromKind } from './utils'
+import {
+    ICONS,
+    type IntegrationStateMismatchDetails,
+    getIntegrationNameFromKind,
+    integrationDisconnectBlockedReason,
+} from './utils'
 
 const INTEGRATIONS_POLL_INTERVAL_MS = 30_000
+
+// The delete API refuses an integration while something listed here uses it.
+const IN_USE_DISCONNECT_DESCRIPTION =
+    "This can't be undone. You can't disconnect an integration while a data warehouse source or destination, an active workflow, an enabled data pipeline, or a batch export uses it. Move them to a different integration first."
 
 function toastApiError(e: unknown): void {
     const detail = e instanceof ApiError ? e.detail : null
@@ -81,6 +90,32 @@ function decodeOpaqueOAuthState(state: string | undefined): string | undefined {
         // as an expired state instead of throwing before it can redirect.
         return state
     }
+}
+
+// pinned: cookie name — `authorize` in posthog/api/integration.py sets one cookie per flow under the
+// same name, so parallel connects can't overwrite each other's token.
+const OAUTH_STATE_COOKIE_PREFIX = 'ph_oauth_state_'
+const OAUTH_STATE_COOKIE_KEY_LENGTH = 16
+// Flows started before the per-flow cookie shipped still carry the single shared cookie.
+const LEGACY_OAUTH_STATE_COOKIE = 'ph_oauth_state'
+
+function oauthStateCookieName(token: string): string {
+    return `${OAUTH_STATE_COOKIE_PREFIX}${token.slice(0, OAUTH_STATE_COOKIE_KEY_LENGTH)}`
+}
+
+function oauthStateMatches(token: string | undefined): boolean {
+    if (!token) {
+        return false
+    }
+    return getCookie(oauthStateCookieName(token)) === token || getCookie(LEGACY_OAUTH_STATE_COOKIE) === token
+}
+
+function clearOAuthStateCookie(token: string): void {
+    document.cookie = `${oauthStateCookieName(token)}=; max-age=0; path=/`
+}
+
+function hasOtherOAuthStateCookies(): boolean {
+    return document.cookie.split(';').some((cookie) => cookie.trim().startsWith(OAUTH_STATE_COOKIE_PREFIX))
 }
 
 // Search param the OAuth callback appends with the id of the integration it just created, so the
@@ -180,6 +215,13 @@ export interface integrationsLogicActions {
         kind: string
         missingScopes: string[]
     } // eventUsageLogic
+    reportIntegrationStateMismatch: (
+        kind: string,
+        details: IntegrationStateMismatchDetails
+    ) => {
+        details: IntegrationStateMismatchDetails
+        kind: string
+    } // eventUsageLogic
     markTaskAsCompleted: (taskIdOrIds: AvailableSetupTaskIdsEnumApi | AvailableSetupTaskIdsEnumApi[]) => {
         taskIdOrIds: AvailableSetupTaskIdsEnumApi | AvailableSetupTaskIdsEnumApi[]
     } // globalSetupLogic
@@ -211,6 +253,7 @@ export interface integrationsLogicActions {
             | 'apple-ads'
             | 'aws-redshift'
             | 'aws-s3'
+            | 'aws-warehouse-sources'
             | 'azure-blob'
             | 'bing-ads'
             | 'clickup'
@@ -223,6 +266,7 @@ export interface integrationsLogicActions {
             | 'firebase'
             | 'github'
             | 'gitlab'
+            | 'google-admob'
             | 'google-ads'
             | 'google-analytics'
             | 'google-calendar'
@@ -240,6 +284,7 @@ export interface integrationsLogicActions {
             | 'linkedin-ads'
             | 'meta-ads'
             | 'motherduck'
+            | 'notion'
             | 'pardot'
             | 'pinterest-ads'
             | 'postgresql'
@@ -384,6 +429,7 @@ export interface integrationsLogicActions {
             | 'apple-ads'
             | 'aws-redshift'
             | 'aws-s3'
+            | 'aws-warehouse-sources'
             | 'azure-blob'
             | 'bing-ads'
             | 'clickup'
@@ -396,6 +442,7 @@ export interface integrationsLogicActions {
             | 'firebase'
             | 'github'
             | 'gitlab'
+            | 'google-admob'
             | 'google-ads'
             | 'google-analytics'
             | 'google-calendar'
@@ -413,6 +460,7 @@ export interface integrationsLogicActions {
             | 'linkedin-ads'
             | 'meta-ads'
             | 'motherduck'
+            | 'notion'
             | 'pardot'
             | 'pinterest-ads'
             | 'postgresql'
@@ -452,6 +500,7 @@ export interface integrationsLogicActions {
             | 'apple-ads'
             | 'aws-redshift'
             | 'aws-s3'
+            | 'aws-warehouse-sources'
             | 'azure-blob'
             | 'bing-ads'
             | 'clickup'
@@ -464,6 +513,7 @@ export interface integrationsLogicActions {
             | 'firebase'
             | 'github'
             | 'gitlab'
+            | 'google-admob'
             | 'google-ads'
             | 'google-analytics'
             | 'google-calendar'
@@ -481,6 +531,7 @@ export interface integrationsLogicActions {
             | 'linkedin-ads'
             | 'meta-ads'
             | 'motherduck'
+            | 'notion'
             | 'pardot'
             | 'pinterest-ads'
             | 'postgresql'
@@ -505,6 +556,7 @@ export interface integrationsLogicActions {
             | 'apple-ads'
             | 'aws-redshift'
             | 'aws-s3'
+            | 'aws-warehouse-sources'
             | 'azure-blob'
             | 'bing-ads'
             | 'clickup'
@@ -517,6 +569,7 @@ export interface integrationsLogicActions {
             | 'firebase'
             | 'github'
             | 'gitlab'
+            | 'google-admob'
             | 'google-ads'
             | 'google-analytics'
             | 'google-calendar'
@@ -534,6 +587,7 @@ export interface integrationsLogicActions {
             | 'linkedin-ads'
             | 'meta-ads'
             | 'motherduck'
+            | 'notion'
             | 'pardot'
             | 'pinterest-ads'
             | 'postgresql'
@@ -634,7 +688,11 @@ export const integrationsLogic = kea<integrationsLogicType>([
             globalSetupLogic,
             ['markTaskAsCompleted'],
             eventUsageLogic,
-            ['reportIntegrationConnectRejected', 'reportIntegrationScopeShortfallShown'],
+            [
+                'reportIntegrationConnectRejected',
+                'reportIntegrationScopeShortfallShown',
+                'reportIntegrationStateMismatch',
+            ],
             teamLogic,
             ['loadCurrentTeamSuccess'],
         ],
@@ -844,6 +902,7 @@ export const integrationsLogic = kea<integrationsLogicType>([
                                 config: integration.config ?? {},
                                 created_by: integration.created_by
                                     ? {
+                                          type: integration.created_by.type,
                                           id: integration.created_by.id,
                                           uuid: integration.created_by.uuid,
                                           distinct_id: integration.created_by.distinct_id ?? '',
@@ -1163,11 +1222,15 @@ export const integrationsLogic = kea<integrationsLogicType>([
                 return
             }
 
-            // The CSRF state cookie only lives for a few minutes (see ph_oauth_state max_age). If the
+            // The CSRF state cookie only lives for a few minutes (OAUTH_STATE_COOKIE_MAX_AGE in integration.py). If the
             // authorization round-trip outlived it, or the browser dropped the cookie, the token won't
             // match. That's recoverable by simply retrying, so say so instead of surfacing the generic
             // "Something went wrong" that a thrown error would fall back to.
-            if (token !== getCookie('ph_oauth_state')) {
+            if (!oauthStateMatches(token)) {
+                actions.reportIntegrationStateMismatch(resolvedKind, {
+                    hasToken: !!token,
+                    otherFlowCookiePresent: hasOtherOAuthStateCookies(),
+                })
                 const url = new URL(replaceUrl, window.location.origin)
                 if (landsOnErrorAwarePage(url.pathname)) {
                     url.searchParams.set(INTEGRATION_ERROR_PARAM, OAUTH_STATE_EXPIRED)
@@ -1178,6 +1241,8 @@ export const integrationsLogic = kea<integrationsLogicType>([
                 }
                 return
             }
+
+            clearOAuthStateCookie(token)
 
             try {
                 if (source === 'mcp_store') {
@@ -1234,6 +1299,11 @@ export const integrationsLogic = kea<integrationsLogicType>([
             if (!integration) {
                 return
             }
+            const blockedReason = integrationDisconnectBlockedReason(integration)
+            if (blockedReason) {
+                lemonToast.info(blockedReason)
+                return
+            }
 
             const integrationName = getIntegrationNameFromKind(integration.kind)
             LemonDialog.open({
@@ -1244,7 +1314,7 @@ export const integrationsLogic = kea<integrationsLogicType>([
                               integration.config?.account?.name || integrationName,
                               !!integration.installation_shared
                           )
-                        : 'This cannot be undone. PostHog resources configured to use this integration will remain but will stop working.',
+                        : IN_USE_DISCONNECT_DESCRIPTION,
                 primaryButton: {
                     children: 'Disconnect',
                     status: 'danger',

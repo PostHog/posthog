@@ -1,7 +1,8 @@
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
-from urllib.parse import urlencode, urljoin, urlsplit
+from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 
 import requests
 from dateutil import parser as date_parser
@@ -13,8 +14,10 @@ from products.warehouse_sources.sources.sdk import (
     ResumableSourceManager,
     SourceResponse,
     flatten_jsonapi,
+    format_datetime,
     frozen,
     make_tracked_session,
+    parse_datetime_or_epoch,
     retry_with_deadline,
 )
 
@@ -36,23 +39,26 @@ USAGE_METRICS_MONTHS = 3
 # `/service-authorizations` is JSON:API and pages with `page[size]`, capped at 100.
 SERVICE_AUTHORIZATION_PAGE_SIZE = 100
 
-# Origin Inspector caps `limit` (timeseries per page) at 200.
-ORIGIN_INSPECTOR_PAGE_LIMIT = 200
+# Origin and Domain Inspector cap `limit` (timeseries per page) at 200.
+INSPECTOR_PAGE_LIMIT = 200
 
-# Both metrics families are read in whole days. Day buckets close around 2am the following day, and
+EVENTS_PAGE_SIZE = 100
+
+# Fastly does not say how it orders events in the same second, so paging through one busy second can
+# skip some. The walk reads such a second again until it has seen `meta.record_count` distinct ids.
+EVENTS_TIED_SECOND_PASSES = 3
+
+# The inspector metrics families are read in whole days. Day buckets close around 2am the following day, and
 # a day is the coarsest bucket, so it keeps the row count proportionate to a warehouse table.
 METRICS_DOWNSAMPLE = "day"
-
-# Origin Inspector groups its timeseries by origin host, which is the breakdown the table is for.
-ORIGIN_INSPECTOR_GROUP_BY = "host"
 
 # Length in seconds of each bucket Fastly's metrics APIs report, by downsample name.
 BUCKET_SECONDS: dict[str, int] = {"minute": 60, "hour": 60 * 60, "day": 24 * 60 * 60}
 
-# A service without the Origin Inspector upgrade cannot serve its origin metrics. Fastly's docs do
-# not pin down which status that is, so treat both refusals as "not enabled here" and move on rather
-# than failing every other service's rows with it.
-ORIGIN_INSPECTOR_UNAVAILABLE_STATUSES = frozenset({403, 404})
+# A service without the Origin or Domain Inspector upgrade cannot serve those metrics. Fastly's docs
+# do not pin down which status that is, so treat both refusals as "not enabled here" and move on
+# rather than failing every other service's rows with it.
+INSPECTOR_UNAVAILABLE_STATUSES = frozenset({403, 404})
 
 # AI Runtime Control aggregates usage by `daily` or `hourly`; a day matches the other metrics tables.
 AI_USAGE_METRICS_GRANULARITY = "daily"
@@ -97,11 +103,13 @@ class FastlyResumeConfig:
     # only continues the request that produced it, and the usage metrics window moves with the month.
     cursor: str | None = None
     cursor_request: str | None = None
+    # `/events` only: ids already yielded in the second `next_url` starts at, which it reads again.
+    seen_ids: list[str] | None = None
 
 
 @frozen
 class _BucketTimeline:
-    """The time grid an Origin Inspector page's `values` array is indexed against."""
+    """The time grid an inspector page's `values` array is indexed against."""
 
     first_start_time: int
     bucket_seconds: int
@@ -307,7 +315,7 @@ def _next_body_link(payload: dict[str, Any]) -> str | None:
 
 
 def _bucket_timeline(meta: dict[str, Any]) -> _BucketTimeline | None:
-    """Resolve the bucket grid an Origin Inspector page reports against.
+    """Resolve the bucket grid an Origin or Domain Inspector page reports against.
 
     The API returns one `values` entry per time bucket but puts no timestamp on the entry, so the
     bucket a value belongs to is its index counted forward from `meta.start`."""
@@ -327,8 +335,8 @@ def _bucket_timeline(meta: dict[str, Any]) -> _BucketTimeline | None:
     return _BucketTimeline(first_start_time=int(parsed.timestamp()), bucket_seconds=bucket_seconds)
 
 
-def _flatten_origin_inspector(payload: dict[str, Any], service_id: str) -> list[dict[str, Any]]:
-    """Turn an Origin Inspector page into one row per (timeseries, time bucket)."""
+def _flatten_inspector(payload: dict[str, Any], service_id: str) -> list[dict[str, Any]]:
+    """Turn an Origin or Domain Inspector page into one row per (timeseries, time bucket)."""
     meta = payload.get("meta")
     timeline = _bucket_timeline(meta) if isinstance(meta, dict) else None
     if timeline is None:
@@ -460,6 +468,164 @@ def _get_json_api_rows(
         url = next_url
 
 
+def _event_second(row: dict[str, Any]) -> str | None:
+    moment = parse_datetime_or_epoch(row.get("created_at"))
+    return format_datetime(moment, "iso_z") if moment is not None else None
+
+
+@frozen
+class _EventsWindow:
+    """Where the next `/events` request starts: above a `created_at` bound, or inside one `tied`
+    second that is read whole by page number."""
+
+    lower: str | None = None
+    lower_op: str = "gte"
+    tied: str | None = None
+    page: int = 1
+    tied_pass: int = 0
+
+    def url(self, path: str) -> str:
+        params: dict[str, Any] = {"sort": "created_at", "page[size]": EVENTS_PAGE_SIZE}
+        if self.tied is not None:
+            params["filter[created_at][gte]"] = self.tied
+            params["filter[created_at][lte]"] = self.tied
+        elif self.lower is not None:
+            params[f"filter[created_at][{self.lower_op}]"] = self.lower
+        params["page[number]"] = self.page
+        return _build_url(f"{FASTLY_BASE_URL}{path}", params, safe="[]")
+
+    @classmethod
+    def from_url(cls, url: str) -> "_EventsWindow":
+        query = {key: values[0] for key, values in parse_qs(urlsplit(url).query).items() if values}
+        page_param = query.get("page[number]", "")
+        page = int(page_param) if page_param.isdigit() else 1
+        if "filter[created_at][lte]" in query:
+            return cls(tied=query["filter[created_at][lte]"], page=page)
+        if "filter[created_at][gt]" in query:
+            return cls(lower=query["filter[created_at][gt]"], lower_op="gt", page=page)
+        return cls(lower=query.get("filter[created_at][gte]"), page=page)
+
+
+def _event_ids(rows: list[dict[str, Any]]) -> set[str]:
+    return {str(row["id"]) for row in rows if row.get("id")}
+
+
+def _next_tied_window(
+    window: _EventsWindow, seen: set[str], has_next: bool, record_count: Any, logger: FilteringBoundLogger
+) -> tuple[_EventsWindow, set[str]]:
+    if has_next:
+        return replace(window, page=window.page + 1), seen
+    if isinstance(record_count, int) and len(seen) < record_count:
+        if window.tied_pass + 1 < EVENTS_TIED_SECOND_PASSES:
+            return replace(window, page=1, tied_pass=window.tied_pass + 1), seen
+        logger.warning(
+            f"Fastly: read {len(seen)} of {record_count} events at {window.tied} after {EVENTS_TIED_SECOND_PASSES} passes"
+        )
+    return _EventsWindow(lower=window.tied, lower_op="gt"), set()
+
+
+def _next_events_window(
+    window: _EventsWindow,
+    read: list[dict[str, Any]],
+    seen: set[str],
+    has_next: bool,
+    record_count: Any,
+    logger: FilteringBoundLogger,
+) -> tuple[_EventsWindow, set[str]] | None:
+    """The window after a page, and the ids already yielded in the second it starts at."""
+    if window.tied is not None:
+        return _next_tied_window(window, seen | _event_ids(read), has_next, record_count, logger)
+    if not has_next:
+        return None
+
+    seconds = [_event_second(row) for row in read]
+    newest = max((second for second in seconds if second), default=None)
+    if newest is None:
+        return replace(window, page=window.page + 1), seen
+    at_newest = _event_ids([row for row, second in zip(read, seconds) if second == newest])
+    same_second = window.lower_op == "gte" and newest == window.lower
+    if same_second:
+        at_newest |= seen
+    if same_second or len(at_newest) * 2 > EVENTS_PAGE_SIZE:
+        return _EventsWindow(tied=newest), at_newest
+    return _EventsWindow(lower=newest), at_newest
+
+
+def _get_events_rows(
+    session: requests.Session,
+    config: FastlyEndpointConfig,
+    headers: dict[str, str],
+    logger: FilteringBoundLogger,
+    resumable_source_manager: ResumableSourceManager[FastlyResumeConfig],
+    incremental_start: int | None,
+) -> Iterator[list[dict[str, Any]]]:
+    """Read the account event log oldest first, as a keyset walk on `created_at`.
+
+    `created_at` has second precision and one action can log several events in the same second, so
+    paging by number over that sort could skip a tied event at a page boundary. Each next request
+    starts at the newest second of the page before, with `gte`, and drops the events it already
+    yielded. When that second fills much of a page, the walk reads the whole second (`gte` and
+    `lte` on it) and then goes on with `gt`, so a busy second costs a few extra requests, not one
+    per page. `links.next` only says whether more events exist."""
+    resume = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
+    if resume is not None and resume.next_url:
+        url = _require_fastly_host(resume.next_url) or ""
+        window = _EventsWindow.from_url(url)
+        seen = set(resume.seen_ids or [])
+        logger.debug(f"Fastly: resuming {config.name} from URL: {url}")
+    else:
+        lower = format_datetime(incremental_start, "iso_z") if incremental_start is not None else None
+        window = _EventsWindow(lower=lower)
+        url = window.url(config.path)
+        seen = set()
+
+    while True:
+        payload = _fetch(session, url, headers, logger).json()
+        if not isinstance(payload, dict):
+            return
+
+        data = payload.get("data")
+        read = [flatten_jsonapi(item) for item in data if isinstance(item, dict)] if isinstance(data, list) else []
+        rows = [row for row in read if row.get("id") not in seen]
+        meta = payload.get("meta")
+        step = _next_events_window(
+            window,
+            read,
+            seen,
+            bool(read) and _next_body_link(payload) is not None,
+            meta.get("record_count") if isinstance(meta, dict) else None,
+            logger,
+        )
+        if step is None:
+            if rows:
+                yield rows
+            return
+
+        window, seen = step
+        url = window.url(config.path)
+        resumable_source_manager.save_state(FastlyResumeConfig(next_url=url, seen_ids=sorted(seen)))
+        if rows:
+            yield rows
+        else:
+            resumable_source_manager.safe_point()
+
+
+def _get_customer_users_rows(
+    session: requests.Session, config: FastlyEndpointConfig, headers: dict[str, str], logger: FilteringBoundLogger
+) -> Iterator[list[dict[str, Any]]]:
+    current_user = _fetch(session, f"{FASTLY_BASE_URL}/current_user", headers, logger).json()
+    customer_id = current_user.get("customer_id") if isinstance(current_user, dict) else None
+    if not isinstance(customer_id, str) or not customer_id:
+        logger.warning("Fastly: the current user has no customer id, skipping users")
+        return
+
+    response = _fetch(session, f"{FASTLY_BASE_URL}{config.path.format(customer_id=customer_id)}", headers, logger)
+    data = response.json()
+    rows = [row for row in data if isinstance(row, dict)] if isinstance(data, list) else []
+    if rows:
+        yield rows
+
+
 def _get_stats_rows(
     session: requests.Session,
     config: FastlyEndpointConfig,
@@ -489,7 +655,7 @@ def _get_stats_rows(
             yield rows
 
 
-def _get_origin_inspector_rows(
+def _get_inspector_rows(
     session: requests.Session,
     config: FastlyEndpointConfig,
     headers: dict[str, str],
@@ -497,11 +663,14 @@ def _get_origin_inspector_rows(
     resumable_source_manager: ResumableSourceManager[FastlyResumeConfig],
     incremental_start: int | None,
 ) -> Iterator[list[dict[str, Any]]]:
+    assert config.group_by is not None
     params: dict[str, Any] = {
         "downsample": METRICS_DOWNSAMPLE,
-        "group_by": ORIGIN_INSPECTOR_GROUP_BY,
-        "limit": ORIGIN_INSPECTOR_PAGE_LIMIT,
+        "group_by": config.group_by,
+        "limit": INSPECTOR_PAGE_LIMIT,
     }
+    if config.metrics:
+        params["metric"] = ",".join(config.metrics)
     if incremental_start is not None:
         params["start"] = incremental_start
 
@@ -513,20 +682,20 @@ def _get_origin_inspector_rows(
             page_params = {**params, "cursor": cursor} if cursor else params
             response = _fetch_optional(
                 session,
-                _build_url(url_base, page_params),
+                _build_url(url_base, page_params, safe=","),
                 headers,
                 logger,
-                ORIGIN_INSPECTOR_UNAVAILABLE_STATUSES,
+                INSPECTOR_UNAVAILABLE_STATUSES,
             )
             if response is None:
-                logger.debug(f"Fastly: service {service_id} cannot serve origin metrics, skipping")
+                logger.debug(f"Fastly: service {service_id} cannot serve {config.name}, skipping")
                 break
 
             payload = response.json()
             if not isinstance(payload, dict):
                 break
 
-            rows = _flatten_origin_inspector(payload, service_id)
+            rows = _flatten_inspector(payload, service_id)
             if rows:
                 yield rows
 
@@ -847,10 +1016,12 @@ def get_rows(
         yield from _get_json_api_rows(session, config, headers, logger, resumable_source_manager)
     elif config.kind == "stats_list":
         yield from _get_stats_rows(session, config, headers, logger, incremental_start)
-    elif config.kind == "origin_inspector":
-        yield from _get_origin_inspector_rows(
-            session, config, headers, logger, resumable_source_manager, incremental_start
-        )
+    elif config.kind == "events":
+        yield from _get_events_rows(session, config, headers, logger, resumable_source_manager, incremental_start)
+    elif config.kind == "customer_users":
+        yield from _get_customer_users_rows(session, config, headers, logger)
+    elif config.kind == "inspector":
+        yield from _get_inspector_rows(session, config, headers, logger, resumable_source_manager, incremental_start)
     elif config.kind == "ai_usage_metrics":
         yield from _get_ai_usage_metrics_rows(session, config, headers, logger, incremental_start)
     elif config.kind == "platform_metrics":
@@ -896,7 +1067,8 @@ def fastly_source(
         partition_format="week" if config.partition_key else None,
         partition_keys=[config.partition_key] if config.partition_key else None,
         # The metrics endpoints report buckets ascending within a service but walk the services one
-        # after another, so the table as a whole arrives unordered.
+        # after another, so the table as a whole arrives unordered. The event log walk reads each
+        # second again at a page boundary, so its order is not proven either.
         sort_mode=None if config.incremental_fields else "asc",
     )
 

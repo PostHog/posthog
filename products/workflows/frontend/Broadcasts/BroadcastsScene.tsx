@@ -7,7 +7,7 @@ import { Button } from '@posthog/quill'
 import { AccessControlAction } from 'lib/components/AccessControlAction'
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { LemonTabs } from 'lib/lemon-ui/LemonTabs'
-import { SceneExport } from 'scenes/sceneTypes'
+import { Scene, SceneExport } from 'scenes/sceneTypes'
 import { urls } from 'scenes/urls'
 
 import { SceneContent } from '~/layout/scenes/components/SceneContent'
@@ -27,8 +27,9 @@ import {
 } from '../messagingTabs'
 import { ImportFromAnotherToolButton } from '../OptOuts/ImportFromAnotherToolButton'
 import { ProviderImportModal } from '../OptOuts/ProviderImportModal'
+import { ProviderImportRunBanner } from '../OptOuts/ProviderImportRunBanner'
 import { SendCalendar } from '../SendCalendar/SendCalendar'
-import { SendCalendarTabLabel } from '../SendCalendar/SendCalendarTabLabel'
+import { useMessagingSurfaceArrival } from '../useMessagingSurfaceArrival'
 import { NewWorkflowModal } from '../Workflows/NewWorkflowModal'
 import { BroadcastAudienceSuggestions } from './audienceSuggestions/BroadcastAudienceSuggestions'
 import { BroadcastsFeaturePreview } from './BroadcastsFeaturePreview'
@@ -52,6 +53,7 @@ export function BroadcastsScene(): JSX.Element {
             : MESSAGING_NAV_TAB_KEYS.includes(lastSegment)
               ? lastSegment
               : 'broadcasts'
+    useMessagingSurfaceArrival(Scene.Broadcasts, currentTab)
 
     const broadcastsTab = {
         label: 'Broadcasts',
@@ -104,6 +106,7 @@ export function BroadcastsScene(): JSX.Element {
                     )
                 }
             />
+            <ProviderImportRunBanner entryPoint="broadcasts" />
             <EmailSuspensionBanner />
             <EngagementEventsBanner />
             <LemonTabs<'broadcasts' | 'calendar' | 'library' | 'messaging-setup'>
@@ -115,7 +118,7 @@ export function BroadcastsScene(): JSX.Element {
                 tabs={[
                     broadcastsTab,
                     {
-                        label: <SendCalendarTabLabel />,
+                        label: 'Calendar',
                         key: 'calendar',
                         link: urls.broadcasts('calendar'),
                         content: <SendCalendar />,

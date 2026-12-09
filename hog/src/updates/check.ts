@@ -8,6 +8,7 @@ import { parseJsonOrUndefined } from '@/core/json'
 import { hogFile } from '@/core/paths'
 import type { Runtime } from '@/core/runtime'
 
+import { type Channel, channelFor, readChannel } from './channel'
 import { detectInstallMethod, selfUpdates, upgradeAdvice, upgradeCommand, type InstallMethod } from './install-method'
 import { fetchManifest, type Manifest } from './manifest'
 import { NoticeList, type Notices } from './notices'
@@ -32,6 +33,8 @@ const LatestSchema = z.object({
 })
 
 const CacheSchema = z.object({
+    // A cache without a channel holds the stable manifest.
+    channel: z.enum(['stable', 'beta']).optional(),
     checkedAt: z.number(),
     latest: LatestSchema.optional(),
     failedAt: z.number().optional(),
@@ -60,8 +63,9 @@ async function saveCache(runtime: Runtime, cache: Cache): Promise<void> {
     } catch {}
 }
 
-async function writeCache(runtime: Runtime, manifest: Manifest): Promise<Cache> {
+async function writeCache(runtime: Runtime, manifest: Manifest, channel: Channel): Promise<Cache> {
     const cache: Cache = {
+        channel,
         checkedAt: runtime.now(),
         latest: {
             version: manifest.version,
@@ -79,7 +83,9 @@ async function latestRelease(
     runtime: Runtime,
     options: { maxAgeMs: number; timeoutMs: number; setup: boolean }
 ): Promise<Latest | undefined> {
-    const cache = await readCache(runtime)
+    const channel = await channelOf(runtime)
+    const read = await readCache(runtime)
+    const cache = (read?.channel ?? 'stable') === channel ? read : undefined
     if (cache?.latest && runtime.now() - cache.checkedAt < options.maxAgeMs) {
         return cache.latest
     }
@@ -87,12 +93,18 @@ async function latestRelease(
         return cache.latest
     }
     try {
-        return (await writeCache(runtime, await fetchManifest(runtime, { timeoutMs: options.timeoutMs }))).latest
+        const manifest = await fetchManifest(runtime, { channel, timeoutMs: options.timeoutMs })
+        return (await writeCache(runtime, manifest, channel)).latest
     } catch {
         if (options.setup) {
             return undefined
         }
-        await saveCache(runtime, { checkedAt: cache?.checkedAt ?? 0, latest: cache?.latest, failedAt: runtime.now() })
+        await saveCache(runtime, {
+            channel,
+            checkedAt: cache?.checkedAt ?? 0,
+            latest: cache?.latest,
+            failedAt: runtime.now(),
+        })
         return cache?.latest
     }
 }
@@ -100,6 +112,24 @@ async function latestRelease(
 const DAILY = { maxAgeMs: DAY_MS, timeoutMs: BACKGROUND_TIMEOUT_MS, setup: false }
 
 const dailyLookups = new WeakMap<Runtime, Promise<Latest | undefined>>()
+const channelLookups = new WeakMap<Runtime, Promise<Channel>>()
+
+export function channelOf(runtime: Runtime): Promise<Channel> {
+    let lookup = channelLookups.get(runtime)
+    if (!lookup) {
+        lookup = readChannel(runtime).then(async (chosen) =>
+            chosen === 'stable' ? chosen : channelFor(await detectInstallMethod(runtime), chosen)
+        )
+        channelLookups.set(runtime, lookup)
+    }
+    return lookup
+}
+
+// npm's beta tag stays on the last prerelease when a newer stable release comes out, so a package
+// manager on beta installs the exact version the manifest names.
+export function upgradeCommandFor(method: InstallMethod, channel: Channel, latest: string): string | undefined {
+    return channel === 'beta' && !selfUpdates(method) ? upgradeCommand(method, latest) : upgradeCommand(method)
+}
 
 // One lookup per run, so `hog auth status` and the notice share one request and one cache write.
 function dailyRelease(runtime: Runtime): Promise<Latest | undefined> {
@@ -111,12 +141,13 @@ function dailyRelease(runtime: Runtime): Promise<Latest | undefined> {
     return lookup
 }
 
-export async function rememberRelease(runtime: Runtime, manifest: Manifest): Promise<void> {
-    await writeCache(runtime, manifest)
+export async function rememberRelease(runtime: Runtime, manifest: Manifest, channel: Channel): Promise<void> {
+    await writeCache(runtime, manifest, channel)
 }
 
 export interface HogVersionInfo {
     version: string
+    channel: Channel
     latest: string | null
     updateAvailable: boolean
     command: string | null
@@ -128,9 +159,12 @@ async function versionInfo(
     method?: InstallMethod
 ): Promise<HogVersionInfo> {
     const updateAvailable = latest !== undefined && isNewer(latest.version, runtime.build.version)
-    const command = updateAvailable ? upgradeCommand(method ?? (await detectInstallMethod(runtime))) : undefined
+    const command = updateAvailable
+        ? upgradeCommandFor(method ?? (await detectInstallMethod(runtime)), await channelOf(runtime), latest.version)
+        : undefined
     return {
         version: runtime.build.version,
+        channel: await channelOf(runtime),
         latest: latest?.version ?? null,
         updateAvailable,
         command: command ?? null,
@@ -180,7 +214,12 @@ export async function requireLatestForSetup(runtime: Runtime, rerun: string, tls
             `Setup needs the latest hog, ${info.latest}, and this is ${info.version}.`,
             upgradeAdvice(method, rerun),
             undefined,
-            { version: info.version, latest: info.latest, command: info.command ?? upgradeCommand(method) ?? null }
+            {
+                version: info.version,
+                channel: info.channel,
+                latest: info.latest,
+                command: info.command ?? upgradeCommand(method) ?? null,
+            }
         )
     }
     return info
@@ -208,7 +247,7 @@ export class UpdateCheck {
 
         if (latest.minimumVersion && isNewer(latest.minimumVersion, current)) {
             const method = await detectInstallMethod(runtime)
-            const command = upgradeCommand(method)
+            const command = upgradeCommandFor(method, await channelOf(runtime), latest.version)
             const message = `hog ${current} has a known problem. Update to ${latest.version}.`
             const hint = command ? `Run \`${command}\`.` : upgradeAdvice(method, '<command>')
             runtime.writeStderr(
@@ -231,7 +270,7 @@ export class UpdateCheck {
         }
 
         const method = await detectInstallMethod(runtime)
-        const command = upgradeCommand(method)
+        const command = upgradeCommandFor(method, await channelOf(runtime), latest.version)
         if (!command || method.kind === 'npx') {
             return
         }

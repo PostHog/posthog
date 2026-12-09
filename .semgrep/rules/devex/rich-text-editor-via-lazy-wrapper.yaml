@@ -35,10 +35,11 @@ rules:
               - /frontend/src/lib/utils/parseMarkdownToTipTap.ts
               - /frontend/src/scenes/max/utils/markdownToTiptap.ts
               - /frontend/src/scenes/notebooks
-              - /frontend/src/scenes/product-tours/editor
               - /products/conversations/frontend/components/Editor
               - /products/conversations/frontend/components/Macros/MacroSuggestionExtension.tsx
               - /products/dashboards/frontend/components/ImageTile/imageTileMarkdown.ts
+              - /products/dashboards_v2/frontend/panels/markdown/MarkdownPanel.tsx
+              - /products/dashboards_v2/frontend/panels/markdown/markdownContent.ts
               - /products/data_catalog/frontend/components/MetricMarkdownEditor.tsx
               - /products/data_catalog/frontend/components/metricMarkdown.ts
               - /products/data_catalog/frontend/components/metricMarkdownSlashCommands.tsx

@@ -1,0 +1,8 @@
+{
+    "schemaVersion": 1,
+    "id": "ota-1160-20261203",
+    "kind": "ota",
+    "runtimeVersion": "1.16.0",
+    "previousRelease": "ota-1160-inbox-chat-20261201",
+    "notes": "- When Experiments is enabled, browse, search, and pin it in Views. Check results, manage experiments, or ask PostHog AI about one.\n- Switch projects across organizations from More or Settings. Search by project or organization, or choose a recent project.\n- On a report, edit and send a suggested action to the agent. Eligible pull requests offer **Get it merged**. Use the report menu for other suggestions, Reassign, Resolve, and Dismiss.\n- The Inbox uses the personalized **Recommended** order from web and desktop.\n- Inbox setup opens the **Self-driving** settings page.\n- Live shows traffic, recent events, and audience metrics together. Tap an event to see its properties.\n- Compare Web and Mobile traffic on the same Live chart.\n- Live refreshes stale data when you reopen the app.\n- Live fits the iPhone Duo cover display and keeps the title and logo visible.\n- Dashboards show when you can refresh again after a pull returns cached data.\n- The iPhone Duo sign-in form and Back chevron are centered.\n- Completed chats continue to show their run history."
+}

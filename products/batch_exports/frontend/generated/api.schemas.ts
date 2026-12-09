@@ -68,6 +68,8 @@ export const DatabricksDestinationConfigApiType = {
  * `DatabricksBatchExportInputs` in `products/batch_exports/backend/service.py`.
  */
 export interface DatabricksDestinationConfigApi {
+    /** Whether this export reads the new events table. Use it to try the new table on one export, such as a copy of a production export, before your other exports move. Setting it to false does not keep the export on the old table after all exports move. */
+    use_new_events_schema?: boolean
     /** Databricks SQL warehouse HTTP path. */
     http_path: string
     /** Unity Catalog name. */
@@ -125,6 +127,8 @@ export const AzureBlobDestinationConfigApiType = {
  * `AzureBlobBatchExportInputs` in `products/batch_exports/backend/service.py`.
  */
 export interface AzureBlobDestinationConfigApi {
+    /** Whether this export reads the new events table. Use it to try the new table on one export, such as a copy of a production export, before your other exports move. Setting it to false does not keep the export on the old table after all exports move. */
+    use_new_events_schema?: boolean
     /** Azure Blob Storage container name. */
     container_name: string
     /** Object key prefix applied to every exported file. */
@@ -167,6 +171,8 @@ export const BigQueryDestinationConfigApiType = {
  * `products/batch_exports/backend/service.py`.
  */
 export interface BigQueryDestinationConfigApi {
+    /** Whether this export reads the new events table. Use it to try the new table on one export, such as a copy of a production export, before your other exports move. Setting it to false does not keep the export on the old table after all exports move. */
+    use_new_events_schema?: boolean
     /** BigQuery dataset ID to write to. */
     dataset_id: string
     /** BigQuery table ID inside the dataset. */
@@ -190,6 +196,8 @@ export const PostgresDestinationConfigApiType = {
  * non-credential fields of `PostgresBatchExportInputs` in `products/batch_exports/backend/service.py`.
  */
 export interface PostgresDestinationConfigApi {
+    /** Whether this export reads the new events table. Use it to try the new table on one export, such as a copy of a production export, before your other exports move. Setting it to false does not keep the export on the old table after all exports move. */
+    use_new_events_schema?: boolean
     /** PostgreSQL database name to connect to. */
     database: string
     /** PostgreSQL schema name containing the destination table. */
@@ -215,6 +223,8 @@ export const AwsS3DestinationConfigApiType = {
  * `AwsS3BatchExportInputs` in `products/batch_exports/backend/service.py`.
  */
 export interface AwsS3DestinationConfigApi {
+    /** Whether this export reads the new events table. Use it to try the new table on one export, such as a copy of a production export, before your other exports move. Setting it to false does not keep the export on the old table after all exports move. */
+    use_new_events_schema?: boolean
     /** Name of the destination bucket. */
     bucket_name: string
     /** Region the bucket is in (e.g. 'us-east-1'). */
@@ -270,6 +280,8 @@ export const S3CompatibleDestinationConfigApiType = {
  * `products/batch_exports/backend/service.py`.
  */
 export interface S3CompatibleDestinationConfigApi {
+    /** Whether this export reads the new events table. Use it to try the new table on one export, such as a copy of a production export, before your other exports move. Setting it to false does not keep the export on the old table after all exports move. */
+    use_new_events_schema?: boolean
     /** Name of the destination bucket. */
     bucket_name: string
     /** Region the bucket is in (e.g. 'us-east-1'). */
@@ -316,6 +328,8 @@ export const SnowflakeDestinationConfigApiType = {
  * `products/batch_exports/backend/service.py`.
  */
 export interface SnowflakeDestinationConfigApi {
+    /** Whether this export reads the new events table. Use it to try the new table on one export, such as a copy of a production export, before your other exports move. Setting it to false does not keep the export on the old table after all exports move. */
+    use_new_events_schema?: boolean
     /** Snowflake database to write to. */
     database: string
     /** Snowflake compute warehouse to use. */
@@ -384,6 +398,8 @@ export const RedshiftDestinationConfigApiType = {
  * `products/batch_exports/backend/service.py`.
  */
 export interface RedshiftDestinationConfigApi {
+    /** Whether this export reads the new events table. Use it to try the new table on one export, such as a copy of a production export, before your other exports move. Setting it to false does not keep the export on the old table after all exports move. */
+    use_new_events_schema?: boolean
     /** Redshift database name to connect to. */
     database: string
     /** Redshift cluster or Serverless workgroup endpoint. Required when using an AWS Redshift integration; plain Redshift integrations store the host themselves. */
@@ -806,8 +822,12 @@ export interface HogQLQueryModifiersApi {
     /** If these are provided, the query will fail if these skip indexes are not used */
     forceClickhouseDataSkippingIndexes?: string[] | null
     formatCsvAllowDoubleQuotes?: boolean | null
+    /** On a query that filters on a bot classification (`$virt_is_bot`, `$virt_traffic_type` and the related fields and functions), set `ignore_data_skipping_indices` to the minmax indexes of the materialized event columns that the query never reads. ClickHouse otherwise builds a condition from the whole filter for each of them. The rows returned do not change. */
+    ignoreUnreadColumnSkipIndexes?: boolean | null
     inCohortVia?: InCohortViaApi | null
     inlineCohortCalculation?: InlineCohortCalculationApi | null
+    /** Print the other filters of an events read as an explicit `PREWHERE` when its WHERE filters on a bot classification (`$virt_is_bot`, `$virt_traffic_type` and the related fields and functions), so ClickHouse evaluates the classification after them and does not prepare it again for every part it reads. The rows returned do not change. A read that keeps only bots reads the columns it selects for every row the other filters keep. */
+    keepBotClassificationOutOfPrewhere?: boolean | null
     materializationMode?: MaterializationModeApi | null
     /** Reuse eligible bounded event aggregates within one query execution. When unset, the server may enable it via the cloud feature flag. */
     materializeRepeatedCTEs?: boolean | null

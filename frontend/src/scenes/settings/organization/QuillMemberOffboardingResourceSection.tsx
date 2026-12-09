@@ -2,7 +2,7 @@ import type { ColumnDef, RowSelectionState } from '@tanstack/react-table'
 import { useActions, useValues } from 'kea'
 import { useState } from 'react'
 
-import { IconBell, IconDashboard, IconGraph, IconLetter, IconLock, IconNotebook, IconRewindPlay } from '@posthog/icons'
+import { IconBell, IconLock } from '@posthog/icons'
 import {
     Button,
     DataTable,
@@ -16,30 +16,15 @@ import {
 } from '@posthog/quill'
 
 import { TZLabel } from 'lib/components/TZLabel'
-import { IconMicrosoftTeams, IconSlack } from 'lib/lemon-ui/icons'
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
 
 import type { MemberOffboardingResourceApi } from 'products/platform_features/frontend/generated/api.schemas'
 import { subscriptionDestination } from 'products/subscriptions/frontend/scenes/components/subscriptionDestination'
 
+import { DESTINATION_ICONS, RESOURCE_ICONS } from './memberOffboardingIcons'
 import { memberOffboardingLogic } from './memberOffboardingLogic'
 
 const PAGE_SIZE = 5
-
-const DESTINATION_ICONS: Record<string, JSX.Element> = {
-    email: <IconLetter />,
-    slack: <IconSlack />,
-    teams: <IconMicrosoftTeams />,
-}
-
-const RESOURCE_ICONS = {
-    dashboard: <IconDashboard />,
-    insight: <IconGraph />,
-    notebook: <IconNotebook />,
-    recording: <IconRewindPlay />,
-    subscription: <IconBell />,
-    alert: <IconBell />,
-}
 
 function ResourceKindIcon({ resource }: { resource: MemberOffboardingResourceApi }): JSX.Element {
     return (
@@ -248,7 +233,7 @@ export function QuillMemberOffboardingResourceSection({
                 onRowSelectionChange={setRowSelection}
                 rowSelectionLabel={(resource) => `Select ${resource.name}`}
                 rowSelectionDisabledReason={() => disabledReason ?? null}
-                pageSize={resources.length > PAGE_SIZE ? PAGE_SIZE : undefined}
+                pageSize={PAGE_SIZE}
             />
         </section>
     )

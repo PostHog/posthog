@@ -12,7 +12,7 @@ import { NodeKind, TracesQuery } from '~/queries/schema/schema-general'
 import * as earlyAccessFeatureApi from 'products/early_access_features/frontend/generated/api'
 import * as errorTrackingApi from 'products/error_tracking/frontend/generated/api'
 import * as personsApi from 'products/persons/frontend/generated/api'
-import * as replayApi from 'products/replay/frontend/generated/api'
+import * as replayApi from 'products/session_replay/frontend/generated/api'
 import * as surveysApi from 'products/surveys/frontend/generated/api'
 import * as workflowsApi from 'products/workflows/frontend/generated/api'
 

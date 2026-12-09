@@ -101,4 +101,25 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "nodes": "List of nodes allocated to this load zone, each with its size and public IP address.",
         },
     },
+    "test_run_metrics": {
+        "description": "Metadata of each metric recorded in a test run, one row per metric per test run.",
+        "docs_url": "https://grafana.com/docs/grafana-cloud/testing/k6/reference/cloud-rest-api/metrics/",
+        "columns": {
+            "id": "Unique identifier of the metric.",
+            "name": "Name of the metric, for example http_req_duration or vus.",
+            "type": "Metric type: counter, gauge, rate, or trend.",
+            "origin": "Origin of the metric, for example builtin for metrics that k6 records itself.",
+            "test_run_id": "ID of the load test run.",
+            "test_run_created": "Date and time when the test run was started.",
+        },
+    },
+    "test_run_labels": {
+        "description": "Label names present on the metric series of a test run, one row per label per test run.",
+        "docs_url": "https://grafana.com/docs/grafana-cloud/testing/k6/reference/cloud-rest-api/metrics/",
+        "columns": {
+            "test_run_id": "ID of the load test run.",
+            "test_run_created": "Date and time when the test run was started.",
+            "label": "Name of a label on the test run's metric series, for example url, status, or scenario.",
+        },
+    },
 }

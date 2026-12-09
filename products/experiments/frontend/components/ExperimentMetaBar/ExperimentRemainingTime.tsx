@@ -4,15 +4,15 @@ import { IconCheck, IconGear, IconHourglass, IconWarning } from '@posthog/icons'
 import { LemonButton, Tooltip } from '@posthog/lemon-ui'
 
 import { LemonProgressCircle } from 'lib/lemon-ui/LemonProgressCircle/LemonProgressCircle'
-import {
-    MINIMUM_DETECTABLE_EFFECT_MAX,
-    roundUpDetectableEffect,
-} from 'scenes/experiments/RunningTimeCalculator/calculations'
-import { runningTimeLogic } from 'scenes/experiments/RunningTimeCalculator/runningTimeLogic'
 
 import { Experiment } from '~/types'
 
 import { isLaunched } from 'products/experiments/frontend/experimentStatus'
+import {
+    MINIMUM_DETECTABLE_EFFECT_MAX,
+    roundUpDetectableEffect,
+} from 'products/experiments/frontend/modals/RunningTimeConfigModal/calculations'
+import { runningTimeLogic } from 'products/experiments/frontend/modals/RunningTimeConfigModal/runningTimeLogic'
 
 export function ExperimentRemainingTime({
     experiment,

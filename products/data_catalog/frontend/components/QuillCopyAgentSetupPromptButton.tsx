@@ -18,7 +18,7 @@ export function QuillCopyAgentSetupPromptButton({
         <Button
             variant="outline"
             size={size}
-            tooltip="Paste this prompt into Claude Code, Cursor, or any agent connected to the PostHog MCP server."
+            tooltip="Paste this prompt into Claude Code, Grok Build, or any agent connected to the PostHog MCP server."
             onClick={() => copyAgentSetupPrompt(source)}
             // pinned: data-attr values feed autocapture dashboards
             data-attr={`data-catalog-copy-setup-prompt-${source}`}

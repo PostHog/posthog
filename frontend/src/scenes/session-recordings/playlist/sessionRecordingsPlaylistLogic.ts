@@ -81,7 +81,6 @@ import { isNewReplayLayout } from './replayLayout'
 // `recordingsQueryConversions` module so they can be imported without pulling in this logic file.
 export { DEFAULT_RECORDING_FILTERS_ORDER_BY, convertUniversalFiltersToRecordingsQuery }
 import type { FeatureFlagsSet } from '../../../lib/logic/featureFlagLogic'
-import type { RecordingOrderDirection } from '../../../queries/schema/schema-general'
 import type { AutoplayDirection } from '../../../types'
 import type { HideViewedRecordingsOptions } from '../player/playerSettingsLogic'
 import type { SessionRecordingFilterType } from '../sessionRecordingEventUsageLogic'
@@ -570,6 +569,7 @@ export interface SessionRecordingPlaylistLogicProps {
     onlyPinned?: boolean
     type?: 'filters' | 'collection'
     filters?: RecordingUniversalFilters
+    filterSessionIdsByDate?: boolean
     /**
      * Makes the caller's `filters` prop the baseline of the filter bar: a reset returns to it, and
      * `totalFiltersCount` counts what the viewer added on top of it. Set it where those filters scope
@@ -908,24 +908,9 @@ export interface sessionRecordingsPlaylistLogicActions {
         errorObject?: any
     }
     loadSessionRecordingsSuccess: (
-        sessionRecordingsResponse: {
-            has_next: boolean
-            next_cursor: string | undefined
-            order:
-                | 'active_seconds'
-                | 'activity_score'
-                | 'click_count'
-                | 'console_error_count'
-                | 'duration'
-                | 'inactive_seconds'
-                | 'keypress_count'
-                | 'mouse_activity_count'
-                | 'recording_duration'
-                | 'recording_ttl'
-                | 'start_time'
-                | undefined
-            order_direction: RecordingOrderDirection | undefined
-            results: SessionRecordingType[]
+        sessionRecordingsResponse: RecordingsQueryResponse & {
+            order: RecordingsQuery['order']
+            order_direction: RecordingsQuery['order_direction']
         },
         payload?: {
             direction: 'newer' | 'older' | undefined
@@ -933,24 +918,9 @@ export interface sessionRecordingsPlaylistLogicActions {
             userModifiedFilters: Record<string, any> | undefined
         }
     ) => {
-        sessionRecordingsResponse: {
-            has_next: boolean
-            next_cursor: string | undefined
-            order:
-                | 'active_seconds'
-                | 'activity_score'
-                | 'click_count'
-                | 'console_error_count'
-                | 'duration'
-                | 'inactive_seconds'
-                | 'keypress_count'
-                | 'mouse_activity_count'
-                | 'recording_duration'
-                | 'recording_ttl'
-                | 'start_time'
-                | undefined
-            order_direction: RecordingOrderDirection | undefined
-            results: SessionRecordingType[]
+        sessionRecordingsResponse: RecordingsQueryResponse & {
+            order: RecordingsQuery['order']
+            order_direction: RecordingsQuery['order_direction']
         }
         payload?: {
             direction: 'newer' | 'older' | undefined
@@ -1248,6 +1218,11 @@ export const sessionRecordingsPlaylistLogic = kea<sessionRecordingsPlaylistLogic
             },
             {
                 loadSessionRecordings: async ({ direction, userModifiedFilters, forceRefetch }, breakpoint) => {
+                    // A pinned-only list shows its pinned recordings alone. Rows read here would
+                    // still reach the list through `otherRecordings`, so this list reads none.
+                    if (props.onlyPinned) {
+                        return values.sessionRecordingsResponse
+                    }
                     // kea-loaders builds the failure action from the error alone, so the failure
                     // listener cannot see which load it belongs to. Recorded here, where the load
                     // that is about to run still carries it.
@@ -1257,7 +1232,10 @@ export const sessionRecordingsPlaylistLogic = kea<sessionRecordingsPlaylistLogic
                     // built from, not whatever they are once the response lands.
                     const filters = getEffectiveRecordingFilters(values.filters, values.featureFlags)
                     const convertedQuery = convertUniversalFiltersToRecordingsQuery(filters)
-                    const params: RecordingsQuery & { add_events_to_property_queries?: '1' } = {
+                    const params: RecordingsQuery & {
+                        add_events_to_property_queries?: '1'
+                        filter_session_ids_by_date?: '1'
+                    } = {
                         ...convertedQuery,
                         person_uuid: props.personUUID ?? convertedQuery.person_uuid ?? '',
                         // KLUDGE: some persons have >8MB of distinct_ids,
@@ -1276,6 +1254,9 @@ export const sessionRecordingsPlaylistLogic = kea<sessionRecordingsPlaylistLogic
                         hide_viewed_recordings: values.hideViewedRecordings || undefined,
                     }
 
+                    if (props.filterSessionIdsByDate && convertedQuery.session_ids?.length) {
+                        params.filter_session_ids_by_date = '1'
+                    }
                     if (values.allowEventPropertyExpansion) {
                         params.add_events_to_property_queries = '1'
                     }

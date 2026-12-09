@@ -87,6 +87,19 @@ class TaskRunNotReadyError(ProcessTaskTransientError):
         ProcessTaskError.__init__(self, message, context, None, non_retryable=False)
 
 
+class TaskRunEnrollmentUnavailableError(ProcessTaskTransientError):
+    """A run that already had Git egress reads no longer satisfies enrollment.
+
+    Raised when the stored run state requires Git egress but the worker no longer selects
+    it: the enrollment config is missing, the flag is off, or the cohort excludes the run.
+    Unlike TaskRunNotReadyError, the run exists and a configuration change or flag rollback
+    is actionable, so the activity interceptor must report it to error tracking.
+    """
+
+    def __init__(self, message: str, context: dict[str, Any]) -> None:
+        ProcessTaskError.__init__(self, message, context, None, non_retryable=False)
+
+
 class GitHubRateLimitedError(ProcessTaskTransientError):
     """GitHub rate-limited a call (or our egress budget shed it before it was sent).
 
@@ -121,6 +134,11 @@ class TaskInvalidStateError(ProcessTaskFatalError):
     pass
 
 
+class AgentStartupActionRequiredError(ProcessTaskFatalError, NonReportableError):
+    def __init__(self, message: str, context: dict[str, Any], cause: Exception) -> None:
+        super().__init__(message, context, cause, capture=False, type=ProcessTaskFatalError.__name__)
+
+
 class OrganizationExecutionError(ProcessTaskError):
     def __init__(self, message: str, team_id: int, reason: str) -> None:
         super().__init__(message, {"team_id": team_id, "reason": reason}, None, capture=False, non_retryable=True)
@@ -134,14 +152,18 @@ class SandboxProvisionError(ProcessTaskTransientError):
 
 class ComputeBillingLimitError(ProcessTaskError, ComputeBillingLimitExceeded):
     def __init__(self, context: dict[str, Any], reason: str = "posthog_code_billing_limit_exceeded"):
-        from products.tasks.backend.logic.services.compute_quota import ORGANIZATION_DEACTIVATED_DENIAL_CODE
+        from products.tasks.backend.logic.services.compute_quota import (
+            AI_CREDITS_DENIAL_CODE,
+            ORGANIZATION_DEACTIVATED_DENIAL_CODE,
+        )
 
         self.reason = reason
-        message = (
-            "Your organization has been deactivated."
-            if reason == ORGANIZATION_DEACTIVATED_DENIAL_CODE
-            else "Your organization reached its PostHog Desktop usage limit."
-        )
+        if reason == ORGANIZATION_DEACTIVATED_DENIAL_CODE:
+            message = "Your organization has been deactivated."
+        elif reason == AI_CREDITS_DENIAL_CODE:
+            message = "Your organization reached its PostHog AI usage limit."
+        else:
+            message = "Your organization reached its PostHog Desktop usage limit."
         super().__init__(
             message,
             {**context, "reason": reason},

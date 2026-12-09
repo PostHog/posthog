@@ -41,10 +41,11 @@ function scopeColumnsForTab(activeTab: AccessControlsTab): ColumnDef<AccessContr
                 },
             ]
         case 'members':
+        case 'service_accounts':
             return [
                 {
                     id: 'member',
-                    header: 'Member',
+                    header: activeTab === 'service_accounts' ? 'Service account' : 'Member',
                     enableSorting: false,
                     cell: ({ row }) => {
                         if (!isMemberEntry(row.original)) {
@@ -60,13 +61,15 @@ function scopeColumnsForTab(activeTab: AccessControlsTab): ColumnDef<AccessContr
                                             <Text size="xs" weight="medium" render={<span className="truncate" />}>
                                                 {fullName(user)}
                                             </Text>
-                                            <Text size="xs" variant="muted" render={<span className="truncate" />}>
-                                                {user.email}
-                                            </Text>
+                                            {user.type !== 'service_account' && (
+                                                <Text size="xs" variant="muted" render={<span className="truncate" />}>
+                                                    {user.email}
+                                                </Text>
+                                            )}
                                         </>
                                     ) : (
                                         <Text size="xs" variant="muted" render={<span className="truncate" />}>
-                                            {user.email}
+                                            {user.type === 'service_account' ? 'Service account' : user.email}
                                         </Text>
                                     )}
                                 </div>
@@ -163,7 +166,7 @@ export function QuillAccessControlTable(props: AccessControlTableProps): JSX.Ele
             data={props.entries}
             getRowId={(entry) => getEntryId(entry)}
             fullWidth
-            pageSize={props.entries.length > ENTRIES_PER_PAGE ? ENTRIES_PER_PAGE : undefined}
+            pageSize={ENTRIES_PER_PAGE}
             onRowClick={props.canEditAny ? props.onEdit : undefined}
             rowClassName={(entry) => (getEntryId(entry) === props.selectedEntryId ? 'bg-fill-selected' : undefined)}
             empty={

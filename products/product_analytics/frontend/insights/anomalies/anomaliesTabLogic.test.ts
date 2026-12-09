@@ -283,7 +283,7 @@ describe('anomaliesTabLogic', () => {
 
     it.each([
         ['the 30-day scope without a scope in the URL', undefined, '30'],
-        ['the scope in the URL', '7', '7'],
+        ['the 30-day scope for an older view window in the URL', '7', '30'],
         ['the whole project', 'project', null],
         ['the 30-day scope for an unknown value', '8', '30'],
     ])('opens on %s', async (_name, param, expected) => {

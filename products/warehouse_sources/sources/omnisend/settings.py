@@ -18,6 +18,8 @@ class OmnisendWire:
     cursor_paginated: bool = False
     params: Mapping[str, Any] = field(default_factory=dict)
     page_size: Optional[int] = None
+    # The body is one bare JSON object, not a paged `data_key` envelope.
+    single_object: bool = False
 
 
 @dataclass(frozen=True)
@@ -168,6 +170,14 @@ OMNISEND_ENDPOINTS: dict[str, OmnisendEndpointConfig] = {
             ),
         },
         partition_key="createdAt",
+    ),
+    "brand": OmnisendEndpointConfig(
+        name="brand",
+        wires={
+            OMNISEND_2026_03_15: OmnisendWire(
+                path="/brands/current", data_key="", primary_key="brandID", single_object=True
+            ),
+        },
     ),
     "analytics_reports": OmnisendEndpointConfig(
         name="analytics_reports",

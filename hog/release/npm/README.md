@@ -23,7 +23,9 @@ curl -fsSL https://releases.posthog.com/hog/install.sh | sh      # macOS and Lin
 irm https://releases.posthog.com/hog/install.ps1 | iex           # Windows PowerShell
 ```
 
-`hog upgrade` updates hog however you installed it.
+`hog upgrade` updates hog however you installed it. `hog upgrade --channel beta` follows prereleases.
+
+For Tab completion in bash, zsh or fish, load `hog completion <shell>`, as in `eval "$(hog completion bash)"` in `~/.bashrc`. Homebrew sets it up for you.
 
 ## Add PostHog to your app
 
@@ -31,12 +33,11 @@ Run this in your app's folder, or ask your coding agent to run it:
 
 ```bash
 hog setup
-hog setup next
 ```
 
-`hog setup` shows where the setup stands. `hog setup next` does the next step.
-The steps ask what you want to use PostHog for, log you in through the browser, give your agent the instructions to install the PostHog SDK, and check that events arrive.
-An agent runs `hog setup next` after each step and asks you only what it can't decide.
+`hog setup` does the next step, and `hog setup status` shows where the setup stands.
+The steps work out what you want to use PostHog for, log you in through the browser, give your agent the instructions to install the PostHog SDK, and check that events arrive.
+An agent runs `hog setup` after each step and asks you only what it can't decide. At a terminal, hog asks you instead.
 
 ## Log in
 
@@ -95,4 +96,4 @@ hog skills add <skill...>       # add skills to this repository, in the folder y
 - `hog commands -o json` describes every command for agents and scripts.
 - `hog feedback "<message>"` sends feedback to the PostHog team.
 - The [hog README](https://github.com/PostHog/posthog/tree/master/hog#readme) covers every command, the exit codes and the settings.
-- Moving from `posthog-cli`? Follow the [migration guide](https://github.com/PostHog/posthog/blob/master/hog/MIGRATING.md).
+- Moving from `posthog-cli`? Follow the [migration guide](https://posthog.com/docs/cli/migrating).

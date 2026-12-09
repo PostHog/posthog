@@ -4,13 +4,14 @@ description: >
   Teaches how to write and run evals on the `products/posthog_ai/eval_harness/` harness — sandboxed agent suites that execute the real coding agent in a Docker or Modal sandbox against a seeded Hedgebox project, and one-shot suites that score a single in-process model invocation per case.
   Use when adding or changing eval suites, cases, scorers, seeders, or synthesizers under `products/posthog_ai/evals/` or `products/*/evals/`, when touching the harness under `products/posthog_ai/eval_harness/`, or when running or debugging those evals (`hogli evals`).
   Covers suite kinds and discovery, case anatomy, the seeder/synthesizer split, the one-branch scorer patterns, and how to read results.
+  Also use when measuring a change to a skill, a tool description, the MCP instructions, or a tool hook against a baseline such as master.
   Not for the LLM Analytics product's evaluation features.
 ---
 
 # Writing and running evals
 
 The harness under `products/posthog_ai/eval_harness/` runs two kinds of suites: **sandboxed** suites execute the real coding agent inside a real sandbox against a seeded Hedgebox project and score what it did, and **one-shot** suites score a single in-process model invocation per case.
-Neither runs under pytest — the standalone harness boots the shared infrastructure the selected suites need (for sandboxed suites: test DB, Django live server, LLM gateway, MCP server, Temporal, personhog; for one-shot suites: just the test DB, personhog, and demo data) and runs every selected suite concurrently, with Braintrust as the eval engine.
+Neither runs under pytest — the standalone harness boots the shared infrastructure the selected suites need (for sandboxed suites: test DB, Django live server, AI gateway, MCP server, Temporal, personhog; for one-shot suites: just the test DB, personhog, and demo data) and runs every selected suite concurrently, with Braintrust as the eval engine.
 
 Read before writing anything:
 
@@ -19,6 +20,7 @@ Read before writing anything:
 - [products/posthog_ai/eval_harness/harness/AGENTS.md](../../../products/posthog_ai/eval_harness/harness/AGENTS.md) — invariants when touching the harness itself.
 
 Field-level API detail (case fields, the `output` dict, `LogParser`, seeder inventory) lives in [references/authoring-reference.md](references/authoring-reference.md).
+To measure a change against a baseline, with on and off arms, stacked PRs, scorer versions and multi-turn judges, read [references/evaluating-a-change.md](references/evaluating-a-change.md).
 
 ## Writing a suite
 
@@ -85,12 +87,14 @@ async def eval_my_generation(ctx: EvalContext) -> None:
 
 ## Case anatomy
 
-`SandboxedEvalCase` (`products/posthog_ai/eval_harness/config.py`) has seven author-facing fields: `name`, `prompt`, `repo_fixture`, `expected`, `metadata`, `disable_bundled_skills`, `setup`.
+`SandboxedEvalCase` (`products/posthog_ai/eval_harness/config.py`) has ten author-facing fields: `name`, `prompt`, `followups`, `repo_fixture`, `expected`, `metadata`, `inherit_demo_data`, `disable_bundled_skills`, `interaction_origin`, `setup`.
 
 - `name` doubles as the `--eval <substr>` filter target and the per-case log filename — keep it unique within the suite.
 - `expected` is keyed by each scorer's `_name()`. A scorer reads only its own sub-dict and self-skips (or falls back to default behavior) when its key is absent — that is what lets one scorer list span a suite's cases. Judges take payloads like `{"warehouse_answer_correctness": {"expected_answer": "..."}}`.
 - `--skill-delivery exec` enables MCP skill distribution and removes native skills for every case in the run. `disable_bundled_skills=True` is an additional per-case override for other delivery-path evals.
 - Every sandboxed case runs in a fresh isolated org/team/user copied from the master Hedgebox team, so cases never see each other's state. One-shot cases share the master team read-only.
+- `followups` sends more user messages, one turn at a time, in the same agent session. Set `MULTI_TURN_CASES = True` in the module, which triples the case timeout for every case in the run. Scorers read each turn from `output["turn_logs"]`.
+- Keep `inherit_demo_data=True` unless the case needs an empty project. `interaction_origin` runs the case as another surface, such as `"slack"`, so the agent gets that surface's real prompt.
 
 ## Seeding data: seeders and synthesizers
 
@@ -150,11 +154,13 @@ Read [references/running-evals.md](references/running-evals.md) when setting up 
 It covers shared credentials, provider authentication, first-run commands, concurrency limits, and common setup failures.
 Prefer remote Modal for sandboxed suites when its prerequisites are available.
 It runs agent sandboxes in parallel without the local Docker memory ceiling, so multi-case evals finish faster; keep Docker for small smoke tests or when remote access is unavailable.
+Run one harness per machine, because runs share the eval databases and the three Funnel ports.
+To run several suites, models or prompt variants at once, give each run its own devbox through `hogli devbox:*`; the same reference covers preparing a box, lending credentials, and running over SSH.
 
 ```bash
 hogli evals --list                      # suite ids, no infra
 hogli evals eval_my_thing --eval my_case  # one case, docker
-hogli evals cli_mcp --provider modal    # a domain, remote, fully parallel
+hogli evals cli_mcp --provider modal    # a domain with parallel remote sandboxes
 hogli evals eval_skill_distribution --skill-delivery exec  # exec-distributed skills only
 ```
 
@@ -162,8 +168,7 @@ hogli evals eval_skill_distribution --skill-delivery exec  # exec-distributed sk
 
 - Run from a flox shell (or wrap in `flox activate -- bash -c "..."`): the personhog build needs flox's Rust toolchain, and outside it the preflight `cargo build` dies on a missing `pkg-config`/OpenSSL.
 - Env is loaded automatically (`.env` by the harness, `.env.local`/`.env.development`/`.env.services` by hogli) and a preflight validates the required variables before any infrastructure boots.
-- `--provider docker` (default) caps at 4 concurrent sandboxes (16 GB each); `--provider modal` is unbounded — every case runs at once, `--max-sandboxes` is the cost knob.
-- Team cloning and case seeding use one setup slot on ordinary local machines and four when `CODER` or `CI` is set.
+- On Coder, the harness defaults to two setup workers and twelve Modal sandboxes. See [concurrency](../../../products/posthog_ai/eval_harness/README.md#concurrency) for overrides and other providers.
 - `--trials N` repeats every case for variance on stochastic behavior; `--fail-under <fraction>` gates the run's mean score.
 - `--skill-delivery bundled` is the default native-skill path. `--skill-delivery exec` enables the MCP skill prompt and clears all native skill directories; compare the modes in separate runs because MCP configuration is process-wide.
 - `--agent-runtime codex` runs the OpenAI Codex harness (default model `gpt-6.1-sol`) instead of Claude; it requires `LLM_GATEWAY_OPENAI_API_KEY`. The runtime/model land in the local and PostHog experiment metadata, so compare scores within one runtime.

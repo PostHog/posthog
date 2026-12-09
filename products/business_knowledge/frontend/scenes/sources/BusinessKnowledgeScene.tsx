@@ -1,11 +1,10 @@
 import { useActions, useValues } from 'kea'
 import { router } from 'kea-router'
 
-import { IconPlus, IconPlusSmall, IconRefresh, IconTrash } from '@posthog/icons'
-import { LemonBanner, LemonButton, LemonDialog, LemonTable, LemonTag } from '@posthog/lemon-ui'
+import { IconFolder, IconPlus, IconPlusSmall, IconRefresh, IconTrash } from '@posthog/icons'
+import { LemonBanner, LemonButton, LemonDialog, LemonMenu, LemonTable, LemonTag } from '@posthog/lemon-ui'
 import { Button } from '@posthog/quill'
 
-import { NotFound } from 'lib/components/NotFound'
 import { TZLabel } from 'lib/components/TZLabel'
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { newInternalTab } from 'lib/utils/newInternalTab'
@@ -43,7 +42,6 @@ export const scene: SceneExport = {
 }
 
 export function BusinessKnowledgeScene(): JSX.Element {
-    const isEnabled = useFeatureFlag('PRODUCT_BUSINESS_KNOWLEDGE')
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
     const {
         sources,
@@ -56,13 +54,11 @@ export function BusinessKnowledgeScene(): JSX.Element {
         addedByFilter,
         libraryScope,
         selectedLibrary,
+        libraries,
+        isAddingToLibrary,
     } = useValues(businessKnowledgeLogic)
-    const { openCreateModal, deleteSource, refreshSource } = useActions(businessKnowledgeLogic)
+    const { openCreateModal, deleteSource, refreshSource, addSourcesToLibrary } = useActions(businessKnowledgeLogic)
     const { push } = useActions(router)
-
-    if (!isEnabled) {
-        return <NotFound object="Business knowledge" caption="This feature is not enabled for your project." />
-    }
 
     return (
         <SceneContent>
@@ -105,11 +101,46 @@ export function BusinessKnowledgeScene(): JSX.Element {
             >
                 <SourceFilters />
 
-                <LemonTable<KnowledgeSource>
+                <LemonTable<KnowledgeSource, string>
                     dataSource={sources}
                     loading={sourcesLoading}
                     pagination={{ pageSize: 20 }}
                     rowKey={(row) => row.id}
+                    nouns={['source', 'sources']}
+                    bulkSelection={{
+                        getKey: (row) => row.id,
+                        rowAriaLabel: (row) => `Select ${row.name}`,
+                        headerAriaLabel: 'Select all sources on this page',
+                        noun: ['source', 'sources'],
+                        actionsPlacement: 'start',
+                        hideClearButton: true,
+                        barClassName: 'justify-start! px-0!',
+                        clearSelectionKey: `${searchTerm}|${sourceTypeFilter}|${addedByFilter}|${libraryScope}`,
+                        renderActions: (ctx) => (
+                            <LemonMenu
+                                placement="bottom-end"
+                                items={libraries.map((library) => ({
+                                    label: library.name,
+                                    onClick: () =>
+                                        addSourcesToLibrary([...ctx.selectedKeys], library.id, ctx.clearSelection),
+                                    'data-attr': 'business-knowledge-bulk-add-to-library-option',
+                                }))}
+                            >
+                                <LemonButton
+                                    type="secondary"
+                                    size="small"
+                                    icon={<IconFolder />}
+                                    loading={isAddingToLibrary}
+                                    disabledReason={
+                                        libraries.length === 0 ? 'Create a library to add sources to it' : undefined
+                                    }
+                                    data-attr="business-knowledge-bulk-add-to-library"
+                                >
+                                    Add to library
+                                </LemonButton>
+                            </LemonMenu>
+                        ),
+                    }}
                     onRow={(row) => {
                         const sourceUrl = urls.businessKnowledgeSource(row.id)
                         return {

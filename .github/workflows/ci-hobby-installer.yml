@@ -21,22 +21,22 @@ jobs:
         steps:
             - name: Checkout code
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/checkout@v6.0.2
+              uses: actions/checkout@v6.1.0
               with:
                   sparse-checkout: bin/hobby-installer
 
             - name: Set up Go
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/setup-go@v6.4.0
+              uses: actions/setup-go@v6.5.0
               with:
-                  go-version: '1.26.10'
+                  go-version: '1.26.11'
                   cache-dependency-path: bin/hobby-installer/go.sum
 
             - name: Run golangci-lint
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: golangci/golangci-lint-action@v9.2.0
+              uses: golangci/golangci-lint-action@v9.3.0
               with:
-                  version: v2.13.1
+                  version: v2.15.0
                   working-directory: bin/hobby-installer
                   args: --timeout=5m
 
@@ -57,15 +57,15 @@ jobs:
         steps:
             - name: Checkout code
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/checkout@v6.0.2
+              uses: actions/checkout@v6.1.0
               with:
                   sparse-checkout: bin/hobby-installer
 
             - name: Set up Go
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/setup-go@v6.4.0
+              uses: actions/setup-go@v6.5.0
               with:
-                  go-version: '1.26.10'
+                  go-version: '1.26.11'
                   cache-dependency-path: bin/hobby-installer/go.sum
 
             - name: Build

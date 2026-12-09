@@ -25,9 +25,13 @@ class AwsConfigEndpoint:
     flatten: tuple[str, ...] = ()
     limit_key: str = "Limit"
     token_key: str = "NextToken"
-    # Child endpoints run once per parent row, passing the parent's `parent_params` values through.
+    # Child endpoints run once per parent row, passing the parent's `parent_params` values through,
+    # or once per group of parent rows when `parent_batch_param` is set.
     parent: "AwsConfigEndpoint | None" = None
     parent_params: tuple[str, ...] = ()
+    # For child operations that take a list of parent values: one request covers up to `parent_batch_size` parents.
+    parent_batch_param: str | None = None
+    parent_batch_size: int = 1
     # Error codes that mean one parent has nothing to read, such as a rule without remediation.
     empty_error_codes: frozenset[str] = frozenset()
     incremental_field: str | None = None
@@ -159,6 +163,40 @@ AWS_CONFIG_ENDPOINTS: dict[str, AwsConfigEndpoint] = {
         parent_params=("ConfigRuleName",),
         empty_error_codes=frozenset({"NoSuchRemediationConfigurationException"}),
     ),
+    "aggregate_rule_compliance": AwsConfigEndpoint(
+        operation="DescribeAggregateComplianceByConfigRules",
+        result_key="AggregateComplianceByConfigRules",
+        primary_key=("configuration_aggregator_name", "account_id", "aws_region", "config_rule_name"),
+        description="Compliance status of each rule in each account and region of each configuration aggregator in the selected region.",
+        page_size=1000,
+        parent=CONFIGURATION_AGGREGATORS,
+        parent_params=("ConfigurationAggregatorName",),
+        empty_error_codes=frozenset({"NoSuchConfigurationAggregatorException"}),
+    ),
+    "resource_compliance": AwsConfigEndpoint(
+        operation="DescribeComplianceByResource",
+        result_key="ComplianceByResources",
+        primary_key=("region", "resource_type", "resource_id"),
+        description="Overall compliance status of each evaluated resource, with the count of rules it does not comply with.",
+        page_size=100,
+    ),
+    "rule_evaluation_statuses": AwsConfigEndpoint(
+        operation="DescribeConfigRuleEvaluationStatus",
+        result_key="ConfigRulesEvaluationStatus",
+        primary_key=("config_rule_arn",),
+        description="Last successful and failed invocation and evaluation times, and the last error, of each rule.",
+        page_size=50,
+    ),
+    "remediation_configurations": AwsConfigEndpoint(
+        operation="DescribeRemediationConfigurations",
+        result_key="RemediationConfigurations",
+        primary_key=("region", "config_rule_name"),
+        description="Remediation action set up for each rule, with its SSM document, parameters, and automatic retry settings.",
+        parent=CONFIG_RULES,
+        parent_params=("ConfigRuleName",),
+        parent_batch_param="ConfigRuleNames",
+        parent_batch_size=25,
+    ),
     "resource_evaluations": AwsConfigEndpoint(
         operation="ListResourceEvaluations",
         result_key="ResourceEvaluations",
@@ -169,6 +207,31 @@ AWS_CONFIG_ENDPOINTS: dict[str, AwsConfigEndpoint] = {
         incremental_filter=("Filters", "TimeWindow", "StartTime"),
         partition_key="evaluation_start_timestamp",
     ),
+    "remediation_exceptions": AwsConfigEndpoint(
+        operation="DescribeRemediationExceptions",
+        result_key="RemediationExceptions",
+        primary_key=("region", "config_rule_name", "resource_type", "resource_id"),
+        description="Resources excluded from the remediation of each rule, with the reason and the expiration time.",
+        page_size=100,
+        parent=CONFIG_RULES,
+        parent_params=("ConfigRuleName",),
+    ),
+    "organization_config_rules": AwsConfigEndpoint(
+        operation="DescribeOrganizationConfigRules",
+        result_key="OrganizationConfigRules",
+        primary_key=("organization_config_rule_arn",),
+        description="Rules deployed from this account to the accounts of its AWS organization. Needs the management or delegated administrator account.",
+        page_size=100,
+    ),
+    "discovered_resource_counts": AwsConfigEndpoint(
+        operation="GetDiscoveredResourceCounts",
+        result_key="resourceCounts",
+        primary_key=("region", "resource_type"),
+        description="Number of recorded resources of each resource type in the selected region.",
+        page_size=100,
+        limit_key="limit",
+        token_key="nextToken",
+    ),
 }
 
 ENDPOINTS = tuple(AWS_CONFIG_ENDPOINTS)
@@ -178,6 +241,8 @@ INCREMENTAL_FIELDS: dict[str, list[IncrementalField]] = {
     for name, endpoint in AWS_CONFIG_ENDPOINTS.items()
     if endpoint.incremental_field is not None
 }
+# Only the management or delegated administrator account can read organization rules, so the table is opt-in.
+SHOULD_SYNC_DEFAULT = {"organization_config_rules": False}
 # A configuration item can reach the API after its capture time, so each sync reads the last hour again.
 INCREMENTAL_LOOKBACK_SECONDS = {"resource_config_history": 3600}
 
@@ -194,4 +259,29 @@ ERROR_MESSAGES = {
     "OptInRequired": "Enable AWS Config in the selected account and region, then try again.",
     "SubscriptionRequiredException": "Enable AWS Config in the selected account and region, then try again.",
     "NoAvailableConfigurationRecorderException": "Set up an AWS Config recorder in the selected region, then try again.",
+    "OrganizationAccessDeniedException": "Only the management account or a delegated administrator of the AWS organization can read organization config rules. Connect with that account, or turn off the organization config rules table.",
 }
+
+
+# The IAM actions this source calls. A role session can use only these.
+AWS_SESSION_ACTIONS = (
+    "config:DescribeAggregateComplianceByConfigRules",
+    "config:DescribeComplianceByConfigRule",
+    "config:DescribeComplianceByResource",
+    "config:DescribeConfigRuleEvaluationStatus",
+    "config:DescribeConfigRules",
+    "config:DescribeConfigurationAggregators",
+    "config:DescribeConformancePacks",
+    "config:DescribeOrganizationConfigRules",
+    "config:DescribeRemediationConfigurations",
+    "config:DescribeRemediationExceptions",
+    "config:DescribeRemediationExecutionStatus",
+    "config:GetComplianceDetailsByConfigRule",
+    "config:GetConformancePackComplianceDetails",
+    "config:GetDiscoveredResourceCounts",
+    "config:GetResourceConfigHistory",
+    "config:ListConformancePackComplianceScores",
+    "config:ListResourceEvaluations",
+    "config:SelectAggregateResourceConfig",
+    "config:SelectResourceConfig",
+)

@@ -279,7 +279,15 @@ class TestAccessControlGuard(BaseTest):
 
         assert build_access_control_warning(set()) is None
 
-    def test_child_table_guard_filters_parent_fk_not_own_pk(self):
+    @parameterized.expand(
+        [
+            ("plain", "SELECT id FROM system.dashboard_tiles", "system__dashboard_tiles"),
+            # The alias list renames `id` to `dashboard_id`, so a guard resolved against the alias names would filter
+            # the tile id.
+            ("column_aliased", "SELECT dashboard_id FROM system.dashboard_tiles AS t(dashboard_id)", "t"),
+        ]
+    )
+    def test_child_table_guard_filters_parent_fk_not_own_pk(self, _name: str, query: str, printed_alias: str):
         # system.dashboard_tiles inherits the "dashboard" scope and sets access_control_id_field="dashboard_id".
         # Denying a dashboard must filter the tile rows on their dashboard_id FK, not the tile's own id -
         # otherwise a denied dashboard's tiles leak (the deny set holds dashboard ids, never tile ids).
@@ -307,7 +315,7 @@ class TestAccessControlGuard(BaseTest):
             enable_select_queries=True,
         )
         prepared = prepare_ast_for_printing(
-            parse_select("SELECT id FROM system.dashboard_tiles"),
+            parse_select(query),
             context=context,
             dialect="clickhouse",
         )
@@ -319,8 +327,8 @@ class TestAccessControlGuard(BaseTest):
         deny_key = deny_keys[0]
         assert context.values[deny_key] == ["dash-99"]
         # The guard targets the parent FK, never the child's own primary key.
-        assert f"notIn(toString(system__dashboard_tiles.dashboard_id), %({deny_key})s)" in sql
-        assert "notIn(toString(system__dashboard_tiles.id)" not in sql
+        assert f"notIn(toString({printed_alias}.dashboard_id), %({deny_key})s)" in sql
+        assert f"notIn(toString({printed_alias}.id)" not in sql
 
     def test_account_custom_property_values_guard_filters_account_fk(self):
         # The hidden EAV tables scope by a direct team guard, so the per-account deny set
@@ -634,6 +642,7 @@ class TestAccessControlIntegration(BaseTest):
             ("_ticket_tagged_items",),
             ("_ticket_assignments",),
             ("_ticket_assignee_roles",),
+            ("_replay_scanner_sweep_states",),
         ]
     )
     def test_query_without_user_fails_on_scoped_table(self, table: str) -> None:
@@ -1399,6 +1408,33 @@ class TestWarehouseViewAccessControl(BaseTest):
         assert "denied_view" not in database._denied_tables
         assert "system.dashboards" in database._denied_tables
 
+    @parameterized.expand([("denied", True), ("no_rule", False)])
+    def test_query_log_saved_query_ids_hides_denied_view_ids(self, _label: str, deny: bool):
+        from posthog.hogql.parser import parse_select
+
+        if deny:
+            self._create_ac(
+                resource="warehouse_view",
+                resource_id=str(self.denied_view.id),
+                access_level="none",
+                member=self._membership(),
+            )
+
+        database = Database.create_for(team=self.team, user=self.user)
+        context = HogQLContext(
+            team_id=self.team.pk, team=self.team, user=self.user, database=database, enable_select_queries=True
+        )
+        prepared = prepare_ast_for_printing(
+            parse_select("SELECT saved_query_ids FROM query_log"), context=context, dialect="clickhouse"
+        )
+        assert prepared is not None
+        sql = print_prepared_ast(prepared, context=context, dialect="clickhouse")
+
+        printed_values = list(context.values.values())
+        assert (str(self.denied_view.id) in printed_values) is deny
+        assert str(self.allowed_view.id) not in printed_values
+        assert ("arrayFilter" in sql) is deny
+
     def _materialize(self, view):
         """Attach a same-named backing DataWarehouseTable to a saved query, mirroring materialization."""
         from products.warehouse_sources.backend.facade.models import DataWarehouseCredential, DataWarehouseTable
@@ -1545,3 +1581,145 @@ class TestWarehouseViewAccessControl(BaseTest):
 
         assert "allowed_view" not in database._denied_tables
         assert database.has_table("allowed_view")
+
+
+JOIN_CONDITION_LOGS_SUBQUERY = (
+    "select count() from events e join persons p on e.person_id = p.id "
+    "and p.id in (select toUUIDOrNull(body) from logs)"
+)
+
+
+EVENTS_QUERY_LOGS_SUBQUERY = {
+    "kind": "EventsQuery",
+    "select": ["event", "(SELECT groupArray(body) FROM (SELECT body FROM logs LIMIT 5))"],
+}
+
+
+def _hogql(sql: str) -> dict:
+    return {"kind": "HogQLQuery", "query": sql}
+
+
+class TestProductTableAccessLevels(BaseTest):
+    TABLES_BY_RESOURCE = {
+        "logs": [
+            "logs",
+            "log_attributes",
+            "posthog.logs",
+            "posthog.log_attributes",
+            "posthog.logs_volume_buckets",
+            "posthog.logs_pattern_buckets",
+            "logs_kafka_metrics",
+            "posthog.logs_kafka_metrics",
+        ],
+        "tracing": ["posthog.trace_spans", "posthog.trace_attributes", "posthog.trace_spans_kafka_metrics"],
+        "metrics": [
+            "posthog.metrics",
+            "posthog.metric_samples",
+            "posthog.metric_names",
+            "posthog.metric_series",
+            "posthog.metric_attributes",
+            "posthog.metrics_kafka_metrics",
+        ],
+    }
+
+    def setUp(self):
+        super().setUp()
+        from posthog.constants import AvailableFeature
+
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+        ]
+        self.organization.save()
+
+    def _set_access(self, resource: str, access_level: str, membership_level: OrganizationMembership.Level) -> None:
+        from products.access_control.backend.models.access_control import AccessControl
+
+        OrganizationMembership.objects.filter(user=self.user, organization=self.organization).update(
+            level=membership_level
+        )
+        AccessControl.objects.create(team=self.team, resource=resource, access_level=access_level)
+
+    @parameterized.expand(
+        [
+            ("logs_none", "logs", "none", OrganizationMembership.Level.MEMBER, True, True),
+            ("tracing_none", "tracing", "none", OrganizationMembership.Level.MEMBER, True, True),
+            ("metrics_none", "metrics", "none", OrganizationMembership.Level.MEMBER, True, True),
+            ("logs_viewer", "logs", "viewer", OrganizationMembership.Level.MEMBER, True, False),
+            ("logs_none_org_admin", "logs", "none", OrganizationMembership.Level.ADMIN, True, False),
+            ("logs_none_without_user", "logs", "none", OrganizationMembership.Level.MEMBER, False, False),
+        ]
+    )
+    def test_product_tables_follow_the_product_access_level(
+        self,
+        _name: str,
+        resource: str,
+        access_level: str,
+        membership_level: OrganizationMembership.Level,
+        with_user: bool,
+        expected_denied: bool,
+    ) -> None:
+        self._set_access(resource, access_level, membership_level)
+
+        database = Database.create_for(team=self.team, user=self.user if with_user else None)
+
+        for table_resource, table_names in self.TABLES_BY_RESOURCE.items():
+            for table_name in table_names:
+                if expected_denied and table_resource == resource:
+                    with self.assertRaises(TableAccessDeniedError):
+                        database.get_table(table_name)
+                else:
+                    database.get_table(table_name)
+
+    def test_sql_query_on_logs_requires_logs_access(self) -> None:
+        from posthog.hogql.query import execute_hogql_query
+
+        self._set_access("logs", "none", OrganizationMembership.Level.MEMBER)
+
+        with self.assertRaises(TableAccessDeniedError) as cm:
+            execute_hogql_query(query="SELECT count() FROM logs", team=self.team, user=self.user)
+        assert cm.exception.table_name == "logs"
+
+    @parameterized.expand(
+        [
+            ("logs_none", "logs", "none", _hogql("select * from logs limit 1"), True),
+            ("logs_viewer", "logs", "viewer", _hogql("select * from logs limit 1"), False),
+            ("tracing_none", "tracing", "none", _hogql("select * from posthog.trace_spans limit 1"), True),
+            ("metrics_none", "metrics", "none", _hogql("select * from posthog.metric_samples limit 1"), True),
+            # The key never depends on which tables the query reads, so no route to a product table escapes it.
+            (
+                "logs_none_cte_named_logs",
+                "logs",
+                "none",
+                _hogql("with logs as (select * from logs) select * from logs"),
+                True,
+            ),
+            ("logs_none_join_condition_subquery", "logs", "none", _hogql(JOIN_CONDITION_LOGS_SUBQUERY), True),
+            ("logs_none_structured_query_subquery", "logs", "none", EVENTS_QUERY_LOGS_SUBQUERY, True),
+            ("logs_none_events_only", "logs", "none", _hogql("select event from events limit 1"), True),
+        ]
+    )
+    def test_product_access_level_is_part_of_the_query_cache_key(
+        self, _label: str, resource: str, access_level: str, query: dict, denied: bool
+    ) -> None:
+        from posthog.hogql_queries.query_runner import get_query_runner
+
+        self._set_access(resource, access_level, OrganizationMembership.Level.MEMBER)
+        runner = get_query_runner(query, self.team, user=self.user)
+        payload = runner.get_cache_payload()
+
+        assert (resource in (payload.get("restricted_product_resources") or [])) is denied
+        # A stored async result names the products its submitter could read, which its reader then needs.
+        assert (f"product-access:{resource}" in (runner.async_query_status_labels(self.user) or [])) is not denied
+
+    def test_a_submitter_with_no_product_access_still_labels_the_result(self) -> None:
+        from posthog.hogql_queries.query_runner import get_query_runner
+
+        for resource in ("logs", "tracing", "metrics"):
+            self._set_access(resource, "none", OrganizationMembership.Level.MEMBER)
+        runner = get_query_runner(_hogql("select event from events limit 1"), self.team, user=self.user)
+        labels = runner.async_query_status_labels(self.user) or []
+
+        assert "product-access:none" in labels
+        assert not any(
+            label in labels for label in ("product-access:logs", "product-access:tracing", "product-access:metrics")
+        )

@@ -4,6 +4,7 @@ from products.signals.backend.facade.dags import (
     inbox_ranking_dataset,
     inbox_ranking_feature_backfill,
     inbox_ranking_mirror,
+    inbox_ranking_online_gate,
     inbox_ranking_promote,
     inbox_ranking_served,
     inbox_ranking_training,
@@ -36,6 +37,7 @@ if is_inbox_ranking_registered():
             inbox_ranking_training.inbox_ranking_serving_manifest,
             inbox_ranking_served.inbox_ranking_served_scores,
             inbox_ranking_training.inbox_ranking_unseen_graded,
+            inbox_ranking_online_gate.inbox_ranking_online_gate,
         ],
         jobs=[
             inbox_ranking_dataset.inbox_ranking_dataset_job,

@@ -1229,27 +1229,41 @@ class TestTrinoShadowRun:
         return [getattr(call.args[0], "__name__", call.args[0]) for call in execute_activity.await_args_list]
 
     @pytest.mark.parametrize(
-        "workflow_id,expected_shadow_id",
+        "workflow_id,manually_triggered_by_id,expected_shadow_id",
         [
-            pytest.param("execute-dag-dag:3600-2026-01-01T00:00:00Z", "execute-dag-trino-dag:3600", id="tier"),
+            pytest.param("execute-dag-dag:3600-2026-01-01T00:00:00Z", None, "execute-dag-trino-dag:3600", id="tier"),
             pytest.param(
                 "execute-dag-dag:604800:180-2026-01-01T00:00:00Z",
+                None,
                 "execute-dag-trino-dag:604800:180",
                 id="anchored_tier",
             ),
-            pytest.param("execute-dag-0b0e2b8e-5c4f-4d47-9a51-3f4f0c1d2e3a", "execute-dag-trino-dag", id="ad_hoc"),
+            pytest.param(
+                "execute-dag-0b0e2b8e-5c4f-4d47-9a51-3f4f0c1d2e3a",
+                42,
+                "execute-dag-trino-dag",
+                id="started_by_a_person",
+            ),
         ],
     )
     async def test_a_clickhouse_run_starts_one_abandoned_trino_shadow_of_its_nodes(
-        self, workflow_id: str, expected_shadow_id: str
+        self, workflow_id: str, manually_triggered_by_id: int | None, expected_shadow_id: str
     ) -> None:
         outcome = await self._run(
-            ExecuteDAGInputs(team_id=7, dag_id="dag", node_ids=["a", "b"]), workflow_id=workflow_id
+            ExecuteDAGInputs(
+                team_id=7, dag_id="dag", node_ids=["a", "b"], manually_triggered_by_id=manually_triggered_by_id
+            ),
+            workflow_id=workflow_id,
         )
 
         [shadow] = self._shadow_starts(outcome.start_child)
         assert shadow.args[1] == ExecuteDAGInputs(
-            team_id=7, dag_id="dag", node_ids=["a", "b"], managed_warehouse_only=True, shadow=True
+            team_id=7,
+            dag_id="dag",
+            node_ids=["a", "b"],
+            managed_warehouse_only=True,
+            shadow=True,
+            manually_triggered_by_id=manually_triggered_by_id,
         )
         assert shadow.kwargs["id"] == expected_shadow_id
         assert shadow.kwargs["parent_close_policy"] == ParentClosePolicy.ABANDON

@@ -5,13 +5,14 @@ import json
 import uuid
 import builtins
 import contextvars
-from collections.abc import AsyncGenerator, Callable, Iterable
+from collections.abc import AsyncGenerator, Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
+from dataclasses import asdict
 from datetime import timedelta
 from enum import StrEnum
 from functools import partial
-from typing import TYPE_CHECKING, Any, Optional, TypedDict, cast
+from typing import TYPE_CHECKING, Any, Optional, cast
 
 from django.conf import settings
 from django.core.exceptions import ValidationError as DjangoValidationError
@@ -45,6 +46,7 @@ from drf_spectacular.extensions import OpenApiSerializerExtension
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema, extend_schema_field, extend_schema_view
 from opentelemetry import trace
+from pydantic import JsonValue
 from rest_framework import exceptions, serializers, status, viewsets
 from rest_framework.fields import empty
 from rest_framework.permissions import SAFE_METHODS, BasePermission
@@ -63,7 +65,7 @@ from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.monitoring import Feature, monitor
 from posthog.api.openapi_parameters import make_filters_override_param, make_variables_override_param
 from posthog.api.property_filter_access_gate import table_blocking_property_filters
-from posthog.api.query_access_check import denied_query_resources
+from posthog.api.query_access_check import dashboard_tile_queries
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.services.query import PlannedQuery
 from posthog.api.shared import SearchMatchTypeSerializerMixin, UserBasicSerializer
@@ -71,6 +73,8 @@ from posthog.api.sharing_publish_gate import (
     check_can_add_insight_to_dashboard,
     dashboard_filter_leaves,
     dashboard_shared_or_subscribed,
+    denied_query_resources_where_run,
+    denied_resources_in_dashboard,
     is_publicly_shared,
 )
 from posthog.api.streaming import sse_streaming_response
@@ -81,9 +85,8 @@ from posthog.clickhouse.client.async_task_chain import task_chain_context
 from posthog.constants import GENERATED_DASHBOARD_PREFIX, AvailableFeature
 from posthog.dataclasses import frozen
 from posthog.event_usage import EventSource, get_event_source, report_user_action
+from posthog.exceptions import InsufficientScope
 from posthog.exceptions_capture import capture_exception
-from posthog.helpers import create_dashboard_from_template
-from posthog.helpers.dashboard_templates import create_from_template, dashboard_template_from_creation_payload
 from posthog.helpers.impersonation import is_impersonated
 from posthog.helpers.trigram_search import (
     DESCRIPTION_FIELD,
@@ -104,15 +107,12 @@ from posthog.models.group_type_mapping import (
     get_group_type_mapping_dashboard_ids,
 )
 from posthog.models.quick_filter import QuickFilter
+from posthog.models.tag import tagify_filter
 from posthog.models.tagged_item import TaggedItem
-from posthog.models.team import Team
 from posthog.models.user import User
-from posthog.permissions import dashboard_v2_enabled
+from posthog.permissions import dashboard_v2_enabled, scopes_caller_lacks
 from posthog.renderers import SafeJSONRenderer, ServerSentEventRenderer
 from posthog.resource_limits import LimitKey, check_count_limit
-from posthog.session_recordings.session_recording_api import get_replay_listing_throttle_error
-from posthog.slo.context import SloSpec, slo_operation
-from posthog.slo.types import SloArea, SloOperation
 from posthog.sync import database_sync_to_async
 from posthog.user_permissions import UserPermissionsSerializerMixin
 from posthog.utils import (
@@ -133,21 +133,43 @@ from products.access_control.backend.presentation.access_control import (
     UserAccessControlSerializerMixin,
 )
 from products.ai_observability.backend.facade import api as ai_observability_api
-from products.alerts.backend.models.alert import AlertConfiguration
-from products.dashboards.backend.access import dashboard_access_method, record_dashboard_access, record_dashboard_view
-from products.dashboards.backend.constants import (
-    DASHBOARD_GRID_COLUMN_COUNT,
-    MAX_CACHED_TILES_BATCH_SIZE,
-    MAX_GROUP_KEY_LENGTH,
-    MAX_GROUP_TITLE_LENGTH,
-    MAX_GROUPS,
-    MAX_TEXT_TILE_AGENT_CONTEXT_LENGTH,
-    MAX_WIDGETS_BATCH_SIZE,
-    RUN_INSIGHTS_DEFAULT_MAX_RESULT_CHARS,
-    RUN_INSIGHTS_MAX_TOTAL_CHARS,
-    RUN_INSIGHTS_MIN_TILE_CHARS,
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import CheckRequest, Resource
+from products.authorization.backend.facade.enums import Action, ResourceType
+from products.dashboards.backend.facade.access import (
+    dashboard_access_method,
+    record_dashboard_access,
+    record_dashboard_view,
 )
-from products.dashboards.backend.customization import (
+from products.dashboards.backend.facade.api import (
+    CannotAddToDashboard,
+    add_insight_to_dashboard,
+    apply_dashboard_template,
+    apply_dashboard_template_json,
+    board_stream_cached_event,
+    create_unlisted_dashboard,
+    create_widget_tiles,
+    locked_insight_query,
+    read_cached_tiles,
+    shared_tile_work,
+    tile_ids_prefetch,
+    update_widget,
+    validate_new_widget,
+    widget_product_access_error,
+)
+from products.dashboards.backend.facade.contracts import (
+    CachedTileResult,
+    DashboardCustomizationRejected,
+    DashboardQuerySharingCachedEvent,
+    DashboardQuerySharingTileEvent,
+    NewWidgetTile,
+    WidgetPatch,
+    WidgetRun,
+    WidgetRunRefusal,
+    WidgetRunResult,
+)
+from products.dashboards.backend.facade.customization import (
+    clear_home_tab_dashboard,
     normalize_dashboard_customization,
     normalized_group_key,
     stored_customization,
@@ -157,28 +179,33 @@ from products.dashboards.backend.customization import (
     validated_group_keys,
     without_default_settings,
 )
-from products.dashboards.backend.facade.api import (
-    CachedTileStatus,
-    CannotAddToDashboard,
-    add_insight_to_dashboard,
-    board_stream_cached_event,
-    create_unlisted_dashboard,
-    read_cached_tiles,
-    shared_tile_work,
-    tile_ids_prefetch,
-)
-from products.dashboards.backend.facade.enums import ResultFormat
-from products.dashboards.backend.facade.query_sharing import (
-    DashboardQuerySharingStream,
-    DashboardQuerySharingStreamEvent,
-)
-from products.dashboards.backend.models.dashboard import (
+from products.dashboards.backend.facade.enums import (
+    DASHBOARD_GRID_COLUMN_COUNT,
     DASHBOARD_GRID_COMPACTION_MODES,
     DASHBOARD_GRID_SPACING_GAPS,
+    DASHBOARD_TILE_GROUP_DEFAULTS,
     DASHBOARD_TILE_GROUP_DISPLAY_MODES,
-    Dashboard,
+    MAX_GROUP_KEY_LENGTH,
+    MAX_GROUP_TITLE_LENGTH,
+    MAX_GROUPS,
+    MAX_TEXT_TILE_AGENT_CONTEXT_LENGTH,
+    MAX_WIDGETS_BATCH_SIZE,
+    CachedTileStatus,
+    DashboardAccessMethod,
+    DashboardTileBadge,
+    ResultFormat,
 )
-from products.dashboards.backend.models.dashboard_tile import ButtonTile, DashboardTile, DashboardTileBadge, Text
+from products.dashboards.backend.facade.query_sharing import MAX_CACHED_TILES_BATCH_SIZE, query_results_stream
+from products.dashboards.backend.facade.widgets import (
+    EXPECTED_WIDGET_TYPES,
+    plan_widget_runs,
+    public_widget_config,
+    run_widget,
+    widget_catalog,
+    widget_feature_enabled,
+)
+from products.dashboards.backend.models.dashboard import Dashboard
+from products.dashboards.backend.models.dashboard_tile import ButtonTile, DashboardTile, Text
 from products.dashboards.backend.models.dashboard_widget import DashboardWidget
 from products.dashboards.backend.presentation.dashboard_template_json_schema_parser import (
     DashboardTemplateCreationJSONSchemaParser,
@@ -194,9 +221,20 @@ from products.dashboards.backend.presentation.query_sharing import (
     DashboardSharingDebugSerializer,
     DashboardSharingRefreshType,
 )
+from products.dashboards.backend.presentation.run_insights_output import (
+    RUN_INSIGHTS_DEFAULT_MAX_RESULT_CHARS,
+    RUN_INSIGHTS_MAX_TOTAL_CHARS,
+    RUN_INSIGHTS_MIN_TILE_CHARS,
+    bound_formatted_result,
+    parse_max_result_chars,
+    parse_tile_ids,
+    render_unsupported_result,
+    tile_budget,
+    tile_fits_response_budget,
+    unrun_tile_results,
+)
 from products.dashboards.backend.presentation.serializers import DashboardTileBasicSerializer
 from products.dashboards.backend.presentation.widget_openapi_serializers import (
-    DASHBOARD_TILE_GROUP_DEFAULTS,
     GROUP_TITLES_HELP_TEXT,
     GROUPS_HELP_TEXT,
     WIDGET_BATCH_ADD_OPENAPI_HELP,
@@ -208,34 +246,9 @@ from products.dashboards.backend.presentation.widget_openapi_serializers import 
     UpdateDashboardWidgetRequestOpenApi,
     WidgetCatalogResponseSerializer,
 )
-from products.dashboards.backend.run_insights_output import (
-    bound_formatted_result,
-    parse_max_result_chars,
-    parse_tile_ids,
-    render_unsupported_result,
-    tile_budget,
-    tile_fits_response_budget,
-    unrun_tile_results,
-)
-from products.dashboards.backend.widget_access import (
-    check_widget_tile_product_access,
-    get_widget_api_scope_error,
-    get_widget_product_access_error,
-)
-from products.dashboards.backend.widget_availability import get_widget_feature_enabled
-from products.dashboards.backend.widget_catalog import get_widget_catalog_entries, parse_widget_type_filter
-from products.dashboards.backend.widget_create import create_widget_tile, prepare_widget_tile_create
-from products.dashboards.backend.widget_layouts import collect_dashboard_sm_layouts_for_dashboard
-from products.dashboards.backend.widget_query_throttle import get_dashboard_widget_query_throttle_error
-from products.dashboards.backend.widget_registry import (
-    EXPECTED_WIDGET_TYPES,
-    SESSION_REPLAY_LIST_WIDGET_TYPE,
-    count_active_widget_filters,
-    extract_widget_filters,
-    get_widget_registry_entry,
-    validate_widget_config,
-)
-from products.dashboards.backend.widget_specs.configs import CONVERSATIONS_RECENT_TICKETS_WIDGET_TYPE
+from products.dashboards.backend.presentation.widget_query_throttle import get_dashboard_widget_query_throttle_error
+from products.dashboards.backend.presentation.widget_rate_limits import get_widget_rate_limit_error
+from products.dashboards.backend.presentation.widgets import get_widget_api_scope_error, parse_widget_type_filter
 from products.mcp_analytics.backend.facade import api as mcp_analytics_api
 from products.notifications.backend.facade.api import (
     NotificationData,
@@ -245,7 +258,11 @@ from products.notifications.backend.facade.api import (
     create_notification,
     has_been_dispatched,
 )
-from products.product_analytics.backend.facade.api import insight_variables_for_team
+from products.product_analytics.backend.facade.api import (
+    insight_serializer_alerts_prefetch,
+    insight_variables_for_team,
+    lock_insight_for_evaluation,
+)
 from products.product_analytics.backend.facade.models import Insight
 from products.product_analytics.backend.presentation.insight import (
     INCLUDE_DASHBOARDS_PARAMETER,
@@ -272,6 +289,16 @@ AGENT_CONTEXT_HELP_TEXT = (
     "An empty string or null means there is no agent context. Shared and exported dashboards, and organizations "
     "without AI data processing approval, omit this field. Max 10000 characters."
 )
+
+
+@contextmanager
+def _customization_rejected_as_400() -> Iterator[None]:
+    """Answer a rejected group key or group setting with a 400, on the rejection's field when it names one."""
+    try:
+        yield
+    except DashboardCustomizationRejected as rejected:
+        detail = rejected.message if rejected.field is None else {rejected.field: rejected.message}
+        raise serializers.ValidationError(detail) from rejected
 
 
 def _with_groups(customization: dict[str, Any], groups: dict[str, dict[str, Any]] | None) -> dict[str, Any]:
@@ -303,7 +330,9 @@ class _GroupDictField(serializers.DictField):
 
 def _effective_layout_compaction(customization: Any) -> str:
     layout_compaction = normalize_dashboard_customization(customization).get("layout_compaction")
-    return layout_compaction if layout_compaction in DASHBOARD_GRID_COMPACTION_MODES else "vertical"
+    if isinstance(layout_compaction, str) and layout_compaction in DASHBOARD_GRID_COMPACTION_MODES:
+        return layout_compaction
+    return "vertical"
 
 
 logger = structlog.get_logger(__name__)
@@ -411,65 +440,12 @@ WIDGET_TYPE_API_HELP = (
 )
 
 
-class _RunWidgetQueryWorkItem(TypedDict):
-    tile_id: int
-    widget_type: str
-    query_fn: Any
-    config: dict[str, Any]
-    user: User | None
-
-
-def _run_in_context(context: contextvars.Context, work: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+def _run_in_context(context: contextvars.Context, work: Callable[[], WidgetRunResult]) -> WidgetRunResult:
     return context.run(work)
 
 
-def _run_widget_query(
-    team: Team,
-    work_item: _RunWidgetQueryWorkItem,
-    *,
-    dashboard_id: int,
-    distinct_id: str,
-) -> dict[str, Any]:
-    tile_id = work_item["tile_id"]
-    widget_type = work_item["widget_type"]
-
-    with slo_operation(
-        spec=SloSpec(
-            distinct_id=distinct_id,
-            area=SloArea.ANALYTIC_PLATFORM,
-            operation=SloOperation.DASHBOARD_WIDGET_DELIVERY,
-            team_id=team.id,
-            resource_id=str(tile_id),
-        ),
-        properties={
-            "widget_type": widget_type,
-            "dashboard_id": dashboard_id,
-            "tile_id": tile_id,
-        },
-    ) as slo:
-        try:
-            query_fn = work_item["query_fn"]
-            result = query_fn(
-                team,
-                work_item["config"],
-                user=work_item["user"],
-                include_total_count=False,
-            )
-            return {
-                "tile_id": tile_id,
-                "widget_type": widget_type,
-                "result": result,
-                "error": None,
-            }
-        except Exception as exc:
-            logger.exception("dashboard_run_widgets_failed", tile_id=tile_id, widget_type=widget_type)
-            slo.fail_with_error(exc)
-            return {
-                "tile_id": tile_id,
-                "widget_type": widget_type,
-                "result": None,
-                "error": "Widget query failed. Please try again later.",
-            }
+def _widget_run_error(tile_id: int, widget_type: str | None, error: str) -> dict[str, Any]:
+    return {"tile_id": tile_id, "widget_type": widget_type, "result": None, "error": error}
 
 
 def _tile_rects_overlap(rect_a: dict[str, int], rect_b: dict[str, int]) -> bool:
@@ -521,6 +497,20 @@ def _compact_tile_layouts(tiles: list[DashboardTile]) -> set[int]:
     return changed
 
 
+def _hogql_of(query: Any) -> str | None:
+    """The HogQL a tile runs, when its insight is a SQL insight."""
+    if not isinstance(query, dict):
+        return None
+    if query.get("kind") == "DataVisualizationNode":
+        query = query.get("source")
+        if not isinstance(query, dict):
+            return None
+    if query.get("kind") != "HogQLQuery":
+        return None
+    sql = query.get("query")
+    return sql if isinstance(sql, str) else None
+
+
 def tile_insight_prefetches() -> list[Prefetch]:
     """Prefetches every tile-serializing path needs on its tiles queryset. InsightSerializer reads
     `prefetched_tags` and `_prefetched_alerts` off each insight — a path that skips the alerts
@@ -535,15 +525,7 @@ def tile_insight_prefetches() -> list[Prefetch]:
             queryset=TaggedItem.objects.select_related("tag"),
             to_attr="prefetched_tags",
         ),
-        Prefetch(
-            "insight__alertconfiguration_set",
-            # AlertSerializer emits threshold and subscribed_users per alert; without these,
-            # every alert on the dashboard costs two extra queries
-            queryset=AlertConfiguration.objects.select_related("created_by", "threshold").prefetch_related(
-                "subscribed_users"
-            ),
-            to_attr="_prefetched_alerts",
-        ),
+        insight_serializer_alerts_prefetch(insight_path="insight"),
     ]
 
 
@@ -590,13 +572,20 @@ def serialize_tile_with_context(tile, order: int, context: dict) -> tuple[int, d
         return order, tile_data
 
 
-def _serialize_shared_tile(tile: DashboardTile, order: int, context: dict) -> DashboardQuerySharingStreamEvent:
+def _serialize_shared_tile(tile: DashboardTile, order: int, context: dict) -> DashboardQuerySharingTileEvent:
     _, data = serialize_tile_with_context(tile, order, context)
-    return {"type": "tile", "tile": cast(dict[str, object], data)}
+    return DashboardQuerySharingTileEvent(tile=cast(dict[str, JsonValue], data))
 
 
-def _shared_tile_access_denied(tile_id: int) -> DashboardQuerySharingStreamEvent:
-    return {"type": "tile", "tile": {"id": tile_id, "error": {"type": "access_denied"}}}
+def _shared_tile_access_denied(tile_id: int) -> DashboardQuerySharingTileEvent:
+    return DashboardQuerySharingTileEvent(tile={"id": tile_id, "error": {"type": "access_denied"}})
+
+
+def _cached_tile_json(result: CachedTileResult) -> dict[str, Any]:
+    data: dict[str, Any] = {"id": result.id, "status": result.status}
+    if result.insight is not None:
+        data["insight"] = result.insight
+    return data
 
 
 def serialize_tile_in_request_context(
@@ -1048,6 +1037,10 @@ class DashboardBulkDeleteResponseSerializer(serializers.Serializer):
         child=serializers.IntegerField(), help_text="IDs of dashboards that were soft-deleted."
     )
     skipped = DashboardBulkDeleteSkippedSerializer(many=True, help_text="Dashboards that were not deleted.")
+    skipped_insights = serializers.ListField(
+        child=serializers.IntegerField(),
+        help_text="IDs of insights kept despite `delete_insights` because you can't edit them.",
+    )
 
 
 class CanEditDashboard(BasePermission):
@@ -1202,13 +1195,7 @@ class SharedDashboardWidgetMetadataSerializer(serializers.ModelSerializer):
 
     @extend_schema_field(DashboardWidgetConfigField(required=False))
     def get_config(self, widget: DashboardWidget) -> dict[str, Any]:
-        # Rows of a retired widget type can still exist, and nothing says which of their config keys are public.
-        if widget.widget_type not in EXPECTED_WIDGET_TYPES:
-            return {}
-        config = dict(widget.config)
-        if widget.widget_type == CONVERSATIONS_RECENT_TICKETS_WIDGET_TYPE:
-            config.pop("search", None)
-        return config
+        return public_widget_config(widget_type=widget.widget_type, config=widget.config)
 
 
 class DashboardTileSerializer(serializers.ModelSerializer):
@@ -1734,10 +1721,16 @@ class DashboardMetadataSerializer(DashboardBasicSerializer):
     def validate_groups(self, value: dict[str, dict[str, Any]] | None) -> dict[str, dict[str, Any]] | None:
         if value is None:
             return None
-        return {key: without_default_settings(group) for key, group in validated_group_keys(value).items()}
+        with _customization_rejected_as_400():
+            groups: dict[str, Any] = validated_group_keys(value)
+        return {key: without_default_settings(group) for key, group in groups.items()}
 
     def validate_group_titles(self, value: dict[str, str] | None) -> dict[str, str] | None:
-        return None if value is None else validated_group_keys(value)
+        if value is None:
+            return None
+        with _customization_rejected_as_400():
+            titles: dict[str, Any] = validated_group_keys(value)
+        return titles
 
     def get_filters(self, dashboard: Dashboard) -> dict:
         request = self.context.get("request")
@@ -1746,7 +1739,7 @@ class DashboardMetadataSerializer(DashboardBasicSerializer):
 
     @extend_schema_field(DashboardCustomizationSerializer)
     def get_customization(self, dashboard: Dashboard) -> dict[str, Any]:
-        result = stored_customization(dashboard.customization)
+        result: dict[str, Any] = stored_customization(dashboard.customization)
         groups = result.get("groups", {})
         if groups:
             result["groups"] = {key: {**DASHBOARD_TILE_GROUP_DEFAULTS, **group} for key, group in groups.items()}
@@ -1909,7 +1902,7 @@ def _report_dashboard_tile_added(
         "dashboard_id": dashboard.id,
         "dashboard_widget_count": _count_active_widget_tiles(dashboard),
     }
-    feature_enabled = get_widget_feature_enabled(widget_type, dashboard.team)
+    feature_enabled = widget_feature_enabled(widget_type=widget_type, team=dashboard.team)
     if feature_enabled is not None:
         # False means the user lands on the widget's setup/custom view rather than real data.
         widget_properties["feature_enabled"] = feature_enabled
@@ -2087,6 +2080,9 @@ class DashboardSerializer(DashboardMetadataSerializer):
         default=False,
         help_text="When deleting, also delete insights that are only on this dashboard.",
     )
+    skipped_insights = serializers.SerializerMethodField(
+        help_text="IDs of insights this delete or restore left unchanged because you can't edit them. Empty otherwise."
+    )
     _create_in_folder = serializers.CharField(required=False, allow_blank=True, write_only=True)
 
     class Meta:
@@ -2097,6 +2093,7 @@ class DashboardSerializer(DashboardMetadataSerializer):
             "use_template",
             "use_dashboard",
             "delete_insights",
+            "skipped_insights",
             "_create_in_folder",
         ]
         read_only_fields = [
@@ -2105,6 +2102,10 @@ class DashboardSerializer(DashboardMetadataSerializer):
             "user_access_level",
             "last_accessed_at",
         ]
+
+    @extend_schema_field(serializers.ListField(child=serializers.IntegerField()))
+    def get_skipped_insights(self, instance: Dashboard) -> list[int]:
+        return getattr(self, "_skipped_insight_ids", [])
 
     def validate_variables(self, value) -> dict:
         if not isinstance(value, dict):
@@ -2231,10 +2232,11 @@ class DashboardSerializer(DashboardMetadataSerializer):
 
             if use_template:
                 try:
-                    create_dashboard_from_template(
-                        use_template,
-                        dashboard,
-                        cast(User, request.user),
+                    apply_dashboard_template(
+                        team_id=team_id,
+                        dashboard_id=dashboard.id,
+                        template_key=use_template,
+                        user_id=cast(User, request.user).id,
                         user_access_control=user_access_control,
                     )
                 except (AttributeError, ValueError) as error:
@@ -2246,6 +2248,8 @@ class DashboardSerializer(DashboardMetadataSerializer):
                         exc_info=True,
                     )
                     raise serializers.ValidationError({"use_template": f"Invalid template provided: {use_template}"})
+                # The replica cannot see the row this transaction inserted.
+                dashboard.refresh_from_db(using=router.db_for_write(Dashboard))
                 # Group settings in the request apply on top of the template's groups, so they wait for the merge.
                 if has_groups or has_group_titles:
                     dashboard.customization = with_requested_groups(
@@ -2293,6 +2297,9 @@ class DashboardSerializer(DashboardMetadataSerializer):
     def _deep_duplicate_tiles(
         self, dashboard: Dashboard, existing_tile: DashboardTile, user_access_control: UserAccessControl
     ) -> None:
+        DashboardSerializer._check_delivered_dashboard_filters_access(
+            cast(User, self.context["request"].user), dashboard, [existing_tile.filters_overrides]
+        )
         if existing_tile.insight:
             # Deep duplication serializes and recreates the source insight, so the caller must have viewer
             # access to that specific insight — an insight can be restricted independently of its dashboard.
@@ -2306,6 +2313,8 @@ class DashboardSerializer(DashboardMetadataSerializer):
                 "id": None,  # to create a new Insight
                 "last_refresh": now(),
                 "name": (existing_tile.insight.name + " (Copy)") if existing_tile.insight.name else None,
+                # The serialized query applies the request's filter override parameters, which the copy must not keep.
+                "query": existing_tile.insight.query,
             }
             new_data.pop("dashboards", None)
             new_tags = new_data.pop("tags", None)
@@ -2328,6 +2337,13 @@ class DashboardSerializer(DashboardMetadataSerializer):
             # Create new insight's tags separately. Force create tags on dashboard duplication.
             self._attempt_set_tags(new_tags, insight)
 
+            check_can_add_insight_to_dashboard(
+                cast(User, self.context["request"].user),
+                dashboard,
+                insight.query,
+                user_access_control,
+                tile_overrides=existing_tile.filters_overrides,
+            )
             DashboardTile.objects.create(
                 dashboard=dashboard,
                 team_id=dashboard.team_id,
@@ -2404,6 +2420,9 @@ class DashboardSerializer(DashboardMetadataSerializer):
         if source_tile.widget is None:
             raise serializers.ValidationError("Tile is not a widget tile.")
 
+        DashboardSerializer._check_delivered_dashboard_filters_access(
+            user, destination, [source_tile.filters_overrides]
+        )
         _check_dashboard_widget_count_limit(dashboard=destination, user=user)
 
         widget_name = source_tile.widget.name
@@ -2440,14 +2459,32 @@ class DashboardSerializer(DashboardMetadataSerializer):
         widget: DashboardWidget,
         user_access_control: UserAccessControl,
     ) -> None:
-        check_widget_tile_product_access(widget, user_access_control)
+        access_error = widget_product_access_error(
+            widget_type=widget.widget_type, user_access_control=user_access_control
+        )
+        if access_error:
+            raise exceptions.PermissionDenied(access_error)
 
     @monitor(feature=Feature.DASHBOARD, endpoint="dashboard", method="PATCH")
+    @transaction.atomic
     def update(self, instance: Dashboard, validated_data: dict, *args: Any, **kwargs: Any) -> Dashboard:
         previous_layout_compaction = _effective_layout_compaction(instance.customization)
         previous_group_display = instance.group_display
+        # A restore updates a soft-deleted dashboard, which the default manager hides.
+        _lock_dashboard_row(instance, include_deleted=True)
+        # The whole request is checked once, before any write, so a rejected request changes nothing.
+        request_tiles = self.initial_data.get("tiles")
         self._check_delivered_dashboard_filters_access(
-            cast(User, self.context["request"].user), instance, self.initial_data
+            cast(User, self.context["request"].user),
+            instance,
+            [
+                self.initial_data.get("filters"),
+                *(
+                    tile.get("filters_overrides")
+                    for tile in (request_tiles if isinstance(request_tiles, list) else [])
+                    if isinstance(tile, dict)
+                ),
+            ],
         )
 
         validated_data.pop("use_template", None)  # Remove attribute if present
@@ -2477,29 +2514,34 @@ class DashboardSerializer(DashboardMetadataSerializer):
             self._check_restored_tiles_access(
                 instance, cast(User, self.context["request"].user), self.context["view"].user_access_control
             )
-            self._undo_delete_related_tiles(instance)
+            self._undo_delete_related_tiles(instance, self._editable_insight_ids)
 
         being_deleted = not instance.deleted and validated_data.get("deleted", False)
 
         initial_data = dict(self.initial_data)
 
         if validated_data.get("deleted", False):
-            self._delete_related_tiles(instance, self.validated_data.get("delete_insights", False))
+            delete_insights = self.validated_data.get("delete_insights", False)
+            if delete_insights and scopes_caller_lacks(self.context["request"], ["insight:write"]):
+                raise InsufficientScope(
+                    ["insight:write"], "Deleting a dashboard's insights requires the insight:write scope."
+                )
+            self._delete_related_tiles(instance, delete_insights)
             from posthog.models.team import Team
-
-            from products.dashboards.backend.models import TeamHomeTabDashboardConfig
 
             Team.objects.filter(
                 primary_dashboard=instance,
                 id=instance.team_id,
             ).update(primary_dashboard=None)
-            TeamHomeTabDashboardConfig.objects.for_team(instance.team_id).filter(dashboard_id=instance.id).update(
-                dashboard=None
-            )
+            clear_home_tab_dashboard(team_id=instance.team_id, dashboard_id=instance.id)
             group_dashboard_ids = self.context.get("group_type_mapping_dashboard_ids")
             if group_dashboard_ids is None or instance.id in group_dashboard_ids:
-                clear_dashboard_from_group_type_mapping(
-                    team_id=instance.team_id, dashboard_id=instance.id, project_id=instance.team.project_id
+                team_id, dashboard_id, project_id = instance.team_id, instance.id, instance.team.project_id
+                # The RPC cannot roll back with this transaction, so only clear once the delete commits.
+                transaction.on_commit(
+                    lambda: clear_dashboard_from_group_type_mapping(
+                        team_id=team_id, dashboard_id=dashboard_id, project_id=project_id
+                    )
                 )
 
         request_filters = initial_data.get("filters")
@@ -2527,6 +2569,7 @@ class DashboardSerializer(DashboardMetadataSerializer):
         group_keys_before = instance.tile_group_keys if tracks_groups else set()
         with transaction.atomic():
             tile_ids = [tile["id"] for tile in tiles if tile.get("id") is not None]
+            _lock_insights_of(DashboardTile.objects_including_soft_deleted.filter(dashboard=instance, id__in=tile_ids))
             list(
                 DashboardTile.objects_including_soft_deleted.select_for_update(of=("self",))
                 .filter(dashboard=instance, id__in=tile_ids)
@@ -2535,6 +2578,15 @@ class DashboardSerializer(DashboardMetadataSerializer):
             )
             for tile_data in tiles:
                 tile_results.append(self._update_tiles(instance, tile_data, user, request=self.context.get("request")))
+
+        changes_tile_queries = (
+            being_undeleted
+            or request_filters is not None
+            or request_variables is not None
+            or any(isinstance(tile, dict) and "filters_overrides" in tile for tile in tiles)
+        )
+        if changes_tile_queries and not instance.deleted:
+            self._check_live_tiles_deliverable(instance, user, self.context["view"].user_access_control)
 
         # Text and button tiles are always added via PATCH (never during initial dashboard
         # creation), so this update() method is the right place to fire the "tile added"
@@ -2645,35 +2697,63 @@ class DashboardSerializer(DashboardMetadataSerializer):
     }
 
     @staticmethod
-    def _check_delivered_dashboard_filters_access(user: User, dashboard: Dashboard, request_data: Any) -> None:
+    def _check_delivered_dashboard_filters_access(user: User, dashboard: Dashboard, filter_sets: list[Any]) -> None:
         """Dashboard filters and tile overrides apply to every tile at render time, on the public
         link and in a subscription delivery, so a filter the editor cannot run must not reach a
-        dashboard delivered either way. The check reads the whole request once, before any write,
-        so a rejected request changes nothing."""
-        filter_sets = [request_data.get("filters")]
-        tiles = request_data.get("tiles")
-        if isinstance(tiles, list):
-            filter_sets += [tile.get("filters_overrides") for tile in tiles if isinstance(tile, dict)]
+        dashboard delivered either way."""
         # Normalized as the save normalizes them, so a filter nested in a property group is checked
         # as the leaf that gets stored.
-        properties = [
-            leaf
-            for filters in filter_sets
-            if isinstance(filters, dict)
-            for leaf in dashboard_filter_leaves(DashboardSerializer._validated_filters(filters))
-        ]
+        try:
+            properties = [
+                leaf
+                for filters in filter_sets
+                if isinstance(filters, dict)
+                for leaf in dashboard_filter_leaves(DashboardSerializer._validated_filters(filters))
+            ]
+        except serializers.ValidationError:
+            # A stored override can predate save-time validation, so it is read as stored rather than rejected.
+            properties = [leaf for filters in filter_sets for leaf in dashboard_filter_leaves(filters)]
         if not properties:
             return
-        if is_publicly_shared(dashboard):
-            exposure = "publicly shared"
-        elif dashboard_ids_with_subscriptions([dashboard.id]):
-            exposure = "delivered by a subscription"
-        else:
+        exposure = DashboardSerializer._delivery_exposure(dashboard)
+        if exposure is None:
             return
         if table := table_blocking_property_filters(user, dashboard.team, properties):
             raise serializers.ValidationError(
                 f"Can't save these filters: you don't have access to `{table}`, and this dashboard is {exposure}."
             )
+
+    @staticmethod
+    def _skips_tile_access_checks(dashboard: Dashboard, user_access_control: UserAccessControl) -> bool:
+        if not dashboard.team.organization.is_feature_available(AvailableFeature.ACCESS_CONTROL):
+            return True
+        if user_access_control.is_organization_admin:
+            return True
+        return False
+
+    @staticmethod
+    def _check_live_tiles_deliverable(dashboard: Dashboard, user: User, user_access_control: UserAccessControl) -> None:
+        """Dashboard filters, variables and tile overrides run inside each tile's query, and can change
+        what it reads, so each live tile is compiled as it now renders. Run after the write, inside its
+        transaction, so a rejection rolls the write back."""
+        if DashboardSerializer._skips_tile_access_checks(dashboard, user_access_control):
+            return
+        exposure = DashboardSerializer._delivery_exposure(dashboard)
+        if exposure is None:
+            return
+        if denied_resources := denied_resources_in_dashboard(user, dashboard.team, dashboard):
+            denied_names = ", ".join(f"`{name}`" for name in denied_resources)
+            raise serializers.ValidationError(
+                f"Can't save these filters: you don't have access to {denied_names}, and this dashboard is {exposure}."
+            )
+
+    @staticmethod
+    def _delivery_exposure(dashboard: Dashboard) -> str | None:
+        if is_publicly_shared(dashboard):
+            return "publicly shared"
+        if dashboard_ids_with_subscriptions([dashboard.id]):
+            return "delivered by a subscription"
+        return None
 
     @staticmethod
     def _extract_display_defaults(tile_data: dict, existing_layouts: dict | None = None) -> dict:
@@ -2699,7 +2779,8 @@ class DashboardSerializer(DashboardMetadataSerializer):
     def _validated_tile_marking(tile_fields: dict) -> dict:
         marking: dict = {}
         if "group_key" in tile_fields:
-            marking["group_key"] = validated_group_key(tile_fields["group_key"])
+            with _customization_rejected_as_400():
+                marking["group_key"] = validated_group_key(tile_fields["group_key"])
         if "badge" in tile_fields:
             if tile_fields["badge"] not in (None, *DashboardTileBadge.values):
                 raise serializers.ValidationError(
@@ -2759,43 +2840,37 @@ class DashboardSerializer(DashboardMetadataSerializer):
     @staticmethod
     def _apply_patch_widget_update(
         *,
-        widget: DashboardWidget,
+        widget_id: uuid.UUID,
         widget_data: dict[str, Any],
         user: User,
         user_access_control: UserAccessControl,
         dashboard: Dashboard,
         request: Request | None = None,
     ) -> None:
-        DashboardSerializer._check_widget_tile_product_access(widget, user_access_control)
+        patch_fields = ("widget_type", "config", "name", "description")
         patch_widget_type = widget_data.get("widget_type")
-        if patch_widget_type is not None and str(patch_widget_type) != widget.widget_type:
-            raise serializers.ValidationError({"widget": "widget_type cannot be changed."})
-
-        previous_widget_filters = extract_widget_filters(widget.widget_type, widget.config)
-        if "config" in widget_data:
-            config_patch = widget_data["config"]
-            widget.config = validate_widget_config(
-                widget.widget_type,
-                {**widget.config, **config_patch},
-            )
-        if "name" in widget_data:
-            widget.name = widget_data["name"] or None
-        if "description" in widget_data:
-            widget.description = widget_data["description"]
-        widget.last_modified_by = user
-        widget.last_modified_at = now()
-        widget.save()
-
-        new_widget_filters = extract_widget_filters(widget.widget_type, widget.config)
-        if "config" in widget_data and new_widget_filters != previous_widget_filters:
+        updated = update_widget(
+            team_id=dashboard.team_id,
+            widget_id=widget_id,
+            user=user,
+            user_access_control=user_access_control,
+            patch=WidgetPatch(
+                fields_set=frozenset(field for field in patch_fields if field in widget_data),
+                widget_type=str(patch_widget_type) if patch_widget_type is not None else None,
+                config=widget_data.get("config"),
+                name=widget_data.get("name"),
+                description=widget_data.get("description", ""),
+            ),
+        )
+        if updated.filters_changed:
             report_user_action(
                 user,
                 "dashboard widget filters updated",
                 {
-                    "widget_type": widget.widget_type,
+                    "widget_type": updated.widget_type,
                     "dashboard_id": dashboard.id,
-                    "widget_id": str(widget.id),
-                    "filters_count": count_active_widget_filters(widget.widget_type, widget.config),
+                    "widget_id": str(widget_id),
+                    "filters_count": updated.filters_count,
                 },
                 team=dashboard.team,
                 request=request,
@@ -2852,7 +2927,19 @@ class DashboardSerializer(DashboardMetadataSerializer):
         # Un-deleting a tile re-exposes its insight on the dashboard's public link.
         insight = existing.insight
         if became_live and insight is not None:
-            check_can_add_insight_to_dashboard(user, instance, insight.query)
+            # The public link would show an insight the editor can't open themselves.
+            if not _can_view_insight(insight):
+                raise exceptions.PermissionDenied("You don't have permission to view this tile's insight.")
+            _lock_insight_query(insight)
+            check_can_add_insight_to_dashboard(
+                user,
+                instance,
+                insight.query,
+                tile_overrides=tile_data.get("filters_overrides", existing.filters_overrides),
+            )
+        # The stored overrides come back with the tile, and they were not checked while it was hidden.
+        if became_live and "filters_overrides" not in tile_data:
+            DashboardSerializer._check_delivered_dashboard_filters_access(user, instance, [existing.filters_overrides])
 
         marking_changed = any(
             getattr(existing, field) != tile_defaults[field]
@@ -2991,7 +3078,7 @@ class DashboardSerializer(DashboardMetadataSerializer):
                     if not DashboardTile.objects.filter(dashboard=instance, widget_id=existing_widget_id).exists():
                         raise serializers.ValidationError({"widget": "Widget tile not found."})
                     DashboardSerializer._apply_patch_widget_update(
-                        widget=widget,
+                        widget_id=widget.id,
                         widget_data=widget_data,
                         user=user,
                         user_access_control=user_access_control,
@@ -3002,12 +3089,12 @@ class DashboardSerializer(DashboardMetadataSerializer):
                     raise serializers.ValidationError({"widget": "Widget not found in this team."})
             else:
                 try:
-                    canonical_widget_type, config = prepare_widget_tile_create(
+                    new_widget = validate_new_widget(
                         team=instance.team,
-                        widget_type=str(widget_data["widget_type"]),
-                        config=widget_data.get("config", {}),
                         user=user,
                         user_access_control=user_access_control,
+                        widget_type=str(widget_data["widget_type"]),
+                        config=widget_data.get("config", {}),
                     )
                 except serializers.ValidationError as exc:
                     raise DashboardSerializer._widget_tile_validation_error(exc) from exc
@@ -3016,10 +3103,10 @@ class DashboardSerializer(DashboardMetadataSerializer):
 
                 widget = DashboardWidget.objects.create(
                     team_id=instance.team_id,
-                    widget_type=canonical_widget_type,
+                    widget_type=new_widget.widget_type,
                     name=widget_data.get("name") or None,
                     description=widget_data.get("description", ""),
-                    config=config,
+                    config=new_widget.config,
                     created_by=user,
                     last_modified_by=user,
                 )
@@ -3051,21 +3138,43 @@ class DashboardSerializer(DashboardMetadataSerializer):
 
         return None, False
 
-    @staticmethod
-    def _delete_related_tiles(instance: Dashboard, delete_related_insights: bool) -> None:
+    def _editable_insight_ids(self, insights: list[tuple[int, int, int | None]]) -> list[int]:
+        """The cascade writes each insight's `deleted` flag, so it needs what the insight endpoint needs:
+        `insight:write` on the token and editor access on each insight. Takes (id, team_id, created_by_id)."""
+        if scopes_caller_lacks(self.context["request"], ["insight:write"]):
+            denied = {str(id) for id, _, _ in insights}
+        else:
+            allowed = authorization.check(
+                [
+                    CheckRequest(
+                        resource=Resource(
+                            type=ResourceType.INSIGHT, id=str(id), project_id=team_id, created_by_id=created_by_id
+                        ),
+                        action=Action.EDIT,
+                    )
+                    for id, team_id, created_by_id in insights
+                ]
+            )
+            denied = {str(id) for (id, _, _), ok in zip(insights, allowed) if not ok}
+        self._skipped_insight_ids = sorted(int(id) for id in denied)
+        return [id for id, _, _ in insights if str(id) not in denied]
+
+    def _delete_related_tiles(self, instance: Dashboard, delete_related_insights: bool) -> None:
         if delete_related_insights:
             # Count only non-deleted tiles. Note: deleted is nullable, so we exclude deleted=True
             # rather than filtering for deleted=False (which would miss deleted=None)
-            insight_ids_to_delete = list(
-                instance.tiles.filter(insight__isnull=False)
-                .annotate(
-                    insight_tile_count=Count(
-                        "insight__dashboard_tiles",
-                        filter=~Q(insight__dashboard_tiles__deleted=True),
+            insight_ids_to_delete = self._editable_insight_ids(
+                list(
+                    instance.tiles.filter(insight__isnull=False)
+                    .annotate(
+                        insight_tile_count=Count(
+                            "insight__dashboard_tiles",
+                            filter=~Q(insight__dashboard_tiles__deleted=True),
+                        )
                     )
+                    .filter(insight_tile_count=1)
+                    .values_list("insight_id", "insight__team_id", "insight__created_by_id")
                 )
-                .filter(insight_tile_count=1)
-                .values_list("insight_id", flat=True)
             )
 
             if insight_ids_to_delete:
@@ -3085,31 +3194,60 @@ class DashboardSerializer(DashboardMetadataSerializer):
         An insight can be edited while its dashboard is deleted, so its query may have changed
         since. The exposure is decided once and the queries compile against one schema, so a
         restore costs one check rather than one per tile."""
-        if not instance.team.organization.is_feature_available(AvailableFeature.ACCESS_CONTROL):
-            return
-        if user_access_control.is_organization_admin:
+        if DashboardSerializer._skips_tile_access_checks(instance, user_access_control):
             return
         exposure = dashboard_shared_or_subscribed(instance)
         if exposure is None:
             return
-        queries = [
-            query
-            for query in Insight.objects_including_soft_deleted.filter(
+        _lock_insights_of(DashboardTile.objects_including_soft_deleted.filter(dashboard_id=instance.id, deleted=True))
+        restored_insights = (
+            Insight.objects_including_soft_deleted.filter(
                 dashboard_tiles__dashboard_id=instance.id, dashboard_tiles__deleted=True
             )
             .distinct()
-            .values_list("query", flat=True)
+            .values_list("pk", "team_id", "created_by_id")
+        )
+        if not all(
+            authorization.check(
+                resource=Resource(
+                    type=ResourceType.INSIGHT, id=str(pk), project_id=team_id, created_by_id=created_by_id
+                ),
+                action=Action.VIEW,
+            )
+            for pk, team_id, created_by_id in restored_insights
+        ):
+            raise exceptions.PermissionDenied("You don't have permission to view one of this dashboard's insights.")
+        restored_tiles = list(
+            DashboardTile.objects_including_soft_deleted.filter(
+                dashboard_id=instance.id, deleted=True, insight__isnull=False
+            ).values_list("insight__query", "filters_overrides")
+        )
+        queries = [
+            tile_query
+            for query, tile_overrides in restored_tiles
             if isinstance(query, dict)
+            for tile_query in dashboard_tile_queries(
+                instance.team, query, instance.filters, tile_overrides, instance.variables
+            )
         ]
-        if denied_resources := denied_query_resources(user, instance.team, queries):
+        denied_resources = denied_query_resources_where_run(user, instance.team, instance, queries)
+        overrides = DashboardTile.objects_including_soft_deleted.filter(
+            dashboard_id=instance.id, deleted=True
+        ).values_list("filters_overrides", flat=True)
+        leaves = [leaf for override in overrides for leaf in dashboard_filter_leaves(override)]
+        if table := table_blocking_property_filters(user, instance.team, leaves):
+            denied_resources = sorted({*denied_resources, table})
+        if denied_resources:
             denied_names = ", ".join(f"`{name}`" for name in denied_resources)
             raise serializers.ValidationError(
                 f"Can't restore this dashboard: you don't have access to {denied_names}, and this dashboard is {exposure}."
             )
 
     @staticmethod
-    def _undo_delete_related_tiles(instance: Dashboard) -> None:
-        DashboardTile.objects_including_soft_deleted.filter(dashboard__id=instance.id).update(deleted=False)
+    def _undo_delete_related_tiles(
+        instance: Dashboard,
+        editable_insight_ids: Callable[[list[tuple[int, int, int | None]]], list[int]] | None = None,
+    ) -> None:
         # The default Insight manager excludes deleted=True, so traversing tile.insight returns None
         # for soft-deleted rows. Query the unfiltered manager directly to find the insights that
         # need to be restored alongside the dashboard.
@@ -3118,6 +3256,25 @@ class DashboardSerializer(DashboardMetadataSerializer):
                 dashboard_tiles__dashboard_id=instance.id, deleted=True
             ).distinct()
         )
+        if editable_insight_ids is not None:
+            editable = set(
+                editable_insight_ids(
+                    [(insight.id, insight.team_id, insight.created_by_id) for insight in insights_to_undelete]
+                )
+            )
+            insights_to_undelete = [insight for insight in insights_to_undelete if insight.id in editable]
+        restored_ids = {insight.id for insight in insights_to_undelete}
+        # A tile whose insight stays deleted stays hidden, so it can't come back later without the tile checks.
+        still_deleted = {
+            insight_id
+            for insight_id in Insight.objects_including_soft_deleted.filter(
+                dashboard_tiles__dashboard_id=instance.id, deleted=True
+            ).values_list("id", flat=True)
+            if insight_id not in restored_ids
+        }
+        DashboardTile.objects_including_soft_deleted.filter(dashboard__id=instance.id).exclude(
+            insight_id__in=still_deleted
+        ).update(deleted=False)
         for insight in insights_to_undelete:
             insight.deleted = False
         if insights_to_undelete:
@@ -3186,7 +3343,16 @@ class DashboardSerializer(DashboardMetadataSerializer):
         request_user = getattr(self.context.get("request"), "user", None)
         with (
             task_chain_context() if chained_tile_refresh_enabled else nullcontext(),
-            shared_tile_work(team, request_user if isinstance(request_user, User) else None),
+            shared_tile_work(
+                team,
+                request_user if isinstance(request_user, User) else None,
+                # Tiles served without results build no cache keys, so their names would be looked up for nothing.
+                ()
+                if self.context.get("omit_insight_results")
+                else (
+                    sql for tile in sorted_tiles if tile.insight is not None and (sql := _hogql_of(tile.insight.query))
+                ),
+            ),
         ):
             # Handle case where there are no tiles
             if not sorted_tiles:
@@ -3257,9 +3423,111 @@ class DashboardActivitySummarySerializer(serializers.Serializer):
     )
 
 
+def _parse_tags_filter(values: list[str]) -> list[str]:
+    # Other list endpoints take `?tags=["a","b"]`, so accept that here too. Repeated `?tags=a&tags=b`
+    # and a bare `?tags=a` stay supported for existing callers.
+    tags: list[str] = []
+    for value in values:
+        if value.lstrip().startswith("["):
+            try:
+                decoded = json.loads(value)
+            except (ValueError, RecursionError):
+                decoded = None
+            if isinstance(decoded, list):
+                tags.extend(tag for tag in decoded if isinstance(tag, str))
+                continue
+        tags.append(value)
+    return tags
+
+
+def _sql_tile_bucket(data: Any) -> str:
+    """Bucket the board's SQL-backed tile count so it can label a metric without unbounded cardinality."""
+
+    def as_dict(value: Any) -> dict:
+        # Error-fallback tiles keep whatever malformed query was saved, so any level may be a non-dict.
+        return value if isinstance(value, dict) else {}
+
+    count = 0
+    tiles = as_dict(data).get("tiles")
+    for tile in tiles if isinstance(tiles, list) else []:
+        query = as_dict(as_dict(as_dict(tile).get("insight")).get("query"))
+        if query.get("kind") == "HogQLQuery" or as_dict(query.get("source")).get("kind") == "HogQLQuery":
+            count += 1
+    if count == 0:
+        return "0"
+    if count <= 20:
+        return "1-20"
+    return "21-50" if count <= 50 else ">50"
+
+
+def _record_dashboard_view(dashboard: Dashboard, access_method: DashboardAccessMethod) -> None:
+    # The facade stamps its own copy of the row, so copy the stamp onto this instance before it is serialized.
+    last_accessed_at = record_dashboard_view(dashboard_id=dashboard.id, access_method=access_method)
+    if last_accessed_at is not None:
+        dashboard.last_accessed_at = last_accessed_at
+
+
+def _can_view_insight(insight: Insight) -> bool:
+    # Source and destination can sit in sibling environments, so the rules are read from the insight's own team.
+    resource = Resource(
+        type=ResourceType.INSIGHT,
+        id=str(insight.pk),
+        project_id=insight.team_id,
+        created_by_id=insight.created_by_id,
+    )
+    return authorization.check(resource=resource, action=Action.VIEW)
+
+
+def _check_tile_deliverable(
+    user: User, destination: Dashboard, tile: DashboardTile, user_access_control: UserAccessControl | None
+) -> None:
+    """Raise if the tile, once live on `destination`, would deliver a filter or query the editor can't run."""
+    DashboardSerializer._check_delivered_dashboard_filters_access(user, destination, [tile.filters_overrides])
+    if tile.insight is not None:
+        _lock_insight_query(tile.insight)
+        check_can_add_insight_to_dashboard(
+            user, destination, tile.insight.query, user_access_control, tile_overrides=tile.filters_overrides
+        )
+
+
+def _lock_insight_query(insight: Insight) -> None:
+    # An insight save takes this lock before it checks its query, so the query checked after
+    # this call is the query the tile shows once the transfer commits.
+    try:
+        insight.query = locked_insight_query(team_id=insight.team_id, insight_id=insight.id)
+    except LookupError:
+        raise exceptions.NotFound()
+
+
+def _lock_insights_of(tiles: QuerySet[DashboardTile]) -> None:
+    # An insight delete locks the insight before it updates its tiles. Taking the insight locks
+    # before the tile locks, in id order, keeps one lock order across requests, so they cannot deadlock.
+    insights = tiles.filter(insight_id__isnull=False).values_list("insight_id", "insight__team_id")
+    for insight_id, team_id in sorted(set(insights)):
+        lock_insight_for_evaluation(team_id=team_id, insight_id=insight_id)
+
+
+def _lock_dashboard_row(dashboard: Dashboard, *, include_deleted: bool = False) -> None:
+    # Enabling sharing locks this row too, so the share state checked under this lock can't change before commit.
+    manager = Dashboard.objects_including_soft_deleted if include_deleted else Dashboard.objects
+    if not manager.select_for_update(no_key=True).filter(pk=dashboard.pk).exists():
+        raise exceptions.NotFound()
+    # The caller loaded the dashboard before the lock. A tile check compiles each tile with these
+    # filters, and saving a stale copy would write back filters another request changed meanwhile.
+    dashboard.refresh_from_db(fields=["filters", "variables"])
+
+
 @extend_schema_view(
     list=extend_schema(
         parameters=[
+            OpenApiParameter(
+                "tags",
+                OpenApiTypes.STR,
+                location=OpenApiParameter.QUERY,
+                description=(
+                    'Optional. Return only dashboards with at least one of these tags, as a JSON array, e.g. `["a","b"]`.'
+                ),
+            ),
             OpenApiParameter(
                 "search",
                 OpenApiTypes.STR,
@@ -3350,6 +3618,7 @@ class DashboardsViewSet(
         dashboards = {dashboard.id: dashboard for dashboard in self.get_queryset().filter(id__in=ids)}
         deleted: list[int] = []
         skipped: list[dict[str, int | str]] = []
+        skipped_insights: list[int] = []
         serializer_context = self.get_serializer_context()
         serializer_context["group_type_mapping_dashboard_ids"] = get_group_type_mapping_dashboard_ids(
             self.team.project_id
@@ -3374,6 +3643,7 @@ class DashboardsViewSet(
                 serializer.is_valid(raise_exception=True)
                 self.perform_update(serializer)
             deleted.append(dashboard_id)
+            skipped_insights.extend(getattr(serializer, "_skipped_insight_ids", []))
         report_user_action(
             request.user,
             "dashboards bulk deleted",
@@ -3386,7 +3656,11 @@ class DashboardsViewSet(
             team=self.team,
             request=request,
         )
-        return Response(DashboardBulkDeleteResponseSerializer(instance={"deleted": deleted, "skipped": skipped}).data)
+        return Response(
+            DashboardBulkDeleteResponseSerializer(
+                instance={"deleted": deleted, "skipped": skipped, "skipped_insights": skipped_insights}
+            ).data
+        )
 
     @tracer.start_as_current_span("DashboardViewSet.get_serializer_context")
     def get_serializer_context(self) -> dict[str, Any]:
@@ -3416,9 +3690,9 @@ class DashboardsViewSet(
                 )
             queryset = self._apply_search(queryset, search)
 
-        tags = self.request.query_params.getlist("tags")
+        tags = _parse_tags_filter(self.request.query_params.getlist("tags"))
         if tags:
-            queryset = queryset.filter(tagged_items__tag__name__in=tags).distinct()
+            queryset = queryset.filter(tagged_items__tag__name__in=tagify_filter(tags)).distinct()
 
         folder = self.request.query_params.get("folder")
         if folder is not None:
@@ -3570,13 +3844,22 @@ class DashboardsViewSet(
         # Views during staff impersonation aren't the team's own activity - skip the write
         # so support sessions don't bump the team-facing "Last accessed" (it also feeds cache warming).
         if not is_impersonated(request):
-            record_dashboard_view(dashboard, access_method)
+            _record_dashboard_view(dashboard, access_method)
         serializer_context = self.get_serializer_context()
         serializer_context["dashboard_access_method"] = access_method
-        if str_to_bool(request.query_params.get("omit_tile_results")) and self._dashboard_v2_enabled(request):
+        v2_enabled = self._dashboard_v2_enabled(request)
+        omit_results = str_to_bool(request.query_params.get("omit_tile_results")) and v2_enabled
+        if omit_results:
             serializer_context["omit_insight_results"] = True
         serializer = DashboardSerializer(dashboard, context=serializer_context)
         data = serializer.data
+        # The middleware reads this off the underlying Django request, not the DRF wrapper.
+        request._request._pg_queries_labels = {  # type: ignore[attr-defined]
+            # The gate alone switches on batched tile work, so it is labelled apart from result omission.
+            "dashboard_v2": "true" if v2_enabled else "false",
+            "omit_results": "true" if omit_results else "false",
+            "sql_tiles": _sql_tile_bucket(data),
+        }
 
         response = Response(data)
 
@@ -3620,7 +3903,7 @@ class DashboardsViewSet(
         access_method = dashboard_access_method(request)
         # Skip the "Last accessed" bump during staff impersonation (see retrieve)
         if not is_impersonated(request):
-            record_dashboard_view(dashboard, access_method)
+            _record_dashboard_view(dashboard, access_method)
 
         context = self.get_serializer_context()
 
@@ -3781,17 +4064,16 @@ class DashboardsViewSet(
         )
         context.update(tile_insights_context(tiles))
         by_id = {tile.id: tile for tile in tiles}
-        initial_events: list[DashboardQuerySharingStreamEvent] = []
+        cached: DashboardQuerySharingCachedEvent | None = None
         compute_ids = tile_ids
         if params.validated_data["cached_first"]:
             cached = board_stream_cached_event(
                 self._read_cached_tiles(request, dashboard, tile_ids),
                 force=params.validated_data["refresh"] == DashboardSharingRefreshType.FORCE_BLOCKING,
             )
-            compute_ids = cached["pending"]
-            initial_events.append(cached)
+            compute_ids = cached.pending
         order_of = {tile_id: order for order, tile_id in enumerate(tile_ids)}
-        jobs: list[Callable[[], DashboardQuerySharingStreamEvent]] = []
+        jobs: list[Callable[[], DashboardQuerySharingTileEvent]] = []
         for tile_id in compute_ids:
             tile = by_id[tile_id]
             level = access_by_team[tile.insight.team_id].get_user_access_level(tile.insight)
@@ -3799,19 +4081,16 @@ class DashboardsViewSet(
                 jobs.append(partial(_shared_tile_access_denied, tile_id))
             else:
                 jobs.append(partial(_serialize_shared_tile, tile, order_of[tile_id], context))
-        stream = DashboardQuerySharingStream(
+        stream = query_results_stream(
             jobs=jobs,
             team_id=self.team.pk,
             query_id=str(params.validated_data["client_query_id"]),
-            debug_tile_ids=compute_ids if params.validated_data["debug"] else (),
-            initial_events=initial_events,
             share_queries=share_queries,
-            kind="board" if initial_events else "sharing",
+            asynchronous=settings.SERVER_GATEWAY_INTERFACE == "ASGI",
+            debug_tile_ids=compute_ids if params.validated_data["debug"] else (),
+            cached=cached,
         )
-        return sse_streaming_response(
-            stream.astream() if settings.SERVER_GATEWAY_INTERFACE == "ASGI" else stream.stream(),
-            endpoint="dashboard_query_sharing",
-        )
+        return sse_streaming_response(stream, endpoint="dashboard_query_sharing")
 
     def _get_layout_size_from_request(self, request: Request) -> str:
         """Extract layout size parameter from request."""
@@ -3835,27 +4114,28 @@ class DashboardsViewSet(
         to_dashboard = move_serializer.validated_data["to_dashboard"]
         tile_id = move_serializer.validated_data["tile"]["id"]
 
-        tile = get_object_or_404(
-            DashboardTile.objects.select_related("widget"),
-            dashboard_id=from_dashboard.pk,
-            id=tile_id,
-            dashboard__team__project_id=self.team.project_id,
-        )
         to_dashboard_obj = get_object_or_404(Dashboard, id=to_dashboard, team__project_id=self.team.project_id)
         self.check_object_permissions(request, to_dashboard_obj)
-        if tile.widget_id is not None:
-            request_user = cast(User, request.user)
-            user_access_control = UserAccessControl(user=request_user, team=self.team)
-            if tile.widget is None:
-                raise exceptions.ValidationError("Widget tile is missing its widget.")
-            DashboardSerializer._check_widget_tile_product_access(tile.widget, user_access_control)
-        if tile.insight is not None:
-            # The destination's public link must not expose a query the editor can't run.
-            check_can_add_insight_to_dashboard(
-                cast(User, request.user), to_dashboard_obj, tile.insight.query, self.user_access_control
-            )
+        request_user = cast(User, request.user)
+        user_access_control = UserAccessControl(user=request_user, team=self.team)
         try:
             with transaction.atomic():
+                _lock_dashboard_row(to_dashboard_obj)
+                _lock_insights_of(DashboardTile.objects.filter(dashboard_id=from_dashboard.pk, id=tile_id))
+                # Locked so a concurrent PATCH can't change the overrides between the check and the move.
+                tile = get_object_or_404(
+                    DashboardTile.objects.select_for_update(of=("self",)).select_related("widget", "insight"),
+                    dashboard_id=from_dashboard.pk,
+                    id=tile_id,
+                    dashboard__team__project_id=self.team.project_id,
+                )
+                if tile.widget_id is not None:
+                    if tile.widget is None:
+                        raise exceptions.ValidationError("Widget tile is missing its widget.")
+                    DashboardSerializer._check_widget_tile_product_access(tile.widget, user_access_control)
+                if tile.insight is not None and not _can_view_insight(tile.insight):
+                    raise exceptions.PermissionDenied("You don't have permission to view this insight.")
+                _check_tile_deliverable(request_user, to_dashboard_obj, tile, user_access_control)
                 tile.prepare_move_to_dashboard(to_dashboard)
                 tile.dashboard_id = to_dashboard
                 # Destination is scoped to the current project; align team_id when moving within it.
@@ -3901,46 +4181,10 @@ class DashboardsViewSet(
             dashboard__team__project_id=self.team.project_id,
         )
 
-        if tile.widget_id is not None:
-            if tile.widget is None:
-                raise exceptions.ValidationError("Widget tile is missing its widget.")
-            DashboardSerializer._check_widget_tile_product_access(tile.widget, user_access_control)
-            try:
-                with transaction.atomic():
-                    DashboardSerializer._clone_widget_tile_to_dashboard(
-                        tile, destination, cast(User, request.user), keep_group_key=False
-                    )
-            except DjangoValidationError:
-                logger.warning("validation_error_while_copying_dashboard_tile", exc_info=True)
-                raise exceptions.ValidationError("Unable to copy tile due to invalid data.")
-            return Response(
-                DashboardSerializer(
-                    get_object_or_404(Dashboard, id=destination.pk, team__project_id=self.team.project_id),
-                    context=self.get_serializer_context(),
-                ).data
-            )
-
-        if tile.insight is None and tile.text is None:
-            raise exceptions.ValidationError("Only insight, text, and widget tiles can be copied between dashboards.")
-
-        if tile.insight is not None:
-            if not user_access_control.check_access_level_for_object(tile.insight, "viewer"):
-                raise exceptions.PermissionDenied("You don't have permission to view this insight.")
-
-            if DashboardTile.objects.filter(dashboard=destination, insight=tile.insight).exists():
-                raise exceptions.ValidationError("This insight is already on the destination dashboard.")
-
-            # The destination's public link must not expose a query the editor can't run.
-            check_can_add_insight_to_dashboard(
-                cast(User, request.user), destination, tile.insight.query, user_access_control
-            )
-        elif tile.text is not None:
-            if DashboardTile.objects.filter(dashboard=destination, text=tile.text).exists():
-                raise exceptions.ValidationError("This text card is already on the destination dashboard.")
-
         try:
             with transaction.atomic():
-                tile.copy_to_dashboard(destination, keep_group_key=False)
+                _lock_dashboard_row(destination)
+                self._copy_tile_to(request, tile, destination, user_access_control)
         except DjangoValidationError:
             logger.warning("validation_error_while_copying_dashboard_tile", exc_info=True)
             raise exceptions.ValidationError("Unable to copy tile due to invalid data.")
@@ -3958,6 +4202,45 @@ class DashboardsViewSet(
             ).data
         )
 
+    @staticmethod
+    def _copy_tile_to(
+        request: Request, tile: DashboardTile, destination: Dashboard, user_access_control: UserAccessControl
+    ) -> None:
+        user = cast(User, request.user)
+        _lock_insights_of(DashboardTile.objects.filter(pk=tile.pk))
+        # Locked and read again, so that the overrides checked here are the overrides the copy writes.
+        try:
+            tile.refresh_from_db(
+                from_queryset=DashboardTile.objects.select_for_update(of=("self",)).filter(
+                    dashboard_id=tile.dashboard_id
+                )
+            )
+        except DashboardTile.DoesNotExist:
+            raise exceptions.ValidationError(
+                "The tile is no longer on the source dashboard. Refresh the dashboard and try again."
+            )
+        if tile.widget_id is not None:
+            if tile.widget is None:
+                raise exceptions.ValidationError("Widget tile is missing its widget.")
+            DashboardSerializer._check_widget_tile_product_access(tile.widget, user_access_control)
+            # The widget clone checks the overrides it copies.
+            DashboardSerializer._clone_widget_tile_to_dashboard(tile, destination, user, keep_group_key=False)
+            return
+
+        if tile.insight is not None:
+            if not _can_view_insight(tile.insight):
+                raise exceptions.PermissionDenied("You don't have permission to view this insight.")
+            if DashboardTile.objects.filter(dashboard=destination, insight=tile.insight).exists():
+                raise exceptions.ValidationError("This insight is already on the destination dashboard.")
+        elif tile.text is not None:
+            if DashboardTile.objects.filter(dashboard=destination, text=tile.text).exists():
+                raise exceptions.ValidationError("This text card is already on the destination dashboard.")
+        else:
+            raise exceptions.ValidationError("Only insight, text, and widget tiles can be copied between dashboards.")
+        _check_tile_deliverable(user, destination, tile, user_access_control)
+
+        tile.copy_to_dashboard(destination, keep_group_key=False)
+
     def _copy_group_tiles(self, request: Request, destination: Dashboard, source_id: int, group_key: str) -> None:
         if source_id == destination.pk:
             raise exceptions.ValidationError("Destination must be a different dashboard than the source.")
@@ -3966,54 +4249,64 @@ class DashboardsViewSet(
         access = UserAccessControl(user=cast(User, request.user), team=self.team)
         if not access.check_access_level_for_object(source, "viewer"):
             raise exceptions.PermissionDenied("You don't have permission to view the source dashboard.")
-        tiles = list(
-            DashboardTile.objects.filter(dashboard=source, group_key=group_key).select_related("insight", "widget")
-        )
-        if not tiles:
-            raise exceptions.NotFound("Tile group not found.")
-
         new_key = uuid.uuid4().hex
-        for tile in tiles:
-            if tile.widget_id:
-                if tile.widget is None:
-                    raise exceptions.ValidationError("Widget tile is missing its widget.")
-                DashboardSerializer._check_widget_tile_product_access(tile.widget, access)
-            elif tile.insight_id:
-                insight = tile.insight
-                if insight is None:
-                    raise exceptions.ValidationError("Insight tile is missing its insight.")
-                if not access.check_access_level_for_object(insight, "viewer"):
-                    raise exceptions.PermissionDenied("You don't have permission to view an insight in this group.")
-                if DashboardTile.objects.filter(dashboard=destination, insight_id=tile.insight_id).exists():
-                    raise exceptions.ValidationError(
-                        "An insight in this group is already on the destination dashboard."
-                    )
-                check_can_add_insight_to_dashboard(cast(User, request.user), destination, insight.query, access)
-            elif tile.text_id:
-                if DashboardTile.objects.filter(dashboard=destination, text_id=tile.text_id).exists():
-                    raise exceptions.ValidationError(
-                        "A text card in this group is already on the destination dashboard."
-                    )
-            elif tile.button_tile_id:
-                if DashboardTile.objects.filter(dashboard=destination, button_tile_id=tile.button_tile_id).exists():
-                    raise exceptions.ValidationError("A button in this group is already on the destination dashboard.")
-            else:
-                raise exceptions.ValidationError("This group contains an empty tile.")
-
-        source_tops = {
-            size: min(tile.layouts[size].get("y", 0) for tile in tiles if size in tile.layouts)
-            for size in ("sm", "xs")
-            if any(size in tile.layouts for tile in tiles)
-        }
         try:
             with transaction.atomic():
                 # Without this lock, two copies into the same dashboard would overwrite each other's groups.
                 try:
                     destination.refresh_from_db(
-                        fields=["customization"], from_queryset=Dashboard.objects.select_for_update(no_key=True)
+                        fields=["customization", "filters", "variables"],
+                        from_queryset=Dashboard.objects.select_for_update(no_key=True),
                     )
                 except Dashboard.DoesNotExist:
                     raise exceptions.NotFound()
+                _lock_insights_of(DashboardTile.objects.filter(dashboard=source, group_key=group_key))
+                # Locked, so that the overrides checked here are the overrides the copy writes.
+                tiles = list(
+                    DashboardTile.objects.select_for_update(of=("self",))
+                    .filter(dashboard=source, group_key=group_key)
+                    .select_related("insight", "widget")
+                    .order_by("id")
+                )
+                if not tiles:
+                    raise exceptions.NotFound("Tile group not found.")
+                source_tops = {
+                    size: min(tile.layouts[size].get("y", 0) for tile in tiles if size in tile.layouts)
+                    for size in ("sm", "xs")
+                    if any(size in tile.layouts for tile in tiles)
+                }
+                for tile in tiles:
+                    if tile.widget_id:
+                        if tile.widget is None:
+                            raise exceptions.ValidationError("Widget tile is missing its widget.")
+                        DashboardSerializer._check_widget_tile_product_access(tile.widget, access)
+                    elif tile.insight_id:
+                        insight = tile.insight
+                        if insight is None:
+                            raise exceptions.ValidationError("Insight tile is missing its insight.")
+                        if not _can_view_insight(insight):
+                            raise exceptions.PermissionDenied(
+                                "You don't have permission to view an insight in this group."
+                            )
+                        if DashboardTile.objects.filter(dashboard=destination, insight_id=tile.insight_id).exists():
+                            raise exceptions.ValidationError(
+                                "An insight in this group is already on the destination dashboard."
+                            )
+                    elif tile.text_id:
+                        if DashboardTile.objects.filter(dashboard=destination, text_id=tile.text_id).exists():
+                            raise exceptions.ValidationError(
+                                "A text card in this group is already on the destination dashboard."
+                            )
+                    elif tile.button_tile_id:
+                        if DashboardTile.objects.filter(
+                            dashboard=destination, button_tile_id=tile.button_tile_id
+                        ).exists():
+                            raise exceptions.ValidationError(
+                                "A button in this group is already on the destination dashboard."
+                            )
+                    else:
+                        raise exceptions.ValidationError("This group contains an empty tile.")
+                    _check_tile_deliverable(cast(User, request.user), destination, tile, access)
                 groups = stored_groups(destination.customization)
                 if len(groups) >= MAX_GROUPS:
                     raise exceptions.ValidationError({"groups": f"A dashboard can have at most {MAX_GROUPS} groups."})
@@ -4063,7 +4356,8 @@ class DashboardsViewSet(
         serializer = CopyDashboardGroupRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         source_id = serializer.validated_data["fromDashboardId"]
-        group_key = normalized_group_key(serializer.validated_data["groupKey"])
+        with _customization_rejected_as_400():
+            group_key = normalized_group_key(serializer.validated_data["groupKey"])
         self._copy_group_tiles(request, destination, source_id, group_key)
 
         return Response(DashboardSerializer(destination, context=self.get_serializer_context()).data)
@@ -4419,7 +4713,13 @@ class DashboardsViewSet(
             if output_format == "optimized" and not tile_fits_response_budget(used_chars):
                 # Budget markers carry the insight name, so restricted tiles stay out of them.
                 tile_results.extend(
-                    unrun_tile_results([t for t in insight_tiles[index:] if t[1].id not in restricted_levels])
+                    unrun_tile_results(
+                        [
+                            (unrun_order, unrun_tile.id, unrun_insight)
+                            for unrun_order, unrun_tile, unrun_insight in insight_tiles[index:]
+                            if unrun_tile.id not in restricted_levels
+                        ]
+                    )
                 )
                 break
 
@@ -4575,9 +4875,10 @@ class DashboardsViewSet(
             serialize_tile=serialize_tile,
             context=context,
         )
-        for result in results:
-            result |= tile_formats.get(result["id"], {})
-        return results
+        cached_tiles = [_cached_tile_json(result) for result in results]
+        for cached_tile in cached_tiles:
+            cached_tile |= tile_formats.get(cached_tile["id"], {})
+        return cached_tiles
 
     @extend_schema(
         parameters=[
@@ -4601,113 +4902,55 @@ class DashboardsViewSet(
 
         dashboard = self.get_object()
         user_access_control = UserAccessControl(user=cast(User, request.user), team=self.team)
-        distinct_id = str(cast(User, request.user).distinct_id)
-
-        tiles_by_id = {
-            tile.id: tile
-            for tile in DashboardTile.objects.select_related("widget").filter(
-                dashboard=dashboard, id__in=tile_ids, widget__isnull=False
-            )
-        }
 
         results_by_id: dict[int, dict[str, Any]] = {}
-        query_work_items: list[_RunWidgetQueryWorkItem] = []
+        runs: list[WidgetRun] = []
 
-        for tile_id in tile_ids:
-            tile = tiles_by_id.get(tile_id)
-            if tile is None or tile.widget is None:
-                results_by_id[tile_id] = {
-                    "tile_id": tile_id,
-                    "widget_type": None,
-                    "result": None,
-                    "error": "Tile not found or is not a widget tile.",
-                }
+        for plan in plan_widget_runs(dashboard_id=dashboard.id, tile_ids=tile_ids):
+            if isinstance(plan, WidgetRunRefusal):
+                results_by_id[plan.tile_id] = _widget_run_error(plan.tile_id, plan.widget_type, plan.error)
                 continue
 
-            widget = tile.widget
-            registry_entry = get_widget_registry_entry(widget.widget_type)
-            if registry_entry is None:
-                results_by_id[tile_id] = {
-                    "tile_id": tile_id,
-                    "widget_type": widget.widget_type,
-                    "result": None,
-                    "error": f"Unknown widget type: {widget.widget_type}",
-                }
-                continue
-
-            access_error = get_widget_product_access_error(registry_entry, user_access_control)
-            if access_error:
-                results_by_id[tile_id] = {
-                    "tile_id": tile_id,
-                    "widget_type": widget.widget_type,
-                    "result": None,
-                    "error": access_error,
-                }
-                continue
-
-            scope_error = get_widget_api_scope_error(registry_entry, request)
-            if scope_error:
-                results_by_id[tile_id] = {
-                    "tile_id": tile_id,
-                    "widget_type": widget.widget_type,
-                    "result": None,
-                    "error": scope_error,
-                }
-                continue
-
-            widget_throttle_error = get_dashboard_widget_query_throttle_error(request, self)
-            if widget_throttle_error:
-                results_by_id[tile_id] = {
-                    "tile_id": tile_id,
-                    "widget_type": widget.widget_type,
-                    "result": None,
-                    "error": widget_throttle_error,
-                }
-                continue
-
-            if widget.widget_type == SESSION_REPLAY_LIST_WIDGET_TYPE:
-                replay_throttle_error = get_replay_listing_throttle_error(request, self)
-                if replay_throttle_error:
-                    results_by_id[tile_id] = {
-                        "tile_id": tile_id,
-                        "widget_type": widget.widget_type,
-                        "result": None,
-                        "error": replay_throttle_error,
-                    }
-                    continue
-
-            query_work_items.append(
-                {
-                    "tile_id": tile_id,
-                    "widget_type": widget.widget_type,
-                    "query_fn": registry_entry["query_fn"],
-                    "config": widget.config,
-                    "user": cast(User, request.user),
-                }
+            # The checks run in this order and stop at the first error, so a refused tile takes no throttle token.
+            error = (
+                widget_product_access_error(widget_type=plan.widget_type, user_access_control=user_access_control)
+                or get_widget_api_scope_error(plan.required_scopes, request)
+                or get_dashboard_widget_query_throttle_error(request, self)
+                or get_widget_rate_limit_error(plan.widget_type, request, self)
             )
+            if error:
+                results_by_id[plan.tile_id] = _widget_run_error(plan.tile_id, plan.widget_type, error)
+                continue
 
-        if query_work_items:
-            max_workers = min(RUN_WIDGETS_QUERY_CONCURRENCY, len(query_work_items))
+            runs.append(plan)
+
+        if runs:
+            max_workers = min(RUN_WIDGETS_QUERY_CONCURRENCY, len(runs))
             with ThreadPoolExecutor(max_workers=max_workers) as executor:
                 # Each worker gets a copy of the request context, so the query tags (such as the API key
                 # access method that the metrics concurrency limits read) reach the widget query.
-                futures = {
+                futures = [
                     executor.submit(
                         _run_in_context,
                         contextvars.copy_context(),
                         partial(
-                            _run_widget_query,
-                            self.team,
-                            work_item,
+                            run_widget,
+                            team=self.team,
+                            user=cast(User, request.user),
                             dashboard_id=dashboard.id,
-                            distinct_id=distinct_id,
+                            run=run,
                         ),
-                    ): work_item["tile_id"]
-                    for work_item in query_work_items
-                }
+                    )
+                    for run in runs
+                ]
                 for future in as_completed(futures):
-                    tile_id = futures[future]
-                    results_by_id[tile_id] = future.result()
+                    result = future.result()
+                    results_by_id[result.tile_id] = {
+                        "tile_id": result.tile_id,
+                        "widget_type": result.widget_type,
+                        "result": result.result,
+                        "error": result.error,
+                    }
 
         results = [results_by_id[tile_id] for tile_id in tile_ids]
 
@@ -4732,7 +4975,7 @@ class DashboardsViewSet(
     def widget_catalog(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         """List registered dashboard widget types and per-type config_schema documentation for agents."""
         widget_types = parse_widget_type_filter(request.query_params.getlist("widget_type"))
-        return Response({"results": get_widget_catalog_entries(widget_types)})
+        return Response({"results": [asdict(entry) for entry in widget_catalog(widget_types)]})
 
     @extend_schema(
         request=AddDashboardWidgetsBatchRequestOpenApiSerializer,
@@ -4753,24 +4996,31 @@ class DashboardsViewSet(
         user_access_control = UserAccessControl(user=user, team=self.team)
         tile_context = {**self.get_serializer_context(), "dashboard": dashboard}
 
-        with transaction.atomic():
-            existing_sm_layouts = collect_dashboard_sm_layouts_for_dashboard(dashboard)
-            pending_sm_layouts: builtins.list[dict[str, Any]] = []
-            tiles: builtins.list[DashboardTile] = []
-
-            for payload in widget_payloads:
-                tile = self._create_widget_tile_from_payload(
-                    dashboard=dashboard,
-                    user=user,
-                    user_access_control=user_access_control,
-                    payload=payload,
-                    existing_sm_layouts=existing_sm_layouts,
-                    pending_sm_layouts=pending_sm_layouts,
+        tile_ids = create_widget_tiles(
+            team_id=dashboard.team_id,
+            dashboard_id=dashboard.id,
+            user=user,
+            user_access_control=user_access_control,
+            tiles=[
+                NewWidgetTile(
+                    widget_type=payload["widget_type"],
+                    config=payload["config"],
+                    name=payload.get("name"),
+                    description=payload.get("description", ""),
+                    layouts=payload.get("layouts"),
+                    show_description=payload.get("show_description"),
                 )
-                tiles.append(tile)
-                sm_layout = tile.layouts.get("sm") if isinstance(tile.layouts, dict) else None
-                if isinstance(sm_layout, dict):
-                    pending_sm_layouts.append(sm_layout)
+                for payload in widget_payloads
+            ],
+        )
+        # The tiles were just written, so read them from the writer: a replica that lags would miss them.
+        tiles_by_id = {
+            tile.id: tile
+            for tile in DashboardTile.objects.using(router.db_for_write(DashboardTile))
+            .select_related("widget", "widget__created_by", "widget__last_modified_by")
+            .filter(dashboard=dashboard, id__in=tile_ids)
+        }
+        tiles = [tiles_by_id[tile_id] for tile_id in tile_ids]
 
         for tile in tiles:
             assert tile.widget is not None
@@ -4786,25 +5036,6 @@ class DashboardsViewSet(
         return Response(
             {"tiles": DashboardTileSerializer(tiles, context=tile_context, many=True).data},
             status=status.HTTP_201_CREATED,
-        )
-
-    def _create_widget_tile_from_payload(
-        self,
-        *,
-        dashboard: Dashboard,
-        user: User,
-        user_access_control: UserAccessControl,
-        payload: dict[str, Any],
-        existing_sm_layouts: builtins.list[dict[str, Any]] | None = None,
-        pending_sm_layouts: builtins.list[dict[str, Any]] | None = None,
-    ) -> DashboardTile:
-        return create_widget_tile(
-            dashboard=dashboard,
-            user=user,
-            user_access_control=user_access_control,
-            payload=payload,
-            existing_sm_layouts=existing_sm_layouts,
-            pending_sm_layouts=pending_sm_layouts,
         )
 
     @extend_schema(
@@ -4876,7 +5107,7 @@ class DashboardsViewSet(
             dashboard=dashboard,
             dashboard__team__project_id=self.team.project_id,
         )
-        if tile.widget is None:
+        if tile.widget_id is None:
             raise exceptions.ValidationError(f"Tile {payload['tile_id']} is not a widget tile.")
 
         widget_data: dict[str, Any] = {
@@ -4884,7 +5115,7 @@ class DashboardsViewSet(
         }
         if widget_data:
             DashboardSerializer._apply_patch_widget_update(
-                widget=tile.widget,
+                widget_id=tile.widget_id,
                 widget_data=widget_data,
                 user=user,
                 user_access_control=user_access_control,
@@ -4931,7 +5162,8 @@ class DashboardsViewSet(
             customization = DashboardCustomizationSerializer(data=template_body["customization"])
             if not customization.is_valid():
                 raise serializers.ValidationError({"customization": customization.errors})
-        validate_template_groups(template_body.get("customization"), template_body.get("tiles"))
+        with _customization_rejected_as_400():
+            validate_template_groups(template_body.get("customization"), template_body.get("tiles"))
         dashboard = Dashboard.objects.create(
             team_id=self.team_id,
             created_by=cast(User, request.user),
@@ -4939,14 +5171,15 @@ class DashboardsViewSet(
         )
 
         try:
-            dashboard_template = dashboard_template_from_creation_payload(template_body)
             creation_context = request.data.get("creation_context")
-            create_from_template(
-                dashboard,
-                dashboard_template,
-                cast(User, request.user),
+            apply_dashboard_template_json(
+                team_id=self.team_id,
+                dashboard_id=dashboard.id,
+                template=template_body,
+                user_id=cast(User, request.user).id,
                 user_access_control=UserAccessControl(user=cast(User, request.user), team=self.team),
             )
+            dashboard.refresh_from_db(using=router.db_for_write(Dashboard))
 
             raw_scope = template_body.get("scope")
             if raw_scope is None or raw_scope == "":
@@ -4960,7 +5193,7 @@ class DashboardsViewSet(
                 {
                     **dashboard.get_analytics_metadata(),
                     "from_template": True,
-                    "template_key": dashboard_template.template_name,
+                    "template_key": template_body["template_name"],
                     **template_scope_props,
                     "duplicated": False,
                     "creation_context": creation_context,

@@ -151,6 +151,28 @@ class TestPerOrgFanOut:
             {"id": "i2", "title": "b", "organization_id": "o2"},
         ]
 
+    @parameterized.expand(
+        [
+            ("policies_forbidden_org_is_skipped", "policies", 403, False),
+            ("policies_missing_org_is_skipped", "policies", 404, False),
+            ("issues_forbidden_org_fails", "issues", 403, True),
+        ]
+    )
+    def test_org_error_response(self, _name: str, endpoint: str, status: int, raises: bool) -> None:
+        result = _run(
+            endpoint,
+            [
+                _page([{"id": "o1"}, {"id": "o2"}]),
+                ScriptedResponse(status=status, json={"errors": [{"status": str(status)}]}),
+                _page([{"id": "p2", "attributes": {"name": "ignore rule"}}]),
+            ],
+        )
+        if raises:
+            assert isinstance(result.raised, HTTPError)
+        else:
+            assert result.raised is None
+            assert result.rows == [{"id": "p2", "name": "ignore rule", "organization_id": "o2"}]
+
     def test_invalid_configured_org_id_is_rejected(self) -> None:
         result = _run("issues", [], organization_id="../self")
         assert isinstance(result.raised, ValueError)

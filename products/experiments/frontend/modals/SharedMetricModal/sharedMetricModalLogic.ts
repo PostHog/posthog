@@ -4,7 +4,6 @@ import { loaders } from 'kea-loaders'
 import api, { CountedPaginatedResponse } from 'lib/api'
 import { eventUsageLogic } from 'lib/utils/eventUsageLogic'
 import { toParams } from 'lib/utils/url'
-import { SharedMetric } from 'scenes/experiments/SharedMetrics/sharedMetricLogic'
 import { teamLogic } from 'scenes/teamLogic'
 
 import { NodeKind } from '~/queries/schema/schema-general'
@@ -14,6 +13,7 @@ import {
     METRIC_CONTEXTS,
     type MetricContext,
 } from 'products/experiments/frontend/modals/ExperimentMetricModal/experimentMetricModalLogic'
+import { SharedMetric } from 'products/experiments/frontend/scenes/sharedMetricLogic'
 
 export const MODAL_PAGE_SIZE = 20
 

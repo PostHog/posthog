@@ -20,12 +20,16 @@ from products.posthog_ai.backend.task_profiles import POSTHOG_AI
 from products.posthog_ai.eval_harness import runner
 from products.posthog_ai.eval_harness.config import AgentArtifacts, SandboxedEvalCase
 from products.posthog_ai.eval_harness.engines.types import AggregateScore, EvalSummary
-from products.posthog_ai.eval_harness.harness import lifecycle
-from products.posthog_ai.eval_harness.harness.cli import SkillDelivery, parse_args
+from products.posthog_ai.eval_harness.harness import (
+    __main__ as harness_main,
+    lifecycle,
+)
+from products.posthog_ai.eval_harness.harness.cli import UNBOUNDED_SANDBOXES, SkillDelivery, parse_args
 from products.posthog_ai.eval_harness.harness.context import EvalContext
 from products.posthog_ai.eval_harness.harness.discovery import EvalSuite
 from products.posthog_ai.eval_harness.harness.lifecycle import SandboxedEvalHarness
 from products.posthog_ai.eval_harness.harness.live_server import EvalLiveServer
+from products.posthog_ai.eval_harness.harness.ports import FLAGS_SERVICE_PORT
 from products.posthog_ai.eval_harness.harness.providers import (
     DockerProviderStrategy,
     ModalProviderStrategy,
@@ -165,6 +169,63 @@ def test_setup_django_disables_self_capture_before_settings_load() -> None:
     assert result.returncode == 0, result.stderr
 
 
+def test_django_calls_the_harness_flags_service_even_with_dev_env_values() -> None:
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "from products.posthog_ai.eval_harness.harness.__main__ import use_harness_flags_service\n"
+                "from products.posthog_ai.eval_harness.harness.django_env import setup_django\n"
+                "from products.posthog_ai.eval_harness.harness.ports import FLAGS_SERVICE_PORT\n"
+                "use_harness_flags_service()\n"
+                "setup_django()\n"
+                "from django.conf import settings\n"
+                "assert settings.FEATURE_FLAGS_SERVICE_URL == f'http://127.0.0.1:{FLAGS_SERVICE_PORT}'\n"
+                "assert settings.INTERNAL_REQUEST_TOKEN not in ('', 'dev-internal-token')\n"
+            ),
+        ],
+        cwd=Path(__file__).resolve().parents[4],
+        env={
+            **os.environ,
+            "FEATURE_FLAGS_SERVICE_URL": "http://localhost:3001",
+            "INTERNAL_REQUEST_TOKEN": "dev-internal-token",
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+    assert result.returncode == 0, result.stderr
+
+
+class _StopAfterDjangoSetup(Exception):
+    pass
+
+
+def test_run_points_django_at_the_harness_flags_service_after_the_env_file_loads() -> None:
+    environ_at_django_setup: dict[str, str] = {}
+
+    def load_dev_env_file() -> None:
+        os.environ["FEATURE_FLAGS_SERVICE_URL"] = "http://localhost:3001"
+        os.environ["INTERNAL_REQUEST_TOKEN"] = "dev-internal-token"
+
+    def capture_environ(**_: Any) -> None:
+        environ_at_django_setup.update(os.environ)
+        raise _StopAfterDjangoSetup
+
+    with (
+        patch.dict(os.environ),
+        patch.object(harness_main, "load_env_file", side_effect=load_dev_env_file),
+        patch.object(harness_main, "setup_django", side_effect=capture_environ),
+        pytest.raises(_StopAfterDjangoSetup),
+    ):
+        harness_main._run(parse_args([]))
+
+    assert environ_at_django_setup["FEATURE_FLAGS_SERVICE_URL"] == f"http://127.0.0.1:{FLAGS_SERVICE_PORT}"
+    assert environ_at_django_setup["INTERNAL_REQUEST_TOKEN"] not in ("", "dev-internal-token")
+
+
 @parameterized.expand([(0,), (-1,)])
 def test_parse_args_rejects_non_positive_case_timeout(case_timeout: int) -> None:
     with pytest.raises(SystemExit) as error:
@@ -173,20 +234,32 @@ def test_parse_args_rejects_non_positive_case_timeout(case_timeout: int) -> None
     assert error.value.code == 2
 
 
-@parameterized.expand(
+@pytest.mark.parametrize(
+    ("environment", "argv", "setup", "sandboxes"),
     [
-        ("local", {}, 1),
-        ("coder", {"CODER": "true"}, 4),
-        ("ci", {"CI": ""}, 4),
-    ]
+        ({}, [], 1, 4),
+        ({}, ["--provider", "modal"], 1, UNBOUNDED_SANDBOXES),
+        ({"CI": ""}, ["--provider", "modal"], 4, UNBOUNDED_SANDBOXES),
+        ({"CODER": "true"}, [], 2, 4),
+        ({"CODER_WORKSPACE_ID": "workspace", "CI": "true"}, ["--provider", "modal"], 2, 12),
+        ({"CODER": "true"}, ["--provider", "modal", "--team-setup-concurrency", "3", "--max-sandboxes", "6"], 3, 6),
+    ],
 )
-def test_parse_args_resolves_team_setup_concurrency(
-    _environment_name: str, environment: dict[str, str], expected_concurrency: int
+def test_parse_args_resolves_concurrency(
+    environment: dict[str, str], argv: list[str], setup: int, sandboxes: int
 ) -> None:
     with patch.dict(os.environ, environment, clear=True):
-        options = parse_args([])
+        options = parse_args(argv)
 
-    assert options.team_setup_concurrency == expected_concurrency
+    assert options.team_setup_concurrency == setup
+    assert options.max_sandboxes == sandboxes
+    assert ("--team-setup-concurrency" in options.sandbox_flags_set) == ("--team-setup-concurrency" in argv)
+
+
+@pytest.mark.parametrize("value", ["0", "-1"])
+def test_parse_args_rejects_non_positive_team_setup_concurrency(value: str) -> None:
+    with pytest.raises(SystemExit):
+        parse_args(["--team-setup-concurrency", value])
 
 
 @pytest.mark.parametrize(
@@ -509,18 +582,17 @@ def _modal_provider() -> SandboxProviderStrategy:
 
 @parameterized.expand(
     [
-        ("docker", _docker_provider, "http://localhost:18080", "http://host.docker.internal:18080"),
-        ("modal", _modal_provider, "https://gateway.funnel.example.com", "https://gateway.funnel.example.com"),
+        ("docker", _docker_provider, "http://localhost:18080"),
+        ("modal", _modal_provider, "https://gateway.funnel.example.com"),
     ]
 )
 def test_provider_routes_worker_and_sandbox_to_the_eval_gateway(
-    _name: str, build: Callable[[], SandboxProviderStrategy], sandbox_gateway_url: str, fallback_url: str
+    _name: str, build: Callable[[], SandboxProviderStrategy], sandbox_gateway_url: str
 ) -> None:
     overrides = build().settings_overrides()
 
     assert overrides["SANDBOX_AI_GATEWAY_WORKER_URL"] == "http://localhost:18080"
     assert overrides["SANDBOX_AI_GATEWAY_URL"] == sandbox_gateway_url
-    assert overrides["SANDBOX_LLM_GATEWAY_URL"] == fallback_url
 
 
 class TestAgentRunFailureDetection:

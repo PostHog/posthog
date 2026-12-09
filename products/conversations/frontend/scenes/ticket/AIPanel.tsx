@@ -1,12 +1,14 @@
 import posthog from 'posthog-js'
 import type { ReactNode } from 'react'
 
-import { LemonCollapse, LemonTag, Link, Spinner, Tooltip } from '@posthog/lemon-ui'
+import { LemonButton, LemonTag, Link, Spinner, Tooltip } from '@posthog/lemon-ui'
 
 import { TZLabel } from 'lib/components/TZLabel'
+import { dayjs } from 'lib/dayjs'
 import { urls } from 'scenes/urls'
 
 import { aiCitationClickProps } from '../../components/Chat/aiCitationClickProps'
+import { TicketSidebarPanel } from '../../components/TicketSidebarWidgets/TicketSidebarPanel'
 import {
     type AITriage,
     type AITriageSource,
@@ -22,6 +24,9 @@ import {
 
 interface AIPanelProps {
     aiTriage?: AITriage
+    /** Starts a new Support AI run on the ticket. Leave unset to hide the button. */
+    onRerun?: () => void
+    rerunning?: boolean
 }
 
 function AITriageHeaderTag({ aiTriage }: { aiTriage?: AITriage }): JSX.Element | null {
@@ -199,39 +204,64 @@ function AITriageDetails({ aiTriage }: { aiTriage: AITriage }): JSX.Element {
     )
 }
 
-export function AIPanel({ aiTriage }: AIPanelProps): JSX.Element {
+// The server treats a run that started longer ago than this as dead and accepts a new one.
+const STALE_RUN_AFTER_MINUTES = 30
+
+function runIsLive(aiTriage?: AITriage): boolean {
+    if (aiTriage?.status !== 'in_progress') {
+        return false
+    }
+    return !aiTriage.started_at || dayjs().diff(dayjs(aiTriage.started_at), 'minute') < STALE_RUN_AFTER_MINUTES
+}
+
+export function AIPanel({ aiTriage, onRerun, rerunning = false }: AIPanelProps): JSX.Element {
     const hasData = Boolean(aiTriage?.status)
+    const rerunButton = onRerun ? (
+        <LemonButton
+            type="secondary"
+            size="xsmall"
+            className="mt-2"
+            loading={rerunning}
+            disabledReason={
+                rerunning
+                    ? 'Starting Support AI'
+                    : runIsLive(aiTriage)
+                      ? 'Support AI is working on this ticket'
+                      : undefined
+            }
+            tooltip="Runs Support AI on the whole thread and adds a private note. Nothing is sent to the customer."
+            onClick={onRerun}
+            data-attr="support-ai-rerun"
+        >
+            {hasData ? 'Run again' : 'Run Support AI'}
+        </LemonButton>
+    ) : null
 
     return (
-        <LemonCollapse
-            className="bg-surface-primary"
-            defaultActiveKey={hasData ? 'ai_triage' : undefined}
-            onChange={(activeKey) =>
+        <TicketSidebarPanel
+            title={
+                <span className="flex items-center min-w-0">
+                    AI triage
+                    <AITriageHeaderTag aiTriage={aiTriage} />
+                </span>
+            }
+            defaultOpen={hasData}
+            onOpenChange={(open) =>
                 // pinned: analytics event name. Dashboards break when it is renamed.
                 posthog.capture('support ai triage panel toggled', {
-                    expanded: activeKey !== null,
+                    expanded: open,
                     ai_triage_result: aiTriage?.result ?? null,
                 })
             }
-            panels={[
-                {
-                    key: 'ai_triage',
-                    header: (
-                        <span className="flex items-center min-w-0">
-                            AI triage
-                            <AITriageHeaderTag aiTriage={aiTriage} />
-                        </span>
-                    ),
-                    content:
-                        hasData && aiTriage ? (
-                            <AITriageDetails aiTriage={aiTriage} />
-                        ) : (
-                            <div className="text-muted-alt text-xs">
-                                No AI draft yet. AI skips tickets your team already replied to.
-                            </div>
-                        ),
-                },
-            ]}
-        />
+        >
+            {hasData && aiTriage ? (
+                <AITriageDetails aiTriage={aiTriage} />
+            ) : (
+                <div className="text-muted-alt text-xs">
+                    No AI draft yet. AI skips tickets your team already replied to.
+                </div>
+            )}
+            {rerunButton}
+        </TicketSidebarPanel>
     )
 }

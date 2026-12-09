@@ -16,6 +16,7 @@ function monitorAiProductSpecs(): TodayPaneProductSpec[] {
     return [
         { href: urls.aiObservabilityDashboard(), section: '/ai-observability' },
         { href: urls.aiObservabilityEvaluations(), section: '/ai-evals' },
+        { href: urls.mcpAnalytics() },
         { href: urls.aiObservabilityPrompts(), section: '/prompt-management' },
         { href: urls.aiObservabilityClusters() },
         { href: urls.aiObservabilityPlayground() },
@@ -39,23 +40,6 @@ export const MONITOR_PANE: TodayProductPaneConfig = {
     lead: { id: 'tools', rowDataAttr: 'monitor-sidebar-tool', specs: monitorToolSpecs },
     sections: [{ id: 'products', label: 'AI', rowDataAttr: 'monitor-sidebar-product', specs: monitorAiProductSpecs }],
     recentTypes: TODAY_MONITOR_RECENT_TYPES,
-    recentTypeInfo: {
-        error_tracking_issue: {
-            iconType: 'error_tracking',
-            label: 'Issue',
-            description: 'An error tracking issue. Open it to see its stack trace, events, and affected users.',
-        },
-        logs_view: {
-            iconType: 'logs',
-            label: 'Logs view',
-            description: 'A saved logs view. Open it to see the logs that match its filters.',
-        },
-        trace: {
-            iconType: 'tracing',
-            label: 'Trace',
-            description: 'A trace. Open it to see its spans, timings, and errors.',
-        },
-    },
 }
 
 export function isErrorTrackingIssuePath(path: string): boolean {

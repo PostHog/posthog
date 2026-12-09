@@ -8,13 +8,15 @@ import { PromiseScheduler } from '~/common/utils/promise-scheduler'
 import { UUID, UUIDT } from '~/common/utils/utils'
 
 import { HealthCheckResult, HealthCheckResultOk, PluginsServerConfig } from '../../types'
-import { IntakeProducer, intakeClusterOf, intakeModeOf } from '../intake/intake-producer'
-import { Claim, Produced, Recalled, Run, RunIntake, carriesSecret, keyedRunId } from '../intake/run-intake'
+import { IntakeProducer, intakeClusterOf } from '../intake/intake-producer'
+import { Produced, Run, RunIntake, keyedRunId } from '../intake/run-intake'
 import { createHogFlowInvocation } from '../services/hogflows/hogflow-executor.service'
 import { HOG_FLOW_QUOTA_LIMITED_MESSAGE } from '../services/hogflows/hogflow-quota-limiting'
 import { actionIdForLogging } from '../services/hogflows/hogflow-utils'
 import { IdempotentJobQueue, JobQueue } from '../services/job-queue/job-queue.interface'
+import { createInvocationSanitizer } from '../services/job-queue/shared'
 import { HogWatcherFunctionState, HogWatcherState, sameWatcherState } from '../services/monitoring/hog-watcher.service'
+import { AdmissionStage, DEACTIVATED_RUN_CANCELED } from '../services/organization-admission'
 import {
     CyclotronJobInvocationHogFunction,
     CyclotronJobInvocationResult,
@@ -54,6 +56,13 @@ const INTAKE_FAILURE_STATUS: Record<Exclude<Produced, 'accepted'>, number> = {
 
 const getFirstHeaderValue = (value: string | string[] | undefined): string | undefined => {
     return Array.isArray(value) ? value[0] : value
+}
+
+const answerSkipped = (
+    result: CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>
+): CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction> => {
+    result.execResult = { httpResponse: { status: 200, body: { status: 'skipped' } } }
+    return result
 }
 
 export type HogFunctionWebhookResult = {
@@ -143,12 +152,12 @@ export class CdpSourceWebhooksConsumer extends CdpConsumerBase<PluginsServerConf
         this.hogflowQueue = jobQueues.hogflowQueue
         this.runIntake = new RunIntake({
             hogflowQueue: this.hogflowQueue,
-            invocationResultsRowsService: this.invocationResultsService.invocationResultsRowsService,
-            // Read on each launch, so a team-list change in the settings reaches the next webhook.
-            intake: {
-                modeOf: (teamId) => intakeModeOf(this.config)(teamId),
-                producer: new IntakeProducer(this.outputs, undefined, undefined, intakeClusterOf(this.config)),
-            },
+            producer: new IntakeProducer(
+                this.outputs,
+                undefined,
+                createInvocationSanitizer(this.config).sealIntakeRun,
+                intakeClusterOf(this.config)
+            ),
         })
     }
 
@@ -315,6 +324,12 @@ export class CdpSourceWebhooksConsumer extends CdpConsumerBase<PluginsServerConf
             )
         }
 
+        const canceled = this.canceledRun(hogFunction, 'hog_flow_dispatch')
+        if (canceled) {
+            addLog('info', DEACTIVATED_RUN_CANCELED)
+            return { result: canceled, queuedInvocationId: null }
+        }
+
         try {
             const globals: HogFunctionInvocationGlobals = this.buildRequestGlobals(hogFunction, request)
 
@@ -323,13 +338,14 @@ export class CdpSourceWebhooksConsumer extends CdpConsumerBase<PluginsServerConf
                 globals
             )
             const invocation = createInvocation(globalsWithInputs, hogFunction)
-            let queuedInvocationId: string | null = null
-
             // Slightly different handling for hog flows
             // Run the initial step - this allows functions not using fetches to respond immediately
             const functionResult = await this.hogFlowFunctionsService.execute(invocation)
             functionResult.logs.forEach((log) => addLog(log.level, log.message))
             functionResult.logs = []
+            if (functionResult.canceled) {
+                return { result: answerSkipped(functionResult), queuedInvocationId: null }
+            }
 
             // Queue any queued work here. This allows us to enable delayed work like fetching eventually without blocking the API.
             if (!functionResult.finished) {
@@ -399,50 +415,23 @@ export class CdpSourceWebhooksConsumer extends CdpConsumerBase<PluginsServerConf
                     return { result: functionResult, queuedInvocationId: null }
                 }
 
-                if (this.runIntake.modeOf(hogFlow.team_id) === 'async' && !carriesSecret(run.invocation)) {
-                    return await this.produceRun(run, functionResult, {
-                        answerDuplicate,
-                        answerQuotaLimited,
-                        isQuotaLimited: () => this.isHogFlowQuotaLimited(hogFlow),
-                        addLog,
-                        addMetric,
-                    })
-                }
-
-                if (idempotencyKey) {
-                    const recalled = await this.recallQuietly({ runId: invocationId, fingerprint: hogFlow.id }, hogFlow)
-                    if (recalled.status !== 'absent') {
-                        return answerDuplicate()
-                    }
-                }
-
-                const quotaLimited = await this.isHogFlowQuotaLimited(hogFlow)
-                if (quotaLimited) {
-                    return answerQuotaLimited()
-                }
-
-                const committed = (await this.runIntake.launch([run]))[0]
-                if (committed.outcome !== 'created') {
-                    return answerDuplicate()
-                }
-                addMetric({
-                    metric_kind: 'other',
-                    metric_name: 'triggered',
-                    count: 1,
-                    app_source_version: { id: hogFlow.id, version: hogFlow.version },
-                })
-                queuedInvocationId = committed.runId
-            } else {
-                addMetric({
-                    metric_kind: 'failure',
-                    metric_name: 'trigger_failed',
-                    count: 1,
+                return await this.produceRun(run, functionResult, {
+                    answerDuplicate,
+                    answerQuotaLimited,
+                    isQuotaLimited: () => this.isHogFlowQuotaLimited(hogFlow),
+                    addLog,
+                    addMetric,
                 })
             }
+            addMetric({
+                metric_kind: 'failure',
+                metric_name: 'trigger_failed',
+                count: 1,
+            })
             // Always set to false for hog flows as this triggers the flow to continue so we dont want metrics for this
             functionResult.finished = false
 
-            return { result: functionResult, queuedInvocationId }
+            return { result: functionResult, queuedInvocationId: null }
         } catch (error) {
             logger.error('Error triggering hog flow', { error })
             addMetric({
@@ -503,25 +492,16 @@ export class CdpSourceWebhooksConsumer extends CdpConsumerBase<PluginsServerConf
         return { result: functionResult, queuedInvocationId: run.invocation.id }
     }
 
-    // The claim made at launch still deduplicates the run, so a failed lookup only costs an earlier answer.
-    private async recallQuietly(claim: Claim, hogFlow: HogFlow): Promise<Recalled> {
-        try {
-            return await this.runIntake.recall(claim)
-        } catch (error) {
-            logger.warn('Hog flow run claim lookup failed, deduplicating at launch instead', {
-                team_id: hogFlow.team_id,
-                hog_flow_id: hogFlow.id,
-                error: error instanceof Error ? error.message : String(error),
-            })
-            return { status: 'absent' }
-        }
-    }
-
     private async executeHogFunction(
         req: ModifiedRequest,
         hogFunction: HogFunctionType,
         hogFunctionState: HogWatcherFunctionState | null
     ): Promise<CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>> {
+        const canceled = this.canceledRun(hogFunction, 'hog_function_dispatch')
+        if (canceled) {
+            await this.invocationResultsService.queueInvocationResults([canceled])
+            return canceled
+        }
         let result: CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>
 
         try {
@@ -562,6 +542,10 @@ export class CdpSourceWebhooksConsumer extends CdpConsumerBase<PluginsServerConf
             } else {
                 // Run the initial step - this allows functions not using fetches to respond immediately
                 result = await this.hogExecutorAsync.execute(invocation)
+                if (result.canceled) {
+                    await this.invocationResultsService.queueInvocationResults([answerSkipped(result)])
+                    return result
+                }
 
                 // Queue any queued work here. This allows us to enable delayed work like fetching eventually without blocking the API.
                 if (!result.finished) {
@@ -750,6 +734,14 @@ export class CdpSourceWebhooksConsumer extends CdpConsumerBase<PluginsServerConf
             kind
         )
         throw new SourceWebhookError(429, 'Disabled')
+    }
+
+    private canceledRun(
+        hogFunction: HogFunctionType,
+        stage: AdmissionStage
+    ): CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction> | undefined {
+        const canceled = this.organizationAdmission.admit(createInvocation({} as any, hogFunction), stage).canceled
+        return canceled && answerSkipped(canceled)
     }
 
     private scheduleAfterRun(result: CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>): void {

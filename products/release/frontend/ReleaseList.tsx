@@ -28,6 +28,7 @@ import { ReleasePartialLoadWarning } from './ReleasePartialLoadWarning'
 import { ReleaseSelectionBar } from './ReleaseSelectionBar'
 import { ReleasesGate } from './ReleasesGate'
 import { ReleaseRow, STAGE_LABEL, STAGE_TONE } from './releaseUtils'
+import { ReleaseViewToggle } from './ReleaseViewToggle'
 import { useInfiniteRows } from './useInfiniteRows'
 
 export const scene: SceneExport = {
@@ -220,7 +221,10 @@ function ReleaseListContent(): JSX.Element {
                 }
             />
             <div data-quill className="flex flex-col gap-3" ref={setContainer}>
-                {!showAutoImport && <ReleaseFilters />}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                    {!showAutoImport && <ReleaseFilters />}
+                    <ReleaseViewToggle view="list" />
+                </div>
                 <ReleaseSelectionBar />
                 <ReleasePartialLoadWarning />
                 <ReleaseImportFailedNotice />

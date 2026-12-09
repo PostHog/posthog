@@ -23,7 +23,6 @@ products/              # Product-specific apps (see products/README.md for layou
     packages/          # Optional: libraries/CLIs this product owns
 
 services/              # Independent services NOT owned by any one product
-  llm-gateway/         # LLM proxy service
   mcp/                 # Model Context Protocol service
   oauth-proxy/         # OAuth proxy (Cloudflare Worker)
   stripe-app/          # Stripe integration app
@@ -66,7 +65,7 @@ User-facing features with their own backend (Django app) and frontend (React). E
 
 - Vertical slices: each product owns its models, logic, API, and UI
 - Isolated: products don't import each other's internals
-- Turbo for selective testing, hoglint for import boundaries
+- Turbo for selective testing, Hoglint for import boundaries
 
 See [products/README.md](/products/README.md) for how to create products. For new isolated products, see [products/architecture.md](/products/architecture.md) for design principles (DTOs, facades, isolation rules).
 
@@ -80,7 +79,7 @@ Turbo cannot hash files behind a path link, so `products/desktop/scripts/build-a
 
 Most products are a Django app plus React scenes — and most already carry more: an `mcp/` directory of MCP tool definitions, often a `skills/` directory of agent skills. A product can own anything attributable to it, runtime and tooling alike. Nest it under the product instead of scattering it across top-level dirs:
 
-- `products/<product>/mcp/` — MCP tool definitions (`tools.yaml`) and UI apps (most products). Hand-written tool hooks stay in `services/mcp/src/tools/`, because `tools.yaml` resolves `hooks:` paths there.
+- `products/<product>/mcp/` — MCP tool definitions (`tools.yaml`), UI apps (most products), and the product's sections of the MCP server instructions (`instructions/`, see [Product instruction sections](../../services/mcp/CONTRIBUTING.md#product-instruction-sections)). Hand-written tool hooks stay in `services/mcp/src/tools/`, because `tools.yaml` resolves `hooks:` paths there.
 - `products/<product>/skills/` — published agent skills for the product (many products). A skill that needs a checkout of this repository goes in `.agents/skills/`, even when one product owns it (see `/writing-skills`).
 - `products/<product>/services/<svc>/` — a service or worker the product deploys
 - `products/<product>/packages/<lib>/` — a library or CLI the product owns
@@ -116,7 +115,7 @@ A distribution only CI and developer workflows use belongs in `tools/`, like `ho
 
 Rules that follow from being a distribution rather than a module:
 
-- It is a leaf: no imports of `posthog/`, `ee/`, `products/`, `common/`, Django, or DRF. hoglint's `leaves-stay-leaves` rule holds every package under `packages/` to this, with no per-package config.
+- It is a leaf: no imports of `posthog/`, `ee/`, `products/`, `common/`, Django, or DRF. Hoglint's `leaves-stay-leaves` rule holds every package under `packages/` to this, with no per-package config.
 - It carries a `package.json` (`@posthog/<name>`, private) and a `turbo.json` whose `backend:test` inputs cover its sources, so turbo can tell when it changed. The manifest also declares `pythonImportName`. `turbo-discover` reads that name, scans `products/` for imports of it, and re-tests the importers plus their dependents in the import map (`hoglint map`). Consumers declare nothing.
 - Its own tests are a step in `ci-python.yml`, not a matrix entry: `turbo-discover` treats it as a cascade source only.
 - Core (`posthog/`, `ee/`, `common/`) should not import it, so that a package change re-tests its product consumers rather than the Django suite. `turbo-discover` scans those trees too, and runs the full suite when one of them imports it.
@@ -139,7 +138,7 @@ They are not products, because no one interacts with them as a user-facing featu
 
 A holding pen for shared code that predates a better home (`hogql_parser` and other cross-cutting utilities) — **not** a destination, and the goal is to shrink it, not grow it.
 
-A catch-all "common" reliably rots into a junk drawer: unscoped, unenforced, imported by everything — a second monolith with worse boundaries than the first. The name itself is the smell; context-named homes are the cure. Unlike `products/*` (hoglint + turbo), nothing mechanically guards what lands here — only the convention, and conventions erode unless they're made hard to violate.
+A catch-all "common" reliably rots into a junk drawer: unscoped, unenforced, imported by everything — a second monolith with worse boundaries than the first. The name itself is the smell; context-named homes are the cure. Unlike `products/*` (Hoglint + turbo), nothing mechanically guards what lands here — only the convention, and conventions erode unless they're made hard to violate.
 
 So new code should go somewhere with a real boundary first: `products/<name>/`, `tools/`, `services/`, or `packages/` (a clean, published-style leaf — `packages/quill` is the model). Land code in `common/` only when none of those fit _and_ it can't yet be a clean leaf because it still imports app modules (`lib/*`, `scenes/*`); when that's the case, treat it as tracked debt and name the graduation target. Once something here becomes a clean leaf, promote it out to `packages/` or the owning product and delete it from `common/`. See `common/AGENTS.md` for the agent-facing rules.
 

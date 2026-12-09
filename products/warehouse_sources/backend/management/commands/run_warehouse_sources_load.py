@@ -6,7 +6,7 @@ from django.core.management.base import BaseCommand, CommandError
 import structlog
 
 from posthog.product_db_migrations import collect_unapplied_product_migrations, configured_product_databases
-from posthog.settings import WAREHOUSE_SOURCES_DATABASE_URL
+from posthog.settings import WAREHOUSE_SOURCES_DATABASE_URL, WAREHOUSE_SOURCES_READER_DATABASE_URL
 from posthog.temporal.common.internal_logs import InternalLogsSink
 from posthog.temporal.common.logger import configure_logger
 
@@ -319,6 +319,10 @@ class Command(BaseCommand):
             poll_failure_liveness_threshold=config.poll_failure_liveness_threshold,
             claim_sync_types=claim_sync_types,
             claim_exclude_sync_types=claim_exclude_sync_types,
+        )
+        logger.info(
+            "warehouse_sources_reader_database_url",
+            separate_reader_configured=WAREHOUSE_SOURCES_READER_DATABASE_URL != WAREHOUSE_SOURCES_DATABASE_URL,
         )
 
         health_state = HealthState(timeout_seconds=health_timeout)

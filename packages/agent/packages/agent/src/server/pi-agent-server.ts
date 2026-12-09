@@ -65,6 +65,7 @@ import { TaskRunEventStreamSender } from "./event-stream-sender";
 import { buildPiProviderRoute, type PiProviderRoute } from "./gateway-env";
 import { type JwtPayload, JwtValidationError, validateJwt } from "./jwt";
 import { readRunLaunch } from "./launch/run-launch";
+import { assertRuntimeEnforcesRunPolicy } from "./launch/run-policy";
 import { createRtkSavingsNotification } from "./rtk-savings";
 import { RunUsageAccumulator, reportRunUsage, seedRunUsage } from "./run-usage";
 import { jsonRpcRequestSchema } from "./schemas";
@@ -608,7 +609,7 @@ export class PiAgentServer {
             initMs: Date.now() - initStartedAt,
             requestedModel: this.config.model,
             gatewayConfigured: Boolean(
-              process.env.LLM_GATEWAY_URL || this.config.apiUrl,
+              process.env.AI_GATEWAY_URL && process.env.AI_GATEWAY_TOKEN,
             ),
             errorType:
               error instanceof Error && error.name === "TimeoutError"
@@ -624,7 +625,7 @@ export class PiAgentServer {
         initMs: Date.now() - initStartedAt,
         requestedModel: this.config.model ?? null,
         gatewayConfigured: Boolean(
-          process.env.LLM_GATEWAY_URL || this.config.apiUrl,
+          process.env.AI_GATEWAY_URL && process.env.AI_GATEWAY_TOKEN,
         ),
         taskId: payload.task_id,
         taskRunId: payload.run_id,
@@ -698,6 +699,7 @@ export class PiAgentServer {
       config: this.config,
       env: process.env,
     });
+    assertRuntimeEnforcesRunPolicy(launch.policy, "pi");
     seedRunUsage(this.runUsage, launch.tokenUsage);
     // Before the prompt: its skills-store section counts the stubs on disk.
     const storeSkills = await syncStoreSkills(
@@ -1176,10 +1178,7 @@ export class PiAgentServer {
         ? {
             type: "set_model",
             provider: "posthog",
-            modelId: modelIdForGatewayRoute(
-              value,
-              session.providerRoute.isAiGateway,
-            ),
+            modelId: modelIdForGatewayRoute(value),
           }
         : { type: "set_thinking_level", level: value as PiThinkingLevel },
     );

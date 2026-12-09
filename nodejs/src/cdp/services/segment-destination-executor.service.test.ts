@@ -17,7 +17,11 @@ import { SegmentDestinationExecutorService } from './segment-destination-executo
 
 type RecordedRequest = { url: string; method: string; headers: Record<string, string>; body: unknown }
 
-const fakeDestinationServer = (status: number, responseBody: unknown): RecordedRequest[] => {
+const fakeDestinationServer = (
+    status: number,
+    responseBody: unknown,
+    headers: Record<string, string> = {}
+): RecordedRequest[] => {
     const requests: RecordedRequest[] = []
     mockFetch.mockImplementation((url, options) => {
         requests.push({
@@ -30,7 +34,7 @@ const fakeDestinationServer = (status: number, responseBody: unknown): RecordedR
             status,
             json: () => Promise.resolve(responseBody),
             text: () => Promise.resolve(JSON.stringify(responseBody)),
-            headers: {},
+            headers,
             dump: () => Promise.resolve(),
         } as any)
     })
@@ -235,6 +239,18 @@ describe('SegmentDestinationExecutorService', () => {
             expect(requests.map((request) => request.url)).toEqual([AMPLITUDE_URL, AMPLITUDE_URL, AMPLITUDE_URL])
         })
 
+        it('waits out the Retry-After of a rate-limited request', async () => {
+            const fn = createHogFunction({ name: 'Plugin test', template_id: 'segment-actions-amplitude' })
+            fakeDestinationServer(429, { error: 'Too many requests' }, { 'retry-after': '60' })
+
+            const result = await service.execute(createExampleSegmentInvocation(fn, amplitudeInputs))
+
+            expect(result.finished).toBe(false)
+            const delayMs = result.invocation.queueScheduledAt!.toMillis() - Date.now()
+            expect(delayMs).toBeGreaterThanOrEqual(60_000)
+            expect(delayMs).toBeLessThan(60_000 + defaultConfig.CDP_FETCH_BACKOFF_BASE_MS)
+        })
+
         it('sends each request of a multi-request destination in order', async () => {
             const pipedriveInputs = {
                 domain: 'posthog-sandbox',
@@ -388,5 +404,21 @@ describe('SegmentDestinationExecutorService', () => {
             expect('company' in requestBody.dataFields).toBe(expectEmptyValues)
             expect('phoneNumber' in requestBody.dataFields).toBe(expectEmptyValues)
         })
+
+        it.each(['constructor', '__proto__'])(
+            'rejects the inherited key %s as internal_partner_action without sending a request',
+            async (inheritedKey) => {
+                const fn = createHogFunction({ name: 'Plugin test', template_id: 'segment-actions-amplitude' })
+                const invocation = createExampleSegmentInvocation(fn, {
+                    ...amplitudeInputs,
+                    internal_partner_action: inheritedKey,
+                })
+
+                const result = await service.execute(invocation)
+
+                expect(String(result.error)).toBe(`Error: Action ${inheritedKey} not found`)
+                expect(mockFetch).not.toHaveBeenCalled()
+            }
+        )
     })
 })

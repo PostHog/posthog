@@ -8,6 +8,7 @@ The validator and the agent work from the spec, not from the raw JSON.
 from __future__ import annotations
 
 import re
+from itertools import groupby
 from typing import Any
 
 from posthog.dataclasses import frozen
@@ -25,9 +26,11 @@ from products.metrics.backend.dashboard_import.layout import (
     MIN_INSIGHT_HEIGHT,
     MIN_INSIGHT_WIDTH,
     GridPacker,
+    RequestedBox,
     grafana_columns_to_grid,
     grafana_height_to_rows,
     pixels_to_rows,
+    place_grafana_row,
 )
 from products.metrics.backend.dashboard_import.promql_text import (
     drop_match_all_matchers,
@@ -52,6 +55,7 @@ MAX_EXPRESSION_LENGTH = 4000
 MAX_TITLE_LENGTH = 200
 MAX_DESCRIPTION_LENGTH = 1000
 MAX_TEXT_LENGTH = 4000
+MAX_SERIES_NAME_LENGTH = 64
 
 _KIND_BY_TYPE: dict[str, PanelKind] = {
     "timeseries": "timeseries",
@@ -117,6 +121,10 @@ _ROUNDED_NOW = re.compile(r"^now/([dwMy])$")
 # Grafana writes minutes as "m" and months as "M". The date filters use the opposite letters.
 _TIME_UNITS = {"s": "s", "m": "M", "h": "h", "d": "d", "w": "w", "M": "m", "y": "y"}
 _HTML_TAG = re.compile(r"<[^>]+>")
+# A legend with these characters is a label template, a variable, or text that a PromQL string would need escapes for.
+_TEMPLATED_LEGEND = re.compile(r'[{}$"\\]')
+# The metrics charts treat the clause "formula" as the result of a builder formula.
+_RESERVED_SERIES_NAMES = frozenset({"formula"})
 
 
 class GrafanaImportError(ValueError):
@@ -143,6 +151,24 @@ def _text(value: Any, limit: int) -> str:
     if not isinstance(value, str):
         return ""
     return " ".join(value.split())[:limit]
+
+
+def _reading_order(panels: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return sorted(panels, key=lambda panel: (_grid_coordinate(panel, "y"), _grid_coordinate(panel, "x")))
+
+
+def _requested_box(key: str, panel: dict[str, Any]) -> RequestedBox:
+    grid = _dict(panel.get("gridPos"))
+    min_width, min_height = (1, 1) if panel.get("type") == "text" else (MIN_INSIGHT_WIDTH, MIN_INSIGHT_HEIGHT)
+    # Round both edges, not the width: rounding x and w apart makes neighbours overlap or leaves a gap.
+    left = grafana_columns_to_grid(_int(grid.get("x"), 0))
+    right = grafana_columns_to_grid(_int(grid.get("x"), 0) + _int(grid.get("w"), 12))
+    return RequestedBox(
+        key=key,
+        layout=GridLayout(x=left, y=0, w=max(right - left, 1), h=grafana_height_to_rows(_int(grid.get("h"), 8))),
+        min_w=min_width,
+        min_h=min_height,
+    )
 
 
 def _grid_coordinate(panel: dict[str, Any], axis: str) -> int:
@@ -180,6 +206,20 @@ def relative_date(grafana_from: Any) -> str | None:
     return None
 
 
+def _series_name(legend: str | None) -> str | None:
+    name = _text(legend, MAX_SERIES_NAME_LENGTH + 1)
+    if not name or len(name) > MAX_SERIES_NAME_LENGTH or _TEMPLATED_LEGEND.search(name):
+        return None
+    return None if name in _RESERVED_SERIES_NAMES else name
+
+
+def _with_series_names(targets: list[TargetSpec]) -> list[TargetSpec]:
+    """The targets, named by their fixed legends when every name in the panel stays different."""
+    named = [target.model_copy(update={"series_name": _series_name(target.legend)}) for target in targets]
+    clauses = [target.clause for target in named]
+    return named if len(set(clauses)) == len(clauses) else targets
+
+
 class GrafanaDashboardParser:
     def __init__(self, raw: Any) -> None:
         unwrapped = self._unwrap(raw)
@@ -199,6 +239,7 @@ class GrafanaDashboardParser:
         self._variables = TemplateVariables.from_templating(templating, self._datasource_type)
         self._has_adhoc_filters = any(isinstance(item, dict) and item.get("type") == "adhoc" for item in templating)
         self._used_keys: set[str] = set()
+        self._item_count = 0
 
     @staticmethod
     def _unwrap(raw: Any) -> _UnwrappedDashboard:
@@ -225,8 +266,8 @@ class GrafanaDashboardParser:
     def parse(self) -> DashboardSpec:
         items = self._ordered_items()
         notes: list[str] = []
-        if len(items) > MAX_PANELS:
-            notes.append(f"The dashboard has {len(items)} panels. The import reads the first {MAX_PANELS}.")
+        if self._item_count > MAX_PANELS:
+            notes.append(f"The dashboard has {self._item_count} panels. The import reads the first {MAX_PANELS}.")
         panels = [self._panel(panel, layout) for panel, layout in items[:MAX_PANELS]]
         if not panels:
             raise GrafanaImportError("The dashboard has no panels to import.")
@@ -249,25 +290,33 @@ class GrafanaDashboardParser:
     def _ordered_items(self) -> list[tuple[dict[str, Any], GridLayout]]:
         packer = GridPacker()
         if not self._dashboard.get("panels") and self._dashboard.get("rows"):
-            return self._legacy_rows(packer)
-        items: list[tuple[dict[str, Any], GridLayout]] = []
+            items = self._legacy_rows(packer)
+            self._item_count = len(items)
+            return items
+        items = []
+
+        def place(panels: list[dict[str, Any]]) -> None:
+            # Panels past the limit are counted but not placed, so that a very large dashboard costs no layout memory.
+            self._item_count += len(panels)
+            items.extend(self._place_all(packer, panels[: max(MAX_PANELS - len(items), 0)]))
+
         top_level = [panel for panel in _list(self._dashboard.get("panels")) if isinstance(panel, dict)]
-        for panel in sorted(top_level, key=lambda panel: (_grid_coordinate(panel, "y"), _grid_coordinate(panel, "x"))):
-            if panel.get("type") == "row":
-                if _text(panel.get("title"), MAX_TITLE_LENGTH):
-                    items.append((panel, packer.place_full_width(h=1)))
-                else:
-                    packer.start_band()
-                if panel.get("collapsed"):
-                    children = [child for child in _list(panel.get("panels")) if isinstance(child, dict)]
-                    items.extend(
-                        (child, self._place(packer, child))
-                        for child in sorted(
-                            children, key=lambda panel: (_grid_coordinate(panel, "y"), _grid_coordinate(panel, "x"))
-                        )
-                    )
+        pending: list[dict[str, Any]] = []
+        for panel in _reading_order(top_level):
+            if panel.get("type") != "row":
+                pending.append(panel)
                 continue
-            items.append((panel, self._place(packer, panel)))
+            place(pending)
+            pending = []
+            if _text(panel.get("title"), MAX_TITLE_LENGTH):
+                self._item_count += 1
+                if len(items) < MAX_PANELS:
+                    items.append((panel, packer.place_full_width(h=1)))
+            else:
+                packer.start_band()
+            if panel.get("collapsed"):
+                place(_reading_order([child for child in _list(panel.get("panels")) if isinstance(child, dict)]))
+        place(pending)
         return items
 
     def _legacy_rows(self, packer: GridPacker) -> list[tuple[dict[str, Any], GridLayout]]:
@@ -296,14 +345,14 @@ class GrafanaDashboardParser:
         return items
 
     @staticmethod
-    def _place(packer: GridPacker, panel: dict[str, Any]) -> GridLayout:
-        grid = _dict(panel.get("gridPos"))
-        min_width, min_height = (1, 1) if panel.get("type") == "text" else (MIN_INSIGHT_WIDTH, MIN_INSIGHT_HEIGHT)
-        return packer.place(
-            x=grafana_columns_to_grid(_int(grid.get("x"), 0)),
-            w=max(grafana_columns_to_grid(_int(grid.get("w"), 12)), min_width),
-            h=max(grafana_height_to_rows(_int(grid.get("h"), 8)), min_height),
-        )
+    def _place_all(packer: GridPacker, panels: list[dict[str, Any]]) -> list[tuple[dict[str, Any], GridLayout]]:
+        """Place panels that are in reading order. Panels with the same Grafana top edge are one row."""
+        items: list[tuple[dict[str, Any], GridLayout]] = []
+        for _, group in groupby(panels, key=lambda panel: _grid_coordinate(panel, "y")):
+            row = list(group)
+            placed = place_grafana_row(packer, [_requested_box(str(index), panel) for index, panel in enumerate(row)])
+            items.extend((panel, placed[str(index)]) for index, panel in enumerate(row))
+        return items
 
     def _key(self, panel: dict[str, Any]) -> str:
         panel_id = panel.get("id")
@@ -547,7 +596,7 @@ class GrafanaDashboardParser:
             )
         if hidden:
             notes.append("Hidden queries are not imported.")
-        return targets
+        return _with_series_names(targets)
 
     @staticmethod
     def _language(datasource: str | None, target: dict[str, Any], expression: str, grafana_type: str) -> TargetLanguage:

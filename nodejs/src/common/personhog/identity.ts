@@ -3,7 +3,6 @@ import { Client, Code, ConnectError } from '@connectrpc/connect'
 import { Counter } from 'prom-client'
 
 import {
-    GetDistinctIdsForPersonsRequestSchema,
     GetOrCreatePersonByDistinctIdRequestSchema,
     GetOrCreatePersonEntrySchema,
     GetOrCreatePersonsByDistinctIdsRequestSchema,
@@ -13,6 +12,7 @@ import {
     MergeSourceOutcome,
     PersonHogIdentity,
 } from '~/common/generated/personhog/personhog/identity/v1/identity_pb'
+import type { Person as ProtoPerson } from '~/common/generated/personhog/personhog/types/v1/person_pb'
 import { PersonPropertiesSizeViolationError } from '~/common/persons/repositories/person-repository'
 import { Properties } from '~/plugin-scaffold'
 import { InternalPerson } from '~/types'
@@ -107,13 +107,20 @@ export type MergeSagaSourceOutcome =
     | 'skipped_already_identified'
     | 'skipped_conflict'
     | 'skipped_move_limit'
+    /** Refused before anything was destroyed; the recorded verdict replays on every retry. */
     | 'skipped_refused'
     | 'error'
+    /** A verdict this build cannot name, from a newer identity service; the merge may have happened. */
     | 'unknown'
+
+/** Identity holds no properties, so its own record arrives without property bytes. */
+function mergeSurvivor(person: ProtoPerson): InternalPerson | PersonIdentity {
+    return person.properties.length > 0 ? protoPersonToDomain(person) : protoPersonToIdentity(person)
+}
 
 export interface MergeSagaResult {
     /** The surviving person; null only when the target no longer resolves. */
-    survivor: InternalPerson | null
+    survivor: InternalPerson | PersonIdentity | null
     results: {
         sourceDistinctId: string
         outcome: MergeSagaSourceOutcome
@@ -293,38 +300,6 @@ export class PersonhogIdentityOperations {
     }
 
     /**
-     * Person-id to distinct-ids expansion on the primary — the strong
-     * twin of the router RPC of the same name. Grouped per person id;
-     * with a limit, identified ids survive the cut.
-     */
-    async getDistinctIdsForPersons(
-        teamId: number,
-        personIds: string[],
-        limitPerPerson?: number,
-        callerTag?: string
-    ): Promise<Record<string, string[]>> {
-        if (personIds.length === 0) {
-            return {}
-        }
-        const byPerson: Record<string, string[]> = {}
-        for (let i = 0; i < personIds.length; i += IDENTITY_BATCH_SIZE) {
-            const chunk = personIds.slice(i, i + IDENTITY_BATCH_SIZE)
-            const response = await this.client.getDistinctIdsForPersons(
-                create(GetDistinctIdsForPersonsRequestSchema, {
-                    teamId: BigInt(teamId),
-                    personIds: chunk.map((id) => BigInt(id)),
-                    limitPerPerson: limitPerPerson != null ? BigInt(limitPerPerson) : undefined,
-                }),
-                callerTag ? { headers: { 'x-caller-tag': callerTag } } : undefined
-            )
-            for (const group of response.personDistinctIds) {
-                byPerson[String(group.personId)] = group.distinctIds.map((d) => d.distinctId)
-            }
-        }
-        return byPerson
-    }
-
-    /**
      * Resolves the distinct id to its person, creating a stub when
      * absent. `created` means the stub row is committed in Postgres and
      * any initial properties are durable in the leader's changelog.
@@ -417,7 +392,7 @@ export class PersonhogIdentityOperations {
             }
         )
         return {
-            survivor: response.survivor ? protoPersonToDomain(response.survivor) : null,
+            survivor: response.survivor ? mergeSurvivor(response.survivor) : null,
             results: response.results.map((result) => ({
                 sourceDistinctId: result.sourceDistinctId,
                 outcome: namedOutcome(result.outcome),

@@ -19,6 +19,7 @@ import {
     getSessionId,
     getSpanId,
     getTraceId,
+    getTraceSampled,
     isReleaseIdMissingFromSDK,
 } from 'lib/components/Errors/utils'
 import { dayjs } from 'lib/dayjs'
@@ -58,6 +59,7 @@ export interface errorPropertiesLogicValues {
     sessionId: string | undefined
     spanId: string | undefined
     traceId: string | undefined
+    traceSampled: boolean | undefined
     uuid: string
 }
 
@@ -84,6 +86,7 @@ export interface errorPropertiesLogicMeta {
         hasStacktrace: (exceptionList: ErrorTrackingException[]) => boolean
         sessionId: (properties: Record<string, any>) => string | undefined
         traceId: (properties: Record<string, any>) => string | undefined
+        traceSampled: (properties: Record<string, any>) => boolean | undefined
         spanId: (properties: Record<string, any>) => string | undefined
         recordingStatus: (properties: Record<string, any>) => string | undefined
         getExceptionFingerprint: (
@@ -164,6 +167,10 @@ export const errorPropertiesLogic = kea<errorPropertiesLogicType>([
         traceId: [
             (s) => [s.properties],
             (properties: ErrorEventProperties) => (properties ? getTraceId(properties) : undefined),
+        ],
+        traceSampled: [
+            (s) => [s.properties],
+            (properties: ErrorEventProperties) => (properties ? getTraceSampled(properties) : undefined),
         ],
         spanId: [
             (s) => [s.properties],

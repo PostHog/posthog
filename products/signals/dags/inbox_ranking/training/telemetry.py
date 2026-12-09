@@ -43,6 +43,8 @@ EXPERIMENT_COMPARED_EVENT = "inbox_ranking_experiment_compared"
 ENGAGEMENT_EXPORT_PUBLISHED_EVENT = "inbox_ranking_engagement_export_published"
 DATASET_PARTITION_WRITTEN_EVENT = "inbox_ranking_dataset_partition_written"
 FAMILY_SKIPPED_EVENT = "inbox_ranking_family_skipped"
+ONLINE_GATE_EVALUATED_EVENT = "inbox_ranking_online_gate_evaluated"
+ONLINE_GATE_DECIDED_EVENT = "inbox_ranking_online_gate_decided"
 
 # Candidate metadata copied onto every per-head event so a chart can filter or break down on it.
 _CANDIDATE_CONTEXT_KEYS = (
@@ -496,6 +498,51 @@ def unseen_report_graded_events(*, run_id: str, rows: Sequence[Mapping[str, Any]
     calibration reads. Stamped on the day the outcome was read; `scoring_partition` carries the day
     the report was scored, so a chart can be built on either axis."""
     return [TrainingEvent(event=UNSEEN_REPORT_GRADED_EVENT, properties={**row, "run_id": run_id}) for row in rows]
+
+
+def online_gate_evaluated_events(
+    *, run_id: str, model_name: str, served_model_name: str, reads: Sequence[Mapping[str, Any]]
+) -> list[TrainingEvent]:
+    """One event per (challenger, head, outcome age) of the online gate: the paired within-team read
+    of the challenger against the served recipe. `decided` marks the age the head was judged at."""
+    return [
+        TrainingEvent(
+            event=ONLINE_GATE_EVALUATED_EVENT,
+            properties={**read, "model_name": model_name, "served_model_name": served_model_name, "run_id": run_id},
+        )
+        for read in reads
+    ]
+
+
+def online_gate_decided_event(
+    *,
+    run_id: str,
+    model_name: str,
+    served_model_name: str,
+    verdict: str,
+    bar_met: bool,
+    consecutive_days_met: int,
+    reasons: Sequence[str],
+    winning_heads: Sequence[str],
+    first_scoring_day: str | None,
+) -> TrainingEvent:
+    """The online gate's verdict for one challenger. `reason` is the first reason it did not pass, so
+    a chart can break down on it; `reasons` holds them all."""
+    return TrainingEvent(
+        event=ONLINE_GATE_DECIDED_EVENT,
+        properties={
+            "model_name": model_name,
+            "served_model_name": served_model_name,
+            "verdict": verdict,
+            "bar_met": bar_met,
+            "consecutive_days_met": consecutive_days_met,
+            "reason": reasons[0] if reasons else None,
+            "reasons": list(reasons),
+            "winning_heads": list(winning_heads),
+            "first_scoring_day": first_scoring_day,
+            "run_id": run_id,
+        },
+    )
 
 
 def event_timestamp(partition_key: str) -> datetime.datetime:

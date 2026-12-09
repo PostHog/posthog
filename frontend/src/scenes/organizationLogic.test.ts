@@ -3,13 +3,15 @@ import { MOCK_DEFAULT_ORGANIZATION } from 'lib/api.mock'
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 
+import { OrganizationMembershipLevel } from 'lib/constants'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
+import { preflightLogic } from 'lib/logic/preflightLogic'
 
 import { globalModalsLogic } from '~/layout/globalModalsLogic'
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 
-import { AppContext, OrganizationType } from '../types'
+import { AppContext, AvailableFeature, OrganizationType, PreflightStatus } from '../types'
 import { organizationLogic } from './organizationLogic'
 
 describe('organizationLogic', () => {
@@ -86,6 +88,64 @@ describe('organizationLogic', () => {
         })
     })
 
+    describe('projectCreationForbiddenReason', () => {
+        const ADMIN_ONLY = 'You need to be an organization admin or above to create new projects.'
+        const SELF_HOSTED =
+            'Self-hosted PostHog includes one project per organization. Move to PostHog Cloud to use more projects.'
+
+        test.each([
+            [
+                'self-hosted at the one-project limit',
+                'self-hosted',
+                OrganizationMembershipLevel.Admin,
+                1,
+                null,
+                SELF_HOSTED,
+            ],
+            ['self-hosted with no projects yet', 'self-hosted', OrganizationMembershipLevel.Admin, 0, null, null],
+            ['self-hosted with a projects licence', 'self-hosted', OrganizationMembershipLevel.Admin, 3, 6, null],
+            ['self-hosted at a licensed limit', 'self-hosted', OrganizationMembershipLevel.Admin, 6, 6, null],
+            ['self-hosted member at the limit', 'self-hosted', OrganizationMembershipLevel.Member, 1, null, ADMIN_ONLY],
+            [
+                'cloud at the plan limit, left to the upgrade modal',
+                'cloud',
+                OrganizationMembershipLevel.Admin,
+                1,
+                null,
+                null,
+            ],
+            ['local dev at the plan limit', 'dev', OrganizationMembershipLevel.Admin, 1, null, null],
+            ['before preflight loads', 'unloaded', OrganizationMembershipLevel.Admin, 1, null, null],
+        ])('%s', async (_name, instance, membershipLevel, projectCount, projectsLimit, expected) => {
+            const organization = {
+                ...MOCK_DEFAULT_ORGANIZATION,
+                membership_level: membershipLevel,
+                teams: Array.from({ length: projectCount }, (_, index) => ({
+                    id: index + 1,
+                    project_id: index + 1,
+                    is_demo: false,
+                })),
+                available_product_features:
+                    projectsLimit === null
+                        ? []
+                        : [{ key: AvailableFeature.ORGANIZATIONS_PROJECTS, name: 'Projects', limit: projectsLimit }],
+            } as unknown as OrganizationType
+            initKeaTests(true, undefined, undefined, organization)
+            logic = organizationLogic()
+            logic.mount()
+            await expectLogic(logic).toDispatchActions(['loadCurrentOrganizationSuccess'])
+            if (instance !== 'unloaded') {
+                preflightLogic.actions.loadPreflightSuccess({
+                    cloud: instance === 'cloud',
+                    is_debug: instance === 'dev',
+                    is_test: false,
+                } as PreflightStatus)
+            }
+
+            expect(logic.values.projectCreationForbiddenReason).toBe(expected)
+        })
+    })
+
     describe('if POSTHOG_APP_CONTEXT is undefined', () => {
         // Should not happen in production, but the app should still not break.
         // We use initKeaTests(false) to set up the kea environment, then reset the context to undefined
@@ -147,6 +207,36 @@ describe('organizationLogic', () => {
 
             await expectLogic(logic).toDispatchActions(['loadCurrentOrganizationSuccess'])
             expect(logic.values.currentOrganization).toEqual(ORGANIZATION_WITH_TEAMS)
+        })
+
+        test.each([
+            ['organization_deactivated', false],
+            ['organization_pending_deletion', true],
+        ])('refreshes blocked metadata through discovery for %s', async (code, pendingDeletion) => {
+            const organization = {
+                ...ORGANIZATION_WITH_TEAMS,
+                is_active: false,
+                is_pending_deletion: pendingDeletion,
+                is_not_active_reason: 'An organization administrator must review billing.',
+            }
+            useMocks({
+                get: {
+                    '/api/organizations/@current': () => [403, { code }],
+                    '/api/organizations/': ({ request }) =>
+                        new URL(request.url).searchParams.get('offset') === '0'
+                            ? [200, { results: [{ id: 'another-org' }], next: 'next-page' }]
+                            : [200, { results: [organization], next: null }],
+                },
+            })
+            await expectLogic(logic).toDispatchActions(['loadCurrentOrganizationSuccess'])
+
+            await expectLogic(logic, () => logic.actions.loadCurrentOrganization()).toFinishAllListeners()
+
+            expect(logic.values.currentOrganization).toEqual(organization)
+            expect(logic.values.currentOrganizationBlockPage).toBe(
+                pendingDeletion ? '/organization-pending-deletion' : '/organization-deactivated'
+            )
+            expect(logic.values.isPathOpenWhileBlocked('/organization/billing')).toBe(!pendingDeletion)
         })
 
         it('drops the organization when the server says it is out of reach', async () => {

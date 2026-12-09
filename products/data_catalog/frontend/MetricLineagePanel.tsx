@@ -15,7 +15,8 @@ import { lineageIssueMessage } from 'products/data_modeling/frontend/lineage/Lin
 import { lineageNodeUrl } from 'products/data_modeling/frontend/lineage/lineageNodeUrl'
 import { NODE_TYPE_TAG_SETTINGS } from 'products/data_modeling/frontend/lineage/nodeStyles'
 
-import { LineageLoadProblem, metricHasExecutableDefinition, MetricLineage } from './dataCatalogMetricSceneLogic'
+import { metricHasExecutableDefinition } from './common'
+import { LineageLoadProblem, MetricLineage } from './dataCatalogMetricSceneLogic'
 import { DataCatalogMetricApi } from './generated/api.schemas'
 
 type LineageView = 'graph' | 'table'

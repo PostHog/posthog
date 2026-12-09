@@ -20,9 +20,11 @@ import {
     cdpTrackedFetch,
     getNextRetryTime,
     isFetchResponseRetriable,
+    parseRetryAfterMs,
     readFetchResponseText,
 } from '../utils/cdp-fetch'
 import { createInvocationResult } from '../utils/invocation-utils'
+import { OrganizationAdmission } from './organization-admission'
 
 const nativeDestinationExecutionDuration = new Histogram({
     name: 'cdp_native_execution_duration_ms',
@@ -59,11 +61,18 @@ const convertFetchResponse = (response: FetchResponse, text: string): Response =
  */
 
 export class NativeDestinationExecutorService {
-    constructor(private serverConfig: CdpFetchConfig) {}
+    constructor(
+        private serverConfig: CdpFetchConfig,
+        private organizationAdmission?: OrganizationAdmission
+    ) {}
 
     public async execute(
         invocation: CyclotronJobInvocationHogFunction
     ): Promise<CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>> {
+        const canceled = this.organizationAdmission?.canceledRun(invocation)
+        if (canceled) {
+            return canceled
+        }
         const result = createInvocationResult<CyclotronJobInvocationHogFunction>(invocation)
         // Debug logs dump the resolved inputs and request options, which carry integration secrets and
         // credential headers. The logs reach the test API response and stored function logs.
@@ -77,6 +86,7 @@ export class NativeDestinationExecutorService {
 
         // Indicates if a retry is possible. Once we have peformed 1 successful non-GET request, we can't retry.
         let retriesPossible = true
+        let retryAfterMs: number | undefined
 
         const nativeDestinationId = isNativeHogFunction(invocation.hogFunction)
             ? invocation.hogFunction.template_id
@@ -207,6 +217,8 @@ export class NativeDestinationExecutorService {
                             } (${reportableResponseText}). ${retriesPossible ? 'Scheduling retry...' : ''}`
                         )
 
+                        retryAfterMs = parseRetryAfterMs(fetchResponse)
+
                         // If it's retriable and we have retries left, we can trigger a retry, otherwise we just pass through to the function
                         if (retriesPossible || (options?.throwHttpErrors ?? true)) {
                             throw new FetchError(
@@ -268,7 +280,8 @@ export class NativeDestinationExecutorService {
                     result.invocation.queueScheduledAt = getNextRetryTime(
                         this.serverConfig.CDP_FETCH_BACKOFF_BASE_MS,
                         this.serverConfig.CDP_FETCH_BACKOFF_MAX_MS,
-                        metadata.tries
+                        metadata.tries,
+                        retryAfterMs
                     )
                     return result
                 } else {

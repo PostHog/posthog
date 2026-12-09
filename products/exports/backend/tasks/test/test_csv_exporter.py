@@ -438,7 +438,7 @@ class TestCSVExporter(APIBaseTest):
     def test_failing_export_api_is_reported_query_size_exceeded(self, _mock_logger: MagicMock) -> None:
         with patch("products.exports.backend.tasks.csv_exporter.make_api_call") as patched_make_api_call:
             exported_asset = self._create_asset()
-            mock_error = HTTPError("Query size exceeded")  # type: ignore[call-arg]
+            mock_error = HTTPError("Query size exceeded")
             mock_error.response = Mock()
             mock_error.response.text = "Query size exceeded"
             patched_make_api_call.side_effect = mock_error
@@ -461,7 +461,7 @@ class TestCSVExporter(APIBaseTest):
                 "results": [{"id": "abc", "distinct_id": "1"}],
             }
 
-            not_found_error = HTTPError("404 Client Error")  # type: ignore[call-arg]
+            not_found_error = HTTPError("404 Client Error")
             not_found_error.response = Mock()
             not_found_error.response.status_code = 404
             not_found_error.response.text = "Not found."
@@ -482,7 +482,7 @@ class TestCSVExporter(APIBaseTest):
         with patch("products.exports.backend.tasks.csv_exporter.make_api_call") as patched_make_api_call:
             exported_asset = self._create_asset()
 
-            not_found_error = HTTPError("404 Client Error")  # type: ignore[call-arg]
+            not_found_error = HTTPError("404 Client Error")
             not_found_error.response = Mock()
             not_found_error.response.status_code = 404
             not_found_error.response.text = "Not found."
@@ -496,7 +496,7 @@ class TestCSVExporter(APIBaseTest):
         with patch("products.exports.backend.tasks.csv_exporter.make_api_call") as patched_make_api_call:
             exported_asset = self._create_asset()
 
-            server_error = HTTPError("500 Server Error")  # type: ignore[call-arg]
+            server_error = HTTPError("500 Server Error")
             server_error.response = Mock()
             server_error.response.status_code = 500
             server_error.response.text = "Internal server error"

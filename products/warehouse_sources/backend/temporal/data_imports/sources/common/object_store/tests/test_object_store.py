@@ -19,8 +19,9 @@ from django.test import override_settings
 import boto3
 import pyarrow as pa
 import structlog
+import pyarrow.fs as pa_fs
 import pyarrow.parquet as pq
-from azure.core.exceptions import ResourceNotFoundError
+from azure.core.exceptions import HttpResponseError, ResourceNotFoundError
 from botocore.awsrequest import AWSResponse
 from botocore.compat import HTTPHeaders
 from botocore.exceptions import ClientError
@@ -87,10 +88,6 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.obj
     FileSelection,
     listing_digest,
     plan_mirror,
-)
-from products.warehouse_sources.backend.temporal.data_imports.sources.common.object_store.self_managed import (
-    parse_self_managed_url,
-    table_definition_for,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.object_store.settings import (
     JSONL_CHUNK_ROWS,
@@ -875,6 +872,45 @@ class TestReadTable:
 
         assert error_message_matches(str(error.value), FakeObjectStorageSource().get_retryable_errors())
 
+    def test_an_authorization_failure_during_the_read_is_a_translated_non_retryable_error(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        (tmp_path / "orders.csv").write_bytes(b"id\n1\n")
+        store = local_store(tmp_path)
+        [table] = group_tables(store.list_objects("", 10), DiscoveryOptions(), root_name="root")
+
+        # Unlike a listing call, which `AzureObjectStore._list` already translates, adlfs's content
+        # read raises the Azure SDK's raw HttpResponseError straight from the download when the
+        # credentials lack read access. Not reproducible without live Azure credentials, so the
+        # read call is the mocked boundary.
+        def _authorization_failure() -> HttpResponseError:
+            error = HttpResponseError("This request is not authorized to perform this operation.")
+            error.status_code = 403
+            return error
+
+        class _DeniedDuringRead:
+            def readable(self) -> bool:
+                return True
+
+            def read(self, size: int = -1) -> bytes:
+                raise _authorization_failure()
+
+            def readline(self) -> bytes:
+                raise _authorization_failure()
+
+            def __enter__(self) -> "_DeniedDuringRead":
+                return self
+
+            def __exit__(self, *args: Any) -> None:
+                pass
+
+        monkeypatch.setattr(store.fs, "open", lambda *args, **kwargs: _DeniedDuringRead())
+
+        with pytest.raises(ObjectStorageError, match=ACCESS_DENIED_ERROR) as error:
+            read_rows(store, table)
+
+        assert error_message_matches(str(error.value), FakeObjectStorageSource().get_non_retryable_errors().keys())
+
     def test_corrupt_gzip_is_a_parse_error(self, tmp_path: Path) -> None:
         (tmp_path / "bad.csv.gz").write_bytes(b"not gzip")
         store = local_store(tmp_path)
@@ -1084,6 +1120,27 @@ class TestDeltaCursor:
     @staticmethod
     def _deleted(scope: ReplaceScope | None, file: str) -> bool:
         return scope is not None and (file in scope.replaced or file not in scope.retained)
+
+    def test_data_files_read_through_a_filesystem_plan_the_same_read(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            path = str(Path(folder) / "sales")
+            write_deltalake(path, pa.table({"id": [1, 2], "day": ["a", "b"]}), partition_by=["day"])
+            stored = ObjectStorageDeltaCursor(version=0, table_id=str(DeltaTable(path).metadata().id), file_names=True)
+            _update(path)
+            handler = pa_fs.FSSpecHandler(LocalFileSystem())  # type: ignore[abstract]
+            data_filesystem = pa_fs.SubTreeFileSystem(path, pa_fs.PyFileSystem(handler))
+
+            reads = [
+                plan_delta_read(path, {}, "sales", stored=stored, by_file=True, data_filesystem=filesystem)
+                for filesystem in (None, data_filesystem)
+            ]
+            rows = [
+                sorted(map(str, (row for table in read.iter_tables(with_file_names=True) for row in table.to_pylist())))
+                for read in reads
+            ]
+
+        assert reads[0].replace_scope == reads[1].replace_scope
+        assert rows[0] == rows[1] and rows[0]
 
     @parameterized.expand([("append", False), ("by_file", True)])
     def test_a_cleaned_up_version_rebuilds(self, _name: str, by_file: bool) -> None:
@@ -1693,13 +1750,10 @@ def _forbidden_os_error() -> OSError:
 
 
 class TestAccessDeniedMessage:
-    GENERIC_WIZARD_MESSAGE = (
-        f"{ACCESS_DENIED_ERROR} 'example-bucket'. Check the access key and secret, and that the key can list "
-        "and read objects in this bucket."
-    )
+    GENERIC_WIZARD_MESSAGE = f"{ACCESS_DENIED_ERROR} 'example-bucket'. Check that these credentials can list and read objects in this bucket."
     GENERIC_SYNC_MESSAGE = (
-        "The storage provider rejected these credentials. Check the access key and secret, and that "
-        "the key can list and read the bucket, then reconnect the source."
+        "The storage provider rejected these credentials. Check that they can list and read the bucket, "
+        "then reconnect the source."
     )
     PROVIDER_MESSAGE = "This provider denied access. Grant the role on the bucket, then reconnect."
 
@@ -1766,12 +1820,15 @@ BUCKET_ROOT_CONFIG = FakeObjectStorageConfig(
     }
 )
 ORDERS_KEYS = ["tables/orders/2024-01.csv", "tables/orders/2024-02.csv", "tables/other/x.csv"]
-MIGRATED_ORDERS = table_definition_for(
-    "orders",
-    parse_self_managed_url("https://example-bucket.s3.us-east-1.amazonaws.com/tables/orders/*.csv"),
-    "CSVWithNames",
-    {},
-    None,
+MIGRATED_ORDERS = TableDefinition(
+    name="orders",
+    kind="files",
+    path="tables/orders",
+    scope="glob",
+    file_format="csv",
+    csv=CsvOptions(null_marker=True, delimiter=","),
+    pattern="tables/orders/*.csv",
+    source_format="csv",
 )
 DISCOVERED_ORDERS = TableDefinition(
     name="orders",
@@ -1953,7 +2010,7 @@ class TestDefineAddedTable:
         store = local_store(tmp_path)
 
         table = _source_with_store(store).define_added_table(
-            EXPORTS_ROOT_CONFIG, "My_Events", location, cast(Any, file_format), allow_double_quotes=False
+            EXPORTS_ROOT_CONFIG, 1, "My_Events", location, cast(Any, file_format), allow_double_quotes=False
         )
 
         assert (
@@ -1978,7 +2035,7 @@ class TestDefineAddedTable:
         write_deltalake(str(tmp_path / "events"), pa.table({"id": [1]}))
 
         table = _source_with_store(local_store(tmp_path)).define_added_table(
-            EXPORTS_ROOT_CONFIG, "events", location, cast(Any, file_format), allow_double_quotes=True
+            EXPORTS_ROOT_CONFIG, 1, "events", location, cast(Any, file_format), allow_double_quotes=True
         )
 
         assert (table.kind, table.path, table.pattern, table.file_format) == ("delta", "events", None, "delta")
@@ -2000,7 +2057,7 @@ class TestDefineAddedTable:
 
         with patch.object(type(store), "list_objects", list_only_the_log):
             table = _source_with_store(store).define_added_table(
-                EXPORTS_ROOT_CONFIG, "events", "events/", "infer", allow_double_quotes=True
+                EXPORTS_ROOT_CONFIG, 1, "events", "events/", "infer", allow_double_quotes=True
             )
 
         assert (table.kind, table.path, listed) == ("delta", "events", ["events/_delta_log"])
@@ -2011,7 +2068,7 @@ class TestDefineAddedTable:
 
         with pytest.raises(Exception):
             _source_with_store(store).define_added_table(
-                EXPORTS_ROOT_CONFIG, "events", "events/", "infer", allow_double_quotes=True
+                EXPORTS_ROOT_CONFIG, 1, "events", "events/", "infer", allow_double_quotes=True
             )
 
         assert [c.args[0] for c in store.list_objects.call_args_list] == ["events/_delta_log"]
@@ -2021,7 +2078,7 @@ class TestDefineAddedTable:
 
         with pytest.raises(ObjectStorageError, match="^No Delta table is at .*_delta_log"):
             _source_with_store(local_store(tmp_path)).define_added_table(
-                EXPORTS_ROOT_CONFIG, "events", "events", "delta", allow_double_quotes=True
+                EXPORTS_ROOT_CONFIG, 1, "events", "events", "delta", allow_double_quotes=True
             )
 
     @parameterized.expand(
@@ -2062,7 +2119,7 @@ class TestDefineAddedTable:
 
         with pytest.raises(ObjectStorageError, match=re.escape(expected)):
             _source_with_store(store).define_added_table(
-                EXPORTS_ROOT_CONFIG, "events", location, cast(Any, file_format), allow_double_quotes=True
+                EXPORTS_ROOT_CONFIG, 1, "events", location, cast(Any, file_format), allow_double_quotes=True
             )
 
         store.list_objects.assert_not_called()
@@ -2105,9 +2162,9 @@ class TestDefineAddedTable:
 
         if expected is None:
             with pytest.raises(ObjectStorageError, match="outside|can't be added to it"):
-                source.define_added_table(config, "events", location, "infer", allow_double_quotes=True)
+                source.define_added_table(config, 1, "events", location, "infer", allow_double_quotes=True)
             return
-        table = source.define_added_table(config, "events", location, "infer", allow_double_quotes=True)
+        table = source.define_added_table(config, 1, "events", location, "infer", allow_double_quotes=True)
         assert (table.path, table.pattern, [f.path for f in table.files]) == (*expected, ["exports/events/a.csv"])
 
     @pytest.mark.parametrize(
@@ -2125,7 +2182,7 @@ class TestDefineAddedTable:
 
         with pytest.raises(ObjectStorageError, match=f"^{NO_IMPORTABLE_FILES_ERROR}.*{re.escape(expected)}"):
             _source_with_store(local_store(tmp_path)).define_added_table(
-                EXPORTS_ROOT_CONFIG, "events", location, "infer", allow_double_quotes=True
+                EXPORTS_ROOT_CONFIG, 1, "events", location, "infer", allow_double_quotes=True
             )
 
     def test_a_location_with_more_files_than_a_sync_reads_is_refused(self) -> None:
@@ -2138,7 +2195,7 @@ class TestDefineAddedTable:
 
         with pytest.raises(ObjectStorageError, match=f"^{TOO_MANY_FILES_ERROR}"):
             _source_with_store(store).define_added_table(
-                EXPORTS_ROOT_CONFIG, "events", "events/", "infer", allow_double_quotes=True
+                EXPORTS_ROOT_CONFIG, 1, "events", "events/", "infer", allow_double_quotes=True
             )
 
     @pytest.mark.parametrize(
@@ -2156,7 +2213,7 @@ class TestDefineAddedTable:
         store = bucket_root_store(client)
 
         table = _source_with_store(store).define_added_table(
-            BUCKET_ROOT_CONFIG, "orders", location, "infer", allow_double_quotes=True
+            BUCKET_ROOT_CONFIG, 1, "orders", location, "infer", allow_double_quotes=True
         )
         rebuilt = TableDefinition.from_schema_metadata(table.name, table.schema_metadata())
         assert rebuilt is not None
@@ -2181,7 +2238,7 @@ class TestDefineAddedTable:
 
         with pytest.raises(ObjectStorageError) as error:
             _source_with_store(bucket_root_store(client)).define_added_table(
-                BUCKET_ROOT_CONFIG, "other", "tables/other/", "infer", allow_double_quotes=True
+                BUCKET_ROOT_CONFIG, 1, "other", "tables/other/", "infer", allow_double_quotes=True
             )
 
         assert str(error.value).startswith(expected)
@@ -2202,4 +2259,4 @@ class TestDefineAddedTable:
             values={**BUCKET_ROOT_CONFIG.values, "url_pattern": url, "account_key": "a2V5"}
         )
 
-        assert source.table_root(config) == expected
+        assert source.table_root(config, 1) == expected

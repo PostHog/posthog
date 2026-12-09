@@ -14,6 +14,8 @@ from posthog.helpers.impersonation import is_impersonated
 from ...facade import api, contracts
 from .list_filters import (
     ListFilterQuerySerializer,
+    error_scope_field,
+    failed_tool_scope_field,
     group_scope_field,
     page_limit_field,
     person_scope_field,
@@ -21,6 +23,7 @@ from .list_filters import (
     require_query_scope_for_filters,
     search_field,
     selection_filters,
+    tool_scope_field,
 )
 from .property_filters import QUERY_SCOPE
 from .trace_ids import MalformedTraceIdSegmentError, decode_trace_id_segment
@@ -52,12 +55,16 @@ class TraceAvailabilitySerializer(serializers.Serializer):
 class TraceListQuerySerializer(ListFilterQuerySerializer):
     properties = property_filters_field("A trace is listed when one of its events matches every filter.")
     search = search_field("the trace's generations and embeddings")
-    person_id = person_scope_field("traces whose events")
+    person_id = person_scope_field("traces")
+    error = error_scope_field()
+    tool = tool_scope_field()
+    failed_tool = failed_tool_scope_field()
     group_key = group_scope_field("traces whose events")
     view = serializers.ChoiceField(
         choices=api.QUICK_FILTERS,
         required=False,
-        help_text="Lists only traces with an error, or only traces with user feedback. The counts ignore it.",
+        help_text="`errors` lists only traces with an error, `feedback` only traces with user feedback, and "
+        "`needs_review` only traces that errored and have no saved human review. The counts ignore it.",
     )
     limit = page_limit_field("traces", default=api.TRACE_LIST_DEFAULT_LIMIT, maximum=api.TRACE_LIST_MAX_LIMIT)
 
@@ -146,5 +153,6 @@ class TraceViewSet(TraceResourceViewSet):
             window=api.resolve_trace_window(self.team, query.get("date_from"), query.get("date_to")),
             include_support_traces=is_impersonated(request),
             quick_filter=query.get("view"),
+            search=query.get("search") or None,
             **selection_filters(query),
         )

@@ -139,13 +139,15 @@ export function QuillPropertyAccessRules({
             {propertiesLoading && properties.length === 0 ? (
                 <Skeleton className="h-24 w-full" />
             ) : (
+                // oxlint-disable-next-line react-doctor/context-provider-value-from-unmemoized-local-literal
                 <PropertyRuleRowEditingContext.Provider value={rowEditing}>
                     <DataTable
+                        className="rounded-md border border-border"
                         columns={COLUMNS}
                         data={properties}
                         getRowId={(rule) => rule.property_definition_id}
                         fullWidth
-                        pageSize={properties.length > RULES_PER_PAGE ? RULES_PER_PAGE : undefined}
+                        pageSize={RULES_PER_PAGE}
                         empty={
                             <Text size="xs" variant="muted" render={<p className="m-0" />}>
                                 {`No property rules for this ${subjectNoun}.`}

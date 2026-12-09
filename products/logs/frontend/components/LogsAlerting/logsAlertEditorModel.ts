@@ -72,6 +72,7 @@ export function buildLogsAlertReviewItems(
             value: `${alertForm.datapointsToAlarm} of ${alertForm.evaluationPeriods} checks must match`,
         },
         { label: 'Notification cooldown', value: `${alertForm.cooldownMinutes} minutes` },
+        { label: 'Notify when resolved', value: alertForm.sendResolved ? 'Yes' : 'No' },
         { label: 'Notifies', value: notificationSummary },
     ]
 }

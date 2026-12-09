@@ -24,7 +24,7 @@ from posthog.hogql.database.models import (
     UUIDDatabaseField,
 )
 
-from posthog.security.url_validation import is_url_allowed
+from posthog.security.url_validation import has_ambiguous_authority, is_url_allowed
 
 if TYPE_CHECKING:
     from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
@@ -99,47 +99,36 @@ def validate_source_prefix(prefix: str | None) -> tuple[bool, str]:
     return True, ""
 
 
-def remove_named_tuples(type):
-    """Remove named tuples from query"""
+# Reads quoted tokens the way the ClickHouse lexer does: a backslash escapes the next character, a
+# doubled quote stands for one quote, and an unterminated quote runs to the end of the string.
+_CLICKHOUSE_TYPE_TOKEN_RE = re.compile(
+    r"`(?:[^`\\]|\\.|``)*(?:`|\\?\Z)|'(?:[^'\\]|\\.|'')*(?:'|\\?\Z)|\w+|.",
+    re.DOTALL,
+)
+
+
+def remove_named_tuples(type: str) -> str:
+    """Drop the element names from a ClickHouse type, so ``Tuple(`a` String)`` becomes ``Tuple( String)``.
+
+    The element names come from user files, and the result is written unescaped into the s3()
+    structure argument. Each quoted token must therefore be read whole, with its escapes, so that
+    no part of a name reaches the output.
+    """
     from products.warehouse_sources.backend.models.table import CLICKHOUSE_HOGQL_MAPPING
 
-    tokenified_type = re.split(r"(\W)", type)
-    filtered_tokens = []
-    i = 0
-    while i < len(tokenified_type):
-        token = tokenified_type[i]
-        # handle tokenization of DateTime types that need to be parsed in a specific way ie) DateTime64(3, 'UTC')
-        if token == "DateTime64" or token == "DateTime32":
+    tokens = _CLICKHOUSE_TYPE_TOKEN_RE.findall(type)
+    filtered_tokens: list[str] = []
+    in_datetime_arguments = False
+    for i, token in enumerate(tokens):
+        if in_datetime_arguments:
+            # Keeps the precision and the timezone, as in DateTime64(3, 'UTC').
             filtered_tokens.append(token)
-            i += 1
-            if i < len(tokenified_type) and tokenified_type[i] == "(":
-                filtered_tokens.append(tokenified_type[i])
-                i += 1
-                while i < len(tokenified_type) and tokenified_type[i] != ")":
-                    if tokenified_type[i] == "'":
-                        filtered_tokens.append(tokenified_type[i])
-                        i += 1
-                        while i < len(tokenified_type) and tokenified_type[i] != "'":
-                            filtered_tokens.append(tokenified_type[i])
-                            i += 1
-                        if i < len(tokenified_type):
-                            filtered_tokens.append(tokenified_type[i])
-                    else:
-                        filtered_tokens.append(tokenified_type[i])
-                    i += 1
-                if i < len(tokenified_type):
-                    filtered_tokens.append(tokenified_type[i])
-        elif token == "`":
-            # Skip backtick-quoted identifiers (field names like `1`, `deal_id`)
-            i += 1
-            while i < len(tokenified_type) and tokenified_type[i] != "`":
-                i += 1
-            # Skip closing backtick
-        elif (
-            token == "Nullable" or (len(token) == 1 and not token.isalnum()) or token in CLICKHOUSE_HOGQL_MAPPING.keys()
-        ):
+            in_datetime_arguments = token != ")"
+        elif token[0] in "`'":
+            continue
+        elif token == "Nullable" or (len(token) == 1 and not token.isalnum()) or token in CLICKHOUSE_HOGQL_MAPPING:
             filtered_tokens.append(token)
-        i += 1
+            in_datetime_arguments = token in ("DateTime", "DateTime64", "DateTime32") and tokens[i + 1 : i + 2] == ["("]
     return "".join(filtered_tokens)
 
 
@@ -906,6 +895,12 @@ def validate_warehouse_table_url_pattern(url_pattern: str | None) -> tuple[bool,
 
     if not parsed.hostname:
         return False, "URL pattern must include a valid hostname."
+
+    if "@" in parsed.netloc or has_ambiguous_authority(url_pattern):
+        return (
+            False,
+            "URL pattern must not contain user information or ambiguous host syntax. Enter a storage URL without credentials.",
+        )
 
     normalized_hostname = parsed.hostname.lower().strip().rstrip(".")
 

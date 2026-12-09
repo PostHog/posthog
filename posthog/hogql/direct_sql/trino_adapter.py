@@ -15,7 +15,7 @@ from posthog.hogql.constants import HogQLDialect
 from posthog.hogql.direct_query_metrics import DIRECT_QUERY_ROW_CAP_EXCEEDED_TOTAL, observe_direct_query
 from posthog.hogql.direct_sql.adapter import DirectQueryRequest, DirectQueryResult, parse_direct_source_config
 from posthog.hogql.direct_sql.capability import is_direct_capable
-from posthog.hogql.direct_sql.raw_sql import parse_direct_statements
+from posthog.hogql.direct_sql.raw_sql import lex_single_direct_statement, parse_direct_statements
 from posthog.hogql.errors import ExposedHogQLError
 from posthog.hogql.timings import HogQLTimings
 from posthog.hogql.trino_parameters import convert_pyformat_placeholders
@@ -42,13 +42,37 @@ DIRECT_TRINO_MAX_ROWS = 1_000_000
 RAW_TRINO_READ_ONLY_ERROR = "Raw Trino queries must be read-only SELECT statements."
 DIRECT_TRINO_ROW_CAP_ERROR = f"Trino query returned more than {DIRECT_TRINO_MAX_ROWS:,} rows. Add a LIMIT clause."
 DIRECT_TRINO_TIMEOUT_ERROR = "Trino query timed out."
+DIRECT_TRINO_CANCELED_ERROR = "Query canceled."
 # Below this, a request has no realistic chance to complete before the deadline anyway; racing it
 # with a sub-second socket timeout only trades a clean timeout error for a confusing network one.
 _MIN_REQUEST_BUDGET_SECONDS = 1.0
 
 
+RAW_TRINO_SESSION_OVERRIDE_ERROR = "Session properties can't be set in a query here. Remove the WITH SESSION clause."
+_IGNORED_TOKEN_TYPES = (sqlparse_tokens.Whitespace, sqlparse_tokens.Newline, sqlparse_tokens.Comment)
+
+
+def _sets_inline_session_properties(statement: Any) -> bool:
+    """Whether a statement has a Trino ``WITH SESSION name = value`` clause.
+
+    Inline properties override the connection's session properties, so they would lift limits that the
+    warehouse sets for the organization. ``WITH session AS (...)`` is a CTE named session and stays allowed.
+    """
+    meaningful = [t for t in statement.flatten() if not any(t.ttype in kind for kind in _IGNORED_TOKEN_TYPES)]
+    for index, token in enumerate(meaningful[:-2]):
+        if token.value.upper() != "WITH" or meaningful[index + 1].value.upper() != "SESSION":
+            continue
+        if meaningful[index + 2].value.upper() not in ("AS", "("):
+            return True
+    return False
+
+
 def ensure_read_only_raw_trino_statement(sql: str) -> str:
     statements = parse_direct_statements(sql, dialect="trino")
+    # Checked first, so the caller gets this message and not the generic one. Trino accepts the clause only at the
+    # start of a statement, and the guard's own SELECT check is not a reliable second line of defense for it.
+    if any(_sets_inline_session_properties(statement) for statement in statements):
+        raise ExposedHogQLError(RAW_TRINO_SESSION_OVERRIDE_ERROR)
     if len(statements) != 1 or statements[0].get_type() != "SELECT":
         raise ExposedHogQLError(RAW_TRINO_READ_ONLY_ERROR)
     for token in statements[0].flatten():
@@ -57,6 +81,127 @@ def ensure_read_only_raw_trino_statement(sql: str) -> str:
         if token.ttype in sqlparse_tokens.DML and token.value.upper() != "SELECT":
             raise ExposedHogQLError(RAW_TRINO_READ_ONLY_ERROR)
     return sql
+
+
+_EXPLAIN_OPTION_WORDS = frozenset(
+    {"TYPE", "FORMAT", "LOGICAL", "DISTRIBUTED", "VALIDATE", "IO", "TEXT", "GRAPHVIZ", "JSON", ","}
+)
+_QUOTED_IDENTIFIER = "<identifier>"
+_STRING_LITERAL = "<string>"
+
+
+class _MetadataStatement:
+    """Matches the catalog listing statements of Trino against a fixed grammar.
+
+    The grammar names every accepted form, so a statement that it does not name stays rejected. It leaves out
+    `SHOW SESSION`, `SHOW CREATE` and `SHOW GRANTS`, which expose settings and definitions and not table names.
+    """
+
+    def __init__(self, atoms: list[str]) -> None:
+        self._atoms = atoms
+        self._position = 0
+
+    def _peek(self) -> str | None:
+        return self._atoms[self._position] if self._position < len(self._atoms) else None
+
+    def _take(self, *words: str) -> bool:
+        if self._peek() in words:
+            self._position += 1
+            return True
+        return False
+
+    def _take_identifier(self) -> bool:
+        atom = self._peek()
+        if atom is not None and (atom == _QUOTED_IDENTIFIER or atom.isidentifier()):
+            self._position += 1
+            return True
+        return False
+
+    def _take_name(self) -> bool:
+        if not self._take_identifier():
+            return False
+        while self._take("."):
+            if not self._take_identifier():
+                return False
+        return True
+
+    def _take_optional_like(self) -> bool:
+        if not self._take("LIKE"):
+            return True
+        if not self._take(_STRING_LITERAL):
+            return False
+        return not self._take("ESCAPE") or self._take(_STRING_LITERAL)
+
+    def _take_source(self, *, required: bool) -> bool:
+        if not self._take("FROM", "IN"):
+            return not required
+        return self._take_name()
+
+    def matches(self) -> bool:
+        if self._take("SHOW"):
+            if self._take("CATALOGS"):
+                matched = True
+            elif self._take("SCHEMAS", "TABLES", "FUNCTIONS"):
+                matched = self._take_source(required=False)
+            elif self._take("COLUMNS"):
+                matched = self._take_source(required=True)
+            else:
+                return False
+            matched = matched and self._take_optional_like()
+        elif self._take("DESCRIBE", "DESC"):
+            matched = self._take_name()
+        else:
+            return False
+        return matched and self._peek() is None
+
+
+def _explained_statement(sql: str, tokens: list[Any], atoms: list[str]) -> str | None:
+    """The statement that an `EXPLAIN` prefix wraps, or None when `sql` is not an accepted `EXPLAIN`."""
+    if not atoms or atoms[0] != "EXPLAIN":
+        return None
+    position = 1
+    if position < len(atoms) and atoms[position] == "ANALYZE":
+        position += 1
+        if position < len(atoms) and atoms[position] == "VERBOSE":
+            position += 1
+    elif position < len(atoms) and atoms[position] == "(":
+        position += 1
+        while position < len(atoms) and atoms[position] in _EXPLAIN_OPTION_WORDS:
+            position += 1
+        if position >= len(atoms) or atoms[position] != ")":
+            return None
+        position += 1
+    if position >= len(tokens):
+        return None
+    return sql[tokens[position].start :]
+
+
+def ensure_read_only_raw_trino_query(sql: str) -> str:
+    """Accept what `ensure_read_only_raw_trino_statement` accepts, plus statements that only describe the catalog.
+
+    Use this only where `sql` runs as written and its rows go back to the person who wrote it. A caller that
+    wraps the SQL in another query, saves it as a view or estimates its cost needs a SELECT, so it keeps the
+    stricter guard.
+    """
+    from sqlglot.tokens import TokenType  # noqa: PLC0415 -- load dialect grammars only for direct queries
+
+    tokens = lex_single_direct_statement(sql, dialect="trino")
+    atoms = [
+        _QUOTED_IDENTIFIER
+        if token.token_type == TokenType.IDENTIFIER
+        else _STRING_LITERAL
+        if token.token_type == TokenType.STRING
+        else token.text.upper()
+        for token in tokens
+    ]
+    if _MetadataStatement(atoms).matches():
+        return sql
+    explained = _explained_statement(sql, tokens, atoms)
+    if explained is not None:
+        # The wrapped statement goes through the SELECT guard, so EXPLAIN cannot carry a write or another prefix.
+        ensure_read_only_raw_trino_statement(explained)
+        return sql
+    return ensure_read_only_raw_trino_statement(sql)
 
 
 class _CancelWatchdog:
@@ -112,7 +257,7 @@ class _CancelWatchdog:
         if time.monotonic() >= self.deadline:
             self._fired.set()
         if self.cancelled:
-            raise ExposedHogQLError("Trino query was canceled.")
+            raise ExposedHogQLError(DIRECT_TRINO_CANCELED_ERROR)
         if self.fired:
             raise ExposedHogQLError(DIRECT_TRINO_TIMEOUT_ERROR)
 

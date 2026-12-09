@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import type { Dirent } from 'node:fs'
 import {
     access,
     chmod,
@@ -24,6 +25,8 @@ import type {
     SkillsLibraryOptions,
 } from '@posthog/mcp/src/cli/library-types'
 
+import { queryTerminalBackground } from '@/brand/background'
+import type { Background } from '@/brand/draw'
 import { BUILD_DATE, VERSION } from '@/version'
 
 import { HogError } from './errors'
@@ -77,7 +80,11 @@ export interface Runtime {
     stdinIsTTY: boolean
     stdoutIsTTY: boolean
     stdoutHasColors: boolean
+    // 24 for millions of colors, 8 for 256, 4 for 16, 1 for none. The PostHog logo needs 24.
+    stdoutColorDepth: number
     stdoutColumns: number | undefined
+    // Undefined when the terminal doesn't say whether its background is dark or light.
+    terminalBackground: () => Promise<Background | undefined>
     writeStdout: (text: string) => void
     writeStderr: (text: string) => void
     fetch: RuntimeFetch
@@ -89,8 +96,14 @@ export interface Runtime {
     exists: (path: string) => Promise<boolean>
     readFile: (path: string) => Promise<string>
     isDirectory: (path: string) => Promise<boolean>
+    // The size in bytes of a regular file, following links. Undefined for a folder, a FIFO, a device
+    // or a missing path, so a caller can check a path before a read that could block.
+    fileSize: (path: string) => Promise<number | undefined>
     // The names of the files directly in a folder, sorted. Folders inside it are left out.
     listFiles: (folder: string) => Promise<string[]>
+    // The names of the files and of the folders directly in a folder, each sorted, from one read of
+    // the folder. A link to a folder is in neither list.
+    listEntries: (folder: string) => Promise<{ files: string[]; folders: string[] }>
     // The files under `cwd` that match a glob pattern, as paths relative to it, sorted.
     glob: (pattern: string, cwd: string) => Promise<string[]>
     // Writes a project file, such as a generated SDK, and creates the folders above it.
@@ -112,7 +125,8 @@ export interface Runtime {
     secrets: Secrets
     // Resolves to false when no process could start, and the caller then sends the batch itself.
     sendTelemetryInBackground: ((body: string) => Promise<boolean>) | undefined
-    // The project token for anonymous usage events. Undefined turns them off, as in tests.
+    // The token of PostHog's own project, for usage events and the feature flags that gate tools and
+    // skills. Undefined turns both off, as in tests.
     telemetryToken: string | undefined
     // Accepts any TLS certificate from here on, for every request, including the API tools' own.
     skipTlsVerification: () => void
@@ -330,6 +344,12 @@ async function isMusl(): Promise<boolean> {
 }
 
 export function processRuntime(): Runtime {
+    // getColorDepth reads NO_COLOR, FORCE_COLOR, COLORTERM and TERM.
+    const colorDepth = process.stdout.isTTY === true ? process.stdout.getColorDepth() : 1
+    // The background doesn't change while hog runs, so a run asks the terminal at most once.
+    let background: Promise<Background | undefined> | undefined
+    const terminalBackground = (): Promise<Background | undefined> =>
+        (background ??= queryTerminalBackground(process.env.COLORFGBG))
     return {
         env: process.env,
         platform: process.platform,
@@ -347,7 +367,9 @@ export function processRuntime(): Runtime {
         stdinIsTTY: process.stdin.isTTY === true,
         stdoutIsTTY: process.stdout.isTTY === true,
         stdoutHasColors: process.stdout.isTTY === true && process.stdout.hasColors(),
+        stdoutColorDepth: colorDepth,
         stdoutColumns: process.stdout.columns || undefined,
+        terminalBackground,
         writeStdout: (text) => {
             process.stdout.write(text)
         },
@@ -381,12 +403,26 @@ export function processRuntime(): Runtime {
                 (stats) => stats.isDirectory(),
                 () => false
             ),
+        fileSize: (path) =>
+            stat(path).then(
+                (stats) => (stats.isFile() ? stats.size : undefined),
+                () => undefined
+            ),
         listFiles: async (folder) => {
             const entries = await readdir(folder, { withFileTypes: true })
             return entries
                 .filter((entry) => entry.isFile())
                 .map((entry) => entry.name)
                 .sort()
+        },
+        listEntries: async (folder) => {
+            const entries = await readdir(folder, { withFileTypes: true })
+            const names = (keep: (entry: Dirent) => boolean): string[] =>
+                entries
+                    .filter(keep)
+                    .map((entry) => entry.name)
+                    .sort()
+            return { files: names((entry) => entry.isFile()), folders: names((entry) => entry.isDirectory()) }
         },
         glob: async (pattern, cwd) =>
             (await Array.fromAsync(new Bun.Glob(pattern).scan({ cwd, onlyFiles: true }))).sort(),
@@ -429,7 +465,7 @@ export function processRuntime(): Runtime {
                 return false
             }
         },
-        prompts: clackPrompts(),
+        prompts: clackPrompts(colorDepth, terminalBackground),
         secrets: bunSecrets(FROM_SOURCE ? 'com.posthog.hog.dev' : 'com.posthog.hog'),
         telemetryToken: DEFAULT_TELEMETRY_TOKEN,
         sendTelemetryInBackground: async (body) => {

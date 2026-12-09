@@ -77,6 +77,12 @@ export const BatchExportsCreateBody = () => zod
                             ),
                         config: zod
                             .object({
+                                use_new_events_schema: zod
+                                    .boolean()
+                                    .optional()
+                                    .describe(
+                                        'Whether this export reads the new events table. Use it to try the new table on one export, such as a copy of a production export, before your other exports move. Setting it to false does not keep the export on the old table after all exports move.'
+                                    ),
                                 http_path: zod.string().describe('Databricks SQL warehouse HTTP path.'),
                                 catalog: zod.string().describe('Unity Catalog name.'),
                                 schema: zod.string().describe('Schema (database) name inside the catalog.'),
@@ -109,6 +115,12 @@ export const BatchExportsCreateBody = () => zod
                             ),
                         config: zod
                             .object({
+                                use_new_events_schema: zod
+                                    .boolean()
+                                    .optional()
+                                    .describe(
+                                        'Whether this export reads the new events table. Use it to try the new table on one export, such as a copy of a production export, before your other exports move. Setting it to false does not keep the export on the old table after all exports move.'
+                                    ),
                                 container_name: zod.string().describe('Azure Blob Storage container name.'),
                                 prefix: zod
                                     .string()
@@ -162,6 +174,12 @@ export const BatchExportsCreateBody = () => zod
                             ),
                         config: zod
                             .object({
+                                use_new_events_schema: zod
+                                    .boolean()
+                                    .optional()
+                                    .describe(
+                                        'Whether this export reads the new events table. Use it to try the new table on one export, such as a copy of a production export, before your other exports move. Setting it to false does not keep the export on the old table after all exports move.'
+                                    ),
                                 dataset_id: zod.string().describe('BigQuery dataset ID to write to.'),
                                 table_id: zod
                                     .string()
@@ -189,6 +207,12 @@ export const BatchExportsCreateBody = () => zod
                             ),
                         config: zod
                             .object({
+                                use_new_events_schema: zod
+                                    .boolean()
+                                    .optional()
+                                    .describe(
+                                        'Whether this export reads the new events table. Use it to try the new table on one export, such as a copy of a production export, before your other exports move. Setting it to false does not keep the export on the old table after all exports move.'
+                                    ),
                                 database: zod.string().describe('PostgreSQL database name to connect to.'),
                                 schema: zod
                                     .string()
@@ -220,6 +244,12 @@ export const BatchExportsCreateBody = () => zod
                             ),
                         config: zod
                             .object({
+                                use_new_events_schema: zod
+                                    .boolean()
+                                    .optional()
+                                    .describe(
+                                        'Whether this export reads the new events table. Use it to try the new table on one export, such as a copy of a production export, before your other exports move. Setting it to false does not keep the export on the old table after all exports move.'
+                                    ),
                                 bucket_name: zod.string().describe('Name of the destination bucket.'),
                                 region: zod.string().describe("Region the bucket is in (e.g. 'us-east-1')."),
                                 prefix: zod.string().describe('Object key prefix applied to every exported file.'),
@@ -281,6 +311,12 @@ export const BatchExportsCreateBody = () => zod
                             ),
                         config: zod
                             .object({
+                                use_new_events_schema: zod
+                                    .boolean()
+                                    .optional()
+                                    .describe(
+                                        'Whether this export reads the new events table. Use it to try the new table on one export, such as a copy of a production export, before your other exports move. Setting it to false does not keep the export on the old table after all exports move.'
+                                    ),
                                 bucket_name: zod.string().describe('Name of the destination bucket.'),
                                 region: zod.string().describe("Region the bucket is in (e.g. 'us-east-1')."),
                                 prefix: zod.string().describe('Object key prefix applied to every exported file.'),
@@ -338,6 +374,12 @@ export const BatchExportsCreateBody = () => zod
                             ),
                         config: zod
                             .object({
+                                use_new_events_schema: zod
+                                    .boolean()
+                                    .optional()
+                                    .describe(
+                                        'Whether this export reads the new events table. Use it to try the new table on one export, such as a copy of a production export, before your other exports move. Setting it to false does not keep the export on the old table after all exports move.'
+                                    ),
                                 database: zod.string().describe('Snowflake database to write to.'),
                                 warehouse: zod.string().describe('Snowflake compute warehouse to use.'),
                                 schema: zod
@@ -367,6 +409,12 @@ export const BatchExportsCreateBody = () => zod
                             ),
                         config: zod
                             .object({
+                                use_new_events_schema: zod
+                                    .boolean()
+                                    .optional()
+                                    .describe(
+                                        'Whether this export reads the new events table. Use it to try the new table on one export, such as a copy of a production export, before your other exports move. Setting it to false does not keep the export on the old table after all exports move.'
+                                    ),
                                 database: zod.string().describe('Redshift database name to connect to.'),
                                 host: zod
                                     .string()
@@ -575,10 +623,22 @@ export const BatchExportsCreateBody = () => zod
                         .optional()
                         .describe('If these are provided, the query will fail if these skip indexes are not used'),
                     formatCsvAllowDoubleQuotes: zod.union([zod.boolean(), zod.null()]).optional(),
+                    ignoreUnreadColumnSkipIndexes: zod
+                        .union([zod.boolean(), zod.null()])
+                        .optional()
+                        .describe(
+                            'On a query that filters on a bot classification (`$virt_is_bot`, `$virt_traffic_type` and the related fields and functions), set `ignore_data_skipping_indices` to the minmax indexes of the materialized event columns that the query never reads. ClickHouse otherwise builds a condition from the whole filter for each of them. The rows returned do not change.'
+                        ),
                     inCohortVia: zod
                         .union([zod.enum(['auto', 'leftjoin', 'subquery', 'leftjoin_conjoined']), zod.null()])
                         .optional(),
                     inlineCohortCalculation: zod.union([zod.enum(['off', 'auto', 'always']), zod.null()]).optional(),
+                    keepBotClassificationOutOfPrewhere: zod
+                        .union([zod.boolean(), zod.null()])
+                        .optional()
+                        .describe(
+                            'Print the other filters of an events read as an explicit `PREWHERE` when its WHERE filters on a bot classification (`$virt_is_bot`, `$virt_traffic_type` and the related fields and functions), so ClickHouse evaluates the classification after them and does not prepare it again for every part it reads. The rows returned do not change. A read that keeps only bots reads the columns it selects for every row the other filters keep.'
+                        ),
                     materializationMode: zod
                         .union([
                             zod.enum(['auto', 'legacy_null_as_string', 'legacy_null_as_null', 'disabled']),
@@ -820,6 +880,12 @@ export const BatchExportsPartialUpdateBody = () => zod
                             ),
                         config: zod
                             .object({
+                                use_new_events_schema: zod
+                                    .boolean()
+                                    .optional()
+                                    .describe(
+                                        'Whether this export reads the new events table. Use it to try the new table on one export, such as a copy of a production export, before your other exports move. Setting it to false does not keep the export on the old table after all exports move.'
+                                    ),
                                 http_path: zod.string().describe('Databricks SQL warehouse HTTP path.'),
                                 catalog: zod.string().describe('Unity Catalog name.'),
                                 schema: zod.string().describe('Schema (database) name inside the catalog.'),
@@ -852,6 +918,12 @@ export const BatchExportsPartialUpdateBody = () => zod
                             ),
                         config: zod
                             .object({
+                                use_new_events_schema: zod
+                                    .boolean()
+                                    .optional()
+                                    .describe(
+                                        'Whether this export reads the new events table. Use it to try the new table on one export, such as a copy of a production export, before your other exports move. Setting it to false does not keep the export on the old table after all exports move.'
+                                    ),
                                 container_name: zod.string().describe('Azure Blob Storage container name.'),
                                 prefix: zod
                                     .string()
@@ -905,6 +977,12 @@ export const BatchExportsPartialUpdateBody = () => zod
                             ),
                         config: zod
                             .object({
+                                use_new_events_schema: zod
+                                    .boolean()
+                                    .optional()
+                                    .describe(
+                                        'Whether this export reads the new events table. Use it to try the new table on one export, such as a copy of a production export, before your other exports move. Setting it to false does not keep the export on the old table after all exports move.'
+                                    ),
                                 dataset_id: zod.string().describe('BigQuery dataset ID to write to.'),
                                 table_id: zod
                                     .string()
@@ -932,6 +1010,12 @@ export const BatchExportsPartialUpdateBody = () => zod
                             ),
                         config: zod
                             .object({
+                                use_new_events_schema: zod
+                                    .boolean()
+                                    .optional()
+                                    .describe(
+                                        'Whether this export reads the new events table. Use it to try the new table on one export, such as a copy of a production export, before your other exports move. Setting it to false does not keep the export on the old table after all exports move.'
+                                    ),
                                 database: zod.string().describe('PostgreSQL database name to connect to.'),
                                 schema: zod
                                     .string()
@@ -965,6 +1049,12 @@ export const BatchExportsPartialUpdateBody = () => zod
                             ),
                         config: zod
                             .object({
+                                use_new_events_schema: zod
+                                    .boolean()
+                                    .optional()
+                                    .describe(
+                                        'Whether this export reads the new events table. Use it to try the new table on one export, such as a copy of a production export, before your other exports move. Setting it to false does not keep the export on the old table after all exports move.'
+                                    ),
                                 bucket_name: zod.string().describe('Name of the destination bucket.'),
                                 region: zod.string().describe("Region the bucket is in (e.g. 'us-east-1')."),
                                 prefix: zod.string().describe('Object key prefix applied to every exported file.'),
@@ -1026,6 +1116,12 @@ export const BatchExportsPartialUpdateBody = () => zod
                             ),
                         config: zod
                             .object({
+                                use_new_events_schema: zod
+                                    .boolean()
+                                    .optional()
+                                    .describe(
+                                        'Whether this export reads the new events table. Use it to try the new table on one export, such as a copy of a production export, before your other exports move. Setting it to false does not keep the export on the old table after all exports move.'
+                                    ),
                                 bucket_name: zod.string().describe('Name of the destination bucket.'),
                                 region: zod.string().describe("Region the bucket is in (e.g. 'us-east-1')."),
                                 prefix: zod.string().describe('Object key prefix applied to every exported file.'),
@@ -1083,6 +1179,12 @@ export const BatchExportsPartialUpdateBody = () => zod
                             ),
                         config: zod
                             .object({
+                                use_new_events_schema: zod
+                                    .boolean()
+                                    .optional()
+                                    .describe(
+                                        'Whether this export reads the new events table. Use it to try the new table on one export, such as a copy of a production export, before your other exports move. Setting it to false does not keep the export on the old table after all exports move.'
+                                    ),
                                 database: zod.string().describe('Snowflake database to write to.'),
                                 warehouse: zod.string().describe('Snowflake compute warehouse to use.'),
                                 schema: zod
@@ -1112,6 +1214,12 @@ export const BatchExportsPartialUpdateBody = () => zod
                             ),
                         config: zod
                             .object({
+                                use_new_events_schema: zod
+                                    .boolean()
+                                    .optional()
+                                    .describe(
+                                        'Whether this export reads the new events table. Use it to try the new table on one export, such as a copy of a production export, before your other exports move. Setting it to false does not keep the export on the old table after all exports move.'
+                                    ),
                                 database: zod.string().describe('Redshift database name to connect to.'),
                                 host: zod
                                     .string()
@@ -1324,10 +1432,22 @@ export const BatchExportsPartialUpdateBody = () => zod
                         .optional()
                         .describe('If these are provided, the query will fail if these skip indexes are not used'),
                     formatCsvAllowDoubleQuotes: zod.union([zod.boolean(), zod.null()]).optional(),
+                    ignoreUnreadColumnSkipIndexes: zod
+                        .union([zod.boolean(), zod.null()])
+                        .optional()
+                        .describe(
+                            'On a query that filters on a bot classification (`$virt_is_bot`, `$virt_traffic_type` and the related fields and functions), set `ignore_data_skipping_indices` to the minmax indexes of the materialized event columns that the query never reads. ClickHouse otherwise builds a condition from the whole filter for each of them. The rows returned do not change.'
+                        ),
                     inCohortVia: zod
                         .union([zod.enum(['auto', 'leftjoin', 'subquery', 'leftjoin_conjoined']), zod.null()])
                         .optional(),
                     inlineCohortCalculation: zod.union([zod.enum(['off', 'auto', 'always']), zod.null()]).optional(),
+                    keepBotClassificationOutOfPrewhere: zod
+                        .union([zod.boolean(), zod.null()])
+                        .optional()
+                        .describe(
+                            'Print the other filters of an events read as an explicit `PREWHERE` when its WHERE filters on a bot classification (`$virt_is_bot`, `$virt_traffic_type` and the related fields and functions), so ClickHouse evaluates the classification after them and does not prepare it again for every part it reads. The rows returned do not change. A read that keeps only bots reads the columns it selects for every row the other filters keep.'
+                        ),
                     materializationMode: zod
                         .union([
                             zod.enum(['auto', 'legacy_null_as_string', 'legacy_null_as_null', 'disabled']),
@@ -1816,10 +1936,22 @@ export const FileDownloadBatchExportsCreateBody = () => zod.union([
                         .optional()
                         .describe('If these are provided, the query will fail if these skip indexes are not used'),
                     formatCsvAllowDoubleQuotes: zod.union([zod.boolean(), zod.null()]).optional(),
+                    ignoreUnreadColumnSkipIndexes: zod
+                        .union([zod.boolean(), zod.null()])
+                        .optional()
+                        .describe(
+                            'On a query that filters on a bot classification (`$virt_is_bot`, `$virt_traffic_type` and the related fields and functions), set `ignore_data_skipping_indices` to the minmax indexes of the materialized event columns that the query never reads. ClickHouse otherwise builds a condition from the whole filter for each of them. The rows returned do not change.'
+                        ),
                     inCohortVia: zod
                         .union([zod.enum(['auto', 'leftjoin', 'subquery', 'leftjoin_conjoined']), zod.null()])
                         .optional(),
                     inlineCohortCalculation: zod.union([zod.enum(['off', 'auto', 'always']), zod.null()]).optional(),
+                    keepBotClassificationOutOfPrewhere: zod
+                        .union([zod.boolean(), zod.null()])
+                        .optional()
+                        .describe(
+                            'Print the other filters of an events read as an explicit `PREWHERE` when its WHERE filters on a bot classification (`$virt_is_bot`, `$virt_traffic_type` and the related fields and functions), so ClickHouse evaluates the classification after them and does not prepare it again for every part it reads. The rows returned do not change. A read that keeps only bots reads the columns it selects for every row the other filters keep.'
+                        ),
                     materializationMode: zod
                         .union([
                             zod.enum(['auto', 'legacy_null_as_string', 'legacy_null_as_null', 'disabled']),
@@ -2139,10 +2271,22 @@ export const FileDownloadBatchExportsCountRowsCreateBody = () => zod
                     .optional()
                     .describe('If these are provided, the query will fail if these skip indexes are not used'),
                 formatCsvAllowDoubleQuotes: zod.union([zod.boolean(), zod.null()]).optional(),
+                ignoreUnreadColumnSkipIndexes: zod
+                    .union([zod.boolean(), zod.null()])
+                    .optional()
+                    .describe(
+                        'On a query that filters on a bot classification (`$virt_is_bot`, `$virt_traffic_type` and the related fields and functions), set `ignore_data_skipping_indices` to the minmax indexes of the materialized event columns that the query never reads. ClickHouse otherwise builds a condition from the whole filter for each of them. The rows returned do not change.'
+                    ),
                 inCohortVia: zod
                     .union([zod.enum(['auto', 'leftjoin', 'subquery', 'leftjoin_conjoined']), zod.null()])
                     .optional(),
                 inlineCohortCalculation: zod.union([zod.enum(['off', 'auto', 'always']), zod.null()]).optional(),
+                keepBotClassificationOutOfPrewhere: zod
+                    .union([zod.boolean(), zod.null()])
+                    .optional()
+                    .describe(
+                        'Print the other filters of an events read as an explicit `PREWHERE` when its WHERE filters on a bot classification (`$virt_is_bot`, `$virt_traffic_type` and the related fields and functions), so ClickHouse evaluates the classification after them and does not prepare it again for every part it reads. The rows returned do not change. A read that keeps only bots reads the columns it selects for every row the other filters keep.'
+                    ),
                 materializationMode: zod
                     .union([zod.enum(['auto', 'legacy_null_as_string', 'legacy_null_as_null', 'disabled']), zod.null()])
                     .optional(),

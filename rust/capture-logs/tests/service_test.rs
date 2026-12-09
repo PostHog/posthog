@@ -595,9 +595,15 @@ fn test_otel_log_row_overridden_timestamp_tracking() {
     let (row_overridden, was_overridden) =
         KafkaLogRow::new(log_record_overridden, None, None, default_max_past()).unwrap();
     assert!(was_overridden);
-    assert!(row_overridden
-        .attributes
-        .contains_key("posthog.original_timestamp"));
+    // ClickHouse reads attribute values with JSONExtractString.
+    let original: String =
+        serde_json::from_str(&row_overridden.attributes["posthog.original_timestamp"]).unwrap();
+    assert_eq!(
+        chrono::DateTime::parse_from_rfc3339(&original)
+            .unwrap()
+            .timestamp_nanos_opt(),
+        Some(far_past_nanos)
+    );
 
     // Test with a timestamp far in the future (should be overridden)
     let far_future_nanos = (Utc::now() + TimeDelta::hours(25))

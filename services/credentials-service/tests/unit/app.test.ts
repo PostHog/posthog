@@ -228,6 +228,7 @@ describe('integration routes that turn on after boot', () => {
             },
         } as unknown as IntegrationVerifier,
         service: {} as IntegrationDeps['service'],
+        mirror: {} as IntegrationDeps['mirror'],
     }
 
     it('answers 404 until the getter returns routes, then serves them without a restart', async () => {
@@ -244,5 +245,30 @@ describe('integration routes that turn on after boot', () => {
         expect((await get()).status).toBe(404)
         current = deps
         expect((await get()).status).toBe(401)
+    })
+
+    // The latency alert must leave out the bulk reconcile pages, so each route needs its own label.
+    it.each([
+        ['POST', '/v1/integrations/mirror/digests', '/v1/integrations/mirror/digests'],
+        ['POST', '/v1/integrations/resolve', '/v1/integrations/resolve'],
+        ['GET', '/v1/integrations/int-7f3a', '/v1/integrations/:ref'],
+        ['GET', '/v1/integrations/no/such/route-9e1c', '/v1/integrations/*'],
+    ])('labels %s %s with the integration route %s', async (method, path, route) => {
+        httpRequestsTotal.reset()
+        const app = createApp({
+            verifier: new JwtVerifier({ entries: () => [], allowedSecrets: () => null } as unknown as SigningKeyLoader),
+            lifecycle: { shuttingDown: false, ready: true },
+            secrets: () => null,
+            integrations: deps,
+        })
+
+        await app.request(path, {
+            method,
+            headers: { Authorization: 'Bearer x', 'Content-Type': 'application/json' },
+            ...(method === 'POST' ? { body: '{"kind":"slack"}' } : {}),
+        })
+
+        const labels = (await httpRequestsTotal.get()).values.map((v) => v.labels['route'])
+        expect(labels).toEqual([route])
     })
 })

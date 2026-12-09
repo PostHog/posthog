@@ -3,13 +3,14 @@ from __future__ import annotations
 import os
 import sys
 import logging
+import secrets
 from contextlib import ExitStack
 from typing import TYPE_CHECKING
 
 from .cli import HarnessOptions, parse_args
 from .django_env import setup_django
 from .env_preflight import load_env_file
-from .ports import AI_GATEWAY_REDIS_URL, PERSONHOG_ROUTER_PORT
+from .ports import AI_GATEWAY_REDIS_URL, FLAGS_SERVICE_PORT, PERSONHOG_ROUTER_PORT
 from .providers import SANDBOX_PROVIDER_SETTING, PreflightError
 from .terminal import open_terminal
 from .transcript import RunTranscript, write_console
@@ -20,6 +21,11 @@ if TYPE_CHECKING:
 logger = logging.getLogger("products.posthog_ai.eval_harness")
 
 USAGE_ERROR_EXIT_CODE = 2
+
+
+def use_harness_flags_service() -> None:
+    os.environ["FEATURE_FLAGS_SERVICE_URL"] = f"http://127.0.0.1:{FLAGS_SERVICE_PORT}"
+    os.environ["INTERNAL_REQUEST_TOKEN"] = secrets.token_urlsafe(32)
 
 
 def _run(
@@ -46,6 +52,8 @@ def _run(
     # singleton is already built. A PERSONHOG_ADDR leaked from a sourced dev .env
     # would otherwise silently point eval reads at the dev persons DB.
     os.environ["PERSONHOG_ADDR"] = f"127.0.0.1:{PERSONHOG_ROUTER_PORT}"
+
+    use_harness_flags_service()
 
     # HyperCache selects its cache alias at import time. Bootstrap enables
     # gateway projections only after the selected suites start the gateway Redis.
@@ -79,7 +87,7 @@ def _configure_logging(transcript: RunTranscript | None = None, *, verbose: bool
 
 
 def use_dashboard(options: HarnessOptions) -> bool:
-    if options.interactive is False:
+    if options.interactive is False or options.prewarm_teams is not None:
         return False
     # hogli runs evals through a secrets wrapper that pipes stdout, so trust hogli's record of
     # its own stdout. The view draws on /dev/tty, which the pipe does not affect.

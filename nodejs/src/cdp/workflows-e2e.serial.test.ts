@@ -28,6 +28,7 @@ import { template as webhookTemplate } from '~/cdp/templates/_destinations/webho
 import { setupExpressApp } from '~/common/api/router'
 import {
     KAFKA_APP_METRICS_2,
+    KAFKA_EMAIL_STATUS,
     KAFKA_HOG_INVOCATION_RESULTS,
     KAFKA_LOG_ENTRIES,
     KAFKA_MESSAGE_ASSETS,
@@ -39,12 +40,19 @@ import { InternalFetchService } from '~/common/services/internal-fetch'
 import { closeHub, createHub } from '~/common/utils/db/hub'
 import { PostgresUse } from '~/common/utils/db/postgres'
 import { parseJSON } from '~/common/utils/json-parse'
+import { FetchResponse } from '~/common/utils/request'
 import { UUIDT } from '~/common/utils/utils'
 import { createCdpConsumerDeps } from '~/tests/helpers/cdp'
 import { waitForExpect } from '~/tests/helpers/expectations'
 import { TEST_KAFKA_TOPICS, ensureKafkaTopics } from '~/tests/helpers/kafka'
 import { setTeamQuotaLimited } from '~/tests/helpers/quota-limits'
-import { createTeam, getFirstTeam, resetBehavioralCohortsDatabase, resetTestDatabase } from '~/tests/helpers/sql'
+import {
+    createTeam,
+    createTestTeamFixture,
+    getFirstTeam,
+    resetBehavioralCohortsDatabase,
+    resetTestDatabase,
+} from '~/tests/helpers/sql'
 
 import { Hub, Team } from '../../src/types'
 import { createRedisV2PoolFromConfig } from '../common/redis/redis-v2'
@@ -79,6 +87,7 @@ import {
     serializeResolverState,
 } from './services/hogflows/batch-resolver.types'
 import { HogFlowBatchPersonQueryService } from './services/hogflows/hogflow-batch-person-query.service'
+import { createHogFlowInvocation } from './services/hogflows/hogflow-executor.service'
 import { CyclotronJobQueueKafka } from './services/job-queue/job-queue-kafka'
 import { CyclotronJobQueuePostgresV2 } from './services/job-queue/job-queue-postgres-v2'
 import { CyclotronJobQueueRateLimitedPostgresV2 } from './services/job-queue/job-queue-rate-limited-postgres-v2'
@@ -86,7 +95,7 @@ import { JobQueue } from './services/job-queue/job-queue.interface'
 import { createFrequencyCapValkeyPool } from './services/messaging/frequency-cap-valkey-pool'
 import { HogInvocationResultsService } from './services/monitoring/hog-invocation-results.service'
 import { RateLimiterService } from './services/rate-limiter/rate-limiter.service'
-import { HogFunctionInvocationGlobals } from './types'
+import { CYCLOTRON_QUEUE_ROLES, HogFunctionInvocationGlobals } from './types'
 import { convertBatchHogFlowRequestToHogFunctionInvocationGlobals } from './utils'
 import { convertToHogFunctionFilterGlobal } from './utils/hog-function-filtering'
 
@@ -1089,6 +1098,91 @@ describe('Workflows E2E (postgres-v2)', () => {
         })
     })
 
+    describe('transactional email run of a deactivated organization in enforce mode', () => {
+        const workflow = (url: string) => ({
+            actions: { trigger: trigger(), function_1: fetchAction(url), exit: exitAction() },
+            edges: [
+                { from: 'trigger', to: 'function_1', type: 'continue' as const },
+                { from: 'function_1', to: 'exit', type: 'continue' as const },
+            ],
+        })
+
+        const queueTransactionalRun = async (hogFlow: HogFlow, runTeam: Team): Promise<string> => {
+            const event = {
+                uuid: new UUIDT().toString(),
+                event: '$transactional_email',
+                distinct_id: 'recipient',
+                timestamp: DateTime.now().toISO()!,
+                url: '',
+                properties: { to: 'recipient@example.com' },
+                elements_chain: '',
+            }
+            const invocation = createHogFlowInvocation(
+                { event, project: { id: runTeam.id, name: runTeam.name, url: '' } },
+                hogFlow,
+                convertToHogFunctionFilterGlobal({ event, person: undefined, groups: {} })
+            )
+            await hogflowQueue.queueInvocations([invocation])
+            return invocation.id
+        }
+
+        beforeEach(async () => {
+            hub.HOG_INVOCATION_RESULTS_ENABLED = true
+            hub.CDP_DEACTIVATED_ORGANIZATIONS_MODE = 'enforce'
+            await hogflowWorker.stop()
+            await hogflowQueue.startAsProducer()
+            hogflowWorker = new CdpCyclotronWorkerHogFlow(
+                hub,
+                deps,
+                new CyclotronJobQueuePostgresV2(hub.CONSUMER_BATCH_SIZE, hub)
+            )
+            await hogflowWorker.start()
+        })
+
+        it('cancels the run with its run and email status rows, and runs an active organization', async () => {
+            const deactivatedFlow = await createWorkflowFlow(workflow('https://example.com/deactivated'))
+            await hub.postgres.query(
+                PostgresUse.COMMON_WRITE,
+                'UPDATE posthog_organization SET is_active = false WHERE id = $1',
+                [team.organization_id],
+                'setOrganizationActive'
+            )
+            const { team: activeTeam } = await createTestTeamFixture(hub.postgres)
+            const activeFlow = new FixtureHogFlowBuilder()
+                .withTeamId(activeTeam.id)
+                .withStatus('active')
+                .withWorkflow(workflow('https://example.com/active'))
+                .build()
+            await insertHogFlow(hub.postgres, activeFlow)
+            await hogflowWorker.organizationAdmission.refreshSnapshot()
+
+            const skippedId = await queueTransactionalRun(deactivatedFlow, team)
+            const ranId = await queueTransactionalRun(activeFlow, activeTeam)
+
+            await waitForExpect(async () => {
+                const statusById = Object.fromEntries((await queryCyclotronJobs()).map((j: any) => [j.id, j.status]))
+                expect(statusById).toEqual({ [skippedId]: 'canceled', [ranId]: 'completed' })
+            }, 10000)
+            await waitForExpect(() => {
+                expect(
+                    mockProducerObserver
+                        .getProducedKafkaMessagesForTopic(KAFKA_HOG_INVOCATION_RESULTS)
+                        .map((m: any) => m.value)
+                        .filter((row: any) => row.invocation_id === skippedId)
+                        .map((row: any) => row.status)
+                ).toEqual(['canceled'])
+                expect(
+                    mockProducerObserver
+                        .getProducedKafkaMessagesForTopic(KAFKA_EMAIL_STATUS)
+                        .map((m: any) => m.value)
+                        .filter((row: any) => row.message_id === skippedId)
+                        .map((row: any) => [row.status, row.reason])
+                ).toEqual([['failed', 'canceled']])
+            }, 5000)
+            expect(mockFetch.mock.calls.map(([url]) => url)).toEqual(['https://example.com/active'])
+        })
+    })
+
     describe('live edit while a run is parked (follow-live contract)', () => {
         // The runs park on a 2m delay so they cannot wake before the edit lands; the tests then
         // pull the wake forward explicitly (the same scheduled-time update the subscription
@@ -1415,7 +1509,14 @@ describe('Workflows E2E (postgres-v2)', () => {
         }
 
         beforeEach(() => {
-            matcher = new CdpHogflowSubscriptionMatcherConsumer({ ...hub }, deps)
+            matcher = new CdpHogflowSubscriptionMatcherConsumer(
+                {
+                    ...hub,
+                    CDP_HOGFLOW_SUBSCRIPTION_MATCHER_COMBINED_LOOKUP: true,
+                    CDP_HOGFLOW_SUBSCRIPTION_MATCHER_PREPARED_LOOKUPS: true,
+                },
+                deps
+            )
         })
 
         afterEach(async () => {
@@ -1433,7 +1534,7 @@ describe('Workflows E2E (postgres-v2)', () => {
             await expectParked()
 
             // A subscribed event fires for this person — the matcher wakes the job.
-            await matcher.processBatch([createGlobals({ event: 'wakeup_event' })])
+            await matcher.processBatch([createGlobals({ uuid: new UUIDT().toString(), event: 'wakeup_event' })])
 
             await waitForExpect(() => {
                 expect(mockFetch).toHaveBeenCalledTimes(1)
@@ -1459,7 +1560,7 @@ describe('Workflows E2E (postgres-v2)', () => {
                 expect((await queryCyclotronJobs()).map((j: any) => j.status)).toEqual(['running'])
             }, 5000)
 
-            await matcher.processBatch([createGlobals({ event: 'wakeup_event' })])
+            await matcher.processBatch([createGlobals({ uuid: new UUIDT().toString(), event: 'wakeup_event' })])
             openGate()
 
             await waitForExpect(() => {
@@ -1551,6 +1652,24 @@ describe('Workflows E2E (postgres-v2)', () => {
                 expect((await rowOf(id)).pending_wake.wait_condition).toMatchObject(match)
             })
 
+            it.each([
+                ['as its first event', { ...match, eventUuid: 'event-2' }],
+                [
+                    'behind a repeat of the recorded event',
+                    { ...match, next: { eventName: 'wakeup_event', eventUuid: 'event-2' } },
+                ],
+            ])('keeps a later match that arrives %s next to a recorded one', async (_name, later) => {
+                const id = await parkOutOfReach()
+
+                await record(id, match)
+                await (matcher as any).recordPendingWakes([{ id, wakes: { wait_condition: later } }])
+
+                expect((await rowOf(id)).pending_wake.wait_condition).toMatchObject({
+                    ...match,
+                    next: { eventName: 'wakeup_event', eventUuid: 'event-2' },
+                })
+            })
+
             it('records a match whose event name contains a NUL byte', async () => {
                 const id = await parkOutOfReach()
 
@@ -1584,7 +1703,7 @@ describe('Workflows E2E (postgres-v2)', () => {
 
             // The action's underlying event fires — the matcher must wake the job via the action
             // entry even though filters.events is empty.
-            await matcher.processBatch([createGlobals({ event: 'action_wakeup_event' })])
+            await matcher.processBatch([createGlobals({ uuid: new UUIDT().toString(), event: 'action_wakeup_event' })])
 
             await waitForExpect(() => {
                 expect(mockFetch).toHaveBeenCalledTimes(1)
@@ -1605,7 +1724,11 @@ describe('Workflows E2E (postgres-v2)', () => {
 
             // A later $pageview with a posthog URL satisfies the property condition.
             await matcher.processBatch([
-                createGlobals({ event: '$pageview', properties: { $current_url: 'https://posthog.com' } }),
+                createGlobals({
+                    uuid: new UUIDT().toString(),
+                    event: '$pageview',
+                    properties: { $current_url: 'https://posthog.com' },
+                }),
             ])
 
             await waitForExpect(() => {
@@ -1623,7 +1746,7 @@ describe('Workflows E2E (postgres-v2)', () => {
             await triggerWorkflow(createGlobals())
 
             // An unrelated event passes through the matcher but must not wake the job.
-            await matcher.processBatch([createGlobals({ event: 'some_other_event' })])
+            await matcher.processBatch([createGlobals({ uuid: new UUIDT().toString(), event: 'some_other_event' })])
 
             // After max_wait expires the job advances down the continue (timeout) branch.
             await waitForExpect(() => {
@@ -1642,7 +1765,7 @@ describe('Workflows E2E (postgres-v2)', () => {
             await expectParked()
 
             // An unrelated event must not wake the job.
-            await matcher.processBatch([createGlobals({ event: 'some_other_event' })])
+            await matcher.processBatch([createGlobals({ uuid: new UUIDT().toString(), event: 'some_other_event' })])
 
             const jobs = await queryCyclotronJobs()
             expect(jobs.every((j: any) => j.status === 'available' && new Date(j.scheduled) > new Date())).toBe(true)
@@ -1662,7 +1785,7 @@ describe('Workflows E2E (postgres-v2)', () => {
             await expectParked()
 
             // An unrelated event must not wake the job — the always-true bytecode would otherwise match.
-            await matcher.processBatch([createGlobals({ event: 'some_unrelated_event' })])
+            await matcher.processBatch([createGlobals({ uuid: new UUIDT().toString(), event: 'some_unrelated_event' })])
 
             const jobs = await queryCyclotronJobs()
             expect(jobs.every((j: any) => j.status === 'available' && new Date(j.scheduled) > new Date())).toBe(true)
@@ -1700,7 +1823,7 @@ describe('Workflows E2E (postgres-v2)', () => {
             await expectParked()
 
             // The configured event fires — the matcher wakes the job via the events entry.
-            await matcher.processBatch([createGlobals({ event: 'wakeup_event' })])
+            await matcher.processBatch([createGlobals({ uuid: new UUIDT().toString(), event: 'wakeup_event' })])
 
             await waitForExpect(() => {
                 expect(mockFetch).toHaveBeenCalledTimes(1)
@@ -1740,7 +1863,7 @@ describe('Workflows E2E (postgres-v2)', () => {
             await expectParked()
 
             // The wait's event fires during the delay — the job must stay parked in the delay.
-            await matcher.processBatch([createGlobals({ event: 'wakeup_event' })])
+            await matcher.processBatch([createGlobals({ uuid: new UUIDT().toString(), event: 'wakeup_event' })])
 
             const jobs = await queryCyclotronJobs()
             expect(jobs.every((j: any) => j.status === 'available' && new Date(j.scheduled) > new Date())).toBe(true)
@@ -1778,7 +1901,7 @@ describe('Workflows E2E (postgres-v2)', () => {
             await expectParked()
 
             // The conversion event fires during the delay — it must not pull the job out early.
-            await matcher.processBatch([createGlobals({ event: 'conversion_event' })])
+            await matcher.processBatch([createGlobals({ uuid: new UUIDT().toString(), event: 'conversion_event' })])
 
             const jobs = await queryCyclotronJobs()
             expect(jobs.every((j: any) => j.status === 'available' && new Date(j.scheduled) > new Date())).toBe(true)
@@ -1815,7 +1938,7 @@ describe('Workflows E2E (postgres-v2)', () => {
             await expectParked()
 
             // The conversion event fires during the delay — the workflow must exit early.
-            await matcher.processBatch([createGlobals({ event: 'conversion_event' })])
+            await matcher.processBatch([createGlobals({ uuid: new UUIDT().toString(), event: 'conversion_event' })])
 
             await waitForExpect(async () => {
                 const jobs = await queryCyclotronJobs()
@@ -1902,7 +2025,9 @@ describe('Workflows E2E (postgres-v2)', () => {
             })
             await triggerWorkflow(createGlobals({ event: 'custom_trigger', properties: {} }))
             await expectParked()
-            await matcher.processBatch([createGlobals({ event: 'billing_added', properties: {} })])
+            await matcher.processBatch([
+                createGlobals({ uuid: new UUIDT().toString(), event: 'billing_added', properties: {} }),
+            ])
             await waitForExpect(() => {
                 expect(mockFetch).toHaveBeenCalledTimes(1)
             }, 10000)
@@ -1950,14 +2075,22 @@ describe('Workflows E2E (postgres-v2)', () => {
             await expectParked()
             // Right event, wrong property — must not wake.
             await matcher.processBatch([
-                createGlobals({ event: 'cal_booking', properties: { trigger_event: 'OTHER' } }),
+                createGlobals({
+                    uuid: new UUIDT().toString(),
+                    event: 'cal_booking',
+                    properties: { trigger_event: 'OTHER' },
+                }),
             ])
             const jobs = await queryCyclotronJobs()
             expect(jobs.every((j: any) => j.status === 'available' && new Date(j.scheduled) > new Date())).toBe(true)
             expect(mockFetch).not.toHaveBeenCalled()
             // Right event and property — wakes.
             await matcher.processBatch([
-                createGlobals({ event: 'cal_booking', properties: { trigger_event: 'BOOKING_CREATED' } }),
+                createGlobals({
+                    uuid: new UUIDT().toString(),
+                    event: 'cal_booking',
+                    properties: { trigger_event: 'BOOKING_CREATED' },
+                }),
             ])
             await waitForExpect(() => {
                 expect(mockFetch).toHaveBeenCalledTimes(1)
@@ -2332,14 +2465,14 @@ describe('Workflows E2E (postgres-v2)', () => {
                     .reduce((sum: number, m: any) => sum + m.value.count, 0)
 
             // First match counts the conversion once.
-            await matcher.processBatch([createGlobals({ event: 'conversion_event' })])
+            await matcher.processBatch([createGlobals({ uuid: new UUIDT().toString(), event: 'conversion_event' })])
             await waitForExpect(() => {
                 expect(conversionCount()).toBe(1)
             }, 5000)
 
             // The same conversion event firing again must NOT increment the count — the run already converted.
-            await matcher.processBatch([createGlobals({ event: 'conversion_event' })])
-            await matcher.processBatch([createGlobals({ event: 'conversion_event' })])
+            await matcher.processBatch([createGlobals({ uuid: new UUIDT().toString(), event: 'conversion_event' })])
+            await matcher.processBatch([createGlobals({ uuid: new UUIDT().toString(), event: 'conversion_event' })])
             expect(conversionCount()).toBe(1)
 
             // Measurement-only: the run stays parked and the after-delay step never runs early.
@@ -2376,11 +2509,11 @@ describe('Workflows E2E (postgres-v2)', () => {
                     .filter((m: any) => m.value.app_source === 'hog_flow' && m.value.metric_name === 'conversion')
                     .reduce((sum: number, m: any) => sum + m.value.count, 0)
 
-            await matcher.processBatch([createGlobals({ event: 'conversion_event' })])
+            await matcher.processBatch([createGlobals({ uuid: new UUIDT().toString(), event: 'conversion_event' })])
             expect(conversionCount()).toBe(0)
 
             await matcher.processBatch(
-                [createGlobals({ event: 'conversion_event' })],
+                [createGlobals({ uuid: new UUIDT().toString(), event: 'conversion_event' })],
                 'events',
                 () => new Date(expiredAt.getTime() - 1000)
             )
@@ -2433,15 +2566,12 @@ describe('Workflows E2E (postgres-v2)', () => {
                     'recordHogFlowGoal'
                 )
             await recordGoal('new_goal', '0 seconds')
-            const gated = new CdpHogflowSubscriptionMatcherConsumer(
-                { ...hub, CDP_HOGFLOW_SUBSCRIPTION_MATCHER_PINNED_GOALS: 'on' },
-                deps
-            )
-            await (gated as any).refreshWatcherState()
+            const gated = new CdpHogflowSubscriptionMatcherConsumer(hub, deps)
+            await (gated as any).refreshPinnedGoals()
             // The old goal arrives as the backfill writes it, after the matcher's first read, stamped with the
             // workflow's last change. The next read has to pick it up.
             await recordGoal('old_goal', '30 days')
-            await (gated as any).refreshWatcherState()
+            await (gated as any).refreshPinnedGoals()
             const conversionCount = (): number =>
                 mockProducerObserver
                     .getProducedKafkaMessagesForTopic(KAFKA_APP_METRICS_2)
@@ -4216,7 +4346,7 @@ describe('Workflows E2E (email queue)', () => {
         // it sits on the email queue, the email worker resumes it down the matched branch, and the
         // second email is sent. This is the end-to-end "the job wakes and the next step runs" check.
         matcher = new CdpHogflowSubscriptionMatcherConsumer({ ...hub }, deps)
-        await matcher.processBatch([createGlobals({ event: 'wakeup_event' })])
+        await matcher.processBatch([createGlobals({ uuid: new UUIDT().toString(), event: 'wakeup_event' })])
 
         await waitForExpect(() => {
             expect(emailsSent()).toBe(2)
@@ -4962,6 +5092,7 @@ describe('Workflows E2E: batch resolver dispatch via cdp-api', () => {
         deps = createCdpConsumerDeps(hub, kafkaProducer)
         batchResolverProducer = new CyclotronV2Manager({
             pool: { dbUrl: CYCLOTRON_NODE_DB_URL, maxConnections: 5 },
+            ...CYCLOTRON_QUEUE_ROLES,
         })
         api = new CdpApi(
             hub,
@@ -5006,6 +5137,7 @@ describe('Workflows E2E: batch resolver dispatch via cdp-api', () => {
         const cyclotronWorker = new CyclotronV2Worker({
             pool: { dbUrl: CYCLOTRON_NODE_DB_URL, maxConnections: 10 },
             queueName: HOGFLOW_BATCH_RESOLVE_QUEUE,
+            fairDequeueQueues: CYCLOTRON_QUEUE_ROLES.fairDequeueQueues,
             pollDelayMs: 100,
             batchMaxSize: 1,
             heartbeatTimeoutMs: hub.CDP_HOG_FLOW_BATCH_AUDIENCE_FETCH_TIMEOUT_MS + 30_000,
@@ -5054,6 +5186,20 @@ describe('Workflows E2E: batch resolver dispatch via cdp-api', () => {
             .build()
         return await insertHogFlow(hub.postgres, flow)
     }
+
+    const batchRunBody = (maxAudienceSize: number): Record<string, unknown> => ({
+        filters: { filter_test_accounts: false },
+        max_audience_size: maxAudienceSize,
+        audience_snapshot: { wait_until: new Date(Date.now() + 3600 * 1000).toISOString() },
+    })
+
+    const readyAudienceSnapshot = (): FetchResponse => ({
+        status: 200,
+        headers: {},
+        json: () => Promise.resolve({}),
+        text: () => Promise.resolve(JSON.stringify({ status: 'ready', audience_size: null, error: null })),
+        dump: () => Promise.resolve(),
+    })
 
     it('POST /batch_invocations with flag on creates a resolver cyclotron job with the right shape', async () => {
         const flow = await insertActiveBatchFlow()
@@ -5155,7 +5301,10 @@ describe('Workflows E2E: batch resolver dispatch via cdp-api', () => {
         let personPageCalls = 0
 
         mockInternalFetch.mockImplementation((url: string, opts: any) => {
-            if (url.includes('/user_blast_radius_persons')) {
+            if (url.endsWith('/audience_snapshot')) {
+                return Promise.resolve(readyAudienceSnapshot())
+            }
+            if (url.endsWith('/audience_page')) {
                 personPageCalls += 1
                 const pages = [
                     { users_affected: personIds.slice(0, 2), cursor: 'c1', has_more: true },
@@ -5186,7 +5335,7 @@ describe('Workflows E2E: batch resolver dispatch via cdp-api', () => {
 
         await supertest(app)
             .post(`/api/projects/${team.id}/hog_flows/${flow.id}/batch_invocations/${parentRunId}`)
-            .send({ filters: { filter_test_accounts: false }, max_audience_size: 1000 })
+            .send(batchRunBody(1000))
             .expect(200)
 
         // Start the consumer — it'll pick up the resolver job and process pages
@@ -5253,7 +5402,10 @@ describe('Workflows E2E: batch resolver dispatch via cdp-api', () => {
         let personPageCalls = 0
 
         mockInternalFetch.mockImplementation(async (url: string, opts: any) => {
-            if (url.includes('/user_blast_radius_persons')) {
+            if (url.endsWith('/audience_snapshot')) {
+                return Promise.resolve(readyAudienceSnapshot())
+            }
+            if (url.endsWith('/audience_page')) {
                 personPageCalls += 1
                 if (personPageCalls === pagesBeforeLimit) {
                     await setTeamQuotaLimited(hub, team, 'workflow_destinations_dispatched', true)
@@ -5295,7 +5447,7 @@ describe('Workflows E2E: batch resolver dispatch via cdp-api', () => {
             await setTeamQuotaLimited(hub, team, 'workflow_destinations_dispatched', pagesBeforeLimit === 0)
             await supertest(app)
                 .post(`/api/projects/${team.id}/hog_flows/${flow.id}/batch_invocations/${parentRunId}`)
-                .send({ filters: { filter_test_accounts: false }, max_audience_size: 1000 })
+                .send(batchRunBody(1000))
                 .expect(200)
 
             resolverWorker = buildResolverConsumer()
@@ -5332,7 +5484,10 @@ describe('Workflows E2E: batch resolver dispatch via cdp-api', () => {
         })
 
         mockInternalFetch.mockImplementation(async (url: string, opts: any) => {
-            if (url.includes('/user_blast_radius_persons')) {
+            if (url.endsWith('/audience_snapshot')) {
+                return Promise.resolve(readyAudienceSnapshot())
+            }
+            if (url.endsWith('/audience_page')) {
                 audienceCalls += 1
                 expect(opts.timeoutMs).toBe(45_000)
                 await audiencePage.promise
@@ -5361,7 +5516,7 @@ describe('Workflows E2E: batch resolver dispatch via cdp-api', () => {
         try {
             await supertest(app)
                 .post(`/api/projects/${team.id}/hog_flows/${flow.id}/batch_invocations/${parentRunId}`)
-                .send({ filters: { filter_test_accounts: false }, max_audience_size: 1000 })
+                .send(batchRunBody(1000))
                 .expect(200)
 
             resolverWorker = buildResolverConsumer()
@@ -5401,7 +5556,10 @@ describe('Workflows E2E: batch resolver dispatch via cdp-api', () => {
         const statusPuts: Array<{ status: string }> = []
 
         mockInternalFetch.mockImplementation((url: string, opts: any) => {
-            if (url.includes('/user_blast_radius_persons')) {
+            if (url.endsWith('/audience_snapshot')) {
+                return Promise.resolve(readyAudienceSnapshot())
+            }
+            if (url.endsWith('/audience_page')) {
                 return Promise.resolve({
                     status: 200,
                     headers: {},
@@ -5431,7 +5589,7 @@ describe('Workflows E2E: batch resolver dispatch via cdp-api', () => {
         const firstRunId = new UUIDT().toString()
         await supertest(app)
             .post(`/api/projects/${team.id}/hog_flows/${flow.id}/batch_invocations/${firstRunId}`)
-            .send({ filters: { filter_test_accounts: false }, max_audience_size: 1000 })
+            .send(batchRunBody(1000))
             .expect(200)
 
         await waitForExpect(() => {
@@ -5449,7 +5607,7 @@ describe('Workflows E2E: batch resolver dispatch via cdp-api', () => {
         const secondRunId = new UUIDT().toString()
         await supertest(app)
             .post(`/api/projects/${team.id}/hog_flows/${flow.id}/batch_invocations/${secondRunId}`)
-            .send({ filters: { filter_test_accounts: false }, max_audience_size: 1000 })
+            .send(batchRunBody(1000))
             .expect(200)
 
         await waitForExpect(() => {
@@ -5472,7 +5630,10 @@ describe('Workflows E2E: batch resolver dispatch via cdp-api', () => {
         const statusPuts: Array<{ status: string }> = []
 
         mockInternalFetch.mockImplementation((url: string, opts: any) => {
-            if (url.includes('/user_blast_radius_persons')) {
+            if (url.endsWith('/audience_snapshot')) {
+                return Promise.resolve(readyAudienceSnapshot())
+            }
+            if (url.endsWith('/audience_page')) {
                 return Promise.resolve({
                     status: 200,
                     headers: {},
@@ -5511,7 +5672,7 @@ describe('Workflows E2E: batch resolver dispatch via cdp-api', () => {
         const parentRunId = new UUIDT().toString()
         await supertest(app)
             .post(`/api/projects/${team.id}/hog_flows/${flow.id}/batch_invocations/${parentRunId}`)
-            .send({ filters: { filter_test_accounts: false }, max_audience_size: 1000 })
+            .send(batchRunBody(1000))
             .expect(200)
 
         // The first attempt claims the person's mask slot, then hits the injected commit
@@ -5573,7 +5734,10 @@ describe('Workflows E2E: batch resolver dispatch via cdp-api', () => {
                     dump: () => Promise.resolve(),
                 })
             }
-            // Audience fetch shouldn't be reached — the resolver bails on missing
+            if (url.endsWith('/audience_snapshot')) {
+                return Promise.resolve(readyAudienceSnapshot())
+            }
+            // The audience page shouldn't be reached — the resolver bails on missing
             // hogflow before getting that far.
             return Promise.reject(new Error(`Unexpected internalFetch call to ${url}`))
         })
@@ -5583,7 +5747,7 @@ describe('Workflows E2E: batch resolver dispatch via cdp-api', () => {
         // and process the job before we delete the workflow).
         await supertest(app)
             .post(`/api/projects/${team.id}/hog_flows/${flow.id}/batch_invocations/${parentRunId}`)
-            .send({ filters: { filter_test_accounts: false }, max_audience_size: 1000 })
+            .send(batchRunBody(1000))
             .expect(200)
 
         // Sabotage: customer deletes the workflow between dispatch and processing.
@@ -5620,12 +5784,15 @@ describe('Workflows E2E: batch resolver dispatch via cdp-api', () => {
         const statusPuts: Array<{ status: string }> = []
 
         mockInternalFetch.mockImplementation((url: string, opts: any) => {
-            const body = url.includes('/user_blast_radius_persons')
+            if (url.endsWith('/audience_snapshot')) {
+                return Promise.resolve(readyAudienceSnapshot())
+            }
+            const body = url.endsWith('/audience_page')
                 ? JSON.stringify({ users_affected: personIds, cursor: null, has_more: false })
                 : '{}'
             if (url.includes('/batch_jobs/') && url.endsWith('/status')) {
                 statusPuts.push(parseJSON(opts.body) as { status: string })
-            } else if (!url.includes('/user_blast_radius_persons')) {
+            } else if (!url.endsWith('/audience_page')) {
                 return Promise.reject(new Error(`Unexpected internalFetch call to ${url}`))
             }
             return Promise.resolve({
@@ -5639,7 +5806,7 @@ describe('Workflows E2E: batch resolver dispatch via cdp-api', () => {
 
         await supertest(app)
             .post(`/api/projects/${team.id}/hog_flows/${flow.id}/batch_invocations/${parentRunId}`)
-            .send({ filters: { filter_test_accounts: false }, max_audience_size: 1000 })
+            .send(batchRunBody(1000))
             .expect(200)
 
         const replicaHidden = hideHogFlowsFromReplica(hub.postgres, [flow.id])
@@ -5669,7 +5836,10 @@ describe('Workflows E2E: batch resolver dispatch via cdp-api', () => {
         let putAttempts = 0
 
         mockInternalFetch.mockImplementation((url: string) => {
-            if (url.includes('/user_blast_radius_persons')) {
+            if (url.endsWith('/audience_snapshot')) {
+                return Promise.resolve(readyAudienceSnapshot())
+            }
+            if (url.endsWith('/audience_page')) {
                 return Promise.resolve({
                     status: 200,
                     headers: {},
@@ -5700,7 +5870,7 @@ describe('Workflows E2E: batch resolver dispatch via cdp-api', () => {
 
         await supertest(app)
             .post(`/api/projects/${team.id}/hog_flows/${flow.id}/batch_invocations/${parentRunId}`)
-            .send({ filters: { filter_test_accounts: false }, max_audience_size: 1000 })
+            .send(batchRunBody(1000))
             .expect(200)
 
         resolverWorker = buildResolverConsumer()
@@ -5731,7 +5901,10 @@ describe('Workflows E2E: batch resolver dispatch via cdp-api', () => {
         let fetchAttempts = 0
 
         mockInternalFetch.mockImplementation((url: string) => {
-            if (url.includes('/user_blast_radius_persons')) {
+            if (url.endsWith('/audience_snapshot')) {
+                return Promise.resolve(readyAudienceSnapshot())
+            }
+            if (url.endsWith('/audience_page')) {
                 fetchAttempts += 1
                 // Audience fetch always fails — resolver should keep retrying,
                 // never advance the cursor, never enqueue children.
@@ -5742,7 +5915,7 @@ describe('Workflows E2E: batch resolver dispatch via cdp-api', () => {
 
         await supertest(app)
             .post(`/api/projects/${team.id}/hog_flows/${flow.id}/batch_invocations/${parentRunId}`)
-            .send({ filters: { filter_test_accounts: false }, max_audience_size: 1000 })
+            .send(batchRunBody(1000))
             .expect(200)
 
         resolverWorker = buildResolverConsumer()
@@ -5847,7 +6020,10 @@ describe('Workflows E2E: batch resolver dispatch via cdp-api', () => {
         let fetchAttempts = 0
 
         mockInternalFetch.mockImplementation((url: string, opts: any) => {
-            if (url.includes('/user_blast_radius_persons')) {
+            if (url.endsWith('/audience_snapshot')) {
+                return Promise.resolve(readyAudienceSnapshot())
+            }
+            if (url.endsWith('/audience_page')) {
                 fetchAttempts += 1
                 return Promise.reject(new Error('ClickHouse permanently rejecting the audience query'))
             }
@@ -5870,6 +6046,7 @@ describe('Workflows E2E: batch resolver dispatch via cdp-api', () => {
             hogFlowId: flow.id,
             filters: { properties: [], filter_test_accounts: false },
             variables: {},
+            audienceSnapshot: { waitUntil: new Date(Date.now() + 3600 * 1000).toISOString(), ready: true },
             maxAudienceSize: 1000,
             cursor: null,
             totalEnqueued: 0,
@@ -5977,7 +6154,10 @@ describe('Workflows E2E: batch resolver dispatch via cdp-api', () => {
         let personPageCalls = 0
 
         mockInternalFetch.mockImplementation((url: string, opts: any) => {
-            if (url.includes('/user_blast_radius_persons')) {
+            if (url.endsWith('/audience_snapshot')) {
+                return Promise.resolve(readyAudienceSnapshot())
+            }
+            if (url.endsWith('/audience_page')) {
                 personPageCalls += 1
                 const pages = [
                     { users_affected: personIds.slice(0, 3), cursor: 'c1', has_more: true },
@@ -6007,7 +6187,7 @@ describe('Workflows E2E: batch resolver dispatch via cdp-api', () => {
 
         await supertest(app)
             .post(`/api/projects/${team.id}/hog_flows/${flow.id}/batch_invocations/${parentRunId}`)
-            .send({ filters: { filter_test_accounts: false }, max_audience_size: 4 })
+            .send(batchRunBody(4))
             .expect(200)
 
         resolverWorker = buildResolverConsumer()

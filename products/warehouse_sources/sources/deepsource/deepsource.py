@@ -176,7 +176,10 @@ def _iter_connection(
             logger.warning(f"DeepSource: {parent_field} not found, skipping", variables=variables)
             return
 
-        connection = parent.get(connection_field) or {}
+        connection: Any = parent
+        for key in connection_field.split("."):
+            connection = connection.get(key) if isinstance(connection, dict) else None
+        connection = connection or {}
         nodes = [edge["node"] for edge in connection.get("edges") or [] if edge and edge.get("node")]
         page_info = connection.get("pageInfo") or {}
         has_next_page = bool(page_info.get("hasNextPage"))
@@ -222,9 +225,10 @@ def _account_connection_rows(
     logger: FilteringBoundLogger,
     resumable_source_manager: ResumableSourceManager[DeepsourceResumeConfig],
 ) -> Iterator[list[dict[str, Any]]]:
-    """Walk one Relay connection on the configured account (repositories, members, suppressed issues)."""
+    """Walk one Relay connection on the configured account (repositories, members, coverage, ...)."""
     connection_field = DEEPSOURCE_ENDPOINTS[endpoint].account_connection_field
     assert connection_field is not None
+    build_row = _ACCOUNT_ROW_BUILDERS.get(endpoint, _identity_row)
 
     resume = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
     start_cursor = resume.cursor if resume else None
@@ -246,7 +250,22 @@ def _account_connection_rows(
         if has_next_page:
             resumable_source_manager.save_state(DeepsourceResumeConfig(cursor=end_cursor))
         if nodes:
-            yield nodes
+            yield [build_row(node) for node in nodes]
+
+
+def _unwrap_single_values(node: dict[str, Any]) -> dict[str, Any]:
+    # The docs type every CodeCoverageReportRepository field as a list ([ID]!, [Float], ...)
+    # though each holds one value per repository; keep scalars so `id` works as a key.
+    return {key: value[0] if isinstance(value, list) and len(value) == 1 else value for key, value in node.items()}
+
+
+def _identity_row(node: dict[str, Any]) -> dict[str, Any]:
+    return node
+
+
+_ACCOUNT_ROW_BUILDERS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
+    "code_coverage": _unwrap_single_values,
+}
 
 
 def _account_not_found_error(account_login: str, vcs_provider: str) -> str:

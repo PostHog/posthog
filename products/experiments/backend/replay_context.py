@@ -10,6 +10,8 @@ the Experiment model.
 
 from collections.abc import Collection
 
+from django.db.models import QuerySet
+
 from rest_framework.exceptions import ValidationError
 
 from posthog.hogql import ast
@@ -26,6 +28,7 @@ from products.experiments.backend.facade.contracts import (
     ExperimentVariantPromptContext,
     SessionAttribution,
 )
+from products.experiments.backend.logic.access import visible_experiments
 from products.experiments.backend.metric_utils import get_default_metric_title
 from products.experiments.backend.models.experiment import Experiment, experiment_variants
 from products.experiments.backend.replay_linkage import (
@@ -46,27 +49,34 @@ def accessible_experiment_ids(
     nothing is filtered out then. Soft-deleted experiments stay in: a deleted experiment's
     historical data keeps the access level the experiment had, rather than opening up.
     """
-    queryset = Experiment.objects.filter(team_id=team_id)
+    queryset: QuerySet[Experiment] = Experiment.objects.for_team(team_id)
     if experiment_ids is not None:
         if not experiment_ids:
             return set()
         queryset = queryset.filter(id__in=experiment_ids)
     if access is not None:
-        queryset = access.filter_queryset_by_access_level(queryset)
+        queryset = visible_experiments(access, queryset)
     return set(queryset.values_list("id", flat=True))
 
 
 def launched_experiment_ids(team_id: int, experiment_ids: Collection[int]) -> set[int]:
     """The ids in ``experiment_ids`` of live experiments in the team that have launched."""
     return set(
-        Experiment.objects.filter(
-            team_id=team_id, id__in=experiment_ids, deleted=False, start_date__isnull=False
-        ).values_list("id", flat=True)
+        Experiment.objects.for_team(team_id)
+        .not_deleted()
+        .filter(id__in=experiment_ids, start_date__isnull=False)
+        .values_list("id", flat=True)
     )
 
 
 def _live_experiment(team: Team, experiment_id: int) -> Experiment | None:
-    return Experiment.objects.filter(id=experiment_id, team=team, deleted=False).select_related("feature_flag").first()
+    return (
+        Experiment.objects.on_exact_team(team.id)
+        .not_deleted()
+        .filter(id=experiment_id)
+        .select_related("feature_flag")
+        .first()
+    )
 
 
 def session_attribution(linkage: ExperimentExposureLinkage, distinct_id: str) -> SessionAttribution | None:

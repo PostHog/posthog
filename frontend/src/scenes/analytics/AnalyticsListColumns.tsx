@@ -2,24 +2,26 @@ import type { ColumnDef } from '@tanstack/react-table'
 import { useActions } from 'kea'
 import { router } from 'kea-router'
 
-import { IconEllipsis, IconFolder, IconFolderOpen, IconTrash } from '@posthog/icons'
+import { IconEllipsis, IconFolder, IconFolderOpen, IconPencil, IconTrash } from '@posthog/icons'
 import {
     Button,
     DropdownMenu,
     DropdownMenuContent,
     DropdownMenuItem,
     DropdownMenuTrigger,
-    Text,
     Tooltip,
     TooltipContent,
     TooltipTrigger,
 } from '@posthog/quill'
 
-import { TZLabel } from 'lib/components/TZLabel'
+import { QuillEmptyCell } from 'lib/components/QuillTableCells/QuillEmptyCell'
+import { QuillTimeCell } from 'lib/components/QuillTableCells/QuillTimeCell'
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
 import { urls } from 'scenes/urls'
 
 import { projectTreeDataLogic } from '~/layout/panel-layout/ProjectTree/projectTreeDataLogic'
+
+import { todayAnalyticsLogic } from 'products/today/frontend/analytics/todayAnalyticsLogic'
 
 import { AnalyticsDraggableRow } from './AnalyticsDraggableRow'
 import { AnalyticsFolderDropTarget } from './AnalyticsFolderDropTarget'
@@ -30,12 +32,14 @@ import { analyticsListLogic } from './analyticsListLogic'
 import type { FolderRow } from './analyticsListLogic'
 import { AnalyticsOwner } from './AnalyticsOwner'
 import { AnalyticsPinMenuItem } from './AnalyticsPinMenuItem'
+import { analyticsItemRowId } from './analyticsSelectionLogic'
 import { AnalyticsTypeIcon } from './AnalyticsTypeIcon'
 import {
     ANALYTICS_DRAG_SCOPE,
     ANALYTICS_TYPE_INFO,
     AnalyticsItem,
     analyticsOpenHref,
+    analyticsSpaceOfPath,
     isSpacePath,
 } from './analyticsUtils'
 
@@ -43,27 +47,14 @@ export type AnalyticsListRow = { kind: 'folder'; folder: FolderRow } | { kind: '
 
 export type AnalyticsListColumns = ColumnDef<AnalyticsListRow>[]
 
-function EmptyCell(): JSX.Element {
-    return (
-        <Text size="xs" variant="muted">
-            –
-        </Text>
-    )
-}
-
-function TimeCell({ time }: { time: string | null }): JSX.Element {
-    if (!time) {
-        return <EmptyCell />
-    }
-    return (
-        <Text size="xs" variant="muted" render={<span />}>
-            <TZLabel time={time} />
-        </Text>
-    )
+/** A stable id for a row, so a selection stays on its item while pages load and the list reloads. */
+export function analyticsListRowId(row: AnalyticsListRow): string {
+    return row.kind === 'folder' ? `folder:${row.folder.path}` : analyticsItemRowId(row.item)
 }
 
 function FolderMenuCell({ folder }: { folder: FolderRow }): JSX.Element | null {
     const { deleteItem } = useActions(projectTreeDataLogic)
+    const { openRenameFolder } = useActions(todayAnalyticsLogic)
     const entry = folder.entry
     if (!entry) {
         return null
@@ -95,6 +86,15 @@ function FolderMenuCell({ folder }: { folder: FolderRow }): JSX.Element | null {
                         target={{ type: 'folder', ref: folder.path, name: folder.name }}
                         dataAttr="analytics-list-folder-pin"
                     />
+                )}
+                {analyticsSpaceOfPath(folder.path) && (
+                    <DropdownMenuItem
+                        onClick={() => openRenameFolder(folder.path)}
+                        data-attr="analytics-list-folder-rename"
+                    >
+                        <IconPencil />
+                        Rename…
+                    </DropdownMenuItem>
                 )}
                 <DropdownMenuItem
                     variant="destructive"
@@ -209,7 +209,7 @@ export function analyticsListColumns({
             id: 'name',
             minSize: 256,
             header: 'Title',
-            meta: { expand: true },
+            meta: { expand: true, skeleton: 'icon-text' },
             enableSorting: false,
             cell: ({ row }) =>
                 row.original.kind === 'folder' ? (
@@ -223,12 +223,13 @@ export function analyticsListColumns({
                   {
                       id: 'space',
                       header: 'Collection',
+                      meta: { skeleton: 'avatar-text' },
                       enableSorting: false,
                       cell: ({ row }) =>
                           row.original.kind === 'item' ? (
                               <AnalyticsItemCollection item={row.original.item} />
                           ) : (
-                              <EmptyCell />
+                              <QuillEmptyCell />
                           ),
                   },
               ] satisfies AnalyticsListColumns)
@@ -236,15 +237,17 @@ export function analyticsListColumns({
         {
             id: 'tags',
             header: 'Tags',
+            meta: { skeleton: 'tags' },
             enableSorting: false,
             cell: ({ row }) =>
-                row.original.kind === 'item' ? <AnalyticsItemTags item={row.original.item} /> : <EmptyCell />,
+                row.original.kind === 'item' ? <AnalyticsItemTags item={row.original.item} /> : <QuillEmptyCell />,
         },
         ...(showOwner
             ? ([
                   {
                       id: 'owner',
                       header: 'Owner',
+                      meta: { skeleton: 'avatar-text' },
                       enableSorting: false,
                       cell: ({ row }) => (
                           <AnalyticsOwner
@@ -267,7 +270,7 @@ export function analyticsListColumns({
                       sortDescFirst: true,
                       enableMultiSort: false,
                       meta: { sortDataAttr: 'analytics-list-sort-last-viewed' },
-                      cell: ({ getValue }) => <TimeCell time={getValue<string | null>()} />,
+                      cell: ({ getValue }) => <QuillTimeCell time={getValue<string | null>()} />,
                   },
               ] satisfies AnalyticsListColumns)
             : []),
@@ -279,14 +282,14 @@ export function analyticsListColumns({
             sortDescFirst: true,
             enableMultiSort: false,
             meta: { sortDataAttr: 'analytics-list-sort-created' },
-            cell: ({ getValue }) => <TimeCell time={getValue<string | null>()} />,
+            cell: ({ getValue }) => <QuillTimeCell time={getValue<string | null>()} />,
         },
         {
             id: 'actions',
             enableResizing: false,
             header: '',
             enableSorting: false,
-            meta: { align: 'right' },
+            meta: { align: 'right', skeleton: 'icon' },
             cell: ({ row }) =>
                 row.original.kind === 'item' ? (
                     <AnalyticsItemMenu item={row.original.item} backUrl={backUrl} />

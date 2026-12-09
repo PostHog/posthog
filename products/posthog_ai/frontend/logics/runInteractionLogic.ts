@@ -53,6 +53,7 @@ import {
 
 import type { PermissionRequestRecord, StagedAttachment } from '../types/streamTypes'
 import { isPiTaskRuntime } from '../types/taskTypes'
+import { captureSessionConfigChanged, capturePromptSent, captureTaskRunStarted } from '../utils/agentRunAnalytics'
 import { uploadRunAttachments, uploadStagedTaskAttachments } from '../utils/artifactUpload'
 import { rememberAttachmentPreview } from '../utils/attachmentPreviews'
 import type { PendingAttachment } from '../utils/attachments'
@@ -274,11 +275,13 @@ export interface runInteractionLogicActions {
     contextDelivered: (
         taskId: string,
         items: AttachedContextItem[],
-        fromNewChat?: boolean | undefined
+        fromNewChat?: boolean | undefined,
+        wireItems?: AttachedContextItem[] | undefined
     ) => {
         fromNewChat: boolean
         items: AttachedContextItem[]
         taskId: string
+        wireItems: AttachedContextItem[]
     } // attachedContextLogic
     claimAttachmentsForQueue: () => {
         value: true
@@ -1383,8 +1386,8 @@ export const runInteractionLogic = kea<runInteractionLogicType>([
 
         // Dedupe can prune an item from the wire, such as a re-pick, but the chat still holds it. Recording the whole
         // set stops every later send in the resume chain from re-inflating it.
-        const recordDelivery = (items: AttachedContextItem[]): void => {
-            actions.contextDelivered(props.taskId, items)
+        const recordDelivery = (items: AttachedContextItem[], wireItems: AttachedContextItem[]): void => {
+            actions.contextDelivered(props.taskId, items, false, wireItems)
         }
 
         const restoreQueuedRows = (rows: QueuedMessage[], content: string): void => {
@@ -1592,6 +1595,7 @@ export const runInteractionLogic = kea<runInteractionLogicType>([
                             return
                         }
                         actions.setSentModel(wantedModel)
+                        captureSessionConfigChanged(taskId, 'model', activeModel, wantedModel)
                     }
                     if (wantedEffort !== activeEffort) {
                         await setConfigOption(EFFORT_CONFIG_ID, wantedEffort)
@@ -1599,6 +1603,7 @@ export const runInteractionLogic = kea<runInteractionLogicType>([
                             return
                         }
                         actions.setSentEffort(wantedEffort)
+                        captureSessionConfigChanged(taskId, 'thought_level', activeEffort, wantedEffort)
                     }
                     if (!isPiTaskRuntime(props.taskRuntime)) {
                         const modeAdapter = props.currentRuntimeAdapter ?? RuntimeAdapterEnumApi.Claude
@@ -1614,6 +1619,7 @@ export const runInteractionLogic = kea<runInteractionLogicType>([
                             if (!isCurrent()) {
                                 return
                             }
+                            captureSessionConfigChanged(taskId, 'mode', activeMode, values.selectedMode)
                         }
                         actions.setSentMode(values.selectedMode)
                     }
@@ -1666,7 +1672,14 @@ export const runInteractionLogic = kea<runInteractionLogicType>([
                     // The SSE echo (`pushHumanMessage`) reopens the turn — always the raw text the user typed.
                     // The names ride along so the chips show on send, not when the turn echoes back.
                     actions.pushHumanMessage(content, stageAttachmentPreviews(sending))
-                    recordDelivery(deliveredContext)
+                    capturePromptSent({
+                        taskId,
+                        isInitial: false,
+                        content,
+                        sendType: steer ? 'steer' : source === 'queue' ? 'queued' : 'new',
+                        files: sending.map((attachment) => attachment.file),
+                    })
+                    recordDelivery(deliveredContext, pendingContext)
                     // One attached while this send was in flight belongs to the next message.
                     actions.removeAttachments(sending.map((attachment) => attachment.id))
                     actions.finishTaskDraftDelivery()
@@ -1847,8 +1860,16 @@ export const runInteractionLogic = kea<runInteractionLogicType>([
                         throw new Error('The run response did not include a run')
                     }
                     accepted = true
+                    captureTaskRunStarted(taskId, run)
+                    capturePromptSent({
+                        taskId,
+                        isInitial: false,
+                        content,
+                        sendType: 'new',
+                        files: sending.map((attachment) => attachment.file),
+                    })
                     actions.finishTaskDraftDelivery()
-                    recordDelivery(deliveredContext)
+                    recordDelivery(deliveredContext, pendingContext)
                     // A failure leaves them staged for the retry.
                     actions.removeAttachments(sending.map((attachment) => attachment.id))
                     props.flushDraft?.()

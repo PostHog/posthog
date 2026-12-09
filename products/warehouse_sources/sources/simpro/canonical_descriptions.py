@@ -7,7 +7,8 @@ of a synced Simpro table. Columns absent here fall back to LLM enrichment.
 
 from products.warehouse_sources.sources.sdk import CanonicalDescriptions
 
-_DOCS = "https://developer.simprogroup.com/apidoc/?page="
+_DOCS_ROOT = "https://developer.simprogroup.com/apidoc/"
+_DOCS = f"{_DOCS_ROOT}?page="
 
 _COMMON_COLUMNS = {
     "CompanyID": "ID of the Simpro company the row was read from. Builds without multi-company setup use company 0.",
@@ -297,6 +298,126 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "ExpenseAccountNo": "Expense account number of the cost centre.",
             "Archived": "Whether the cost centre is archived.",
             "IsMembershipCostCenter": "Whether the cost centre is used for memberships.",
+        },
+    },
+    "project_status_codes": {
+        "description": "Project status codes: the workflow statuses that jobs, quotes and leads can have.",
+        "docs_url": _DOCS_ROOT,
+        "columns": {
+            "CompanyID": _COMMON_COLUMNS["CompanyID"],
+            "ID": "Unique identifier of the status code. Jobs, quotes and leads refer to it in their Status column.",
+            "Name": "Name of the status.",
+            "Color": "Color of the status, as a hex code such as #0000FF.",
+            "Priority": "Priority of the status.",
+        },
+    },
+    "payment_methods": {
+        "description": "Payment methods: the ways the business accepts payments, such as cash, card or bank transfer.",
+        "docs_url": _DOCS_ROOT,
+        "columns": {
+            "CompanyID": _COMMON_COLUMNS["CompanyID"],
+            "ID": "Unique identifier of the payment method. Customer payments refer to it in their Payment column.",
+            "Name": "Name of the payment method.",
+            "AccountNo": "Account number in the accounting system for payments made with this method.",
+            "Type": "Type of the payment method.",
+            "FinanceCharge": "Finance charge for payments made with this method.",
+        },
+    },
+    "customer_assets": {
+        "description": "Customer assets: equipment installed at customer sites that the business services and tests.",
+        "docs_url": _DOCS_ROOT,
+        "columns": _columns(
+            AssetType="Asset type of the asset.",
+            DisplayOrder="Display order of the asset at its site.",
+            CustomerContract="Customer contract that covers the asset.",
+            StartDate="Start date of the asset, as YYYY-MM-DD.",
+            LastTest="Result, date and service level of the last test of the asset.",
+            Archived="Whether the asset is archived.",
+            ParentID="ID of the parent asset.",
+            Site="Site where the asset is installed.",
+        ),
+    },
+    "job_notes": {
+        "description": "Job notes: notes that staff add to jobs, with their visibility, attachments and follow-up dates.",
+        "docs_url": _DOCS_ROOT,
+        "columns": {
+            "CompanyID": _COMMON_COLUMNS["CompanyID"],
+            "ID": "Unique identifier of the note.",
+            "Subject": "Subject of the note.",
+            "Note": "Text of the note. It can contain HTML formatting.",
+            "DateCreated": "Time the note was created, in RFC 3339 format.",
+            "FollowUpDate": "Follow-up date of the note, as YYYY-MM-DD.",
+            "Visibility": "Whether the note is visible to the customer and to administrators.",
+            "Attachments": "File names and links of the files attached to the note.",
+            "AssignTo": "Staff member the note is assigned to.",
+            "SubmittedBy": "Staff member who added the note.",
+            "Reference": "Type, number and text of the record the note refers to.",
+            "Job": "ID and name of the job the note belongs to.",
+        },
+    },
+    "customer_contracts": {
+        "description": "Customer contracts: service contracts with customers, with their dates, value, rates and service levels.",
+        "docs_url": _DOCS_ROOT,
+        "columns": _columns(
+            Name="Name of the contract.",
+            ContractNo="Contract number.",
+            Customer="ID and name of the customer the contract belongs to.",
+            StartDate="Start date of the contract, as YYYY-MM-DD.",
+            EndDate="End date of the contract, as YYYY-MM-DD.",
+            Value="Value of the contract.",
+            Notes="Notes on the contract.",
+            Email="Email address for the contract.",
+            Archived="Whether the contract is archived.",
+            Expired="Whether the contract has expired.",
+            PricingTier="Pricing tier that applies to work under the contract.",
+            Markup="Markups that apply to work under the contract.",
+            Rates="Rates that apply to work under the contract, such as the service fee.",
+            ServiceLevels="Service levels of the contract, with the asset types they cover.",
+        ),
+    },
+    "vendor_receipts": {
+        "description": "Vendor receipts: goods received from vendors against vendor orders, with their totals and line items.",
+        "docs_url": _DOCS_ROOT,
+        "columns": _columns(
+            VendorInvoiceNo="Invoice number from the vendor.",
+            PackingSlipNo="Packing slip number from the vendor.",
+            Vendor="ID and name of the vendor.",
+            VendorOrder="Vendor order the goods were received against, with its stage, reference and totals.",
+            Notes="Notes on the receipt.",
+            Currency="Currency of the receipt.",
+            ExchangeRate="Exchange rate of the receipt currency.",
+            DateIssued="Issue date of the receipt, as YYYY-MM-DD.",
+            DueDate="Date the vendor invoice is due, as YYYY-MM-DD.",
+            Category="Accounting category of the receipt.",
+            TaxAdjustment="Tax adjustment on the receipt.",
+            FreightTaxCode="Tax code for the freight charge.",
+            Freight="Freight charge on the receipt.",
+            FreightBilledTo="Record the freight charge is billed to.",
+            Total="Total of the receipt, with and without tax.",
+            ItemsReceived="Whether the items on the receipt were received.",
+            ItemsReceivedDate="Date the items were received.",
+            Catalogs="Catalog items on the receipt, with quantities, prices and allocations.",
+            DateCreated="Time the receipt was created, in RFC 3339 format.",
+        ),
+    },
+    "customer_tags": {
+        "description": "Customer tags: the user-defined tags that the build can apply to customers.",
+        "docs_url": _DOCS_ROOT,
+        "columns": {
+            "CompanyID": _COMMON_COLUMNS["CompanyID"],
+            "ID": "Unique identifier of the tag. Customers refer to it in their Tags column.",
+            "Name": "Name of the tag.",
+            "Archived": "Whether the tag is archived.",
+        },
+    },
+    "project_tags": {
+        "description": "Project tags: the user-defined tags that the build can apply to jobs, quotes and leads.",
+        "docs_url": _DOCS_ROOT,
+        "columns": {
+            "CompanyID": _COMMON_COLUMNS["CompanyID"],
+            "ID": "Unique identifier of the tag. Jobs, quotes and leads refer to it in their Tags column.",
+            "Name": "Name of the tag.",
+            "Archived": "Whether the tag is archived.",
         },
     },
 }

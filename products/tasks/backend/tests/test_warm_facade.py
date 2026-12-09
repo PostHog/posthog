@@ -38,7 +38,6 @@ from products.tasks.backend.logic.services.staged_artifacts import (
 )
 from products.tasks.backend.logic.services.warm import ActiveSessionCaps, SandboxWarmer, WarmResult
 from products.tasks.backend.models import (
-    TASK_OWNERSHIP_VERSION_STATE_KEY,
     SandboxCustomImage,
     SandboxEnvironment,
     SandboxSession,
@@ -47,6 +46,7 @@ from products.tasks.backend.models import (
     TaskRun,
 )
 from products.tasks.backend.redis import get_tasks_cache
+from products.tasks.backend.state_accessors import TASK_OWNERSHIP_VERSION_STATE_KEY
 from products.tasks.backend.task_profiles import USER
 
 FACADE = "products.tasks.backend.facade.api"
@@ -1647,7 +1647,9 @@ class TestCreateTaskWarmReuse(APIBaseTest):
         assert "await_user_message" not in run.state
         assert run.state["pr_base_branch"] is None
 
-    @parameterized.expand([(False, 429, "posthog_code_billing_limit_exceeded"), (True, 403, "permission_denied")])
+    @parameterized.expand(
+        [(False, 429, "posthog_code_billing_limit_exceeded"), (True, 403, "organization_pending_deletion")]
+    )
     def test_create_endpoint_denies_before_warm_activation(self, pending_deletion, expected_status, expected_code):
         warm_task, run = self._warm_run()
         self.organization.is_pending_deletion = pending_deletion

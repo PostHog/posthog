@@ -1,8 +1,8 @@
-import type { RefreshIntervalValue } from './api'
+import type { RefreshIntervalValue, UpdateSourcePayload } from './api'
 import type { KnowledgeSourceApi } from './generated/api.schemas'
 
 export type KnowledgeSource = KnowledgeSourceApi
-export type CrawlMode = 'single' | 'sitemap' | 'same_origin' | 'github_repo'
+export type CrawlMode = 'single' | 'sitemap' | 'same_origin' | 'github_repo' | 'notion'
 
 export interface TextSourceFormValues {
     name: string
@@ -25,11 +25,49 @@ export interface UrlSourceFormValues {
     always_include: boolean
 }
 
+export interface NotionSourceFormValues {
+    name: string
+    notion_token: string
+    max_pages: number
+    refresh_interval: RefreshIntervalValue
+    always_include: boolean
+}
+
 export const MAX_TEXT_BYTES = 1_000_000
 
 // Keep in step with DEFAULT_MAX_PAGES and MAX_URLS_PER_SOURCE.
 export const DEFAULT_MAX_PAGES = 200
 export const MAX_PAGES_PER_SOURCE = 5000
+// Keep in step with NOTION_MAX_PAGES.
+export const NOTION_MAX_PAGES = 1000
+
+export const DEFAULT_NOTION_SOURCE_FORM: NotionSourceFormValues = {
+    name: '',
+    notion_token: '',
+    max_pages: DEFAULT_MAX_PAGES,
+    refresh_interval: '24h',
+    always_include: false,
+}
+
+export function isNotionSource(source: Pick<KnowledgeSource, 'source_type' | 'crawl_mode'>): boolean {
+    return source.source_type === 'url' && source.crawl_mode === 'notion'
+}
+
+function maxPagesError(maxPages: number, cap: number): string | undefined {
+    return maxPages < 1 || maxPages > cap ? `Max pages must be between 1 and ${cap}` : undefined
+}
+
+export function validateNotion({ name, notion_token, max_pages }: NotionSourceFormValues): {
+    name: string | undefined
+    notion_token: string | undefined
+    max_pages: string | undefined
+} {
+    return {
+        name: !name.trim() ? 'Give the source a short name' : undefined,
+        notion_token: !notion_token.trim() ? 'Paste the integration token from Notion' : undefined,
+        max_pages: maxPagesError(max_pages, NOTION_MAX_PAGES),
+    }
+}
 
 export const DEFAULT_URL_SOURCE_FORM: UrlSourceFormValues = {
     name: '',
@@ -57,7 +95,7 @@ export function validateText({ name, text }: TextSourceFormValues): {
     }
 }
 
-export function validateUrl({ name, url, max_pages }: UrlSourceFormValues): {
+export function validateUrl({ name, url, max_pages, crawl_mode }: UrlSourceFormValues): {
     name: string | undefined
     url: string | undefined
     max_pages: string | undefined
@@ -78,10 +116,31 @@ export function validateUrl({ name, url, max_pages }: UrlSourceFormValues): {
     return {
         name: !name.trim() ? 'Give the source a short name' : undefined,
         url: urlError,
-        max_pages:
-            max_pages < 1 || max_pages > MAX_PAGES_PER_SOURCE
-                ? `Max pages must be between 1 and ${MAX_PAGES_PER_SOURCE}`
-                : undefined,
+        max_pages: maxPagesError(max_pages, crawl_mode === 'notion' ? NOTION_MAX_PAGES : MAX_PAGES_PER_SOURCE),
+    }
+}
+
+export function updateUrlSourcePayload(values: UrlSourceFormValues): UpdateSourcePayload {
+    const shared = {
+        name: values.name,
+        refresh_interval: values.refresh_interval,
+        always_include: values.always_include,
+    }
+    if (values.crawl_mode === 'notion') {
+        // The API rejects a URL or mode change on a Notion source, so the payload leaves both out.
+        return { ...shared, max_pages: values.max_pages }
+    }
+    const includeGlobs = splitGlobs(values.include_globs)
+    return {
+        ...shared,
+        url: values.url,
+        crawl_mode: values.crawl_mode,
+        ...(values.crawl_mode !== 'single' && {
+            ...(includeGlobs.length > 0 && { include_globs: includeGlobs }),
+            exclude_globs: splitGlobs(values.exclude_globs),
+            max_pages: values.max_pages,
+            max_depth: values.max_depth,
+        }),
     }
 }
 

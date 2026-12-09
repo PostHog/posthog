@@ -19,13 +19,12 @@ from typing import Any
 
 from unittest.mock import MagicMock, patch
 
-from django.db.models import QuerySet
-
 from asgiref.sync import sync_to_async
 
-from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.experiments.backend import replay_linkage
+from products.experiments.backend.facade.contracts import ListAccess
 from products.experiments.backend.hogql_queries.experiment_exposure_query_builder import ExposureQueryBuilder
+from products.experiments.backend.logic import access as experiment_access
 from products.experiments.backend.models.experiment import (
     Experiment,
     ExperimentHoldout,
@@ -52,8 +51,9 @@ def create_experiment(
     exposure_criteria: dict[str, Any] | None = None,
     excluded_variants: list[str] | None = None,
     archived: bool = False,
-    deleted: bool | None = False,
+    deleted: bool = False,
     updated_at: datetime | None = None,
+    feature_flag_rule_id: str | None = None,
 ) -> int:
     """Create an experiment on an existing feature flag, and return its id.
 
@@ -79,11 +79,12 @@ def create_experiment(
         excluded_variants=excluded_variants,
         archived=archived,
         deleted=deleted,
+        feature_flag_rule_id=feature_flag_rule_id,
         **{field: value for field, value in json_fields.items() if value is not None},
     )
     if updated_at is not None:
         # updated_at is auto_now, so the insert overwrites it and only an update can backdate it.
-        Experiment.objects.filter(team_id=team_id, id=experiment.id).update(updated_at=updated_at)
+        Experiment.objects.for_team(team_id).filter(id=experiment.id).update(updated_at=updated_at)
     return experiment.id
 
 
@@ -93,7 +94,7 @@ acreate_experiment = sync_to_async(create_experiment)
 def update_experiment(*, team_id: int, experiment_id: int, **fields: Any) -> None:
     """Set fields on an experiment and save it, so the save signals fire as they do for a production
     write. `deleted=True` is a soft delete."""
-    experiment = Experiment.objects.get(team_id=team_id, id=experiment_id)
+    experiment = Experiment.objects.for_team(team_id).get(id=experiment_id)
     for field, value in fields.items():
         # setattr accepts any name, so a misspelled field would save nothing and pass silently.
         Experiment._meta.get_field(field)
@@ -103,23 +104,23 @@ def update_experiment(*, team_id: int, experiment_id: int, **fields: Any) -> Non
 
 def clear_experiment_status(*, team_id: int, experiment_id: int) -> None:
     """Set `status` to NULL, as on a row saved before the column existed. `save()` always sets it."""
-    Experiment.objects.filter(team_id=team_id, id=experiment_id).update(status=None)
+    Experiment.objects.for_team(team_id).filter(id=experiment_id).update(status=None)
 
 
 def delete_experiment(*, team_id: int, experiment_id: int) -> None:
     """Remove the experiment row, which fires the delete signals."""
-    Experiment.objects.get(team_id=team_id, id=experiment_id).delete()
+    Experiment.objects.for_team(team_id).get(id=experiment_id).delete()
 
 
 @contextmanager
 def hide_experiment_from_access_filter(experiment_id: int) -> Iterator[None]:
-    """Patch `UserAccessControl.filter_queryset_by_access_level` so that it drops this experiment from
-    experiment querysets, as for a viewer without access to it, and passes every other queryset through."""
+    """Patch the experiment access filter so that it drops this experiment, as for a viewer without access to it,
+    and keeps every other experiment."""
 
-    def filter_queryset(queryset: QuerySet[Any], **_: Any) -> QuerySet[Any]:
-        return queryset.exclude(pk=experiment_id) if queryset.model is Experiment else queryset
-
-    with patch.object(UserAccessControl, "filter_queryset_by_access_level", side_effect=filter_queryset):
+    hidden = ListAccess(
+        viewer_id=None, only_allowed=False, allowed_ids=frozenset(), blocked_ids=frozenset({str(experiment_id)})
+    )
+    with patch.object(experiment_access, "list_access", return_value=hidden):
         yield
 
 

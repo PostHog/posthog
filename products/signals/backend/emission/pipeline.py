@@ -83,26 +83,17 @@ LLM_MAX_OUTPUT_TOKENS = 8192
 def _signals_extra_headers(
     output: SignalEmitterOutput,
     stage: str,
-    gateway_mode: bool | None = None,
     team_id: int | None = None,
     trace_id: str | None = None,
     prompt: SystemOnePrompt | None = None,
 ) -> dict[str, str]:
     """Per-call event properties for the emission-stage generation.
 
-    In Go-gateway mode the labels ride on the `X-PostHog-Properties` JSON blob and the caller owns
-    `ai_product` (the slugless gateway has no product route) and `team_id` (the customer team the
-    usage report attributes spend to). Because this per-call blob replaces any client default, it
-    carries `team_id` itself rather than relying on the client's default header. The Go gateway
-    drops the `x-posthog-property-<key>` per-header form, so that shape is only used on the
-    Python-gateway fallback, where the route derives `ai_product`/`$ai_billable` and the client's
-    default header carries `team_id`.
-
-    `gateway_mode` is resolved once per batch by the caller and threaded in; left None it
-    self-resolves, which the direct-call tests rely on.
+    The labels ride on the `X-PostHog-Properties` JSON blob and the caller owns `ai_product` (the
+    slugless gateway has no product route) and `team_id` (the customer team the usage report
+    attributes spend to). Because this per-call blob replaces any client default, it carries
+    `team_id` itself rather than relying on the client's default header.
     """
-    if gateway_mode is None:
-        gateway_mode = resolve_ai_gateway_config() is not None
     labels = {
         "ai_stage": stage,
         "source_id": output.source_id,
@@ -116,15 +107,13 @@ def _signals_extra_headers(
         if prompt.version is not None:
             labels["$ai_prompt_version"] = str(prompt.version)
         labels["system_one_prompt_source"] = prompt.source
-    if gateway_mode:
-        blob = {"ai_product": EMISSION_AI_PRODUCT, **labels}
-        if team_id is not None:
-            blob["team_id"] = str(team_id)
-        headers = {"X-PostHog-Properties": json.dumps(blob)}
-        if trace_id is not None:
-            headers["X-PostHog-Trace-Id"] = trace_id
-        return headers
-    return {f"x-posthog-property-{key}": value for key, value in labels.items()}
+    blob = {"ai_product": EMISSION_AI_PRODUCT, **labels}
+    if team_id is not None:
+        blob["team_id"] = str(team_id)
+    headers = {"X-PostHog-Properties": json.dumps(blob)}
+    if trace_id is not None:
+        headers["X-PostHog-Trace-Id"] = trace_id
+    return headers
 
 
 def _extract_text(response: Any) -> str:
@@ -179,7 +168,12 @@ def build_emitter_outputs(
     outputs = []
     error_count = 0
     for record in records:
+        observed_at = record.get("_signal_observed_at")
+        if observed_at is not None:
+            record = {key: value for key, value in record.items() if key != "_signal_observed_at"}
         try:
+            if isinstance(observed_at, str):
+                observed_at = datetime.fromisoformat(observed_at)
             output = emitter(team_id, record)
         except Exception:
             logger.exception(
@@ -197,7 +191,11 @@ def build_emitter_outputs(
                     output,
                     extra={k: v.isoformat() if isinstance(v, datetime) else v for k, v in output.extra.items()},
                 )
-            outputs.append(dataclasses.replace(output, signal_id=output.signal_id or str(uuid4())))
+            outputs.append(
+                dataclasses.replace(
+                    output, signal_id=output.signal_id or str(uuid4()), observed_at=output.observed_at or observed_at
+                )
+            )
     return outputs, error_count
 
 
@@ -231,16 +229,15 @@ async def _summarize_description(
     output: SignalEmitterOutput,
     summarization_prompt: str,
     threshold: int,
-    gateway_mode: bool | None = None,
 ) -> SignalEmitterOutput:
-    gateway = resolve_ai_gateway_config() if gateway_mode is not False else None
+    gateway = resolve_ai_gateway_config()
     messages: list[MessageParam] = [
         {
             "role": "user",
             "content": summarization_prompt.format(description=output.description, max_length=threshold),
         }
     ]
-    extra_headers = _signals_extra_headers(output, stage="summarization", gateway_mode=gateway_mode, team_id=team_id)
+    extra_headers = _signals_extra_headers(output, stage="summarization", team_id=team_id)
     for attempt in range(LLM_MAX_ATTEMPTS):
         if attempt > 0:
             await asyncio.sleep(LLM_RETRY_INITIAL_DELAY_SECONDS * (LLM_RETRY_BACKOFF_COEFFICIENT ** (attempt - 1)))
@@ -305,8 +302,7 @@ async def summarize_long_descriptions(
     needs_summary = [i for i, output in enumerate(outputs) if len(output.description) > threshold]
     if not needs_summary:
         return outputs
-    client = build_async_anthropic_client(product="signals", ai_product=EMISSION_AI_PRODUCT, team_id=team.id)
-    gateway_mode = resolve_ai_gateway_config() is not None
+    client = build_async_anthropic_client(ai_product=EMISSION_AI_PRODUCT, team_id=team.id)
     semaphore = asyncio.Semaphore(LLM_CONCURRENCY_LIMIT)
     _safe_heartbeat()
     completed_count = 0
@@ -315,9 +311,7 @@ async def summarize_long_descriptions(
         nonlocal completed_count
         async with semaphore:
             try:
-                result = await _summarize_description(
-                    client, team.id, output, summarization_prompt, threshold, gateway_mode=gateway_mode
-                )
+                result = await _summarize_description(client, team.id, output, summarization_prompt, threshold)
             except (QuotaLimitExceeded, TrialRefused):
                 return None
             except Exception:
@@ -371,7 +365,6 @@ async def check_actionability(
     team_id: int,
     output: SignalEmitterOutput,
     actionability_prompt: str,
-    gateway_mode: bool | None = None,
     include_record_metadata: bool = False,
     context_fields: tuple[str, ...] = (),
     system_one_prompt: SystemOnePrompt | None = None,
@@ -381,7 +374,7 @@ async def check_actionability(
     Shared with the direct-source gate in `direct_gate.py`, which judges a single signal that never
     entered this batch pipeline.
     """
-    gateway = resolve_ai_gateway_config() if gateway_mode is not False else None
+    gateway = resolve_ai_gateway_config()
     description = output.description
     # Steering rules often reference metadata (labels, state, priority) that emitters keep in `extra`
     # rather than in the description, so the steered gate sees all of it. An unsteered gate sees only
@@ -408,7 +401,6 @@ async def check_actionability(
         extra_headers = _signals_extra_headers(
             output,
             stage="actionability",
-            gateway_mode=gateway_mode,
             team_id=team_id,
             trace_id=trace_id,
             prompt=system_one_prompt,
@@ -484,8 +476,7 @@ async def filter_actionable(
     )
     system_one_prompt = current_prompt(fallback)
     resolved_prompt = apply_steering(system_one_prompt.policy, steering or SourceSteering())
-    client = build_async_anthropic_client(product="signals", ai_product=EMISSION_AI_PRODUCT, team_id=team.id)
-    gateway_mode = resolve_ai_gateway_config() is not None
+    client = build_async_anthropic_client(ai_product=EMISSION_AI_PRODUCT, team_id=team.id)
     semaphore = asyncio.Semaphore(LLM_CONCURRENCY_LIMIT)
     _safe_heartbeat()
     checked_count = 0
@@ -499,7 +490,6 @@ async def filter_actionable(
                     team.id,
                     output,
                     resolved_prompt,
-                    gateway_mode=gateway_mode,
                     include_record_metadata=include_record_metadata,
                     context_fields=context_fields,
                     system_one_prompt=system_one_prompt,
@@ -635,6 +625,7 @@ async def _emit_signals(
                     sync_with_source=sync_with_source,
                     source_match_signal_id=output.source_match_signal_id,
                     source_match_report_id=output.source_match_report_id,
+                    observed_at=output.observed_at,
                 )
                 if record_processed_outputs:
                     await _record_processed_outputs(team, [output], snapshot_at)

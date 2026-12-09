@@ -2,6 +2,7 @@ import { ClickHouseClient, createClient as createClickHouseClient } from '@click
 import https from 'https'
 import { Counter } from 'prom-client'
 
+import { ClickHouseCredential } from '~/common/clickhouse-credential'
 import { parseJSON } from '~/common/utils/json-parse'
 import { logger } from '~/common/utils/logger'
 import { captureException } from '~/common/utils/posthog'
@@ -11,6 +12,7 @@ import { RERUN_PAGE_ERROR_BACKOFF_MAX_MS, RERUN_QUEUE_NAME, RerunJobState } from
 import { RerunJobQueues, RerunPaginatorService } from '../rerun/rerun-paginator.service'
 import { CyclotronV2Worker } from '../services/cyclotron-v2'
 import { CyclotronV2DequeuedJob } from '../services/cyclotron-v2/types'
+import { CYCLOTRON_QUEUE_ROLES } from '../types'
 import { CdpConsumerBase, CdpConsumerBaseDeps } from './cdp-base.consumer'
 
 // Heartbeat interval — the cyclotron-v2 lock timeout is 30s by default, send
@@ -97,6 +99,7 @@ export class CdpRerunWorkerConsumer extends CdpConsumerBase<PluginsServerConfig>
 
         this.paginator = new RerunPaginatorService(
             this.clickhouseClient,
+            ClickHouseCredential.fromConfig(this.config, { logPrefix: '[CdpRerunWorker]' }),
             this.hogFunctionManager,
             this.hogFlowManager,
             this.invocationResultsService.invocationResultsRowsService,
@@ -108,6 +111,7 @@ export class CdpRerunWorkerConsumer extends CdpConsumerBase<PluginsServerConfig>
         this.worker = new CyclotronV2Worker({
             pool: { dbUrl: this.config.CYCLOTRON_NODE_DATABASE_URL },
             queueName: RERUN_QUEUE_NAME,
+            fairDequeueQueues: CYCLOTRON_QUEUE_ROLES.fairDequeueQueues,
             // Rerun jobs are heavy (each runs a full ClickHouse query) — the
             // default of 1 pulls them one at a time so a single replica can be
             // deployed at high concurrency without overwhelming ClickHouse.
@@ -117,6 +121,7 @@ export class CdpRerunWorkerConsumer extends CdpConsumerBase<PluginsServerConfig>
             pollDelayMaxMs: this.config.CDP_CYCLOTRON_BATCH_DELAY_MAX_MS,
             boundedPolls: this.config.CDP_CYCLOTRON_BOUNDED_POLLS,
             releaseWriteRetry: this.config.CDP_CYCLOTRON_RELEASE_WRITE_RETRY,
+            releaseWriteRetryUntilLimitTeams: this.config.CDP_CYCLOTRON_RELEASE_WRITE_RETRY_UNTIL_LIMIT_TEAMS,
         })
 
         await this.worker.connect((jobs) => this.handleBatch(jobs))

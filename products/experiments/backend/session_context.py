@@ -48,7 +48,6 @@ from posthog.clickhouse.query_tagging import Feature, Product, tag_queries
 from posthog.dataclasses import frozen
 from posthog.models.team.team import Team
 from posthog.models.user import User
-from posthog.session_recordings.queries.session_replay_events import SessionReplayEvents, uuidv7_session_lower_bound
 from posthog.utils import get_safe_cache, safe_cache_set
 
 from products.cohorts.backend.models.cohort import Cohort
@@ -71,6 +70,7 @@ from products.experiments.backend.metric_events import (
     scan_sessions_for_metric_events,
 )
 from products.experiments.backend.models.experiment import Experiment
+from products.session_replay.backend.facade import api as session_replay_api
 
 logger = logging.getLogger(__name__)
 
@@ -98,9 +98,6 @@ MAX_DISTINCT_SCAN_WINDOWS = 50
 # the recording at all is decided per request in the view, so neither kind of revocation waits
 # for expiry. That keeps invalidation out of a path whose only job is to cut latency.
 SESSION_CONTEXT_CACHE_TTL = 10 * 60
-# Hard cap on the batch endpoint's id list. A playlist page holds 20 recordings, and every
-# extra session widens the grouped scans; anything larger should arrive as separate batches.
-MAX_SESSION_CONTEXT_BATCH = 20
 # Each distinct recording day in a batch runs its own set of scans, so ids scattered across
 # many days would fan one throttled HTTP request out into dozens of ClickHouse queries. The
 # most recent days win (recordings lists sort by recency); sessions beyond the budget are
@@ -243,12 +240,10 @@ def get_session_experiment_context(
     if cached is not None:
         return _accessible_items(cached, set(experiments.values_list("id", flat=True)))
 
-    metadata = SessionReplayEvents().get_metadata(session_id, team)
+    metadata = session_replay_api.recording_metadata(team=team, session_id=session_id)
     if metadata is None:
         return None
-    window = _SessionWindow(
-        session_id=session_id, recording_start=metadata["start_time"], recording_end=metadata["end_time"]
-    )
+    window = _SessionWindow(session_id=session_id, recording_start=metadata.start_time, recording_end=metadata.end_time)
     # fail_open=False: unlike the best-effort batch prefetch, the player's request must surface
     # a scan failure as an error, never as a false "recording not found".
     computed, _ = _compute_session_experiment_contexts(team, [window], experiments, user, fail_open=False)
@@ -298,14 +293,14 @@ def get_session_experiment_contexts(
         # here and never cached as absent, so the single-session endpoint — whose lookup falls
         # back to an unbounded scan — still resolves it on demand.
         bounded_ids, lower_bound = _bounded_metadata_ids(cold_ids)
-        metadata_by_id = SessionReplayEvents().get_group_metadata(
-            bounded_ids, team, recordings_min_timestamp=lower_bound
+        metadata_by_id = session_replay_api.recordings_metadata(
+            team=team, session_ids=bounded_ids, recordings_min_timestamp=lower_bound
         )
         windows = [
             _SessionWindow(
                 session_id=session_id,
-                recording_start=metadata["start_time"],
-                recording_end=metadata["end_time"],
+                recording_start=metadata.start_time,
+                recording_end=metadata.end_time,
             )
             for session_id, metadata in metadata_by_id.items()
             if metadata is not None
@@ -333,7 +328,9 @@ def _bounded_metadata_ids(session_ids: list[str]) -> tuple[list[str], Optional[d
     id (rare legacy formats, or garbage) is simply omitted — the single-session endpoint,
     whose lookup falls back to an unbounded scan, still resolves it on demand."""
     bounds_by_id = {
-        session_id: bound for session_id in session_ids if (bound := uuidv7_session_lower_bound(session_id)) is not None
+        session_id: bound
+        for session_id in session_ids
+        if (bound := session_replay_api.session_id_lower_bound(session_id)) is not None
     }
     if not bounds_by_id:
         return [], None
@@ -826,8 +823,8 @@ def _resolve_exposure(flag_key: str, exposure_criteria: Optional[dict]) -> _Reso
     except pydantic.ValidationError:
         criteria = None
     exposure_config = criteria.exposure_config if criteria else None
-    # This surface deliberately stays on the legacy default rather than resolving the
-    # $experiment_exposure rollout per experiment. Its reads of $feature_flag_called also match the
+    # This surface deliberately stays on the legacy default rather than resolving the default
+    # exposure event per experiment. Its reads of $feature_flag_called also match the
     # $experiment_exposure copy, which lands on the same session with the same properties, so they
     # find an exposure whichever of the two events reaches the events table.
     event, variant_property = get_exposure_event_and_property(

@@ -5,7 +5,6 @@ import { IconChevronDown } from '@posthog/icons'
 import { Button } from '@posthog/quill'
 
 import { playerSettingsLogic } from 'scenes/session-recordings/player/playerSettingsLogic'
-import { isFeedReplayLayout } from 'scenes/session-recordings/playlist/replayLayout'
 
 import { aiConsentLogic } from '~/layout/ai/aiConsentLogic'
 
@@ -13,27 +12,23 @@ import { QuillSummarizeRecordingBar } from 'products/replay_vision/frontend/comp
 import { useVisionSurfaceShown } from 'products/replay_vision/frontend/utils/useVisionSurfaceShown'
 
 import { sessionRecordingPlayerLogic } from '../sessionRecordingPlayerLogic'
-import { QuillPlayerActions } from './QuillPlayerActions'
+import { OverviewHint } from './OverviewHint'
 import { RecordingCommentsList } from './RecordingCommentsList'
 import { RecordingTitleBlock } from './RecordingTitleBlock'
 import { WatchPanelSections } from './WatchPanelSections'
 import { WatchPanelSectionsWithObservations } from './WatchPanelSectionsWithObservations'
 
-export const WATCH_PANEL_COLLAPSED_SIZE = '2.5rem'
-
-export function WatchPanel(): JSX.Element | null {
+export function WatchPanel({ stacked = false }: { stacked?: boolean }): JSX.Element | null {
     const { sessionRecordingId, isFullScreen } = useValues(sessionRecordingPlayerLogic)
     const vision = useVisionSurfaceShown()
-    const { debugMode, watchDebugDock, watchPanelCollapsed, replayLayout } = useValues(playerSettingsLogic)
+    const { debugMode, watchDebugDock, watchPanelCollapsed, overviewHintShown } = useValues(playerSettingsLogic)
     const { setWatchPanelCollapsed } = useActions(playerSettingsLogic)
     const { dataProcessingAccepted } = useValues(aiConsentLogic)
     const [collapseToggleEl, setCollapseToggleEl] = useState<HTMLElement | null>(null)
     if (!sessionRecordingId) {
         return null
     }
-    const feed = isFeedReplayLayout(replayLayout)
-    // The feed layout shows debug in the list column instead, and fullscreen shows it beside the player.
-    const debugDocked = debugMode && watchDebugDock === 'bottom' && !feed && !isFullScreen
+    const debugDocked = debugMode && watchDebugDock === 'bottom' && !stacked && !isFullScreen
     const actions = vision ? <QuillSummarizeRecordingBar /> : undefined
     const collapseToggle = (
         <span ref={setCollapseToggleEl} className="flex">
@@ -44,29 +39,26 @@ export function WatchPanel(): JSX.Element | null {
                 aria-label={watchPanelCollapsed ? 'Expand' : 'Collapse'}
                 data-attr="watch-panel-collapse"
             >
-                <IconChevronDown className={watchPanelCollapsed ? 'rotate-180' : undefined} />
+                <IconChevronDown className={watchPanelCollapsed ? undefined : 'rotate-180'} />
             </Button>
         </span>
     )
-    const toggle = feed ? (
-        <>
-            <QuillPlayerActions withWindowSelect filled />
-            {collapseToggle}
-        </>
-    ) : (
-        collapseToggle
-    )
     if (watchPanelCollapsed) {
-        return <RecordingTitleBlock compact hideProperties={feed} actions={actions} trailingActions={toggle} />
+        return (
+            <>
+                <RecordingTitleBlock compact stacked={stacked} actions={actions} trailingActions={collapseToggle} />
+                {overviewHintShown && <OverviewHint anchor={collapseToggleEl} />}
+            </>
+        )
     }
 
     return (
         <div
             data-quill
-            className="flex flex-col gap-3 px-1 pt-2 pb-1.5 text-foreground isolate h-full min-h-0 overflow-y-auto [&>*]:shrink-0"
+            className="flex flex-col gap-3 px-1 pt-2 pb-1.5 text-foreground isolate [&>*]:shrink-0"
             data-attr="watch-panel"
         >
-            <RecordingTitleBlock hideProperties={feed} actions={actions} trailingActions={toggle} />
+            <RecordingTitleBlock stacked={stacked} actions={actions} trailingActions={collapseToggle} />
             {vision && dataProcessingAccepted ? (
                 <WatchPanelSectionsWithObservations
                     sessionId={sessionRecordingId}

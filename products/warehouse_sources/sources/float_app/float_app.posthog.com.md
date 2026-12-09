@@ -40,9 +40,10 @@ modified-since filter on its core resources, so there is no reliable incremental
 against. The Delete Log tables (`deleted_tasks`, `deleted_timeoffs`, `deleted_logged_time`) are
 tombstone logs for reconciling deletions and are **not** selected by default.
 
-`reports_people` is Float's utilization report rather than a plain list endpoint: it takes a date
-range and returns one aggregate row per person. PostHog requests it one calendar month at a time
-over the last 12 months, so the table holds one row per person per month. `public_holidays` covers
+`reports_people` and `reports_projects` are Float's reports rather than plain list endpoints: each
+takes a date range and returns one aggregate row per person or per project. PostHog requests them
+one calendar month at a time over the last 12 months, so each table holds one row per person or
+project per month. `public_holidays` covers
 the 3 years before and the year after the current one, because Float otherwise returns the current
 year alone.
 

@@ -13,7 +13,7 @@ from parameterized import parameterized
 from posthog.redis import get_client
 
 from products.exports.backend.facade.api import RENDER_TIMEOUT
-from products.signals.backend.models import SignalReport, SignalScoutConfig, SignalScoutRun
+from products.signals.backend.models import SignalReport, SignalScoutConfig, SignalScoutMessage, SignalScoutRun
 from products.signals.backend.scout_harness.slack_charts import (
     CHART_BLOCK_ID_PREFIX,
     MAX_SLACK_REPORT_CHARTS,
@@ -24,7 +24,12 @@ from products.signals.backend.scout_harness.slack_charts import (
     _rendered_assets_cache_key,
     build_scout_report_chart_blocks,
 )
-from products.signals.backend.scout_harness.slack_delivery import build_scout_report_slack_message
+from products.signals.backend.scout_harness.slack_delivery import (
+    build_scout_message_slack_message,
+    build_scout_report_note_slack_message,
+    build_scout_report_slack_message,
+    build_scout_report_thread_slack_messages,
+)
 
 _TRENDS = {"kind": "InsightVizNode", "source": {"kind": "TrendsQuery", "series": [{"event": "$pageview"}]}}
 _SAVED = {"kind": "SavedInsightNode", "shortId": "abc123xy"}
@@ -371,23 +376,45 @@ class TestScoutSlackReportCharts(BaseTest):
             url_mock.return_value = "https://img/1"
             blocks, _ = build_scout_report_slack_message(report, run)
 
-        assert [b["type"] for b in blocks] == ["context", "header", "markdown", "actions"]
+        assert [b["type"] for b in blocks] == ["rich_text", "markdown", "actions"]
 
     @parameterized.expand(
         [
-            ("set display name", "Checkout watch", "*Scout · Checkout watch*"),
-            ("no display name keeps acronyms", "", "*Scout · APM*"),
+            ("report", "Checkout watch", " · Checkout watch · New"),
+            ("report no display name keeps acronyms", "", " · APM · New"),
+            ("thread lead", "Checkout watch", " · Checkout watch · New"),
+            ("note", "Checkout watch", " · Checkout watch · Update"),
+            ("message", "Checkout watch", "*Message* · Scout · Checkout watch · big-change"),
         ]
     )
-    def test_report_message_names_the_scout(self, _name: str, display_name: str, expected: str) -> None:
+    def test_each_post_opens_with_the_scout_and_its_kind(self, kind: str, display_name: str, expected: str) -> None:
         config = SignalScoutConfig.objects.create(
             team=self.team, skill_name="signals-scout-apm", display_name=display_name
         )
         run = self._make_run(skill_name="signals-scout-apm", scout_config=config)
+        report = self._make_report([])
 
-        blocks, _ = build_scout_report_slack_message(self._make_report([]), run)
+        if kind.startswith("report"):
+            blocks, _ = build_scout_report_slack_message(report, run)
+        elif kind == "thread lead":
+            blocks = build_scout_report_thread_slack_messages(report, run).lead_blocks
+        elif kind == "note":
+            blocks, _ = build_scout_report_note_slack_message(report, run, "Error rate is back to baseline.")
+        else:
+            message = SignalScoutMessage(
+                team_id=self.team.id,
+                run=run,
+                skill_name=run.skill_name,
+                report=report,
+                route_key="big-change",
+                dedupe_key="pr-1",
+                title="Signups",
+                body="Signups dropped.",
+            )
+            blocks, _ = build_scout_message_slack_message(message)
 
-        assert blocks[0]["elements"][0]["text"] == expected
+        opening = blocks[0]["elements"][0]
+        assert (opening["elements"][1]["text"] if kind != "message" else opening["text"]) == expected
 
     def test_report_message_places_charts_between_prose_and_link(self) -> None:
         run = self._make_run(created_by=self.user)
@@ -398,5 +425,5 @@ class TestScoutSlackReportCharts(BaseTest):
             url_mock.return_value = "https://img/1"
             blocks, _ = build_scout_report_slack_message(report, run)
 
-        assert [b["type"] for b in blocks] == ["context", "header", "markdown", "section", "image", "actions"]
-        assert blocks[2]["text"] == "Look at signups."
+        assert [b["type"] for b in blocks] == ["rich_text", "markdown", "section", "image", "actions"]
+        assert blocks[1]["text"] == "Look at signups."

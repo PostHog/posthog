@@ -3,7 +3,7 @@ from datetime import UTC, datetime, timedelta
 from typing import cast
 from uuid import uuid4
 
-from posthog.test.base import BaseTest
+from posthog.test.base import BaseTest, ClickhouseTestMixin
 from unittest.mock import patch
 
 from django.core.exceptions import SynchronousOnlyOperation
@@ -13,6 +13,9 @@ from langchain_core.runnables import RunnableConfig
 from parameterized import parameterized
 
 from posthog.schema import AssistantMessage, HumanMessage
+
+from posthog.models.ai_events.test_util import bulk_create_ai_events
+from posthog.models.event.util import bulk_create_events
 
 from products.posthog_ai.backend.models.assistant import Conversation
 
@@ -99,6 +102,20 @@ class TestUsage(BaseTest):
                 {"ai_credits": {"usage": 400, "limit": 15500}},
                 None,
                 DEFAULT_FREE_TIER_CREDITS,
+            ),
+            (
+                "subscription_billing_free_tier",
+                True,
+                {"ai_credits": {"usage": 400, "limit": 15500, "free_tier_units": 500}},
+                None,
+                500,
+            ),
+            (
+                "billing_free_tier_zero",
+                True,
+                {"ai_credits": {"usage": 400, "limit": 15500, "free_tier_units": 0}},
+                None,
+                0,
             ),
             (
                 "subscription_unknown",
@@ -440,7 +457,7 @@ class TestUsage(BaseTest):
                 query_start=datetime(2026, 5, 2, tzinfo=UTC),
             ),
         )
-        self.assertIn("**Overage**: 500 credits over limit", message)
+        self.assertIn("**Overage**: 500 credits over the free tier", message)
         self.assertIn("125% of free tier", message)
 
     @patch("ee.hogai.chat_agent.slash_commands.commands.usage.queries.posthoganalytics.get_feature_flag_payload")
@@ -493,3 +510,51 @@ class TestUsage(BaseTest):
         )
         self.assertIn("█" * 20, message)
         self.assertNotIn("░", message)
+
+
+class TestUsageCreditsQuery(ClickhouseTestMixin, BaseTest):
+    @parameterized.expand(
+        [
+            ("docs_search_only", [{"name": "search", "args": {"kind": "docs"}}], 0),
+            ("insight_search", [{"name": "search", "args": {"kind": "insights"}}], 240),
+        ]
+    )
+    def test_get_ai_credits_reads_tool_calls_from_ai_events(self, _name, tool_calls, expected_credits):
+        begin = datetime(2026, 5, 1, tzinfo=UTC)
+        end = datetime(2026, 5, 2, tzinfo=UTC)
+        base = {"team": self.team, "distinct_id": "user_1", "timestamp": begin + timedelta(hours=1)}
+        trace_properties = {"$ai_trace_id": "trace_1"}
+        # Ingestion keeps $ai_output_state on ai_events only, so the events copy is stored without it.
+        bulk_create_events(
+            [
+                {**base, "event": "$ai_trace", "properties": trace_properties},
+                {
+                    **base,
+                    "event": "$ai_generation",
+                    "properties": {
+                        **trace_properties,
+                        "team_id": self.team.id,
+                        "$ai_total_cost_usd": 2.0,
+                        "$ai_billable": True,
+                        "ai_product": POSTHOG_AI_PRODUCTS[0],
+                    },
+                },
+            ]
+        )
+        bulk_create_ai_events(
+            [
+                {
+                    **base,
+                    "event": "$ai_trace",
+                    "properties": {**trace_properties, "$ai_output_state": {"messages": [{"tool_calls": tool_calls}]}},
+                }
+            ]
+        )
+
+        with (
+            patch("ee.hogai.chat_agent.slash_commands.commands.usage.queries.get_instance_region", return_value=None),
+            patch.dict(CLOUD_REGION_TO_TEAM_ID, {"EU": self.team.id}),
+        ):
+            credits = get_ai_credits(team_id=self.team.id, begin=begin, end=end)
+
+        self.assertEqual(credits, expected_credits)

@@ -1,6 +1,7 @@
 // `/v1/integrations/*`. Each route names its operation, so the token must hold it and the
-// deployment's policy must allow it. The owner always comes from the token: no route reads an
-// owner or a team from the path, the query or the body.
+// deployment's policy must allow it. The owner always comes from the token: no route takes an
+// owner from the path or the body. `DELETE /` reads `owner` from the query only to check it
+// against the token's owner, and answers 403 `forbidden_op` when they differ.
 
 import { type Context, Hono, type Next } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
@@ -9,10 +10,14 @@ import { randomUUID } from 'node:crypto'
 import { IntegrationAuthError, type IntegrationVerifier } from '../auth/integrations'
 import { type IntegrationAuthEnv, createIntegrationAuth, integrationAuthErrorResponse } from '../auth/middleware'
 import { IntegrationApiError } from '../integrations/errors'
+import type { MirrorService } from '../integrations/mirror'
 import { toRecordJson } from '../integrations/record'
 import type { Caller, IntegrationsService } from '../integrations/service'
 import {
     crossTeamBody,
+    mirrorBody,
+    mirrorDigestsBody,
+    mirrorPurgeBody,
     newIntegrationBody,
     parse,
     parseChangesQuery,
@@ -36,9 +41,17 @@ const NOT_JSON = Symbol('not-json')
 export interface IntegrationRoutesOptions {
     verifier: IntegrationVerifier
     service: IntegrationsService
+    mirror: MirrorService
+}
+
+/** What the mounting app passes as the `env` of `fetch`. */
+export interface IntegrationBindings {
+    /** Gets the route pattern that answered, so the request metrics can tell the routes apart. */
+    recordRoute?: (routePath: string) => void
 }
 
 type Env = {
+    Bindings: IntegrationBindings
     Variables: IntegrationAuthEnv['Variables'] & {
         requestId: string
         body: unknown
@@ -92,6 +105,18 @@ export function createIntegrationRoutes(opts: IntegrationRoutesOptions): Hono<En
     const requireIntegrationAuth = createIntegrationAuth(opts.verifier)
     const service = opts.service
     const app = new Hono<Env>()
+
+    // After `next`, the route index points at the handler that answered. An unmatched path stays on
+    // this middleware's `*`, so a URL cannot become a label value.
+    app.use('*', async (c, next) => {
+        try {
+            await next()
+        } finally {
+            // `env` is undefined when the routes are fetched without the mounting app, as in tests.
+            const bindings: IntegrationBindings | undefined = c.env
+            bindings?.recordRoute?.(c.req.routePath)
+        }
+    })
 
     app.onError((err, c) => {
         if (err instanceof IntegrationApiError) {
@@ -190,6 +215,34 @@ export function createIntegrationRoutes(opts: IntegrationRoutesOptions): Hono<En
         c.header('ETag', etag(row.version))
         return c.json({ record: toRecordJson(row), created }, created ? 201 : 200)
     })
+
+    // Each row checks its own kind, so one row of a kind the token lacks does not fail the others.
+    app.put('/mirror', readBody, requireIntegrationAuth('mirror'), async (c) => {
+        const input = parse(mirrorBody, body(c))
+        return c.json(await opts.mirror.mirror(caller(c), input))
+    })
+
+    // Cross-team and plaintext-free: a salted digest per row, for the Django reconcile job.
+    app.post(
+        '/mirror/digests',
+        readBody,
+        requireIntegrationAuth('reconcile', { kind: (c) => bodyField(c, 'kind') }),
+        async (c) => {
+            const input = parse(mirrorDigestsBody, body(c))
+            return c.json(await opts.mirror.digests(caller(c), input))
+        }
+    )
+
+    // The rollback of the mirror. The token's kinds claim must hold the kind of the request.
+    app.post(
+        '/mirror/purge',
+        readBody,
+        requireIntegrationAuth('mirror_purge', { kind: (c) => bodyField(c, 'kind') }),
+        async (c) => {
+            const input = parse(mirrorPurgeBody, body(c))
+            return c.json(await opts.mirror.purge(caller(c), input))
+        }
+    )
 
     app.get('/changes', requireIntegrationAuth('reverse_sync', { kind: (c) => c.req.queries('kind') }), async (c) => {
         const query = parseChangesQuery(c.req.queries())

@@ -18,7 +18,7 @@ minimum-cli-version = "1.19.1"
 # the `[install]` section.
 [install]
 # Python - Python itself is installed on activation via `uv sync`
-uv = { pkg-path = "flox/uv", pkg-group = "uv", version = "^0.13.4" }
+uv = { pkg-path = "flox/uv", pkg-group = "uv", version = "^0.13.10" }
 # Node
 nodejs = { pkg-path = "nodejs_26", pkg-group = "nodejs", version = "26.13.0" } # Same version as .nvmrc
 # Node 25 and later no longer bundle corepack, so it comes from its own package, pinned like the Dockerfiles.

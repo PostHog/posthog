@@ -11,7 +11,7 @@ import type { CredentialStore, StoredSecret } from './types'
 // The keychain dialog on macOS never times out by itself, and a person may not notice it, so hog
 // says what it waits for and gives up on its own.
 const KEYCHAIN_PROGRESS_MS = 2000
-const KEYCHAIN_TIMEOUT_MS = 60_000
+export const KEYCHAIN_TIMEOUT_MS = 60_000
 // A name no host can have, so the probe never touches a real login.
 const PROBE_PREFIX = 'hog-keychain-probe'
 

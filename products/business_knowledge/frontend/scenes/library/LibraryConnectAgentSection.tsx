@@ -4,7 +4,6 @@ import { combineUrl } from 'kea-router'
 import { Link } from '@posthog/lemon-ui'
 
 import { CopyToClipboardInline } from 'lib/components/CopyToClipboard'
-import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { urls } from 'scenes/urls'
 
 import { SceneSection } from '~/layout/scenes/components/SceneSection'
@@ -20,13 +19,8 @@ const CONNECT_AGENT_SETTING_URL = combineUrl(
     { selectedSetting: 'business-knowledge-connect-agent' }
 ).url
 
-export function LibraryConnectAgentSection({ libraryId }: { libraryId: string }): JSX.Element | null {
-    const canConnectAgent = useFeatureFlag('BUSINESS_KNOWLEDGE_MCP')
+export function LibraryConnectAgentSection({ libraryId }: { libraryId: string }): JSX.Element {
     const blocker = useKeyCreationBlocker()
-
-    if (!canConnectAgent) {
-        return null
-    }
 
     return (
         <SceneSection

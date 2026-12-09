@@ -25,7 +25,7 @@ function innerObject(schema: z.ZodType): z.ZodObject | undefined {
     return current instanceof z.ZodObject ? current : undefined
 }
 
-function casingAliasMap(schema: z.ZodType): Record<string, readonly string[]> | undefined {
+export function casingAliasMap(schema: z.ZodType): Record<string, readonly string[]> | undefined {
     const object = innerObject(schema)
     if (!object) {
         return undefined

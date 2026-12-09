@@ -9,7 +9,7 @@ from posthog.models import Team
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 
-from products.replay_vision.backend.models import ReplayScanner
+from products.replay_vision.backend.facade.testing import create_scanner
 from products.signals.backend.inbox_status import resolve_setup_state
 from products.signals.backend.models import SignalReport, SignalScoutConfig, SignalSourceConfig, SignalTeamConfig
 
@@ -107,7 +107,7 @@ class TestInboxStatus(APIBaseTest):
         assert self.client.get(self.url).json()["has_report_history"] is True
 
     def test_replay_scanner_can_enable_self_driving_without_a_source_config(self) -> None:
-        ReplayScanner.objects.create(team=self.team, name="Example scanner", enabled=True, emits_signals=True)
+        create_scanner(team=self.team, name="Example scanner", enabled=True, emits_signals=True)
         assert self.client.get(self.url).json()["setup_state"] == "active"
 
     def test_paused_scout_does_not_keep_self_driving_active(self) -> None:

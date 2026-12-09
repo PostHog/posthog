@@ -5,18 +5,20 @@ import time_machine
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin
 from unittest.mock import MagicMock, patch
 
+from django.test import override_settings
+
 import dateutil.parser
 from parameterized import parameterized
 
 from posthog.schema import AlertCalculationInterval, AlertState
 
 from posthog.api.test.dashboards import DashboardAPI
-from posthog.models.instance_setting import set_instance_setting
 from posthog.models.personal_api_key import PersonalAPIKey, hash_key_value
 from posthog.models.utils import generate_random_token_personal
 from posthog.tasks.alerts.metrics_investigation import MAX_SUMMARY_LENGTH
-from posthog.tasks.alerts.test.alert_check_helpers import keep_team_alerts_on_insight, run_alert_check
+from posthog.tasks.alerts.test.alert_check_helpers import run_alert_check
 
+from products.alerts.backend.facade.testing import create_insight_owned_alert
 from products.alerts.backend.models.alert import AlertCheck, AlertConfiguration
 from products.metrics.backend.facade.contracts import (
     InvestigationEvidence,
@@ -79,9 +81,7 @@ def _stub_investigation_result(metric_name: str, mover_label: str = "pod-1") -> 
 class TestMetricsAlerts(APIBaseTest, ClickhouseTestMixin):
     def setUp(self) -> None:
         super().setUp()
-        keep_team_alerts_on_insight(self.team)
-        set_instance_setting("EMAIL_HOST", "fake_host")
-        set_instance_setting("EMAIL_ENABLED", True)
+        self.enterContext(override_settings(EMAIL_HOST="fake_host", EMAIL_ENABLED=True))
         self.dashboard_api = DashboardAPI(self.client, self.team, self.assertEqual)
         # metrics1 is not truncated between tests, so a per-test metric name keeps tests isolated.
         self.metric_name = f"queue.depth.{self._testMethodName}"
@@ -130,6 +130,8 @@ class TestMetricsAlerts(APIBaseTest, ClickhouseTestMixin):
             "threshold": {"configuration": {"type": "absolute", "bounds": {"lower": lower, "upper": upper}}},
             **alert_overrides,
         }
+        if expected_status == 201:
+            return create_insight_owned_alert(self.client, team=self.team, user=self.user, request=data)
         response = self.client.post(f"/api/projects/{self.team.id}/alerts", data=data)
         assert response.status_code == expected_status, response.json()
         return response.json()
@@ -330,20 +332,18 @@ class TestMetricsAlerts(APIBaseTest, ClickhouseTestMixin):
         alert_check = AlertCheck.objects.filter(alert_configuration=alert["id"]).latest("created_at")
         assert alert_check.calculated_value == 5.0
 
-    def test_create_rejected_when_metrics_flag_disabled(
+    def test_create_allowed_with_metrics_flag_disabled(
         self, mock_send_breaches: MagicMock, mock_send_errors: MagicMock, mock_feature_enabled: MagicMock
     ) -> None:
         mock_feature_enabled.side_effect = None
         mock_feature_enabled.return_value = False
         insight = self.create_metrics_insight()
-        response = self.create_alert(insight, lower=1.0, expected_status=400)
-        assert "not enabled" in response["detail"].lower() or "not supported" in response["detail"].lower()
+        alert = self.create_alert(insight, lower=1.0)
+        assert alert["insight"]["id"] == insight["id"]
 
-    def test_simulate_rejected_when_metrics_flag_disabled(
+    def test_simulate_with_metrics_flag_disabled_gets_unsupported_detector_error(
         self, mock_send_breaches: MagicMock, mock_send_errors: MagicMock, mock_feature_enabled: MagicMock
     ) -> None:
-        # The simulate endpoint must apply the same feature gate as create/update — otherwise a
-        # flag-off account gets the ungated unsupported-detector error instead of the gated one.
         insight = self.create_metrics_insight()
         mock_feature_enabled.side_effect = None
         mock_feature_enabled.return_value = False
@@ -355,7 +355,7 @@ class TestMetricsAlerts(APIBaseTest, ClickhouseTestMixin):
             },
         )
         assert response.status_code == 400, response.json()
-        assert "not enabled" in str(response.json()).lower()
+        assert "isn't supported for MetricsQuery" in str(response.json())
 
     def test_simulate_rejects_metrics_insight_with_flag_on(
         self, mock_send_breaches: MagicMock, mock_send_errors: MagicMock, mock_feature_enabled: MagicMock

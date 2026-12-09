@@ -1,0 +1,245 @@
+{
+    "id": "c00570d3-8f98-422f-89ea-430dcd2a499e",
+    "name": "Ticket triage: tag spam",
+    "description": "When a new ticket comes in, an AI model reads the first message and decides if it is spam. Spam tickets get a 'spam' tag, so you can filter them out of your list or review them in a saved view. Nothing is closed or hidden.",
+    "scope": "global",
+    "tags": ["support", "support triage", "ai"],
+    "version": 1,
+    "created_at": "2026-12-04T00:00:00Z",
+    "created_by": null,
+    "updated_at": "2026-12-04T00:00:00Z",
+    "trigger": {
+        "type": "event",
+        "filters": {
+            "source": "events",
+            "events": [
+                {
+                    "id": "$conversation_ticket_created",
+                    "name": "$conversation_ticket_created",
+                    "type": "events",
+                    "order": 0
+                }
+            ],
+            "filter_test_accounts": false
+        }
+    },
+    "trigger_masking": null,
+    "conversion": null,
+    "exit_condition": "exit_only_at_end",
+    "edges": [
+        {
+            "from": "trigger_node",
+            "to": "get_ticket",
+            "type": "continue"
+        },
+        {
+            "from": "get_ticket",
+            "to": "classify",
+            "type": "continue"
+        },
+        {
+            "from": "classify",
+            "to": "is_spam",
+            "type": "continue"
+        },
+        {
+            "from": "is_spam",
+            "to": "tag_spam",
+            "type": "branch",
+            "index": 0
+        },
+        {
+            "from": "is_spam",
+            "to": "exit_node",
+            "type": "continue"
+        },
+        {
+            "from": "tag_spam",
+            "to": "exit_node",
+            "type": "continue"
+        }
+    ],
+    "actions": [
+        {
+            "id": "trigger_node",
+            "name": "New ticket",
+            "description": "Runs when a customer opens a ticket on any channel. Add a filter on channel_source to check only email tickets.",
+            "type": "trigger",
+            "on_error": null,
+            "filters": null,
+            "config": {
+                "type": "event",
+                "filters": {
+                    "source": "events",
+                    "events": [
+                        {
+                            "id": "$conversation_ticket_created",
+                            "name": "$conversation_ticket_created",
+                            "type": "events",
+                            "order": 0
+                        }
+                    ],
+                    "filter_test_accounts": false
+                }
+            },
+            "output_variable": null
+        },
+        {
+            "id": "get_ticket",
+            "name": "Get ticket",
+            "description": "Loads the ticket with the start of the customer's first message.",
+            "type": "function",
+            "on_error": "abort",
+            "filters": null,
+            "config": {
+                "template_id": "template-posthog-get-ticket",
+                "inputs": {
+                    "ticket_id": {
+                        "value": "{event.properties.ticket_id}",
+                        "templating": "hog"
+                    },
+                    "include_first_customer_message_text": {
+                        "value": true,
+                        "templating": "hog"
+                    },
+                    "first_customer_message_max_bytes": {
+                        "value": 3000,
+                        "templating": "hog"
+                    }
+                }
+            },
+            "output_variable": {
+                "key": "ticket"
+            }
+        },
+        {
+            "id": "classify",
+            "name": "Is it spam?",
+            "description": "Change the categories to match the spam you get. If the model can't answer, the ticket is left untagged.",
+            "type": "function",
+            "on_error": "continue",
+            "filters": null,
+            "config": {
+                "template_id": "template-posthog-classify",
+                "inputs": {
+                    "model": {
+                        "value": "jev"
+                    },
+                    "question": {
+                        "value": "Is this new support ticket spam, or is it a real person asking for help?"
+                    },
+                    "context": {
+                        "value": {
+                            "subject": "{variables.ticket.email_subject}",
+                            "from": "{variables.ticket.email_from}",
+                            "channel": "{variables.ticket.channel_source}",
+                            "message": "{variables.ticket.first_customer_message_text}"
+                        },
+                        "templating": "hog"
+                    },
+                    "categories": {
+                        "value": {
+                            "spam": "Cold outreach, sales pitches, marketing, newsletters, phishing, or automated mail that is not about our product",
+                            "support": "A customer or prospect asking for help, reporting a problem, asking about their account or billing, or giving feedback"
+                        }
+                    }
+                }
+            },
+            "output_variable": [
+                {
+                    "key": "spam_category",
+                    "result_path": "category"
+                },
+                {
+                    "key": "spam_confidence",
+                    "result_path": "confidence"
+                }
+            ]
+        },
+        {
+            "id": "is_spam",
+            "name": "Spam?",
+            "description": "Tags only when the model is at least 80% confident. Raise the number to tag less, or lower it to tag more.",
+            "type": "conditional_branch",
+            "on_error": null,
+            "filters": null,
+            "config": {
+                "conditions": [
+                    {
+                        "name": "Spam",
+                        "filters": {
+                            "source": "events",
+                            "properties": [
+                                {
+                                    "key": "spam_category",
+                                    "type": "workflow_variable",
+                                    "operator": "exact",
+                                    "value": "spam"
+                                },
+                                {
+                                    "key": "spam_confidence",
+                                    "type": "workflow_variable",
+                                    "operator": "gte",
+                                    "value": 0.8
+                                }
+                            ]
+                        }
+                    }
+                ]
+            },
+            "output_variable": null
+        },
+        {
+            "id": "tag_spam",
+            "name": "Tag as spam",
+            "description": "Adds the tag and keeps the ticket's other tags.",
+            "type": "function",
+            "on_error": null,
+            "filters": null,
+            "config": {
+                "template_id": "template-posthog-update-ticket",
+                "inputs": {
+                    "ticket_id": {
+                        "value": "{event.properties.ticket_id}",
+                        "templating": "hog"
+                    },
+                    "tags": {
+                        "value": ["spam"],
+                        "templating": "hog"
+                    },
+                    "tags_mode": {
+                        "value": "add",
+                        "templating": "hog"
+                    }
+                }
+            },
+            "output_variable": null
+        },
+        {
+            "id": "exit_node",
+            "name": "Exit",
+            "description": "",
+            "type": "exit",
+            "on_error": null,
+            "filters": null,
+            "config": {
+                "reason": "Done"
+            },
+            "output_variable": null
+        }
+    ],
+    "abort_action": null,
+    "variables": [
+        {
+            "key": "spam_category",
+            "type": "string",
+            "default": ""
+        },
+        {
+            "key": "spam_confidence",
+            "type": "number",
+            "default": ""
+        }
+    ],
+    "billable_action_types": ["function"]
+}

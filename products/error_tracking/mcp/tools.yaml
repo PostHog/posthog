@@ -349,6 +349,30 @@ tools:
         title: List error tracking recommendations
         description_file: ./prompts/error-tracking-recommendations-list.md
         system_prompt_hint: Error tracking setup recommendations and how to act on each (error-tracking category)
+    error-tracking-releases-list:
+        operation: error_tracking_releases_list
+        enabled: true
+        list: true
+        title: List error tracking releases
+        description: >
+            List error tracking releases for the current PostHog project, newest first. Filter by exact release name
+            (`project`), exact `version`, or both. Multiple releases can share the same name and version. Each release
+            includes its stored metadata except for the Git remote URL.
+        response:
+            exclude:
+                - team_id
+                - metadata.git.remote_url
+    error-tracking-releases-retrieve:
+        operation: error_tracking_releases_retrieve
+        enabled: true
+        title: Get error tracking release
+        description: >
+            Get an error tracking release by UUID, including its stored metadata except for the Git remote URL. Use
+            `metadata.git` to find the commit and branch a release was built from, when available.
+        response:
+            exclude:
+                - team_id
+                - metadata.git.remote_url
     error-tracking-settings-get:
         operation: error_tracking_settings_retrieve_settings_retrieve
         enabled: true
@@ -509,7 +533,8 @@ tools:
         description: >
             List source map symbol sets for the current project. Supports pagination plus filtering by exact `ref` or
             upload `status` (`valid`, `invalid`, or `all`) and sorting with `order_by`. Each result includes
-            `has_uploaded_file` so you can tell whether the download tool will work.
+            `has_uploaded_file` so you can tell whether the download tool will work. If linked to a release, use
+            `release.id` with `error-tracking-releases-retrieve` for release details.
         response:
             include:
                 - id
@@ -518,7 +543,7 @@ tools:
                 - last_used
                 - failure_reason
                 - has_uploaded_file
-                - release
+                - release.id
     error-tracking-symbol-sets-retrieve:
         operation: error_tracking_symbol_sets_retrieve
         enabled: true
@@ -531,7 +556,8 @@ tools:
         title: Get error tracking symbol set
         description: >
             Get a source map symbol set by ID. If you only have a symbol set reference, call
-            `error-tracking-symbol-sets-list` with the exact `ref` first.
+            `error-tracking-symbol-sets-list` with the exact `ref` first. If linked to a release, use `release.id` with
+            `error-tracking-releases-retrieve` for release details.
         response:
             include:
                 - id
@@ -540,7 +566,7 @@ tools:
                 - last_used
                 - failure_reason
                 - has_uploaded_file
-                - release
+                - release.id
     error-tracking-tag-rules-create:
         operation: error_tracking_tag_rules_create
         enabled: true
@@ -552,13 +578,22 @@ tools:
             idempotent: false
         title: Create error tracking tag rule
         description: >
-            Create a tag rule for the current project. Provide a `label` and at least one event property filter in
-            `filters`. When the first event of a new issue matches the filters, the issue gets the tag. Once a day, the
-            rule also tags other issues that had a matching event in the past day, unless its filters use
-            `$exception_list`. The daily check never removes a tag, and never applies a tag that a person removed. Every
-            matching rule applies its own tag. Filters can use event properties only. The call fails with "Issue tags
-            are off for this project." when the project does not have issue tags. A project can have at most 100 tag
-            rules.
+            Create a tag rule for the current project. Provide a `label`. Set `color` to one of the named colors to
+            color the tag, or omit it to get a color picked from the label. A rule has one of two kinds, set in `kind`.
+            A `property` rule, the default, takes at least one event property filter in `filters`. When the first event
+            of a new issue matches the filters, the issue gets the tag. Once a day, the rule also tags other issues that
+            had a matching event in the past day, unless its filters use `$exception_list`. The daily check never
+            removes a tag, and never applies a tag that a person removed. Filters can use event properties only. A
+            `decision_model` rule takes a yes/no `question` and no filters. The decision model is an AI model that reads
+            the first exception of each new issue, and the issue gets the tag when its answer to the question is yes. It
+            does not check existing issues. The decision model reads the error type and message, the stack trace, the
+            error level, the page URL without query parameters, the SDK, and whether the error was handled. It does not
+            read custom properties or the person. To tag by those, use a `property` rule. Ask what caused the error. The
+            decision model is rarely confident about how an error affects a person, so those questions tag few issues.
+            Every matching rule applies its own tag. The call fails with "Issue tags are off for this project." when the
+            project does not have issue tags. A `decision_model` rule also fails when the project cannot use decision
+            model rules, or when the organization has not approved AI data processing. A project can have at most 100
+            tag rules, and at most 10 of them can be `decision_model` rules.
         feature_flag: error-tracking-issue-tags
     error-tracking-tag-rules-delete:
         operation: error_tracking_tag_rules_destroy
@@ -571,8 +606,8 @@ tools:
             idempotent: true
         title: Delete error tracking tag rule
         description: >
-            Delete a tag rule by ID. This also removes the rule's tag from every issue that has it. Confirm with the
-            user before you delete a rule.
+            Delete a tag rule of either kind by ID. This also removes the rule's tag from every issue that has it.
+            Confirm with the user before you delete a rule.
         feature_flag: error-tracking-issue-tags
     error-tracking-tag-rules-list:
         operation: error_tracking_tag_rules_list
@@ -585,9 +620,12 @@ tools:
             idempotent: true
         title: List error tracking tag rules
         description: >
-            List the tag rules of the current project, with the label, filters, key, version and disabled state of each.
-            Use a rule's `key` with `error-tracking-issues-tag-partial-update` to apply or remove its tag on one issue.
-            The call fails with "Issue tags are off for this project." when the project does not have issue tags.
+            List the tag rules of the current project, with the label, color, kind, key, version and disabled state of
+            each. A `property` rule has event property `filters`. A `decision_model` rule has a yes/no `question` that
+            the decision model, an AI model, answers about the first exception of each new issue.
+            `decision_model_rule_availability` says whether the project can create `decision_model` rules. Use a rule's
+            `key` with `error-tracking-issues-tag-partial-update` to apply or remove its tag on one issue. The call
+            fails with "Issue tags are off for this project." when the project does not have issue tags.
         feature_flag: error-tracking-issue-tags
     error-tracking-tag-rules-update:
         operation: error_tracking_tag_rules_partial_update
@@ -600,12 +638,16 @@ tools:
             idempotent: true
         title: Update error tracking tag rule
         description: >
-            Update a tag rule by ID. Include `label`, `description`, `filters`, or a combination. Omitted fields keep
-            their existing values. A new `label` shows at once on every issue that has the rule's tag. New filters apply
-            to new issues, and once a day to other issues that had a matching event in the past day. When the new
-            filters read the same event properties, issues that already have the tag keep it. When they read different
-            properties, the rule gets a new `key` and loses its existing tags, so list the rules again to get the new
-            key.
+            Update a tag rule by ID. Include `label`, `description`, `color`, `filters`, `question`, or a combination.
+            Omitted fields keep their existing values. A rule's kind cannot change. Set `color` to null for a color
+            picked from the label. A new `label` or `color` shows at once on every issue that has the rule's tag. A
+            `property` rule takes `filters` and no `question`. New filters apply to new issues, and once a day to other
+            issues that had a matching event in the past day. When the new filters read the same event properties,
+            issues that already have the tag keep it. When they read different properties, the rule gets a new `key` and
+            loses its existing tags, so list the rules again to get the new key. A `decision_model` rule takes a
+            `question` and no `filters`. A new question applies to new issues. Issues that already have the tag keep it,
+            and the rule keeps its `key`. The `question` parameter says what the decision model reads and which
+            questions work.
         feature_flag: error-tracking-issue-tags
     query-error-tracking-issue:
         operation: error_tracking_query_issue_create
@@ -621,6 +663,7 @@ tools:
         description_file: ./prompts/query-error-tracking-issue.md
         system_prompt_hint: Error issue details and impact (error-tracking category)
         ui_app: error-issue
+        hooks: signals/errorTrackingIssueReportsHooks
     query-error-tracking-issue-events:
         operation: error_tracking_query_issue_events_create
         enabled: true
@@ -635,6 +678,7 @@ tools:
         description_file: ./prompts/query-error-tracking-issue-events.md
         system_prompt_hint: Error event samples, stack traces, code variables, and session IDs (error-tracking category)
         ui_app: error-details
+        hooks: signals/errorTrackingIssueReportsHooks
     query-error-tracking-issues-list:
         operation: error_tracking_query_issues_list_create
         enabled: true

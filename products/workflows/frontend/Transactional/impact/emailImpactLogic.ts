@@ -1,10 +1,28 @@
-import { MakeLogicType, actions, afterMount, connect, kea, key, listeners, path, props, reducers, selectors } from 'kea'
+import {
+    MakeLogicType,
+    actions,
+    afterMount,
+    beforeUnmount,
+    connect,
+    kea,
+    key,
+    listeners,
+    path,
+    props,
+    propsChanged,
+    reducers,
+    selectors,
+} from 'kea'
 import { loaders } from 'kea-loaders'
 import posthog from 'posthog-js'
+
+import { lemonToast } from '@posthog/lemon-ui'
 
 import { dayjs } from 'lib/dayjs'
 import { teamLogic } from 'scenes/teamLogic'
 
+import { organizationsProjectsPartialUpdate } from '~/generated/core/api'
+import type { TeamWorkflowsConfigApi } from '~/generated/core/api.schemas'
 import { TeamPublicType, TeamType } from '~/types'
 
 import { transactionalEmailLogImpactRetrieve } from 'products/messaging/frontend/generated/api'
@@ -14,16 +32,22 @@ import {
     ImpactFunnelState,
     ImpactLift,
     ImpactStep,
+    LinkTagging,
+    SensitiveSends,
     followedSendsNote,
     impactFunnelState,
     impactLift,
     impactSteps,
+    untaggedSensitiveSendsBefore,
     untrackedSendsNote,
 } from './impactSteps'
 
 export interface EmailImpactLogicProps {
     workflowId: string
+    sensitive?: SensitiveSends
 }
+
+export type ConversionEventSource = 'event-bar' | 'funnel'
 
 export const IMPACT_DATE_RANGES = [
     { value: 1, label: 'Last 24 hours' },
@@ -41,10 +65,18 @@ export interface emailImpactLogicValues {
     funnelState: ImpactFunnelState
     impact: TransactionalEmailImpactApi | null
     impactError: string | null
+    impactFrom: string | null
     impactLoading: boolean
     lift: ImpactLift | null
+    linkTagging: LinkTagging
+    linkTrackingDisabledReason: string | null
+    linkTrackingSave: TeamWorkflowsConfigApi | null
+    linkTrackingSaveLoading: boolean
     replayEnabled: boolean
+    sensitive: SensitiveSends
+    showsLinkTrackingPrompt: boolean
     steps: ImpactStep[] | null
+    untaggedBefore: string | null
     untrackedNote: string | null
 }
 
@@ -72,11 +104,39 @@ export interface emailImpactLogicActions {
         impact: TransactionalEmailImpactApi | null
         payload?: void
     }
+    pickEvent: (
+        event: string | null,
+        source: ConversionEventSource
+    ) => {
+        event: string | null
+        source: ConversionEventSource
+    }
     setDays: (days: number) => {
         days: number
     }
     setEvent: (event: string | null) => {
         event: string | null
+    }
+    setImpactFrom: (from: string) => {
+        from: string
+    }
+    setSensitive: (sensitive: SensitiveSends) => {
+        sensitive: SensitiveSends
+    }
+    turnOnLinkTracking: () => any
+    turnOnLinkTrackingFailure: (
+        error: string,
+        errorObject?: any
+    ) => {
+        error: string
+        errorObject?: any
+    }
+    turnOnLinkTrackingSuccess: (
+        linkTrackingSave: TeamWorkflowsConfigApi,
+        payload?: any
+    ) => {
+        linkTrackingSave: TeamWorkflowsConfigApi
+        payload?: any
     }
 }
 
@@ -89,7 +149,20 @@ export interface emailImpactLogicMeta {
             impactLoading: boolean,
             impactError: string | null
         ) => ImpactFunnelState
-        steps: (impact: TransactionalEmailImpactApi | null, event: string | null) => ImpactStep[] | null
+        linkTagging: (
+            impact: TransactionalEmailImpactApi | null,
+            currentTeam: TeamPublicType | TeamType | null
+        ) => LinkTagging
+        linkTrackingDisabledReason: (currentTeam: TeamPublicType | TeamType | null) => string | null
+        steps: (
+            impact: TransactionalEmailImpactApi | null,
+            event: string | null,
+            linkTagging: LinkTagging,
+            sensitive: SensitiveSends,
+            untaggedBefore: string | null
+        ) => ImpactStep[] | null
+        untaggedBefore: (impactFrom: string | null, sensitive: SensitiveSends) => string | null
+        showsLinkTrackingPrompt: (funnelState: ImpactFunnelState, steps: ImpactStep[] | null) => boolean
         lift: (impact: TransactionalEmailImpactApi | null) => ImpactLift | null
         followedNote: (impact: TransactionalEmailImpactApi | null) => string | null
         untrackedNote: (impact: TransactionalEmailImpactApi | null) => string | null
@@ -120,6 +193,8 @@ function impactErrorMessage(error: { status?: number; detail?: string | null } |
 // its answer or closes. A newer change, or a reopened tab, waits for the running query instead of running beside it.
 const runningQueries = new Map<string, Promise<unknown>>()
 
+const mountedImpactReloads = new Map<string, () => void>()
+
 // A response that never arrives would otherwise hold the tab on its loading state until a page reload.
 // After this limit the tab runs its query beside the unanswered one.
 export const RUNNING_QUERY_WAIT_LIMIT_MS = 60_000
@@ -143,11 +218,18 @@ export const emailImpactLogic = kea<emailImpactLogicType>([
     })),
     actions({
         setEvent: (event: string | null) => ({ event }),
+        pickEvent: (event: string | null, source: ConversionEventSource) => ({ event, source }),
         setDays: (days: number) => ({ days }),
+        setSensitive: (sensitive: SensitiveSends) => ({ sensitive }),
+        setImpactFrom: (from: string) => ({ from }),
     }),
-    reducers({
+    reducers(({ props }) => ({
+        // A selector that reads props keeps its result while the store is unchanged, so a template's new
+        // sensitivity flag goes through the store.
+        sensitive: [props.sensitive ?? ('none' as SensitiveSends), { setSensitive: (_, { sensitive }) => sensitive }],
         event: [null as string | null, { persist: true }, { setEvent: (_, { event }) => event }],
         days: [30 as number, { setDays: (_, { days }) => days }],
+        impactFrom: [null as string | null, { setImpactFrom: (_, { from }) => from }],
         impactError: [
             null as string | null,
             {
@@ -156,8 +238,52 @@ export const emailImpactLogic = kea<emailImpactLogicType>([
                 loadImpactFailure: (_, { errorObject }) => impactErrorMessage(errorObject),
             },
         ],
-    }),
-    loaders(({ props, values }) => ({
+    })),
+    loaders(({ actions, props, values }) => ({
+        // Its own request rather than teamLogic's updateCurrentTeam, whose loader drops the answer of
+        // any project save still in flight when another one starts.
+        linkTrackingSave: [
+            null as TeamWorkflowsConfigApi | null,
+            {
+                turnOnLinkTracking: async () => {
+                    const team = values.currentTeam
+                    if (!team?.organization) {
+                        throw new Error('The project has not loaded yet.')
+                    }
+                    if (values.linkTrackingDisabledReason) {
+                        throw new Error(values.linkTrackingDisabledReason)
+                    }
+                    const project = await organizationsProjectsPartialUpdate(team.organization, team.id, {
+                        workflows_config: { email_workflow_run_link_tag_enabled: true },
+                    })
+                    if (project.workflows_config?.email_workflow_run_link_tag_enabled !== true) {
+                        lemonToast.error('Link tracking did not turn on. Try again.')
+                        throw new Error('The saved project still has link tracking off.')
+                    }
+                    // pinned: analytics event name - renaming breaks dashboards
+                    posthog.capture('transactional email impact link tracking turned on')
+                    // Leaving the Impact tab unmounts this logic mid-save, and its success listeners with it, so
+                    // the save hands its result to the always-mounted teamLogic and reloads the open tabs here.
+                    // Only the saved field is merged, into the team as it is when the save answers, so a workflows
+                    // setting that changed while the save was in flight keeps its newer value.
+                    const currentTeam = teamLogic.values.currentTeam
+                    if (currentTeam) {
+                        teamLogic.actions.updateCurrentTeamSuccess(
+                            {
+                                ...currentTeam,
+                                workflows_config: {
+                                    ...currentTeam.workflows_config,
+                                    email_workflow_run_link_tag_enabled: true,
+                                },
+                            },
+                            { workflows_config: { email_workflow_run_link_tag_enabled: true } }
+                        )
+                    }
+                    mountedImpactReloads.forEach((reload) => reload())
+                    return project.workflows_config
+                },
+            },
+        ],
         impact: [
             null as TransactionalEmailImpactApi | null,
             {
@@ -175,16 +301,18 @@ export const emailImpactLogic = kea<emailImpactLogicType>([
                         await settledOrTimedOut(running, waitUntil - Date.now())
                         breakpoint()
                     }
+                    const dateFrom = dayjs()
+                        .subtract(values.days * 24, 'hour')
+                        .toISOString()
                     const query = transactionalEmailLogImpactRetrieve(String(values.currentTeamId), {
                         workflow_id: props.workflowId,
                         event: values.event ?? undefined,
-                        date_from: dayjs()
-                            .subtract(values.days * 24, 'hour')
-                            .toISOString(),
+                        date_from: dateFrom,
                     })
                     runningQueries.set(props.workflowId, query)
+                    let response: TransactionalEmailImpactApi
                     try {
-                        return await query
+                        response = await query
                     } finally {
                         // A query that answers after the wait limit must not drop the entry of the one that replaced it.
                         if (runningQueries.get(props.workflowId) === query) {
@@ -192,6 +320,8 @@ export const emailImpactLogic = kea<emailImpactLogicType>([
                         }
                         breakpoint()
                     }
+                    actions.setImpactFrom(dateFrom)
+                    return response
                 },
             },
         ],
@@ -205,10 +335,44 @@ export const emailImpactLogic = kea<emailImpactLogicType>([
                 impactError: string | null
             ): ImpactFunnelState => impactFunnelState(impact, impactLoading, impactError),
         ],
+        linkTagging: [
+            (s) => [s.impact, s.currentTeam],
+            (impact: TransactionalEmailImpactApi | null, currentTeam: TeamPublicType | TeamType | null): LinkTagging =>
+                (impact?.link_tagging_enabled ??
+                currentTeam?.workflows_config?.email_workflow_run_link_tag_enabled ??
+                true)
+                    ? 'on'
+                    : 'off',
+        ],
+        linkTrackingDisabledReason: [
+            (s) => [s.currentTeam],
+            // The projects endpoint looks the id up as a project id. Only the main environment has the same id
+            // as its project, so a save from any other environment cannot find the project and fails.
+            (currentTeam: TeamPublicType | TeamType | null): string | null =>
+                currentTeam?.project_id && currentTeam.id !== currentTeam.project_id
+                    ? "Link tracking can't be turned on in this environment yet."
+                    : null,
+        ],
         steps: [
-            (s) => [s.impact, s.event],
-            (impact: TransactionalEmailImpactApi | null, event: string | null): ImpactStep[] | null =>
-                impact ? impactSteps(impact, event) : null,
+            (s) => [s.impact, s.event, s.linkTagging, s.sensitive, s.untaggedBefore],
+            (
+                impact: TransactionalEmailImpactApi | null,
+                event: string | null,
+                linkTagging: LinkTagging,
+                sensitive: SensitiveSends,
+                untaggedBefore: string | null
+            ): ImpactStep[] | null =>
+                impact ? impactSteps(impact, event, linkTagging, sensitive, untaggedBefore) : null,
+        ],
+        untaggedBefore: [
+            (s) => [s.impactFrom, s.sensitive],
+            (impactFrom: string | null, sensitive: SensitiveSends): string | null =>
+                sensitive === 'none' || impactFrom === null ? null : untaggedSensitiveSendsBefore(dayjs(impactFrom)),
+        ],
+        showsLinkTrackingPrompt: [
+            (s) => [s.funnelState, s.steps],
+            (funnelState: ImpactFunnelState, steps: ImpactStep[] | null): boolean =>
+                funnelState === 'ready' && !!steps?.some((step) => step.missingFixedByLinkTagging),
         ],
         lift: [
             (s) => [s.impact],
@@ -229,6 +393,11 @@ export const emailImpactLogic = kea<emailImpactLogicType>([
     }),
     listeners(({ actions, values }) => ({
         setEvent: () => actions.loadImpact(),
+        pickEvent: ({ event, source }) => {
+            // pinned: analytics event name - renaming breaks dashboards
+            posthog.capture('transactional email impact event picked', { source, cleared: !event })
+            actions.setEvent(event)
+        },
         setDays: () => actions.loadImpact(),
         loadCurrentTeamSuccess: () => {
             if (!values.impact && !values.impactLoading) {
@@ -242,9 +411,22 @@ export const emailImpactLogic = kea<emailImpactLogicType>([
                     has_event: !!values.event,
                     days: values.days,
                     has_untracked_sends: impact.untracked > 0,
+                    shows_link_tracking_prompt: values.showsLinkTrackingPrompt,
+                    has_clicks_untracked_sends: (impact.clicks_untracked ?? 0) > 0,
                 })
             }
         },
     })),
-    afterMount(({ actions }) => actions.loadImpact()),
+    propsChanged(({ actions, props }, oldProps) => {
+        if ((props.sensitive ?? 'none') !== (oldProps.sensitive ?? 'none')) {
+            actions.setSensitive(props.sensitive ?? 'none')
+        }
+    }),
+    afterMount(({ actions, props }) => {
+        mountedImpactReloads.set(props.workflowId, actions.loadImpact)
+        actions.loadImpact()
+    }),
+    beforeUnmount(({ props }) => {
+        mountedImpactReloads.delete(props.workflowId)
+    }),
 ])

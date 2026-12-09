@@ -39,6 +39,9 @@ def apply_quarantine_markers(items: list[pytest.Item], path: Path | None = None)
                 continue
             reason = f"quarantined until {entry.expires.isoformat()}: {entry.reason} ({entry.issue or entry.owner})"
             item.add_marker(pytest.mark.quarantine)
+            # .github/scripts/report_test_timings.py reads this JUnit property to tell a
+            # quarantined failure from a deliberate xfail.
+            item.user_properties.append(("posthog.quarantined", "true"))
             if entry.mode == "skip":
                 item.add_marker(pytest.mark.skip(reason=reason))
             else:

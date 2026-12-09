@@ -21,6 +21,7 @@ import {
 } from '../_tests/fixtures'
 import { DESTINATION_PLUGINS_BY_ID } from '../legacy-plugins'
 import { LegacyPluginExecutorService } from '../services/legacy-plugin-executor.service'
+import { OrganizationAdmission } from '../services/organization-admission'
 import { HogFunctionInvocationGlobals } from '../types'
 import { CdpLegacyEventsConsumer, LightweightPluginConfig } from './cdp-legacy-event.consumer'
 
@@ -702,6 +703,25 @@ describe('CdpLegacyEventsConsumer', () => {
             }
         )
 
+        it('sends no webhook for a team of a deactivated organization', async () => {
+            const admission = new OrganizationAdmission('enforce', hub.postgres, 1_000)
+            consumer.organizationAdmission = admission
+            await hub.postgres.query(
+                PostgresUse.COMMON_WRITE,
+                'UPDATE posthog_organization SET is_active = false WHERE id = $1',
+                [team.organization_id],
+                'setOrganizationActive'
+            )
+            await admission.refreshSnapshot()
+            const sendWebhooks = jest.spyOn(consumer['legacyWebhookService'], 'processEvents')
+            const handleBatch = (consumer['kafkaConsumer'].connect as jest.Mock).mock.calls[0][0]
+
+            const { backgroundTask } = await handleBatch([createKafkaMessage(createIncomingEvent(team.id, {}))])
+            await backgroundTask
+
+            expect(sendWebhooks).toHaveBeenCalledWith([])
+        })
+
         it.each([
             {
                 name: 'a message that is not JSON',
@@ -733,6 +753,80 @@ describe('CdpLegacyEventsConsumer', () => {
             expect(runPlugins).toHaveBeenCalledWith([
                 expect.objectContaining({ project: expect.objectContaining({ id: team.id }) }),
             ])
+        })
+    })
+
+    describe('events the team id header lets the consumer skip', () => {
+        let otherTeam: Team
+        let handleBatch: (messages: Message[]) => Promise<{ backgroundTask: Promise<unknown> }>
+
+        const startWithSwitches = async (on: boolean): Promise<void> => {
+            hub.CDP_LEGACY_EVENT_CONSUMER_PLUGINS_SKIP_BY_TEAM_HEADER = on
+            hub.CDP_LEGACY_EVENT_CONSUMER_WEBHOOKS_SKIP_BY_TEAM_HEADER = on
+            consumer = new CdpLegacyEventsConsumer(hub, createCdpConsumerDeps(hub))
+            await consumer.start()
+            handleBatch = (consumer['kafkaConsumer'].connect as jest.Mock).mock.calls.at(-1)[0]
+        }
+
+        beforeEach(async () => {
+            otherTeam = (await createTestTeamFixture(hub.postgres)).team
+        })
+
+        afterEach(async () => {
+            await consumer.stop()
+        })
+
+        it.each([
+            { switches: 'on', pluginRuns: false },
+            { switches: 'off', pluginRuns: true },
+        ])('trusts the header over the body only with the switches $switches', async ({ switches, pluginRuns }) => {
+            await startWithSwitches(switches === 'on')
+            // The header names a team without a plugin, the body names the team with one.
+            const mismatched = createKafkaMessage(createIncomingEvent(team.id, {}), {
+                headers: [{ team_id: String(otherTeam.id) }],
+            })
+
+            const { backgroundTask } = await handleBatch([mismatched])
+            await backgroundTask
+
+            expect(mockFetch.mock.calls.length > 0).toBe(pluginRuns)
+        })
+
+        it('leaves the body unread when the header names a team with no legacy plugin and no webhook', async () => {
+            await startWithSwitches(true)
+            register.getSingleMetric('cdp_function_parse_error')?.reset()
+            // Reading this body would count a parse error, so none counted means neither side read it.
+            const unreadable = {
+                ...createKafkaMessage({}, { headers: [{ team_id: String(otherTeam.id) }] }),
+                value: Buffer.from('{'),
+            }
+
+            const { backgroundTask } = await handleBatch([
+                unreadable,
+                createKafkaMessage(createIncomingEvent(team.id, {}), { headers: [{ team_id: String(team.id) }] }),
+            ])
+            await backgroundTask
+
+            const parseErrors = (await register.getMetricsAsJSON()).find((m) => m.name === 'cdp_function_parse_error')
+            expect(parseErrors?.values ?? []).toEqual([])
+            expect(mockFetch).toHaveBeenCalled()
+        })
+
+        it("does not run the header team's plugins on an event whose body names another team", async () => {
+            await startWithSwitches(true)
+            register.getSingleMetric('cdp_events_team_id_header_mismatch')?.reset()
+            const mismatched = createKafkaMessage(createIncomingEvent(otherTeam.id, {}), {
+                headers: [{ team_id: String(team.id) }],
+            })
+
+            const { backgroundTask } = await handleBatch([mismatched])
+            await backgroundTask
+
+            expect(mockFetch).not.toHaveBeenCalled()
+            const mismatches = (await register.getMetricsAsJSON()).find(
+                (m) => m.name === 'cdp_events_team_id_header_mismatch'
+            )
+            expect(mismatches?.values).toEqual([expect.objectContaining({ value: 1 })])
         })
     })
 

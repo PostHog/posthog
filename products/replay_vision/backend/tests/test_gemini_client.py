@@ -14,17 +14,20 @@ from google.genai import (
     errors as genai_errors,
     types,
 )
+from pydantic import BaseModel
 
 from posthog.llm.gateway_client import AIGatewayHostError
 
 from products.replay_vision.backend.gemini_client import (
     GatewayNotConfiguredError,
     ReplayGemini,
+    StructuredOutputError,
     _AsyncGatewayModels,
     _with_headers,
     assemble_stream,
     gemini_files_client,
     gemini_text_models,
+    parse_json_output,
     replay_gemini_client,
 )
 from products.replay_vision.backend.temporal import pii_check
@@ -240,6 +243,39 @@ def _chunk(*parts: types.Part, finish: types.FinishReason | None = None) -> type
     return types.GenerateContentResponse(
         candidates=[types.Candidate(content=types.Content(role="model", parts=list(parts)), finish_reason=finish)]
     )
+
+
+class _Answer(BaseModel):
+    verdict: str
+
+
+def _answer(text: str | None, finish_reason: types.FinishReason) -> types.GenerateContentResponse:
+    parts = [types.Part(text=text)] if text is not None else []
+    content = types.Content(role="model", parts=parts)
+    return types.GenerateContentResponse(candidates=[types.Candidate(content=content, finish_reason=finish_reason)])
+
+
+@pytest.mark.parametrize(
+    "text, finish_reason, expected",
+    [
+        pytest.param('{"verdict": "yes"}', types.FinishReason.STOP, "yes", id="complete"),
+        pytest.param('{"verdict": "yes"}', types.FinishReason.MAX_TOKENS, "yes", id="complete_at_the_cap"),
+        pytest.param('{"verdict": "ye', types.FinishReason.MAX_TOKENS, "output_truncated", id="cut_off"),
+        pytest.param(None, types.FinishReason.MAX_TOKENS, "output_truncated", id="cap_spent_before_any_text"),
+        pytest.param(None, types.FinishReason.STOP, "empty_response", id="empty"),
+        pytest.param('{"verdict": 3}', types.FinishReason.STOP, "invalid_response", id="wrong_shape"),
+    ],
+)
+def test_parse_json_output_names_why_an_answer_is_unusable(
+    text: str | None, finish_reason: types.FinishReason, expected: str
+) -> None:
+    response = _answer(text, finish_reason)
+    if expected == "yes":
+        assert parse_json_output(response, _Answer).verdict == expected
+        return
+    with pytest.raises(StructuredOutputError) as caught:
+        parse_json_output(response, _Answer)
+    assert caught.value.reason == expected
 
 
 class TestAssembleStream:

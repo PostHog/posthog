@@ -1,4 +1,5 @@
 from dataclasses import dataclass, field
+from datetime import timedelta
 from typing import Literal
 
 from products.warehouse_sources.sources.sdk import DependentEndpointConfig, IncrementalField, IncrementalFieldType
@@ -19,6 +20,13 @@ COST_REPORT_STEP_SECONDS = 3600
 # daily step keeps each row's nested array to ~30 entries over the default window.
 WORKLOAD_REPORT_STEP_SECONDS = 86400
 
+# CAST AI keeps audit events for 90 days, so this window reads every event the API still serves.
+AUDIT_EVENTS_RETENTION_DAYS = 90
+
+# An event can be recorded after it occurred, so an incremental read starts this far before the
+# watermark. The merge on eventId drops the events read twice.
+AUDIT_EVENTS_INCREMENTAL_LOOKBACK = timedelta(hours=1)
+
 TIMESTAMP_INCREMENTAL: IncrementalField = {
     "label": "timestamp",
     "type": IncrementalFieldType.DateTime,
@@ -26,10 +34,24 @@ TIMESTAMP_INCREMENTAL: IncrementalField = {
     "field_type": IncrementalFieldType.DateTime,
 }
 
+DAY_INCREMENTAL: IncrementalField = {
+    "label": "day",
+    "type": IncrementalFieldType.Date,
+    "field": "day",
+    "field_type": IncrementalFieldType.Date,
+}
+
 CREATED_AT_INCREMENTAL: IncrementalField = {
     "label": "createdAt",
     "type": IncrementalFieldType.DateTime,
     "field": "createdAt",
+    "field_type": IncrementalFieldType.DateTime,
+}
+
+OCCURRED_AT_INCREMENTAL: IncrementalField = {
+    "label": "occurredAt",
+    "type": IncrementalFieldType.DateTime,
+    "field": "occurredAt",
     "field_type": IncrementalFieldType.DateTime,
 }
 
@@ -53,6 +75,12 @@ class CastAiEndpointConfig:
     step_seconds: int | None = None
     # Workload reports page with `page.cursor` and return the next cursor as `nextCursor`.
     cursor_paginated: bool = False
+    data_selector: str = "items"
+    # Billing endpoints take whole days (YYYY-MM-DD) for the window; cost reports take RFC 3339.
+    window_format: Literal["datetime", "date"] = "datetime"
+    default_lookback_days: int = DEFAULT_LOOKBACK_DAYS
+    # Only for top-level windowed endpoints; the fan-out reports take the watermark as it is.
+    incremental_lookback: timedelta | None = None
 
 
 def _cluster_fanout() -> DependentEndpointConfig:
@@ -62,6 +90,15 @@ def _cluster_fanout() -> DependentEndpointConfig:
         resolve_field="id",
         include_from_parent=["id"],
         parent_field_renames={"id": "cluster_id"},
+    )
+
+
+def _platform_feature_fanout() -> DependentEndpointConfig:
+    return DependentEndpointConfig(
+        parent_name="platform_usage_features",
+        resolve_param="feature",
+        resolve_field="feature",
+        include_from_parent=[],
     )
 
 
@@ -139,6 +176,76 @@ CASTAI_ENDPOINTS: dict[str, CastAiEndpointConfig] = {
         window_params=("startTime", "endTime"),
         step_seconds=WORKLOAD_REPORT_STEP_SECONDS,
         cursor_paginated=True,
+    ),
+    "cluster_nodes": CastAiEndpointConfig(
+        name="cluster_nodes",
+        path="/v1/kubernetes/external-clusters/{clusterId}/nodes",
+        partition_key="createdAt",
+        primary_key=["cluster_id", "id"],
+        fanout=_cluster_fanout(),
+        cursor_paginated=True,
+    ),
+    "cluster_resource_usage": CastAiEndpointConfig(
+        name="cluster_resource_usage",
+        path="/v1/cost-reports/clusters/{clusterId}/resource-usage",
+        incremental_fields=[TIMESTAMP_INCREMENTAL],
+        default_incremental_field="timestamp",
+        partition_key="timestamp",
+        primary_key=["cluster_id", "timestamp"],
+        fanout=_cluster_fanout(),
+        window_params=("startTime", "endTime"),
+        step_seconds=COST_REPORT_STEP_SECONDS,
+    ),
+    # The response holds one series per event type; each bucket in a series becomes a row.
+    "workload_event_metrics": CastAiEndpointConfig(
+        name="workload_event_metrics",
+        path="/v1/cost-reports/clusters/{clusterId}/workload-event-metrics",
+        incremental_fields=[TIMESTAMP_INCREMENTAL],
+        default_incremental_field="timestamp",
+        partition_key="timestamp",
+        primary_key=["cluster_id", "eventType", "timestamp"],
+        fanout=_cluster_fanout(),
+        window_params=("startTime", "endTime"),
+        step_seconds=COST_REPORT_STEP_SECONDS,
+        data_selector="series",
+    ),
+    # The detail endpoint takes one feature per request, so it fans out over the features in the
+    # usage report. Each entity's daily usage becomes a row.
+    "platform_usage_details": CastAiEndpointConfig(
+        name="platform_usage_details",
+        path="/v1/billing/platform-usage-detail?feature={feature}",
+        incremental_fields=[DAY_INCREMENTAL],
+        default_incremental_field="day",
+        partition_key="day",
+        primary_key=["feature", "entityType", "entityId", "day"],
+        fanout=_platform_feature_fanout(),
+        window_params=("period.from", "period.to"),
+        window_format="date",
+        data_selector="detail",
+    ),
+    # Organization-wide audit trail. The API has no documented sort field, so the rows have no
+    # known order.
+    "audit_events": CastAiEndpointConfig(
+        name="audit_events",
+        path="/v2/audit/events",
+        incremental_fields=[OCCURRED_AT_INCREMENTAL],
+        default_incremental_field="occurredAt",
+        partition_key="occurredAt",
+        primary_key="eventId",
+        window_params=("fromDate", "toDate"),
+        cursor_paginated=True,
+        data_selector="events",
+        default_lookback_days=AUDIT_EVENTS_RETENTION_DAYS,
+        incremental_lookback=AUDIT_EVENTS_INCREMENTAL_LOOKBACK,
+    ),
+}
+
+# Fan-out parents that are not tables of their own.
+CASTAI_FANOUT_PARENTS: dict[str, CastAiEndpointConfig] = {
+    "platform_usage_features": CastAiEndpointConfig(
+        name="platform_usage_features",
+        path="/v1/billing/platform-usage-report",
+        data_selector="features",
     ),
 }
 

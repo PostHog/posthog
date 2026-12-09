@@ -58,6 +58,10 @@ import { isFileUploadSource } from 'products/data_warehouse/frontend/shared/file
 import { destinationLookupLogic } from 'products/data_warehouse/frontend/shared/logics/destinationLookupLogic'
 import { sourceManagementLogic } from 'products/data_warehouse/frontend/shared/logics/sourceManagementLogic'
 import {
+    confirmResyncHistoryLimit,
+    resyncHistoryLimitNote,
+} from 'products/data_warehouse/frontend/shared/resyncHistoryLimit'
+import {
     IncrementalSyncBlockedMessageMap,
     SYNC_FREQUENCY_ORDER,
     StatusTagSetting,
@@ -75,7 +79,12 @@ import { AddTableModal } from './AddTableModal'
 import { DirectQuerySchemasTab } from './DirectQuerySchemasTab'
 import { replaceFileDisabledReason, replaceFileLogic, replaceFileTarget } from './replaceFileLogic'
 import { ReplaceFileModal } from './ReplaceFileModal'
-import { BulkSyncMethod, bulkSyncMethodDisabledReason, sourceSettingsLogic } from './sourceSettingsLogic'
+import {
+    BulkSyncMethod,
+    bulkSyncMethodDisabledReason,
+    bulkSyncMethodOptions,
+    sourceSettingsLogic,
+} from './sourceSettingsLogic'
 
 const frequencyRank = (frequency: DataWarehouseSyncInterval | null | undefined): number =>
     frequency ? SYNC_FREQUENCY_ORDER.indexOf(frequency) : -1
@@ -788,7 +797,8 @@ function ManagedSchemaTable({
                             <div className="flex flex-col">
                                 {lastSynced}
                                 <span className="text-xs text-muted">
-                                    Checked <TZLabel time={lastChecked} />, no new rows
+                                    {/* TZLabel's align-middle drops the time below the rest of the line */}
+                                    Checked <TZLabel time={lastChecked} className="align-baseline" />, no new rows
                                 </span>
                             </div>
                         )
@@ -973,6 +983,13 @@ function ManagedSchemaTable({
     )
 }
 
+const BULK_SYNC_METHOD_DESCRIPTIONS: Record<BulkSyncMethod, string> = {
+    full_refresh:
+        'Every sync re-reads the whole table, and every row counts towards your bill. Best for tables that are small, or that have no unique primary key to sync incrementally on.',
+    append: 'New rows are added without matching them against what is already synced. Rows that change in the source arrive again as duplicates, so this suits tables that are only ever inserted into.',
+    xmin: "Each sync reads the rows inserted or changed since the last sync, from Postgres' xmin system column, so no incremental field is needed. Deleted rows are not removed. Tables that already synced are deleted and resynced from scratch. Tables that can't use xmin, such as views, keep their current sync method.",
+}
+
 function SchemaBulkActions({
     schemas,
     clearSelection,
@@ -991,7 +1008,7 @@ function SchemaBulkActions({
         pausePolling,
         resumePolling,
     } = useActions(sourceSettingsLogic)
-    const { bulkEnableLoading } = useValues(sourceSettingsLogic)
+    const { bulkEnableLoading, sourceFieldConfig } = useValues(sourceSettingsLogic)
 
     // Wrap every action so the selection clears once it's been kicked off.
     const run = (action: () => void): void => {
@@ -1038,10 +1055,7 @@ function SchemaBulkActions({
     const onSetSyncMethod = (syncType: BulkSyncMethod): void => {
         LemonDialog.open({
             title: `Set ${pluralize(count, 'table', 'tables')} to ${SyncTypeLabelMap[syncType]}?`,
-            description:
-                syncType === 'full_refresh'
-                    ? 'Every sync re-reads the whole table, and every row counts towards your bill. Best for tables that are small, or that have no unique primary key to sync incrementally on.'
-                    : 'New rows are added without matching them against what is already synced. Rows that change in the source arrive again as duplicates, so this suits tables that are only ever inserted into.',
+            description: BULK_SYNC_METHOD_DESCRIPTIONS[syncType],
             primaryButton: {
                 children: 'Set sync method',
                 type: 'primary',
@@ -1089,18 +1103,11 @@ function SchemaBulkActions({
                 </LemonButton>
             </LemonMenu>
             <LemonMenu
-                items={[
-                    {
-                        label: SyncTypeLabelMap.full_refresh,
-                        disabledReason: bulkSyncMethodDisabledReason(selected, 'full_refresh'),
-                        onClick: () => onSetSyncMethod('full_refresh'),
-                    },
-                    {
-                        label: SyncTypeLabelMap.append,
-                        disabledReason: bulkSyncMethodDisabledReason(selected, 'append'),
-                        onClick: () => onSetSyncMethod('append'),
-                    },
-                ]}
+                items={bulkSyncMethodOptions(!!sourceFieldConfig?.supportsXmin).map((syncType) => ({
+                    label: SyncTypeLabelMap[syncType],
+                    disabledReason: bulkSyncMethodDisabledReason(selected, syncType),
+                    onClick: () => onSetSyncMethod(syncType),
+                }))}
             >
                 <LemonButton type="secondary" size="small">
                     Set sync method
@@ -1126,8 +1133,12 @@ function SchemaBulkActions({
                             onClick={() =>
                                 LemonDialog.open({
                                     title: `Delete tables and resync ${pluralize(count, 'schema', 'schemas')}?`,
-                                    description:
+                                    description: [
                                         'Existing data for the selected tables is deleted and re-imported from scratch. Only recommended if there is a data-quality issue with previously imported data.',
+                                        resyncHistoryLimitNote(selected),
+                                    ]
+                                        .filter(Boolean)
+                                        .join(' '),
                                     primaryButton: {
                                         children: 'Delete and resync',
                                         status: 'danger',
@@ -1302,7 +1313,7 @@ export function SchemaRowMore({
                                 size="xsmall"
                                 fullWidth
                                 status="danger"
-                                onClick={() => resyncSchema(schema)}
+                                onClick={() => confirmResyncHistoryLimit(schema, () => resyncSchema(schema))}
                             >
                                 Delete table and resync
                             </LemonButton>

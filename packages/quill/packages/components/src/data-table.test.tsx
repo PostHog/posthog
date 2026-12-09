@@ -40,12 +40,15 @@ describe('DataTable', () => {
 
     it('activates a row from non-interactive content', () => {
         const onRowClick = jest.fn()
+        const onRowAuxClick = jest.fn()
         const columns: ColumnDef<TestRow>[] = [{ accessorKey: 'name', header: 'Name' }]
-        render(<DataTable columns={columns} data={data} onRowClick={onRowClick} />)
+        render(<DataTable columns={columns} data={data} onRowClick={onRowClick} onRowAuxClick={onRowAuxClick} />)
 
-        fireEvent.click(screen.getByText('Ada'))
+        fireEvent.click(screen.getByText('Ada'), { metaKey: true })
+        fireEvent(screen.getByText('Ada'), new MouseEvent('auxclick', { bubbles: true, button: 1 }))
 
-        expect(onRowClick).toHaveBeenCalledWith(data[0])
+        expect(onRowClick).toHaveBeenCalledWith(data[0], expect.objectContaining({ metaKey: true }))
+        expect(onRowAuxClick).toHaveBeenCalledWith(data[0], expect.objectContaining({ button: 1 }))
     })
 
     it('shows a selection made from a cell on the row', () => {
@@ -64,6 +67,22 @@ describe('DataTable', () => {
 
         expect(container.querySelector('tbody tr')!.getAttribute('data-state')).toBe('selected')
         expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(true)
+    })
+
+    it('keeps a controlled selection on its record when the rows change order', () => {
+        const props = {
+            columns: [{ accessorKey: 'name', header: 'Name' }] as ColumnDef<TestRow>[],
+            selectable: true,
+            rowSelection: { Ada: true },
+            getRowId: (row: TestRow) => row.name,
+            rowSelectionLabel: (row: TestRow) => `Select ${row.name}`,
+        }
+        const { container, rerender } = render(<DataTable {...props} data={[{ name: 'Ada' }, { name: 'Grace' }]} />)
+        rerender(<DataTable {...props} data={[{ name: 'Grace' }, { name: 'Ada' }]} />)
+
+        const states = Array.from(container.querySelectorAll('tbody tr')).map((row) => row.getAttribute('data-state'))
+
+        expect(states).toEqual([null, 'selected'])
     })
 
     it.each([
@@ -157,6 +176,28 @@ describe('DataTable', () => {
         fireEvent.click(screen.getByLabelText('Go to page 2'))
 
         expect(onPageChange).toHaveBeenCalledWith(1, 2)
+    })
+
+    it('shows every row once a mounted table drops its page size', () => {
+        const columns: ColumnDef<TestRow>[] = [{ accessorKey: 'name', header: 'Name' }]
+        const rows = (count: number): TestRow[] => Array.from({ length: count }, (_, i) => ({ name: `Row ${i}` }))
+        const { container, rerender } = render(<DataTable columns={columns} data={rows(30)} pageSize={25} />)
+
+        rerender(<DataTable columns={columns} data={rows(20)} />)
+
+        expect(container.querySelectorAll('tbody tr')).toHaveLength(20)
+    })
+
+    it.each([
+        ['every row fits on one page', 3, 3, undefined, false],
+        ['the rows need a second page', 4, 3, undefined, true],
+        ['every row fits, but a smaller page size is on offer', 4, 10, [2, 10], true],
+    ])('shows the pager only when it is needed: %s', (_name, rowCount, pageSize, pageSizeOptions, pagerShown) => {
+        const columns: ColumnDef<TestRow>[] = [{ accessorKey: 'name', header: 'Name' }]
+        const rows = Array.from({ length: rowCount }, (_, i) => ({ name: `Row ${i}` }))
+        render(<DataTable columns={columns} data={rows} pageSize={pageSize} pageSizeOptions={pageSizeOptions} />)
+
+        expect(screen.queryByLabelText('Go to page 1') !== null).toBe(pagerShown)
     })
 
     describe('resizable columns', () => {

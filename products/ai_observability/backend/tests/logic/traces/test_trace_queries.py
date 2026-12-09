@@ -24,6 +24,7 @@ from products.ai_observability.backend.logic.traces.events_fallback import (
 )
 from products.ai_observability.backend.logic.traces.person import person_label
 from products.ai_observability.backend.logic.traces.trace_queries import (
+    DistributedIdRow,
     GitStampRow,
     LoadedTrace,
     PageTraceRows,
@@ -33,6 +34,7 @@ from products.ai_observability.backend.logic.traces.trace_queries import (
     load_people,
     load_trace,
     load_trace_distinct_ids,
+    load_trace_distributed_id_rows,
     load_trace_feedback_rows,
     load_trace_git_rows,
     load_trace_node,
@@ -100,7 +102,7 @@ class TraceEventsMixin:
 
     def _list_row_events(self) -> list[dict[str, object]]:
         generation_properties: dict[str, object] = {
-            "$ai_tools_called": "search, fetch",
+            "$ai_tools_called": 'search, \tfetch, say_"hi"',
             "$ai_error": {"message": "boom"},
             "$ai_is_error": True,
             "ai_support_impersonated": True,
@@ -116,7 +118,7 @@ class TraceEventsMixin:
         generation, span = by_uuid[GENERATION], by_uuid[SPAN]
 
         assert (generation.tools_called, generation.error_text, generation.is_support) == (
-            ("search", "fetch"),
+            ("search", "\tfetch", 'say_"hi"'),
             '{"message": "boom"}',
             True,
         )
@@ -421,6 +423,78 @@ class TestLoadTraceGitRows(TraceEventsMixin, ClickhouseTestMixin, BaseTest):
             rows = load_trace_git_rows(self.team, None, "trace-1", T0)
 
         assert rows == (GitStampRow(uuid=NODE, timestamp=T0, git_branch="feat/one", git_repo="acme/app"),)
+
+
+class TestLoadTraceDistributedIdRows(TraceEventsMixin, ClickhouseTestMixin, BaseTest):
+    OTEL_TRACE_ID = "4bf92f3577b34da6a3ce929d0e0e4736"
+    OTEL_SPAN_ID = "00f067aa0ba902b7"
+
+    def test_reads_distributed_ids_only_from_events_that_carry_one(self) -> None:
+        carrying = "00000000-0000-0000-0000-000000000001"
+        bulk_create_ai_events(
+            [
+                self._event(carrying, properties={"$trace_id": self.OTEL_TRACE_ID, "$span_id": self.OTEL_SPAN_ID}),
+                self._event("00000000-0000-0000-0000-000000000002"),
+                self._event(
+                    "00000000-0000-0000-0000-000000000003",
+                    trace_id="other",
+                    properties={"$trace_id": "a" * 32, "$span_id": "b" * 16},
+                ),
+            ]
+        )
+
+        assert load_trace_distributed_id_rows(self.team, None, "trace-1", T0) == (
+            DistributedIdRow(
+                uuid=carrying,
+                event="$ai_span",
+                timestamp=T0,
+                otel_trace_id=self.OTEL_TRACE_ID,
+                otel_span_id=self.OTEL_SPAN_ID,
+            ),
+        )
+
+    def test_reads_distributed_ids_only_from_the_events_the_trace_loads(self) -> None:
+        bulk_create_ai_events(
+            [
+                self._event(NODE, properties={"$trace_id": self.OTEL_TRACE_ID}),
+                self._event("00000000-0000-0000-0000-000000000002", timestamp=T0 + timedelta(seconds=1)),
+                self._event(
+                    "00000000-0000-0000-0000-000000000003",
+                    timestamp=T0 + timedelta(seconds=2),
+                    properties={"$trace_id": "c" * 32},
+                ),
+            ]
+        )
+
+        with patch.object(trace_queries, "MAX_TRACE_EVENTS", 2):
+            rows = load_trace_distributed_id_rows(self.team, None, "trace-1", T0)
+
+        assert [row.uuid for row in rows] == [NODE]
+
+    def test_reads_no_distributed_ids_without_a_hint_for_an_old_trace(self) -> None:
+        bulk_create_events([self._event(NODE, properties={"$trace_id": self.OTEL_TRACE_ID})])
+
+        assert load_trace_distributed_id_rows(self.team, None, "trace-1", None) == ()
+
+    def test_an_unlinked_trace_in_ai_events_does_not_fall_back_to_events(self) -> None:
+        bulk_create_ai_events([self._event(NODE)])
+        bulk_create_events([self._event(NODE, properties={"$trace_id": self.OTEL_TRACE_ID})])
+
+        assert load_trace_distributed_id_rows(self.team, None, "trace-1", T0) == ()
+
+    def test_reads_every_linked_event_past_hogqls_default_row_cap(self) -> None:
+        bulk_create_ai_events(
+            [
+                self._event(
+                    f"00000000-0000-0000-0000-{index:012d}",
+                    timestamp=T0 + timedelta(milliseconds=index),
+                    properties={"$trace_id": self.OTEL_TRACE_ID},
+                )
+                for index in range(1, 102)
+            ]
+        )
+
+        assert len(load_trace_distributed_id_rows(self.team, None, "trace-1", T0)) == 101
 
 
 class TestEventsFallback(TraceEventsMixin, ClickhouseTestMixin, BaseTest):

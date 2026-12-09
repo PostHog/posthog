@@ -125,7 +125,7 @@ def test_rewritten_url_verifies_certificate_and_hostname_in_every_client() -> No
     assert url is not None
 
     redis_kwargs = redis.Redis.from_url(url).connection_pool.connection_kwargs
-    backend = RedisBackend(url=url, app=Celery())
+    backend = RedisBackend(url=url, app=Celery(set_as_current=False))
 
     assert (redis_kwargs["ssl_cert_reqs"], redis_kwargs["ssl_check_hostname"]) == ("required", True)
     assert Connection(url).ssl == {"ssl_cert_reqs": ssl.CERT_REQUIRED, "ssl_check_hostname": True}

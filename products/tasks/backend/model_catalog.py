@@ -5,7 +5,9 @@ which runtime adapter, model, and reasoning effort it uses, the model each adapt
 back to when a run pins none, and what each model costs relative to the rest. Every
 surface that offers or validates a selection derives from here:
 
-- the backend, through ``products.tasks.backend.temporal.process_task.utils``;
+- the backend, for which models a product offers, the default models and the slider rungs. It reads a
+  model's adapter, name, reasoning efforts and cost from the AI gateway listing instead, through
+  ``products.tasks.backend.logic.services.model_catalogue``;
 - the web composer and settings, through ``products/tasks/frontend/modelCatalog.generated.ts``;
 - the desktop app and its agent, through ``@posthog/agent-contracts/model-catalog``.
 
@@ -21,6 +23,7 @@ import and the Celery and settings machinery behind it.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 CLAUDE = "claude"
@@ -37,6 +40,11 @@ OPENAI = "openai"
 PROVIDER_BY_RUNTIME_ADAPTER: dict[str, str] = {
     CLAUDE: ANTHROPIC,
     CODEX: OPENAI,
+}
+
+API_SHAPE_BY_RUNTIME_ADAPTER: dict[str, str] = {
+    CLAUDE: "anthropic-messages",
+    CODEX: "openai-responses",
 }
 
 LOW = "low"
@@ -159,8 +167,7 @@ class CatalogModel:
 
 # Rates a model family lists at. Sources, checked 2026-09-17: Anthropic and OpenAI publish
 # theirs; the models PostHog serves through Cloudflare, Baseten and Modal are quoted at what
-# the gateway bills, pinned in
-# `services/llm-gateway/src/llm_gateway/rate_limiting/model_cost_overrides.py`.
+# the AI gateway (PostHog/ai-gateway) bills.
 _GLM_COST = ModelCost(1.4, 4.4)
 _GLM_FLASH_COST = ModelCost(0.15, 0.5)
 _KIMI_COST = ModelCost(3, 15)
@@ -173,6 +180,9 @@ _OPUS_5_5_COST = ModelCost(4, 20)
 _FABLE_COST = ModelCost(10, 50)
 _FABLE_5_2_COST = ModelCost(8, 40)
 _SONNET_COST = ModelCost(2, 10)
+_HAIKU_5_5_COST = ModelCost(
+    0.1, 0.5, long_context=LongContextCost(above_input_tokens=100_000, input_per_mtok=0.5, output_per_mtok=2.5)
+)
 _SONNET_4_COST = ModelCost(3, 15)
 _GPT_PRO_COST = ModelCost(5, 30)
 _GPT_MID_COST = ModelCost(2.5, 15)
@@ -302,6 +312,7 @@ MODELS: tuple[CatalogModel, ...] = (
     CatalogModel(
         "claude-sonnet-5", CLAUDE, _EXTENDED, cost=_SONNET_COST, supports_1m_context=True, context_window=1_000_000
     ),
+    CatalogModel("claude-haiku-5-5", CLAUDE, _STANDARD, cost=_HAIKU_5_5_COST, context_window=1_000_000),
     CatalogModel(
         "claude-sonnet-4-6",
         CLAUDE,
@@ -386,10 +397,10 @@ CAPABILITY_LADDER_BY_RUNTIME_ADAPTER: dict[str, tuple[CapabilityNotch, ...]] = {
     ),
     CODEX: (
         CapabilityNotch("gpt-6-luna", LOW),
-        CapabilityNotch("gpt-6-sol", LOW),
-        CapabilityNotch("gpt-6-sol", MEDIUM),
-        CapabilityNotch("gpt-6-sol", HIGH),
-        CapabilityNotch("gpt-6-sol", XHIGH),
+        CapabilityNotch("gpt-6.2-sol", LOW),
+        CapabilityNotch("gpt-6.2-sol", MEDIUM),
+        CapabilityNotch("gpt-6.2-sol", HIGH),
+        CapabilityNotch("gpt-6.2-sol", XHIGH),
         CapabilityNotch("gpt-6-astra", MAX),
     ),
 }
@@ -425,6 +436,11 @@ def runtime_adapter_for_model(model_id: str | None) -> str | None:
     return model.runtime_adapter if model else None
 
 
+def runtime_adapter_for_api_shapes(api_shapes: Iterable[str]) -> str | None:
+    served = set(api_shapes)
+    return next((adapter for adapter, shape in API_SHAPE_BY_RUNTIME_ADAPTER.items() if shape in served), None)
+
+
 def serves_model(runtime_adapter: str, model_id: str | None) -> bool:
     """Whether this adapter drives the model, whichever spelling the caller sends.
 
@@ -452,9 +468,20 @@ def normalize_model_id(model_id: str) -> str:
     return normalized
 
 
+def gateway_model_id(model_id: str) -> str:
+    return normalize_model_id(model_id).removeprefix("@cf/")
+
+
 def is_anthropic_served_model(model_id: str | None) -> bool:
     """Whether Anthropic's API may serve this model, so its server can run the auto mode classifier checks."""
     return normalize_model_id(model_id or "").startswith("claude-")
+
+
+_VERSION_SEGMENT = re.compile(r"-\d[\d.]*(?=-|$)")
+
+
+def model_line(model_id: str) -> str:
+    return _VERSION_SEGMENT.sub("", normalize_model_id(model_id))
 
 
 def access_flag_for_model(model_id: str) -> str | None:
@@ -554,15 +581,12 @@ def _baseline_cost() -> ModelCost:
     return baseline
 
 
-def cost_multiplier_for(model_id: str) -> tuple[float, bool] | None:
+def cost_multiplier_for(cost: ModelCost, baseline: ModelCost | None = None) -> tuple[float, bool]:
     """This model's per-token cost relative to the baseline, and whether it is approximate.
 
     Input and output rarely scale together, so one multiplier is the mean of both ratios.
     """
-    cost = cost_for_model(model_id)
-    if cost is None:
-        return None
-    baseline = _baseline_cost()
+    baseline = baseline or _baseline_cost()
     input_ratio = cost.input_per_mtok / baseline.input_per_mtok
     output_ratio = cost.output_per_mtok / baseline.output_per_mtok
     spread = abs(input_ratio - output_ratio) / max(input_ratio, output_ratio)
@@ -585,13 +609,14 @@ def cost_multiplier_label(model_id: str) -> str | None:
     Resolved here so the web composer, the Slack picker and the desktop app cannot quote one
     model differently.
     """
-    resolved = cost_multiplier_for(model_id)
-    if resolved is None:
-        return None
-    multiplier, approximate = resolved
-    base_label = f"{'≈' if approximate else ''}{_format_multiplier(multiplier)}×"
     cost = cost_for_model(model_id)
-    return f"{base_label} base" if cost and cost.long_context else base_label
+    return None if cost is None else cost_multiplier_label_for_cost(cost)
+
+
+def cost_multiplier_label_for_cost(cost: ModelCost, baseline: ModelCost | None = None) -> str:
+    multiplier, approximate = cost_multiplier_for(cost, baseline)
+    base_label = f"{'≈' if approximate else ''}{_format_multiplier(multiplier)}×"
+    return f"{base_label} base" if cost.long_context else base_label
 
 
 def format_cost_rates(cost: ModelCost) -> str:
@@ -633,6 +658,14 @@ def reasoning_efforts_for(runtime_adapter: str, model_id: str) -> tuple[str, ...
     return FALLBACK_REASONING_EFFORTS_BY_RUNTIME_ADAPTER.get(runtime_adapter, ())
 
 
+def reasoning_efforts_from_provider(model_id: str, provider_efforts: Iterable[str]) -> tuple[str, ...]:
+    listed = set(provider_efforts)
+    efforts = tuple(effort for effort in _THROUGH_MAX if effort in listed)
+    if XHIGH in listed and is_anthropic_served_model(model_id):
+        return (*efforts, ULTRACODE)
+    return efforts
+
+
 __all__ = [
     "ANTHROPIC",
     "CAPABILITY_LADDER_BY_RUNTIME_ADAPTER",
@@ -654,14 +687,19 @@ __all__ = [
     "cost_for_model",
     "cost_multiplier_for",
     "cost_multiplier_label",
+    "cost_multiplier_label_for_cost",
     "format_cost_rates",
     "is_offered_model",
     "label_for_model",
+    "model_line",
     "models_for_runtime_adapter",
     "normalize_model_id",
     "display_name_for_model",
     "format_model_id",
+    "gateway_model_id",
     "reasoning_efforts_for",
+    "reasoning_efforts_from_provider",
+    "runtime_adapter_for_api_shapes",
     "runtime_adapter_for_model",
     "serves_model",
     "supports_1m_context",

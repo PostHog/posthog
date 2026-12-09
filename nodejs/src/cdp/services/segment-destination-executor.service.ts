@@ -21,9 +21,11 @@ import {
     cdpTrackedFetch,
     getNextRetryTime,
     isFetchResponseRetriable,
+    parseRetryAfterMs,
     readFetchResponseText,
 } from '../utils/cdp-fetch'
 import { createInvocationResult } from '../utils/invocation-utils'
+import { OrganizationAdmission } from './organization-admission'
 
 const pluginExecutionDuration = new Histogram({
     name: 'cdp_segment_execution_duration_ms',
@@ -152,11 +154,18 @@ const convertFetchResponse = <Data = unknown>(response: FetchResponse, text: str
  */
 
 export class SegmentDestinationExecutorService {
-    constructor(private serverConfig: CdpFetchConfig) {}
+    constructor(
+        private serverConfig: CdpFetchConfig,
+        private organizationAdmission?: OrganizationAdmission
+    ) {}
 
     public async execute(
         invocation: CyclotronJobInvocationHogFunction
     ): Promise<CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>> {
+        const canceled = this.organizationAdmission?.canceledRun(invocation)
+        if (canceled) {
+            return canceled
+        }
         const result = createInvocationResult<CyclotronJobInvocationHogFunction>(invocation)
         // Debug logs dump the resolved inputs and request options, which carry integration secrets and
         // credential headers. The logs reach the test API response and stored function logs.
@@ -170,6 +179,7 @@ export class SegmentDestinationExecutorService {
 
         // Indicates if a retry is possible. Once we have peformed 1 successful non-GET request, we can't retry.
         let retriesPossible = true
+        let retryAfterMs: number | undefined
 
         const segmentDestinationId = isSegmentPluginHogFunction(invocation.hogFunction)
             ? invocation.hogFunction.template_id
@@ -192,7 +202,11 @@ export class SegmentDestinationExecutorService {
                 addLog('debug', 'config', config)
             }
 
-            const action = segmentDestination.destination.actions[config.internal_partner_action]
+            const actionName = config.internal_partner_action
+            const action =
+                typeof actionName === 'string' && Object.hasOwn(segmentDestination.destination.actions, actionName)
+                    ? segmentDestination.destination.actions[actionName]
+                    : undefined
 
             if (!action) {
                 throw new Error(`Action ${config.internal_partner_action} not found`)
@@ -342,6 +356,8 @@ export class SegmentDestinationExecutorService {
                             } (${reportableResponseText}). ${retriesPossible ? 'Scheduling retry...' : ''}`
                         )
 
+                        retryAfterMs = parseRetryAfterMs(fetchResponse)
+
                         // If it's retriable and we have retries left, we can trigger a retry, otherwise we just pass through to the function
                         if (retriesPossible || (options?.throwHttpErrors ?? true)) {
                             throw new SegmentFetchError(
@@ -403,7 +419,8 @@ export class SegmentDestinationExecutorService {
                     result.invocation.queueScheduledAt = getNextRetryTime(
                         this.serverConfig.CDP_FETCH_BACKOFF_BASE_MS,
                         this.serverConfig.CDP_FETCH_BACKOFF_MAX_MS,
-                        metadata.tries
+                        metadata.tries,
+                        retryAfterMs
                     )
                     return result
                 }

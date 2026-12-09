@@ -1,0 +1,17 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "date_from": {
+            "default": "-30d",
+            "description": "Window for campaign spend and the UTM catalogue, as a relative range (e.g. '-30d'); defaults to -30d",
+            "minLength": 1,
+            "type": "string"
+        },
+        "refresh": {
+            "default": false,
+            "description": "Re-run every check instead of serving a recent result. Use right after changing something.",
+            "type": "boolean"
+        }
+    },
+    "type": "object"
+}

@@ -754,14 +754,6 @@ def sync_quota_limits_on_active_state_change(sender, instance: Organization, cre
 
     organization_id = instance.pk
 
-    def _invalidate_cache():
-        from posthog.models.team import Team
-
-        from ee.billing.quota_limiting import invalidate_llm_gateway_quota_cache
-
-        team_ids = list(Team.objects.filter(organization_id=organization_id).values_list("id", flat=True))
-        invalidate_llm_gateway_quota_cache(team_ids)
-
     def _project_gateway_quota():
         from posthog.tasks.team_llm_gateway_quota import project_org_llm_gateway_quota_task
 
@@ -778,7 +770,6 @@ def sync_quota_limits_on_active_state_change(sender, instance: Organization, cre
 
     # First and robust: a failure in another callback cannot skip it, and its own failure skips none.
     transaction.on_commit(_sync_flags_limit, robust=True)
-    transaction.on_commit(_invalidate_cache)
     if settings.AI_GATEWAY_REDIS_URL:
         transaction.on_commit(_project_gateway_quota)
 
@@ -897,6 +888,29 @@ class OrganizationMembership(ModelActivityMixin, UUIDTModel):
 
     def __str__(self):
         return str(self.Level(self.level))
+
+    def save(self, *args: Any, **kwargs: Any) -> None:
+        if self.user.is_service_account:
+            self._validate_service_account_membership()
+        super().save(*args, **kwargs)
+
+    def _validate_service_account_membership(self) -> None:
+        if self.level > OrganizationMembership.Level.MEMBER:
+            raise exceptions.ValidationError(
+                {"level": "Service accounts can only have the member level."}, code="service_account_level"
+            )
+        if not self._state.adding:
+            return
+        in_another_organization = (
+            OrganizationMembership.objects.filter(user_id=self.user_id)
+            .exclude(organization_id=self.organization_id)
+            .exists()
+        )
+        if in_another_organization:
+            raise exceptions.ValidationError(
+                {"organization": "Service accounts can only belong to one organization."},
+                code="service_account_organization",
+            )
 
     @property
     def effective_level(self) -> Level:

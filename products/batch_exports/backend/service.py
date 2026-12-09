@@ -2,11 +2,13 @@ import json
 import types
 import typing
 import datetime as dt
+from collections.abc import Sequence
 from dataclasses import Field, asdict, dataclass, field, fields
 from typing import Literal
 from uuid import UUID
 
 from django.conf import settings
+from django.db.models import QuerySet
 
 import structlog
 import temporalio
@@ -27,6 +29,7 @@ from temporalio.client import (
 )
 
 from posthog.dataclasses import frozen
+from posthog.storage.customer_s3 import AWSCredentials
 from posthog.temporal.common.client import sync_connect
 from posthog.temporal.common.schedule import (
     a_pause_schedule,
@@ -37,8 +40,7 @@ from posthog.temporal.common.schedule import (
     update_schedule,
 )
 
-from products.batch_exports.backend.facade.contracts import AWSCredentials
-from products.batch_exports.backend.facade.enums import IncrementalMode
+from products.batch_exports.backend.facade.enums import BatchExportBackfillStatus, BatchExportRunStatus, IncrementalMode
 from products.batch_exports.backend.models.batch_export import (
     BatchExport,
     BatchExportBackfill,
@@ -389,6 +391,8 @@ class BaseBatchExportInputs:
         data_interval_end: For manual runs, the end date of the batch. This should be set to `None` for regularly
             scheduled runs and for backfills.
         integration_id: The ID of the integration that contains the credentials for the destination.
+        use_new_events_schema: Read events_json[_recent] for this export. Set from the destination config, so a
+            user can move one export before the rest of its project.
     """
 
     batch_export_id: str
@@ -404,6 +408,7 @@ class BaseBatchExportInputs:
     backfill_details: BackfillDetails | None = None
     batch_export_model: BatchExportModelInput | None = None
     integration_id: int | None = None
+    use_new_events_schema: bool = False
 
     def __post_init__(self) -> None:
         """Coerce string values to their declared types.
@@ -943,7 +948,7 @@ def unpause_batch_export(
     backfill_export(temporal, batch_export_id, batch_export.team_id, start_at, end_at)
 
 
-def delete_batch_export(instance: BatchExport):
+def delete_batch_export(instance: BatchExport) -> None:
     """Delete a batch export.
 
     This process involves:
@@ -967,7 +972,7 @@ def delete_batch_export(instance: BatchExport):
             batch_export_id=instance.id,
         )
 
-    for backfill in running_backfills_for_batch_export(instance.id):
+    for backfill in get_backfills_for_batch_export(instance.id):
         try:
             async_to_sync(cancel_running_batch_export_backfill)(temporal, backfill)
         except Exception:
@@ -977,7 +982,7 @@ def delete_batch_export(instance: BatchExport):
                 batch_export_id=instance.id,
             )
 
-    for run in running_runs_for_batch_export(instance.id):
+    for run in get_runs_for_batch_export(instance.id):
         try:
             cancel_running_batch_export_run(temporal, run)
         except Exception:
@@ -1009,18 +1014,20 @@ def batch_export_delete_schedule(temporal: Client, schedule_id: str) -> None:
             raise BatchExportServiceRPCError() from e
 
 
-def running_backfills_for_batch_export(batch_export_id: UUID):
-    """Return an iterator over running batch export backfills."""
-    return BatchExportBackfill.objects.filter(
-        batch_export_id=batch_export_id, status=BatchExportBackfill.Status.RUNNING
-    ).select_related("batch_export")
+def get_backfills_for_batch_export(
+    batch_export_id: UUID, *, statuses: Sequence[BatchExportBackfillStatus] = (BatchExportBackfillStatus.RUNNING,)
+) -> QuerySet[BatchExportBackfill]:
+    return BatchExportBackfill.objects.filter(batch_export_id=batch_export_id, status__in=statuses).select_related(
+        "batch_export"
+    )
 
 
-def running_runs_for_batch_export(batch_export_id: UUID):
-    """Return an iterator over running batch export runs."""
-    return BatchExportRun.objects.filter(
-        batch_export_id=batch_export_id, status=BatchExportRun.Status.RUNNING
-    ).select_related("batch_export")
+def get_runs_for_batch_export(
+    batch_export_id: UUID, *, statuses: Sequence[BatchExportRunStatus] = (BatchExportRunStatus.RUNNING,)
+) -> QuerySet[BatchExportRun]:
+    return BatchExportRun.objects.filter(batch_export_id=batch_export_id, status__in=statuses).select_related(
+        "batch_export"
+    )
 
 
 async def cancel_running_batch_export_backfill(temporal: Client, batch_export_backfill: BatchExportBackfill) -> None:
@@ -1641,6 +1648,7 @@ class BatchExportInsertInputs:
     # Total rows staged for this run (from ClickHouse), used to report export progress
     records_total: int | None = None
     on_demand: bool = False
+    use_new_events_schema: bool = False
 
     def get_is_backfill(self) -> bool:
         """Needed for backwards compatibility with existing batch exports.

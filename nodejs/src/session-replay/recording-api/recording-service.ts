@@ -2,6 +2,7 @@ import { GetObjectCommand, NoSuchKey, S3Client, S3ServiceException } from '@aws-
 import { ClickHouseClient } from '@clickhouse/client'
 import snappy from 'snappy'
 
+import { ClickHouseCredential } from '~/common/clickhouse-credential'
 import { PostgresRouter, PostgresUse } from '~/common/utils/db/postgres'
 import { logger, serializeError } from '~/common/utils/logger'
 import { ValidRetentionPeriods } from '~/ingestion/pipelines/sessionreplay/shared/constants'
@@ -9,7 +10,6 @@ import { createDeletionBlockMetadata } from '~/ingestion/pipelines/sessionreplay
 import { SessionMetadataStore } from '~/ingestion/pipelines/sessionreplay/shared/metadata/session-metadata-store'
 
 import { blockRefEncoder, decodeBlockRef } from './block-refs'
-import { ClickHouseCredential } from './clickhouse-credential'
 import { RecordingApiMetrics } from './metrics'
 import { KeyStore, RecordingBlock, RecordingDecryptor, SessionKey, SessionKeyDeletedError } from './types'
 
@@ -545,9 +545,6 @@ export class RecordingService {
                      WHERE observation_id IN (SELECT id FROM observations)
                  ), deleted_impressions AS (
                      DELETE FROM replay_vision_replayobservationfeedimpression
-                     WHERE observation_id IN (SELECT id FROM observations)
-                 ), deleted_similarities AS (
-                     DELETE FROM replay_vision_replayobservationanchorsimilarity
                      WHERE observation_id IN (SELECT id FROM observations)
                  ), deleted_ranks AS (
                      DELETE FROM replay_vision_replayobservationrank

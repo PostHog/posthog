@@ -28,11 +28,15 @@ from posthog.schema_migrations.upgrade_manager import upgrade_insight
 from posthog.scopes.catalog import APIScopeObject
 
 from products.access_control.backend.facade.user_access_control import AccessControlLevel
-from products.alerts.backend.evaluation.validation import THRESHOLD_BOUNDS_REQUIRED_MESSAGE, validate_alert_config
+from products.alerts.backend.evaluation.validation import (
+    THRESHOLD_BOUNDS_REQUIRED_MESSAGE,
+    config_without_refused_ongoing_flag,
+    validate_alert_config,
+)
 from products.alerts.backend.facade.api import LLMAlertWrite, admit_llm_alert_write
 from products.alerts.backend.facade.contracts import PlatformCannotOwn
 from products.alerts.backend.insight_alert_state_machine import apply_disable, apply_enable, apply_threshold_change
-from products.alerts.backend.models.alert import AlertConfiguration, AlertSubscription, Threshold
+from products.alerts.backend.models.alert import AlertConfiguration, Threshold
 from products.alerts_platform.backend.facade.contracts import InvalidPlatformAlertEdit, PlatformAlertCreateRefused
 from products.product_analytics.backend.facade.api import lock_insight_for_evaluation
 from products.product_analytics.backend.facade.models import Insight, resolve_insight_by_id_or_short_id
@@ -224,9 +228,25 @@ def _config_refusal(
     return None
 
 
+def _cleared_ongoing_config(
+    insight: Insight,
+    *,
+    condition: dict | None,
+    config: dict | None,
+    threshold: dict | None,
+    calculation_interval: str | None,
+    detector_config: dict | None,
+) -> dict | None:
+    """The alert's config with a stale ``check_ongoing_interval`` cleared, as the insight API clears it, or None."""
+    with upgrade_insight(insight):
+        return config_without_refused_ongoing_flag(
+            insight.query or {}, condition, config, threshold, calculation_interval, detector_config
+        )
+
+
 def _native_alert(*, team_id: int, alert_id: str) -> AlertConfiguration | None:
     """The team's insight alert with no insight row under `alert_id`, as the insight API presents it, or None."""
-    from products.alerts.backend.platform_insight_alert import native_insight_alert_view  # noqa: PLC0415
+    from products.alerts.backend.platform_insight_alert import rowless_insight_alert_view  # noqa: PLC0415
 
     try:
         public_id = UUID(alert_id)
@@ -234,14 +254,14 @@ def _native_alert(*, team_id: int, alert_id: str) -> AlertConfiguration | None:
         return None
     # The platform's tables refuse reads outside a team scope, which the insight API's request sets.
     with team_scope(team_id):
-        view = native_insight_alert_view(team_id, public_id)
+        view = rowless_insight_alert_view(team_id, public_id)
         return AlertConfiguration.from_platform_view(view, team_id=team_id) if view is not None else None
 
 
 def _persist_native_alert(
-    *, team_id: int, insight: Insight, creator: User, fields: dict[str, Any]
+    *, team_id: int, insight: Insight, creator: User, fields: dict[str, Any], was_impersonated: bool
 ) -> AlertConfiguration:
-    """Creates an alert with no insight row, its creator subscribed, as the row path subscribes them."""
+    """Creates an alert with no insight row, with its creator subscribed."""
     from products.alerts.backend.platform_ownership import create_native_alert  # noqa: PLC0415
     from products.alerts.backend.platform_subscribers import set_native_subscribers  # noqa: PLC0415
 
@@ -250,7 +270,11 @@ def _persist_native_alert(
     except PlatformAlertCreateRefused as error:
         raise AlertLimitReached(str(error)) from error
     set_native_subscribers(
-        team_id=team_id, alert_id=view.id, user_ids=[creator.id], actor_id=creator.id, was_impersonated=False
+        team_id=team_id,
+        alert_id=view.id,
+        user_ids=[creator.id],
+        actor_id=creator.id,
+        was_impersonated=was_impersonated,
     )
     created = AlertConfiguration.from_platform_view(view, team_id=team_id)
     assert created is not None
@@ -384,20 +408,18 @@ class UpsertAlertTool(MaxTool):
             ):
                 return refusal.message, {"error": refusal.error_code}
 
-            from products.alerts.backend.platform_ownership import creates_native_alert  # noqa: PLC0415
-
             alert = await self._persist_alert(
-                native=await sync_to_async(creates_native_alert)(team.id),
                 team=team,
                 user=user,
                 insight=insight,
                 name=truncated_name,
-                threshold_to_persist=unsaved_threshold,
+                threshold=unsaved_threshold.configuration,
                 condition=condition,
                 config=config,
                 calculation_interval=action.calculation_interval,
                 enabled=action.enabled,
                 skip_weekend=action.skip_weekend,
+                was_impersonated=bool(self._config.get("configurable", {}).get("is_impersonated")),
             )
             await sync_to_async(alert.report_created)(user, {"source": EventSource.POSTHOG_AI})
 
@@ -424,6 +446,8 @@ class UpsertAlertTool(MaxTool):
 
         except AlertLimitReached as e:
             return str(e), {"error": "plan_limit_reached"}
+        except PlatformCannotOwn as e:
+            return str(e), {"error": "validation_failed"}
         except Exception as e:
             capture_exception(e, {"team_id": self._team.id, "user_id": self._user.id})
             return f"Failed to create alert: {str(e)}", {
@@ -526,6 +550,17 @@ class UpsertAlertTool(MaxTool):
                     update_fields.extend(self._update_threshold(alert, action, save=not moved))
                 except ValidationError as e:
                     return _SaveRefusal(message=str(e), error_code="validation_failed")
+            if cleared := _cleared_ongoing_config(
+                alert.insight,
+                condition=alert.condition,
+                config=alert.config,
+                threshold=alert.threshold.configuration if alert.threshold else None,
+                calculation_interval=alert.calculation_interval,
+                detector_config=alert.detector_config,
+            ):
+                alert.config = cleared
+                if "config" not in update_fields:
+                    update_fields.append("config")
             if conditions_or_threshold_changed:
                 update_fields.extend(apply_threshold_change(alert))
             if schedule_reset_required:
@@ -602,7 +637,7 @@ class UpsertAlertTool(MaxTool):
     def _save_native_alert(self, alert: AlertConfiguration, action: UpdateAlertAction) -> _SaveRefusal | None:
         """`_save_alert` for an alert with no insight row: the same checks under the insight API's lock
         order, then the edit written to the platform, which keeps the alert."""
-        from products.alerts.backend.platform_insight_alert import native_insight_alert_view  # noqa: PLC0415
+        from products.alerts.backend.platform_insight_alert import rowless_insight_alert_view  # noqa: PLC0415
         from products.alerts.backend.platform_ownership import write_native_alert_edit  # noqa: PLC0415
 
         with team_scope(alert.team_id), transaction.atomic():
@@ -610,7 +645,7 @@ class UpsertAlertTool(MaxTool):
                 return _SaveRefusal(
                     message="The insight no longer exists. Refresh the alert.", error_code="validation_failed"
                 )
-            view = native_insight_alert_view(alert.team_id, alert.id, lock=True)
+            view = rowless_insight_alert_view(alert.team_id, alert.id, lock=True)
             locked = AlertConfiguration.from_platform_view(view, team_id=alert.team_id) if view is not None else None
             if locked is None:
                 return _SaveRefusal(message=f"Alert '{alert.id}' not found.", error_code="alert_not_found")
@@ -657,6 +692,15 @@ class UpsertAlertTool(MaxTool):
             )
             if rescheduled:
                 changes["next_check_at"] = timezone.now()
+            if cleared := _cleared_ongoing_config(
+                locked.insight,
+                condition=changes.get("condition", locked.condition),
+                config=changes.get("config", locked.config),
+                threshold=self._proposed_threshold_configuration(locked, action),
+                calculation_interval=new_interval,
+                detector_config=locked.detector_config,
+            ):
+                changes["config"] = cleared
             try:
                 write_native_alert_edit(
                     team_id=locked.team_id,
@@ -851,60 +895,35 @@ class UpsertAlertTool(MaxTool):
     @transaction.atomic
     def _persist_alert(
         *,
-        native: bool,
         team: Team,
         user: User,
         insight: Insight,
         name: str,
-        threshold_to_persist: Threshold,
+        threshold: dict,
         condition: dict,
         config: dict,
         calculation_interval: AlertCalculationInterval,
         enabled: bool,
         skip_weekend: bool,
+        was_impersonated: bool,
     ) -> AlertConfiguration:
         # Again under the lock, because the checks before this transaction can race another create.
         if limit_error := AlertConfiguration.create_limit_error(
             team_id=team.id, organization=team.organization, calculation_interval=calculation_interval, enabled=enabled
         ):
             raise AlertLimitReached(limit_error.message)
-        if native:
-            return _persist_native_alert(
-                team_id=team.id,
-                insight=insight,
-                creator=user,
-                fields={
-                    "name": name,
-                    "threshold": threshold_to_persist.configuration,
-                    "condition": condition,
-                    "config": config,
-                    "calculation_interval": calculation_interval,
-                    "enabled": enabled,
-                    "skip_weekend": skip_weekend,
-                },
-            )
-        threshold_to_persist.save()
-
-        alert = AlertConfiguration.objects.create(
-            team=team,
+        return _persist_native_alert(
+            team_id=team.id,
             insight=insight,
-            name=name,
-            threshold=threshold_to_persist,
-            condition=condition,
-            config=config,
-            calculation_interval=calculation_interval,
-            enabled=enabled,
-            skip_weekend=skip_weekend,
-            created_by=user,
+            creator=user,
+            fields={
+                "name": name,
+                "threshold": threshold,
+                "condition": condition,
+                "config": config,
+                "calculation_interval": calculation_interval,
+                "enabled": enabled,
+                "skip_weekend": skip_weekend,
+            },
+            was_impersonated=was_impersonated,
         )
-
-        AlertSubscription.objects.create(
-            user=user,
-            alert_configuration=alert,
-            created_by=user,
-        )
-        from products.alerts.backend.platform_ownership import on_created  # noqa: PLC0415
-
-        on_created(alert, timezone.now())
-
-        return alert

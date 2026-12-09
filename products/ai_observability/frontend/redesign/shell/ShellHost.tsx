@@ -3,7 +3,6 @@ import { router } from 'kea-router'
 
 import { keyBinds } from 'lib/components/Shortcuts/shortcuts'
 import { useShortcut } from 'lib/components/Shortcuts/useShortcut'
-import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { sceneLogic } from 'scenes/sceneLogic'
 import { Scene } from 'scenes/sceneTypes'
 
@@ -28,7 +27,6 @@ export function ShellHost({ children }: { children: React.ReactNode }): JSX.Elem
     const { sceneKey } = useValues(sceneLogic)
     const { searchParams } = useValues(router)
     const { push } = useActions(router)
-    const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
     const linkParams = shellLinkParams(searchParams)
     const location = shellLocationForSceneKey(sceneKey)
 
@@ -41,7 +39,6 @@ export function ShellHost({ children }: { children: React.ReactNode }): JSX.Elem
         <ShellFrame
             location={location}
             linkParams={linkParams}
-            todayRailNav={todayRailNav}
             fillHeight={location.scope === 'sessions'}
             onScopeChange={(scope) => push(shellHref(scope.path, linkParams))}
         >

@@ -11,7 +11,6 @@ from uuid import UUID
 
 import structlog
 from asgiref.sync import sync_to_async
-from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
 from posthog.kafka_client.routing import producer_scope
@@ -21,7 +20,6 @@ from posthog.sync import database_sync_to_async
 
 from products.replay_vision.backend.models.replay_observation import ReplayObservation
 from products.replay_vision.backend.temporal.constants import KAFKA_DELIVERY_TIMEOUT_S
-from products.replay_vision.backend.temporal.decorators import track_activity
 from products.replay_vision.backend.temporal.types import EmitClassifierTagsInputs
 
 logger = structlog.get_logger(__name__)
@@ -29,12 +27,6 @@ logger = structlog.get_logger(__name__)
 
 def _load_session_identity(observation_id: UUID) -> tuple[str | None, datetime | None] | None:
     return ReplayObservation.objects.filter(pk=observation_id).values_list("distinct_id", "session_started_at").first()
-
-
-@activity.defn
-@track_activity(side_effect="tags")
-async def emit_classifier_tags_activity(inputs: EmitClassifierTagsInputs) -> None:
-    return await emit_classifier_tags(inputs)
 
 
 async def emit_classifier_tags(inputs: EmitClassifierTagsInputs) -> None:
@@ -92,6 +84,3 @@ async def emit_classifier_tags(inputs: EmitClassifierTagsInputs) -> None:
         tags_fixed=payload["ai_tags_fixed"],
         tags_freeform=payload["ai_tags_freeform"],
     )
-
-
-__all__ = ["emit_classifier_tags_activity"]

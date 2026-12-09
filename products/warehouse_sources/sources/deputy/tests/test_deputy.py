@@ -154,8 +154,12 @@ class TestPagination:
     @pytest.mark.parametrize(
         ("endpoint", "resource"),
         [
+            ("comments", "Comment"),
             ("employment_contracts", "EmploymentContract"),
             ("leave_accruals", "LeaveAccrual"),
+            ("pay_rules", "PayRules"),
+            ("roster_open", "RosterOpen"),
+            ("sales_data", "SalesData"),
             ("teams", "Team"),
             ("training_modules", "TrainingModule"),
             ("training_records", "TrainingRecord"),

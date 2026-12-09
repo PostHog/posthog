@@ -41,12 +41,12 @@ from posthog.clickhouse.workload import Workload
 from posthog.hogql_queries.actors_query_runner import ActorsQueryRunner
 from posthog.models.event.util import bulk_create_events
 from posthog.models.team.team import Team
-from posthog.session_recordings.queries.test.session_replay_sql import produce_replay_summary
 from posthog.test.test_journeys import journeys_for
 
 from products.cohorts.backend.models.cohort import Cohort
 from products.event_definitions.backend.models.property_definition import PropertyDefinition, PropertyType
 from products.product_analytics.backend.hogql_queries.funnels.funnels_query_runner import FunnelsQueryRunner
+from products.session_replay.backend.facade.testing import produce_replay_summary
 
 FORMAT_TIME = "%Y-%m-%d 00:00:00"
 

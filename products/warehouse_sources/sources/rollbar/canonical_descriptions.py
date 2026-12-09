@@ -86,4 +86,23 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "count": "Number of items first seen or reactivated in that day.",
         },
     },
+    "top_active_items": {
+        "description": "The most active items in the Rollbar project over the last 24 hours, ranked by level and then by occurrence count. The table holds the ranking of the latest sync.",
+        "docs_url": "https://docs.rollbar.com/reference/get-top-active-items",
+        "columns": {
+            "id": "Unique identifier for the item.",
+            "rank": "Position of the item in the ranking, starting at 1.",
+            "counter": "The item's counter within the project (the number shown in the Rollbar UI).",
+            "environment": "Environment the item belongs to.",
+            "title": "The item's title.",
+            "level": "Severity as an integer: 10 debug, 20 info, 30 warning, 40 error, 50 critical.",
+            "framework": "Framework of the item as an integer ID.",
+            "occurrences": "Number of occurrences of the item in the last 24 hours.",
+            "unique_occurrences": "Number of unique occurrences of the item in the last 24 hours.",
+            "last_occurrence_timestamp": "Time of the item's most recent occurrence (Unix seconds).",
+            "project_id": "ID of the project the item belongs to.",
+            "group_status": "Status of the item's group as an integer.",
+            "counts": "Hourly occurrence counts for the last 24 hours, oldest hour first.",
+        },
+    },
 }

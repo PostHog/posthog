@@ -381,24 +381,49 @@ class TestGetRows:
         assert _crm_requests(result)[1].param("page_token") is None
 
     @pytest.mark.parametrize(
-        ("endpoint", "data_key", "path", "type_param"),
+        ("endpoint", "data_key", "path", "type_param", "page_param"),
         [
-            ("Users", "users", "/crm/v8/users", "AllUsers"),
-            ("Territories", "territories", "/crm/v8/settings/territories", None),
+            ("Users", "users", "/crm/v8/users", "AllUsers", "1"),
+            ("Territories", "territories", "/crm/v8/settings/territories", None, "1"),
+            # The currencies endpoint documents no paging params, and `more_records` must not loop it.
+            ("Currencies", "currencies", "/crm/v8/org/currencies", None, None),
         ],
     )
     def test_settings_endpoints_skip_field_metadata_and_read_their_own_envelope(
-        self, endpoint: str, data_key: str, path: str, type_param: Optional[str]
+        self, endpoint: str, data_key: str, path: str, type_param: Optional[str], page_param: Optional[str]
     ) -> None:
-        result = _run(endpoint, [_records_response([{"id": "x1"}], data_key=data_key)])
+        result = _run(endpoint, [_records_response([{"id": "x1"}], more_records=page_param is None, data_key=data_key)])
 
         requests_made = _crm_requests(result)
         assert result.items == [[{"id": "x1"}]]
         assert len(requests_made) == 1
         assert requests_made[0].path == path
         assert requests_made[0].param("type") == type_param
+        assert requests_made[0].param("page") == page_param
+        assert requests_made[0].param("per_page") == (None if page_param is None else str(PAGE_SIZE))
         assert requests_made[0].param("sort_by") is None
         assert requests_made[0].param("fields") is None
+
+    @pytest.mark.parametrize(
+        ("code", "expected_phrase"),
+        [
+            ("FEATURE_NOT_SUPPORTED", "edition doesn't include multiple currencies"),
+            ("CURRENCIES_NOT_ENABLED", "Multiple currencies aren't turned on"),
+        ],
+    )
+    def test_currencies_403_names_the_currency_setting_instead_of_a_scope(
+        self, code: str, expected_phrase: str
+    ) -> None:
+        result = _run("Currencies", [_response(403, {"code": code, "message": "not available"})])
+
+        assert isinstance(result.raised, ZohoCRMApiError)
+        error = str(result.raised).lower()
+        friendly = [
+            message
+            for pattern, message in ZohoCRMSource().get_non_retryable_errors().items()
+            if message is not None and pattern.lower() in error
+        ]
+        assert expected_phrase in friendly[0]
 
     @pytest.mark.parametrize(
         ("endpoint", "module_api_name"),

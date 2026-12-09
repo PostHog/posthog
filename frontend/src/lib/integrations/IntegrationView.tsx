@@ -23,7 +23,12 @@ import { IntegrationType } from '~/types'
 
 import { integrationAuthorizeUrl, integrationsLogic, reconnectReturnUrl } from './integrationsLogic'
 import { QuillIntegrationView } from './QuillIntegrationView'
-import { DARK_MODE_INVERT_ICON_KINDS, IntegrationConnectSurface, getIntegrationNameFromKind } from './utils'
+import {
+    DARK_MODE_INVERT_ICON_KINDS,
+    IntegrationConnectSurface,
+    getIntegrationNameFromKind,
+    integrationDisconnectBlockedReason,
+} from './utils'
 
 export function IntegrationView({
     integration,
@@ -47,6 +52,7 @@ export function IntegrationView({
         minimumAccessLevel: TeamMembershipLevel.Admin,
     })
     const quillSurface = useQuillSurface()
+    const disconnectDisabledReason = restrictedReason ?? integrationDisconnectBlockedReason(integration)
 
     const disconnect = (): void => deleteIntegration(integration.id)
 
@@ -119,6 +125,7 @@ export function IntegrationView({
                 schema={schema}
                 hideWebhookReconnect={hideWebhookReconnect}
                 restrictedReason={restrictedReason}
+                disconnectDisabledReason={disconnectDisabledReason}
                 errors={errors}
                 installationUnavailable={installationUnavailable}
                 refreshedAtTimestamp={refreshedAtTimestamp}
@@ -138,7 +145,7 @@ export function IntegrationView({
                 status="danger"
                 onClick={disconnect}
                 icon={<IconTrash />}
-                disabledReason={restrictedReason}
+                disabledReason={disconnectDisabledReason}
             >
                 Disconnect
             </LemonButton>
@@ -211,7 +218,7 @@ export function IntegrationView({
                                     status="danger"
                                     size="small"
                                     onClick={disconnect}
-                                    disabledReason={restrictedReason}
+                                    disabledReason={disconnectDisabledReason}
                                 >
                                     Remove
                                 </LemonButton>

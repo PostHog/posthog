@@ -1,5 +1,5 @@
 from contextlib import ExitStack
-from typing import TYPE_CHECKING, TypedDict, cast
+from typing import TYPE_CHECKING, Any, TypedDict, cast
 
 import psycopg
 from opentelemetry import trace
@@ -18,6 +18,8 @@ from posthog.hogql.direct_sql.raw_sql import ensure_single_direct_statement
 from posthog.hogql.errors import ExposedHogQLError
 from posthog.hogql.escape_sql import escape_postgres_identifier
 from posthog.hogql.timings import HogQLTimings
+
+from posthog.psycopg_helpers import UserServerCursor
 
 if TYPE_CHECKING:
     from posthog.models.team import Team
@@ -45,6 +47,7 @@ class PostgresConnectionKwargs(TypedDict, total=False):
     sslkey: str
     sslrootcert: str
     hostaddr: str
+    cursor_factory: type[psycopg.Cursor[Any]]
 
 
 def is_postwh_host(host: str | None) -> bool:
@@ -169,6 +172,7 @@ class PostgresAdapter:
                 from products.warehouse_sources.backend.facade.source_management import (
                     POSTGRES_HOST_CHECK_SOURCE_TYPE,
                     HostNotAllowedError,
+                    SSHTunnelConnectError,
                     TemporaryHostResolutionError,
                     _get_sslmode,
                     libpq_tls_kwargs,
@@ -220,6 +224,7 @@ class PostgresAdapter:
                         "sslcert": "/tmp/no.txt",
                         "sslkey": "/tmp/no.txt",
                         "sslrootcert": "/tmp/no.txt",
+                        "cursor_factory": UserServerCursor,
                     }
                     if is_postwh_host(host):
                         # DuckLake hosts (any region: .us/.eu/.dev.postwh.com) require SSL
@@ -284,6 +289,7 @@ class PostgresAdapter:
         except (
             psycopg.Error,
             BaseSSHTunnelForwarderError,
+            SSHTunnelConnectError,
             ExposedHogQLError,
             HostNotAllowedError,
             TemporaryHostResolutionError,

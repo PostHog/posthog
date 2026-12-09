@@ -27,12 +27,18 @@ from .purged_ticket_thread import PurgedTicketThread
 from .pylon_import_job import PylonImportJob
 from .restore_token import ConversationRestoreToken
 from .signing_secret import SigningSecret
-from .team_conversations_email_config import EmailChannel, EmailChannelConnectionStatus, EmailChannelKind
+from .team_conversations_email_config import (
+    SENDER_NAME_AUTHOR_PLACEHOLDER,
+    EmailChannel,
+    EmailChannelConnectionStatus,
+    EmailChannelKind,
+)
 from .team_conversations_slack_config import TeamConversationsSlackConfig
 from .team_conversations_teams_channel_sync import TeamConversationsTeamsChannelSync
 from .team_conversations_teams_config import TeamConversationsTeamsConfig
 from .team_conversations_ticket_config import TeamConversationsTicketConfig
 from .ticket import Ticket
+from .ticket_external_reference import TicketExternalReference
 from .ticket_macro import TicketMacro
 from .ticket_view import TicketView
 from .ticket_view_favorite import TicketViewFavorite
@@ -51,6 +57,7 @@ __all__ = [
     "EmailChannel",
     "EmailChannelConnectionStatus",
     "EmailChannelKind",
+    "SENDER_NAME_AUTHOR_PLACEHOLDER",
     "EmailChannelSetup",
     "EmailChannelSetupProvider",
     "EmailMessageMapping",
@@ -79,6 +86,7 @@ __all__ = [
     "TeamConversationsTicketConfig",
     "Ticket",
     "TicketAssignment",
+    "TicketExternalReference",
     "TicketMacro",
     "TicketView",
     "TicketViewFavorite",

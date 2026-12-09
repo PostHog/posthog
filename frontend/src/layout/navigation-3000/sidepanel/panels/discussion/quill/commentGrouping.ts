@@ -1,26 +1,21 @@
+import { isThreadItemContinuation } from '@posthog/quill'
+
 import { CommentWithRepliesType } from 'lib/components/Comments/commentsLogic'
-import { dayjs } from 'lib/dayjs'
 
 import { CommentType } from '~/types'
-
-const CONTINUATION_WINDOW_MINUTES = 5
 
 /**
  * Whether a comment reads as a continuation of the one before it, so it drops its avatar and header.
  * Tasks and Slack-synced comments keep their header, because their badge is part of what they say.
  */
 function isContinuationOf(previous: CommentType | undefined, comment: CommentType): boolean {
-    if (!previous || !previous.created_by || !comment.created_by) {
+    if (!previous || comment.is_task || comment.item_context?.from_slack || previous.item_context?.from_slack) {
         return false
     }
-    if (comment.is_task || comment.item_context?.from_slack || previous.item_context?.from_slack) {
-        return false
-    }
-    if (previous.created_by.id !== comment.created_by.id) {
-        return false
-    }
-    const gap = dayjs(comment.created_at).diff(dayjs(previous.created_at), 'minute', true)
-    return gap >= 0 && gap < CONTINUATION_WINDOW_MINUTES
+    return isThreadItemContinuation(
+        { authorKey: previous.created_by?.id, createdAt: previous.created_at },
+        { authorKey: comment.created_by?.id, createdAt: comment.created_at }
+    )
 }
 
 /**

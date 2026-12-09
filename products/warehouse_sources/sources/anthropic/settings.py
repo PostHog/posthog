@@ -54,6 +54,9 @@ class AccessFamily(Enum):
     # `read:analytics`. A key that reaches the per-seat analytics tables may still be denied here, and
     # the reverse, so the family gets its own probe.
     ANALYTICS_USAGE_COST = "analytics_usage_cost"
+    # Claude Enterprise Plugins API: an Admin API key created in claude.ai carrying `read:plugins` or
+    # `read:org_audit`. A Claude Console organization does not serve these routes.
+    PLUGINS = "plugins"
 
 
 def _datetime_incremental_field(name: str) -> IncrementalField:
@@ -170,7 +173,7 @@ USAGE_REPORT_PAGE_BUCKETS = 7
 # A run with no watermark walks all history from DEFAULT_STARTING_AT, and for most organizations
 # the early pages are empty. An empty page cannot overflow, so that walk starts at the `1d` maximum,
 # which cuts its request count about four times. The walk drops to USAGE_REPORT_PAGE_BUCKETS at the
-# first page that the API rejects.
+# first page that the API rejects, and returns to this size when it narrows the group_by.
 USAGE_REPORT_HISTORY_PAGE_BUCKETS = 31
 
 # One day of restated buckets is re-pulled on every incremental run. Anthropic notes usage/cost data
@@ -207,9 +210,19 @@ RBAC_ROLES_PATH = "/v1/organizations/rbac_roles"
 SPEND_LIMITS_PATH = "/v1/organizations/spend_limits"
 ANALYTICS_COST_PATH = "/v1/organizations/analytics/cost"
 ANALYTICS_USAGE_PATH = "/v1/organizations/analytics/usage"
+# Not under SPEND_LIMITS_PATH, so its denials need their own entries in `get_non_retryable_errors`.
+SPEND_LIMIT_INCREASE_REQUESTS_PATH = "/v1/organizations/spend_limit_increase_requests"
+# Shared prefix of the plugin and plugin marketplace lists.
+PLUGINS_PATH_PREFIX = "/v1/organizations/plugin"
+PLUGINS_PATH = "/v1/organizations/plugins"
+PLUGIN_MARKETPLACES_PATH = "/v1/organizations/plugin_marketplaces"
 
 SPEND_LIMIT_READS_BETA = "spend-limit-reads-2026-09-26"
 ANALYTICS_USAGE_COST_BETA = "analytics-usage-cost-2026-08-24"
+# Without it the plugin routes answer 404, exactly as if they did not exist.
+PLUGINS_BETA = "ce-plugins-2026-09-01"
+# The plugin list caps `limit` at 100, below the 1000 the other entity lists allow.
+PLUGINS_PAGE_SIZE = 100
 
 # Dimensions the cost and token usage reports break each day out by, at the report's limit of five.
 # `actor_type` stands in for `actor`: the report returns a separate row for each identity it cannot
@@ -561,6 +574,18 @@ ANTHROPIC_ENDPOINTS: dict[str, AnthropicEndpointConfig] = {
         access_family=AccessFamily.SPEND_LIMITS,
         should_sync_default=False,
     ),
+    # Members' requests for a higher spend limit. A request moves from pending to approved or denied,
+    # and the list filters by status and requester only, so the table is full refresh. A pending
+    # request carries the requester's live spend summary.
+    "spend_limit_increase_requests": AnthropicEndpointConfig(
+        name="spend_limit_increase_requests",
+        path=SPEND_LIMIT_INCREASE_REQUESTS_PATH,
+        pagination=PaginationType.PAGE_TOKEN,
+        primary_keys=["id"],
+        partition_key="created_at",
+        access_family=AccessFamily.SPEND_LIMITS,
+        should_sync_default=False,
+    ),
     # Cost and token usage broken out by dimension, one request per UTC day like the per-seat reports.
     # These are beta endpoints that draw on the organization's report rate limit, so they stay off by
     # default.
@@ -601,6 +626,38 @@ ANTHROPIC_ENDPOINTS: dict[str, AnthropicEndpointConfig] = {
         default_incremental_lookback_seconds=_ANALYTICS_REPORT_LOOKBACK_SECONDS,
         access_family=AccessFamily.ANALYTICS_USAGE_COST,
         beta=ANALYTICS_USAGE_COST_BETA,
+        should_sync_default=False,
+    ),
+    # One row per rate-limit group (a model family, or an API surface such as batches or web search)
+    # with its limiter values. The entry id is stable within the organization. No timestamp, so the
+    # table is not partitioned.
+    "rate_limits": AnthropicEndpointConfig(
+        name="rate_limits",
+        path="/v1/organizations/rate_limits",
+        pagination=PaginationType.PAGE_TOKEN,
+        primary_keys=["id"],
+    ),
+    # Claude Enterprise plugin inventory and the marketplaces it lives in. A plugin's served version
+    # changes in place, and the `created_at` filter would miss those changes, so both are full refresh.
+    "plugins": AnthropicEndpointConfig(
+        name="plugins",
+        path=PLUGINS_PATH,
+        pagination=PaginationType.PAGE_TOKEN,
+        primary_keys=["id"],
+        partition_key="created_at",
+        limit=PLUGINS_PAGE_SIZE,
+        access_family=AccessFamily.PLUGINS,
+        beta=PLUGINS_BETA,
+        should_sync_default=False,
+    ),
+    "plugin_marketplaces": AnthropicEndpointConfig(
+        name="plugin_marketplaces",
+        path=PLUGIN_MARKETPLACES_PATH,
+        pagination=PaginationType.PAGE_TOKEN,
+        primary_keys=["id"],
+        partition_key="created_at",
+        access_family=AccessFamily.PLUGINS,
+        beta=PLUGINS_BETA,
         should_sync_default=False,
     ),
 }

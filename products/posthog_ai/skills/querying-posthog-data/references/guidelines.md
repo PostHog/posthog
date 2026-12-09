@@ -89,6 +89,8 @@ Run separately for each model. Available models: `'text-embedding-3-small-1536'`
 Use `embedText(text, model_name)` and `cosineDistance()` for semantic search. See the `signals` skill for detailed query patterns around the signals product specifically, including required deduplication and metadata extraction.
 
 For a named business or operational measure, look it up in the data catalog with `metric-list` before any schema discovery.
+Set `search` to key terms that name the measure, separated by commas, such as `mrr, monthly recurring revenue`.
+If no `match_reason` is a name match, an acronym, or all words, call `metric-list` again without `search` and read every page.
 Do not query `system.information_schema.metrics` with SQL for this lookup.
 Use `metric-describe` to read a candidate's full definition.
 Run an approved, non-drifted match with `data-catalog-metric-run` instead of deriving it.
@@ -373,7 +375,6 @@ properties.foo['bar-baz']
 
 Don't use | Use instead
 `toInt32()`, `toUInt8()`, `toFloat32()` and other non-64-bit widths | `toInt()`, `toFloat()` (`toInt64()` and `toFloat64()` work as aliases)
-`toDateOrNull(timestamp)` | `toDate(timestamp)`
 `LAG()`, `LEAD()` | `lagInFrame()`, `leadInFrame()` with `ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING`
 `count(*)` | `count()`
 `cardinality(bitmap)` | `bitmapCardinality(bitmap)`
