@@ -274,6 +274,7 @@ describe('RerunPaginatorService integration', () => {
 
         paginator = new RerunPaginatorService(
             chClient,
+            Clickhouse.createCredential(),
             hogFunctionManager,
             hogFlowManager,
             paginatorLifecycleService,
@@ -921,6 +922,7 @@ describe('RerunPaginatorService integration', () => {
             } as unknown as ClickHouseClient
             return new RerunPaginatorService(
                 brokenChClient,
+                Clickhouse.createCredential(),
                 hogFunctionManager,
                 hogFlowManager,
                 paginatorLifecycleService,
