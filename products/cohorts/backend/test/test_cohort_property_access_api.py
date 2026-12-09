@@ -14,7 +14,7 @@ from products.access_control.backend.facade.contracts import PropertyAccessLevel
 from products.access_control.backend.facade.testing import create_access_control, create_property_access_control
 from products.actions.backend.facade.testing import create_action
 from products.cohorts.backend.facade.api import create_cohort_from_filters
-from products.cohorts.backend.models.cohort import Cohort
+from products.cohorts.backend.models.cohort import Cohort, CohortPopulationMode
 from products.event_definitions.backend.models import PropertyDefinition
 
 SALARY = {"key": "salary", "type": "person", "value": "100000", "operator": "gt"}
@@ -452,6 +452,40 @@ class TestCohortPropertyAccessControl(APIBaseTest):
         insert_from_query.assert_not_called()
         cohort.refresh_from_db()
         self.assertEqual((cohort.name, cohort.query), ("renamed", query))
+
+    @parameterized.expand([("replace",), ("append",)])
+    @patch("posthog.api.cohort.is_static_cohort_replace_enabled", return_value=True)
+    @patch("posthog.tasks.calculate_cohort.insert_cohort_from_query.delay")
+    def test_population_mode_resending_stored_query_is_refused_for_a_restricted_member(
+        self, population_mode, insert_from_query, _mock_flag
+    ):
+        self._restrict("salary", PropertyDefinition.Type.PERSON)
+        query = {"kind": "HogQLQuery", "query": "select id from persons where properties.plan = 'pro'"}
+        cohort = Cohort.objects.create(team=self.team, name="probe", is_static=True, query=query)
+
+        response = self._patch(cohort, {"query": query, "population_mode": population_mode})
+
+        self._assert_refused(response, "built from a query")
+        insert_from_query.assert_not_called()
+        cohort.refresh_from_db()
+        self.assertFalse(cohort.is_calculating)
+        self.assertIsNone(cohort.pending_population_mode)
+
+    @patch("posthog.api.cohort.is_static_cohort_replace_enabled", return_value=True)
+    @patch("posthog.tasks.calculate_cohort.insert_cohort_from_query.delay")
+    def test_population_mode_replace_resending_stored_query_queues_for_unrestricted_member(
+        self, insert_from_query, _mock_flag
+    ):
+        query = {"kind": "HogQLQuery", "query": "select id from persons where properties.plan = 'pro'"}
+        cohort = Cohort.objects.create(team=self.team, name="probe", is_static=True, query=query)
+
+        response = self._patch(cohort, {"query": query, "population_mode": "replace"})
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.json())
+        insert_from_query.assert_called_once_with(cohort.pk, self.team.id)
+        cohort.refresh_from_db()
+        self.assertTrue(cohort.is_calculating)
+        self.assertEqual(cohort.pending_population_mode, CohortPopulationMode.REPLACE)
 
     def test_create_a_static_cohort_with_empty_filters(self):
         self._restrict("salary", PropertyDefinition.Type.PERSON)
