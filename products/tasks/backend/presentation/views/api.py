@@ -3825,7 +3825,7 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         ),
     )
     @action(detail=True, methods=["post"], url_path="analyze", required_scopes=["task:write"])
-    def analyze(self, request, pk=None, **kwargs):
+    def analyze(self, request: Request, pk: str, **kwargs: Any) -> Response:
         if self.team.organization.is_ai_data_processing_approved is not True:
             return Response(
                 {"error": "Enable AI data processing for this organization to analyze runs."},
@@ -3837,13 +3837,13 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                 {"error": "Run analysis is not enabled for this organization."},
                 status=status.HTTP_403_FORBIDDEN,
             )
-        if self._is_sandbox_agent_request(task_id):
+        if is_sandbox_origin_request(request):
             return Response(
                 {"error": "An agent run cannot start an analysis."},
                 status=status.HTTP_403_FORBIDDEN,
             )
         try:
-            result = tasks_facade.analyze_task_run(pk, task_id, self.team_id, user_id=request.user.id)
+            result = tasks_facade.analyze_task_run(pk, task_id, self.team_id, user_id=cast(User, request.user).id)
         except TaskAnalysisError as exc:
             return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         if result is None:

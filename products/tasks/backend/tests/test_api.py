@@ -21666,8 +21666,11 @@ class TestTaskRunAnalyzeAPI(BaseTaskAPITest):
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
         self.assertEqual(Task.objects.filter(origin_product=Task.OriginProduct.TASK_ANALYSIS).count(), 0)
 
-    def test_sandbox_agent_cannot_start_an_analysis(self):
-        client = self._sandbox_oauth_client(self.target_task.id)
+    @parameterized.expand(["run_task", "another_task"])
+    def test_sandbox_agent_cannot_start_an_analysis(self, sandbox_task):
+        client = self._sandbox_oauth_client(
+            self.target_task.id if sandbox_task == "run_task" else self.create_task().id
+        )
         read_p, write_p, tag_p, dispatch_p = self._patch_boundaries()
         with read_p, write_p, tag_p, dispatch_p as mock_dispatch:
             response = client.post(
