@@ -61,7 +61,7 @@ _ANSWER_SHAPE = 1
 _MAX_MESSAGE_LENGTH = 1000
 
 
-class _Outcome(StrEnum):
+class MetricCompileOutcome(StrEnum):
     COMPILES = "compiles"
     # The compile raised an error that names no problem of the metric, such as a defect of PostHog.
     UNKNOWN = "unknown"
@@ -71,17 +71,17 @@ class _Outcome(StrEnum):
 
 
 @frozen
-class _Failure:
+class MetricCompileProblem:
     kind: ExperimentHealthMetricCompileErrorKind
     message: str
 
 
 # A failure and NO_ACCESS depend on the reader's current access, as the module docstring explains, so they aren't cached.
 _CACHE_SECONDS = {
-    _Outcome.COMPILES: int(timedelta(days=1).total_seconds()),
+    MetricCompileOutcome.COMPILES: int(timedelta(days=1).total_seconds()),
     # The cause can go away without an edit of the metric, for example when a deleted cohort is restored.
-    _Outcome.UNKNOWN: int(timedelta(hours=1).total_seconds()),
-    _Outcome.EXPOSURE_QUERY_FAILS: int(timedelta(hours=1).total_seconds()),
+    MetricCompileOutcome.UNKNOWN: int(timedelta(hours=1).total_seconds()),
+    MetricCompileOutcome.EXPOSURE_QUERY_FAILS: int(timedelta(hours=1).total_seconds()),
 }
 # The errors that the configuration of the experiment causes. HogQL raises its NotImplementedError for a filter that
 # combines settings it doesn't support, such as an element selector with "contains".
@@ -107,7 +107,7 @@ def _load_metric_compiles(
     configs: dict[str, MetricCalculationConfig] = {}
     for calculation_config in build_calculation_configs(experiment, team_config=team_config):
         configs.setdefault(calculation_config.metric_id, calculation_config)
-    compiler = _MetricCompiler(experiment, team_config=team_config, user=user)
+    compiler = MetricCompiler(experiment, team_config=team_config, user=user)
     failures: list[MetricCompileFailure] = []
     unknown_count = 0
     no_access_count = 0
@@ -118,13 +118,13 @@ def _load_metric_compiles(
             warehouse_native_count += 1
             continue
         match _answer(compiler, calculation_config):
-            case _Outcome.UNKNOWN:
+            case MetricCompileOutcome.UNKNOWN:
                 unknown_count += 1
-            case _Outcome.NO_ACCESS:
+            case MetricCompileOutcome.NO_ACCESS:
                 no_access_count += 1
-            case _Outcome.EXPOSURE_QUERY_FAILS:
+            case MetricCompileOutcome.EXPOSURE_QUERY_FAILS:
                 exposure_query_fails = True
-            case _Failure(kind=kind, message=message):
+            case MetricCompileProblem(kind=kind, message=message):
                 failures.append(
                     MetricCompileFailure(
                         metric_id=calculation_config.metric_id,
@@ -160,23 +160,25 @@ def _can_hold_evaluation_rules(
     )
 
 
-def _answer(compiler: "_MetricCompiler", calculation_config: MetricCalculationConfig) -> _Outcome | _Failure:
+def _answer(
+    compiler: "MetricCompiler", calculation_config: MetricCalculationConfig
+) -> MetricCompileOutcome | MetricCompileProblem:
     cache_key = _cache_key(compiler.experiment.team_id, compiler.user, calculation_config)
     cached = cache.get(cache_key)
     if isinstance(cached, str) and cached in _CACHE_SECONDS:
-        return _Outcome(cached)
-    answer: _Outcome | _Failure
+        return MetricCompileOutcome(cached)
+    answer: MetricCompileOutcome | MetricCompileProblem
     try:
         answer = compiler.compile(calculation_config.definition)
     except Exception as error:
         capture_exception(error)
-        answer = _Outcome.UNKNOWN
-    if isinstance(answer, _Outcome) and answer in _CACHE_SECONDS:
+        answer = MetricCompileOutcome.UNKNOWN
+    if isinstance(answer, MetricCompileOutcome) and answer in _CACHE_SECONDS:
         cache.set(cache_key, answer.value, _CACHE_SECONDS[answer])
     return answer
 
 
-class _MetricCompiler:
+class MetricCompiler:
     """Compiles the metrics of one experiment as one reader, against one HogQL database, which is the costly part of
     a compile."""
 
@@ -185,8 +187,17 @@ class _MetricCompiler:
         self.user = user
         self._team_config = team_config
         self._database: Database | None = None
+        self._bypass_warehouse_access_control = False
 
-    def compile(self, definition: dict[str, Any]) -> _Outcome | _Failure:
+    @classmethod
+    def without_reader(cls, experiment: Experiment, *, team_config: TeamExperimentsConfig) -> "MetricCompiler":
+        """Compiles with no warehouse access control, as a caller that has no user, such as a project secret API key,
+        reads at query time."""
+        compiler = cls(experiment, team_config=team_config, user=None)
+        compiler._bypass_warehouse_access_control = True
+        return compiler
+
+    def compile(self, definition: dict[str, Any]) -> MetricCompileOutcome | MetricCompileProblem:
         try:
             metric = build_metric(definition)
         except pydantic.ValidationError as error:
@@ -195,6 +206,7 @@ class _MetricCompiler:
             query=ExperimentQuery(experiment_id=self.experiment.id, metric=metric),
             team=self.experiment.team,
             user=self.user,
+            bypass_warehouse_access_control=self._bypass_warehouse_access_control,
             user_facing=False,
             error_event_context=None,
             experiment=self.experiment,
@@ -207,14 +219,14 @@ class _MetricCompiler:
         try:
             runner.compile_query(self._database)
         except TableAccessDeniedError:
-            return _Outcome.NO_ACCESS
+            return MetricCompileOutcome.NO_ACCESS
         except _CONFIGURATION_ERRORS as error:
             # The exposure criteria and the project's test account filters are part of every metric's query, so a
             # failure in them fails every metric and isn't a problem of the metric.
             if not self._exposure_query_compiles(runner):
-                return _Outcome.EXPOSURE_QUERY_FAILS
+                return MetricCompileOutcome.EXPOSURE_QUERY_FAILS
             return _failure(_error_kind(error), _error_message(error))
-        return _Outcome.COMPILES
+        return MetricCompileOutcome.COMPILES
 
     def _exposure_query_compiles(self, runner: ExperimentQueryRunner) -> bool:
         assert self._database is not None
@@ -225,8 +237,8 @@ class _MetricCompiler:
         return True
 
 
-def _failure(kind: ExperimentHealthMetricCompileErrorKind, message: str) -> _Failure:
-    return _Failure(kind=kind, message=message[:_MAX_MESSAGE_LENGTH])
+def _failure(kind: ExperimentHealthMetricCompileErrorKind, message: str) -> MetricCompileProblem:
+    return MetricCompileProblem(kind=kind, message=message[:_MAX_MESSAGE_LENGTH])
 
 
 def _error_kind(error: Exception) -> ExperimentHealthMetricCompileErrorKind:
