@@ -158,7 +158,14 @@ def _fetch_jwks_uri(issuer: str) -> str:
             user_agent="PostHog-Workload-Identity/1.0",
         )
     except JSONDocumentError as e:
-        raise CustomIssuerError(f"{e}.", transient=_no_answer(e)) from e
+        # One message for a host that doesn't resolve and one that resolves to a blocked address, so a save can't
+        # be used to test names against PostHog's DNS. `_no_answer` still tells them apart for the cache.
+        message = (
+            "The issuer's discovery document could not be reached at a public address."
+            if isinstance(e.__cause__, SSRFBlockedError)
+            else f"{e}."
+        )
+        raise CustomIssuerError(message, transient=_no_answer(e)) from e
 
     # OpenID Connect Discovery requires the document to name exactly the issuer it was fetched for, so a
     # document copied from another issuer can't lend that issuer's keys to this one.
