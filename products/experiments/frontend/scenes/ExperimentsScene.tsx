@@ -275,6 +275,7 @@ const ExperimentsTable = ({
     const page = filters.page || 1
     const startCount = count === 0 ? 0 : (page - 1) * EXPERIMENTS_PER_PAGE + 1
     const endCount = page * EXPERIMENTS_PER_PAGE < count ? page * EXPERIMENTS_PER_PAGE : count
+    const hasTags = experiments.results.some((experiment) => !!experiment.tags?.length)
 
     const columns: LemonTableColumns<Experiment> = [
         {
@@ -331,6 +332,8 @@ const ExperimentsTable = ({
         {
             title: 'Tags',
             dataIndex: 'tags' as keyof Experiment,
+            // The Name column takes its 40% first, so without a share of its own this column stays one tag wide
+            width: hasTags ? '15%' : undefined,
             render: function Render(_, experiment: Experiment) {
                 const tags = experiment.tags
                 if (!tags || tags.length === 0) {

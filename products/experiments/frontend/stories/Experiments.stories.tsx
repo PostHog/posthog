@@ -25,8 +25,9 @@ const meta: Meta = {
             get: {
                 '/api/projects/:team_id/experiments/': toPaginatedResponse([
                     EXPERIMENT_DRAFT,
-                    EXPERIMENT_WITH_LEGACY_TRENDS_QUERY,
-                    EXPERIMENT_WITH_LEGACY_FUNNELS_QUERY,
+                    // Short tags are the case where the Tags column used to collapse to one tag per line
+                    { ...EXPERIMENT_WITH_LEGACY_TRENDS_QUERY, tags: ['b2b', 'ios', 'q4', 'web'] },
+                    { ...EXPERIMENT_WITH_LEGACY_FUNNELS_QUERY, tags: ['au', 'br', 'ca', 'fr', 'it', 'jp'] },
                     EXPERIMENT_WITH_MULTIPLE_METRICS,
                 ]),
                 '/api/projects/:team_id/experiment_holdouts': [],
