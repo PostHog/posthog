@@ -53,12 +53,15 @@ def enable_customer_warehouse_access(organization_id: UUID | str, *, trino_enabl
     return bool(promoted) or not is_internal_warehouse(organization_id)
 
 
-def data_imports_registration_allowed(organization_id: UUID | str) -> bool | None:
+def data_imports_registration_allowed(
+    organization_id: UUID | str, *, only_evaluate_locally: bool = True
+) -> bool | None:
     """Whether the organization has the managed warehouse, the first condition of DuckLake data imports
     registration. Configured background loading decides on its own; otherwise either access flag grants it.
 
     None when no flag granted access and at least one could not answer, because its evaluation raised or the
     local flag definitions are not loaded. The gate treats None as no; a caller that skips work on no must not.
+    A process without local flag definitions passes `only_evaluate_locally=False` to ask the flags API instead.
     """
     organization_id = str(organization_id)
     allowed: bool | None = False
@@ -70,7 +73,7 @@ def data_imports_registration_allowed(organization_id: UUID | str) -> bool | Non
                 organization_id,
                 groups={"organization": organization_id},
                 group_properties={"organization": {"id": organization_id}},
-                only_evaluate_locally=True,
+                only_evaluate_locally=only_evaluate_locally,
                 send_feature_flag_events=False,
             )
         except Exception as error:

@@ -20,6 +20,11 @@ DELTA_TABLE_FILE_COUNT = Histogram(
     buckets=(1, 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 25000, 100000),
 )
 
+DUCKLAKE_REGISTRATION_SKIPPED_TOTAL = Counter(
+    "warehouse_load_ducklake_registration_skipped_total",
+    "DuckLake registration starts skipped because the organization has no managed warehouse",
+)
+
 IDEMPOTENCY_HIT_TOTAL = Counter(
     "warehouse_load_idempotency_hit_total",
     "Total idempotency cache hits (batch already processed)",
