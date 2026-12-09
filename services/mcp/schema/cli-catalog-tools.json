@@ -4471,6 +4471,10 @@
                 {
                     "param": "investigation_inconclusive_action",
                     "key": "investigation_inconclusive_action"
+                },
+                {
+                    "param": "fires_per_breakdown_value",
+                    "key": "fires_per_breakdown_value"
                 }
             ],
             "injectBody": {},
@@ -4828,6 +4832,10 @@
                 {
                     "param": "investigation_inconclusive_action",
                     "key": "investigation_inconclusive_action"
+                },
+                {
+                    "param": "fires_per_breakdown_value",
+                    "key": "fires_per_breakdown_value"
                 }
             ],
             "injectBody": {},

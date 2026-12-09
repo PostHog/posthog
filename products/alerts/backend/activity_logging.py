@@ -91,6 +91,18 @@ def log_platform_alert_edit(
     see it. Writes the entries a row save writes, one for the alert's fields and one for its threshold, so
     the alert's history stays on the scope and id it started under."""
     changes = changes_between("AlertConfiguration", previous=before, current=after)
+    # Not a column, so changes_between never sees it.
+    per_value_before, per_value_after = bool(before.fires_per_breakdown_value), bool(after.fires_per_breakdown_value)
+    if per_value_before != per_value_after:
+        changes.append(
+            Change(
+                type="AlertConfiguration",
+                action="changed",
+                field="fires_per_breakdown_value",
+                before=per_value_before,
+                after=per_value_after,
+            )
+        )
     if changes:
         _log_alert_configuration_change(
             before, after, activity="updated", user=user, was_impersonated=was_impersonated, changes=changes

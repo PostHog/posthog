@@ -82,9 +82,11 @@ from products.alerts.backend.platform_alert_wording import insight_alert_url
 from products.alerts.backend.platform_chart_detail import CHART_PENDING_KEY, RenderedChart
 from products.alerts.backend.platform_firing_signal import with_firing_signal
 from products.alerts.backend.platform_insight_alert import (
+    BREAKDOWN_GROUPING_KEY,
     RECURRENCE,
     charted_alert,
     checked_alert,
+    insight_grouping,
     insight_of,
     insight_row_settings,
 )
@@ -106,6 +108,7 @@ from products.alerts_platform.backend.facade.contracts import (
     AlertDeliveryRequest,
     AlertEventKind,
     DestinationType,
+    Grouping,
     GroupingMode,
     IncidentAction,
     InstanceCheckState,
@@ -279,6 +282,7 @@ def platform_upsert_of(alert: AlertConfiguration) -> PlatformAlertUpsert | None:
         send_resolved=insight_alert_policy(alert.detector_config).notify_resolve,
         created_by_id=alert.created_by_id,
         created_at=alert.created_at,
+        grouping=insight_grouping(Grouping(), per_breakdown_value=alert.fires_per_breakdown_value),
     )
 
 
@@ -976,9 +980,6 @@ def _query_failed(
 
 # Skips that mean the check could not evaluate, as opposed to a check the source chose not to run.
 _FAILED_CHECKS: Final = frozenset({SkipReason.QUERY_FAILED, SkipReason.BROKEN_CONFIG})
-
-# The one label a grouped insight alert splits on: each breakdown value is a group.
-BREAKDOWN_GROUPING_KEY = "breakdown"
 
 # How much of what a check found one group's detail keeps. Production lists one breach per series,
 # and every group's detail rides in the outcome Temporal carries, so a long label must not grow it.

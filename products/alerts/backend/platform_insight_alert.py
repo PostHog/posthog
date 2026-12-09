@@ -29,6 +29,8 @@ from products.alerts_platform.backend.facade.api import (
 from products.alerts_platform.backend.facade.contracts import (
     SOURCE_CONDITION_KEY,
     ActivitySource,
+    Grouping,
+    GroupingMode,
     NativeConfigurationMatch,
     PlatformAlertCheckInput,
     PlatformAlertConfigurationView,
@@ -41,6 +43,23 @@ from products.alerts_platform.backend.facade.enums import (
 from products.alerts_platform.backend.facade.scheduling import REAL_TIME_CADENCE_MINUTES
 from products.product_analytics.backend.facade.api import insights_including_soft_deleted_for_team
 from products.product_analytics.backend.facade.models import Insight
+
+# The one label a grouped insight alert splits on: each breakdown value is a group.
+BREAKDOWN_GROUPING_KEY: Final = "breakdown"
+BREAKDOWN_GROUPING: Final = Grouping(mode=GroupingMode.BY_RESULT_LABELS, keys=(BREAKDOWN_GROUPING_KEY,))
+
+
+def fires_per_breakdown_value(grouping: Grouping) -> bool:
+    return grouping.splits_like(BREAKDOWN_GROUPING)
+
+
+def insight_grouping(stored: Grouping, *, per_breakdown_value: bool | None) -> Grouping:
+    """The grouping an edit leaves on an insight alert. None keeps the stored one, and so does a
+    setting it already has, so the stored instance cap survives."""
+    if per_breakdown_value is None or per_breakdown_value == fires_per_breakdown_value(stored):
+        return stored
+    return BREAKDOWN_GROUPING if per_breakdown_value else Grouping()
+
 
 # Minutes for the real-time, 15-minute and hourly cadences, a calendar unit for the rest. A calendar
 # unit reads its cadence from the unit, so its minutes only feed the shard offset, which an anchored
@@ -379,7 +398,7 @@ def _built_alert(
     enabled: bool,
 ) -> AlertConfiguration:
     threshold_config = _threshold_of(configuration)
-    return AlertConfiguration(
+    alert = AlertConfiguration(
         id=configuration.destination_alert_id,
         team=insight.team,
         insight=insight,
@@ -396,6 +415,8 @@ def _built_alert(
         created_by=created_by,
         **_row_settings(configuration),
     )
+    alert.fires_per_breakdown_value = fires_per_breakdown_value(configuration.grouping)
+    return alert
 
 
 def _threshold_of(configuration: PlatformAlertCheckInput | PlatformAlertConfigurationView) -> dict[str, Any] | None:
@@ -441,6 +462,7 @@ def moved_alert_settings(*, team_id: int, alert_ids: Collection[UUID]) -> dict[U
             threshold_name=_threshold_name_of(view),
             schedule_start_time=view.anchor_time,
             created_by_id=view.created_by_id,
+            fires_per_breakdown_value=fires_per_breakdown_value(view.grouping),
         )
         for alert_id, view in views.items()
     }

@@ -123,7 +123,7 @@ export type AlertThreshold = Omit<InsightThreshold, 'bounds'> & {
     bounds?: InsightsThresholdBounds | null
 }
 
-export interface AlertTypeBase extends Pick<AlertApi, 'evaluation_delay_intervals'> {
+export interface AlertTypeBase extends Pick<AlertApi, 'evaluation_delay_intervals' | 'fires_per_breakdown_value'> {
     name: string
     condition: AlertCondition
     threshold: { configuration: AlertThreshold }

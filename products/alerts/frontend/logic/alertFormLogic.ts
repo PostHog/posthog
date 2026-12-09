@@ -87,6 +87,7 @@ export type AlertFormType = Pick<
     | 'investigation_agent_enabled'
     | 'investigation_gates_notifications'
     | 'investigation_inconclusive_action'
+    | 'fires_per_breakdown_value'
 > & {
     id?: AlertType['id']
     created_by?: AlertType['created_by'] | null
@@ -669,6 +670,7 @@ export const alertFormLogic = kea<alertFormLogicType>([
                           investigation_agent_enabled: false,
                           investigation_gates_notifications: false,
                           investigation_inconclusive_action: 'notify',
+                          fires_per_breakdown_value: false,
                           insight: props.insightId,
                       } as AlertFormType
                   })(),
@@ -726,6 +728,8 @@ export const alertFormLogic = kea<alertFormLogicType>([
                             ? (alert.investigation_gates_notifications ?? false)
                             : false,
                     investigation_inconclusive_action: alert.investigation_inconclusive_action ?? 'notify',
+                    // Each value is judged against the threshold, so an anomaly detector alert fires once for the insight.
+                    fires_per_breakdown_value: !alert.detector_config && !!alert.fires_per_breakdown_value,
                     schedule_restriction:
                         (alert.schedule_restriction?.blocked_windows?.length ?? 0) > 0
                             ? alert.schedule_restriction
