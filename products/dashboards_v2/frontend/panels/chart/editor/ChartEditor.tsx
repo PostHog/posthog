@@ -210,7 +210,7 @@ function QueryField({
                             spellCheck={false}
                             aria-invalid={!valid || undefined}
                             data-attr="dashboard-v2-chart-editor-query"
-                            className="ChartEditor__query-text"
+                            className="ChartEditor__query-text ph-no-capture"
                             onChange={(event) => {
                                 setDraft(event.target.value)
                                 save(event.target.value)
