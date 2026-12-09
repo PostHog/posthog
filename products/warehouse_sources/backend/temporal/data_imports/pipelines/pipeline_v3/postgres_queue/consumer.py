@@ -38,6 +38,9 @@ from products.warehouse_sources.backend.temporal.data_imports.metrics import (
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.auto_widen_resync import (
     COLUMN_TYPE_WIDENED_KEY,
 )
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.history_upsert import (
+    HistorySourceLimitError,
+)
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.memory_governor import get_governor
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.coalescing import (
     CoalesceCaps,
@@ -1219,6 +1222,9 @@ class DeltaBatchConsumerAdapter:
         return is_dead
 
     def is_retryable_error(self, err: Exception) -> bool:
+        # Matched by type: a destination's own error text could carry any wording.
+        if _raised_from(err, HistorySourceLimitError):
+            return False
         message = str(err)
         return not any(pattern in message for pattern in NON_RETRYABLE_ERROR_PATTERNS)
 
@@ -1274,6 +1280,17 @@ class DeltaBatchConsumerAdapter:
         if current:
             sets.append(current)
         return sets
+
+
+def _raised_from(err: BaseException, error_type: type[BaseException]) -> bool:
+    seen: set[int] = set()
+    current: BaseException | None = err
+    while current is not None and id(current) not in seen:
+        if isinstance(current, error_type):
+            return True
+        seen.add(id(current))
+        current = current.__cause__ or current.__context__
+    return False
 
 
 class BatchConsumer(SharedBatchConsumer):
