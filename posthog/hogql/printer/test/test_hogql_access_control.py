@@ -760,6 +760,21 @@ class TestDeniedTableError(BaseTest):
                 upstream="stale_copy_refreshed_later",
                 denied=True,
             ),
+            # The outer build read the middle copy, which still holds what the edited copy fed it before its rebuild.
+            param(
+                "copy_read_through_a_copy_built_before_its_upstream_edit",
+                "none",
+                "SELECT name FROM spans_mid",
+                upstream="copy_of_a_stale_copy",
+                denied=True,
+            ),
+            param(
+                "copy_read_through_a_copy_built_after_its_upstream_edit",
+                "none",
+                "SELECT name FROM spans_mid",
+                upstream="copy_of_a_current_copy",
+                denied=False,
+            ),
             param(
                 "edited_then_built_only_on_managed_warehouse",
                 "none",
@@ -877,7 +892,15 @@ class TestDeniedTableError(BaseTest):
         joins: tuple[tuple[str, str], ...] = (),
         rebuilt_on_managed_warehouse: bool = False,
         read_name: str = "slow_spans",
-        upstream: Literal["none", "plain", "soft_deleted", "stale_copy", "stale_copy_refreshed_later"] = "none",
+        upstream: Literal[
+            "none",
+            "plain",
+            "soft_deleted",
+            "stale_copy",
+            "stale_copy_refreshed_later",
+            "copy_of_a_stale_copy",
+            "copy_of_a_current_copy",
+        ] = "none",
         denied_view_name: str | None = None,
     ) -> None:
         from posthog.hogql.database.database import read_posthog_table_scopes
@@ -925,6 +948,34 @@ class TestDeniedTableError(BaseTest):
                         last_run_at=run_at,
                     )
                     DataModelingJob.objects.filter(id=job.id).update(created_at=run_at - timedelta(seconds=30))
+        elif upstream in ("copy_of_a_stale_copy", "copy_of_a_current_copy"):
+            # spans_src's copy read trace rows until its edit; spans_mid copied it either before or after that.
+            upstream_view = self._materialized_view(
+                "spans_src",
+                "SELECT '' AS name",
+                built_at=built_at - timedelta(minutes=10),
+                query_updated_at=built_at - timedelta(minutes=15),
+            )
+            for run_at in (built_at - timedelta(minutes=30), built_at - timedelta(minutes=10)):
+                job = DataModelingJob.objects.create(
+                    team=self.team,
+                    saved_query=upstream_view,
+                    status=DataModelingJobStatus.COMPLETED,
+                    engine=DataModelingJobEngine.CLICKHOUSE,
+                    last_run_at=run_at,
+                )
+                DataModelingJob.objects.filter(id=job.id).update(created_at=run_at - timedelta(seconds=30))
+            middle_view = self._materialized_view(
+                "spans_mid",
+                "SELECT name FROM spans_src",
+                built_at=built_at - timedelta(minutes=20 if upstream == "copy_of_a_stale_copy" else 5),
+            )
+            DataWarehouseSavedQuery.objects.filter(id=upstream_view.id).update(
+                created_at=built_at - timedelta(minutes=60)
+            )
+            DataWarehouseSavedQuery.objects.filter(id=middle_view.id).update(
+                created_at=built_at - timedelta(minutes=40)
+            )
         elif upstream != "none":
             upstream_view = DataWarehouseSavedQuery.objects.create(
                 team=self.team,

@@ -169,7 +169,7 @@ from posthog.hogql.database.sources_cache import (
 from posthog.hogql.database.utils import get_join_field_chain, qualify_join_key_expr
 from posthog.hogql.database.warehouse_join_resolvers import data_warehouse_resolver_params
 from posthog.hogql.editor_assist_metrics import HOGQL_DATABASE_BUILD_DURATION_SECONDS, HOGQL_DATABASE_BUILD_TOTAL
-from posthog.hogql.errors import QueryError, ResolutionError, TableAccessDeniedError
+from posthog.hogql.errors import BaseHogQLError, QueryError, ResolutionError, TableAccessDeniedError
 from posthog.hogql.modifiers import create_default_modifiers_for_team
 from posthog.hogql.parser import parse_expr
 from posthog.hogql.timings import HogQLTimings
@@ -216,6 +216,7 @@ if TYPE_CHECKING:
     from posthog.shared_link_user import SharedLinkUser
 
     from products.access_control.backend.facade.user_access_control import UserAccessControl
+    from products.data_modeling.backend.facade.api import MaterializedUpstream
     from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
     from products.data_tools.backend.models.expression import DataWarehouseExpression
     from products.data_tools.backend.models.join import DataWarehouseJoin
@@ -1049,7 +1050,7 @@ def materialized_view_read_scopes(
         team.pk,
     ):
         return gated
-    if _definition_changed_since_materialized(table.saved_query_id, catalog.read_names, team.pk):
+    if _definition_changed_since_materialized(table.saved_query_id, definition, catalog.view_queries, team.pk):
         return gated
     # The root `logs` tables carry no access scope of their own, so the walk can't map them to a resource.
     read_products = {
@@ -1185,12 +1186,13 @@ def _clickhouse_copy_built_at(
     return built_at
 
 
-def _definition_changed_since_materialized(saved_query_id: str, view_names: Collection[str], team_id: int) -> bool:
-    """True when the view or a view its definition names was edited, created or deleted after its copy's build began."""
+def _definition_changed_since_materialized(
+    saved_query_id: str, definition: str, view_queries: Mapping[str, object], team_id: int
+) -> bool:
+    """True when the view, or a view a build of its copy read, was edited, created or deleted after that build began."""
     from django.db.models import Max  # noqa: PLC0415
     from django.db.models.functions import Greatest  # noqa: PLC0415
 
-    from products.data_modeling.backend.facade.api import materialized_upstreams  # noqa: PLC0415
     from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery  # noqa: PLC0415
 
     root = (
@@ -1206,29 +1208,83 @@ def _definition_changed_since_materialized(saved_query_id: str, view_names: Coll
         return True
     if query_updated_at is not None and query_updated_at > built_at:
         return True
-    names = {name.removeprefix("models.") for name in view_names} | set(view_names)
-    if not names:
-        return False
     # A materialized upstream is read through its own copy, which holds what its definition read at its build. The
-    # copy this build read is the one current when it began: a later refresh of the upstream doesn't change it.
-    for upstream in materialized_upstreams(team_id, names, exclude_saved_query_id=saved_query_id):
-        upstream_built_at = _clickhouse_copy_built_at(
-            upstream.saved_query_id, team_id, upstream.last_run_at, finished_before=built_at
-        )
-        if (
-            upstream_built_at is not None
-            and upstream.query_updated_at is not None
-            and upstream.query_updated_at > upstream_built_at
-        ):
+    # copy a build read is the one current when it began, so a copy read through another copy is judged at that
+    # copy's build: a later refresh of either doesn't change what the outer copy holds.
+    builds: list[tuple[datetime, str]] = [(built_at, definition)]
+    judged: set[tuple[str, datetime]] = set()
+    while builds:
+        read_at, read_definition = builds.pop()
+        reads = _views_one_build_reads(read_definition, view_queries, team_id, exclude_saved_query_id=saved_query_id)
+        if reads is None:
             return True
-    # Deleted rows count too: a view removed after the build no longer shows what the copy read through it.
-    # Soft deletion moves the name to `deleted_name`.
-    latest_upstream_change = (
-        DataWarehouseSavedQuery.objects.filter(Q(name__in=names) | Q(deleted_name__in=names), team_id=team_id)
-        .exclude(id=saved_query_id)
-        .aggregate(latest=Max(Greatest("created_at", "query_updated_at", "deleted_at")))["latest"]
-    )
-    return latest_upstream_change is not None and latest_upstream_change > built_at
+        names, upstreams = reads
+        for upstream in upstreams:
+            upstream_built_at = _clickhouse_copy_built_at(
+                upstream.saved_query_id, team_id, upstream.last_run_at, finished_before=read_at
+            )
+            if upstream_built_at is not None and (
+                upstream.query_updated_at is not None and upstream.query_updated_at > upstream_built_at
+            ):
+                return True
+            if upstream.definition is None:
+                return True
+            # With no copy built before the read, what the upstream reads is judged at the read itself.
+            upstream_read_at = upstream_built_at or read_at
+            if (upstream.saved_query_id, upstream_read_at) not in judged:
+                judged.add((upstream.saved_query_id, upstream_read_at))
+                builds.append((upstream_read_at, upstream.definition))
+        if not names:
+            continue
+        # Deleted rows count too: a view removed after the build no longer shows what the copy read through it.
+        # Soft deletion moves the name to `deleted_name`.
+        latest_upstream_change = (
+            DataWarehouseSavedQuery.objects.filter(Q(name__in=names) | Q(deleted_name__in=names), team_id=team_id)
+            .exclude(id=saved_query_id)
+            .aggregate(latest=Max(Greatest("created_at", "query_updated_at", "deleted_at")))["latest"]
+        )
+        if latest_upstream_change is not None and latest_upstream_change > read_at:
+            return True
+    return False
+
+
+def _views_one_build_reads(
+    definition: str, view_queries: Mapping[str, object], team_id: int, *, exclude_saved_query_id: str
+) -> Optional[tuple[set[str], list[MaterializedUpstream]]]:
+    """The names a build of `definition` read, through the plain views it inlines, and the materialized views among
+    them, which it read through their copies. None when a definition can't be parsed."""
+    from posthog.hogql.metadata import TableCollector  # noqa: PLC0415
+    from posthog.hogql.parser import parse_select  # noqa: PLC0415
+
+    from products.data_modeling.backend.facade.api import materialized_upstreams  # noqa: PLC0415
+
+    names: set[str] = set()
+    upstreams: dict[str, MaterializedUpstream] = {}
+    pending = [definition]
+    while pending:
+        try:
+            select = parse_select(pending.pop())
+        except BaseHogQLError:
+            return None
+        collector = TableCollector()
+        collector.visit(select)
+        new_names = {name for name in collector.table_names if not name.startswith("system.")} - names
+        if not new_names:
+            continue
+        names |= new_names
+        candidates = {name.removeprefix("models.") for name in new_names} | new_names
+        found = {
+            upstream.name: upstream
+            for upstream in materialized_upstreams(team_id, candidates, exclude_saved_query_id=exclude_saved_query_id)
+        }
+        upstreams.update(found)
+        for name in new_names:
+            if name in found or name.removeprefix("models.") in found:
+                continue
+            view_query = view_queries.get(name)
+            if isinstance(view_query, dict) and isinstance(view_query.get("query"), str):
+                pending.append(view_query["query"])
+    return {name.removeprefix("models.") for name in names} | names, list(upstreams.values())
 
 
 _credential_denied_scopes: ContextVar[frozenset[str]] = ContextVar("credential_denied_scopes", default=frozenset())

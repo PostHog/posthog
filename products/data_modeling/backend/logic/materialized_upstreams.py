@@ -11,6 +11,8 @@ from ..models.datawarehouse_saved_query import DataWarehouseSavedQuery
 @dataclass(frozen=True)
 class MaterializedUpstream:
     saved_query_id: str
+    name: str
+    definition: str | None
     query_updated_at: datetime | None
     last_run_at: datetime | None
 
@@ -23,6 +25,15 @@ def materialized_upstreams(
         DataWarehouseSavedQuery.objects.filter(team_id=team_id, name__in=names, is_materialized=True)
         .exclude(deleted=True)
         .exclude(id=exclude_saved_query_id)
-        .values_list("id", "query_updated_at", "last_run_at")
+        .values_list("id", "name", "query", "query_updated_at", "last_run_at")
     )
-    return [MaterializedUpstream(str(row[0]), row[1], row[2]) for row in rows]
+    return [
+        MaterializedUpstream(
+            saved_query_id=str(saved_query_id),
+            name=name,
+            definition=query.get("query") if isinstance(query, dict) and isinstance(query.get("query"), str) else None,
+            query_updated_at=query_updated_at,
+            last_run_at=last_run_at,
+        )
+        for saved_query_id, name, query, query_updated_at, last_run_at in rows
+    ]
