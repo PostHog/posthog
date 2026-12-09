@@ -4,6 +4,7 @@ import { CircleCheckIcon, InfoIcon, OctagonAlertIcon, TriangleAlertIcon, XIcon }
 import * as React from 'react'
 
 import { Button } from './button'
+import { CalloutStackNavContext } from './callout-stack-context'
 import { Item, ItemActions, ItemContent, ItemMedia } from './item'
 import { cn } from './lib/utils'
 
@@ -16,6 +17,17 @@ import { cn } from './lib/utils'
 type CalloutTone = 'default' | 'info' | 'success' | 'warning' | 'destructive'
 
 const CalloutToneContext = React.createContext<CalloutTone>('default')
+
+/** Puts the stack navigation just before CalloutClose, so the tab order is the actions, the navigation, then close. */
+function withStackNav(children: React.ReactNode, stackNav: React.ReactNode): React.ReactNode {
+    const items = React.Children.toArray(children)
+    const closeIndex = items.findIndex((child) => React.isValidElement(child) && child.type === CalloutClose)
+    const nav = <React.Fragment key="quill-callout-stack-nav">{stackNav}</React.Fragment>
+    if (closeIndex === -1) {
+        return [...items, nav]
+    }
+    return [...items.slice(0, closeIndex), nav, ...items.slice(closeIndex)]
+}
 
 const defaultToneLabels: Record<CalloutTone, string | null> = {
     default: null,
@@ -40,6 +52,7 @@ const Callout = React.forwardRef<HTMLDivElement, CalloutProps>(function Callout(
     { className, tone = 'default', toneLabel = defaultToneLabels[tone], children, ...props },
     ref
 ) {
+    const stackNav = React.useContext(CalloutStackNavContext)
     return (
         <CalloutToneContext.Provider value={tone}>
             <Item
@@ -62,7 +75,7 @@ const Callout = React.forwardRef<HTMLDivElement, CalloutProps>(function Callout(
                         {toneLabel}
                     </span>
                 )}
-                {children}
+                {stackNav ? withStackNav(children, stackNav) : children}
             </Item>
         </CalloutToneContext.Provider>
     )
@@ -178,6 +191,7 @@ export {
     CalloutDescription,
     CalloutActions,
     CalloutClose,
+    defaultToneIcons,
     type CalloutTone,
     type CalloutProps,
 }
