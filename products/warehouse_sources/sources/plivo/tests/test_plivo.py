@@ -27,6 +27,12 @@ def _count_page(objects: list[dict[str, Any]]) -> ScriptedResponse:
     return ScriptedResponse(json={"meta": {"count": len(objects), "limit": PAGE_SIZE, "offset": 0}, "objects": objects})
 
 
+def _sessions_page(sessions: list[dict[str, Any]]) -> ScriptedResponse:
+    return ScriptedResponse(
+        json={"meta": {"limit": PAGE_SIZE, "offset": 0, "next": None, "previous": None}, "sessions": sessions}
+    )
+
+
 def _usage_page(
     usage: list[dict[str, Any]],
     next_page_token: str | None = None,
@@ -61,12 +67,20 @@ class TestWindowedEndpoints:
         with time_machine.travel(FROZEN_NOW, tick=False):
             yield
 
-    def test_full_refresh_walks_retention_in_30_day_windows(self) -> None:
-        result = _driver().run("messages", [_page([], 0) for _ in range(3)])
+    @pytest.mark.parametrize(
+        "endpoint, path, filter_field",
+        [
+            ("messages", "/v1/Account/MA123/Message/", "message_time"),
+            ("sip_trunking_calls", "/v1/Account/MA123/Zentrunk/Call/", "end_time"),
+        ],
+    )
+    def test_full_refresh_walks_retention_in_30_day_windows(self, endpoint: str, path: str, filter_field: str) -> None:
+        result = _driver().run(endpoint, [_page([], 0) for _ in range(3)])
 
         assert result.raised is None
+        assert set(result.paths) == {path}
         # 90 days of retention → three contiguous 30-day windows, each filtered server-side.
-        assert list(zip(result.params("message_time__gt"), result.params("message_time__lte"), strict=True)) == [
+        assert list(zip(result.params(f"{filter_field}__gt"), result.params(f"{filter_field}__lte"), strict=True)) == [
             ("2026-04-22 12:00:00", "2026-05-22 12:00:00"),
             ("2026-05-22 12:00:00", "2026-06-21 12:00:00"),
             ("2026-06-21 12:00:00", "2026-07-21 12:00:00"),
@@ -154,6 +168,96 @@ class TestNonWindowedEndpoints:
         assert result.params("add_time__lte") == [None]
         # An empty timestamp string stays untouched instead of failing the row.
         assert result.items[0][0]["add_time"] == ""
+
+
+class TestCredentialFields:
+    @pytest.mark.parametrize(
+        "endpoint, path, row, secret_field",
+        [
+            (
+                "subaccounts",
+                "/v1/Account/MA123/Subaccount/",
+                {"auth_id": "SA1", "name": "Example", "auth_token": "fake-subaccount-token"},
+                "auth_token",
+            ),
+            (
+                "sip_endpoints",
+                "/v1/Account/MA123/Endpoint/",
+                {"endpoint_id": "100", "username": "example100", "password": "0123456789abcdef"},
+                "password",
+            ),
+        ],
+    )
+    def test_full_refresh_drops_credential_field(
+        self, endpoint: str, path: str, row: dict[str, Any], secret_field: str
+    ) -> None:
+        result = _driver().run(endpoint, [_page([dict(row)], 1)])
+
+        assert result.raised is None
+        assert result.paths == [path]
+        assert result.rows == [{k: v for k, v in row.items() if k != secret_field}]
+
+
+class TestVerifySessions:
+    @pytest.fixture(autouse=True)
+    def _frozen_clock(self) -> Iterator[None]:
+        with time_machine.travel(FROZEN_NOW, tick=False):
+            yield
+
+    @pytest.mark.parametrize(
+        "inputs, expected_filter",
+        [
+            ({}, None),
+            (
+                # Re-reads the lookback so sessions that were still in progress pick up their final status.
+                {
+                    "incremental_field": "created_at",
+                    "db_incremental_field_last_value": datetime(2026, 7, 21, 10, 15, 42, tzinfo=UTC),
+                },
+                "2026-07-21 09:15",
+            ),
+            (
+                # Sessions older than the 90-day list window are not requested.
+                {
+                    "incremental_field": "created_at",
+                    "db_incremental_field_last_value": datetime(2026, 1, 1, tzinfo=UTC),
+                },
+                "2026-04-22 12:00",
+            ),
+        ],
+    )
+    def test_incremental_filters_on_session_time(self, inputs: dict[str, Any], expected_filter: str | None) -> None:
+        result = _driver().run("verify_sessions", [_sessions_page([])], **inputs)
+
+        assert result.raised is None
+        assert result.paths == ["/v1/Account/MA123/Verify/Session/"]
+        assert result.params("session_time__gte") == [expected_filter]
+        assert result.params("created_at__gt") == [None]
+
+    def test_walks_pages_until_short_page(self) -> None:
+        result = _driver().run(
+            "verify_sessions",
+            [
+                _sessions_page([{"session_uuid": f"s{i}"} for i in range(PAGE_SIZE)]),
+                _sessions_page([{"session_uuid": "last", "created_at": "2026-07-20T08:52:39.363253Z"}]),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.params("offset") == ["0", str(PAGE_SIZE)]
+        assert len(result.rows) == PAGE_SIZE + 1
+        assert result.rows[-1]["created_at"] == datetime(2026, 7, 20, 8, 52, 39, 363253, tzinfo=UTC)
+
+    def test_resume_starts_at_saved_offset(self) -> None:
+        result = _driver().run(
+            "verify_sessions",
+            [_sessions_page([{"session_uuid": "s1"}])],
+            resume_state=PlivoResumeConfig(offset=2 * PAGE_SIZE),
+        )
+
+        assert result.raised is None
+        assert result.params("offset") == [str(2 * PAGE_SIZE)]
+        assert [row["session_uuid"] for row in result.rows] == ["s1"]
 
 
 class TestUsageSummary:

@@ -11852,7 +11852,7 @@ Note: Plausible's Stats API v2 is a single POST /api/v2/query endpoint; a PostHo
 
 ## Plivo — gaps
 
-Today (8): `applications`, `calls`, `messages`, `multi_party_call_participants`, `multi_party_calls`, `numbers`, `recordings`, `usage_summary`
+Today (12): `applications`, `calls`, `messages`, `multi_party_call_participants`, `multi_party_calls`, `numbers`, `recordings`, `sip_endpoints`, `sip_trunking_calls`, `subaccounts`, `usage_summary`, `verify_sessions`
 
 Diffed against: <https://www.plivo.com/docs/numbers/phone-numbers/>
 
@@ -11860,10 +11860,10 @@ Diffed against: <https://www.plivo.com/docs/numbers/phone-numbers/>
 - [x] `GET /v1/Account/{auth_id}/UsageSummary/` — billed usage and spend per period, the headline cost metric (high)
 - [x] `GET /v1/Account/{auth_id}/MultiPartyCall/` — conference-style calls that never appear in the flat calls table (high)
 - [x] `GET /v1/Account/{auth_id}/MultiPartyCall/name_{mpc_name}/Participant/` (fetched via `uuid_{mpc_uuid}`, which also serves ended calls) — per-leg participant records — join, exit and duration per member (high)
-- [ ] `GET /v1/Account/{auth_id}/Subaccount/` — lookup for attributing message and call traffic to the right subaccount (medium)
-- [ ] `GET /v1/Account/{auth_id}/Verify/Session/` — OTP verification sessions, needed to measure verification funnel completion (medium)
-- [ ] `GET /v1/Account/{auth_id}/Zentrunk/Call/` — SIP trunking CDRs, a call stream entirely absent from the calls table (medium)
-- [ ] `GET /v1/Account/{auth_id}/Endpoint/` — SIP endpoint lookup resolving endpoint IDs on calls (medium)
+- [x] `GET /v1/Account/{auth_id}/Subaccount/` (synced as `subaccounts`; `auth_token` is dropped) — lookup for attributing message and call traffic to the right subaccount (medium)
+- [x] `GET /v1/Account/{auth_id}/Verify/Session/` (synced as `verify_sessions`) — OTP verification sessions, needed to measure verification funnel completion (medium)
+- [x] `GET /v1/Account/{auth_id}/Zentrunk/Call/` (synced as `sip_trunking_calls`) — SIP trunking CDRs, a call stream entirely absent from the calls table (medium)
+- [x] `GET /v1/Account/{auth_id}/Endpoint/` (synced as `sip_endpoints`; the `password` hash is dropped) — SIP endpoint lookup resolving endpoint IDs on calls (medium)
 - [ ] `GET /v1/Account/{auth_id}/Masking/Session/` — number-masking sessions linking masked calls and messages to a session (medium)
 - [ ] `GET /v1/Account/{auth_id}/Powerpack/` — lookup resolving the powerpack UUID carried on outbound messages (medium)
 - [ ] `GET /v1/Account/{auth_id}/10dlc/Campaign/` — lookup resolving 10DLC campaign registration for US messaging traffic (medium)

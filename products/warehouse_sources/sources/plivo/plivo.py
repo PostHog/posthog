@@ -20,6 +20,8 @@ from products.warehouse_sources.sources.plivo.settings import (
     USAGE_METRIC_FIELDS,
     USAGE_PAGE_SIZE,
     USAGE_SUMMARY,
+    VERIFY_SESSION_LOOKBACK,
+    VERIFY_SESSIONS,
     PlivoEndpointConfig,
 )
 from products.warehouse_sources.sources.sdk import (
@@ -81,8 +83,10 @@ def _build_windows(
 
 
 def _normalize_row(row: dict[str, Any], config: PlivoEndpointConfig) -> dict[str, Any]:
-    """Parse Plivo's timestamp strings into datetimes so incremental watermarks and datetime
-    partitioning operate on real timestamps rather than lexicographic strings."""
+    """Drop credential fields, and parse Plivo's timestamp strings into datetimes so incremental
+    watermarks and datetime partitioning operate on real timestamps rather than lexicographic strings."""
+    for field_name in config.drop_fields:
+        row.pop(field_name, None)
     for field_name in config.datetime_fields:
         value = row.get(field_name)
         if isinstance(value, str) and value:
@@ -130,7 +134,7 @@ def _paginate(
         path=path,
         params=params,
         paginator=paginator,
-        data_selector="objects",
+        data_selector=config.data_selector,
         resume_hook=resume_hook,
     ):
         yield [_normalize_row(row, config) for row in page]
@@ -263,6 +267,31 @@ def _get_usage_rows(
         index += 1
 
 
+def _get_verify_session_rows(
+    client: RESTClient,
+    path: str,
+    resume: PlivoResumeConfig | None,
+    resumable_source_manager: ResumableSourceManager[PlivoResumeConfig],
+    last_value: Any,
+    now: datetime,
+) -> Iterator[list[dict[str, Any]]]:
+    config = PLIVO_ENDPOINTS[VERIFY_SESSIONS]
+    params: dict[str, Any] = {}
+    if last_value is not None:
+        start = max(
+            _coerce_datetime(last_value) - VERIFY_SESSION_LOOKBACK,
+            now - timedelta(days=RETENTION_DAYS),
+        )
+        # session_time takes minute precision, so `__gte` on the truncated minute never skips a session.
+        params[f"{config.time_filter_field}__gte"] = start.strftime("%Y-%m-%d %H:%M")
+
+    def checkpoint(offset: int | None) -> None:
+        if offset is not None:
+            resumable_source_manager.save_state(PlivoResumeConfig(offset=offset))
+
+    yield from _paginate(client, path, params, config, resume.offset if resume else 0, checkpoint)
+
+
 def get_rows(
     auth_id: str,
     auth_token: str,
@@ -284,6 +313,11 @@ def get_rows(
     if endpoint == USAGE_SUMMARY:
         last_value = db_incremental_field_last_value if should_use_incremental_field else None
         yield from _get_usage_rows(client, path, resume, resumable_source_manager, last_value, now)
+        return
+
+    if endpoint == VERIFY_SESSIONS:
+        last_value = db_incremental_field_last_value if should_use_incremental_field else None
+        yield from _get_verify_session_rows(client, path, resume, resumable_source_manager, last_value, now)
         return
 
     if endpoint == MULTI_PARTY_CALL_PARTICIPANTS:
