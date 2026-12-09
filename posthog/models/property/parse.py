@@ -203,10 +203,19 @@ def expand_cohort_property(property: Property, team: "Team") -> PropertyGroup:
 
     from posthog.hogql.cohort_reads import record_expanded  # noqa: PLC0415
 
-    record_expanded(cohort.pk)
-    return simplified_cohort_filter_properties(
+    simplified = simplified_cohort_filter_properties(
         cohort, team, property.negation or property.operator == PropertyOperator.NOT_IN.value
     )
+    # A static, precalculated, behavioral or negated cohort stays a reference to its stored members.
+    references_itself = (
+        len(simplified.values) == 1
+        and isinstance(simplified.values[0], Property)
+        and str(simplified.values[0].value) == str(cohort.pk)
+        and simplified.values[0].type in ("cohort", "static-cohort", "precalculated-cohort")
+    )
+    if not references_itself:
+        record_expanded(cohort.pk)
+    return simplified
 
 
 def parse_properties_for_team(data: dict, team: "Team") -> PropertyGroup:

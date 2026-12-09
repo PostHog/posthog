@@ -15,7 +15,7 @@ from posthog.hogql.cohort_access import (
 )
 from posthog.hogql.cohort_reads import recording_cohort_reads
 from posthog.hogql.context import HogQLContext
-from posthog.hogql.errors import QueryError
+from posthog.hogql.errors import BaseHogQLError, QueryError
 from posthog.hogql.escape_sql import escape_clickhouse_string
 from posthog.hogql.parser import parse_expr
 from posthog.hogql.visitor import clone_expr
@@ -154,6 +154,9 @@ def _definition_checked_for_hidden_reads(
         try:
             with recording_cohort_reads() as reads:
                 query = inlined_cohort_definition(team=context.team, cohort_id=cohort_id)
+        except BaseHogQLError:
+            # The build doesn't depend on the user, so every reader's inlined compile fails the same way.
+            return None
         except Exception:
             # The reads of a definition that fails to build can't be shown.
             context.cohort_lookup_failed = True
@@ -171,8 +174,9 @@ def _definition_checked_for_hidden_reads(
         try:
             prepare_ast_for_printing(clone_expr(query), context=scratch, dialect="clickhouse")
         except Exception:
-            # The reads of a definition that fails to resolve as the user can't be shown.
-            context.cohort_lookup_failed = True
+            # A definition that resolves without a user but not as the user reads something the user can't see, so
+            # its reads can't be shown. One that resolves for no reader is never inlined.
+            context.cohort_lookup_failed |= _resolves_without_a_user(query, context)
     finally:
         _COHORTS_UNDER_SCAN.reset(token)
 
@@ -184,6 +188,21 @@ def _definition_checked_for_hidden_reads(
         scratch.reads_cohort_membership_directly or scratch.inlined_hogql_may_read_cohort_membership
     )
     return _HIDDEN_EXPANSION if expanded else query
+
+
+def _resolves_without_a_user(query: ast.SelectQuery | ast.SelectSetQuery, context: HogQLContext) -> bool:
+    from posthog.hogql.printer import prepare_ast_for_printing  # noqa: PLC0415
+
+    unrestricted = HogQLContext(
+        team_id=context.team_id, team=context.team, modifiers=context.modifiers, enable_select_queries=True
+    )
+    try:
+        prepare_ast_for_printing(clone_expr(query), context=unrestricted, dialect="clickhouse")
+    except BaseHogQLError:
+        return False
+    except Exception:
+        return True
+    return True
 
 
 def cohort_subquery(cohort_id, is_static, version: Optional[int] = None) -> ast.Expr:

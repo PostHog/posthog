@@ -7,8 +7,12 @@ from unittest.mock import Mock, patch
 
 from parameterized import parameterized
 
+from posthog.schema import InlineCohortCalculation
+
 from posthog.hogql.cohort_access import reads_hidden_cohort
 from posthog.hogql.context import HogQLContext
+from posthog.hogql.functions.cohort import inline_cohort_query
+from posthog.hogql.modifiers import create_default_modifiers_for_team
 from posthog.hogql.parser import parse_select
 from posthog.hogql.printer import prepare_ast_for_printing
 
@@ -392,9 +396,11 @@ class TestCohortReadDetection(APIBaseTest):
                     lambda t, kind=kind, table_name=table_name: t._slow_cohort_on_action(
                         [{"type": kind, "key": t._virtual_property_reading_hidden(table_name), "operator": "is_set"}]
                     ),
-                    ["cohort"],
+                    expected,
                 )
-                for kind, table_name in (("event", "events"), ("person", "persons"))
+                # An action step compiles against `events`, whose person join doesn't carry a `persons` saved
+                # expression, so the person filter fails every reader's compile.
+                for kind, table_name, expected in (("event", "events", ["cohort"]), ("person", "persons", []))
             ],
             (
                 "too_slow_to_inline_with_a_virtual_person_property_naming_a_saved_expression_at_the_top_level",
@@ -489,9 +495,9 @@ class TestCohortReadDetection(APIBaseTest):
                 ["cohort"],
             ),
             (
-                "too_slow_to_inline_with_an_unparseable_event_filter_fails_closed",
+                "too_slow_to_inline_with_an_unparseable_event_filter",
                 lambda t: t._slow_cohort_with_event_filter("person_id IN ("),
-                ["cohort"],
+                [],
             ),
             (
                 "too_slow_to_inline_with_an_event_filter_that_reads_no_cohort",
@@ -601,6 +607,18 @@ class TestCohortReadDetection(APIBaseTest):
 
         with patch(lookup, side_effect=RuntimeError("lookup failed")):
             assert denied_query_resources(self.user, self.team, [query]) == ["cohort"]
+
+    @parameterized.expand([("hidden_static", "hidden", True), ("hidden_dynamic", "hidden_dynamic", False)])
+    def test_a_definition_inlines_unless_it_expands_a_hidden_cohort(self, _name, nested, inlines):
+        modifiers = create_default_modifiers_for_team(self.team)
+        modifiers.inlineCohortCalculation = InlineCohortCalculation.ALWAYS
+        context = HogQLContext(
+            team_id=self.team.pk, team=self.team, user=self.user, enable_select_queries=True, modifiers=modifiers
+        )
+
+        inlined = inline_cohort_query(self._outer_cohort(getattr(self, nested)).pk, False, None, context)
+
+        assert (inlined is not None) == inlines
 
     @patch("posthog.hogql.functions.cohort._is_inline_flag_enabled", return_value=False)
     def test_a_hidden_inline_read_is_denied_while_the_inline_flag_is_off(self, _flag):
