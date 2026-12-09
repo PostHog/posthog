@@ -6,7 +6,13 @@ from django.test import override_settings
 
 from parameterized import parameterized
 
-from posthog.schema import HogQLQueryModifiers, InCohortVia, InlineCohortCalculation, PersonsOnEventsMode
+from posthog.schema import (
+    HogQLQueryModifiers,
+    InCohortVia,
+    InlineCohortCalculation,
+    PersonsOnEventsMode,
+    PropertyGroupsMode,
+)
 
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.parser import parse_select
@@ -86,6 +92,7 @@ VALUES: dict[str, Any] = {
     "array": ["x\\y"],
 }
 STRING_VALUES = {label: value for label, value in VALUES.items() if isinstance(value, str)}
+JSON_READ = HogQLQueryModifiers(propertyGroupsMode=PropertyGroupsMode.DISABLED)
 
 
 class TestJSONPropertyReadValues(ClickhouseTestMixin, APIBaseTest):
@@ -94,13 +101,19 @@ class TestJSONPropertyReadValues(ClickhouseTestMixin, APIBaseTest):
         for properties in [*rows, {"label": "missing"}]:
             if table == "persons":
                 create_person(team=self.team, distinct_ids=[properties["label"]], properties=properties)
-            else:
+            elif table == "groups":
                 create_group(
                     team_id=self.team.pk, group_type_index=0, group_key=properties["label"], properties=properties
                 )
+            else:
+                _create_event(
+                    team=self.team, event="probe", distinct_id=properties["label"], person_properties=properties
+                )
 
-    def _read(self, table: str, expression: str) -> dict[str, str | None]:
-        response = execute_hogql_query(f"SELECT properties.label, {expression} FROM {table}", team=self.team)
+    def _read(self, table: str, expression: str, properties: str = "properties") -> dict[str, str | None]:
+        response = execute_hogql_query(
+            f"SELECT {properties}.label, {expression} FROM {table}", team=self.team, modifiers=JSON_READ
+        )
         return dict(response.results)
 
     @parameterized.expand(["persons", "groups"])
@@ -112,11 +125,11 @@ class TestJSONPropertyReadValues(ClickhouseTestMixin, APIBaseTest):
             self._read(table, "JSONExtractString(properties, concat('val', 'ue'))"),
         )
 
-    @parameterized.expand(["persons", "groups"])
-    def test_property_access_returns_the_decoded_value(self, table: str) -> None:
+    @parameterized.expand([("persons", "properties"), ("groups", "properties"), ("events", "poe.properties")])
+    def test_property_access_returns_the_decoded_value(self, table: str, properties: str) -> None:
         self._seed(table)
 
-        values = self._read(table, "properties.value")
+        values = self._read(table, f"{properties}.value", properties)
 
         self.assertEqual(
             {label: values[label] for label in [*STRING_VALUES, "null", "missing"]},

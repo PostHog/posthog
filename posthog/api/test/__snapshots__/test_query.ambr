@@ -592,9 +592,9 @@
   WHERE and(equals(events.team_id, 99999), globalIn(events.uuid,
                                                       (SELECT events.uuid AS uuid
                                                        FROM events
-                                                       WHERE and(equals(events.team_id, 99999), ifNull(equals(replaceRegexpAll(nullIf(nullIf(JSONExtractRaw(events.person_properties, 'email'), ''), 'null'), '^"|"$', ''), 'tom@posthog.com'), 0), less(events.timestamp, toDateTime64('2020-01-10 12:14:05.000000', 6, 'UTC')), greater(events.timestamp, toDateTime64('2020-01-09 12:14:00.000000', 6, 'UTC')))
+                                                       WHERE and(equals(events.team_id, 99999), ifNull(equals(JSONExtractString(nullIf(nullIf(JSONExtractRaw(events.person_properties, 'email'), ''), 'null')), 'tom@posthog.com'), 0), less(events.timestamp, toDateTime64('2020-01-10 12:14:05.000000', 6, 'UTC')), greater(events.timestamp, toDateTime64('2020-01-09 12:14:00.000000', 6, 'UTC')))
                                                        ORDER BY events.event ASC
-                                                       LIMIT 101)), and(ifNull(equals(replaceRegexpAll(nullIf(nullIf(JSONExtractRaw(events.person_properties, 'email'), ''), 'null'), '^"|"$', ''), 'tom@posthog.com'), 0), less(events.timestamp, toDateTime64('2020-01-10 12:14:05.000000', 6, 'UTC')), greater(events.timestamp, toDateTime64('2020-01-09 12:14:00.000000', 6, 'UTC'))))
+                                                       LIMIT 101)), and(ifNull(equals(JSONExtractString(nullIf(nullIf(JSONExtractRaw(events.person_properties, 'email'), ''), 'null')), 'tom@posthog.com'), 0), less(events.timestamp, toDateTime64('2020-01-10 12:14:05.000000', 6, 'UTC')), greater(events.timestamp, toDateTime64('2020-01-09 12:14:00.000000', 6, 'UTC'))))
   ORDER BY events.event ASC
   LIMIT 101
   OFFSET 0 SETTINGS readonly=2,

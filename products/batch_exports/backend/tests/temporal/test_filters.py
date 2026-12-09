@@ -53,28 +53,28 @@ pytestmark = [pytest.mark.asyncio, pytest.mark.django_db]
             [
                 {"key": "$initial_current_url", "type": "person", "operator": "exact", "value": ["http://localhost"]},
             ],
-            """ifNull(equals(replaceRegexpAll(nullIf(nullIf(JSONExtractRaw(events.person_properties, %(hogql_val_0)s), ''), 'null'), '^"|"$', ''), %(hogql_val_1)s), 0)""",
+            """ifNull(equals(JSONExtractString(nullIf(nullIf(JSONExtractRaw(events.person_properties, %(hogql_val_0)s), ''), 'null')), %(hogql_val_1)s), 0)""",
             {"hogql_val_0": "$initial_current_url", "hogql_val_1": "http://localhost"},
         ),
         (
             [
                 {"key": "$initial_current_url", "type": "person", "operator": "is_set", "value": None},
             ],
-            """isNotNull(replaceRegexpAll(nullIf(nullIf(JSONExtractRaw(events.person_properties, %(hogql_val_0)s), \'\'), \'null\'), \'^"|"$\', \'\'))""",
+            """isNotNull(JSONExtractString(nullIf(nullIf(JSONExtractRaw(events.person_properties, %(hogql_val_0)s), \'\'), \'null\')))""",
             {"hogql_val_0": "$initial_current_url"},
         ),
         (
             [
                 {"key": "$initial_current_url", "type": "person", "operator": "regex", "value": ["^http://.*$"]},
             ],
-            """ifNull(match(toString(replaceRegexpAll(nullIf(nullIf(JSONExtractRaw(events.person_properties, %(hogql_val_0)s), \'\'), \'null\'), \'^"|"$\', \'\')), %(hogql_val_1)s), 0)""",
+            """ifNull(match(toString(JSONExtractString(nullIf(nullIf(JSONExtractRaw(events.person_properties, %(hogql_val_0)s), \'\'), \'null\'))), %(hogql_val_1)s), 0)""",
             {"hogql_val_0": "$initial_current_url", "hogql_val_1": "^http://.*$"},
         ),
         (
             [
                 {"key": "$created_at", "type": "person", "operator": "between", "value": [0, 1]},
             ],
-            """and(ifNull(greaterOrEquals(accurateCastOrNull(replaceRegexpAll(nullIf(nullIf(JSONExtractRaw(events.person_properties, %(hogql_val_0)s), \'\'), \'null\'), \'^"|"$\', \'\'), %(hogql_val_1)s), 0.0), 0), ifNull(lessOrEquals(accurateCastOrNull(replaceRegexpAll(nullIf(nullIf(JSONExtractRaw(events.person_properties, %(hogql_val_2)s), \'\'), \'null\'), \'^"|"$\', \'\'), %(hogql_val_3)s), 1.0), 0))""",
+            """and(ifNull(greaterOrEquals(accurateCastOrNull(JSONExtractString(nullIf(nullIf(JSONExtractRaw(events.person_properties, %(hogql_val_0)s), \'\'), \'null\')), %(hogql_val_1)s), 0.0), 0), ifNull(lessOrEquals(accurateCastOrNull(JSONExtractString(nullIf(nullIf(JSONExtractRaw(events.person_properties, %(hogql_val_2)s), \'\'), \'null\')), %(hogql_val_3)s), 1.0), 0))""",
             {
                 "hogql_val_0": "$created_at",
                 "hogql_val_1": "Float64",

@@ -849,7 +849,7 @@ class TestPrinter(BaseTest):
                 (
                     self._json_dynamic_subcolumn_expr("person_properties", "bla")
                     if settings.CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA
-                    else "replaceRegexpAll(nullIf(nullIf(JSONExtractRaw(person_properties, %(hogql_val_0)s), ''), 'null'), '^\"|\"$', '')"
+                    else "JSONExtractString(nullIf(nullIf(JSONExtractRaw(person_properties, %(hogql_val_0)s), ''), 'null'))"
                 ),
             )
             context = HogQLContext(team_id=self.team.pk)
@@ -858,7 +858,7 @@ class TestPrinter(BaseTest):
                 (
                     self._json_dynamic_person_property_expr("bla")
                     if settings.CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA
-                    else "replaceRegexpAll(nullIf(nullIf(JSONExtractRaw(events.person_properties, %(hogql_val_0)s), ''), 'null'), '^\"|\"$', '')"
+                    else "JSONExtractString(nullIf(nullIf(JSONExtractRaw(events.person_properties, %(hogql_val_0)s), ''), 'null'))"
                 ),
             )
 

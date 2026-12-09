@@ -23,8 +23,12 @@ from posthog.hogql.database.models import (
     Table,
 )
 from posthog.hogql.database.s3_table import DataWarehouseTable, S3Table
-from posthog.hogql.database.schema.events import EVENTS_TABLE_TYPES, EventsTable
-from posthog.hogql.database.schema.flag_evaluations import FlagEvaluationsTable, flag_evaluations_coverage_start
+from posthog.hogql.database.schema.events import EVENTS_TABLE_TYPES, EventsPersonSubTable, EventsTable
+from posthog.hogql.database.schema.flag_evaluations import (
+    FlagEvaluationsPersonSubTable,
+    FlagEvaluationsTable,
+    flag_evaluations_coverage_start,
+)
 from posthog.hogql.database.schema.groups import RawGroupsTable
 from posthog.hogql.database.schema.persons import RawPersonsTable
 from posthog.hogql.database.schema.util.where_clause_extractor import (
@@ -878,12 +882,12 @@ class ClickHousePrinter(BasePrinter):
     def visit_property_access(self, node: ast.PropertyAccess) -> str:
         first_key = node.keys[0] if node.keys else None
         with self._without_json_drop_keys(self._unmasked_key_read_type(node.expr, first_key)):
-            if self._is_lazy_string_json(node.expr.type):
+            if self._decodes_json_escapes(node.expr.type):
                 return self._unescaped_json_read(self.visit(node.expr), self._json_property_args(node.keys))
             return super().visit_property_access(node)
 
-    def _is_lazy_string_json(self, field_type: ast.Type | None) -> bool:
-        r"""True when the read lands on a `persons` / `groups` raw JSON blob.
+    def _decodes_json_escapes(self, field_type: ast.Type | None) -> bool:
+        r"""True when the read lands on a `persons` / `groups` raw JSON blob, or on the person properties of an event.
 
         Those blobs are stored as `String`, so the read goes through the print-time `JSONExtractRaw` + quote-trim
         shape, which strips the surrounding quotes but leaves JSON escapes (`\"`, `\\`, `\n`, `\u00e9`) in the
@@ -895,9 +899,14 @@ class ClickHousePrinter(BasePrinter):
         if not isinstance(field_type.resolve_database_field(self.context), StringJSONDatabaseField):
             return False
         table_type = field_type.table_type
+        is_person_on_events = isinstance(table_type, ast.VirtualTableType) and isinstance(
+            table_type.virtual_table, (EventsPersonSubTable, FlagEvaluationsPersonSubTable)
+        )
         while isinstance(table_type, (ast.TableAliasType, ast.ColumnAliasedTableType, ast.VirtualTableType)):
             table_type = table_type.table_type
-        return isinstance(table_type, ast.TableType) and isinstance(table_type.table, (RawPersonsTable, RawGroupsTable))
+        return isinstance(table_type, ast.TableType) and (
+            is_person_on_events or isinstance(table_type.table, (RawPersonsTable, RawGroupsTable))
+        )
 
     def _unescaped_json_read(self, field_sql: str, args: list[str]) -> str:
         raw = f"JSONExtractRaw({field_sql}, {', '.join(args)})"
@@ -1695,7 +1704,7 @@ class ClickHousePrinter(BasePrinter):
         if type.joined_subquery is not None and type.joined_subquery_field_name is not None:
             return super().visit_property_type(type)
 
-        if self._is_lazy_string_json(type.field_type):
+        if self._decodes_json_escapes(type.field_type):
             return self._unescaped_json_read(self.visit(type.field_type), self._json_property_args(type.chain))
 
         # Struct columns (e.g. Parquet structs from the data warehouse) are backed by a ClickHouse
