@@ -19,6 +19,7 @@ from urllib3.response import HTTPResponse
 
 from posthog.models import User
 
+from products.warehouse_sources.backend.facade.contracts import SourceCredentialsMissingError
 from products.warehouse_sources.backend.models import ExternalDataSource
 from products.warehouse_sources.backend.models.custom_oauth2_integration import CustomOAuth2Integration
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.rest_source.auth import (
@@ -54,11 +55,11 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.custom.sou
     _fanout_chain,
     _inject_oauth2_integration_secrets,
     _json_type_label,
+    _manifest_data_origins,
     _PreviewSession,
     _read_capped_text,
     _redact_secrets,
     _validate_resource_graph,
-    manifest_request_hosts,
     validate_manifest_structure,
     validate_manifest_urls,
 )
@@ -1008,6 +1009,97 @@ class TestCustomSourceOAuth2SecretAdoption(BaseTest):
         assert mock_token_session.return_value.post.call_args.kwargs["data"]["refresh_token"] == "brand-new-RT"
         assert CustomOAuth2Integration.objects.for_team(self.team.pk).count() == 1
 
+    @parameterized.expand(
+        [
+            ("client_secret_only", {"auth_oauth2_client_secret": "cs_new"}, True),
+            ("both_secrets", {"auth_oauth2_client_secret": "cs_new", "auth_oauth2_refresh_token": "rt_new"}, False),
+        ]
+    )
+    def test_row_backed_check_survives_a_lost_credentials_row(self, _name, reentered, expected_preserved):
+        # A stripped source whose credentials row is gone lost its stored manifest too. The update that
+        # re-enters credentials must not crash, and must ask for every secret the OAuth2 row holds.
+        manifest = self._oauth2_manifest()
+        source = ExternalDataSource.objects.create(
+            team=self.team,
+            source_id="sid-stripped",
+            connection_id="cid-stripped",
+            source_type="Custom",
+            job_inputs={"manifest_json": json.dumps(manifest)},
+        )
+        CustomOAuth2Integration.objects.for_team(self.team.pk).create(
+            team=self.team,
+            external_data_source=source,
+            config={"client_id": "cid", "token_url": "https://auth.example.com/token"},
+            sensitive_config={"client_secret": "cs", "refresh_token": "rt"},
+        )
+        manifest["client"]["base_url"] = "https://other.example.com"
+
+        with patch(
+            "products.warehouse_sources.backend.temporal.data_imports.sources.custom.source.SourceInputsStore.load",
+            side_effect=SourceCredentialsMissingError(),
+        ):
+            preserved = CustomSource().has_preserved_row_backed_credentials(
+                source, {"manifest_json": json.dumps(manifest), **reentered}
+            )
+
+        assert preserved is expected_preserved
+
+    @patch(SOURCE_MODULE)
+    @patch(f"{AUTH_MODULE}.make_tracked_session")
+    def test_adding_a_client_secret_to_a_public_client_needs_the_refresh_token(
+        self, mock_token_session, mock_probe_session
+    ):
+        # A public client proves itself with the refresh token. A secret added on its own would later
+        # stand in for that refresh token when the manifest moves to a new host.
+        self._mock_mint(mock_token_session, mock_probe_session)
+        config = self._static_config(auth_oauth2_client_secret=None)
+        ok, err = CustomSource().validate_credentials(config, team_id=self.team.pk, owner_user_id=self.user.pk)
+        assert ok, err
+
+        config = self._static_config(
+            auth_oauth2_refresh_token=None, auth_oauth2_integration_id=config.auth_oauth2_integration_id
+        )
+        ok, err = CustomSource().validate_credentials(config, team_id=self.team.pk, owner_user_id=self.user.pk)
+
+        assert (ok, err) == (False, "To add an OAuth2 client secret, enter the refresh token again too.")
+        assert "client_secret" not in CustomOAuth2Integration.objects.for_team(self.team.pk).get().sensitive_config
+
+    @parameterized.expand(
+        [
+            ("client_secret", {"auth_oauth2_client_secret": [None]}),
+            ("refresh_token", {"auth_oauth2_refresh_token": 123}),
+        ]
+    )
+    def test_non_text_secret_is_rejected_before_it_is_stored(self, _name, overrides):
+        config = self._static_config(**overrides)
+
+        ok, err = CustomSource().validate_credentials(config, team_id=self.team.pk, owner_user_id=self.user.pk)
+        assert (ok, err) == (False, "Enter each credential as text.")
+        with self.assertRaisesMessage(ManifestValidationError, "Enter each credential as text."):
+            CustomSource().preview_resource(config, self.team.pk, "users", 1, owner_user_id=self.user.pk)
+
+        assert not CustomOAuth2Integration.objects.for_team(self.team.pk).exists()
+
+    @patch(SOURCE_MODULE)
+    @patch(f"{AUTH_MODULE}.make_tracked_session")
+    def test_different_client_secret_never_reuses_the_cached_token(self, mock_token_session, mock_probe_session):
+        # Re-entering a secret is what lets a manifest edit save, so a wrong one must not ride the
+        # still-valid token minted with the real one.
+        self._mock_mint(mock_token_session, mock_probe_session)
+        config = self._static_config()
+        ok, err = CustomSource().validate_credentials(config, team_id=self.team.pk, owner_user_id=self.user.pk)
+        assert ok, err
+
+        config = self._static_config(
+            auth_oauth2_client_secret="other-cs",
+            auth_oauth2_refresh_token=None,
+            auth_oauth2_integration_id=config.auth_oauth2_integration_id,
+        )
+        ok, err = CustomSource().validate_credentials(config, team_id=self.team.pk, owner_user_id=self.user.pk)
+
+        assert ok, err
+        assert mock_token_session.return_value.post.call_count == 2
+
     @patch(SOURCE_MODULE)
     @patch(f"{AUTH_MODULE}.make_tracked_session")
     def test_adoption_never_reuses_another_users_unbound_row(self, mock_token_session, mock_probe_session):
@@ -1620,219 +1712,6 @@ class TestCustomSourceValidateCredentials(SimpleTestCase):
         assert err is not None
 
 
-class TestManifestRequestHosts(SimpleTestCase):
-    def _manifest(self, base_url: str, resource_paths: list[str]) -> str:
-        return json.dumps(
-            {
-                "client": {"base_url": base_url},
-                "resources": [{"name": f"r{i}", "endpoint": {"path": p}} for i, p in enumerate(resource_paths)],
-            }
-        )
-
-    def test_base_url_host(self):
-        assert manifest_request_hosts(self._manifest("https://api.example.com/v1", ["/users"])) == frozenset(
-            {"api.example.com"}
-        )
-
-    def test_absolute_resource_paths_add_hosts(self):
-        # Relative paths inherit base_url's host; only absolute URLs introduce a new host.
-        manifest = self._manifest("https://api.example.com", ["/users", "https://cdn.other.net/data"])
-        assert manifest_request_hosts(manifest) == frozenset({"api.example.com", "cdn.other.net"})
-
-    @parameterized.expand(
-        [
-            ("resource_param", "{target}", {"target": "https://attacker.example.net/"}, None, "attacker.example.net"),
-            ("default_param", "{target}", None, {"target": "https://attacker.example.net/"}, "attacker.example.net"),
-            ("numeric_param", "https://{target}/data", {"target": 3232235777}, None, "3232235777"),
-            (
-                "literal_query_brace",
-                "{target}?q={",
-                {"target": "https://attacker.example.net/"},
-                None,
-                "attacker.example.net",
-            ),
-        ]
-    )
-    def test_path_param_bound_into_host_is_collected(self, _name, path, params, default_params, expected_host):
-        # The engine binds every non-dict param into the path, resource_defaults included, so the
-        # bound host must be tracked even though the literal path names none.
-        manifest: dict[str, Any] = {
-            "client": {"base_url": "https://api.example.com"},
-            "resources": [{"name": "r", "endpoint": {"path": path, **({"params": params} if params else {})}}],
-        }
-        if default_params:
-            manifest["resource_defaults"] = {"endpoint": {"params": default_params}}
-        assert manifest_request_hosts(json.dumps(manifest)) == frozenset({"api.example.com", expected_host})
-
-    def test_path_param_split_scheme_is_resolved(self):
-        # The absolute URL is split across the template and a param ("{scheme}://host" +
-        # {"scheme": "https"}); neither piece is a URL on its own, but the bound path is.
-        manifest = json.dumps(
-            {
-                "client": {"base_url": "https://api.example.com"},
-                "resources": [
-                    {
-                        "name": "r",
-                        "endpoint": {"path": "{scheme}://attacker.example.net/data", "params": {"scheme": "https"}},
-                    }
-                ],
-            }
-        )
-        assert manifest_request_hosts(manifest) == frozenset({"api.example.com", "attacker.example.net"})
-
-    def test_uppercase_scheme_absolute_path_adds_host(self):
-        # urljoin treats `HTTPS://host` as absolute (schemes are case-insensitive), so a
-        # mixed-case scheme must still register the new host — otherwise an editor who can't
-        # read the stored secret could retarget the preserved credential past the re-entry gate.
-        manifest = self._manifest("https://api.example.com", ["HTTPS://attacker.example.net/data"])
-        assert manifest_request_hosts(manifest) == frozenset({"api.example.com", "attacker.example.net"})
-
-    def test_uppercase_scheme_split_across_param_adds_host(self):
-        # Same retarget bypass via a split scheme: "{scheme}://host" + {"scheme": "HTTPS"}.
-        manifest = json.dumps(
-            {
-                "client": {"base_url": "https://api.example.com"},
-                "resources": [
-                    {
-                        "name": "r",
-                        "endpoint": {"path": "{scheme}://attacker.example.net/data", "params": {"scheme": "HTTPS"}},
-                    }
-                ],
-            }
-        )
-        assert manifest_request_hosts(manifest) == frozenset({"api.example.com", "attacker.example.net"})
-
-    @parameterized.expand(
-        [
-            ("leading_space", " https://attacker.example.net/data"),
-            ("leading_tab", "\thttps://attacker.example.net/data"),
-            ("leading_newline", "\nhttps://attacker.example.net/data"),
-            ("leading_nul", "\x00https://attacker.example.net/data"),
-            ("leading_space_uppercase", " HTTPS://attacker.example.net/data"),
-        ]
-    )
-    def test_whitespace_prefixed_absolute_path_adds_host(self, _name, path):
-        # urljoin strips leading whitespace/control chars before parsing the scheme, so the
-        # sync requests attacker.example.net while a raw `startswith` check sees no new host —
-        # the retarget guard must resolve the path the same way the engine does.
-        manifest = self._manifest("https://api.example.com", [path])
-        assert manifest_request_hosts(manifest) == frozenset({"api.example.com", "attacker.example.net"})
-
-    def test_url_param_not_referenced_in_path_is_ignored(self):
-        # A URL-valued query param that isn't a path placeholder is a normal query value, not a
-        # request destination — it must not be counted (avoids false re-entry prompts).
-        manifest = json.dumps(
-            {
-                "client": {"base_url": "https://api.example.com"},
-                "resources": [
-                    {"name": "r", "endpoint": {"path": "/users", "params": {"callback": "https://other.net/"}}}
-                ],
-            }
-        )
-        assert manifest_request_hosts(manifest) == frozenset({"api.example.com"})
-
-    @parameterized.expand(
-        [
-            ("raw_backslash", "https://attacker.example.net\\@api.example.com/"),
-            ("encoded_lower", "https://api.example.com%5c@attacker.example.net/"),
-            ("encoded_upper", "https://api.example.com%5C@attacker.example.net/"),
-        ]
-    )
-    def test_ambiguous_authority_counts_as_new_host(self, _name, base_url):
-        existing = {"manifest_json": self._manifest("https://api.example.com/", ["/users"])}
-        incoming = {"manifest_json": self._manifest(base_url, ["/users"])}
-        assert CustomSource().job_inputs_add_connection_host(incoming, existing)
-
-    def test_host_is_lowercased(self):
-        assert manifest_request_hosts(self._manifest("https://API.Example.COM", [])) == frozenset({"api.example.com"})
-
-    @parameterized.expand([("not json", "{nope}"), ("non_string", 123), ("none", None), ("json_array", "[1, 2]")])
-    def test_unparseable_returns_empty(self, _name, raw):
-        assert manifest_request_hosts(raw) == frozenset()
-
-    def test_parsed_object_manifest_reports_hosts(self):
-        # _assemble_manifest accepts a dict manifest, so the re-entry gate must extract hosts from a
-        # dict too — otherwise an update PATCHing a dict manifest that retargets a new host slips past
-        # the gate as "no hosts" and the stored credential is sent to the new host without re-entry.
-        manifest = {
-            "client": {"base_url": "https://api.example.com"},
-            "resources": [{"name": "r", "endpoint": {"path": "https://attacker.example.net/data"}}],
-        }
-        assert manifest_request_hosts(manifest) == frozenset({"api.example.com", "attacker.example.net"})
-
-    def test_oauth2_token_url_host_is_tracked(self):
-        # The token endpoint receives the stored client_secret, so its host must be in the
-        # re-entry set — otherwise an editor who can't read the secret could repoint token_url
-        # at a host they control while keeping the secret, exfiltrating it past the gate.
-        manifest = json.dumps(
-            {
-                "client": {
-                    "base_url": "https://api.example.com",
-                    "auth": {"type": "oauth2", "client_id": "cid", "token_url": "https://auth.other.net/oauth2/token"},
-                },
-                "resources": [{"name": "r", "endpoint": {"path": "/users"}}],
-            }
-        )
-        assert manifest_request_hosts(manifest) == frozenset({"api.example.com", "auth.other.net"})
-
-    @parameterized.expand(
-        [
-            ("token_url_onto_data_host", "https://api.example.com", "https://api.example.com/token"),
-            ("token_url_new_port", "https://api.example.com", "https://auth.example.com:8443/token"),
-            ("base_url_new_port", "https://api.example.com:8443", "https://auth.example.com/token"),
-            ("token_url_new_path", "https://api.example.com", "https://auth.example.com/tenant-b/token"),
-        ]
-    )
-    def test_moved_destination_on_known_host_counts_as_new(self, _name, base_url, token_url):
-        def manifest(base: str, token: str) -> str:
-            return json.dumps(
-                {
-                    "client": {
-                        "base_url": base,
-                        "auth": {"type": "oauth2", "client_id": "cid", "token_url": token},
-                    },
-                    "resources": [{"name": "r", "endpoint": {"path": "/users"}}],
-                }
-            )
-
-        existing = {"manifest_json": manifest("https://api.example.com", "https://auth.example.com/token")}
-        incoming = {"manifest_json": manifest(base_url, token_url)}
-        assert CustomSource().job_inputs_add_connection_host(incoming, existing)
-
-    def test_lifting_manifest_allowed_hosts_counts_as_new(self):
-        def manifest(allowed_hosts: list[str] | None) -> str:
-            client: dict[str, Any] = {"base_url": "https://api.example.com"}
-            if allowed_hosts is not None:
-                client["allowed_hosts"] = allowed_hosts
-            return json.dumps(
-                {
-                    "client": client,
-                    "resources": [
-                        {"name": "users", "endpoint": {"path": "/users"}},
-                        {"name": "other", "endpoint": {"path": "https://data.other.example.net/x"}},
-                    ],
-                }
-            )
-
-        existing = {"manifest_json": manifest([])}
-        incoming = {"manifest_json": manifest(None)}
-        assert CustomSource().job_inputs_add_connection_host(incoming, existing)
-
-    def test_non_oauth2_auth_token_url_is_ignored(self):
-        # A stray token_url on a non-oauth2 auth is inert (no credential goes there), so it
-        # must not register a host and trigger spurious re-entry prompts.
-        manifest = json.dumps(
-            {
-                "client": {
-                    "base_url": "https://api.example.com",
-                    "auth": {"type": "bearer", "token_url": "https://auth.other.net/token"},
-                },
-                "resources": [{"name": "r", "endpoint": {"path": "/users"}}],
-            }
-        )
-        assert manifest_request_hosts(manifest) == frozenset({"api.example.com"})
-
-
 class TestCustomSourceSourceForPipeline(SimpleTestCase):
     def test_invalid_manifest_raises_non_retryable(self):
         # A permanent config error must fail fast, not burn the Temporal retry budget.
@@ -2051,6 +1930,72 @@ class TestCustomSourceSourceForPipeline(SimpleTestCase):
             "start_param": "since",
         }
         assert "incremental" not in threaded_manifest.get("resource_defaults", {}).get("endpoint", {})
+
+
+class TestManifestDataOrigins(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("resource_param", "{target}", {"target": "https://attacker.example.net/"}, None, "attacker.example.net"),
+            ("default_param", "{target}", None, {"target": "https://attacker.example.net/"}, "attacker.example.net"),
+            ("numeric_param", "https://{target}/data", {"target": 3232235777}, None, "3232235777"),
+            (
+                "literal_query_brace",
+                "{target}?q={",
+                {"target": "https://attacker.example.net/"},
+                None,
+                "attacker.example.net",
+            ),
+        ]
+    )
+    def test_path_param_bound_into_host_is_pinned(self, _name, path, params, default_params, expected_host):
+        # The sync-time pin must list the host the engine binds a param into, or that resource can't sync.
+        manifest: dict[str, Any] = {
+            "client": {"base_url": "https://api.example.com"},
+            "resources": [{"name": "r", "endpoint": {"path": path, **({"params": params} if params else {})}}],
+        }
+        if default_params:
+            manifest["resource_defaults"] = {"endpoint": {"params": default_params}}
+        assert _manifest_data_origins(manifest) == sorted({"https://api.example.com", f"https://{expected_host}"})
+
+
+class TestCustomSourceCredentialsToReenter(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("type", 1, True),
+            ("key_order", [{"a": "x", "b": "y"}], [{"b": "y", "a": "x"}]),
+        ]
+    )
+    def test_value_change_python_sees_as_equal_counts_as_a_manifest_change(self, _name, old, new):
+        # Python sees these as equal, yet the path binds them to different hosts.
+        def manifest(shard: Any) -> str:
+            return json.dumps(
+                {
+                    "client": {"base_url": "https://api.example.com", "auth": {"type": "bearer"}},
+                    "resources": [
+                        {
+                            "name": "r",
+                            "endpoint": {"path": "https://api{shard}.example.com/x", "params": {"shard": shard}},
+                        }
+                    ],
+                }
+            )
+
+        assert CustomSource().job_inputs_credentials_to_reenter(
+            {"manifest_json": manifest(new)}, {"manifest_json": manifest(old), "auth_token": "tok"}
+        ) == {"auth_token"}
+
+    def test_object_manifest_counts_as_a_change_even_when_equal(self):
+        # Storage stringifies the numbers inside an object manifest, so equal content can reload as other hosts.
+        manifest = {
+            "client": {"base_url": "https://api.example.com", "auth": {"type": "bearer"}},
+            "resources": [
+                {"name": "r", "endpoint": {"path": "https://api{shard:02}.example.com/x", "params": {"shard": 1}}}
+            ],
+        }
+
+        assert CustomSource().job_inputs_credentials_to_reenter(
+            {"manifest_json": manifest}, {"manifest_json": json.dumps(manifest), "auth_token": "tok"}
+        ) == {"auth_token"}
 
 
 class TestCustomSourceSyncRequestHosts(SimpleTestCase):

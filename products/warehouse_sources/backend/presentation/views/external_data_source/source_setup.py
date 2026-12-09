@@ -788,11 +788,10 @@ class ExternalDataSourceSerializers(UserAccessControlSerializerMixin, serializer
             for field in source.connection_host_fields
         )
 
-        # Some sources keep their connection target somewhere other than a named field — Custom's
-        # lives inside its manifest. An edit that introduces a new request host would send the
-        # preserved credential somewhere it wasn't going before, the same exfiltration risk, so
-        # require re-entry too. The source decides; the API never names the source type.
-        job_inputs_host_added = source.job_inputs_add_connection_host(incoming_job_inputs, existing_job_inputs)
+        # Some sources decide where a secret goes in settings other than a named host field, such as
+        # Custom's manifest. The source names the secrets such an update must re-supply, so an editor
+        # who can't read a stored secret can't send it somewhere new. The API never names the source type.
+        credentials_to_reenter = source.job_inputs_credentials_to_reenter(incoming_job_inputs, existing_job_inputs)
 
         # Some sources keep their secrets in a bound row, not job_inputs (Custom's
         # CustomOAuth2Integration) — the generic preserved-credentials check can't see those, yet a
@@ -800,14 +799,20 @@ class ExternalDataSourceSerializers(UserAccessControlSerializerMixin, serializer
         # row-backed secrets are preserved (not re-entered) on this update.
         preserved_row_backed_credentials = source.has_preserved_row_backed_credentials(instance, incoming_job_inputs)
 
+        nested_auth_containers = (*helpers._NESTED_AUTH_CONTAINERS, *declared_field_names.switch_groups)
         credentials_preserved = preserved_row_backed_credentials or helpers.has_preserved_credentials(
             secrets_base,
             incoming_job_inputs,
             sensitive_fields - helpers._CREATION_ONLY_SECRET_FIELDS,
-            nested_containers=(*helpers._NESTED_AUTH_CONTAINERS, *declared_field_names.switch_groups),
+            nested_containers=nested_auth_containers,
         )
-        if credentials_preserved and job_inputs_host_added:
-            raise ValidationError("Changing the manifest's request host requires re-entering your credentials.")
+        if credentials_to_reenter and (
+            preserved_row_backed_credentials
+            or helpers.has_preserved_credentials(
+                secrets_base, incoming_job_inputs, set(credentials_to_reenter), nested_containers=nested_auth_containers
+            )
+        ):
+            raise ValidationError("Changing these settings requires re-entering your credentials.")
         if credentials_preserved and connection_host_changed:
             raise ValidationError("Changing the connection host requires re-entering your credentials.")
 
