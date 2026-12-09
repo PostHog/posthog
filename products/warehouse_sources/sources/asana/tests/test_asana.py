@@ -1,9 +1,17 @@
+import time
+import datetime
 from typing import Any
 
 import pytest
+import time_machine
 
 from products.warehouse_sources.sources.asana._config import AsanaSourceConfig
-from products.warehouse_sources.sources.asana.asana import ASANA_BASE_URL, AsanaResumeConfig, validate_credentials
+from products.warehouse_sources.sources.asana.asana import (
+    ASANA_BASE_URL,
+    PAGINATION_STATE_MAX_AGE_SECONDS,
+    AsanaResumeConfig,
+    validate_credentials,
+)
 from products.warehouse_sources.sources.asana.settings import ASANA_ENDPOINTS, ENDPOINTS, AsanaEndpointConfig
 from products.warehouse_sources.sources.asana.source import AsanaSource
 from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, SourceDriver, always, scripted_network
@@ -20,30 +28,57 @@ def _driver() -> SourceDriver:
 class TestTopLevelPagination:
     def test_paginates_via_next_page_uri_and_checkpoints(self) -> None:
         next_uri = f"{ASANA_BASE_URL}/workspaces?offset=tok2"
-        result = _driver().run(
-            "workspaces",
-            [_page([{"gid": "1"}, {"gid": "2"}], next_uri=next_uri), _page([{"gid": "3"}])],
-        )
+        with time_machine.travel("2026-01-01T00:00:00Z", tick=False):
+            result = _driver().run(
+                "workspaces",
+                [_page([{"gid": "1"}, {"gid": "2"}], next_uri=next_uri), _page([{"gid": "3"}])],
+            )
 
-        assert result.raised is None
-        assert [row["gid"] for row in result.rows] == ["1", "2", "3"]
-        # First request carries the page size and opted-in fields.
-        assert result.requests[0].param("limit") == "100"
-        assert result.requests[0].param("opt_fields") is not None
-        assert result.urls[1] == next_uri
-        # Checkpoint saved after the first page (points at the next link); the terminal page saves nothing.
-        assert result.saved_states == [AsanaResumeConfig(paginator_state={"next_url": next_uri})]
+            assert result.raised is None
+            assert [row["gid"] for row in result.rows] == ["1", "2", "3"]
+            # First request carries the page size and opted-in fields.
+            assert result.requests[0].param("limit") == "100"
+            assert result.requests[0].param("opt_fields") is not None
+            assert result.urls[1] == next_uri
+            # Checkpoint saved after the first page (points at the next link); the terminal page saves nothing.
+            assert result.saved_states == [
+                AsanaResumeConfig(paginator_state={"next_url": next_uri}, saved_at=time.time())
+            ]
 
     def test_resumes_from_saved_next_url(self) -> None:
         resume_url = f"{ASANA_BASE_URL}/workspaces?offset=resume"
-        result = _driver().run(
-            "workspaces",
-            [_page([{"gid": "9"}])],
-            resume_state=AsanaResumeConfig(paginator_state={"next_url": resume_url}),
-        )
+        with time_machine.travel("2026-01-01T00:00:00Z", tick=False):
+            result = _driver().run(
+                "workspaces",
+                [_page([{"gid": "9"}])],
+                resume_state=AsanaResumeConfig(paginator_state={"next_url": resume_url}, saved_at=time.time()),
+            )
 
         assert result.raised is None
         assert result.urls == [resume_url]
+
+    def test_stale_resume_state_is_not_replayed(self) -> None:
+        # Asana's `offset` token in a saved next-page link stops working a while after it's issued.
+        # A checkpoint older than the staleness window must not be replayed — the resource restarts
+        # from page one (the merge dedupes on `gid`) instead of resending a link Asana will now 400 on.
+        resume_url = f"{ASANA_BASE_URL}/workspaces?offset=resume"
+        with time_machine.travel("2026-01-01T00:00:00Z", tick=False):
+            stale_state = AsanaResumeConfig(paginator_state={"next_url": resume_url}, saved_at=time.time())
+
+        with time_machine.travel(
+            datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC)
+            + datetime.timedelta(seconds=PAGINATION_STATE_MAX_AGE_SECONDS + 1),
+            tick=False,
+        ):
+            result = _driver().run(
+                "workspaces",
+                [_page([{"gid": "1"}])],
+                resume_state=stale_state,
+            )
+
+        assert result.raised is None
+        assert result.urls != [resume_url]
+        assert result.requests[0].param("limit") == "100"
 
 
 class TestFanOut:

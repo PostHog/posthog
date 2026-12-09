@@ -1,3 +1,4 @@
+import time
 import dataclasses
 from typing import Any, Optional
 
@@ -24,6 +25,15 @@ PAGE_SIZE = 100
 # absolute URL). A null `next_page` ends pagination.
 NEXT_URL_PATH = "next_page.uri"
 
+# The `offset` Asana embeds in `next_page.uri` is a token that stops working about 15 minutes after
+# it was issued (observed: a 400 Bad Request once replayed past that window). A resumable sync can
+# save that link and only replay it later — a worker hand-off during a deploy, or an activity retry
+# after a crash, easily take longer than that against Redis's 24h resume-state TTL. Below this age
+# we treat the saved paginator state as unusable and start the resource's pagination over instead of
+# replaying a link Asana will reject; the merge dedupes on `gid`, so re-fetching costs extra requests
+# but loses no data.
+PAGINATION_STATE_MAX_AGE_SECONDS = 600
+
 
 @dataclasses.dataclass(frozen=False)
 class AsanaResumeConfig:
@@ -35,6 +45,10 @@ class AsanaResumeConfig:
     # fields are present (old saved state) this is None and that part of the sync starts fresh —
     # a re-fetch, which the merge dedupes on `gid`.
     paginator_state: Optional[dict[str, Any]] = None
+    # When `paginator_state` was saved (`time.time()`), so a resume older than
+    # `PAGINATION_STATE_MAX_AGE_SECONDS` can be told apart from a fresh one. Defaults to 0.0 (always
+    # stale) so state saved before this field existed is never replayed as if it were fresh.
+    saved_at: float = 0.0
 
 
 def _paginator() -> JSONResponsePaginator:
@@ -179,7 +193,11 @@ def asana_source(
     initial_paginator_state: Optional[dict[str, Any]] = None
     if resumable_source_manager.can_resume():
         resume = resumable_source_manager.load_state()
-        if resume is not None and resume.paginator_state is not None:
+        if (
+            resume is not None
+            and resume.paginator_state is not None
+            and time.time() - resume.saved_at < PAGINATION_STATE_MAX_AGE_SECONDS
+        ):
             initial_paginator_state = resume.paginator_state
 
     def save_checkpoint(state: Optional[dict[str, Any]]) -> None:
@@ -187,7 +205,7 @@ def asana_source(
         # crash re-yields the last page (merge dedupes on gid) rather than skipping it. Multi-level
         # (project) fan-out disables resume entirely, so this is never called for those endpoints.
         if state:
-            resumable_source_manager.save_state(AsanaResumeConfig(paginator_state=state))
+            resumable_source_manager.save_state(AsanaResumeConfig(paginator_state=state, saved_at=time.time()))
 
     resources = rest_api_resources(
         rest_config,
