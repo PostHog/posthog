@@ -14,7 +14,7 @@ export function WorkloadAuthorizationGrantSetup({ provider }: { provider: Worklo
 
     const intro = `The vault your agent sessions use needs a credential with these values, created through the ${provider.name} API. Each session then gets a short-lived token for this project, with no key stored in the vault.`
     const note =
-        "If you created the credential to get your issuer ID, check that its aud_tenant is this project. Use the same MCP server URL in the agent's mcp_servers."
+        "Use the same MCP server URL in the agent's mcp_servers. Attach only one credential for that URL to a session, and check that its aud_tenant is this project, including a credential you created earlier to get your issuer ID."
     const snippet = (
         <CodeSnippet
             language={Language.Text}
