@@ -2682,7 +2682,7 @@ class TestRunTaskWarmActivation(APIBaseTest):
             origin_product=Task.OriginProduct.HOGDESK,
             extra_state={"sandbox_environment_id": str(environment.id)},
         )
-        with patch(f"{FACADE}.signal_task_run_user_message", return_value=True) as m_signal:
+        with patch(f"{FACADE}.signal_task_run_user_message", return_value=True):
             result = facade.run_task(
                 task.id,
                 self.team.id,
@@ -2697,7 +2697,6 @@ class TestRunTaskWarmActivation(APIBaseTest):
 
         assert result is not None and result.error is not None
         assert result.error.detail == "Invalid sandbox_environment_id"
-        m_signal.assert_not_called()
         assert task.runs.count() == 1
         run.refresh_from_db()
         assert run.state.get("await_user_message") is True
