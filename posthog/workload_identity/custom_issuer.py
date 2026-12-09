@@ -224,11 +224,36 @@ def _read_issuer(issuer: str) -> dict | None:
                     _issuer_cache_key(issuer), {"jwks_uri": "", "jwks": {"keys": []}}, timeout=ISSUER_CACHE_TTL_SECONDS
                 )
             raise
-        entry = {"jwks_uri": jwks_uri, "jwks": jwks}
+        signing_keys, short_rsa_key = _signing_keys(jwks)
+        # The cache holds only keys a save would accept, so a key the issuer adds later can't be used to verify
+        # unless it meets the same floors. The counts tell a save what was dropped.
+        entry = {
+            "jwks_uri": jwks_uri,
+            "jwks": {"keys": signing_keys},
+            "published_keys": len(jwks.get("keys") or []),
+            "short_rsa_key": short_rsa_key,
+        }
         cache.set(_issuer_cache_key(issuer), entry, timeout=ISSUER_CACHE_TTL_SECONDS)
     finally:
         cache.delete(lock)
     return entry
+
+
+def _signing_keys(jwks: dict) -> tuple[list[dict], bool]:
+    """The keys in `jwks` an exchange may verify with: published for signing, and RSA keys at least
+    MIN_RSA_KEY_BITS long. Also whether a short RSA key was dropped. PyJWKSet already drops keys it can't parse."""
+    if not jwks.get("keys"):
+        return [], False
+    signing_keys: list[dict] = []
+    short_rsa_key = False
+    for key in PyJWKSet.from_dict(jwks).keys:
+        if not key_published_for_signing(key._jwk_data):
+            continue
+        if isinstance(key.key, RSAPublicKey) and key.key.key_size < MIN_RSA_KEY_BITS:
+            short_rsa_key = True
+            continue
+        signing_keys.append(key._jwk_data)
+    return signing_keys, short_rsa_key
 
 
 def _within_budget(key: str, limit: int) -> bool:
@@ -326,21 +351,20 @@ def check_custom_issuer(issuer: str, *, organization_id: str, policy_id: str | N
         entry = _read_issuer_when_free(issuer)
     if entry is None:
         raise CustomIssuerError("PostHog couldn't check this issuer in time. Wait a minute, then save again.")
-    if not entry["jwks"]["keys"]:
+    if not entry.get("published_keys"):
         raise CustomIssuerError(
             f"The issuer publishes no signing keys at {url_without_query(entry['jwks_uri'])}. Publish a key, then save "
             "again."
         )
-    signing_keys = [key for key in PyJWKSet.from_dict(entry["jwks"]).keys if key_published_for_signing(key._jwk_data)]
-    if not signing_keys:
-        raise CustomIssuerError(
-            f"The issuer publishes keys at {url_without_query(entry['jwks_uri'])}, but none for signing. Publish a "
-            "key with use sig, then save again."
-        )
-    if any(isinstance(key.key, RSAPublicKey) and key.key.key_size < MIN_RSA_KEY_BITS for key in signing_keys):
+    if entry.get("short_rsa_key"):
         raise CustomIssuerError(
             f"The issuer publishes an RSA key shorter than {MIN_RSA_KEY_BITS} bits at "
             f"{url_without_query(entry['jwks_uri'])}. Replace it with a longer key, then save again."
+        )
+    if not entry["jwks"]["keys"]:
+        raise CustomIssuerError(
+            f"The issuer publishes keys at {url_without_query(entry['jwks_uri'])}, but none for signing. Publish a "
+            "key with use sig, then save again."
         )
 
 

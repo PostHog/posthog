@@ -805,6 +805,7 @@ class TestCustomIssuerPolicyAPI(APIBaseTest):
             self.client.patch(f"{self.url}{created['id']}/", change, format="json")
 
         update = ActivityLog.objects.get(scope="WorkloadTrustPolicy", item_id=created["id"], activity="updated")
+        assert update.detail is not None
         logged = {entry["field"]: (entry["before"], entry["after"]) for entry in update.detail["changes"]}
         assert logged["conditions"] == (
             {"https://acme.example.com/env": "masked"},
@@ -1025,6 +1026,17 @@ class TestCustomIssuerPolicyAPI(APIBaseTest):
 
         assert response.status_code == status.HTTP_200_OK, response.json()
         assert (response.json()["subject"], response.json()["subject_name"]) == (expected_subject, expected_subject)
+
+    def test_the_cache_holds_only_keys_a_save_accepts(self) -> None:
+        self.client.post(self.url, _custom_payload(), format="json")
+        signing_key = self.keys_document["keys"][0]
+        encryption_key = {**signing_key, "kid": "enc", "use": "enc"}
+        self.keys_document = {"keys": [signing_key, encryption_key, _SHORT_RSA_JWK]}
+
+        refused = self.client.post(self.url, _custom_payload(subject="app:invoices"), format="json")
+
+        assert refused.status_code == status.HTTP_400_BAD_REQUEST, refused.json()
+        assert (_cached_issuer(_CUSTOM_ISSUER) or {}).get("jwks") == {"keys": [signing_key]}
 
     def test_a_host_that_doesnt_resolve_and_one_that_isnt_public_get_the_same_answer(self) -> None:
         answers = []
