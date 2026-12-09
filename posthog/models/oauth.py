@@ -1066,7 +1066,13 @@ def create_provisioning_grant(
 
 
 def consume_provisioning_grant(
-    *, application: OAuthApplication | None, user_id: int, team_id: int, scopes: list[str], code_data: dict[str, Any]
+    *,
+    code: str,
+    application: OAuthApplication | None,
+    user_id: int,
+    team_id: int,
+    scopes: list[str],
+    code_data: dict[str, Any],
 ) -> AuthCodeRevocation | None:
     if application is None:
         return AuthCodeRevocation.CONNECTION
@@ -1082,7 +1088,9 @@ def consume_provisioning_grant(
     now = timezone.now()
     if "grant_id" not in code_data:
         if (
-            now.timestamp() < settings.PROVISIONING_REDIS_CODE_CUTOVER_AT
+            # Only the old 32-byte codes have this unpadded base64url length.
+            len(code) == 43
+            and now.timestamp() < settings.PROVISIONING_REDIS_CODE_CUTOVER_AT
             and issued is not None
             and timedelta(0) <= now - issued < timedelta(minutes=5)
         ):

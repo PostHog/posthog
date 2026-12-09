@@ -241,6 +241,7 @@ class OAuthTokenView(ProvisioningAPIView):
             lock_oauth_connection(user_id=user.id, application_id=oauth_app.pk)
             locked_app = lock_application(oauth_app.pk)
             revocation = consume_provisioning_grant(
+                code=code,
                 application=locked_app,
                 user_id=user.id,
                 team_id=team_id,

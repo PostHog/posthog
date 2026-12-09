@@ -13,7 +13,7 @@ from parameterized import parameterized
 from posthog.api.id_jag import JWT_BEARER_GRANT_TYPE
 from posthog.api.oauth.client_assertion import PRIVATE_KEY_REQUIRED_MESSAGE
 from posthog.constants import AvailableFeature
-from posthog.models.oauth import OAuthAccessToken, OAuthApplication, OAuthRefreshToken, revoke_oauth_session
+from posthog.models.oauth import OAuthAccessToken, OAuthApplication, OAuthGrant, OAuthRefreshToken, revoke_oauth_session
 from posthog.models.organization import OrganizationMembership
 from posthog.models.team.team import Team
 from posthog.models.user import User
@@ -496,19 +496,26 @@ class TestOAuthTokenExchange(ProvisioningTestBase):
 
     @parameterized.expand(
         [
-            ("legacy_during_handoff", 60, 30, None, 200),
-            ("expired_legacy_code", 60, 301, None, 400),
-            ("legacy_after_cutover", -1, 30, None, 400),
-            ("missing_modern_grant", 60, 30, "00000000-0000-0000-0000-000000000001", 400),
+            ("legacy_during_handoff", True, 60, 30, None, 200),
+            ("modern_without_reference", False, 60, 30, None, 400),
+            ("expired_legacy_code", True, 60, 301, None, 400),
+            ("legacy_after_cutover", True, -1, 30, None, 400),
+            ("missing_modern_grant", False, 60, 30, "00000000-0000-0000-0000-000000000001", 400),
         ]
     )
     def test_redis_code_handoff(
-        self, _name: str, until_offset: int, age: int, grant_id: str | None, expected: int
+        self, _name: str, legacy: bool, until_offset: int, age: int, grant_id: str | None, expected: int
     ) -> None:
         now = timezone.now()
         code, verifier = self._mint_code_with_overrides(
             issued_at=(now - timedelta(seconds=age)).isoformat(), grant_id=grant_id
         )
+        if legacy:
+            payload = cache.get(f"{AUTH_CODE_CACHE_PREFIX}{code}")
+            cache.delete(f"{AUTH_CODE_CACHE_PREFIX}{code}")
+            OAuthGrant.provisioning().filter(application=self.partner, user=self.user).delete()
+            code = "a" * 43
+            cache.set(f"{AUTH_CODE_CACHE_PREFIX}{code}", payload, timeout=300)
         with self.settings(PROVISIONING_REDIS_CODE_CUTOVER_AT=int(now.timestamp()) + until_offset):
             response = self._exchange_code(code, verifier)
         assert response.status_code == expected

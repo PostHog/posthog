@@ -92,7 +92,7 @@ def mint_auth_code(
     code_challenge_method: str,
 ) -> str:
     """Mint a single-use authorization code in the cache and return it."""
-    code = secrets.token_urlsafe(32)
+    code = secrets.token_urlsafe(48)
     provisioning_cache.set(
         f"{AUTH_CODE_CACHE_PREFIX}{code}",
         {

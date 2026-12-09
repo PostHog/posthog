@@ -213,7 +213,7 @@ def mint_auth_code(
     endpoint must be able to redeem it. ``partner_id`` is always empty -
     Stripe is a fixed, partner-less identity.
     """
-    code = secrets.token_urlsafe(32)
+    code = secrets.token_urlsafe(48)
     provisioning_cache.set(
         f"{AUTH_CODE_CACHE_PREFIX}{code}",
         {
