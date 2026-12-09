@@ -182,6 +182,8 @@ _ADDRESS_DNS_DOMAINS = frozenset(
 )
 _EMBEDDED_IPV4 = re.compile(r"(?<![0-9])[0-9]{1,3}(?:[.-][0-9]{1,3}){3}(?![0-9])|(?:^|\.)[0-9a-f]{8}(?:\.|$)")
 _EMBEDDED_DOTTED_IPV4 = re.compile(r"(?<![0-9])[0-9]{1,3}(?:[.-][0-9]{1,3}){3}(?![0-9])")
+# Overlapping, so an invalid run such as `999-10-0-0-1` still finds the address after it.
+_WRITTEN_IPV4 = re.compile(r"(?<![0-9])(?=([0-9]{1,3}(?:[.-][0-9]{1,3}){3})(?![0-9]))")
 # A DNS name whose last label starts with a letter, so neither the host nor its top-level label reads as an address.
 _PUBLIC_DNS_NAME = re.compile(r"(?:[a-z0-9_](?:[a-z0-9_-]*[a-z0-9_])?\.)+[a-z](?:[a-z0-9-]*[a-z0-9])?")
 # The bundled public suffix list, so no lookup goes out and no cache file is written. A `.localhost` name or a cluster
@@ -1244,15 +1246,29 @@ def names_an_address(host: str) -> bool:
     """Whether a host is an address, an internal name, or a name that writes an address in it. A bare eight-hex
     label counts only under an address DNS domain, because elsewhere it is as likely a token as the hex form of an
     address. A request catcher's subdomain is left out: it is often the catcher's token."""
-    canonical = canonicalize_host(host)
+    return is_address_name(host) or _EMBEDDED_DOTTED_IPV4.search(canonicalize_host(host)) is not None
+
+
+def is_address_name(host: str) -> bool:
+    """Whether a host is an address, an internal name, or a name under an address DNS domain, whose labels write an
+    address rather than free text such as a token."""
     return (
         ":" in host
         or host.replace(".", "").isdigit()
         or _is_internal(host)
-        or _runtime_ipv4(canonical) is not None
+        or _runtime_ipv4(canonicalize_host(host)) is not None
         or in_address_dns_domain(host)
-        or _EMBEDDED_DOTTED_IPV4.search(canonical) is not None
     )
+
+
+def written_addresses(host: str) -> tuple[str, ...]:
+    """Every valid IPv4 address a name writes in it with dots or dashes, as `10-0-0-12.example.com` does."""
+    found: dict[str, None] = {}
+    for match in _WRITTEN_IPV4.finditer(canonicalize_host(host)):
+        octets = [int(part) for part in re.split(r"[.-]", match.group(1))]
+        if all(octet <= 255 for octet in octets):
+            found.setdefault(".".join(str(octet) for octet in octets))
+    return tuple(found)
 
 
 def is_internal_host(host: str) -> bool:

@@ -262,6 +262,7 @@ class TestAbuseReview(AbuseClassificationTestCase):
                     "value": {
                         "webhook": f"https://discord.com/api/webhooks/1234567890/{webhook_token}",
                         "fallback": f"https:\\\\discord.com\\api\\webhooks\\1\\{webhook_token}",
+                        "prefixed": f"123https://discord.com/api/webhooks/1/{webhook_token}",
                         "receiver": f"https://ops:{receiver_password}@34.117.0.5/hook?token={webhook_token}",
                         "tunnel": f"https://abc.ngrok.app/hook?token={webhook_token}",
                         "metadata": f"http://169.254.169.254/latest/meta-data/?token={webhook_token}",
@@ -345,6 +346,7 @@ class TestAbuseReview(AbuseClassificationTestCase):
             # The worker records the punycode form of a Unicode host.
             ("unicode_url", "https://{label}.example.com/hook", "hooktökenzwei0042", "example.com"),
             ("request_catcher_url", "https://{label}.ngrok.app/hook", "hooktoken0042secret", "ngrok.app"),
+            ("address_shaped_label", "https://{label}.example.com/hook", "hooktoken-999-999-999-999", "example.com"),
         ]
     )
     def test_a_secret_host_used_as_a_test_target_is_redacted_from_test_origins(
@@ -375,10 +377,19 @@ class TestAbuseReview(AbuseClassificationTestCase):
             ("url_label", "https://google.example.org/hook", "metadata.google.internal"),
             ("whole_host", "metadata.google.internal", "metadata.google.internal"),
             ("address_dns_label", "169-254-169-254", "169-254-169-254.nip.io"),
+            (
+                "address_in_a_label",
+                "probe-999-169-254-169-254",
+                "probe-999-169-254-169-254.example.com",
+                "[secret].example.com (writes 169.254.169.254)",
+                "http://***REDACTED***.example.com (writes 169.254.169.254)",
+            ),
             ("ideographic_full_stops", "evilcorpx", "probe\u3002evilcorpx\u3002com"),
         ]
     )
-    def test_a_planted_secret_cannot_hide_a_host_from_history(self, _name: str, decoy: str, host: str) -> None:
+    def test_a_planted_secret_cannot_hide_a_host_from_history(
+        self, _name: str, decoy: str, host: str, shown_host: str | None = None, shown_origin: str | None = None
+    ) -> None:
         destination = self.create_destination(
             hog="return event",
             inputs_schema=[{"key": "decoy", "type": "string", "label": "Decoy", "secret": True}],
@@ -393,8 +404,8 @@ class TestAbuseReview(AbuseClassificationTestCase):
 
         case = self.case_of(destination)
 
-        assert case["history"][-2]["hosts"] == [host]
-        assert case["history"][-1]["request_origins"] == [origin]
+        assert case["history"][-2]["hosts"] == [shown_host or host]
+        assert case["history"][-1]["request_origins"] == [shown_origin or origin]
 
     def test_a_short_secret_token_is_hidden_from_history_hosts_and_test_origins(self) -> None:
         token = "ab12cd34"
@@ -516,6 +527,16 @@ class TestAbuseReview(AbuseClassificationTestCase):
                     "hog": "fetch(inputs.url)",
                     "inputs_schema": [{"key": "k" * case_file.MAX_CASE_FILE_CHARS, "type": "string"}],
                     "inputs": {"k" * case_file.MAX_CASE_FILE_CHARS: {"value": "http://localhost:8000/"}},
+                    "mappings": [],
+                    "masking": None,
+                },
+            ),
+            (
+                "short_urls_lengthened_by_redaction",
+                {
+                    "hog": "fetch(inputs.url)",
+                    "inputs_schema": [{"key": "url", "type": "string"}],
+                    "inputs": {"url": {"value": " ".join(f"http://h{index}/" for index in range(6_000))}},
                     "mappings": [],
                     "masking": None,
                 },

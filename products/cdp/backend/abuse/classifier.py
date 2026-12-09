@@ -250,7 +250,7 @@ def build_state(content: HogFunctionContent) -> tuple[dict[str, JsonValue], bool
         # The masking hash is a Hog expression that runs before the function.
         "masking": content.masking,
     }
-    return _fit({key: _collapse_runs(value) for key, value in state.items()})
+    return fit_state({key: _collapse_runs(value) for key, value in state.items()})
 
 
 def _collapse_runs(value: JsonValue) -> JsonValue:
@@ -272,7 +272,7 @@ def _encoded_size(value: JsonValue) -> int:
     return len(json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str))
 
 
-def _fit(state: dict[str, JsonValue]) -> tuple[dict[str, JsonValue], bool]:
+def fit_state(state: dict[str, JsonValue]) -> tuple[dict[str, JsonValue], bool]:
     """Cut the largest field to text until the state fits, so the code and its config stay in view together."""
     truncated = False
     while (overflow := _encoded_size(state) - MAX_STATE_CHARS) > 0:
