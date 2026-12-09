@@ -75,11 +75,31 @@ The sandbox token is read-only and rate-limited, so cap the repositories you enu
 Page with `offset` under the same paging rule (the report's `updated_at`).
 Those PRs are in scope for side effects; the report's own claim is the inbox-validation scout's (see Seams in the body).
 
+## Screen on paths
+
+`config:pr_follow_up:paths` is optional and human-curated: a run reads it and never writes it.
+It has one line per repository, `<owner/repo>: <prefix>, <prefix>`; a repository it does not name is not screened, and it never adds a repository to the ones you watch.
+A prefix is relative to the repository root, with no leading `/` and no globs, and matches whole path segments: `apps/web` matches `apps/web/src/a.ts`, not `apps/website/a.ts`.
+A root manifest or lockfile is out of scope unless the entry lists it, so a dependency bump that touches only that file is screened out too.
+
+Screen each row cheapest first, and stop at the first answer:
+
+1. On a pinned tree, when the row carries its merge SHA, `git -C <path> diff --name-only <merge_sha>^1 <merge_sha>`: a path under a prefix keeps the PR with no API call.
+2. Otherwise `gh pr view <n> --repo <owner>/<repo> --json number,mergeCommit,files,changedFiles`, which also gives the merge SHA that batch membership needs.
+
+A match in a partial list is enough to keep a PR, because every path in it is one the PR changed.
+To screen a PR out you need its complete list, under the completeness rules in the next section (page the files endpoint when `changedFiles` is larger than the paths returned, or take a pinned-tree diff whose count equals `changedFiles`); with no complete list and no match, its scope is unknown and it takes the `no-scope` handling below.
+
+Record what you screened out in `out-of-scope:pr_follow_up:<owner/repo>`: the prefixes you screened against, then `#n@<merge date>` per PR, one entry per repository rewritten whole, dropping rows whose merge is more than ~21 days old.
+It is one compact entry and not a `noise:` key per PR, because a busy shared repository would put hundreds of keys into the `keys_only` scan and push other keys past its 1,000-row limit.
+When the prefixes it records differ from the current `config:pr_follow_up:paths`, forget it and screen the window again, because a changed entry can bring a screened-out PR back into scope.
+The screen spends the same rate-limited `gh` budget as the listing: when the budget runs out before the window is screened, stop the `cursor:` at the oldest unscreened PR and say so in the close-out.
+
 ## Hydrate a bounded pool, not the whole window
 
 The claim table needs the body and linked issue text, and the docs-only filter and the side-effect sweep need the file paths, but a detail fetch per merge in the window would spend the rate-limited token and the run's tool budget before any telemetry is read.
-Filter on listing metadata first (bots by author, `noise:` and terminal or not-yet-due `recheck` keys by `key=` lookup), then hydrate only the pool this run can judge: the due rechecks (by number, whatever their merge date), then the deferred PRs, then the top-ranked candidates up to about twice the per-run cap, plus the members of any batch with no claim candidate that has reached its onset.
-Batch membership needs only the merge SHA, so fetch that first and cheaply for every row in the window that the listing left without one (the warehouse rows: `gh pr view <n> --repo <owner>/<repo> --json number,mergeCommit`, or one `gh api 'repos/<owner>/<repo>/pulls/<n>'` per row), because a bot or low-ranked PR whose SHA you never fetched cannot be containment-checked into the batch it deployed with and its paths drop out of attribution.
+Filter on listing metadata first (bots by author, `noise:` and terminal or not-yet-due `recheck` keys by `key=` lookup), screen on paths when the repository has a paths entry, then hydrate only the pool this run can judge: the due rechecks (by number, whatever their merge date), then the deferred PRs, then the top-ranked candidates up to about twice the per-run cap, plus the members of any batch with no claim candidate that has reached its onset.
+Batch membership needs only the merge SHA, so fetch that first and cheaply for every row in the window that the listing and the path screen left without one (the warehouse rows: `gh pr view <n> --repo <owner>/<repo> --json number,mergeCommit`, or one `gh api 'repos/<owner>/<repo>/pulls/<n>'` per row), because a bot or low-ranked PR whose SHA you never fetched cannot be containment-checked into the batch it deployed with and its paths drop out of attribution.
 Then hydrate a PR that lacks a body or file paths with `gh pr view <n> --repo <owner>/<repo> --json number,title,body,author,mergedAt,mergeCommit,labels,files,changedFiles,closingIssuesReferences,url`, or read the same fields from the pinned tree and the warehouse row where they exist, and keep the body and the file paths for the claim and side-effect steps.
 `files` stops at 100 paths: when `changedFiles` is larger than the paths returned, page `gh api 'repos/<owner>/<repo>/pulls/<n>/files?per_page=100&page=<k>'` until you hold every path, because a docs-only verdict or a side-effect sweep on a truncated list is wrong in both directions.
 On a pinned tree, `git -C <path> diff --name-only <merge_sha>^1 <merge_sha>` gives the complete list for a squash or a true merge commit (`show --name-only` prints nothing for a merge commit); for a rebase merge, where `mergeCommit` is only the last of several commits, it lists that commit alone and is incomplete, so page the REST endpoint instead.
