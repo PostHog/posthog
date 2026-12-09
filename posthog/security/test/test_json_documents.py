@@ -199,6 +199,37 @@ class _RecordingAdapter(HTTPAdapter):
         return self.build_response(request, raw)
 
 
+class _RedirectingAdapter(HTTPAdapter):
+    def send(self, request: requests.PreparedRequest, *args: object, **kwargs: object) -> requests.Response:
+        raw = urllib3.HTTPResponse(
+            body=io.BytesIO(b""),
+            status=302,
+            headers={"Location": "https://elsewhere.example.com/"},
+            preload_content=False,
+        )
+        return self.build_response(request, raw)
+
+
+def test_a_refused_redirect_reports_its_status() -> None:
+    session = requests.Session()
+    session.mount("https://", _RedirectingAdapter())
+
+    with patch(
+        "posthog.security.json_documents.pinned_session",
+        side_effect=lambda _url: contextlib.nullcontext(session),
+    ):
+        with pytest.raises(JSONDocumentFetchError, match="redirect") as raised:
+            fetch_json_document(
+                "https://document.example.com/document.json",
+                what="The document",
+                max_size=1_000,
+                timeout_seconds=FETCH_TIMEOUT_SECONDS,
+                user_agent="test",
+            )
+
+    assert raised.value.status_code == 302
+
+
 def test_a_netrc_login_is_not_sent_to_the_document_host(tmp_path, monkeypatch) -> None:
     netrc = tmp_path / "netrc"
     netrc.write_text("default login someone password not-a-real-password\n")

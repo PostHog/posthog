@@ -198,7 +198,9 @@ def fetch_json_document(
         # `get` returns. A response hook runs first, so the body is never read.
         if response.is_redirect or response.is_permanent_redirect:
             response.close()
-            raise JSONDocumentFetchError(f"{what} endpoint returned a redirect, and redirects are not allowed")
+            raise JSONDocumentFetchError(
+                f"{what} endpoint returned a redirect, and redirects are not allowed", status_code=response.status_code
+            )
 
     try:
         with _FetchDeadline(timeout_seconds * 2) as deadline, pinned_session(url) as session:
