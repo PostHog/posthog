@@ -188,6 +188,68 @@ def test_the_total_deadline_ends_a_slow_connect_from_an_https_proxy(certificate:
     assert time.monotonic() - started < SERVER_LIFETIME_SECONDS / 2
 
 
+@contextlib.contextmanager
+def _answering_server(answer: bytes, certificate: tuple[str, str]) -> Iterator[int]:
+    """Answers one request over TLS with `answer`, then closes the connection."""
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(*certificate)
+    listener = socket.create_server(("127.0.0.1", 0))
+
+    def serve() -> None:
+        conn, _ = listener.accept()
+        with contextlib.suppress(OSError), tls.wrap_socket(conn, server_side=True) as tls_conn:
+            tls_conn.recv(65536)
+            tls_conn.sendall(answer)
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    try:
+        yield listener.getsockname()[1]
+    finally:
+        thread.join()
+        listener.close()
+
+
+@pytest.mark.parametrize(
+    "answer,error",
+    [
+        pytest.param(
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n"
+            + b"".join(b"Set-Cookie: c%d=%s\r\n" % (number, b"x" * 1000) for number in range(50))
+            + b"\r\n{}",
+            None,
+            id="cookies",
+        ),
+        pytest.param(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n-ffffffffffffffffffffffffffffffff\r\n",
+            JSONDocumentFetchError,
+            id="chunk_length_out_of_range",
+        ),
+    ],
+)
+def test_a_hostile_answer_is_refused_or_read_without_side_effects(
+    answer: bytes, error: type[Exception] | None, certificate: tuple[str, str]
+) -> None:
+    with _answering_server(answer, certificate) as port:
+        session = requests.Session()
+        session.trust_env = False
+        session.verify = certificate[0]
+        with patch(
+            "posthog.security.json_documents.pinned_session",
+            side_effect=lambda _url: contextlib.nullcontext(session),
+        ):
+            with pytest.raises(error) if error else contextlib.nullcontext():
+                fetch_json_document(
+                    f"https://127.0.0.1:{port}/document.json",
+                    what="The document",
+                    max_size=1_000,
+                    timeout_seconds=FETCH_TIMEOUT_SECONDS,
+                    user_agent="test",
+                )
+
+    assert not session.cookies
+
+
 class _RecordingAdapter(HTTPAdapter):
     def __init__(self) -> None:
         super().__init__()

@@ -166,6 +166,22 @@ def _watch_connections(adapter: HTTPAdapter) -> None:
     adapter.proxy_manager_for = watched_proxy_manager_for  # type: ignore[method-assign]  # ty: ignore[invalid-assignment]
 
 
+def _ignore_cookies(adapter: HTTPAdapter) -> None:
+    """Drop a response's Set-Cookie headers before requests parses them. A document fetch needs no cookies, and
+    parsing many large ones takes far more memory than the headers themselves, before any size check runs."""
+    build_response = adapter.build_response
+
+    def build_response_without_cookies(request: requests.PreparedRequest, response: Any) -> requests.Response:
+        response.headers.discard("Set-Cookie")
+        # requests reads cookies from the http.client message, not from urllib3's copy of the headers.
+        original = getattr(response, "_original_response", None)
+        if original is not None:
+            del original.msg["Set-Cookie"]
+        return build_response(request, response)
+
+    adapter.build_response = build_response_without_cookies  # type: ignore[method-assign]  # ty: ignore[invalid-assignment]
+
+
 def _without_credentials(request: requests.PreparedRequest) -> requests.PreparedRequest:
     """Passed as `auth`, because without one requests adds any `.netrc` login, which would go to the URL's owner."""
     return request
@@ -192,7 +208,9 @@ def fetch_json_document(
 
     try:
         with _FetchDeadline(timeout_seconds * 2) as deadline, pinned_session(url) as session:
-            _watch_connections(cast(HTTPAdapter, session.get_adapter(url)))
+            adapter = cast(HTTPAdapter, session.get_adapter(url))
+            _watch_connections(adapter)
+            _ignore_cookies(adapter)
             try:
                 response = session.get(
                     url,
@@ -265,8 +283,9 @@ def _read_body(response: requests.Response, *, what: str, max_size: int, deadlin
             if bytes_read > max_size:
                 raise JSONDocumentRejectedError(f"{what} exceeds {max_size} byte limit")
             chunks.append(chunk)
-    # Reading `raw` directly skips the wrapping that turns urllib3's errors into requests' own.
-    except (urllib3.exceptions.HTTPError, OSError) as e:
+    # Reading `raw` directly skips the wrapping that turns urllib3's errors into requests' own. A chunk length
+    # too large for the platform raises OverflowError.
+    except (urllib3.exceptions.HTTPError, OSError, OverflowError) as e:
         if deadline.expired:
             raise JSONDocumentFetchError(f"{what} fetch exceeded total time limit") from e
         if isinstance(e, urllib3.exceptions.ReadTimeoutError):
