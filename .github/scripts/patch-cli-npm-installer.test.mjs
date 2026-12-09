@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createWriteStream, mkdtemp, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
+import http from 'node:http'
 import test from 'node:test'
 
 import {
@@ -18,6 +19,17 @@ const GENERATED_INSTALLER = `const http = require("node:http");
 class Package {
   install(suppressLogs = false) {
     return download(this.url)
+      .then((res) => {
+        return new Promise((resolve, reject) => {
+          mkdtemp(\`\${tmpDir}\${sep}\`, (err, directory) => {
+            if (err) return reject(err);
+            let tempFile = join(directory, this.filename);
+            const sink = res.pipe(createWriteStream(tempFile));
+            sink.on("error", (err) => reject(err));
+            sink.on("close", () => resolve());
+          });
+        });
+      })
       .then(() => {
         const tempFile = this.tempFile;
         const result = spawnSync("powershell.exe", [
@@ -41,20 +53,48 @@ class Package {
 }
 `
 
-function loadPatchedPackage({ binaryExists }) {
+// Serves the handler on a local port, and returns a download() like cargo-dist's that resolves with the response.
+async function withServer(handler, run) {
+    const server = http.createServer(handler)
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const url = `http://127.0.0.1:${server.address().port}/cli.zip`
+    try {
+        await run(() => new Promise((resolve, reject) => http.get(url, resolve).on('error', reject)))
+    } finally {
+        server.closeAllConnections()
+        await new Promise((resolve) => server.close(resolve))
+    }
+}
+
+function serveWholeBody(_req, res) {
+    res.end('whole body')
+}
+
+function loadPatchedPackage({ binaryExists, download }) {
     const calls = []
     const Package = new Function(
         'require',
         'download',
         'spawnSync',
+        'mkdtemp',
+        'createWriteStream',
+        'tmpDir',
+        'sep',
+        'join',
         `${patchBinaryInstaller(GENERATED_INSTALLER)}\nreturn Package`
     )(
         () => ({}),
-        async () => {},
-        (command, args, options) => calls.push({ command, args, options })
+        download,
+        (command, args, options) => calls.push({ command, args, options }),
+        mkdtemp,
+        createWriteStream,
+        tmpdir(),
+        sep,
+        join
     )
     const pkg = Object.assign(new Package(), {
         name: 'posthog-cli',
+        filename: 'cli.zip',
         tempFile: 'C:\\Users\\First Last\\AppData\\Local\\Temp\\cli.zip',
         installDirectory: 'C:\\Users\\First Last\\project\\node_modules\\.bin_real',
         exists: () => binaryExists,
@@ -117,23 +157,42 @@ test('patches the cargo-dist download call', () => {
 })
 
 test('passes the Windows unzip paths through the env, not as PowerShell arguments', async () => {
-    const { pkg, calls } = loadPatchedPackage({ binaryExists: true })
+    await withServer(serveWholeBody, async (download) => {
+        const { pkg, calls } = loadPatchedPackage({ binaryExists: true, download })
 
-    await pkg.install(true)
+        await pkg.install(true)
 
-    assert.equal(calls.length, 1)
-    for (const arg of calls[0].args) {
-        assert.doesNotMatch(arg, /First Last/)
-    }
-    assert.match(calls[0].args.at(-1), /-LiteralPath \$env:POSTHOG_CLI_ZIP -DestinationPath \$env:POSTHOG_CLI_DEST/)
-    assert.equal(calls[0].options.env.POSTHOG_CLI_ZIP, pkg.tempFile)
-    assert.equal(calls[0].options.env.POSTHOG_CLI_DEST, pkg.installDirectory)
+        assert.equal(calls.length, 1)
+        for (const arg of calls[0].args) {
+            assert.doesNotMatch(arg, /First Last/)
+        }
+        assert.match(calls[0].args.at(-1), /-LiteralPath \$env:POSTHOG_CLI_ZIP -DestinationPath \$env:POSTHOG_CLI_DEST/)
+        assert.equal(calls[0].options.env.POSTHOG_CLI_ZIP, pkg.tempFile)
+        assert.equal(calls[0].options.env.POSTHOG_CLI_DEST, pkg.installDirectory)
+    })
 })
 
 test('fails the install when the binary is missing after extraction', async () => {
-    const { pkg } = loadPatchedPackage({ binaryExists: false })
+    await withServer(serveWholeBody, async (download) => {
+        const { pkg } = loadPatchedPackage({ binaryExists: false, download })
 
-    await assert.rejects(pkg.install(true), /posthog-cli is missing from/)
+        await assert.rejects(pkg.install(true), /posthog-cli is missing from/)
+    })
+})
+
+test('fails the install when the connection closes before the whole file arrives', async () => {
+    // Without the patch the pipe never ends, nothing keeps node alive, and it exits 0 with no binary.
+    const truncated = (_req, res) => {
+        res.writeHead(200, { 'content-length': '1000' })
+        res.write('only a part')
+        setTimeout(() => res.socket.destroy(), 20)
+    }
+    await withServer(truncated, async (download) => {
+        const { pkg, calls } = loadPatchedPackage({ binaryExists: true, download })
+
+        await assert.rejects(pkg.install(true), /ended before the whole file arrived|aborted|ECONNRESET/)
+        assert.equal(calls.length, 0, 'must not try to extract a partial archive')
+    })
 })
 
 test('patches the npm archive and refreshes release checksums', () => {

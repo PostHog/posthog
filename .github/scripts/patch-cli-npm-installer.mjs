@@ -75,6 +75,18 @@ const WINDOWS_EXPAND_ARCHIVE_SOURCE = `"$ErrorActionPreference = 'Stop'; Expand-
                     },
                   });`
 
+// A connection that closes before the whole body arrives destroys the response without an 'error' when nothing listens
+// for one. The pipe into the temp file then never ends, so the install promise stays pending and node exits 0 with
+// no binary. Reject when the response fails or closes incomplete.
+const DOWNLOAD_PIPE_ANCHOR = 'const sink = res.pipe(createWriteStream(tempFile));'
+const DOWNLOAD_PIPE_SOURCE = `${DOWNLOAD_PIPE_ANCHOR}
+            res.on("error", (err) => reject(err));
+            res.on("close", () => {
+              if (!res.complete) {
+                reject(new Error("The download ended before the whole file arrived (socket hang up)"));
+              }
+            });`
+
 const INSTALLED_ANCHOR =
     /\.then\(\(\) => \{(\s*)if \(!suppressLogs\) \{\s*console\.error\(`\$\{this\.name\} has been installed!`\);/
 const INSTALLED_CHECK_SOURCE = `if (!this.exists()) {
@@ -96,6 +108,9 @@ export function patchBinaryInstaller(source) {
     if (!WINDOWS_EXPAND_ARCHIVE_ANCHOR.test(source)) {
         throw new Error(`Could not find the Windows Expand-Archive call in cargo-dist's binary-install.js`)
     }
+    if (!source.includes(DOWNLOAD_PIPE_ANCHOR)) {
+        throw new Error(`Could not find the download pipe in cargo-dist's binary-install.js`)
+    }
     if (!INSTALLED_ANCHOR.test(source)) {
         throw new Error(`Could not find the install success log in cargo-dist's binary-install.js`)
     }
@@ -105,6 +120,7 @@ export function patchBinaryInstaller(source) {
 
     return source
         .replace(importAnchor, `${importAnchor}\n${RETRY_HELPER_SOURCE}`)
+        .replace(DOWNLOAD_PIPE_ANCHOR, () => DOWNLOAD_PIPE_SOURCE)
         .replace(WINDOWS_EXPAND_ARCHIVE_ANCHOR, () => WINDOWS_EXPAND_ARCHIVE_SOURCE)
         .replace(
             INSTALLED_ANCHOR,
@@ -166,5 +182,5 @@ export function patchCliNpmInstaller(distributionDirectory, manifestPath) {
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     const [distributionDirectory = 'target/distrib', manifestPath = 'dist-manifest.json'] = process.argv.slice(2)
     patchCliNpmInstaller(distributionDirectory, manifestPath)
-    console.log('Patched the generated posthog-cli npm installer with download retries and safe Windows extraction')
+    console.log('Patched the generated posthog-cli npm installer with download retries, truncation detection and safe Windows extraction')
 }
