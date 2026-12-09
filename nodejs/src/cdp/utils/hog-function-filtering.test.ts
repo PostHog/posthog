@@ -3,6 +3,7 @@ import { register } from 'prom-client'
 import { DEFAULT_TIMEOUT_MS } from '@posthog/hogvm'
 
 import { defaultConfig } from '~/common/config/config'
+import { logger } from '~/common/utils/logger'
 
 import { ClickHouseTimestamp, ProjectId, RawClickHouseEvent } from '../../types'
 import { HOG_FILTERS_EXAMPLES } from '../_tests/examples'
@@ -490,6 +491,15 @@ describe('hog-function-filtering', () => {
             return outcomes
         }
 
+        const divergences = async (): Promise<Record<string, number>> => {
+            const metric = await register.getSingleMetric('cdp_hog_filter_rust_shadow_divergence_total')?.get()
+            const counts: Record<string, number> = {}
+            for (const { labels, value } of metric?.values ?? []) {
+                counts[String(labels.at)] = (counts[String(labels.at)] ?? 0) + value
+            }
+            return counts
+        }
+
         const outcomesSince = (before: Record<string, number>, after: Record<string, number>) =>
             Object.fromEntries(
                 Object.entries(after)
@@ -569,6 +579,8 @@ describe('hog-function-filtering', () => {
             }
             return failsOnNode(name, eventName) ? 'excluded/node_error' : 'agree/none'
         }
+        const divergesOn = (outcome: unknown): boolean =>
+            outcome === 'rust_unsupported/legacy' || outcome === 'rust_error/data'
 
         let sampleRate: number
         let eventBudgetMs: number
@@ -640,14 +652,58 @@ describe('hog-function-filtering', () => {
             }
         })
 
+        it.each<[string, unknown[], Record<string, unknown>, string]>([
+            [
+                'Rust fails on jsonParse after the filter read an email',
+                [
+                    ...['_H', 1, 32, 'email', 32, 'properties', 1, 2, 32, 'missing', 32, 'properties', 1, 2],
+                    ...[2, 'jsonParse', 1, 2, 'concat', 2, 38],
+                ],
+                { email: 'someone@example.com' },
+                'jsonParse',
+            ],
+            [
+                'both VMs finish on different branches after toInt',
+                ['_H', 1, 32, 'version', 32, 'properties', 1, 2, 2, 'toInt', 1, 40, 2, 29, 38, 30, 38],
+                { version: '12px', email: 'someone@example.com' },
+                'toInt',
+            ],
+        ])('logs where the VMs part when %s, without the email', async (_case, bytecode, properties, at) => {
+            const warnings: unknown[][] = []
+            jest.spyOn(logger, 'warn').mockImplementation((...args) => void warnings.push(args))
+
+            try {
+                await filterFunctionInstrumented({
+                    caller: 'build_hog_function_invocations',
+                    fn: {
+                        id: `real-mismatch-${at}`,
+                        team_id: 1,
+                        name: 'Test Function',
+                        type: 'destination',
+                    } as HogFunctionType,
+                    filters: { bytecode, filter_test_accounts: true },
+                    filterGlobals: { ...events.pageview, uuid: `real-mismatch-${at}`, properties },
+                })
+            } finally {
+                jest.restoreAllMocks()
+            }
+
+            const logged = warnings.find(
+                ([, message]) => message === 'Rust HogVM filter result differs from the Node VM'
+            )
+            expect(logged?.[2]).toMatchObject({ divergence: { at } })
+            expect(JSON.stringify(warnings)).not.toContain('someone@example.com')
+        })
+
         describe.each(Object.keys(events))('on a %s event', (eventName) => {
             it.each(corpus)('counts how the Rust VM compares on %s', async (name, { filters }) => {
                 const before = await shadowOutcomes()
+                const divergedBefore = await divergences()
 
                 const result = await filterFunctionInstrumented({
                     caller: 'build_hog_function_invocations',
                     fn: {
-                        id: 'test-function',
+                        id: `${name}-${eventName}`,
                         team_id: 1,
                         name: 'Test Function',
                         type: 'destination',
@@ -664,7 +720,11 @@ describe('hog-function-filtering', () => {
                 const outcomes = outcomesSince(before, await shadowOutcomes())
                 expect(Object.values(outcomes)).toEqual([1])
                 expect(result.error !== undefined).toBe(failsOnNode(name, eventName))
-                expect(Object.keys(outcomes)).toEqual([expectedOutcome(name, eventName)])
+                const outcome = expectedOutcome(name, eventName)
+                expect(Object.keys(outcomes)).toEqual([outcome])
+                const diverged = outcomesSince(divergedBefore, await divergences())
+                expect(Object.values(diverged)).toEqual(divergesOn(outcome) ? [1] : [])
+                expect(diverged.program_load).toBe(outcome === 'rust_unsupported/legacy' ? 1 : undefined)
             })
         })
     })

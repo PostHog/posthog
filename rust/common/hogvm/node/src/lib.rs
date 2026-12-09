@@ -377,6 +377,39 @@ pub fn run_registered_filters(
     })
 }
 
+#[napi(object)]
+pub struct TraceFilterOptions {
+    pub timeout_ms: Option<f64>,
+}
+
+#[cfg(not(feature = "noop"))]
+#[napi]
+pub fn trace_filter(
+    env: Env,
+    handle: u32,
+    globals: JsUnknown,
+    options: Option<TraceFilterOptions>,
+) -> NapiResult<filters::FilterTrace> {
+    run_trace_filter(handle, options, || {
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        unsafe { Value::from_napi_value(env.raw(), globals.raw()) }
+    })
+}
+
+/// The trace deadline starts before the globals convert, as the event budget does in `run_registered_filters`.
+pub fn run_trace_filter(
+    handle: u32,
+    options: Option<TraceFilterOptions>,
+    globals: impl FnOnce() -> NapiResult<Value>,
+) -> NapiResult<filters::FilterTrace> {
+    let start = std::time::Instant::now();
+    let timeout_ms = options
+        .and_then(|o| o.timeout_ms)
+        .unwrap_or(filters::DEFAULT_FILTER_TIMEOUT_MS);
+    let globals = catching_panics(globals).and_then(|converted| converted)?;
+    catching_panics(|| filters::trace_filter(get_registered(handle), globals, start, timeout_ms))
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -633,6 +666,89 @@ mod tests {
 
         assert_eq!(results[0].error, None);
         assert!(results[0].matched);
+    }
+
+    fn trace(program: Value, globals: Value, timeout_ms: f64) -> filters::FilterTrace {
+        let handle = register_program(program);
+        let options = TraceFilterOptions {
+            timeout_ms: Some(timeout_ms),
+        };
+        let trace = run_trace_filter(handle, Some(options), || Ok(globals)).expect("no panic");
+        release_program(handle);
+        trace
+    }
+
+    #[test]
+    fn a_trace_holds_each_instruction_with_value_types_but_no_values() {
+        let _guard = registry_guard();
+        let trace = trace(
+            name_equals("a"),
+            json!({ "name": "secret" }),
+            filters::DEFAULT_FILTER_TIMEOUT_MS,
+        );
+
+        let steps: Vec<(u32, &str, Option<&str>)> = trace
+            .steps
+            .iter()
+            .map(|s| (s.ip, s.op.as_str(), s.produced.as_deref()))
+            .collect();
+        assert_eq!(
+            steps,
+            vec![
+                (2, "32/STRING", Some("String(1)")),
+                (4, "32/STRING", Some("String(4)")),
+                (6, "1/GET_GLOBAL", Some("String(6)")),
+                (8, "11/EQ", Some("Boolean")),
+                (9, "38/RETURN", None),
+            ]
+        );
+        assert_eq!(trace.stop, "finished");
+    }
+
+    #[test]
+    fn a_failing_native_call_is_the_last_step_and_keeps_its_operand_types() {
+        let _guard = registry_guard();
+        let parsing = json!(["_H", 1, 31, 2, "jsonParse", 1, 38]);
+
+        let trace = trace(parsing, json!({}), filters::DEFAULT_FILTER_TIMEOUT_MS);
+
+        let last = trace.steps.last().unwrap();
+        assert_eq!((last.ip, last.op.as_str()), (3, "2/CALL_GLOBAL"));
+        assert_eq!(last.operands, vec!["Null"]);
+        assert_eq!(trace.stop, "error");
+    }
+
+    #[test]
+    fn a_trace_cut_short_says_whether_the_clock_or_the_step_cap_stopped_it() {
+        let _guard = registry_guard();
+        let forever = json!(["_H", 1, 39, -2]);
+
+        let timed_out = trace(program(1), json!({}), 0.0);
+        let capped = trace(forever, json!({}), 60_000.0);
+        let handle = register_program(program(1));
+        let converted_past_the_deadline = run_trace_filter(
+            handle,
+            Some(TraceFilterOptions {
+                timeout_ms: Some(1.0),
+            }),
+            || {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                Ok(json!({}))
+            },
+        )
+        .expect("no panic");
+        let unconvertible = run_trace_filter(handle, None, || panic!("todo: BigInt"));
+        release_program(handle);
+
+        assert!(
+            unconvertible.is_err(),
+            "a conversion panic is an error, not an abort"
+        );
+        assert_eq!(timed_out.stop, "timeout");
+        assert_eq!(capped.stop, "trace_limit");
+        assert_eq!(capped.steps.len(), filters::MAX_TRACED_STEPS);
+        assert_eq!(converted_past_the_deadline.stop, "timeout");
+        assert!(converted_past_the_deadline.steps.is_empty());
     }
 
     #[test]

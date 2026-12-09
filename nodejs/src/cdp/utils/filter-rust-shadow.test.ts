@@ -4,7 +4,7 @@ import { defaultConfig } from '~/common/config/config'
 import { logger } from '~/common/utils/logger'
 
 import { createHogExecutionGlobals } from '../_tests/fixtures'
-import { RustFilterResult } from '../hog-transformations/rust-vm'
+import { RustFilterResult, RustFilterTrace } from '../hog-transformations/rust-vm'
 import { HogFunctionFilterGlobals, HogFunctionType } from '../types'
 import { currentRuntimeContractHash } from './filter-runtime'
 import { FilterRustShadow } from './filter-rust-shadow'
@@ -14,7 +14,10 @@ let rustResult: Omit<RustFilterResult, 'durationUs'> = { matched: true }
 let rustCostMs = 0
 let rustReturned: unknown = undefined
 let registerCostMs = 0
+let traceCostMs = 0
 let clockMs = 0
+// Undefined stands for an addon built before the trace binding.
+let rustTrace: RustFilterTrace | Error | undefined
 
 jest.mock('../hog-transformations/rust-vm', () => {
     const actual = jest.requireActual('../hog-transformations/rust-vm')
@@ -43,11 +46,31 @@ jest.mock('../hog-transformations/rust-vm', () => {
                     : { durationUs: 1, ...rustResult }
             )
         },
+        get traceFilter() {
+            const trace = rustTrace
+            if (trace === undefined) {
+                return undefined
+            }
+            return () => {
+                clockMs += traceCostMs
+                if (trace instanceof Error) {
+                    throw trace
+                }
+                return trace
+            }
+        },
     }
     return { ...actual, requireHogvmNodeModule: () => addon }
 })
 
 const RETURNS_TRUE = ['_H', 1, 29, 38]
+const SAME_PATH_TRACE: RustFilterTrace = {
+    stop: 'finished',
+    steps: [
+        { chunk: 'root', ip: 2, op: '29/TRUE', operands: [], produced: 'Boolean' },
+        { chunk: 'root', ip: 3, op: '38/RETURN', operands: [] },
+    ],
+}
 
 describe('the Rust filter shadow', () => {
     let sampleRate: number
@@ -58,6 +81,7 @@ describe('the Rust filter shadow', () => {
         sampleRate = defaultConfig.CDP_HOG_FILTER_RUST_SHADOW_SAMPLE_RATE
         eventBudgetMs = defaultConfig.CDP_HOG_FILTER_RUST_SHADOW_EVENT_BUDGET_MS
         defaultConfig.CDP_HOG_FILTER_RUST_SHADOW_SAMPLE_RATE = 1
+        rustTrace = SAME_PATH_TRACE
     })
     afterEach(() => {
         defaultConfig.CDP_HOG_FILTER_RUST_SHADOW_SAMPLE_RATE = sampleRate
@@ -65,6 +89,7 @@ describe('the Rust filter shadow', () => {
         rustCostMs = 0
         rustReturned = undefined
         registerCostMs = 0
+        traceCostMs = 0
         jest.restoreAllMocks()
     })
 
@@ -110,6 +135,7 @@ describe('the Rust filter shadow', () => {
         budgets: await counts('cdp_hog_filter_rust_shadow_budget_exceeded_total', (l) => String(l.budget)),
         rustRuns: await histogram('cdp_hog_filter_rust_shadow_filters_per_event', 'count'),
         shadowMs: await histogram('cdp_hog_filter_rust_shadow_batch_duration_ms', 'sum'),
+        divergences: await counts('cdp_hog_filter_rust_shadow_divergence_total', (l) => String(l.at)),
     })
     const since = (before: Record<string, number>, after: Record<string, number>) =>
         Object.fromEntries(
@@ -120,28 +146,45 @@ describe('the Rust filter shadow', () => {
 
     const shadow = async (
         rust: Omit<RustFilterResult, 'durationUs'>,
-        options: { bytecode?: unknown[]; bytecodeContract?: string; filterGlobals?: HogFunctionFilterGlobals } = {}
+        options: {
+            bytecode?: unknown[]
+            bytecodeContract?: string
+            filterGlobals?: HogFunctionFilterGlobals
+            filtersInFlush?: number
+        } = {}
     ) => {
         rustResult = rust
         const warnings: unknown[][] = []
         jest.spyOn(logger, 'warn').mockImplementation((...args) => void warnings.push(args))
         const before = await snapshot()
-        await filterFunctionInstrumented({
-            caller: 'build_hog_function_invocations',
-            fn: { id: `shadow-case-${caseNumber++}`, team_id: 1, name: 'Test', type: 'destination' } as HogFunctionType,
-            filters: {
-                bytecode: options.bytecode ?? RETURNS_TRUE,
-                bytecode_contract: options.bytecodeContract,
-                filter_test_accounts: true,
-            },
-            filterGlobals: options.filterGlobals ?? globals(),
-        })
+        const filterGlobals = options.filterGlobals ?? globals()
+        const rustShadow = FilterRustShadow.forEvent(filterGlobals, 'build_hog_function_invocations')
+        for (let i = 0; i < (options.filtersInFlush ?? 1); i++) {
+            await filterFunctionInstrumented({
+                caller: 'build_hog_function_invocations',
+                fn: {
+                    id: `shadow-case-${caseNumber++}`,
+                    team_id: 1,
+                    name: 'Test',
+                    type: 'destination',
+                } as HogFunctionType,
+                filters: {
+                    bytecode: options.bytecode ?? RETURNS_TRUE,
+                    bytecode_contract: options.bytecodeContract,
+                    filter_test_accounts: true,
+                },
+                filterGlobals,
+                rustShadow,
+            })
+        }
+        rustShadow.flush()
         const after = await snapshot()
         const logged = warnings.find(([, message]) => message === 'Rust HogVM filter result differs from the Node VM')
         return {
             outcomes: since(before.outcomes, after.outcomes),
             budgets: since(before.budgets, after.budgets),
             rustRuns: after.rustRuns - before.rustRuns,
+            divergences: since(before.divergences, after.divergences),
             logged: logged?.[2],
             warning: logged,
         }
@@ -415,5 +458,68 @@ describe('the Rust filter shadow', () => {
         const { outcomes } = await shadow({ matched: true })
 
         expect(outcomes).toEqual(expected)
+    })
+
+    it.each<
+        [string, RustFilterTrace | Error | undefined, Omit<RustFilterResult, 'durationUs'>, Record<string, number>]
+    >([
+        ['the paths are the same', SAME_PATH_TRACE, { matched: false }, { same_path: 1 }],
+        ['the addon has no trace binding', undefined, { matched: false }, { trace_unavailable: 1 }],
+        ['the trace throws', new Error('rust panic'), { matched: false }, { trace_failed: 1 }],
+        [
+            'the Rust trace ran out of time before its first step',
+            { stop: 'timeout', steps: [] },
+            { matched: false },
+            { trace_incomplete: 1 },
+        ],
+        [
+            'Rust cannot load the program',
+            SAME_PATH_TRACE,
+            { matched: false, error: 'invalid program: Invalid bytecode' },
+            { program_load: 1 },
+        ],
+    ])('counts a divergence where %s', async (_case, trace, rust, expected) => {
+        rustTrace = trace
+
+        const { divergences, logged } = await shadow(rust)
+
+        expect(divergences).toEqual(expected)
+        expect(logged).toMatchObject({ divergence: { at: Object.keys(expected)[0] } })
+    })
+
+    it('leaves a disagreement untraced once the event spent its budget', async () => {
+        jest.spyOn(performance, 'now').mockImplementation(() => clockMs)
+        rustCostMs = defaultConfig.CDP_HOG_FILTER_RUST_SHADOW_EVENT_BUDGET_MS
+
+        const { outcomes, divergences } = await shadow({ matched: false })
+
+        expect([outcomes, divergences]).toEqual([{ 'mismatch/none': 1 }, { event_budget: 1 }])
+    })
+
+    it('skips the Node replay when the Rust replay spent what was left of the event budget', async () => {
+        jest.spyOn(performance, 'now').mockImplementation(() => clockMs)
+        traceCostMs = defaultConfig.CDP_HOG_FILTER_RUST_SHADOW_EVENT_BUDGET_MS
+
+        const { divergences } = await shadow({ matched: false })
+
+        expect(divergences).toEqual({ event_budget: 1 })
+    })
+
+    it('traces one disagreeing filter per event, across flushes and pipelines, and counts the rest as skipped', async () => {
+        const sharedEvent = event()
+
+        const first = await shadow(
+            { matched: false },
+            { filtersInFlush: 2, filterGlobals: convertToHogFunctionFilterGlobal(sharedEvent) }
+        )
+        const second = await shadow(
+            { matched: false },
+            { filterGlobals: convertToHogFunctionFilterGlobal(sharedEvent) }
+        )
+
+        expect([first.divergences, second.divergences]).toEqual([
+            { same_path: 1, trace_skipped: 1 },
+            { trace_skipped: 1 },
+        ])
     })
 })

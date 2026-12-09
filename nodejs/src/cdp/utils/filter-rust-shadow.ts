@@ -17,6 +17,7 @@ import {
 } from '../hog-transformations/rust-vm'
 import { HogFunctionFilterGlobals } from '../types'
 import { currentRuntimeContractHash } from './filter-runtime'
+import { FilterDivergence, TRACE_TIMEOUT_MS, findDivergence, traceOnNode, untraced } from './filter-rust-divergence'
 import { HogErrorClass, classifyHogError } from './hog-error-classification'
 import type { FilterCaller } from './hog-function-filtering'
 
@@ -85,6 +86,12 @@ const shadowBudgetsExceeded = new Counter({
     labelNames: ['call_site', 'budget'],
 })
 
+const shadowDivergences = new Counter({
+    name: 'cdp_hog_filter_rust_shadow_divergence_total',
+    help: 'Filters whose results differ between the VMs, by the STL function or opcode where their traces part, or why no trace was taken. Counted with the mismatch log, once per function and outcome an hour.',
+    labelNames: ['call_site', 'at'],
+})
+
 const DURATION_BUCKETS_MS = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 25, 50, 100]
 
 const shadowBatchDuration = new Histogram({
@@ -131,7 +138,8 @@ type GlobalsExclusion = 'too_deep' | 'too_large' | 'chain_not_text' | 'unconvert
 // The two VMs draw their own random numbers and read the clock at different times.
 const NONDETERMINISTIC_FUNCTIONS = ['randomFloat', 'generateUUIDv4', 'now', 'today']
 
-type FilterBindings = Required<Pick<HogvmNodeModule, 'registerProgram' | 'releaseProgram' | 'executeFilters'>>
+type FilterBindings = Required<Pick<HogvmNodeModule, 'registerProgram' | 'releaseProgram' | 'executeFilters'>> &
+    Pick<HogvmNodeModule, 'traceFilter'>
 
 const handles = new LRUCache<string, number>({
     max: MAX_REGISTERED_FILTER_PROGRAMS,
@@ -159,6 +167,9 @@ function eventOf(filterGlobals: HogFunctionFilterGlobals): object {
 
 const EVENT_BUDGET_ERROR_PREFIX = 'Event budget'
 const EVENT_BUDGET_SPENT_SUFFIX = 'ms spent'
+
+// A traced replay blocks the event loop, so one event gets one, however many flushes and pipelines it takes.
+const tracedEvents = new WeakSet<object>()
 
 export class FilterRustShadow {
     private entries: FilterShadowEntry[] = []
@@ -227,6 +238,7 @@ export class FilterRustShadow {
         // A batch larger than the handle cache would evict handles that the same call still uses.
         const compared = entries.slice(0, MAX_REGISTERED_FILTER_PROGRAMS)
         this.exclude('batch_cap', entries.length - compared.length)
+        const handleList: number[] = []
         let results: RustFilterResult[] | undefined
         try {
             const unconvertible = unconvertibleGlobals(filterGlobals)
@@ -235,7 +247,6 @@ export class FilterRustShadow {
                 return
             }
 
-            const handleList: number[] = []
             for (const entry of compared) {
                 if (performance.now() - start >= allowanceMs) {
                     break
@@ -280,13 +291,19 @@ export class FilterRustShadow {
             }
             shadowFilterDuration.observe({ call_site: this.callSite, vm: 'rust' }, rust.durationUs / 1000)
             shadowFilterDuration.observe({ call_site: this.callSite, vm: 'node' }, entry.nodeDurationMs)
-            this.count(entry, rust, compareFilterOutcomes(entry, rust))
+            this.count(entry, rust, compareFilterOutcomes(entry, rust), () =>
+                this.diverge(bindings, entry, handleList[index], rust, filterGlobals)
+            )
         })
     }
 
     private countPlatformError(compared: FilterShadowEntry[], error: unknown): void {
         const failed: RustFilterResult = { matched: false, error: String(error), durationUs: 0 }
-        compared.forEach((entry) => this.count(entry, failed, { outcome: 'rust_error', errorClass: 'platform' }))
+        compared.forEach((entry) =>
+            this.count(entry, failed, { outcome: 'rust_error', errorClass: 'platform' }, () =>
+                untraced('trace_unavailable')
+            )
+        )
     }
 
     private exclude(reason: FilterShadowExclusion, count = 1): void {
@@ -295,7 +312,12 @@ export class FilterRustShadow {
         }
     }
 
-    private count(entry: FilterShadowEntry, rust: RustFilterResult, comparison: FilterShadowComparison): void {
+    private count(
+        entry: FilterShadowEntry,
+        rust: RustFilterResult,
+        comparison: FilterShadowComparison,
+        diverge: () => FilterDivergence
+    ): void {
         const { outcome, errorClass, budget } = comparison
         shadowOutcomes.inc({ call_site: this.callSite, outcome, error_class: errorClass })
         if (budget) {
@@ -309,6 +331,8 @@ export class FilterRustShadow {
             return
         }
         loggedDisagreements.set(logKey, true)
+        const divergence = diverge()
+        shadowDivergences.inc({ call_site: this.callSite, at: divergence.at })
         // Both answers, never the globals: they carry the event and the person.
         logger.warn('🦀', 'Rust HogVM filter result differs from the Node VM', {
             callSite: this.callSite,
@@ -319,7 +343,50 @@ export class FilterRustShadow {
             node: 'match' in entry.node ? { match: entry.node.match } : undefined,
             rust: rust.error ? { error: loggableRustError(rust.error) } : { resultType: rust.resultType },
             bytecodeHash: programKey(entry.bytecode),
+            divergence,
         })
+    }
+
+    /** Traced only under the log limit and once per event: a traced run costs far more than the sampled one. */
+    private diverge(
+        bindings: FilterBindings,
+        entry: FilterShadowEntry,
+        handle: number,
+        rust: RustFilterResult,
+        filterGlobals: HogFunctionFilterGlobals
+    ): FilterDivergence {
+        if (!bindings.traceFilter) {
+            return untraced('trace_unavailable')
+        }
+        if (rust.error?.startsWith('invalid program')) {
+            return untraced('program_load')
+        }
+        if (tracedEvents.has(eventOf(filterGlobals))) {
+            return untraced('trace_skipped')
+        }
+        const remainingMs = eventBudgetMs() - rustSpentMs(filterGlobals)
+        if (remainingMs <= 0) {
+            return untraced('event_budget')
+        }
+        tracedEvents.add(eventOf(filterGlobals))
+        // Both traces run on the event loop, so each gets half of what is left of the event budget.
+        const timeoutMs = Math.min(TRACE_TIMEOUT_MS, remainingMs / 2)
+        const start = performance.now()
+        try {
+            const rustTrace = bindings.traceFilter(handle, filterGlobals, { timeoutMs })
+            if (rustTrace.steps.length === 0) {
+                return untraced(rustTrace.stop === 'timeout' ? 'trace_incomplete' : 'program_load')
+            }
+            const nodeTimeoutMs = Math.min(timeoutMs, remainingMs - (performance.now() - start))
+            if (nodeTimeoutMs <= 0) {
+                return untraced('event_budget')
+            }
+            return findDivergence(traceOnNode(entry.bytecode, filterGlobals, nodeTimeoutMs), rustTrace)
+        } catch {
+            return untraced('trace_failed')
+        } finally {
+            chargeRust(filterGlobals, performance.now() - start)
+        }
     }
 }
 
@@ -366,11 +433,11 @@ export function loggableRustError(error: string): string {
 
 function filterBindings(): FilterBindings | null {
     const module_ = requireHogvmNodeModule()
-    const { registerProgram, releaseProgram, executeFilters } = module_ ?? {}
+    const { registerProgram, releaseProgram, executeFilters, traceFilter } = module_ ?? {}
     if (!registerProgram || !releaseProgram || !executeFilters) {
         return null
     }
-    return { registerProgram, releaseProgram, executeFilters }
+    return { registerProgram, releaseProgram, executeFilters, traceFilter }
 }
 
 function handleFor(bindings: FilterBindings, bytecode: unknown[]): number {
