@@ -922,6 +922,8 @@ class TestDataQualityCheckAPI(APIBaseTest):
             ("re_create_with_no_author", "re_create", "remove", True),
             ("re_create_with_a_deactivated_author", "re_create", "deactivate", True),
             ("rename_with_a_deactivated_author", "rename", "deactivate", False),
+            ("put_rename_with_a_deactivated_author", "put_rename", "deactivate", False),
+            ("check_type_only_patch_with_a_deactivated_author", "check_type_patch", "deactivate", False),
         ]
     )
     def test_only_a_save_that_carries_the_definition_adopts_a_check_its_author_cannot_run(
@@ -938,6 +940,10 @@ class TestDataQualityCheckAPI(APIBaseTest):
 
         if save == "re_create":
             response = self.client.post(f"{self.url}/", self._payload())
+        elif save == "put_rename":
+            response = self.client.put(f"{self.url}/{check.id}/", {"check_type": check.check_type, "name": "renamed"})
+        elif save == "check_type_patch":
+            response = self.client.patch(f"{self.url}/{check.id}/", {"check_type": check.check_type})
         else:
             response = self.client.patch(f"{self.url}/{check.id}/", {"name": "renamed"})
 
