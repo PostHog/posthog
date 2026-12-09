@@ -8,10 +8,11 @@ rules:
           sends events, so they must not reach a CSV cell unchanged.
       severity: ERROR
       languages: [python]
-      pattern: rest_framework_csv.renderers.$RENDERER
-      metavariable-regex:
-          metavariable: $RENDERER
-          regex: .*Renderer.*
+      patterns:
+          - pattern: rest_framework_csv.renderers.$RENDERER
+          - metavariable-regex:
+                metavariable: $RENDERER
+                regex: .*Renderer.*
       paths:
           exclude:
               # The safe subclasses live here, so this is the only place that may extend the stock classes.

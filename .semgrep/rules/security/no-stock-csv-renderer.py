@@ -45,3 +45,8 @@ class OkSafePaginated:
 def ok_safe_instance():
     # ok: no-stock-csv-renderer
     return SafeCSVRenderer().render([])
+
+
+def ok_other_module_attribute():
+    # ok: no-stock-csv-renderer
+    return csvrenderers.log
