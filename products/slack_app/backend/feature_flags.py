@@ -68,6 +68,10 @@ SLACK_APP_STOP_BUTTON_FLAG = "slack-app-stop-button"
 CHANNEL_CONTEXT_REQUIRED_SCOPES: frozenset[str] = frozenset({"channels:read"})
 
 
+# Only an app declared as an agent can create agent sessions, and the declaration grants `assistant:write`.
+AGENT_SESSION_REQUIRED_SCOPES: frozenset[str] = frozenset({"assistant:write", "chat:write"})
+
+
 # Linking a Slack identity to a PostHog user resolves the Slack profile and its email.
 OAUTH_REQUIRED_SCOPES: frozenset[str] = frozenset({"users:read", "users:read.email"})
 
@@ -233,9 +237,9 @@ def is_slack_app_channel_context_enabled(integration: IntegrationRecord) -> bool
 
 
 def is_slack_app_stop_button_enabled(integration: IntegrationRecord) -> bool:
-    """Gate for the "Stop agent" option in the menu under a reply. The menu is built for every reader of
-    the thread, so no distinct ID is passed."""
-    return _workspace_flag_enabled(
+    """Gate for the agent sessions that give a thread Slack's native stop button. A session belongs to
+    the thread, not to one person, so no distinct ID is passed."""
+    return has_scopes(integration, AGENT_SESSION_REQUIRED_SCOPES) and _workspace_flag_enabled(
         SLACK_APP_STOP_BUTTON_FLAG,
         integration,
         failure_log_key="slack_app_stop_button_feature_flag_check_failed",

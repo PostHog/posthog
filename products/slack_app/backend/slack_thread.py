@@ -18,7 +18,7 @@ from posthog.models.integration import SlackIntegration
 from posthog.slack.markdown import SLACK_MARKDOWN_TEXT_MAX_LEN, slack_markdown_block
 
 from products.slack_app.backend.analytics import capture_slack_event, slack_session_id
-from products.slack_app.backend.feature_flags import is_slack_app_forking_enabled, is_slack_app_stop_button_enabled
+from products.slack_app.backend.feature_flags import is_slack_app_forking_enabled
 from products.slack_app.backend.logic.feature_tips.offer import TipRequest, offer_feature_tip
 from products.slack_app.backend.logic.fork.menu import fork_menu_actions_block, fork_menu_element
 from products.slack_app.backend.logic.interview_recruitment import FrustrationInviteRequest, offer_frustration_invite
@@ -35,6 +35,7 @@ from products.slack_app.backend.logic.reply_suggestions import (
     reply_suggestions_fallback_text,
     slack_reply_attribution,
 )
+from products.slack_app.backend.services.agent_sessions import SESSION_ACTIVE, set_agent_session_status
 from products.slack_app.backend.services.slack_messages import (
     SLACK_PROGRESS_MESSAGE_TS_KEY,
     RunFooter,
@@ -454,20 +455,15 @@ class SlackThreadHandler:
         return reply_footer_block(footer, configure_url)
 
     def _fork_menu(self) -> dict[str, Any] | None:
-        """The overflow menu for this reply, or `None` when it would have no option to offer.
-
-        The fork options need the scopes a fork needs. The stop option needs its flag and a run
-        behind the reply, because a reply with no run has no task to stop.
+        """The overflow menu for this reply, or `None` when the install lacks the scopes a fork needs.
 
         Only ever asked for once a footer exists, which is what keeps a reply with
         nothing to describe off the integration lookup, the same bargain `_footer_block` makes.
         """
         integration = self._get_integration()
-        fork = is_slack_app_forking_enabled(integration)
-        stop = bool(self.run_footer.run_id) and is_slack_app_stop_button_enabled(integration)
-        if not (fork or stop):
+        if not is_slack_app_forking_enabled(integration):
             return None
-        return fork_menu_element(integration.id, fork=fork, stop=stop)
+        return fork_menu_element(integration.id)
 
     def _feedback_block(self) -> dict[str, Any] | None:
         """The thumbs for this reply, or `None` when there is nothing to rate.
@@ -583,6 +579,7 @@ class SlackThreadHandler:
 
     def update_reaction(self, emoji: str) -> None:
         """Swap the reaction on the user's mention message."""
+        self._end_agent_session()
         target_ts = self.context.user_message_ts
         if not target_ts or self._shared_channel_turned_off():
             return
@@ -608,6 +605,7 @@ class SlackThreadHandler:
         their own retry policy. Slack refuses a rate-limited request without acting on it, which makes
         the retry safe.
         """
+        self._end_agent_session()
         target_ts = self.turn_person_message_ts
         if not target_ts:
             return
@@ -619,6 +617,19 @@ class SlackThreadHandler:
             if isinstance(e, SlackApiError) and e.response.get("error") in _ABSENT_REACTION_ERRORS:
                 return
             logger.warning("slack_clear_working_reaction_failed", error=str(e))
+
+    def _end_agent_session(self) -> None:
+        """Move the thread's session out of `processing`, which takes the stop button away.
+
+        Called wherever the turn removes its working reaction, because the session started where the
+        reaction was added.
+        """
+        try:
+            set_agent_session_status(
+                self._get_integration(), self.context.channel, self.context.thread_ts, SESSION_ACTIVE
+            )
+        except Exception as e:
+            logger.warning("slack_app_end_agent_session_failed", error=str(e))
 
     def start_status_stream(
         self,

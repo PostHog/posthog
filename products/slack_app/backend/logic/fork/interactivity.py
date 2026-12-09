@@ -26,12 +26,7 @@ from products.slack_app.backend.logic.fork.channel_picker import (
     channel_picker_view,
     picked_channel,
 )
-from products.slack_app.backend.logic.fork.menu import (
-    FORK_TARGET_CHANNEL,
-    MENU_TARGET_STOP,
-    clicked_integration_id,
-    selected_fork_target,
-)
+from products.slack_app.backend.logic.fork.menu import FORK_TARGET_CHANNEL, clicked_integration_id, selected_fork_target
 from products.slack_app.backend.services.slack_messages import SLACK_WEBHOOK_TIMEOUT_SECONDS
 from products.slack_app.backend.services.workspace_integrations import get_workspace_integration
 from products.slack_app.backend.temporal.slack_app_fork import SlackAppForkThreadWorkflow
@@ -41,11 +36,7 @@ logger = structlog.get_logger(__name__)
 
 
 def handle_fork_menu_click(payload: dict) -> HttpResponse:
-    target = selected_fork_target(payload)
-    if target == MENU_TARGET_STOP:
-        _dispatch_stop(payload)
-        return HttpResponse(status=200)
-    if target == FORK_TARGET_CHANNEL:
+    if selected_fork_target(payload) == FORK_TARGET_CHANNEL:
         _open_channel_picker(payload)
         return HttpResponse(status=200)
     _dispatch_fork(payload, target_channel=None)
@@ -109,19 +100,6 @@ def _open_channel_picker(payload: dict) -> None:
         client.views_open(trigger_id=trigger_id, view=channel_picker_view(private_metadata))
     except Exception:
         logger.warning("slack_app_fork_channel_picker_open_failed", exc_info=True)
-
-
-def _dispatch_stop(payload: dict) -> None:
-    """Hand the stop to Celery. The stop calls the sandbox, which can take longer than the three
-    seconds Slack gives this request."""
-    from products.slack_app.backend.tasks import (
-        stop_slack_thread_task,  # noqa: PLC0415 — tasks.py imports api.py, which imports this module
-    )
-
-    try:
-        stop_slack_thread_task.delay(payload=payload)
-    except Exception:
-        logger.warning("slack_app_stop_dispatch_failed", exc_info=True)
 
 
 def _dispatch_fork(payload: dict, *, target_channel: str | None) -> None:

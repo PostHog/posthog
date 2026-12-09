@@ -26,7 +26,7 @@ from products.slack_app.backend.logic.interview_recruitment import (
     offer_frustration_invite,
 )
 from products.slack_app.backend.logic.missing_scopes_notice import notify_admin_of_missing_scopes
-from products.slack_app.backend.logic.stop_task import stop_thread_task
+from products.slack_app.backend.logic.stop_task import stop_agent_in_thread
 from products.slack_app.backend.services.channel_metadata import refresh_channel_metadata
 from products.slack_app.backend.services.workspace_integrations import WorkspaceIntegration, with_teams
 from products.slack_app.backend.slack_link_unfurl import add_artifact_image_to_unfurl, start_unfurl_charts
@@ -56,12 +56,12 @@ def mirror_slack_message_event(
 
 
 @shared_task(ignore_result=True)
-def stop_slack_thread_task(*, payload: dict[str, Any]) -> None:
-    """Stop the agent in a thread, for a click on "Stop agent" in the menu under a reply.
+def stop_slack_agent_session(*, slack_team_id: str, channel: str, thread_ts: str, slack_user_id: str) -> None:
+    """Stop the agent in a thread, for a click on Slack's stop button beside the "Working..." indicator.
 
     No retries: the clicker gets an answer either way, and can click again.
     """
-    stop_thread_task(payload)
+    stop_agent_in_thread(slack_team_id=slack_team_id, channel=channel, thread_ts=thread_ts, slack_user_id=slack_user_id)
 
 
 @shared_task(ignore_result=True, queue=CeleryQueue.LONG_RUNNING.value)

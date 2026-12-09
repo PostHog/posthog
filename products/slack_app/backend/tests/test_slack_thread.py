@@ -386,6 +386,35 @@ class TestSlackThreadHandler(SimpleTestCase):
         mock_client.reactions_remove.assert_called_once_with(channel="C001", timestamp=user_message_ts, name="eyes")
         mock_client.reactions_add.assert_called_once_with(channel="C001", timestamp=user_message_ts, name="x")
 
+    @parameterized.expand(
+        [
+            ("answer_swaps_the_reaction", lambda handler: handler.update_reaction("white_check_mark")),
+            ("answer_clears_the_reaction", lambda handler: handler.clear_working_reaction()),
+        ]
+    )
+    @patch("products.slack_app.backend.services.agent_sessions.is_slack_app_stop_button_enabled", return_value=True)
+    @patch.object(SlackThreadHandler, "_get_integration", return_value=Integration(config={}, integration_id="T1"))
+    def test_the_turn_end_takes_the_stop_button_away(self, _name, end_turn, _integration, _gate) -> None:
+        # The turn start set the session `processing` where it added the working reaction. A turn end
+        # that leaves it there keeps a stop button on an idle agent for up to an hour.
+        slack = MagicMock()
+        context = SlackThreadContext(
+            team_id=1,
+            integration_id=1,
+            channel="C001",
+            thread_ts="1234.5678",
+            user_message_ts="1234.9999",
+        )
+        with (
+            patch("products.slack_app.backend.services.agent_sessions.SlackIntegration", return_value=slack),
+            patch("products.slack_app.backend.slack_thread.SlackIntegration", return_value=slack),
+        ):
+            end_turn(SlackThreadHandler(context))
+
+        slack.client.agents_sessions_setStatus.assert_called_once_with(
+            channel_id="C001", thread_ts="1234.5678", status="active"
+        )
+
     @patch.object(SlackThreadHandler, "_get_integration", return_value=Integration(config={}, integration_id="T1"))
     @patch.object(SlackThreadHandler, "_get_client")
     def test_post_pr_opened_posts_buttons(self, mock_get_client, _mock_get_integration):
@@ -1036,32 +1065,6 @@ class TestForkMenuOnReplies(SimpleTestCase):
         blocks = mock_client.chat_postMessage.call_args.kwargs["blocks"]
         assert blocks[-1]["type"] == "context"
         assert "accessory" not in blocks[0]
-
-    @parameterized.expand(
-        [
-            ("forking_and_stop", True, "run-1", ["Fork to DM", "Fork to channel", "Stop agent"]),
-            ("stop_without_the_fork_scopes", False, "run-1", ["Stop agent"]),
-            ("no_run_means_no_task_to_stop", True, None, ["Fork to DM", "Fork to channel"]),
-            ("nothing_to_offer", False, None, None),
-        ]
-    )
-    @patch("products.slack_app.backend.slack_thread.is_slack_app_stop_button_enabled", return_value=True)
-    @patch.object(SlackThreadHandler, "_get_integration")
-    @patch.object(SlackThreadHandler, "_get_client")
-    def test_the_menu_offers_stop_only_for_a_reply_with_a_run(
-        self, _name, forking, run_id, labels, mock_get_client, mock_get_integration, _stop
-    ) -> None:
-        mock_client = MagicMock()
-        mock_get_client.return_value = mock_client
-        mock_get_integration.return_value = Integration(id=7, config={"app_id": "A1"}, integration_id="T1")
-        context = SlackThreadContext(team_id=1, integration_id=1, channel="C001", thread_ts="1234.5678")
-        handler = SlackThreadHandler(context, RunFooter(model="claude-opus-5", run_id=run_id))
-
-        with patch("products.slack_app.backend.slack_thread.is_slack_app_forking_enabled", return_value=forking):
-            handler.post_thread_message("the answer", with_footer=True)
-
-        accessory = mock_client.chat_postMessage.call_args.kwargs["blocks"][0].get("accessory")
-        assert (accessory and [option["text"]["text"] for option in accessory["options"]]) == labels
 
 
 class TestMarkdownAnswerBlocks(SimpleTestCase):

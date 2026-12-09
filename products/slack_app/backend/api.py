@@ -239,6 +239,7 @@ HANDLED_EVENT_TYPES = [
     "app_home_opened",
     "app_uninstalled",
     "reaction_added",
+    "agent_session_stopped",
 ]
 
 # The notifications Slack app (`slack`) install carries every scope the coding-agent flow
@@ -2566,6 +2567,43 @@ def _route_reaction_added(
     return ROUTE_HANDLED_LOCALLY
 
 
+def _route_agent_session_stopped(
+    request: HttpRequest,
+    event: dict,
+    slack_team_id: str,
+    *,
+    proxied: bool,
+    other_domain: str,
+) -> str:
+    """A click on the stop button beside a thread's "Working..." indicator.
+
+    Only the region that holds the thread's task can stop it, so a thread with no local task defers to
+    the other region. The stop itself runs in Celery, because it calls the sandbox and Slack wants an
+    answer to the event within three seconds.
+    """
+    from products.slack_app.backend.tasks import (
+        stop_slack_agent_session,  # noqa: PLC0415 — tasks.py imports this module
+    )
+
+    channel = event.get("channel")
+    thread_ts = event.get("thread_ts")
+    slack_user_id = event.get("user")
+    if not (channel and thread_ts and slack_user_id):
+        logger.warning("slack_app_agent_session_stopped_missing_fields")
+        return ROUTE_HANDLED_LOCALLY
+    if not SlackThreadTaskMapping.objects.filter(
+        slack_workspace_id=slack_team_id, channel=channel, thread_ts=thread_ts
+    ).exists():
+        return _route_to_other_region_or_drop(request, slack_team_id, proxied=proxied, other_domain=other_domain)
+    try:
+        stop_slack_agent_session.delay(
+            slack_team_id=slack_team_id, channel=channel, thread_ts=thread_ts, slack_user_id=slack_user_id
+        )
+    except Exception:
+        logger.warning("slack_app_agent_session_stop_dispatch_failed", exc_info=True)
+    return ROUTE_HANDLED_LOCALLY
+
+
 def _handle_app_uninstalled(request: HttpRequest, slack_team_id: str) -> str:
     """Drop the workspace's cached Slack profiles so a reinstall resolves users from
     fresh ``users.info`` data instead of emails cached under the previous install.
@@ -2911,6 +2949,9 @@ def route_posthog_code_event_to_relevant_region(
 
     if event_type == "app_uninstalled":
         return _handle_app_uninstalled(request, slack_team_id)
+
+    if event_type == "agent_session_stopped":
+        return _route_agent_session_stopped(request, event, slack_team_id, proxied=proxied, other_domain=other_domain)
 
     if event_type == "reaction_added":
         return _route_reaction_added(

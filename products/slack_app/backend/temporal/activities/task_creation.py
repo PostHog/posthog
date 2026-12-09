@@ -23,6 +23,7 @@ from products.slack_app.backend.logic.reply_suggestions import clear_open_sugges
 from products.slack_app.backend.logic.slack.message_text import slack_message_to_text
 from products.slack_app.backend.logic.thread_join import ThreadJoinDecision, decide_thread_join
 from products.slack_app.backend.models import ChatGPTAppsMode
+from products.slack_app.backend.services.agent_sessions import SESSION_PROCESSING, set_agent_session_status
 from products.slack_app.backend.services.channel_settings import channel_task_instructions
 from products.slack_app.backend.services.slack_messages import (
     SlackThreadMessage,
@@ -883,6 +884,7 @@ def create_posthog_code_task_for_repo_activity(
     user_message_ts = event.get("ts")
     if user_message_ts:
         safe_react(slack.client, channel, user_message_ts, "eyes")
+        set_agent_session_status(integration, channel, thread_ts, SESSION_PROCESSING)
         if is_polite_request(event_text):
             safe_react(slack.client, channel, user_message_ts, POLITE_REQUEST_REACTION)
 
@@ -1576,6 +1578,7 @@ def forward_posthog_code_followup_activity(
 
     if user_message_ts:
         safe_react(slack.client, channel, user_message_ts, "eyes")
+        set_agent_session_status(integration, channel, thread_ts, SESSION_PROCESSING)
 
     uploaded_attachments, attachment_skips = _upload_prepared_slack_attachments(
         tasks_facade,
@@ -2443,6 +2446,7 @@ def _resume_task_with_new_run(
 
     if user_message_ts:
         safe_react(slack.client, channel, user_message_ts, "eyes")
+        set_agent_session_status(integration, channel, thread_ts, SESSION_PROCESSING)
 
     logger.info(
         "posthog_code_task_resumed",
