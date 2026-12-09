@@ -9,10 +9,10 @@ import { RecordedSpend } from './RecordedSpend'
 
 export function ScoutSpendLabel({
     skillName,
-    average = false,
+    withAverage = false,
 }: {
     skillName: string
-    average?: boolean
+    withAverage?: boolean
 }): JSX.Element | null {
     const { currentTeamId } = useValues(teamLogic)
     const logic = selfDrivingSpendLogic({ teamId: currentTeamId ?? 0 })
@@ -28,19 +28,22 @@ export function ScoutSpendLabel({
     if (!overview) {
         return <LemonSkeleton className="h-3 w-32" />
     }
-    if (average && !averageSpendByScout.has(skillName)) {
-        return null
-    }
-    const amount = (average ? averageSpendByScout : spendByScout).get(skillName)
+    const total = spendByScout.get(skillName)
+    // A scout with no runs in the window has no average, so its row shows the total alone.
+    const showAverage = withAverage && averageSpendByScout.has(skillName)
     return (
         <span className="inline-flex flex-wrap items-center gap-x-1 text-xs text-secondary" data-attr="scout-spend">
-            <RecordedSpend
-                amount={amount === undefined ? (average ? null : 0) : amount}
-                description={
-                    average ? 'Average usage across runs with recorded amounts in the last 30 days.' : undefined
-                }
-            />
-            <span>{average ? 'avg per run · last 30 days' : 'used · last 30 days'}</span>
+            {showAverage && (
+                <>
+                    <RecordedSpend
+                        amount={averageSpendByScout.get(skillName) ?? null}
+                        description="Average usage across runs with recorded amounts in the last 30 days."
+                    />
+                    <span>avg per run ·</span>
+                </>
+            )}
+            <RecordedSpend amount={total === undefined ? 0 : total} />
+            <span>used · last 30 days</span>
         </span>
     )
 }

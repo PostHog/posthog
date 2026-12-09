@@ -71,7 +71,7 @@ export const Overview: Story = {
         <div className="flex max-w-2xl flex-col gap-6 p-4">
             <ReportSpendSection reportId="example-report" />
             <ScoutSpendLabel skillName="signals-scout-general" />
-            <ScoutSpendLabel skillName="signals-scout-general" average />
+            <ScoutSpendLabel skillName="signals-scout-general" withAverage />
             <div className="flex items-center justify-between gap-2">
                 <span>Error tracking</span>
                 <SourceSpendLabel sourceProduct="error_tracking" />
