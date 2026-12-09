@@ -1301,7 +1301,7 @@ class TaskViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         return self.partial_update(request, pk=pk, **kwargs)
 
     @extend_schema(request=TaskWriteSerializer, responses={200: TaskSerializer})
-    def partial_update(self, request, pk=None, **kwargs):
+    def partial_update(self, request: Request, pk: str, **kwargs: Any) -> Response:
         authenticator = request.successful_authenticator
         if (
             "channel" in request.data
@@ -1850,7 +1850,7 @@ class TaskViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         include_serializer_context=True,
     )
     @action(detail=True, methods=["post"], url_path="run", required_scopes=["task:write"])
-    def run(self, request, pk=None, **kwargs):
+    def run(self, request: Request, pk: str, **kwargs: Any) -> Response:
         _reject_scout_trial_run_creation(str(pk), self.team_id)
         run_source = request.validated_data.get("run_source")
         if resume_id := request.validated_data.get("resume_from_run_id"):
@@ -1919,11 +1919,7 @@ class TaskViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                     if request.headers.get("X-PostHog-Client-Platform") == "mobile"
                     else None,
                 },
-                **(
-                    {"warm_retry_token": request.headers["X-PostHog-Warm-Retry"]}
-                    if "X-PostHog-Warm-Retry" in request.headers
-                    else {}
-                ),
+                warm_retry_token=request.headers.get("X-PostHog-Warm-Retry"),
             )
             run_started = result is not None and result.error is None and not result.run_error
         except tasks_facade.WarmRunActivationUnavailable as error:
