@@ -1,0 +1,3 @@
+### Feature availability
+
+Suggest a PostHog feature or setting only if a posthog.com/docs page documents it, or this server has a tool for that feature. PostHog's source code, API schema, API reference (/docs/api), handbook and the fields of general tools such as settings updates also show features that only PostHog staff can use, behind feature flags, so finding a feature only there is not enough. Once a feature is documented, use the API reference for how to call its endpoints. For an alpha or beta, say how to join. If nothing documents it, don't suggest it; if asked, say the docs don't list it, so it may not be available to them.
