@@ -194,6 +194,15 @@ impl TopicOffsetLedger {
             .unwrap_or_default()
     }
 
+    pub fn open(&self, topic_partition: &TopicPartition) -> Charge {
+        self.partitions
+            .lock()
+            .unwrap()
+            .get(topic_partition)
+            .map(PartitionOffsetLedger::open)
+            .unwrap_or_default()
+    }
+
     /// Start a new generation for each partition, dropping its ledger. Called
     /// when a partition is revoked or assigned: Kafka redelivers it from the
     /// committed offset, which a kept ledger would reject as duplicate
