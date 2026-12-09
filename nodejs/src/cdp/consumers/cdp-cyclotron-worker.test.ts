@@ -665,12 +665,15 @@ describe('CdpCyclotronWorker', () => {
             ['shadow', false, 1],
             ['shadow', true, 0],
             ['shadow', null, 0],
+            ['enforce', true, 0],
+            ['enforce', null, 0],
         ])('runs it in %s mode when the organization has is_active %s', async (mode, isActive, counted) => {
             await setOrganizationActive(isActive)
             const countBefore = await deactivatedWorkCount()
             const { hogFunction: _unloaded, ...rest } = createExampleInvocation(fn, globals)
 
             const worker = workerIn(mode)
+            await worker.organizationAdmission.refreshSnapshot()
 
             const results = await worker.processInvocations([
                 { ...rest, queueSource: 'postgres' } as CyclotronJobInvocationHogFunction,
@@ -799,8 +802,97 @@ describe('CdpCyclotronWorker', () => {
             expect((await deactivatedWorkCount()) - countBefore).toEqual(1)
         })
 
-        it.each(['enforce', 'on', ''])('refuses to start in mode "%s"', (mode) => {
-            expect(() => workerIn(mode)).toThrow('CDP_DEACTIVATED_ORGANIZATIONS_MODE must be off or shadow')
+        it('cancels each invocation of a deactivated organization in enforce mode before it runs, and runs the rest of its batch', async () => {
+            const destinationOf = (template_id: string): Promise<HogFunctionType> =>
+                insertHogFunction(
+                    hub.postgres,
+                    team.id,
+                    createHogFunction({
+                        ...HOG_EXAMPLES.simple_fetch,
+                        ...HOG_INPUTS_EXAMPLES.simple_fetch,
+                        ...HOG_FILTERS_EXAMPLES.pageview_or_autocapture_filter,
+                        template_id,
+                    })
+                )
+            const nativeFn = await destinationOf('native-webhook')
+            const segmentFn = await destinationOf('segment-actions-amplitude')
+            mockFetch.mockResolvedValueOnce({
+                status: 500,
+                json: () => Promise.resolve({}),
+                text: () => Promise.resolve(JSON.stringify({})),
+                headers: {},
+                dump: () => Promise.resolve(),
+            } as any)
+            const [firstStep] = await workerIn('off').processInvocations([createExampleInvocation(fn, globals)])
+            await setOrganizationActive(false)
+            mockFetch.mockClear()
+            const activeTeam = (await createTestTeamFixture(hub.postgres)).team
+            const activeFn = await insertHogFunction(
+                hub.postgres,
+                activeTeam.id,
+                createHogFunction({
+                    ...HOG_EXAMPLES.simple_fetch,
+                    ...HOG_INPUTS_EXAMPLES.simple_fetch,
+                    ...HOG_FILTERS_EXAMPLES.pageview_or_autocapture_filter,
+                })
+            )
+            const queuedFor = (hogFunction: HogFunctionType): CyclotronJobInvocationHogFunction => {
+                const { hogFunction: _unloaded, ...rest } = createExampleInvocation(hogFunction, globals)
+                return { ...rest, queueSource: 'postgres' } as CyclotronJobInvocationHogFunction
+            }
+            const skipped = [queuedFor(fn), firstStep.invocation, queuedFor(nativeFn), queuedFor(segmentFn)]
+            const active = queuedFor(activeFn)
+            const countBefore = await deactivatedWorkCount()
+
+            const worker = workerIn('enforce')
+            await worker.organizationAdmission.refreshSnapshot()
+
+            const results = await worker.processInvocations([...skipped, active])
+
+            expect(results.map((x) => [x.invocation.id, x.finished, !!x.canceled])).toEqual([
+                ...skipped.map((x) => [x.id, true, true]),
+                [active.id, true, false],
+            ])
+            expect(firstStep.finished).toBe(false)
+            expect(firstStep.invocation.queueParameters?.type).toEqual('fetch')
+            expect(mockFetch).toHaveBeenCalledTimes(1)
+            expect((await deactivatedWorkCount()) - countBefore).toEqual(4)
+        })
+
+        it('cancels a fetch when the organization is deactivated while its credentials load', async () => {
+            const worker = workerIn('enforce')
+            await worker.organizationAdmission.refreshSnapshot()
+            const executor = worker['hogExecutorAsync']
+            const loadCredentials = executor['loadIntegrationTokenReplacements'].bind(executor)
+            jest.spyOn(executor as any, 'loadIntegrationTokenReplacements').mockImplementation(
+                async (...args: any[]) => {
+                    await setOrganizationActive(false)
+                    await worker.organizationAdmission.refreshSnapshot()
+                    return await (loadCredentials as any)(...args)
+                }
+            )
+            const { hogFunction: _unloaded, ...rest } = createExampleInvocation(fn, globals)
+
+            const [result] = await worker.processInvocations([
+                { ...rest, queueSource: 'postgres' } as CyclotronJobInvocationHogFunction,
+            ])
+
+            expect([result.finished, !!result.canceled]).toEqual([true, true])
+            expect(mockFetch).not.toHaveBeenCalled()
+        })
+
+        it('hands its admission to the email and push senders', () => {
+            const worker = workerIn('enforce')
+            const { emailService, pushNotificationService } = worker['hogExecutorAsync']['deps']
+
+            expect([emailService['organizationAdmission'], pushNotificationService['organizationAdmission']]).toEqual([
+                worker.organizationAdmission,
+                worker.organizationAdmission,
+            ])
+        })
+
+        it.each(['on', 'enforcing', ''])('refuses to start in mode "%s"', (mode) => {
+            expect(() => workerIn(mode)).toThrow('CDP_DEACTIVATED_ORGANIZATIONS_MODE must be off, shadow or enforce')
         })
 
         it.each(['200ms', 'garbage', '5_000', '50'])('refuses to start with the lookup timeout "%s"', (value) => {

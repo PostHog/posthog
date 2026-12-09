@@ -1,5 +1,7 @@
 import { DateTime } from 'luxon'
 
+import { ClickHouseCredential } from '~/common/clickhouse-credential'
+
 import { CyclotronJobConflictError } from '../services/cyclotron-v2'
 import { HogFlowManagerService } from '../services/hogflows/hogflow-manager.service'
 import { CyclotronJobQueuePostgresV2 } from '../services/job-queue/job-queue-postgres-v2'
@@ -46,6 +48,7 @@ describe('RerunPaginatorService queue routing', () => {
 
         paginator = new RerunPaginatorService(
             {} as any,
+            new ClickHouseCredential('default', '', ''),
             {} as unknown as HogFunctionManagerService,
             {} as unknown as HogFlowManagerService,
             invocationResultsRowsService,
@@ -146,6 +149,7 @@ describe('RerunPaginatorService queue routing', () => {
         } as unknown as HogFunctionManagerService
         const webhookPaginator = new RerunPaginatorService(
             {} as any,
+            new ClickHouseCredential('default', '', ''),
             hogFunctionManager,
             {} as unknown as HogFlowManagerService,
             {} as unknown as HogInvocationResultsService,

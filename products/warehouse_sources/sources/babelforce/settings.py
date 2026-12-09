@@ -20,6 +20,9 @@ class BabelforceEndpointConfig:
     # Whether the endpoint accepts the `dateCreated.start` / `dateCreated.end` unix-timestamp
     # filters documented on the Manager API's call reporting endpoint.
     supports_date_created_filter: bool = False
+    # Name the endpoint gives that filter before `.start` / `.end`. The audit log nests it
+    # under `filters.`.
+    date_created_filter_param: str = "dateCreated"
     # Default overlap window that incremental merge syncs read again, so rows that changed after
     # an earlier run read them are merged again. The pipeline applies it, and users can change it.
     default_incremental_lookback_seconds: Optional[int] = None
@@ -66,7 +69,7 @@ def _call_report_endpoint(report_type: str) -> BabelforceEndpointConfig:
 
 # babelforce's Manager API (https://apps.babelforce.com/developer-hub/manager) paginates its
 # `page` + `max` list endpoints and wraps rows as {"items": [...], "pagination": {...}}.
-# Only call reporting (raw and simple) documents a server-side timestamp filter
+# Only call reporting (raw and simple) and the audit log document a server-side timestamp filter
 # (`dateCreated.start`/`dateCreated.end`, unix seconds), so incremental sync is enabled there and
 # everything else is full refresh.
 BABELFORCE_ENDPOINTS: dict[str, BabelforceEndpointConfig] = {
@@ -179,6 +182,33 @@ BABELFORCE_ENDPOINTS: dict[str, BabelforceEndpointConfig] = {
         name="conferences",
         path="/conferences",
         partition_key="dateCreated",
+    ),
+    "queue_selections": BabelforceEndpointConfig(
+        name="queue_selections",
+        path="/queues/{queueId}/selections",
+        # Selection ids are only documented as unique inside their queue, so the queue is part of the key.
+        primary_keys=["queueId", "id"],
+        fanout=DependentEndpointConfig(
+            parent_name="queues",
+            resolve_param="queueId",
+            resolve_field="id",
+            include_from_parent=["id"],
+            parent_field_renames={"id": "queueId"},
+        ),
+    ),
+    "users": BabelforceEndpointConfig(
+        name="users",
+        # The spec documents a `pagination` object in the response but no `page`/`max` params. The
+        # paginator stops when the server ignores `page`, so sending them is safe.
+        path="/users",
+    ),
+    "audit_logs": BabelforceEndpointConfig(
+        name="audit_logs",
+        path="/audit/request",
+        partition_key="dateCreated",
+        supports_date_created_filter=True,
+        date_created_filter_param="filters.dateCreated",
+        incremental_fields=DATE_CREATED_INCREMENTAL_FIELDS,
     ),
 }
 

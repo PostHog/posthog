@@ -596,15 +596,13 @@ class TestDashboardWidgets(APIBaseTest):
         )
         assert response.status_code == status.HTTP_400_BAD_REQUEST
 
-    @parameterized.expand(
-        [
-            ("source_dashboard", True, False),
-            ("insight_in_group", False, True),
+    @parameterized.expand([("source_dashboard",), ("insight_in_group",)])
+    def test_copy_group_denies_without_viewer_access(self, denied: str) -> None:
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+            {"key": AvailableFeature.ROLE_BASED_ACCESS, "name": AvailableFeature.ROLE_BASED_ACCESS},
         ]
-    )
-    def test_copy_group_denies_without_viewer_access(
-        self, _name: str, deny_source_dashboard: bool, deny_insight: bool
-    ) -> None:
+        self.organization.save()
         source_id, _ = self.dashboard_api.create_dashboard({"name": "source"})
         dest_id, _ = self.dashboard_api.create_dashboard({"name": "dest"})
         insight_id, _ = self.dashboard_api.create_insight({"name": "Activation"})
@@ -613,27 +611,19 @@ class TestDashboardWidgets(APIBaseTest):
         insight_tile_id = next(tile["id"] for tile in source["tiles"] if tile["insight"])
         self.dashboard_api.update_dashboard(source_id, {"tiles": [{"id": insight_tile_id, "group_key": "plans"}]})
 
-        real_check = UserAccessControl.check_access_level_for_object
+        resource, resource_id = {
+            "source_dashboard": ("dashboard", source_id),
+            "insight_in_group": ("insight", insight_id),
+        }[denied]
+        create_access_control(
+            team_id=self.team.id, resource=resource, resource_id=str(resource_id), access_level="none"
+        )
+        self.client.force_login(self._create_user("member@posthog.com", level=OrganizationMembership.Level.MEMBER))
 
-        def deny_selectively(
-            user_access_control: UserAccessControl,
-            obj: Dashboard | Insight,
-            required_level: AccessControlLevel,
-            explicit: bool = False,
-        ) -> bool:
-            if deny_source_dashboard and isinstance(obj, Dashboard) and obj.pk == source_id:
-                return False
-            if deny_insight and isinstance(obj, Insight) and obj.pk == insight_id:
-                return False
-            return real_check(user_access_control, obj, required_level, explicit=explicit)
-
-        with patch.object(
-            UserAccessControl, "check_access_level_for_object", autospec=True, side_effect=deny_selectively
-        ):
-            response = self.client.post(
-                f"/api/projects/{self.team.id}/dashboards/{dest_id}/copy_group",
-                {"fromDashboardId": source_id, "groupKey": "plans"},
-            )
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/dashboards/{dest_id}/copy_group",
+            {"fromDashboardId": source_id, "groupKey": "plans"},
+        )
 
         assert response.status_code == status.HTTP_403_FORBIDDEN
 
