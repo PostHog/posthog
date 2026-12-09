@@ -24,15 +24,41 @@ export function areClientFeatureFlagsHonored(preflight: Pick<PreflightStatus, 'c
 export const FEATURE_PREVIEW_SELF_HOSTED_DISABLED_REASON =
     'This toggle has no effect on self-hosted instances. Feature previews here are controlled by the PERSISTED_FEATURE_FLAGS environment variable.'
 
-const eventsNotified: Record<string, boolean> = {}
+// Each flag value is compared with posthog-js once per flag load, because a load can bring experiment metadata
+// that makes posthog-js report the same value again. posthog-js dedups the reads it reports.
+let lastCheckedResponseByFlag: Record<string, string | boolean> = {}
+const lastHandBuiltResponseByFlag: Record<string, string | boolean> = {}
 function notifyFlagIfNeeded(flag: string, flagState: string | boolean | undefined): void {
-    if (!eventsNotified[flag]) {
-        posthog.capture('$feature_flag_called', {
-            $feature_flag: flag,
-            $feature_flag_response: flagState === undefined ? false : flagState,
-        })
-        eventsNotified[flag] = true
+    const response = flagState ?? false
+    if (lastCheckedResponseByFlag[flag] === response) {
+        return
     }
+    lastCheckedResponseByFlag[flag] = response
+
+    // posthog-js leaves false flags out of the variants it hands the app, so an app value of undefined matches false.
+    // posthog-js returns no result for a flag it doesn't know, which matches only an app value of undefined.
+    const sdkResult = posthog.getFeatureFlagResult(flag, { send_event: false })
+    const matchesSdk = sdkResult ? (sdkResult.variant ?? sdkResult.enabled) === response : flagState === undefined
+    if (matchesSdk) {
+        // This read makes posthog-js send `$feature_flag_called` with the flag details.
+        posthog.getFeatureFlagResult(flag)
+        return
+    }
+    if (lastHandBuiltResponseByFlag[flag] === response) {
+        return
+    }
+    lastHandBuiltResponseByFlag[flag] = response
+    // The app's value differs from the value posthog-js holds, as for a locally overridden or server-persisted flag.
+    // posthog-js would report its own value, so the app sends this event itself.
+    // The event leaves out the reason, because the reason explains posthog-js's evaluation and not the app's value.
+    const metadata = posthog.featureFlags?.getFeatureFlagDetails(flag)?.metadata
+    posthog.capture('$feature_flag_called', {
+        $feature_flag: flag,
+        $feature_flag_response: response,
+        $feature_flag_id: metadata?.id,
+        $feature_flag_version: metadata?.version,
+        $feature_flag_has_experiment: metadata?.has_experiment,
+    })
 }
 
 export function getPersistedFeatureFlags(appContext: AppContext | undefined = getAppContext()): FeatureFlagsSet {
@@ -58,6 +84,7 @@ export function revokePostHogAIAccess(): void {
 let cachedFlagsProxy: FeatureFlagsSet | null = null
 
 function spyOnFeatureFlags(featureFlags: FeatureFlagsSet): FeatureFlagsSet {
+    lastCheckedResponseByFlag = {}
     const appContext = getAppContext()
     const persistedFlags = getPersistedFeatureFlags(appContext)
     const availableFlags =
