@@ -9,6 +9,7 @@ import { initKeaTests } from '~/test/init'
 
 import { todayLogic } from './todayLogic'
 import { todayPrimaryDashboardLogic } from './todayPrimaryDashboardLogic'
+import { makeHighlights } from './todayTestFixtures'
 
 describe('todayPrimaryDashboardLogic', () => {
     let dashboardStatus: number
@@ -23,6 +24,8 @@ describe('todayPrimaryDashboardLogic', () => {
         savedSettings = undefined
         useMocks({
             get: {
+                '/api/projects/:team_id/today/highlights/': [200, makeHighlights()],
+                '/api/projects/:team_id/today/pulse_pins/': [200, { pins: [] }],
                 '/api/projects/:team_id/dashboards/:id/': ({ params }) =>
                     dashboardStatus === 200
                         ? [200, { id: Number(params.id), name: 'Growth', description: 'Weekly **signups**' }]
@@ -45,6 +48,10 @@ describe('todayPrimaryDashboardLogic', () => {
             },
         })
         initKeaTests()
+    })
+
+    afterEach(async () => {
+        await expectLogic(todayPrimaryDashboardLogic).toFinishAllListeners()
     })
 
     async function mountWithProjectDashboard(
