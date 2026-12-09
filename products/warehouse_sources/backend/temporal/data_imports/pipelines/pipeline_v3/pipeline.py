@@ -1402,7 +1402,6 @@ class PipelineV3(Generic[ResumableData]):
                 protected_columns=self._revenue_analytics_protected_columns,
                 column_source_names=batch_column_source_names,
                 known_source_columns=self._known_source_columns,
-                reject_empty_fallback=bool(resolved_selection and resolved_selection.rejected_ambiguous),
             )
 
         # Reserve storage names across all batches of this run (including full refreshes) so distinct

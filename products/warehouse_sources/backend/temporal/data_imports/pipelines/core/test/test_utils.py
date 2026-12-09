@@ -1862,8 +1862,9 @@ def _projection_input_table() -> pa.Table:
         (["NAME"], ["ID"], None, None, ["id", "name", "_ph_debug"]),
         # stale enabled names are ignored, not fatal
         (["name", "dropped_upstream"], None, None, None, ["name", "_ph_debug"]),
-        # a projection that would empty the table falls back to all columns
-        (["dropped_upstream"], None, None, None, ["id", "name", "amount", "updated_at", "_ph_debug"]),
+        # a non-empty selection matching no source column fails closed rather than syncing all columns
+        (["dropped_upstream"], None, None, None, ["_ph_debug"]),
+        (["zzz"], None, None, None, ["_ph_debug"]),
         # [] keeps only the always-retained set
         ([], ["id"], "updated_at", None, ["id", "updated_at", "_ph_debug"]),
         # [] with no keys/incremental/partition/protected columns fails closed rather than syncing all columns

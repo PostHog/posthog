@@ -374,6 +374,14 @@ class _BaseSource(ABC, Generic[ConfigType]):
     # a terminal. Sources whose fields need OAuth, a file upload or an account picker go there anyway.
     setup_requires_ui: bool = False
 
+    def declared_required_columns(self, schema_name: str) -> tuple[str, ...]:
+        """Column names this connector always retains during sync (primary keys, partition keys, etc.).
+
+        Override on connectors that declare fixed keys in `source_for_pipeline` so the schema API
+        and column picker lock the same columns the worker keeps.
+        """
+        return ()
+
     def history_lookback_for_schema(
         self, schema_name: str, config: ConfigType | None = None
     ) -> datetime.timedelta | None:

@@ -951,6 +951,7 @@ function ColumnsAndRowFiltersSection({
         ...(schema.primary_key_columns ?? []),
         ...(schema.incremental_field ? [schema.incremental_field] : []),
         ...(schema.revenue_analytics_protected_columns ?? []).filter((column) => availableNames.has(column)),
+        ...(schema.required_columns ?? []).filter((column) => availableNames.has(column)),
     ])
     const syncedCount = draftColumns ? new Set([...draftColumns, ...alwaysRetained]).size : available.length
     const columnsSummary = !draftColumns

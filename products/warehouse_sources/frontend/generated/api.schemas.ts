@@ -722,6 +722,8 @@ export interface ExternalDataSchemaApi {
     readonly available_columns: readonly ExternalDataSchemaApiAvailableColumnsItem[]
     /** Raw column names that must stay synced and unmasked while Revenue Analytics is enabled on this source. */
     readonly revenue_analytics_protected_columns: readonly string[]
+    /** Raw column names the worker always retains during sync (saved keys, incremental cursor, partition keys, connector-declared keys, and Revenue Analytics dependencies). */
+    readonly required_columns: readonly string[]
     /** Whether exact source-side column metadata is available for safe source-query projection. */
     readonly source_column_metadata_available: boolean
     /**
@@ -991,6 +993,8 @@ export interface PatchedExternalDataSchemaApi {
     readonly available_columns?: readonly PatchedExternalDataSchemaApiAvailableColumnsItem[]
     /** Raw column names that must stay synced and unmasked while Revenue Analytics is enabled on this source. */
     readonly revenue_analytics_protected_columns?: readonly string[]
+    /** Raw column names the worker always retains during sync (saved keys, incremental cursor, partition keys, connector-declared keys, and Revenue Analytics dependencies). */
+    readonly required_columns?: readonly string[]
     /** Whether exact source-side column metadata is available for safe source-query projection. */
     readonly source_column_metadata_available?: boolean
     /**

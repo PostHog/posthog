@@ -6199,6 +6199,48 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
         assert schema.enabled_columns == columns[:2]
         assert schema.masked_columns == [columns[1]]
 
+    def test_paddle_connector_required_columns_exposed_and_enforced(self):
+        source = ExternalDataSource.objects.create(team=self.team, source_type=ExternalDataSourceType.PADDLE)
+        schema = ExternalDataSchema.objects.create(
+            name="customer_credit_balances",
+            team=self.team,
+            source=source,
+            sync_type=ExternalDataSchema.SyncType.FULL_REFRESH,
+            sync_type_config={
+                "schema_metadata": {
+                    "columns": [
+                        {"name": "customer_id", "data_type": "string", "is_nullable": False},
+                        {"name": "currency_code", "data_type": "string", "is_nullable": False},
+                        {"name": "balance", "data_type": "string", "is_nullable": True},
+                    ]
+                }
+            },
+        )
+
+        detail = self.client.get(f"/api/environments/{self.team.pk}/external_data_schemas/{schema.id}/").json()
+        assert detail["required_columns"] == ["customer_id", "currency_code"]
+
+        exclude_customer_id = self.client.patch(
+            f"/api/environments/{self.team.pk}/external_data_schemas/{schema.id}",
+            data={"enabled_columns": ["currency_code", "balance"]},
+        )
+        assert exclude_customer_id.status_code == 400
+        assert "customer_id" in str(exclude_customer_id.json())
+
+        mask_customer_id = self.client.patch(
+            f"/api/environments/{self.team.pk}/external_data_schemas/{schema.id}",
+            data={"masked_columns": ["customer_id"]},
+        )
+        assert mask_customer_id.status_code == 400
+
+        keep_required = self.client.patch(
+            f"/api/environments/{self.team.pk}/external_data_schemas/{schema.id}",
+            data={"enabled_columns": ["customer_id", "currency_code"]},
+        )
+        assert keep_required.status_code == 200, keep_required.json()
+        schema.refresh_from_db()
+        assert schema.enabled_columns == ["customer_id", "currency_code"]
+
     def test_stripe_revenue_analytics_protects_required_columns_when_enabled_and_allows_pii(self):
         source = ExternalDataSource.objects.create(
             team=self.team,

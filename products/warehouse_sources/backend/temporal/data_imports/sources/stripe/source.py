@@ -65,7 +65,10 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.stripe.con
 from products.warehouse_sources.backend.temporal.data_imports.sources.stripe.settings import (
     APPEND_ONLY_INCREMENTAL_FIELDS as STRIPE_APPEND_ONLY_INCREMENTAL_FIELDS,
     DEFAULT_OFF_ENDPOINTS as STRIPE_DEFAULT_OFF_ENDPOINTS,
+    DEFAULT_PRIMARY_KEYS as STRIPE_DEFAULT_PRIMARY_KEYS,
     ENDPOINTS as STRIPE_ENDPOINTS,
+    NON_PARTITIONED_ENDPOINTS as STRIPE_NON_PARTITIONED_ENDPOINTS,
+    PRIMARY_KEYS as STRIPE_PRIMARY_KEYS,
     V2_LIST_PATHS as STRIPE_V2_LIST_PATHS,
     WAREHOUSE_PARENT_FANOUT,
     WEBHOOK_ONLY_ENDPOINTS as STRIPE_WEBHOOK_ONLY_ENDPOINTS,
@@ -962,6 +965,17 @@ If automatic creation failed with a permissions error, the fix depends on how yo
             response.items, lambda: bool(resolved_key) and resolved_key[0].refresh_recoverable
         )
         return response
+
+    def declared_required_columns(self, schema_name: str) -> tuple[str, ...]:
+        if schema_name not in STRIPE_ENDPOINTS:
+            return ()
+        cols = list(STRIPE_PRIMARY_KEYS.get(schema_name, STRIPE_DEFAULT_PRIMARY_KEYS))
+        if schema_name not in STRIPE_NON_PARTITIONED_ENDPOINTS:
+            incremental_field_config = STRIPE_APPEND_ONLY_INCREMENTAL_FIELDS.get(schema_name, [])
+            partition_key = incremental_field_config[0]["field"] if incremental_field_config else "created"
+            if partition_key not in cols:
+                cols.append(partition_key)
+        return tuple(cols)
 
     def get_required_parent_schemas(self, schema_name: str) -> list[str]:
         # These sweeps run from the SDK rather than a DependentEndpointConfig, so the dependency

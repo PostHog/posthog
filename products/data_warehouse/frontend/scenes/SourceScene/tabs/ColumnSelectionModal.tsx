@@ -33,6 +33,7 @@ export interface ColumnSelectionTarget {
     incremental_field?: string | null
     available_columns?: SchemaAvailableColumn[]
     revenue_analytics_protected_columns?: string[]
+    required_columns?: string[]
 }
 
 interface ColumnSelectionPickerProps {
@@ -76,6 +77,7 @@ interface UseColumnSelectionResult {
     primaryKeys: Set<string>
     incrementalField: string | null | undefined
     revenueAnalyticsProtected: Set<string>
+    requiredColumns: Set<string>
     filteredColumns: SchemaAvailableColumn[]
 }
 
@@ -91,6 +93,7 @@ function useColumnSelection(
         () => new Set(schema?.revenue_analytics_protected_columns ?? []),
         [schema?.revenue_analytics_protected_columns]
     )
+    const requiredColumns = useMemo(() => new Set(schema?.required_columns ?? []), [schema?.required_columns])
 
     const [selected, setSelected] = useState<Set<string> | null>(null)
     const [masked, setMasked] = useState<Set<string>>(new Set())
@@ -109,7 +112,10 @@ function useColumnSelection(
     }, [schema?.id, schema?.enabled_columns?.join('\0') ?? null, schema?.masked_columns?.join('\0') ?? null])
 
     const isAlwaysRetained = (name: string): boolean =>
-        primaryKeys.has(name) || name === incrementalField || revenueAnalyticsProtected.has(name)
+        primaryKeys.has(name) ||
+        name === incrementalField ||
+        revenueAnalyticsProtected.has(name) ||
+        requiredColumns.has(name)
 
     const isChecked = (name: string): boolean => {
         if (isAlwaysRetained(name)) {
@@ -134,6 +140,11 @@ function useColumnSelection(
         }
         const availableNames = new Set(available.map((c) => c.name))
         revenueAnalyticsProtected.forEach((col) => {
+            if (availableNames.size === 0 || availableNames.has(col)) {
+                result.add(col)
+            }
+        })
+        requiredColumns.forEach((col) => {
             if (availableNames.size === 0 || availableNames.has(col)) {
                 result.add(col)
             }
@@ -249,6 +260,7 @@ function useColumnSelection(
         primaryKeys,
         incrementalField,
         revenueAnalyticsProtected,
+        requiredColumns,
         filteredColumns,
     }
 }
@@ -319,6 +331,7 @@ export function ColumnSelectionPicker({
         primaryKeys,
         incrementalField,
         revenueAnalyticsProtected,
+        requiredColumns,
         filteredColumns,
     } = useColumnSelection(schema, onChange, onMaskedChange)
     const suggestSensitive = useFeatureFlag('WAREHOUSE_COLUMN_SENSITIVITY') && !!enableMasking
@@ -354,11 +367,15 @@ export function ColumnSelectionPicker({
                     const retained = isAlwaysRetained(column.name)
                     const isKeyOrIncremental = primaryKeys.has(column.name) || column.name === incrementalField
                     const isRevenueAnalytics = !isKeyOrIncremental && revenueAnalyticsProtected.has(column.name)
+                    const isConnectorRequired =
+                        !isKeyOrIncremental && !isRevenueAnalytics && requiredColumns.has(column.name)
                     const retainedLabel = primaryKeys.has(column.name)
                         ? 'primary key'
                         : column.name === incrementalField
                           ? 'incremental field'
-                          : 'Revenue analytics'
+                          : isRevenueAnalytics
+                            ? 'Revenue analytics'
+                            : 'required'
                     const checkbox = (
                         <LemonCheckbox
                             checked={isChecked(column.name)}
@@ -420,7 +437,9 @@ export function ColumnSelectionPicker({
                                                       ? "Primary key and incremental columns can't be masked"
                                                       : isRevenueAnalytics
                                                         ? "Required by Revenue analytics and can't be masked"
-                                                        : 'Only synced columns can be masked'
+                                                        : isConnectorRequired
+                                                          ? "Required for syncing and can't be masked"
+                                                          : 'Only synced columns can be masked'
                                             }
                                             data-attr="schema-column-mask"
                                         >

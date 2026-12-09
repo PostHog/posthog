@@ -196,6 +196,68 @@ def revenue_analytics_protected_columns(schema: ExternalDataSchema) -> list[str]
     )
 
 
+def connector_declared_required_columns(source_type: str, schema_name: str) -> tuple[str, ...]:
+    """Raw column names declared by the connector itself (primary keys, partition keys) that
+    the worker always retains during sync."""
+    try:
+        source = SourceRegistry.get_source(source_type)
+    except Exception:
+        return ()
+    return source.declared_required_columns(schema_name)
+
+
+def schema_required_columns(
+    schema: ExternalDataSchema,
+    *,
+    primary_key_columns: Sequence[str] | None = None,
+    incremental_field: str | None = None,
+    use_overrides: bool = False,
+    include_revenue_analytics: bool = True,
+) -> list[str]:
+    """Column names the worker always retains during sync: saved keys, incremental cursor,
+    partition keys, connector-declared keys, and Revenue Analytics dependencies."""
+    ordered: list[str] = []
+    seen: set[str] = set()
+
+    def _add(column: str | None) -> None:
+        if column and column not in seen:
+            seen.add(column)
+            ordered.append(column)
+
+    effective_pks = primary_key_columns if use_overrides else schema.primary_key_columns
+    effective_inc = incremental_field if use_overrides else schema.incremental_field
+    for pk in effective_pks or ():
+        _add(pk)
+    _add(effective_inc)
+    for partition_key in schema.partitioning_keys_override or ():
+        _add(partition_key)
+    for partition_key in schema.partitioning_keys or ():
+        _add(partition_key)
+    for declared in connector_declared_required_columns(schema.source.source_type, schema.name):
+        _add(declared)
+    if include_revenue_analytics:
+        for protected in revenue_analytics_protected_columns(schema):
+            _add(protected)
+    return ordered
+
+
+def required_columns_excluded_error(
+    enabled_columns: Sequence[str],
+    required_columns: Sequence[str],
+    known_columns: Collection[str],
+) -> str | None:
+    if not required_columns:
+        return None
+    known_folded = {fold_column_name(column) for column in known_columns}
+    applicable = [col for col in required_columns if not known_folded or fold_column_name(col) in known_folded]
+    enabled_folded = {fold_column_name(column) for column in enabled_columns}
+    missing = [col for col in applicable if fold_column_name(col) not in enabled_folded]
+    if missing:
+        cols = ", ".join(missing)
+        return f"Columns required for syncing cannot be excluded: {cols}."
+    return None
+
+
 def revenue_analytics_excluded_columns_error(
     enabled_columns: Sequence[str],
     required_columns: Sequence[str],
@@ -1202,7 +1264,12 @@ def _validate_masked_columns(
                 f"Can't mask {sorted(aliases)}: the column was renamed because two source columns share its "
                 "name. Rename one of the source columns, then mask it."
             )
-        primary_key_columns = [*(data.get("primary_key_columns") or []), *(instance.primary_key_columns or [])]
+        declared_required = list(connector_declared_required_columns(instance.source.source_type, instance.name))
+        primary_key_columns = [
+            *(data.get("primary_key_columns") or []),
+            *(instance.primary_key_columns or []),
+            *declared_required,
+        ]
         # Without a stored key, a sync merges and partitions on `id` when the table has one.
         if not primary_key_columns:
             primary_key_columns = [name for name in source_columns if name.lower() == "id"][:1]
@@ -1584,6 +1651,13 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             "Raw column names that must stay synced and unmasked while Revenue Analytics is enabled on this source."
         ),
     )
+    required_columns = serializers.SerializerMethodField(
+        read_only=True,
+        help_text=(
+            "Raw column names the worker always retains during sync (saved keys, incremental cursor, "
+            "partition keys, connector-declared keys, and Revenue Analytics dependencies)."
+        ),
+    )
     source_column_metadata_available = serializers.SerializerMethodField(
         read_only=True,
         help_text="Whether exact source-side column metadata is available for safe source-query projection.",
@@ -1665,6 +1739,7 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             "resync_history_limit_days",
             "available_columns",
             "revenue_analytics_protected_columns",
+            "required_columns",
             "source_column_metadata_available",
             "history_table_name",
             "drop_history_table",
@@ -1696,6 +1771,7 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             "resync_history_limit_days",
             "available_columns",
             "revenue_analytics_protected_columns",
+            "required_columns",
             "source_column_metadata_available",
             "history_table_name",
             "registered_history_table_name",
@@ -1823,6 +1899,10 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
     @extend_schema_field(serializers.ListField(child=serializers.CharField()))
     def get_revenue_analytics_protected_columns(self, schema: ExternalDataSchema) -> list[str]:
         return revenue_analytics_protected_columns(schema)
+
+    @extend_schema_field(serializers.ListField(child=serializers.CharField()))
+    def get_required_columns(self, schema: ExternalDataSchema) -> list[str]:
+        return schema_required_columns(schema)
 
     def get_source_column_metadata_available(self, schema: ExternalDataSchema) -> bool:
         metadata = schema.schema_metadata or {}
@@ -2287,6 +2367,21 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                     enabled_columns, revenue_analytics_protected_columns(instance), known_for_ra
                 ):
                     raise ValidationError(ra_error)
+                effective_pks = (
+                    data.get("primary_key_columns") if "primary_key_columns" in data else instance.primary_key_columns
+                )
+                effective_inc = (
+                    data.get("incremental_field") if "incremental_field" in data else instance.incremental_field
+                )
+                non_ra_required = schema_required_columns(
+                    instance,
+                    primary_key_columns=effective_pks if isinstance(effective_pks, list) else None,
+                    incremental_field=effective_inc if isinstance(effective_inc, str) else None,
+                    use_overrides=True,
+                    include_revenue_analytics=False,
+                )
+                if req_error := required_columns_excluded_error(enabled_columns, non_ra_required, known_for_ra):
+                    raise ValidationError(req_error)
             updated_config = dict(validated_data.get("sync_type_config") or instance.sync_type_config or {})
             updated_config["enabled_columns_are_source_names"] = True
             updated_config.pop("legacy_enabled_columns_mapping", None)

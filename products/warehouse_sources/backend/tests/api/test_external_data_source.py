@@ -4477,6 +4477,7 @@ class TestExternalDataSource(APIBaseTest):
                     "resync_history_limit_days": None,
                     "available_columns": [],
                     "revenue_analytics_protected_columns": [],
+                    "required_columns": [],
                     "source_column_metadata_available": False,
                     "history_table_name": None,
                     "registered_history_table_name": None,
@@ -6237,7 +6238,7 @@ class TestExternalDataSource(APIBaseTest):
                 "validity_column_in_enabled_columns_that_hold_a_non_string",
                 [("id", "uuid", False), ("_ph_valid_to", "timestamp", True)],
                 {"tracking_link": ["id"]},
-                "_ph_valid_to",
+                "enabled_columns",
                 "cdc_only",
                 ["id", "_ph_valid_to", {}],
                 None,
@@ -6875,10 +6876,6 @@ class TestExternalDataSource(APIBaseTest):
             ("omitted_means_sync_all", "omitted", None),
             # Explicit null -> None: also sync everything.
             ("null_means_sync_all", None, None),
-            # Explicit empty list -> []: sync only PKs + incremental field. Critical:
-            # this must NOT collapse to None, since `[]` and `None` carry different
-            # semantics downstream (`build_select_clause`, `filter_columns_by_*`).
-            ("empty_list_means_pks_only", [], []),
             # Subset list passes through verbatim.
             ("subset_passes_through", ["email", "name"], ["email", "name"]),
         ]
@@ -6939,6 +6936,74 @@ class TestExternalDataSource(APIBaseTest):
         assert response.status_code == status.HTTP_201_CREATED, response.content
         schema = ExternalDataSchema.objects.get(team_id=self.team.pk, name="events")
         assert schema.enabled_columns == expected_persisted
+
+    @parameterized.expand(
+        [
+            ("bare_string", "id"),
+            ("empty_list", []),
+            ("non_string_entry", ["id", 123]),
+            ("empty_string_entry", [""]),
+            ("dict_value", {"id": True}),
+        ]
+    )
+    @patch("products.warehouse_sources.backend.presentation.views.external_data_source.base.SourceRegistry.get_source")
+    def test_create_postgres_rejects_malformed_enabled_columns_payload(
+        self,
+        _name: str,
+        payload_value: t.Any,
+        mock_get_source,
+    ):
+        _configure_source_mock_versioning(mock_get_source)
+        source_mock = mock_get_source.return_value
+        source_mock.validate_config.return_value = (True, [])
+        parsed_config = Mock()
+        parsed_config.schema = "public"
+        parsed_config.to_dict.return_value = {
+            "host": "localhost",
+            "port": 5432,
+            "database": "app",
+            "user": "user",
+            "password": "pass",
+            "schema": "public",
+        }
+        source_mock.parse_config.return_value = parsed_config
+        source_mock.validate_credentials.return_value = (True, None)
+        source_mock.get_schemas.return_value = [
+            SourceSchema(
+                name="events",
+                supports_incremental=False,
+                supports_append=False,
+                columns=[("id", "integer", False), ("email", "text", True)],
+                foreign_keys=[],
+            ),
+        ]
+
+        response = self.client.post(
+            f"/api/environments/{self.team.pk}/external_data_sources/",
+            data={
+                "source_type": "Postgres",
+                "payload": {
+                    "host": "localhost",
+                    "port": 5432,
+                    "database": "app",
+                    "user": "user",
+                    "password": "pass",
+                    "schema": "public",
+                    "schemas": [
+                        {
+                            "name": "events",
+                            "should_sync": True,
+                            "sync_type": None,
+                            "enabled_columns": payload_value,
+                        }
+                    ],
+                },
+            },
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
+        assert "enabled_columns" in response.json()["message"]
+        assert ExternalDataSource.objects.filter(team_id=self.team.pk).count() == 0
 
     @patch("products.warehouse_sources.backend.presentation.views.external_data_source.base.SourceRegistry")
     def test_refresh_schemas_renames_legacy_direct_query_rows(self, mock_source_registry):

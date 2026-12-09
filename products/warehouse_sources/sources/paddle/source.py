@@ -16,7 +16,10 @@ from products.warehouse_sources.sources.paddle.paddle import (
 from products.warehouse_sources.sources.paddle.settings import (
     ENDPOINTS as PADDLE_ENDPOINTS,
     EXPLORE_METRICS_LOOKBACK_SECONDS,
+    FANOUT_ENDPOINTS as PADDLE_FANOUT_ENDPOINTS,
     INCREMENTAL_FIELDS as PADDLE_INCREMENTAL_FIELDS,
+    PARTITION_KEYS as PADDLE_PARTITION_KEYS,
+    PRIMARY_KEYS as PADDLE_PRIMARY_KEYS,
 )
 from products.warehouse_sources.sources.sdk import (
     CanonicalDescriptions,
@@ -170,6 +173,25 @@ class PaddleSource(ResumableSource[PaddleSourceConfig, PaddleResumeConfig]):
             # and only a merge dedupes them.
             merge_only={SUBSCRIPTION_HISTORY_RESOURCE_NAME, EVENT_RESOURCE_NAME},
         )
+
+    def declared_required_columns(self, schema_name: str) -> tuple[str, ...]:
+        if schema_name not in PADDLE_ENDPOINTS:
+            return ()
+        if schema_name == EXPLORE_METRICS_RESOURCE_NAME:
+            return ("entity", "interval", "measure", "timestamp")
+        fanout_config = PADDLE_FANOUT_ENDPOINTS.get(schema_name)
+        if fanout_config is not None and fanout_config.fanout is not None:
+            cols = list(fanout_config.primary_keys)
+            if fanout_config.partition_key and fanout_config.partition_key not in cols:
+                cols.append(fanout_config.partition_key)
+            return tuple(cols)
+        cols = list(PADDLE_PRIMARY_KEYS.get(schema_name, ["id"]))
+        incremental_field_config = PADDLE_INCREMENTAL_FIELDS.get(schema_name, [])
+        incremental_field_name = incremental_field_config[0]["field"] if incremental_field_config else None
+        partition_key = incremental_field_name or PADDLE_PARTITION_KEYS.get(schema_name)
+        if partition_key and partition_key not in cols:
+            cols.append(partition_key)
+        return tuple(cols)
 
     def get_resumable_source_manager(self, inputs: SourceInputs) -> ResumableSourceManager[PaddleResumeConfig]:
         return ResumableSourceManager[PaddleResumeConfig](inputs, PaddleResumeConfig)

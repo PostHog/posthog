@@ -209,4 +209,36 @@ describe('ColumnSelectionPicker', () => {
         fireEvent.click(within(rowFor('email')).getByRole('checkbox'))
         expect(screen.getByText('Save').closest('button')).toHaveAttribute('aria-disabled', 'true')
     })
+
+    test('locks connector-declared required columns even without saved primary keys', () => {
+        let latestSelected: string[] | null = null
+        render(
+            <ColumnSelectionPicker
+                hideActions
+                enableMasking
+                schema={{
+                    id: 'paddle-credit-balances',
+                    primary_key_columns: null,
+                    available_columns: [
+                        { name: 'customer_id', data_type: 'string', sensitivity: null },
+                        { name: 'currency_code', data_type: 'string', sensitivity: null },
+                        { name: 'balance', data_type: 'string', sensitivity: null },
+                    ],
+                    required_columns: ['customer_id', 'currency_code'],
+                }}
+                onChange={(selected) => {
+                    latestSelected = selected
+                }}
+            />
+        )
+
+        const customerIdRow = rowFor('customer_id')
+        expect(within(customerIdRow).getByText('required')).toBeInTheDocument()
+        expect(within(customerIdRow).getByRole('checkbox')).toBeDisabled()
+        expect(within(customerIdRow).getByRole('checkbox')).toBeChecked()
+        expect(within(customerIdRow).getByText('Mask').closest('button')).toHaveAttribute('aria-disabled', 'true')
+
+        fireEvent.click(within(rowFor('balance')).getByRole('checkbox'))
+        expect(latestSelected).toEqual(['customer_id', 'currency_code'])
+    })
 })

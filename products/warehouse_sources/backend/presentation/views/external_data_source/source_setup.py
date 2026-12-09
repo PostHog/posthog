@@ -127,8 +127,10 @@ from products.warehouse_sources.backend.presentation.views.external_data_schema 
     ExternalDataSchemaSerializer,
     ExternalDataSchemaSummarySerializer,
     canonical_masked_columns,
+    connector_declared_required_columns,
     masked_columns_error,
     pinned_table_ids,
+    required_columns_excluded_error,
     revenue_analytics_excluded_columns_error,
     revenue_analytics_masked_columns_error,
     revenue_analytics_required_columns,
@@ -146,16 +148,28 @@ from . import base, connection_options, credential_store, helpers, shared_creden
 from .setup_errors import SourceSetupErrorCode, setup_error_response
 
 
-def _payload_enabled_columns(schema: dict[str, Any]) -> list[str] | None:
-    """`None` syncs every column. `[]` syncs only the always-retained key and incremental field."""
-    payload_enabled_columns = schema.get("enabled_columns")
-    if not isinstance(payload_enabled_columns, list):
-        return None
-    return [str(column) for column in payload_enabled_columns if isinstance(column, str)]
-
-
 def _is_column_name_list(value: Any) -> bool:
     return isinstance(value, list) and all(isinstance(column, str) for column in value)
+
+
+def _parse_payload_enabled_columns(schema: dict[str, Any]) -> list[str] | None:
+    """Parse `enabled_columns` from a source-setup schema payload.
+
+    Only omission or explicit `null` means sync every column; any other value must be a
+    non-empty list of non-empty column name strings.
+    """
+    payload_enabled_columns = schema.get("enabled_columns")
+    if payload_enabled_columns is None:
+        return None
+    if (
+        not _is_column_name_list(payload_enabled_columns)
+        or not payload_enabled_columns
+        or any(column == "" for column in payload_enabled_columns)
+    ):
+        raise ValueError(
+            f"enabled_columns for schema '{schema.get('name')}' must be a non-empty list of column names or null."
+        )
+    return list(payload_enabled_columns)
 
 
 def _payload_sync_frequency_interval(frequency: Any) -> timedelta:
@@ -1894,6 +1908,15 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
         active_schemas: list[ExternalDataSchema] = []
         history_schemas: list[ExternalDataSchema] = []
 
+        # Validate raw `enabled_columns` before CDC setup or schema creation so a malformed
+        # value (e.g. a bare string or empty list) is rejected rather than defaulting to all columns.
+        for schema in payload_schemas:
+            try:
+                _parse_payload_enabled_columns(schema)
+            except ValueError as err:
+                SourceInputsStore.discard_created(new_source_model)
+                return Response(status=status.HTTP_400_BAD_REQUEST, data={"message": str(err)})
+
         # Pre-fetch PK column names for CDC tables
         pk_columns_by_table: dict[str, list[str]] = {}
         history_naming_config_by_schema: dict[str, dict[str, Any]] = {}
@@ -1969,7 +1992,7 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
                 schema["name"]: reserved_column_collisions(
                     [column[0] for column in getattr(source_schemas_by_name.get(schema["name"]), "columns", [])],
                     reserved_column_names(new_history if is_history_table_mode(schema.get("cdc_table_mode")) else None),
-                    enabled_columns=_payload_enabled_columns(schema),
+                    enabled_columns=_parse_payload_enabled_columns(schema),
                     primary_keys=pk_columns_by_table.get(schema["name"]),
                 )
                 for schema in payload_schemas
@@ -2054,7 +2077,7 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
             primary_key_columns = schema.get("primary_key_columns")
             sync_time_of_day = schema.get("sync_time_of_day")
             should_sync = schema.get("should_sync", False)
-            enabled_columns = _payload_enabled_columns(schema)
+            enabled_columns = _parse_payload_enabled_columns(schema)
 
             payload_row_filters = schema.get("row_filters")
             row_filters: list[dict[str, Any]] | None = (
@@ -2282,26 +2305,38 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
                 if enabled_columns is not None or masked_columns
                 else ()
             )
+            declared_required_columns = (
+                connector_declared_required_columns(source_type, schema_name)
+                if enabled_columns is not None or masked_columns
+                else ()
+            )
+            known_column_names = [column[0] for column in introspected_columns]
 
             if enabled_columns is not None:
-                if not enabled_columns:
-                    self._delete_new_source(new_source_model, cdc_adapter if cdc_enabled else None)
-                    return Response(
-                        status=status.HTTP_400_BAD_REQUEST,
-                        data={
-                            "message": f"Column selection not allowed for schema '{schema_name}': "
-                            "Select at least one column to sync, or set enabled_columns to null to sync all columns."
-                        },
-                    )
                 if ra_error := revenue_analytics_excluded_columns_error(
                     enabled_columns,
                     required_ra_columns,
-                    [column[0] for column in introspected_columns],
+                    known_column_names,
                 ):
                     self._delete_new_source(new_source_model, cdc_adapter if cdc_enabled else None)
                     return Response(
                         status=status.HTTP_400_BAD_REQUEST,
                         data={"message": f"Column selection not allowed for schema '{schema_name}': {ra_error}"},
+                    )
+                if req_error := required_columns_excluded_error(
+                    enabled_columns,
+                    [
+                        *(sync_type_config.get("primary_key_columns") or []),
+                        *(detected_primary_keys or []),
+                        *([incremental_field] if isinstance(incremental_field, str) and incremental_field else []),
+                        *declared_required_columns,
+                    ],
+                    known_column_names,
+                ):
+                    self._delete_new_source(new_source_model, cdc_adapter if cdc_enabled else None)
+                    return Response(
+                        status=status.HTTP_400_BAD_REQUEST,
+                        data={"message": f"Column selection not allowed for schema '{schema_name}': {req_error}"},
                     )
 
             if masked_columns:
@@ -2309,11 +2344,16 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
                     masked_columns,
                     source_type=source_type,
                     is_direct_query=is_direct_query,
-                    source_columns=[column[0] for column in introspected_columns],
+                    source_columns=known_column_names,
                     # A sync merges and partitions on `id` when no key is stored or detected.
-                    primary_key_columns=sync_type_config.get("primary_key_columns")
-                    or detected_primary_keys
-                    or [column[0] for column in introspected_columns if column[0].lower() == "id"][:1],
+                    primary_key_columns=[
+                        *(
+                            sync_type_config.get("primary_key_columns")
+                            or detected_primary_keys
+                            or [column[0] for column in introspected_columns if column[0].lower() == "id"][:1]
+                        ),
+                        *declared_required_columns,
+                    ],
                     incremental_fields=[incremental_field],
                     is_webhook_only=bool(source_schema and source_schema.webhook_only),
                 ) or revenue_analytics_masked_columns_error(masked_columns, required_ra_columns)

@@ -622,7 +622,6 @@ def apply_enabled_columns_projection(
     *,
     column_source_names: Mapping[str, str] | None = None,
     known_source_columns: Collection[str] | None = None,
-    reject_empty_fallback: bool = False,
 ) -> tuple[pa.Table, list[str]]:
     """Drop table columns not selected in `enabled_columns`. Returns `(table, dropped_names)`.
 
@@ -673,16 +672,6 @@ def apply_enabled_columns_projection(
     dropped_names = [name for name in table.column_names if name not in set(kept_names)]
     if not dropped_names:
         return table, []
-    if all(name in INTERNAL_COLUMN_NAMES for name in kept_names):
-        if reject_empty_fallback or not retained_raw:
-            return table.select(kept_names), dropped_names
-        selection_matches_known = bool(known_source_columns) and any(
-            col in retained_raw
-            or (fold_column_name(col) not in colliding_folded and fold_column_name(col) in retained_folded)
-            for col in known_source_columns or ()
-        )
-        if not selection_matches_known:
-            return table, []
     return table.select(kept_names), dropped_names
 
 
@@ -699,7 +688,6 @@ async def observe_and_project_table(
     protected_columns: Collection[str] | None = None,
     column_source_names: Mapping[str, str] | None = None,
     known_source_columns: Collection[str] | None = None,
-    reject_empty_fallback: bool = False,
 ) -> pa.Table:
     """Shared observe-then-project step for `_uses_delta_write_column_selection` pipelines.
 
@@ -720,7 +708,6 @@ async def observe_and_project_table(
         protected_columns=protected_columns,
         column_source_names=column_source_names,
         known_source_columns=known_source_columns,
-        reject_empty_fallback=reject_empty_fallback,
     )
     if dropped_names:
         await logger.adebug(f"{log_message}: {dropped_names}")
