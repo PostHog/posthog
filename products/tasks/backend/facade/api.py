@@ -10334,6 +10334,11 @@ def _is_unlinked_report_warm_task(task: Task) -> bool:
     return str(task.id) not in report_task_ids(team_id=task.team_id, report_id=str(task.signal_report_source_id))
 
 
+def task_run_awaits_first_message(run_id: str | UUID, task_id: str | UUID, team_id: int) -> bool:
+    run = _get_visible_run(run_id, task_id, team_id)
+    return run is not None and bool((run.state or {}).get("await_user_message"))
+
+
 def task_run_awaits_report_activation(run_id: str | UUID, task_id: str | UUID, team_id: int) -> bool:
     run = _get_visible_run(run_id, task_id, team_id)
     return run is not None and _is_unlinked_report_warm_task(run.task)
