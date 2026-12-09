@@ -289,6 +289,10 @@ function createReport(index: number): Record<string, unknown> {
         title: `Widget ${index} fails to render on the settings page`,
         summary,
         summary_lead: summary.split('\n\n')[0]!.slice(0, 450),
+        brief:
+            index % 2 === 0
+                ? `Widget ${index} throws on the settings page before its config loads. Needs an owner for the render guard.`
+                : null,
         metrics: [
             {
                 metric_id: 'error_rate',
@@ -1022,6 +1026,13 @@ describe('tool response budgets', () => {
 
             expect(report.summary_lead).toContain('Widget 0 renders fail')
             expect(report).not.toHaveProperty('summary')
+        })
+
+        it('carries the saved brief, and null for a report without one', async () => {
+            const [withBrief, withoutBrief] = (await shapeReports()).results
+
+            expect(withBrief!.brief).toBe(createReport(0).brief)
+            expect(withoutBrief).toHaveProperty('brief', null)
         })
     })
 

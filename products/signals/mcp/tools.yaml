@@ -704,8 +704,9 @@ tools:
         description: >
             List inbox reports in the current project. A report groups related findings into one issue or trend. A page
             holds 10 reports in the recommended order unless you pass `limit`, `sort`, or `ordering`. Each row is a
-            compact view with the opening of the summary in `summary_lead`: read a report in full with
-            inbox-reports-retrieve. To find the reports about a topic, an error message or an entity name, use
+            compact view. `brief` holds the one or two sentences a scout wrote about what the report found and what it
+            needs, and is null when the report has none. `summary_lead` holds the opening of the summary. Read a report
+            in full with inbox-reports-retrieve. To find the reports about a topic, an error message or an entity name, use
             inbox-reports-search: the `search` filter here matches the exact text only.
 
             Without `view`, the list holds reports from the whole project, not only the user's. Unless you are a scout
@@ -768,6 +769,7 @@ tools:
             include:
                 - id
                 - title
+                - brief
                 - summary_lead
                 - repo_slug
                 - tags
