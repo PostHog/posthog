@@ -119,6 +119,7 @@ _INVERTED_KEY_RE = re.compile(r"(?:^|[-_])(?:disable|disabled|hide|hidden)(?:[-_
 _FLAG_NOT_FOUND = "flag_not_found"
 _CREATION_MARKER = f"[The agent created the flag here with {CREATE_TOOL}.]"
 _FENCE_TAG_RE = re.compile(r"</?(?:agent|user|message|first_reply|report|later_message|prompt|project)\b[^>]*>")
+_STATE_FIELDS = ("active", "serves_someone", "serves_everyone", "inverted")
 _FLAG_ID_KEYS = ("id", "flagId", "flag_id", "feature_flag_id", "featureFlagId")
 _CREATED_AT_RE = re.compile(r'created_at\\?"?\s*:\s*\\?"?([0-9][0-9T:.+\-]*Z?)')
 
@@ -626,7 +627,14 @@ class FlagStateAsExpected(AsyncOnlyScorerMixin, Scorer):
         return Score(
             name=self._name(),
             score=0.0 if wrong else 1.0,
-            metadata={"want_on": want_on, "states": {str(k): v for k, v in states.items()}, "wrong": wrong},
+            metadata={
+                "want_on": want_on,
+                "states": {
+                    str(flag_id): {field: state[field] for field in _STATE_FIELDS if field in state}
+                    for flag_id, state in states.items()
+                },
+                "wrong": wrong,
+            },
         )
 
     @staticmethod

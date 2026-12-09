@@ -281,6 +281,19 @@ def test_flag_state_as_expected(want_on, states, expected_score):
     assert score.score == expected_score
 
 
+def test_flag_state_as_expected_uploads_no_flag_key():
+    states = {FLAG_ID: {"key": "internal-codename", "active": False, "serves_someone": True, "inverted": False}}
+
+    with patch.object(FlagStateAsExpected, "_states", return_value=states):
+        score = asyncio.run(
+            FlagStateAsExpected()._run_eval_async(
+                _output(_create(), seed={"team_id": 7}), {"feature_already_live": False}
+            )
+        )
+
+    assert score.metadata["states"] == {str(FLAG_ID): {"active": False, "serves_someone": True, "inverted": False}}
+
+
 def test_flag_state_as_expected_skips_a_case_without_an_expectation():
     score = asyncio.run(FlagStateAsExpected()._run_eval_async(_output(_create(), seed={"team_id": 7}), {}))
 
