@@ -147,6 +147,11 @@ class LinkedInAdsSource(ResumableSource[LinkedinAdsSourceConfig, LinkedInAdsResu
             # specific REVOKED_ACCESS_TOKEN / RESTRICTED_MEMBER cases above. Retrying can't recover;
             # only re-authorizing gets a usable token.
             '"code":"AUTHENTICATION_FAILED"': "LinkedIn rejected the credentials for this integration. Please re-authorize the LinkedIn Ads integration.",
+            # LinkedIn returns a 401 with this stable error code when the access token itself is
+            # invalid — our own expiry check (`access_token_expired`) missed it, so this is LinkedIn
+            # rejecting a token we believed was still good (revoked mid-session, or malformed).
+            # Retrying the same token can't recover; only re-authorizing gets a usable one.
+            '"code":"INVALID_ACCESS_TOKEN"': "LinkedIn rejected the access token for this integration. Please re-authorize the LinkedIn Ads integration.",
             # The Account ID is a free-text field. A malformed value (a profile URL, a name, stray
             # whitespace) makes LinkedIn reject the `urn:li:sponsoredAccount:<id>` accounts param with
             # a deterministic 400 ("...is invalid. Reason: Deserializing output ... failed"). Retrying

@@ -49,6 +49,9 @@ class TestLinkedInAdsSource:
             # A rejected access token (invalid, malformed, or no longer accepted) — distinct from
             # REVOKED_ACCESS_TOKEN and RESTRICTED_MEMBER above.
             'LinkedIn API error (401): {"status":401,"code":"AUTHENTICATION_FAILED","message":"Could not authenticate"}',
+            # A rejected access token under a different stable code — distinct from
+            # AUTHENTICATION_FAILED above.
+            'LinkedIn API error (401): {"status":401,"serviceErrorCode":65600,"code":"INVALID_ACCESS_TOKEN","message":"Invalid access token"}',
             # Integration.DoesNotExist when the OAuth integration row was deleted/disconnected.
             "Integration matching query does not exist.",
             # A sunset version header (see `deprecated_versions`) — happens on every call under that
