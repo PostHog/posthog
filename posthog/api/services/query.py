@@ -275,6 +275,9 @@ class PlannedQuery:
 
     query_runner: QueryRunner
     upgraded_query: dict
+    # The query the runner runs, inside the display nodes that wrap it. The upgraded query when no filters or
+    # variables apply.
+    query: dict
     cache_key: str
 
 
@@ -313,12 +316,33 @@ def plan_query_dict(
         is_query_service=False,
         allow_raw_results=allow_raw_results,
     )
+    # Taken before the run, which can change the runner's query.
+    planned_query = (
+        _with_runner_query(upgraded_query, query_runner.query.model_dump()) or upgraded_query
+        if dashboard_filters or variables_override
+        else upgraded_query
+    )
     # run() applies the user before it builds the key. Some runners are built without the user, so apply it here too.
     if user is not None:
         query_runner.set_user(user)
     return PlannedQuery(
-        query_runner=query_runner, upgraded_query=upgraded_query, cache_key=query_runner.plan_cache_key()
+        query_runner=query_runner,
+        upgraded_query=upgraded_query,
+        query=planned_query,
+        cache_key=query_runner.plan_cache_key(),
     )
+
+
+def _with_runner_query(query: dict, runner_query: dict) -> Optional[dict]:
+    """`query` with `runner_query` in place of the node of its kind down the `source` chain. None when the chain has
+    no such node."""
+    if query.get("kind") == runner_query.get("kind"):
+        return runner_query
+    source = query.get("source")
+    if not isinstance(source, dict):
+        return None
+    replaced = _with_runner_query(source, runner_query)
+    return None if replaced is None else {**query, "source": replaced}
 
 
 def _parse_overrides(

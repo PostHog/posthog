@@ -3,10 +3,17 @@ import datetime as dt
 from decimal import Decimal
 
 import pytest
+from posthog.test.base import BaseTest
 from unittest.mock import MagicMock, patch
 
+from posthog.api.services.query import ExecutionMode
+from posthog.caching.calculate_results import calculate_for_query_based_insight
 from posthog.caching.insight_result import InsightResult
 
+from products.dashboards.backend.facade import api as dashboards_api
+from products.dashboards.backend.models.dashboard import Dashboard
+from products.dashboards.backend.models.dashboard_tile import DashboardTile
+from products.product_analytics.backend.facade.models import Insight
 from products.subscriptions.backend.temporal.insight_snapshot import (
     _has_comparison_enabled,
     _serialize_insight_result,
@@ -116,8 +123,11 @@ def test_serialize_insight_result_handles_decimal_and_date():
 def test_event_snapshot_accepts_a_nullable_source(source: dict | None) -> None:
     query = {"kind": "EventsQuery", "source": source}
     insight = MagicMock(id=1, short_id="sample", name="Activity", description="")
-    insight.get_effective_query.return_value = query
     with (
+        patch(
+            "products.subscriptions.backend.temporal.insight_snapshot.plan_query_based_insight",
+            return_value=MagicMock(query=query),
+        ),
         patch("products.subscriptions.backend.temporal.insight_snapshot._default_query_hash", return_value="hash"),
         patch(
             "products.subscriptions.backend.temporal.insight_snapshot._execute_and_serialize_insight_query",
@@ -141,8 +151,11 @@ def test_event_snapshot_accepts_a_nullable_source(source: dict | None) -> None:
 )
 def test_snapshot_records_the_effective_interval_of_time_series(query: dict, expected: str | None) -> None:
     insight = MagicMock(id=1, short_id="sample", name="Signups", description="")
-    insight.get_effective_query.return_value = query
     with (
+        patch(
+            "products.subscriptions.backend.temporal.insight_snapshot.plan_query_based_insight",
+            return_value=MagicMock(query=query),
+        ),
         patch("products.subscriptions.backend.temporal.insight_snapshot._default_query_hash", return_value="hash"),
         patch(
             "products.subscriptions.backend.temporal.insight_snapshot._execute_and_serialize_insight_query",
@@ -154,3 +167,66 @@ def test_snapshot_records_the_effective_interval_of_time_series(query: dict, exp
         )
 
     assert snapshot.get("interval") == expected
+
+
+class TestSnapshotRunsTheDashboardQuery(BaseTest):
+    def test_snapshot_runs_and_describes_the_query_the_dashboard_runs(self) -> None:
+        insight = Insight.objects.create(
+            team=self.team,
+            query={
+                "kind": "InsightVizNode",
+                "source": {
+                    "kind": "TrendsQuery",
+                    "series": [{"kind": "EventsNode", "event": "$pageview"}],
+                    "properties": [{"key": "$browser", "type": "event", "operator": "exact", "value": ["Chrome"]}],
+                },
+            },
+        )
+        dashboard = Dashboard.objects.create(
+            team=self.team,
+            filters={
+                "interval": "week",
+                "properties": [{"key": "$os", "type": "event", "operator": "exact", "value": ["Mac OS X"]}],
+            },
+        )
+        tile = DashboardTile.objects.create(dashboard=dashboard, insight=insight)
+        summary = dashboards_api.get_dashboard(team_id=self.team.id, dashboard_id=dashboard.id)
+        tile_summary = MagicMock(id=tile.id)
+
+        snapshot = build_insight_delivery_snapshot(
+            insight=insight, team=self.team, dashboard=summary, tile=tile_summary, user=self.user
+        )
+        dashboard_render = calculate_for_query_based_insight(
+            insight,
+            team=self.team,
+            dashboard=summary,
+            execution_mode=ExecutionMode.CACHE_ONLY_NEVER_CALCULATE,
+            user=self.user,
+        )
+
+        assert snapshot.get("query_error") is None
+        assert snapshot["cache_key"] == dashboard_render.cache_key
+        assert snapshot["interval"] == "week"
+
+    def test_snapshot_records_a_malformed_dashboard_variable_as_a_query_error(self) -> None:
+        insight = Insight.objects.create(
+            team=self.team,
+            query={
+                "kind": "DataVisualizationNode",
+                "source": {
+                    "kind": "HogQLQuery",
+                    "query": "select {variables.event_name}",
+                    "variables": {"v1": {"code_name": "event_name", "variableId": "v1"}},
+                },
+            },
+        )
+        dashboard = Dashboard.objects.create(team=self.team, variables={"v1": {"code_name": "event_name"}})
+        tile = DashboardTile.objects.create(dashboard=dashboard, insight=insight)
+        summary = dashboards_api.get_dashboard(team_id=self.team.id, dashboard_id=dashboard.id)
+
+        snapshot = build_insight_delivery_snapshot(
+            insight=insight, team=self.team, dashboard=summary, tile=MagicMock(id=tile.id), user=self.user
+        )
+
+        assert snapshot["query_results"] is None
+        assert snapshot["query_error"]["type"] == "ValidationError"

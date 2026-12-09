@@ -4312,6 +4312,7 @@ class TestDashboard(APIBaseTest, QueryMatchingTest):
         assert response_data["tiles"][0]["insight"]["query"]["source"]["variables"] == {
             str(variable.id): {
                 "code_name": variable.code_name,
+                "isNull": None,
                 "value": "some override value",
                 "variableId": str(variable.id),
             }
@@ -4340,6 +4341,7 @@ class TestDashboard(APIBaseTest, QueryMatchingTest):
         assert response_data["tiles"][0]["insight"]["query"]["source"]["variables"] == {
             str(variable2.id): {
                 "code_name": variable2.code_name,
+                "isNull": None,
                 "value": "some override value",
                 "variableId": str(variable2.id),
             }

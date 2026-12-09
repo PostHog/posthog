@@ -308,7 +308,7 @@ def resolve_effective_dashboard_filters(
 
 def dashboard_filter_from_dict(filters: dict) -> DashboardFilter:
     """Build a dashboard filter while tolerating legacy grouped properties."""
-    # Final guard: callers like Insight.get_effective_query pass client-supplied filter dicts
+    # Final guard: callers like the AI insight context pass client-supplied filter dicts
     # here without going through the merge functions, and the tile-only flag would trip
     # DashboardFilter's extra="forbid".
     filters = _without_ignore_flag(filters)

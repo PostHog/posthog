@@ -2064,6 +2064,7 @@ drives	product_analytics:backend/hogql_queries/	products.endpoints.backend.tests
 drives	product_analytics:backend/hogql_queries/	products.endpoints.backend.tests.test_variable_materialization	query-kind(TrendsQuery)	1
 drives	product_analytics:backend/hogql_queries/	products.posthog_ai.scripts.hogql_example.test.test_hogql_example	query-kind(TrendsQuery)	3
 drives	product_analytics:backend/hogql_queries/	products.signals.backend.test.test_scout_report_api	query-kind(TrendsQuery)	1
+drives	product_analytics:backend/hogql_queries/	products.subscriptions.backend.temporal.test_insight_snapshot	query-kind(TrendsQuery)	1
 drives	product_analytics:backend/hogql_queries/	products.tasks.backend.tests.test_api	query-kind(TrendsQuery)	3
 drives	product_analytics:backend/hogql_queries/	products.web_analytics.backend.hogql_queries.test.test_first_pageview_attribution_trends	name(TrendsQueryRunner)	2
 drives	product_analytics:backend/hogql_queries/	products.web_analytics.backend.hogql_queries.test.test_first_pageview_attribution_trends	query-kind(TrendsQuery)	2
@@ -2113,9 +2114,11 @@ drives	web_analytics:backend/hogql_queries/	products.product_analytics.backend.h
 drives	web_analytics:backend/hogql_queries/	products.product_analytics.backend.tests.api.test_insight	query-kind(TrendsQuery)	21
 drives	web_analytics:backend/hogql_queries/	products.product_analytics.backend.tests.api.test_insight_metadata	query-kind(TrendsQuery)	5
 drives	web_analytics:backend/hogql_queries/	products.product_analytics.backend.tests.api.test_insight_query	query-kind(TrendsQuery)	4
+drives	web_analytics:backend/hogql_queries/	products.product_analytics.backend.tests.api.test_insight_query_matches_run	query-kind(TrendsQuery)	1
 drives	web_analytics:backend/hogql_queries/	products.product_analytics.backend.tests.api.test_paths_v2	query-kind(TrendsQuery)	1
 drives	web_analytics:backend/hogql_queries/	products.product_analytics.backend.tests.test_insight_write_validation	query-kind(TrendsQuery)	4
 drives	web_analytics:backend/hogql_queries/	products.signals.backend.test.test_scout_report_api	query-kind(TrendsQuery)	1
+drives	web_analytics:backend/hogql_queries/	products.subscriptions.backend.temporal.test_insight_snapshot	query-kind(TrendsQuery)	1
 drives	web_analytics:backend/hogql_queries/	products.tasks.backend.tests.test_api	query-kind(TrendsQuery)	3
 export-shape	django.db.models.query.QuerySet	products.customer_analytics.backend.facade.queries	export-denied(queryset)	1
 export-shape	django.db.models.query.QuerySet	products.signals.backend.facade.spend	export-denied(queryset)	1

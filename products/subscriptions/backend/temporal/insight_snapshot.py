@@ -20,8 +20,15 @@ import orjson
 import structlog
 from pydantic_core import to_jsonable_python
 
-from posthog.api.services.query import ExecutionMode
-from posthog.caching.calculate_results import calculate_cache_key, calculate_for_query_based_insight
+from posthog.hogql.constants import LimitContext
+
+from posthog.api.services.query import ExecutionMode, PlannedQuery
+from posthog.caching.calculate_results import (
+    calculate_cache_key,
+    calculate_for_query_based_insight,
+    calculate_planned_query_based_insight,
+    plan_query_based_insight,
+)
 from posthog.caching.insight_result import InsightResult, NothingInCacheResult
 from posthog.models import Team, User
 from posthog.models.utils import strip_null_bytes
@@ -128,13 +135,6 @@ def _default_query_hash(
     return query_hash
 
 
-def _resolve_effective_query_json(insight: Insight, dashboard: DashboardSummary | None) -> Any | None:
-    query_json = insight.get_effective_query(dashboard=dashboard)
-    if query_json is None:
-        query_json = insight.query
-    return query_json
-
-
 def _extract_value_format(query_json: Any) -> dict[str, Any] | None:
     """Pull the trends Y-axis format (duration, percentage, prefix/postfix) from a query.
 
@@ -182,13 +182,32 @@ def _has_comparison_enabled(query_json: Any) -> bool:
     return bool(isinstance(compare_filter, dict) and compare_filter.get("compare"))
 
 
+def _failed_query_fields(*, insight: Insight, team: Team, error: Exception) -> dict[str, Any]:
+    logger.exception(
+        "subscription_insight_snapshot.query_failed",
+        insight_id=insight.id,
+        team_id=team.id,
+    )
+    return {
+        "query_results": None,
+        "cache_key": None,
+        # str(e) can echo offending query data, so scrub it like the result payload. The UI
+        # renders human_readable_error (safe subset) instead of message.
+        "query_error": {
+            "type": type(error).__name__,
+            "message": strip_null_bytes(str(error)),
+            "human_readable_error": safe_error_message(error),
+        },
+    }
+
+
 def _execute_and_serialize_insight_query(
     *,
     insight: Insight,
     team: Team,
     dashboard: DashboardSummary | None,
     user: User | None,
-    query_json: Any,
+    planned: PlannedQuery | None,
 ) -> dict[str, Any]:
     """Run cache/calculate path and return snapshot fields to merge (``query_*`` / ``cache_key`` only)."""
     # Same rule as the export: no query runs for an owner who left or who cannot view the insight.
@@ -202,31 +221,27 @@ def _execute_and_serialize_insight_query(
             "query_error": {"type": type(error).__name__, "message": str(error), "human_readable_error": str(error)},
         }
     try:
-        insight_result = calculate_for_query_based_insight(
-            insight,
-            team=team,
-            dashboard=dashboard,
-            execution_mode=ExecutionMode.RECENT_CACHE_CALCULATE_BLOCKING_IF_STALE,
-            user=user,
-            query_override=query_json,
-        )
+        if planned is None:
+            insight_result = calculate_for_query_based_insight(
+                insight,
+                team=team,
+                dashboard=dashboard,
+                execution_mode=ExecutionMode.RECENT_CACHE_CALCULATE_BLOCKING_IF_STALE,
+                user=user,
+            )
+        else:
+            insight_result = calculate_planned_query_based_insight(
+                insight,
+                planned,
+                team=team,
+                dashboard=dashboard,
+                execution_mode=ExecutionMode.RECENT_CACHE_CALCULATE_BLOCKING_IF_STALE,
+                user=user,
+                cache_age_seconds=None,
+                analytics_props=None,
+            )
     except Exception as e:
-        logger.exception(
-            "subscription_insight_snapshot.query_failed",
-            insight_id=insight.id,
-            team_id=team.id,
-        )
-        return {
-            "query_results": None,
-            "cache_key": None,
-            # str(e) can echo offending query data, so scrub it like the result payload. The UI
-            # renders human_readable_error (safe subset) instead of message.
-            "query_error": {
-                "type": type(e).__name__,
-                "message": strip_null_bytes(str(e)),
-                "human_readable_error": safe_error_message(e),
-            },
-        }
+        return _failed_query_fields(insight=insight, team=team, error=e)
 
     if isinstance(insight_result, NothingInCacheResult):
         out: dict[str, Any] = {
@@ -271,7 +286,24 @@ def build_insight_delivery_snapshot(
     base = _insight_snapshot_base_metadata(insight=insight, tile=tile)
     base["query_hash"] = _default_query_hash(tile=tile, insight=insight, dashboard=dashboard)
 
-    query_json = _resolve_effective_query_json(insight, dashboard)
+    planned = None
+    if insight.query is not None:
+        try:
+            planned = plan_query_based_insight(
+                insight,
+                team=team,
+                dashboard=dashboard,
+                user=user,
+                user_access_control=None,
+                filters_override=None,
+                variables_override=None,
+                tile_filters_override=None,
+                allow_raw_results=False,
+                limit_context=LimitContext.QUERY_ASYNC,
+            )
+        except Exception as e:
+            return {**base, **_failed_query_fields(insight=insight, team=team, error=e)}
+    query_json: Any = planned.query if planned is not None else insight.query
     if query_json is None:
         base["query_results"] = None
         base["cache_key"] = None
@@ -301,7 +333,7 @@ def build_insight_delivery_snapshot(
             team=team,
             dashboard=dashboard,
             user=user,
-            query_json=query_json,
+            planned=planned,
         )
     )
     return base

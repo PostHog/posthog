@@ -94,13 +94,7 @@ from posthog.helpers.trigram_search import (
     apply_trigram_search,
     drop_similar_when_exact_exists,
 )
-from posthog.hogql_queries.apply_dashboard_filters import (
-    WRAPPER_NODE_KINDS,
-    apply_dashboard_filters_to_dict,
-    apply_dashboard_variables_to_dict,
-    resolve_effective_dashboard_filters,
-    resolve_filter_layers_by_priority,
-)
+from posthog.hogql_queries.apply_dashboard_filters import WRAPPER_NODE_KINDS, resolve_filter_layers_by_priority
 from posthog.hogql_queries.query_runner import ExecutionMode, enforce_api_queries_budget
 from posthog.hogql_queries.refresh_policy import ComputeSurface, resolve_execution_mode
 from posthog.hogql_queries.utils.result_series import get_response_action_names
@@ -1362,66 +1356,10 @@ class InsightSerializer(InsightBasicSerializer):
 
     def effective_query(self, instance: Insight) -> dict[str, Any] | None:
         """The insight's query with the dashboard, tile and request overrides applied: what its result is computed with."""
-        dashboard: Any = self.context.get("dashboard")
-        request: Request | None = self.context.get("request")
-        is_shared = self.context.get("is_shared", False)
-        dashboard_filters_override = (
-            filters_override_requested_by_client(request, dashboard, is_shared=is_shared) if request else None
-        )
-        dashboard_variables_override = variables_override_requested_by_client(
-            request, dashboard, list(self.context["insight_variables"]), is_shared=is_shared
-        )
-
-        # Tile filters merge on top of dashboard filters (same semantics as the compute path in
-        # calculate_results.py). Keeping this in sync ensures the returned `query` field matches the
-        # filter set the cached result was computed with — otherwise the persons modal would use a
-        # different filter set than the chart.
-        dashboard_tile = self.dashboard_tile_from_context(instance, dashboard)
-        tile_filters_override = (
-            tile_filters_override_requested_by_client(
-                request, dashboard_tile.filters_overrides if dashboard_tile else None, is_shared=is_shared
-            )
-            if request
-            else {}
-        )
-
-        if instance.query is not None:
-            # Upgrade before applying dashboard filters: the stored query may predate the current
-            # schema, and apply_dashboard_filters_to_dict validates against the latest one
-            query = upgrade(instance.query)
-            if (
-                dashboard is not None
-                or dashboard_filters_override is not None
-                or dashboard_variables_override is not None
-                or tile_filters_override
-            ):
-                base_filters = (
-                    dashboard_filters_override
-                    if dashboard_filters_override is not None
-                    else dashboard.filters
-                    if dashboard
-                    else {}
-                )
-                # Same dashboard+tile+insight precedence the compute path applies in calculate_results.py,
-                # so the returned query matches what the cached result was actually computed with.
-                effective = resolve_effective_dashboard_filters(query, base_filters, tile_filters_override)
-                query = apply_dashboard_filters_to_dict(
-                    effective.query,
-                    effective.filters,
-                    instance.team,
-                )
-
-                query = apply_dashboard_variables_to_dict(
-                    query,
-                    dashboard_variables_override or {},
-                    instance.team,
-                )
-            return query
-        return instance.get_effective_query(
-            dashboard=dashboard,
-            dashboard_filters_override=dashboard_filters_override,
-            dashboard_variables_override=dashboard_variables_override,
-        )
+        if instance.query is None:
+            return None
+        planned = self.render_plan(instance)
+        return planned.query if planned is not None else upgrade(instance.query)
 
     def to_representation(self, instance: Insight):
         representation = super().to_representation(instance)
@@ -1570,6 +1508,24 @@ class InsightSerializer(InsightBasicSerializer):
             limit_context=_limit_context_for_access_method(),
         )
 
+    def render_plan(self, insight: Insight) -> PlannedQuery | None:
+        """The plan whose query this serializer returns as `query`. None when planning raises. The result calculation
+        then reports the error."""
+        tile = self.context.get("dashboard_tile")
+        try:
+            return self._plan_for_tile(insight, tile.id if tile is not None else None)
+        except Exception:
+            return None
+
+    @memoize_last_call
+    def _plan_for_tile(self, insight: Insight, _tile_id: int | None) -> PlannedQuery | None:
+        return self.plan_query(insight)
+
+    def planned_insight_result(self, insight: Insight, planned: PlannedQuery) -> InsightResult:
+        """`insight_result` for a query planned with `plan_query` in this request: runs the planned runner instead of
+        planning it again."""
+        return self._calculated_insight_result(insight, self.context.get("dashboard"), planned=planned)
+
     def plan_query(self, insight: Insight) -> PlannedQuery | None:
         """The query `insight_result` would run for the insight in this context, planned but not run."""
         from posthog.caching.calculate_results import plan_query_based_insight
@@ -1589,11 +1545,6 @@ class InsightSerializer(InsightBasicSerializer):
                 allow_raw_results=inputs.allow_raw_results,
                 limit_context=inputs.limit_context,
             )
-
-    def planned_insight_result(self, insight: Insight, planned: PlannedQuery) -> InsightResult:
-        """`insight_result` for a query planned with `plan_query` in this request: runs the planned runner instead of
-        planning it again."""
-        return self._calculated_insight_result(insight, self.context.get("dashboard"), planned=planned)
 
     def _calculated_insight_result(
         self, insight: Insight, dashboard: Any, *, planned: PlannedQuery | None

@@ -1368,6 +1368,11 @@ class CachedTileInsightResultSerializer(InsightSerializer):
             self._query_variables_mapping(insight.query)
         return self.plan_query(insight)
 
+    def render_plan(self, insight: Insight) -> PlannedQuery | None:
+        tile = self.context.get("dashboard_tile")
+        planned = self.context.get("planned_queries", {}).get(tile.id) if tile is not None else None
+        return planned if planned is not None else super().render_plan(insight)
+
     @memoize_last_call
     def insight_result(self, insight: Insight) -> InsightResult:
         tile = self.context.get("dashboard_tile")

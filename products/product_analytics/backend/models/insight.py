@@ -359,36 +359,6 @@ class Insight(Taggable, RootTeamMixin, FileSystemSyncMixin, models.Model):
         else:
             return self.filters
 
-    def get_effective_query(
-        self,
-        *,
-        dashboard: Optional["AppliedDashboard"],
-        dashboard_filters_override: Optional[dict] = None,
-        dashboard_variables_override: Optional[dict[str, dict]] = None,
-    ) -> Optional[dict]:
-        from posthog.hogql_queries.apply_dashboard_filters import (
-            apply_dashboard_filters_to_dict,
-            apply_dashboard_variables_to_dict,
-        )
-
-        if self.query and dashboard_variables_override:
-            self.query = apply_dashboard_variables_to_dict(self.query, dashboard_variables_override or {}, self.team)
-
-        if not (dashboard or dashboard_filters_override) or not self.query:
-            return self.query
-
-        return apply_dashboard_filters_to_dict(
-            self.query,
-            (
-                dashboard_filters_override
-                if dashboard_filters_override is not None
-                else dashboard.filters
-                if dashboard
-                else {}
-            ),
-            self.team,
-        )
-
     @property
     def url(self):
         return absolute_uri(f"/insights/{self.short_id}")

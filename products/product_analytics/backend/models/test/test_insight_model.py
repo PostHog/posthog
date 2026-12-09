@@ -4,6 +4,9 @@ from django.db.utils import IntegrityError
 
 from parameterized import parameterized
 
+from posthog.hogql.constants import LimitContext
+
+from posthog.caching.calculate_results import plan_query_based_insight
 from posthog.models import Team
 
 from products.dashboards.backend.models.dashboard import Dashboard
@@ -242,13 +245,13 @@ class TestInsightModel(BaseTest):
                 },
             ),
             (
-                # test that properties are merged when set in both query and dashboard
+                # A dashboard property replaces the query's property on the same key
                 {"properties": [browser_equals_firefox]},
                 {"properties": [browser_equals_chrome]},
                 {
                     "dateRange": None,
                     "filterTestAccounts": None,
-                    "properties": [browser_equals_firefox, browser_equals_chrome],
+                    "properties": [browser_equals_chrome],
                     "interval": None,
                     "breakdownFilter": None,
                     "compareFilter": None,
@@ -273,9 +276,20 @@ class TestInsightModel(BaseTest):
             )
             dashboard = Dashboard.objects.create(team=self.team, filters=dashboard_filters)
 
-            data = query_insight.get_effective_query(dashboard=dashboard)
-            assert data
-            actual = data["source"]["filters"]
+            planned = plan_query_based_insight(
+                query_insight,
+                team=self.team,
+                dashboard=dashboard,
+                user=None,
+                user_access_control=None,
+                filters_override=None,
+                variables_override=None,
+                tile_filters_override=None,
+                allow_raw_results=False,
+                limit_context=LimitContext.QUERY_ASYNC,
+            )
+            assert planned
+            actual = planned.query["source"]["filters"]
             assert expected_filters == actual
 
     @parameterized.expand(
