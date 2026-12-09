@@ -137,7 +137,12 @@ from products.signals.backend.billing import (
     report_pr_is_merged,
 )
 from products.signals.backend.briefing_reports import reports_for_person, reports_needing_person
-from products.signals.backend.contracts import DEFAULT_SOURCE_SYNC_FREQUENCY, SYNC_FREQUENCY_KEY, alert_patterns_problem
+from products.signals.backend.contracts import (
+    DEFAULT_SOURCE_SYNC_FREQUENCY,
+    SYNC_FREQUENCY_AUTHORIZED_BY_KEY,
+    SYNC_FREQUENCY_KEY,
+    alert_patterns_problem,
+)
 from products.signals.backend.dismissal_notes import forward_dismissal_note, principal_may_steer_scouts
 from products.signals.backend.enums import ReportPriority, ReportTaskActionKind, ReviewerRemovalReason
 from products.signals.backend.error_tracking_reports import inbox_report_ids_for_error_tracking_issue
@@ -425,8 +430,9 @@ from products.signals.backend.source_issues import source_issues_by_report
 from products.signals.backend.source_suggestions import current_source_suggestion
 from products.signals.backend.source_sync_frequency import (
     apply_interval,
+    needs_change,
+    source_tables,
     stored_interval,
-    tables_to_change,
     warehouse_source_types,
 )
 from products.signals.backend.spend_reporting import SpendReporting
@@ -481,6 +487,7 @@ from products.tasks.backend.facade import api as tasks_facade
 from products.tasks.backend.facade.access import code_access_required_response, usage_limit_response
 from products.tasks.backend.facade.repo_selection_types import RepoSelectionResult
 from products.warehouse_sources.backend.facade import api as warehouse_api
+from products.warehouse_sources.backend.facade.contracts import ExternalDataSchema as ExternalDataSchemaContract
 from products.warehouse_sources.backend.facade.models import ExternalDataSchema
 
 logger = structlog.get_logger(__name__)
@@ -992,52 +999,93 @@ class SignalSourceConfigViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
     def _prepare_sync_frequency(
         self, serializer: SignalSourceConfigSerializer, instance: SignalSourceConfig | None
     ) -> Callable[[], object] | None:
-        """Store the default frequency on a source being turned on, and return the table changes to run after commit.
+        """Store the frequency a save asks for, and return the table changes to run after commit.
 
-        A chosen value is refused unless the caller may edit every table it changes. The default, and a stored
-        value on a source being turned on, only shorten the tables the caller may edit, so turning a source on
+        Choosing a value, removing it, or saving it again needs edit access to every syncing table of the
+        source, checked before anything else so a refusal does not depend on the tables. Turning a source
+        on stores the default when no value is set, and only shortens the tables the caller may edit, so it
         never needs warehouse access. See `source_sync_frequency.py`.
         """
+        source_product = serializer.validated_data.get("source_product", getattr(instance, "source_product", None))
+        source_type = serializer.validated_data.get("source_type", getattr(instance, "source_type", None))
+        if not source_product or not source_type or not warehouse_source_types(source_product, source_type):
+            return None
         data = serializer.validated_data
         was_enabled = instance.enabled if instance is not None else False
         enabled = data.get("enabled", was_enabled if instance is not None else True)
         previous_config = instance.config if instance is not None and isinstance(instance.config, dict) else {}
-        config = data["config"] if isinstance(data.get("config"), dict) else previous_config
-        chosen = SYNC_FREQUENCY_KEY in config and config[SYNC_FREQUENCY_KEY] != previous_config.get(SYNC_FREQUENCY_KEY)
-        if not chosen and not (enabled and not was_enabled):
-            return None
-        source_product = data.get("source_product", getattr(instance, "source_product", None))
-        source_type = data.get("source_type", getattr(instance, "source_type", None))
-        if not source_product or not source_type or not warehouse_source_types(source_product, source_type):
-            return None
+        config = dict(data["config"]) if isinstance(data.get("config"), dict) else dict(previous_config)
+        requested = self.request.data if isinstance(self.request.data, dict) else {}
+        requested_set = requested.get("config_set")
+        resubmitted = isinstance(requested_set, dict) and SYNC_FREQUENCY_KEY in requested_set
+        # A whole `config` that leaves the key out keeps the stored value: removing it takes `config_remove`.
+        if "config" in requested and SYNC_FREQUENCY_KEY not in config and SYNC_FREQUENCY_KEY in previous_config:
+            config[SYNC_FREQUENCY_KEY] = previous_config[SYNC_FREQUENCY_KEY]
 
-        if SYNC_FREQUENCY_KEY not in config:
-            config = {**config, SYNC_FREQUENCY_KEY: DEFAULT_SOURCE_SYNC_FREQUENCY}
+        chosen = config.get(SYNC_FREQUENCY_KEY) != previous_config.get(SYNC_FREQUENCY_KEY) or resubmitted
+        turning_on = enabled and not was_enabled
+        tables = source_tables(self.team_id, source_product, source_type) if chosen or turning_on else []
+        if chosen:
+            self._require_warehouse_edit_access(tables)
+            authorized_by = self._authorizing_user_id()
+        else:
+            authorized_by = previous_config.get(SYNC_FREQUENCY_AUTHORIZED_BY_KEY)
+        if SYNC_FREQUENCY_KEY not in config and (chosen or turning_on):
+            config[SYNC_FREQUENCY_KEY] = DEFAULT_SOURCE_SYNC_FREQUENCY
+            if not chosen:
+                authorized_by = self._authorizing_user_id() if self._may_edit_warehouse_sources() else None
+        if SYNC_FREQUENCY_KEY in config and authorized_by is not None:
+            config[SYNC_FREQUENCY_AUTHORIZED_BY_KEY] = authorized_by
+        else:
+            config.pop(SYNC_FREQUENCY_AUTHORIZED_BY_KEY, None)
+        # Written back only when it changed, so a save that sent no config cannot overwrite a newer one.
+        if "config" in data or config != previous_config:
             data["config"] = config
 
+        if not chosen and not turning_on:
+            return None
         interval = stored_interval(config)
         if interval is None or not enabled:
             return None
-        schema_ids = [
-            schema.id
-            for schema in tables_to_change(self.team_id, source_product, source_type, interval, shorten_only=not chosen)
-        ]
-        if not schema_ids:
+        changes = [schema for schema in tables if needs_change(schema, interval, shorten_only=not chosen)]
+        if not chosen:
+            editable = self._editable_table_ids([schema.id for schema in changes])
+            changes = [schema for schema in changes if schema.id in editable]
+        if not changes:
             return None
-        editable = self._editable_table_ids(schema_ids)
-        if chosen and editable != set(schema_ids):
-            if scopes_caller_lacks(self.request, ["external_data_source:write"]):
+        return partial(apply_interval, self.team_id, changes, interval, source=f"{source_product}/{source_type}")
+
+    def _require_warehouse_edit_access(self, tables: Sequence[ExternalDataSchemaContract]) -> None:
+        if scopes_caller_lacks(self.request, ["external_data_source:write"]):
+            raise exceptions.PermissionDenied(
+                "Changing how often this source syncs needs the external_data_source:write scope."
+            )
+        # Service credentials are gated by scope and project membership, like the schema API.
+        if is_service_auth(self.request):
+            return
+        if not tables:
+            if not self.user_access_control.check_access_level_for_resource("external_data_source", "editor"):
                 raise exceptions.PermissionDenied(
-                    "Changing how often this source syncs needs the external_data_source:write scope."
+                    "You need editor access to data warehouse sources to change how often this source syncs."
                 )
+            return
+        table_ids = [schema.id for schema in tables]
+        if self._editable_table_ids(table_ids) != set(table_ids):
             raise exceptions.PermissionDenied(
                 "You need editor access to every warehouse table behind this source to change how often it syncs."
             )
-        if not editable:
-            return None
-        return partial(
-            apply_interval, self.team_id, sorted(editable), interval, source=f"{source_product}/{source_type}"
-        )
+
+    def _may_edit_warehouse_sources(self) -> bool:
+        if scopes_caller_lacks(self.request, ["external_data_source:write"]) or is_service_auth(self.request):
+            return False
+        access = self.user_access_control
+        return access.check_access_level_for_resource(
+            "external_data_source", "editor"
+        ) or access.has_any_specific_access_for_resource("external_data_source", "editor")
+
+    def _authorizing_user_id(self) -> int | None:
+        # A project secret key acts for no person, so a table's first import has no one to act for.
+        return None if is_service_auth(self.request) else cast(User, self.request.user).id
 
     def _editable_table_ids(self, schema_ids: Sequence[uuid.UUID]) -> frozenset[uuid.UUID]:
         if scopes_caller_lacks(self.request, ["external_data_source:write"]):

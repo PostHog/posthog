@@ -49,6 +49,7 @@ from products.signals.backend.contracts import (
     SOURCE_SYNC_FREQUENCIES,
     STEERING_KEY,
     STEERING_MAX_LENGTH,
+    SYNC_FREQUENCY_AUTHORIZED_BY_KEY,
     SYNC_FREQUENCY_KEY,
     AlertScope,
     alert_patterns_problem,
@@ -303,9 +304,11 @@ _SOURCE_CONFIG_HELP_TEXT = (
     f"one of {', '.join(f'`{frequency}`' for frequency in SOURCE_SYNC_FREQUENCIES)}. "
     "New records reach the inbox only after their table syncs. "
     f"Turning a source on without a value stores `{DEFAULT_SOURCE_SYNC_FREQUENCY}` and makes slower tables "
-    "sync that often. Saving a new value sets every syncing table of the source to it, and needs editor access "
-    "to those tables and the `external_data_source:write` scope. A table added later takes the value on its "
-    "first sync if that makes it faster. The schedule belongs to the table, so a change also applies wherever "
+    "sync that often. Saving a value, saving it again or removing it with `config_remove` sets every syncing table "
+    "of the source to it, and needs editor access to data warehouse sources and to those tables, and the "
+    "`external_data_source:write` scope. A whole `config` that leaves the key out keeps the stored value. A table "
+    "added later takes the value on its first sync if that makes it faster and the person who stored the value "
+    "can still edit that table. The schedule belongs to the table, so a change also applies wherever "
     "else the table is used. Full-refresh tables, CDC tables and tables that sync faster than every 15 minutes "
     "keep their schedule. Other sources reject this key. "
     "The product analytics source (`source_product=analytics`, `source_type=anomaly_investigation`) "
@@ -433,6 +436,15 @@ class SignalSourceConfigSerializer(serializers.ModelSerializer):
         # Absent key means "not read yet", a `None` value means the read failed.
         self._filter_state_rows_by_team: dict[int, dict[SourceKey, list[SignalSourceFilterState]] | None] = {}
 
+    def to_representation(self, instance: SignalSourceConfig) -> dict[str, Any]:
+        representation = super().to_representation(instance)
+        config = representation.get("config")
+        if isinstance(config, dict) and SYNC_FREQUENCY_AUTHORIZED_BY_KEY in config:
+            representation["config"] = {
+                key: value for key, value in config.items() if key != SYNC_FREQUENCY_AUTHORIZED_BY_KEY
+            }
+        return representation
+
     @extend_schema_field(serializers.ChoiceField(choices=SIGNAL_SOURCE_CONFIG_STATUSES, allow_null=True))
     def get_status(self, obj: SignalSourceConfig) -> str | None:
         schema = _DATA_IMPORT_SOURCE_MAP.get((obj.source_product, obj.source_type))
@@ -502,6 +514,9 @@ class SignalSourceConfigSerializer(serializers.ModelSerializer):
         source_product = attrs.get("source_product", getattr(self.instance, "source_product", None))
         source_type = attrs.get("source_type", getattr(self.instance, "source_type", None))
         enabled = attrs.get("enabled", getattr(self.instance, "enabled", False))
+        for written_keys in (attrs.get("config"), attrs.get("config_set"), attrs.get("config_remove")):
+            if isinstance(written_keys, dict | list) and SYNC_FREQUENCY_AUTHORIZED_BY_KEY in written_keys:
+                raise serializers.ValidationError({"config": f"{SYNC_FREQUENCY_AUTHORIZED_BY_KEY} is set by PostHog"})
         if "config_set" in attrs or "config_remove" in attrs:
             if self.instance is None:
                 raise serializers.ValidationError("config_set and config_remove are only supported on update.")

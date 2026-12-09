@@ -482,12 +482,18 @@ def editable_schema_ids(
 ) -> frozenset[UUID]:
     """The ids among ``schema_ids`` whose sync settings this caller may change.
 
-    Mirrors the schema API: a table resolves through its warehouse table, then its source.
+    Mirrors the schema API: editor on sources, or on one specific source, then editor on each table,
+    which resolves through its warehouse table, then its source.
     """
     from products.access_control.backend.facade.user_access_control import (  # noqa: PLC0415
         access_level_satisfied_for_resource,
     )
 
+    if not (
+        user_access_control.check_access_level_for_resource("external_data_source", "editor")
+        or user_access_control.has_any_specific_access_for_resource("external_data_source", "editor")
+    ):
+        return frozenset()
     schemas = list(
         _ExternalDataSchema.objects.select_related("table", "source").filter(team_id=team_id, id__in=schema_ids)
     )

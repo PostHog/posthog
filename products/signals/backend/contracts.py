@@ -42,6 +42,9 @@ SYNC_FREQUENCY_KEY = "sync_frequency"
 SOURCE_SYNC_FREQUENCIES: tuple[str, ...] = ("15min", "30min", "1hour", "6hour", "12hour", "24hour")
 # Stored when a source is turned on without a value. `source_sync_frequency.py` says when each table takes it.
 DEFAULT_SOURCE_SYNC_FREQUENCY = "1hour"
+# Server-owned key: the id of the user whose request stored the frequency with warehouse edit access, so a
+# table's first import can act for them. Absent when no such user stored it. The API never reads or returns it.
+SYNC_FREQUENCY_AUTHORIZED_BY_KEY = "sync_frequency_authorized_by"
 
 
 def scope_ids_problem(value: object) -> str | None:

@@ -10,6 +10,10 @@ tables that emit its records. It is applied at three moments:
 
 Only shortening outside an explicit save means a cadence someone set in the warehouse is never reverted.
 The inbox leaves full-refresh tables, CDC tables, and tables already faster than its fastest option alone.
+
+Every write changes a table only from the frequency it was read with, so a warehouse edit made in between wins.
+A first import has no caller, so it acts for the person whose request stored the value
+(`config.sync_frequency_authorized_by`), and only while that person may still edit the table.
 """
 
 from collections.abc import Collection
@@ -20,8 +24,14 @@ from uuid import UUID
 import structlog
 
 from posthog.exceptions_capture import capture_exception
+from posthog.models import Team, User
 
-from products.signals.backend.contracts import SOURCE_SYNC_FREQUENCIES, SYNC_FREQUENCY_KEY
+from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.signals.backend.contracts import (
+    SOURCE_SYNC_FREQUENCIES,
+    SYNC_FREQUENCY_AUTHORIZED_BY_KEY,
+    SYNC_FREQUENCY_KEY,
+)
 from products.warehouse_sources.backend.facade import api as warehouse_api
 from products.warehouse_sources.backend.facade.contracts import ExternalDataSchema
 from products.warehouse_sources.backend.facade.models import sync_frequency_to_sync_frequency_interval
@@ -74,29 +84,25 @@ def needs_change(schema: ExternalDataSchema, interval: timedelta, *, shorten_onl
     return interval != current
 
 
-def tables_to_change(
-    team_id: int, source_product: str, source_type: str, interval: timedelta, *, shorten_only: bool
-) -> list[ExternalDataSchema]:
-    return [
-        schema
-        for schema in source_tables(team_id, source_product, source_type)
-        if needs_change(schema, interval, shorten_only=shorten_only)
-    ]
+def apply_interval(team_id: int, schemas: Collection[ExternalDataSchema], interval: timedelta, *, source: str) -> int:
+    """Set each table to the interval, best effort, and return how many changed.
 
-
-def apply_interval(team_id: int, schema_ids: Collection[UUID], interval: timedelta, *, source: str) -> int:
-    """Set each table to the interval, best effort, and return how many changed."""
+    A table changes only while it still has the frequency it was read with. A table whose schedule update
+    failed keeps its previous frequency, so saving the same value again retries it.
+    """
     changed = 0
-    for schema_id in schema_ids:
+    for schema in schemas:
         try:
-            if warehouse_api.set_schema_sync_frequency(team_id, schema_id, interval):
+            if warehouse_api.set_schema_sync_frequency(
+                team_id, schema.id, interval, expected_interval=schema.sync_frequency_interval
+            ):
                 changed += 1
         except Exception as error:
             capture_exception(error)
             logger.exception(
                 "Could not apply the inbox source sync frequency to a table",
                 team_id=team_id,
-                schema_id=str(schema_id),
+                schema_id=str(schema.id),
                 source=source,
             )
     return changed
@@ -110,4 +116,22 @@ def apply_to_first_import(team_id: int, schema_id: UUID, source_config: dict[str
     schema = warehouse_api.get_schema(schema_id, team_id)
     if not schema.should_sync or not needs_change(schema, interval, shorten_only=True):
         return False
-    return apply_interval(team_id, [schema_id], interval, source="first_import") > 0
+    if not _authorizer_may_edit(team_id, schema_id, source_config.get(SYNC_FREQUENCY_AUTHORIZED_BY_KEY)):
+        return False
+    return apply_interval(team_id, [schema], interval, source="first_import") > 0
+
+
+def _authorizer_may_edit(team_id: int, schema_id: UUID, user_id: object) -> bool:
+    # No one to act for: the value came from a caller without warehouse access, or from a project secret key.
+    if not isinstance(user_id, int) or isinstance(user_id, bool):
+        return False
+    user = User.objects.filter(id=user_id, is_active=True).first()
+    if user is None:
+        return False
+    team = Team.objects.select_related("organization").get(id=team_id)
+    if not team.organization.members.filter(pk=user.pk).exists():
+        return False
+    access = UserAccessControl(user=user, team=team)
+    if not access.has_project_access:
+        return False
+    return schema_id in warehouse_api.editable_schema_ids(team_id, [schema_id], access)

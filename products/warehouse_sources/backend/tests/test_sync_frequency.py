@@ -1,18 +1,35 @@
 from datetime import timedelta
 
 from posthog.test.base import BaseTest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from parameterized import parameterized
 
+from products.warehouse_sources.backend.facade.api import editable_schema_ids
 from products.warehouse_sources.backend.logic.sync_frequency import set_schema_sync_frequency
 from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
 from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
 
 TEMPORAL = "products.data_warehouse.backend.facade.api"
+SETTER = "products.warehouse_sources.backend.logic.sync_frequency"
 
 
 class TestSetSchemaSyncFrequency(BaseTest):
+    def _schema(
+        self, *, sync_type: str = "incremental", interval: timedelta = timedelta(hours=6)
+    ) -> ExternalDataSchema:
+        source = ExternalDataSource.objects.create(
+            team=self.team, source_type="Linear", status="Running", prefix="linear_"
+        )
+        return ExternalDataSchema.objects.create(
+            team=self.team,
+            source=source,
+            name="issues",
+            should_sync=True,
+            sync_type=sync_type,
+            sync_frequency_interval=interval,
+        )
+
     @parameterized.expand(
         [
             ("shorter_syncs_now", "incremental", timedelta(hours=1), True, True, timedelta(hours=1)),
@@ -41,7 +58,7 @@ class TestSetSchemaSyncFrequency(BaseTest):
             patch(f"{TEMPORAL}.sync_external_data_job_workflow") as update_schedule,
             patch(f"{TEMPORAL}.trigger_external_data_workflow") as sync_now,
         ):
-            changed = set_schema_sync_frequency(self.team.id, schema.id, interval)
+            changed = set_schema_sync_frequency(self.team.id, schema.id, interval, expected_interval=timedelta(hours=6))
 
         schema.refresh_from_db()
         assert changed is expected_changed
@@ -53,3 +70,95 @@ class TestSetSchemaSyncFrequency(BaseTest):
         else:
             update_schedule.assert_not_called()
         assert sync_now.called is expected_sync_now
+
+    @parameterized.expand(
+        [
+            # The caller read 6 hours, then someone set 5 minutes in the warehouse: the newer, faster value wins.
+            ("a_newer_frequency_wins", "incremental", timedelta(minutes=5), False),
+            ("a_full_refresh_table_keeps_its_frequency", "full_refresh", timedelta(hours=6), False),
+            ("an_unchanged_incremental_table_changes", "incremental", timedelta(hours=6), True),
+        ]
+    )
+    def test_rechecks_the_table_when_it_writes(self, _name, sync_type, current, expected_changed) -> None:
+        schema = self._schema(sync_type=sync_type, interval=current)
+
+        with patch(f"{TEMPORAL}.external_data_workflow_exists", return_value=False):
+            changed = set_schema_sync_frequency(
+                self.team.id, schema.id, timedelta(hours=1), expected_interval=timedelta(hours=6)
+            )
+
+        schema.refresh_from_db()
+        assert changed is expected_changed
+        assert schema.sync_frequency_interval == (timedelta(hours=1) if expected_changed else current)
+
+    def test_a_paused_source_type_keeps_its_frequency(self) -> None:
+        schema = self._schema()
+
+        with (
+            patch(f"{SETTER}.is_source_type_paused", return_value=True) as paused,
+            patch(f"{TEMPORAL}.sync_external_data_job_workflow") as update_schedule,
+        ):
+            changed = set_schema_sync_frequency(
+                self.team.id, schema.id, timedelta(hours=1), expected_interval=timedelta(hours=6)
+            )
+
+        schema.refresh_from_db()
+        assert changed is False
+        paused.assert_called_once_with(self.team.id, "Linear")
+        update_schedule.assert_not_called()
+        assert schema.sync_frequency_interval == timedelta(hours=6)
+
+    def test_a_failed_schedule_update_restores_the_frequency_so_a_retry_applies_it(self) -> None:
+        schema = self._schema()
+
+        with (
+            patch(f"{TEMPORAL}.external_data_workflow_exists", return_value=True),
+            patch(f"{TEMPORAL}.is_any_external_data_schema_paused", return_value=False),
+            patch(
+                f"{TEMPORAL}.sync_external_data_job_workflow", side_effect=[RuntimeError("Temporal is down"), None]
+            ) as update_schedule,
+            patch(f"{TEMPORAL}.trigger_external_data_workflow") as sync_now,
+        ):
+            with self.assertRaises(RuntimeError):
+                set_schema_sync_frequency(
+                    self.team.id, schema.id, timedelta(hours=1), expected_interval=timedelta(hours=6)
+                )
+            schema.refresh_from_db()
+            assert schema.sync_frequency_interval == timedelta(hours=6)
+            sync_now.assert_not_called()
+
+            changed = set_schema_sync_frequency(
+                self.team.id, schema.id, timedelta(hours=1), expected_interval=timedelta(hours=6)
+            )
+
+        schema.refresh_from_db()
+        assert changed is True
+        assert update_schedule.call_count == 2
+        sync_now.assert_called_once()
+        assert schema.sync_frequency_interval == timedelta(hours=1)
+
+
+class TestEditableSchemaIds(BaseTest):
+    @parameterized.expand(
+        [
+            ("editor_on_sources", True, False, True),
+            ("editor_on_one_specific_source", False, True, True),
+            # Editor on the tables but only a viewer of sources: the schema API refuses this member.
+            ("viewer_of_sources", False, False, False),
+        ]
+    )
+    def test_needs_editor_access_to_sources_as_well_as_the_table(
+        self, _name, resource_editor, specific_editor, expected_editable
+    ) -> None:
+        source = ExternalDataSource.objects.create(
+            team=self.team, source_type="Linear", status="Running", prefix="linear_"
+        )
+        schema = ExternalDataSchema.objects.create(team=self.team, source=source, name="issues", should_sync=True)
+        access = MagicMock()
+        access.check_access_level_for_resource.return_value = resource_editor
+        access.has_any_specific_access_for_resource.return_value = specific_editor
+        access.get_user_access_level.return_value = "editor"
+
+        editable = editable_schema_ids(self.team.id, [schema.id], access)
+
+        assert editable == ({schema.id} if expected_editable else frozenset())
