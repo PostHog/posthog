@@ -78,7 +78,7 @@ When the flag is off, offer to turn it back on with `feature-flag-enable`. When 
 Never offer this for a `disable-` flag, because turning one on hides its feature.
 Before you offer, check who it would reach with `feature-flags-user-blast-radius-create` on each condition. It works while the flag is off, but it ignores the rollout percentage, so multiply `affected` by the condition's percentage.
 Change nothing until the user confirms. Then call `feature-flag-unarchive` if the flag is archived.
-After an unarchive, read the flag again. When its conditions, variants or payloads differ from what the user saw, show the change and ask again.
+After an unarchive, read the flag again. When its conditions, variants or payloads differ from what the user saw, summarize the change and ask again. When `has_encrypted_payloads` is true, say whether the payload changed and link to the flag, without showing its values. When the payload reads `********* (encrypted)` and `version` rose by more than one, say you can't confirm the payload is unchanged, and ask again.
 Call `feature-flag-enable` with the `version` from your latest read.
 Once the flag is on, check the affected person again with the Step 2 tools.
 
