@@ -221,6 +221,13 @@ def _answering_server(answer: bytes, certificate: tuple[str, str]) -> Iterator[i
             id="cookies",
         ),
         pytest.param(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n"
+            + b"".join(b"Content-Type: application/json; p%d=%s\r\n" % (number, b"x" * 1000) for number in range(50))
+            + b"\r\n{}",
+            None,
+            id="repeated_content_types",
+        ),
+        pytest.param(
             b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n-ffffffffffffffffffffffffffffffff\r\n",
             JSONDocumentFetchError,
             id="chunk_length_out_of_range",
@@ -239,13 +246,14 @@ def test_a_hostile_answer_is_refused_or_read_without_side_effects(
             side_effect=lambda _url: contextlib.nullcontext(session),
         ):
             with pytest.raises(error) if error else contextlib.nullcontext():
-                fetch_json_document(
+                _, response = fetch_json_document(
                     f"https://127.0.0.1:{port}/document.json",
                     what="The document",
                     max_size=1_000,
                     timeout_seconds=FETCH_TIMEOUT_SECONDS,
                     user_agent="test",
                 )
+                assert len(response.headers.get("Content-Type", "")) < 1100
 
     assert not session.cookies
 
