@@ -1608,10 +1608,13 @@ def hidden_board_ids(team_id: int, access: contracts.BoardListAccess) -> list[st
 
 
 def list_boards(
-    team_id: int, page: PageRequest, access: contracts.BoardListAccess | None
+    team_id: int,
+    page: PageRequest,
+    access: contracts.BoardListAccess | None,
+    query: contracts.BoardListQuery,
 ) -> Page[contracts.BoardSummary]:
-    """List a team's live boards the viewer may see, the most recently saved first. `None` access lists them all."""
-    return v2_boards.list_boards(team_id, page, access)
+    """List a team's live boards the viewer may see, filtered and ordered by `query`. `None` access lists them all."""
+    return v2_boards.list_boards(team_id, page, access, query)
 
 
 def get_board(team_id: int, uid: str) -> contracts.BoardDetail:
