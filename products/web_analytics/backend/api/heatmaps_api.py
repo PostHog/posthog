@@ -80,7 +80,11 @@ from products.web_analytics.backend.api.heatmaps_utils import (
     capture_image_within_limits,
     heatmaps_flag_enabled,
 )
-from products.web_analytics.backend.capture_settings import effective_capture_settings
+from products.web_analytics.backend.capture_settings import (
+    effective_capture_settings,
+    is_capture_all_urls_entitled,
+    is_free_plan_capture_url,
+)
 from products.web_analytics.backend.heatmap_history import (
     HEATMAP_HISTORY_MANUAL_COOLDOWN,
     HEATMAP_HISTORY_RETENTION,
@@ -931,9 +935,11 @@ class HeatmapViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             windows.append(
                 capture_window_predicate(started, first_saved_at, unconfigured.capture_mode, unconfigured.url_allowlist)
             )
+        entitled = is_capture_all_urls_entitled(self.team)
         for version in versions.order_by("effective_from"):
+            patterns = version.patterns if entitled else [p for p in version.patterns if is_free_plan_capture_url(p)]
             windows.append(
-                capture_window_predicate(version.effective_from, version.effective_to, version.mode, version.patterns)
+                capture_window_predicate(version.effective_from, version.effective_to, version.mode, patterns)
             )
         or_terms: list[ast.Expr] = [
             parse_expr("timestamp < {started}", {"started": Constant(value=started)}),

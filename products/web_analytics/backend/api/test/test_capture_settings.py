@@ -104,6 +104,14 @@ class TestCaptureSettings(APIBaseTest):
         )
         assert (
             self.client.patch(
+                self._url(),
+                {"capture_mode": "url_allowlist", "url_allowlist": ["https://example.com/docs/*"]},
+                format="json",
+            ).status_code
+            == 400
+        )
+        assert (
+            self.client.patch(
                 self._url(), {"capture_mode": "url_allowlist", "url_allowlist": four[:3]}, format="json"
             ).status_code
             == 200
@@ -115,6 +123,27 @@ class TestCaptureSettings(APIBaseTest):
         response = self.client.patch(self._url(), {"capture_mode": "all", "url_allowlist": []}, format="json")
         assert response.status_code == 200
         assert response.json()["capture_mode"] == "all"
+        response = self.client.patch(
+            self._url(),
+            {"capture_mode": "url_allowlist", "url_allowlist": ["https://example.com/docs/*"]},
+            format="json",
+        )
+        assert response.status_code == 200
+
+    def test_downgraded_org_stops_capturing_its_saved_wildcards(self) -> None:
+        self.organization.has_active_subscription = True
+        self.organization.save()
+        saved = ["https://example.com/*", "https://example.com/docs/*", "https://example.com/a"]
+        assert (
+            self.client.patch(
+                self._url(), {"capture_mode": "url_allowlist", "url_allowlist": saved}, format="json"
+            ).status_code
+            == 200
+        )
+
+        self.organization.has_active_subscription = False
+        self.organization.save()
+        assert self.client.get(self._url()).json()["url_allowlist"] == ["https://example.com/a"]
 
     @parameterized.expand([("no_config_row", False), ("screenshot_setup_row", True)])
     def test_free_org_get_suggests_oldest_saved_heatmaps(self, _name: str, screenshot_setup: bool) -> None:
