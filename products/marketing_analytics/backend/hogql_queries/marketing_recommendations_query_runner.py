@@ -1108,7 +1108,12 @@ class MarketingAnalyticsRecommendationsQueryRunner(
 
     def _auto_applied_types(self, source: MarketingAnalyticsRecommendationsSource) -> tuple[str, ...]:
         table = source.recommendationSubscriptionTable
-        if not table or not self._readable(table):
+        if (
+            not table
+            or not self._readable(table)
+            or not self._has_field(table, "recommendation_subscription_type")
+            or not self._has_field(table, "recommendation_subscription_status")
+        ):
             return ()
         rows = self._select(
             """

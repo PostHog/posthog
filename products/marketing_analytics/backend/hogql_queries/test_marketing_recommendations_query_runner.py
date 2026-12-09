@@ -756,7 +756,29 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
             sourceType="GoogleAds", campaignTable=tables["campaign"], campaignStatsTable=tables["campaign_stats"]
         )
 
-    def test_auto_apply_reads_enabled_recommendation_subscriptions(self) -> None:
+    @parameterized.expand(
+        [
+            (
+                "enabled_subscriptions",
+                ["recommendation_subscription_type", "recommendation_subscription_status"],
+                # A type the account turned off stays listed as paused.
+                "USE_BROAD_MATCH_KEYWORD,ENABLED\nCAMPAIGN_BUDGET,ENABLED\nKEYWORD,PAUSED\n",
+                [
+                    "Google Ads applies 2 recommendation types without review: "
+                    "raise your budgets and use broad match keywords"
+                ],
+            ),
+            (
+                "table_without_the_status_column",
+                ["recommendation_subscription_type", "resource_name"],
+                "USE_BROAD_MATCH_KEYWORD,customers/1/recommendationSubscriptions/1\n",
+                [],
+            ),
+        ]
+    )
+    def test_auto_apply_reads_enabled_recommendation_subscriptions(
+        self, _name: str, columns: list[str], rows: str, expected: list[str]
+    ) -> None:
         campaigns = self._table(
             "campaign",
             CAMPAIGN_COLUMNS,
@@ -772,18 +794,10 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
             },
             "campaign_id,segments_date,metrics_cost_micros,metrics_conversions\n1,2026-01-15,1000000000,10\n",
         )
-        subscription_columns = {
-            "recommendation_subscription_type": "String",
-            "recommendation_subscription_status": "String",
-        }
         subscriptions = self._table(
             "recommendation_subscription",
-            subscription_columns,
-            ",".join(subscription_columns) + "\n"
-            "USE_BROAD_MATCH_KEYWORD,ENABLED\n"
-            "CAMPAIGN_BUDGET,ENABLED\n"
-            # A type the account turned off stays listed as paused.
-            "KEYWORD,PAUSED\n",
+            dict.fromkeys(columns, "String"),
+            ",".join(columns) + "\n" + rows,
         )
 
         response = MarketingAnalyticsRecommendationsQueryRunner(
@@ -802,9 +816,7 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
             user=self.user,
         ).calculate()
 
-        assert [rec.reason.split(". ")[0] for rec in response.results if rec.rule == "auto_apply"] == [
-            "Google Ads applies 2 recommendation types without review: raise your budgets and use broad match keywords"
-        ]
+        assert [rec.reason.split(". ")[0] for rec in response.results if rec.rule == "auto_apply"] == expected
 
     @parameterized.expand([("under_the_row_limit", ROW_LIMIT, 2), ("at_the_row_limit", 1, 1)])
     def test_ad_copy_reads_enabled_search_ad_groups_with_their_ads_and_spend(
