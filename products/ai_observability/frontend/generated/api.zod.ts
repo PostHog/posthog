@@ -2826,7 +2826,7 @@ export const llmAnalyticsClusteringJobsCreateBodyNameMax = 100
 
 export const LlmAnalyticsClusteringJobsCreateBody = /* @__PURE__ */ zod.object({
     name: zod.string().max(llmAnalyticsClusteringJobsCreateBodyNameMax),
-    analysis_level: zod.enum(['trace', 'generation']).describe('\* `trace` - trace\n\* `generation` - generation'),
+    analysis_level: zod.enum(['trace', 'generation']),
     event_filters: zod
         .array(zod.record(zod.string(), zod.unknown()))
         .optional()
@@ -2841,7 +2841,7 @@ export const llmAnalyticsClusteringJobsUpdateBodyNameMax = 100
 
 export const LlmAnalyticsClusteringJobsUpdateBody = /* @__PURE__ */ zod.object({
     name: zod.string().max(llmAnalyticsClusteringJobsUpdateBodyNameMax),
-    analysis_level: zod.enum(['trace', 'generation']).describe('\* `trace` - trace\n\* `generation` - generation'),
+    analysis_level: zod.enum(['trace', 'generation']),
     event_filters: zod
         .array(zod.record(zod.string(), zod.unknown()))
         .optional()
@@ -2856,10 +2856,7 @@ export const llmAnalyticsClusteringJobsPartialUpdateBodyNameMax = 100
 
 export const LlmAnalyticsClusteringJobsPartialUpdateBody = /* @__PURE__ */ zod.object({
     name: zod.string().max(llmAnalyticsClusteringJobsPartialUpdateBodyNameMax).optional(),
-    analysis_level: zod
-        .enum(['trace', 'generation'])
-        .optional()
-        .describe('\* `trace` - trace\n\* `generation` - generation'),
+    analysis_level: zod.enum(['trace', 'generation']).optional(),
     event_filters: zod
         .array(zod.record(zod.string(), zod.unknown()))
         .optional()

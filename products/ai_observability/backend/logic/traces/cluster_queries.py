@@ -15,7 +15,7 @@ from posthog.models import Team, User
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 
-from ..clustering.constants import TRACE_CLUSTERS_EVENT, TRACE_LOOKBACK_DAYS
+from ..clustering.constants import TRACE_CLUSTERS_EVENT, TRACE_LOOKBACK_DAYS, TRACE_TREND_DAY_EVENT
 
 CLUSTER_RUNS_LIMIT = 100
 # Runs pick items by when their summary was embedded, so a run can list a trace long after the trace started.
@@ -45,6 +45,7 @@ class ClusterRunRow:
     job_id: str | None
     job_name: str | None
     clusters: str | None
+    event: str = TRACE_CLUSTERS_EVENT
 
 
 def _property(name: str) -> ast.Field:
@@ -54,9 +55,9 @@ def _property(name: str) -> ast.Field:
 def _runs_query(trace_id: str, window: ClusterRunWindow) -> ast.SelectQuery:
     conditions: list[ast.Expr] = [
         ast.CompareOperation(
-            op=ast.CompareOperationOp.Eq,
+            op=ast.CompareOperationOp.In,
             left=ast.Field(chain=["event"]),
-            right=ast.Constant(value=TRACE_CLUSTERS_EVENT),
+            right=ast.Constant(value=[TRACE_CLUSTERS_EVENT, TRACE_TREND_DAY_EVENT]),
         ),
         ast.CompareOperation(
             op=ast.CompareOperationOp.GtEq, left=ast.Field(chain=["timestamp"]), right=ast.Constant(value=window.start)
@@ -82,6 +83,7 @@ def _runs_query(trace_id: str, window: ClusterRunWindow) -> ast.SelectQuery:
             _property("$ai_clustering_job_id"),
             _property("$ai_clustering_job_name"),
             _property("$ai_clusters"),
+            ast.Field(chain=["event"]),
         ],
         select_from=ast.JoinExpr(table=ast.Field(chain=["events"])),
         where=ast.And(exprs=conditions),
@@ -96,7 +98,7 @@ def _raw(value: Any) -> str | None:
 
 
 def _run_row(values: Sequence[Any]) -> ClusterRunRow:
-    uuid, timestamp, run_id, job_id, job_name, clusters = values
+    uuid, timestamp, run_id, job_id, job_name, clusters, event = values
     return ClusterRunRow(
         uuid=str(uuid),
         timestamp=timestamp,
@@ -104,6 +106,7 @@ def _run_row(values: Sequence[Any]) -> ClusterRunRow:
         job_id=_raw(job_id),
         job_name=_raw(job_name),
         clusters=_raw(clusters),
+        event=event,
     )
 
 

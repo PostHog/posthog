@@ -5,7 +5,7 @@ from typing import Self
 
 from posthog.dataclasses import frozen
 
-from ..clustering.constants import NOISE_CLUSTER_ID
+from ..clustering.constants import NOISE_CLUSTER_ID, TRACE_TREND_DAY_EVENT
 from ..clustering.runs import is_manual_run
 from .cluster_queries import ClusterRunRow
 from .trace_queries import read_text
@@ -71,14 +71,14 @@ class ClusterMemberships:
 
     @classmethod
     def of(cls, trace_id: str, runs: Sequence[ClusterRunRow]) -> Self:
-        # Scheduled jobs rerun daily over overlapping windows, so each job keeps only its newest run that lists the trace.
-        # A manual run can reuse a job's id with its own parameters, so it must not displace the job's scheduled run.
-        newest_by_job: dict[str, TraceCluster] = {}
+        # Rolling runs overlap. Keep the latest for each job alongside its independent daily membership.
+        newest_by_job: dict[tuple[str | None, str | None], TraceCluster] = {}
         for run in runs:
-            if is_manual_run(run.run_id, run.job_id):
+            daily = run.event == TRACE_TREND_DAY_EVENT
+            if not daily and is_manual_run(run.run_id, run.job_id):
                 continue
             for membership in _memberships(trace_id, run):
-                job = membership.job_id or ""
+                job = (membership.job_id, membership.run_id if daily else None)
                 current = newest_by_job.get(job)
                 if current is None or membership.run_at > current.run_at:
                     newest_by_job[job] = membership

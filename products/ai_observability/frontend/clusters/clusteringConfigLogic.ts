@@ -117,7 +117,13 @@ export const clusteringConfigLogic = kea<clusteringConfigLogicType>([
 
     loaders(({ values }) => ({
         config: [
-            { enabled: false, event_filters: [], created_at: '', updated_at: '' } as ClusteringConfig,
+            {
+                enabled: false,
+                trends_enabled: false,
+                event_filters: [],
+                created_at: '',
+                updated_at: '',
+            } as ClusteringConfig,
             {
                 loadConfig: async () => {
                     return await llmAnalyticsClusteringConfigList(String(values.currentTeamIdStrict))

@@ -1,14 +1,132 @@
 """Tests for data access layer in trace clustering."""
 
-from datetime import UTC, datetime
+import json
+from datetime import UTC, datetime, timedelta
+from uuid import uuid4
 
 import pytest
+from posthog.test.base import BaseTest, ClickhouseTestMixin, _create_event
 from unittest.mock import MagicMock, patch
 
+from parameterized import parameterized
+
+from posthog.clickhouse.client import sync_execute
+from posthog.models.event.util import events_only_in_active_schema
+from posthog.temporal.ai_observability.trace_clustering import constants
 from posthog.temporal.ai_observability.trace_clustering.data import (
+    fetch_daily_trend_sample,
     fetch_item_embeddings_for_clustering,
     fetch_item_summaries,
 )
+from posthog.temporal.ai_observability.trace_clustering.models import AnalysisLevel
+
+
+class TestDailyTrendSample(ClickhouseTestMixin, BaseTest):
+    @parameterized.expand([("generation",), ("trace",)])
+    @events_only_in_active_schema()
+    def test_samples_only_job_members_from_the_requested_day(self, level: AnalysisLevel) -> None:
+        start = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=2)
+        end = start + timedelta(days=1)
+        cutoff = end + timedelta(hours=6)
+        match, other_scope, other_day, late, no_embedding = [str(uuid4()) for _ in range(5)]
+        job = str(uuid4())
+        is_generation = level == "generation"
+        if not is_generation:
+            match = f"order::{match}"
+        for item_id in [match, other_scope, other_day, late, no_embedding]:
+            started = start - timedelta(hours=1) if item_id == other_day else start + timedelta(hours=1)
+            _create_event(
+                team=self.team,
+                event="$ai_generation" if is_generation else "$ai_span",
+                event_uuid=item_id if is_generation else str(uuid4()),
+                distinct_id="test",
+                timestamp=started,
+                properties={"$ai_trace_id": item_id},
+            )
+        if not is_generation:
+            resumed = start + timedelta(hours=2)
+            _create_event(
+                team=self.team,
+                event="$ai_generation",
+                distinct_id="test",
+                timestamp=resumed,
+                properties={"$ai_trace_id": other_day},
+            )
+            _create_event(
+                team=self.team,
+                event="$ai_trace_summary",
+                distinct_id="test",
+                timestamp=end,
+                properties={
+                    "$ai_trace_id": other_day,
+                    "$ai_clustering_job_id": job,
+                    "trace_timestamp": resumed.isoformat(),
+                },
+            )
+        sync_execute(
+            """INSERT INTO writable_posthog_document_embeddings_text_embedding_3_large_3072
+               (team_id, product, document_type, document_id, metadata, timestamp, inserted_at, embedding) VALUES""",
+            [
+                (
+                    self.team.id,
+                    constants.LLMA_TRACE_PRODUCT,
+                    constants.LLMA_GENERATION_DOCUMENT_TYPE if is_generation else constants.LLMA_TRACE_DOCUMENT_TYPE,
+                    f"{item_id}::{job}::{scope}",
+                    json.dumps({"job_id": job, "job_scope": scope, "batch_run_id": "batch"}),
+                    end,
+                    cutoff if item_id == late else end,
+                    [1.0] * 3072,
+                )
+                for item_id, scope in [
+                    (match, "selected"),
+                    (other_scope, "other"),
+                    (other_day, "selected"),
+                    (late, "selected"),
+                ]
+            ],
+            settings={"insert_distributed_sync": 1},
+        )
+        sample = fetch_daily_trend_sample(self.team, job, "selected", start, end, cutoff, 10, level)
+        assert [(item.id, item.trace_id, item.batch_run_id) for item in sample] == [(match, match, "batch")]
+        assert datetime.fromisoformat(sample[0].timestamp) == start + timedelta(hours=1)
+        assert len(sample[0].embedding) == 3072
+
+    def test_daily_labels_use_the_selected_summary_for_each_member(self) -> None:
+        start = (datetime.now(UTC) - timedelta(days=2)).replace(microsecond=0)
+        for offset, (item, job, batch, title) in enumerate(
+            [
+                ("paired", "a", "selected", "selected title"),
+                ("paired", "a", "other", "wrong batch"),
+                ("paired", "b", "selected", "wrong job"),
+                ("unpaired", "a", "old", "superseded"),
+                ("unpaired", "a", "new", "latest from this job"),
+                ("unpaired", "b", "new", "another job"),
+            ]
+        ):
+            _create_event(
+                team=self.team,
+                event="$ai_trace_summary",
+                distinct_id="test",
+                timestamp=start + timedelta(minutes=offset),
+                properties={
+                    "$ai_trace_id": item,
+                    "$ai_clustering_job_id": job,
+                    "$ai_batch_run_id": batch,
+                    "$ai_summary_title": title,
+                },
+            )
+        summaries = fetch_item_summaries(
+            self.team,
+            ["paired", "unpaired"],
+            {"paired": "selected"},
+            start,
+            start + timedelta(days=1),
+            daily_job_id="a",
+        )
+        assert {item: summary["title"] for item, summary in summaries.items()} == {
+            "paired": "selected title",
+            "unpaired": "latest from this job",
+        }
 
 
 @pytest.fixture

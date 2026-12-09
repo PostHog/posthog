@@ -29,7 +29,8 @@ export async function loadClusterItemMetrics(
     clusters: Cluster[],
     windowStart: string,
     windowEnd: string,
-    level: ClusteringLevel = 'trace'
+    level: ClusteringLevel = 'trace',
+    summaryCutoff?: string
 ): Promise<Record<string, ItemMetrics>> {
     // Collect all item IDs from all clusters
     const allItemIds: string[] = []
@@ -77,7 +78,7 @@ export async function loadClusterItemMetrics(
                 FROM events
                 WHERE event IN ('$ai_generation', '$ai_embedding', '$ai_span')
                     AND timestamp >= parseDateTimeBestEffort(${windowStart})
-                    AND timestamp <= parseDateTimeBestEffort(${windowEnd})
+                    AND timestamp ${hogql.raw(summaryCutoff ? '<' : '<=')} parseDateTimeBestEffort(${summaryCutoff ?? windowEnd})
                     AND properties.$ai_trace_id IN ${allItemIds}
                 GROUP BY item_id
                 LIMIT ${allItemIds.length}

@@ -446,6 +446,7 @@ class TestComputeActivityCapacityBackoff:
     breathing room instead of more queries. A regression here would restore the immediate-retry load spiral.
     """
 
+    @pytest.mark.parametrize("pilot", [False, True], ids=["rolling", "cluster-trends"])
     @pytest.mark.parametrize("capacity_error", [ClickHouseAtCapacity, ConcurrencyLimitExceeded])
     @pytest.mark.parametrize(
         "attempt, seconds_to_deadline, reportable",
@@ -457,8 +458,12 @@ class TestComputeActivityCapacityBackoff:
     )
     @pytest.mark.asyncio
     async def test_query_capacity_errors_back_off_and_report_only_the_last_attempt(
-        self, capacity_error: type[Exception], attempt: int, seconds_to_deadline: float, reportable: bool
+        self, pilot: bool, capacity_error: type[Exception], attempt: int, seconds_to_deadline: float, reportable: bool
     ):
+        from posthog.temporal.ai_observability.trace_clustering.activities import run_cluster_trend_day_activity
+
+        from products.ai_observability.backend.facade.clustering_runtime import TrendTarget
+
         inputs = ClusteringActivityInputs(
             team_id=1,
             window_start="2025-01-01T00:00:00Z",
@@ -477,12 +482,19 @@ class TestComputeActivityCapacityBackoff:
         with (
             time_machine.travel(now, tick=False),
             patch(
-                "posthog.temporal.ai_observability.trace_clustering.activities._perform_clustering_compute",
+                "posthog.temporal.ai_observability.trace_clustering.activities."
+                + ("_process_cluster_trend_day" if pilot else "_perform_clustering_compute"),
                 side_effect=capacity_error(),
             ),
         ):
             with pytest.raises(ApplicationError) as exc_info:
-                await env.run(perform_clustering_compute_activity, inputs)
+                if pilot:
+                    target = TrendTarget(
+                        team_id=1, job_id="test", day="2026-01-01", event_filters=[], analysis_level="generation"
+                    )
+                    await env.run(run_cluster_trend_day_activity, target)
+                else:
+                    await env.run(perform_clustering_compute_activity, inputs)
 
         err = exc_info.value
         assert err.type == capacity_error.__name__

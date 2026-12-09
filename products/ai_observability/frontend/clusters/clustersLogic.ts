@@ -43,6 +43,7 @@ import {
     ClusteringRunOption,
     ClusteringTarget,
     TraceSummary,
+    getDailyClusterSummary,
     getLevelFromRunId,
     getTimestampBoundsFromRunId,
     parseClusterMetrics,
@@ -380,6 +381,7 @@ export const clustersLogic = kea<clustersLogicType>([
             {} as Record<string, TraceSummary>,
             {
                 setTraceSummaries: (state, { summaries }) => ({ ...state, ...summaries }),
+                loadClusteringRunSuccess: () => ({}),
             },
         ],
         traceSummariesLoading: [
@@ -465,6 +467,7 @@ export const clustersLogic = kea<clustersLogicType>([
                         level: run.level || values.clusteringLevel,
                         windowStart: run.windowStart,
                         windowEnd: run.windowEnd,
+                        summaryCutoff: run.dailySummary?.cutoff,
                         propertyFilters: values.propertyFilters || [],
                         filterTestAccounts: values.shouldFilterTestAccounts,
                         scene: AI_OBSERVABILITY_CLUSTERS_SCENE_TAG,
@@ -497,7 +500,7 @@ export const clustersLogic = kea<clustersLogicType>([
                             WHERE event = ${eventName}
                                 AND timestamp >= now() - INTERVAL ${hogql.raw(String(CLUSTERING_RUNS_LOOKBACK_DAYS))} DAY
                             ORDER BY timestamp DESC
-                            LIMIT ${MAX_CLUSTERING_RUNS}
+                            LIMIT ${MAX_CLUSTERING_RUNS} BY job_id
                         `,
                         { productKey: 'llm_analytics', scene: 'AIObservabilityClusters' },
                         {
@@ -511,6 +514,7 @@ export const clustersLogic = kea<clustersLogicType>([
                     return (response?.results || []).map((row: string[]) => ({
                         runId: row[0],
                         windowEnd: row[1],
+                        timestamp: row[2],
                         label: dayjs(row[2]).format('MMM D, YYYY h:mm A'),
                         jobId: row[3] || null,
                         jobName: row[4] || null,
@@ -541,9 +545,12 @@ export const clustersLogic = kea<clustersLogicType>([
                                 properties.$ai_clusters as clusters,
                                 timestamp,
                                 properties.$ai_clustering_params as clustering_params,
-                                properties.$ai_clustering_level as clustering_level
+                                properties.$ai_clustering_level as clustering_level,
+                                properties.$ai_summary_cutoff as summary_cutoff,
+                                event,
+                                properties.$ai_summary_batch_run_ids as summary_batches
                             FROM events
-                            WHERE event = ${eventName}
+                            WHERE event IN (${eventName}, ${`$ai_${level}_trend_day`})
                                 AND timestamp >= ${dayStart}
                                 AND timestamp <= ${dayEnd}
                                 AND properties.$ai_clustering_run_id = ${runId}
@@ -598,6 +605,13 @@ export const clustersLogic = kea<clustersLogicType>([
                         runId: row[0] as string,
                         windowStart: row[1] as string,
                         windowEnd: row[2] as string,
+                        dailySummary: getDailyClusterSummary(
+                            runId,
+                            row[9] as string,
+                            row[2] as string,
+                            row[8] as string | undefined,
+                            row[10] as string | undefined
+                        ),
                         totalItemsAnalyzed: row[3] as number,
                         clusters: clustersData,
                         timestamp: row[5] as string,
@@ -850,7 +864,13 @@ export const clustersLogic = kea<clustersLogicType>([
             actions.setClusterMetricsLoading(true)
 
             try {
-                const metrics = await loadClusterItemMetrics(run.clusters, run.windowStart, run.windowEnd, level)
+                const metrics = await loadClusterItemMetrics(
+                    run.clusters,
+                    run.windowStart,
+                    run.windowEnd,
+                    level,
+                    run.dailySummary?.cutoff
+                )
                 breakpoint()
                 if (values.currentRun?.runId !== run.runId) {
                     return
@@ -891,7 +911,8 @@ export const clustersLogic = kea<clustersLogicType>([
                     run.windowStart,
                     run.windowEnd,
                     level,
-                    values.detectorEvaluationIds
+                    values.detectorEvaluationIds,
+                    run.dailySummary
                 )
                 breakpoint()
                 if (values.currentRun?.runId !== run.runId) {
@@ -980,9 +1001,12 @@ export const clustersLogic = kea<clustersLogicType>([
                             run.windowStart,
                             run.windowEnd,
                             values.clusteringLevel,
-                            values.detectorEvaluationIds
+                            values.detectorEvaluationIds,
+                            run.dailySummary
                         )
-                        actions.setTraceSummaries(summaries)
+                        if (values.currentRun?.runId === run.runId) {
+                            actions.setTraceSummaries(summaries)
+                        }
                     } catch (error) {
                         console.error('Failed to load trace summaries:', error)
                     } finally {
@@ -1076,9 +1100,11 @@ export const clustersLogic = kea<clustersLogicType>([
     }),
 
     urlToAction(({ actions, values }) => ({
-        [urls.aiObservabilityClusters()]: () => {
-            if (values.clusteringLevel === 'evaluation') {
-                actions.syncClusteringLevelFromRun('trace')
+        [urls.aiObservabilityClusters()]: (_, query) => {
+            const level =
+                query.clusterLevel === 'generation' || query.clusterLevel === 'trace' ? query.clusterLevel : undefined
+            if ((level && level !== values.clusteringLevel) || values.clusteringLevel === 'evaluation') {
+                actions.syncClusteringLevelFromRun(level ?? 'trace')
                 actions.loadClusteringRun(null)
                 actions.loadClusteringRuns()
             }
@@ -1101,7 +1127,18 @@ export const clustersLogic = kea<clustersLogicType>([
     })),
 
     trackedActionToUrl(({ values }) => ({
-        setClusteringLevel: () => [urls.aiObservabilityClusters(), router.values.searchParams],
+        setClusteringLevel: ({ level }) => [
+            urls.aiObservabilityClusters(),
+            {
+                ...router.values.searchParams,
+                clusterLevel: level,
+                clusterJob: undefined,
+                clusterDate: undefined,
+                clusterView: undefined,
+                clusterGroup: undefined,
+                compareDate: undefined,
+            },
+        ],
         setSelectedRunId: () => {
             // Preserve any search params already on the URL — `setPropertyFilters` (in the
             // shared logic) writes `?filters=...` and `?filter_test_accounts=...`, and the

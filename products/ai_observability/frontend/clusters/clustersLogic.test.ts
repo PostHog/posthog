@@ -58,7 +58,7 @@ describe('cluster level navigation', () => {
             logic.actions.setClusteringLevel('generation')
 
             expect(drawer.values.openRef).toBeNull()
-            expect(router.values.searchParams).toEqual({ order: '-size' })
+            expect(router.values.searchParams).toEqual({ order: '-size', clusterLevel: 'generation' })
             await expectLogic(logic).toFinishAllListeners()
         } finally {
             drawer.unmount()
@@ -205,7 +205,7 @@ describe('clustersLogic', () => {
                 })
             })
 
-            it('merges new summaries with existing', async () => {
+            it('merges summaries within a run and clears them when loading another run', async () => {
                 const summary1 = {
                     'trace-1': {
                         traceId: 'trace-1',
@@ -234,6 +234,15 @@ describe('clustersLogic', () => {
                 }).toMatchValues({
                     traceSummaries: { ...summary1, ...summary2 },
                 })
+                logic.actions.loadClusteringRunSuccess({
+                    runId: 'other-run',
+                    timestamp: '2026-02-02',
+                    windowStart: '2026-02-01',
+                    windowEnd: '2026-02-02',
+                    totalItemsAnalyzed: 0,
+                    clusters: [],
+                })
+                expect(logic.values.traceSummaries).toEqual({})
             })
         })
 

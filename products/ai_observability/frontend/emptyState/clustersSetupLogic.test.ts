@@ -16,6 +16,7 @@ jest.mock('../generated/api', () => ({ llmAnalyticsClusteringConfigList: jest.fn
 const mockConfig = jest.mocked(llmAnalyticsClusteringConfigList)
 const config = (enabled: boolean): ClusteringConfigApi => ({
     enabled,
+    trends_enabled: false,
     event_filters: [],
     created_at: '',
     updated_at: '',
@@ -68,25 +69,28 @@ describe('clustersSetupLogic', () => {
         expect(setupStatus.values.status).toBe('waiting-for-data')
     })
 
-    it('automatically leaves the waiting state when the first run appears', async () => {
-        jest.useFakeTimers()
-        querySpy.mockResolvedValue({ results: [] })
-        mockConfig.mockResolvedValue(config(true))
-        const logic = clustersSetupLogic()
-        logic.mount()
-        try {
-            await jest.advanceTimersByTimeAsync(0)
-            const setupStatus = productSetupStatusLogic({ productKey: ProductKey.LLM_CLUSTERS })
-            expect(setupStatus.values.status).toBe('waiting-for-data')
+    it.each(['$ai_trace_trend_day', '$ai_generation_trend_day'])(
+        'leaves the waiting state when the first run is %s',
+        async (event) => {
+            jest.useFakeTimers()
+            querySpy.mockResolvedValue({ results: [] })
+            mockConfig.mockResolvedValue(config(true))
+            const logic = clustersSetupLogic()
+            logic.mount()
+            try {
+                await jest.advanceTimersByTimeAsync(0)
+                const setupStatus = productSetupStatusLogic({ productKey: ProductKey.LLM_CLUSTERS })
+                expect(setupStatus.values.status).toBe('waiting-for-data')
 
-            querySpy.mockResolvedValue({ results: [[1]] })
-            await jest.advanceTimersByTimeAsync(30000)
-            expect(setupStatus.values.status).toBe('has-data')
-        } finally {
-            logic.unmount()
-            jest.useRealTimers()
+                querySpy.mockImplementation(async (sql) => ({ results: String(sql).includes(event) ? [[1]] : [] }))
+                await jest.advanceTimersByTimeAsync(30000)
+                expect(setupStatus.values.status).toBe('has-data')
+            } finally {
+                logic.unmount()
+                jest.useRealTimers()
+            }
         }
-    })
+    )
 
     it.each([
         [false, 'needs-setup'],

@@ -69,6 +69,13 @@ describe('loadFilterMatchedItemIds', () => {
         expect(query).not.toContain('$ai_generation_id')
     })
 
+    it('includes errors after midnight and excludes events at the cutoff on a daily trace run', async () => {
+        await callLoader({ summaryCutoff: '2026-09-02T06:00:00Z' })
+        const [query] = mockApi.queryHogQL.mock.calls[0]
+        expect(query).toContain("timestamp < parseDateTimeBestEffort('2026-09-02T06:00:00Z')")
+        expect(query).not.toContain('INTERVAL 7 DAY')
+    })
+
     it('passes property filters and the test-account toggle to the {filters} placeholder', async () => {
         await callLoader({ filterTestAccounts: true })
 

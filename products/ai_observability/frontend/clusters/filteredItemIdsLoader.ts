@@ -12,6 +12,7 @@ export interface FilterMatchedItemIdsParams {
     level: ClusteringLevel
     windowStart: string
     windowEnd: string
+    summaryCutoff?: string
     propertyFilters: AnyPropertyFilter[]
     filterTestAccounts: boolean
     scene: string
@@ -21,15 +22,15 @@ export interface FilterMatchedItemIdsParams {
  * A trace matches when any of its events matches. Clustering stores generation items as
  * `$ai_generation` event UUIDs, so they match on `uuid`, the same as cluster metrics.
  *
- * The run window bounds when the embeddings were written, and a trace's events come before its
- * embedding, so the lower bound starts 7 days before the window start. Seven days also covers
- * most manual summarization runs over an older window.
+ * Daily traces start in the selected day and may have events through the grace period.
+ * Rolling runs use the embedding window and look back seven days for earlier trace events.
  */
 function buildFilterQuery(
     level: ClusteringLevel,
     ids: string[],
     windowStart: string,
-    windowEnd: string
+    windowEnd: string,
+    summaryCutoff?: string
 ): HogQLQueryString {
     if (level === 'generation') {
         return hogql`
@@ -47,8 +48,8 @@ function buildFilterQuery(
         SELECT DISTINCT properties.$ai_trace_id AS item_id
         FROM events
         WHERE event IN ${TRACE_MEMBER_EVENTS}
-            AND timestamp >= parseDateTimeBestEffort(${windowStart}) - INTERVAL 7 DAY
-            AND timestamp <= parseDateTimeBestEffort(${windowEnd})
+            AND timestamp >= parseDateTimeBestEffort(${windowStart}) ${hogql.raw(summaryCutoff ? '' : '- INTERVAL 7 DAY')}
+            AND timestamp ${hogql.raw(summaryCutoff ? '<' : '<=')} parseDateTimeBestEffort(${summaryCutoff ?? windowEnd})
             AND properties.$ai_trace_id IN ${ids}
             AND {filters}
         LIMIT ${ids.length}
@@ -75,6 +76,7 @@ export async function loadFilterMatchedItemIds({
     level,
     windowStart,
     windowEnd,
+    summaryCutoff,
     propertyFilters,
     filterTestAccounts,
     scene,
@@ -106,7 +108,7 @@ export async function loadFilterMatchedItemIds({
     }
 
     const response = await api.queryHogQL(
-        buildFilterQuery(level, safeIds, windowStart, windowEnd),
+        buildFilterQuery(level, safeIds, windowStart, windowEnd, summaryCutoff),
         { productKey: 'llm_analytics', scene },
         {
             queryParams: {

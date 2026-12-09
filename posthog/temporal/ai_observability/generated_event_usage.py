@@ -1,6 +1,7 @@
 import json
 import uuid
 import hashlib
+from datetime import datetime
 from typing import Any
 
 from django.utils import timezone
@@ -26,6 +27,8 @@ def create_generated_ai_event(
     team: Team,
     distinct_id: str,
     properties: dict[str, Any],
+    timestamp: datetime | None = None,
+    require_delivery: bool = False,
 ) -> None:
     """Write an AI event that PostHog generates in the team's project, and report its usage after Kafka acknowledges it.
 
@@ -33,7 +36,7 @@ def create_generated_ai_event(
     usage record for every other AI event. The nightly report counts them as AI events, so they
     need their own record here.
     """
-    timestamp = timezone.now()
+    timestamp = timestamp or timezone.now()
     try:
         create_event(
             event_uuid=event_uuid,
@@ -45,6 +48,8 @@ def create_generated_ai_event(
             delivery_timeout_seconds=EVENT_DELIVERY_TIMEOUT_SECONDS,
         )
     except (KafkaException, TimeoutError):
+        if require_delivery:
+            raise
         # Usage counts only the events that Kafka acknowledged, as ingestion does. The error does not
         # fail the activity, because a retry repeats the work that produced the event.
         logger.warning("generated_ai_event_not_delivered", ai_event=event, team_id=team.id, exc_info=True)

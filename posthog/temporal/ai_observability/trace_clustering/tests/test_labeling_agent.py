@@ -1,11 +1,13 @@
 """Tests for the cluster labeling agent."""
 
 import json
+from datetime import UTC, datetime, timedelta
 
 from unittest.mock import ANY, MagicMock, patch
 
 from langchain_core.messages import HumanMessage
 
+from posthog.temporal.ai_observability.trace_clustering.labeling import label_daily_clusters
 from posthog.temporal.ai_observability.trace_clustering.labeling_agent.graph import (
     _apply_fallbacks as _fill_missing_labels,
     run_labeling_agent,
@@ -370,6 +372,39 @@ class TestFillMissingLabels:
 
 
 class TestRunLabelingAgentIntegration:
+    @patch("posthog.temporal.ai_observability.trace_clustering.labeling.generate_cluster_labels")
+    def test_daily_group_uses_the_production_label_for_all_final_members(self, generate):
+        start = datetime(2026, 1, 2, tzinfo=UTC)
+        traces = {
+            key: {
+                "generation_id": key,
+                "trace_id": "parent",
+                "rank": i,
+                "distance_to_centroid": 0.1 * i,
+                "x": 0,
+                "y": 1,
+            }
+            for i, key in enumerate(["first", "second"])
+        }
+        generate.return_value = {
+            0: ClusterLabel(title="Delivery estimates", description="- Questions about delivery dates")
+        }
+        labels = label_daily_clusters(
+            MagicMock(),
+            [{"cluster_id": 0, "centroid_x": 0, "centroid_y": 1, "traces": traces}],
+            {"first": "batch-a", "second": "batch-b"},
+            start,
+            start + timedelta(hours=30),
+            "generation",
+            "daily",
+            "job",
+        )
+        args = generate.call_args.kwargs
+        assert [item.generation_id for item in args["items"]] == list(traces)
+        assert args["labels"] == [0, 0]
+        assert args["batch_run_ids"] == {"first": "batch-a", "second": "batch-b"}
+        assert labels[0] == {"title": "Delivery estimates", "description": "- Questions about delivery dates"}
+
     @patch("posthog.temporal.ai_observability.trace_clustering.labeling_agent.graph.build_langchain_callbacks")
     @patch("posthog.temporal.ai_observability.trace_clustering.labeling_agent.graph.get_labeling_llm")
     @patch("posthog.temporal.ai_observability.trace_clustering.labeling_agent.graph.create_react_agent")
