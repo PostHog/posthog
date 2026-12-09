@@ -269,6 +269,7 @@ class RunAccessMismatchError(ValueError):
 
 def _repository_access(task: "Task", state: dict) -> tuple:
     from products.tasks.backend.temporal.process_task.utils import (
+        PrAuthorshipMode,
         get_pr_authorship_mode,
         resolve_user_github_integration_for_task,
     )
@@ -276,13 +277,18 @@ def _repository_access(task: "Task", state: dict) -> tuple:
     token_repositories = state.get("github_access_repositories") or state.get("repositories")
     if not isinstance(token_repositories, list):
         token_repositories = task.repositories or ([task.repository] if task.repository else [])
-    user_integration = resolve_user_github_integration_for_task(task, allow_refresh=False)
+    authorship = get_pr_authorship_mode(task, state)
+    if authorship == PrAuthorshipMode.BOT:
+        personal_connection = task.github_user_integration_id
+    else:
+        user_integration = resolve_user_github_integration_for_task(task, allow_refresh=False)
+        personal_connection = user_integration.integration.id if user_integration is not None else None
     return (
         task.github_integration_id,
-        user_integration.integration.id if user_integration is not None else None,
+        personal_connection,
         task.repository_integration_id,
         frozenset(str(name).lower() for name in token_repositories),
-        get_pr_authorship_mode(task, state),
+        authorship,
     )
 
 
@@ -1303,7 +1309,8 @@ class Task(Taggable, DeletedMetaFields, models.Model):
                 if starting_run is None or not starting_run.shares_access_with(task, state):
                     raise RunAccessMismatchError(
                         "A run started from a sandbox must use the same repositories and GitHub or GitLab "
-                        "connection as the run that starts it. Its sandbox environment must be the same one or none."
+                        "connection as the run that starts it. Its sandbox environment and custom image must be "
+                        "the same ones or none."
                     )
             # Every run creation flows through here, so this is where team/user default AI run
             # preferences apply when the caller didn't pin a runtime selection.
@@ -3054,10 +3061,11 @@ class TaskRun(models.Model):
         )
 
     def shares_access_with(self, task: Task, state: dict) -> bool:
-        environment_id = state.get("sandbox_environment_id")
-        if environment_id is not None and str(environment_id) != (self.state or {}).get("sandbox_environment_id"):
-            return False
-        return _repository_access(task, state) == _repository_access(self.task, self.state or {})
+        own_state = self.state or {}
+        for key in ("sandbox_environment_id", "custom_image_id"):
+            if state.get(key) is not None and str(state[key]) != own_state.get(key):
+                return False
+        return _repository_access(task, state) == _repository_access(self.task, own_state)
 
     def has_limited_github_access(self) -> bool:
         state = self.state or {}

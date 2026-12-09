@@ -2767,6 +2767,8 @@ class TestTaskAPI(BaseTaskAPITest):
             ("run", "other_github_connection", False),
             ("run", "other_gitlab_connection", False),
             ("run", "other_authorship", False),
+            ("run", "bot_personal_connection", False),
+            ("run", "other_custom_image", False),
             ("run", "resume", False),
             ("create", "same", True),
             ("create", "other_repository", False),
@@ -2790,7 +2792,7 @@ class TestTaskAPI(BaseTaskAPITest):
         if case == "other_gitlab_connection":
             self._connect_gitlab(parent)
         parent_state = {"sandbox_environment_id": str(environment.id)}
-        if case in ("other_authorship", "other_gitlab_connection"):
+        if case in ("other_authorship", "other_gitlab_connection", "bot_personal_connection"):
             parent_state["pr_authorship_mode"] = "bot"
         parent.create_run(environment=TaskRun.Environment.CLOUD, extra_state=parent_state)
         client = self._starter_client(parent.id)
@@ -2815,6 +2817,19 @@ class TestTaskAPI(BaseTaskAPITest):
                 child.save(update_fields=["github_integration"])
             if case == "other_gitlab_connection":
                 self._connect_gitlab(child)
+            if case == "bot_personal_connection":
+                child.github_user_integration = _grant_user_github_access(self.user)
+                child.save(update_fields=["github_user_integration"])
+                run_settings["pr_authorship_mode"] = "bot"
+            if case == "other_custom_image":
+                image = _make_custom_image(
+                    team=self.team,
+                    user=self.user,
+                    name="child-img",
+                    status=SandboxCustomImage.Status.READY,
+                    modal_image_name="posthog-sandbox-custom-y:latest",
+                )
+                run_settings["custom_image_id"] = str(image.id)
             if case == "resume":
                 earlier = child.create_run(
                     environment=TaskRun.Environment.CLOUD, extra_state={**parent_state, "run_source": "agent"}
