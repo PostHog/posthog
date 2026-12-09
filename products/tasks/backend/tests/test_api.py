@@ -17169,26 +17169,41 @@ class TestTaskRunCommandAPI(BaseTaskAPITest):
 
     @parameterized.expand(
         [
-            ("sandbox_to_waiting_run", True, True, status.HTTP_403_FORBIDDEN),
-            ("sandbox_to_started_run", True, False, status.HTTP_200_OK),
-            ("person_to_waiting_run", False, True, status.HTTP_200_OK),
+            ("command", "other_sandbox", True, status.HTTP_403_FORBIDDEN),
+            ("command", "other_sandbox", False, status.HTTP_200_OK),
+            ("command", "person", True, status.HTTP_200_OK),
+            ("update", "other_sandbox", True, status.HTTP_403_FORBIDDEN),
+            ("update", "own_sandbox", True, status.HTTP_200_OK),
         ]
     )
+    @patch("products.tasks.backend.models.TaskRun.publish_stream_state_event")
     @patch("products.tasks.backend.temporal.client.signal_task_followup_message")
-    def test_command_refuses_first_message_from_a_sandbox(
-        self, _name, from_sandbox, waiting, expected_status, mock_signal_followup
+    def test_sandbox_cannot_drive_a_run_that_waits_for_its_first_message(
+        self, endpoint, caller, waiting, expected_status, mock_signal_followup, _mock_publish
     ):
         task = self.create_task()
         run = self._create_run_with_sandbox(task)
         if waiting:
             run.state = {**run.state, "await_user_message": True}
             run.save(update_fields=["state", "updated_at"])
-        client = self._sandbox_oauth_client(self.create_task().id) if from_sandbox else self.client
+        if caller == "person":
+            client = self.client
+        else:
+            client = self._sandbox_oauth_client(task.id if caller == "own_sandbox" else self.create_task().id)
 
-        response = client.post(self._command_url(task, run), self._make_user_message(), format="json")
+        if endpoint == "command":
+            response = client.post(self._command_url(task, run), self._make_user_message(), format="json")
+        else:
+            response = client.patch(
+                f"/api/projects/@current/tasks/{task.id}/runs/{run.id}/",
+                {"state": {"pending_user_message": "Hello agent"}},
+                format="json",
+            )
 
         self.assertEqual(response.status_code, expected_status)
-        self.assertEqual(mock_signal_followup.called, expected_status == status.HTTP_200_OK)
+        run.refresh_from_db()
+        delivered = mock_signal_followup.called or "pending_user_message" in run.state
+        self.assertEqual(delivered, expected_status == status.HTTP_200_OK)
 
     @override_settings(SANDBOX_JWT_PRIVATE_KEY=TEST_RSA_PRIVATE_KEY)
     @patch("products.tasks.backend.presentation.views.api.http_requests.post")

@@ -297,9 +297,12 @@ def _agent_run_disabled_response() -> Response:
     )
 
 
+_SANDBOX_RUN_DISABLED_MESSAGE = "Task sandboxes cannot start this kind of run"
+
+
 def _sandbox_run_disabled_response() -> Response:
     return Response(
-        TaskRunErrorResponseSerializer({"error": "Task sandboxes cannot start this kind of run"}).data,
+        TaskRunErrorResponseSerializer({"error": _SANDBOX_RUN_DISABLED_MESSAGE}).data,
         status=status.HTTP_403_FORBIDDEN,
     )
 
@@ -2548,6 +2551,14 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             and not tasks_facade.task_run_matches_current_ownership(run_id, task_id, self.team_id)
         ):
             raise NotFound("Task run not found")
+        if (
+            not is_read_only
+            and run_id is not None
+            and is_sandbox_origin_request(self.request)
+            and not self._is_sandbox_agent_request(task_id)
+            and tasks_facade.task_run_awaits_first_message(run_id, task_id, self.team_id)
+        ):
+            raise PermissionDenied(_SANDBOX_RUN_DISABLED_MESSAGE)
         return task_id
 
     def _log_context_viewer(self) -> tasks_contracts.TaskRunContextViewer | None:
@@ -4171,13 +4182,6 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             )
         request_id = request.validated_data.get("id")
         params = request.validated_data.get("params")
-
-        if (
-            (method == "user_message" or _command_starts_a_turn(method, params))
-            and is_sandbox_origin_request(request)
-            and tasks_facade.task_run_awaits_first_message(pk, task_id, self.team_id)
-        ):
-            return _sandbox_run_disabled_response()
 
         if method == "permission_response" and params.get("confirmPersistentApproval") is True:
             # The sandbox saves this MCP tool approval with the run's own token, so the caller's
