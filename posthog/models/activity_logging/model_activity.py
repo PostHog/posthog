@@ -228,9 +228,11 @@ class ActingUserContext:
     and the resulting log entries would record no actor. A `None` user makes this a no-op.
     """
 
-    def __init__(self, user):
+    def __init__(self, user, *, was_impersonated: bool = False):
         self.user = user
-        self.previous = None
+        self.was_impersonated = was_impersonated and user is not None
+        self.previous: Any = None
+        self.previous_was_impersonated = False
 
     def __enter__(self):
         if self.user is not None:
@@ -238,6 +240,9 @@ class ActingUserContext:
             # silently erase an enclosing context's attribution.
             self.previous = activity_storage.get_user()
             activity_storage.set_user(self.user)
+        if self.was_impersonated:
+            self.previous_was_impersonated = activity_storage.get_was_impersonated()
+            activity_storage.set_was_impersonated(True)
         return self
 
     def __exit__(self, exc_type, exc_value, traceback):
@@ -247,3 +252,5 @@ class ActingUserContext:
             activity_storage.set_user(self.previous)
         else:
             activity_storage.clear_user()
+        if self.was_impersonated and not self.previous_was_impersonated:
+            activity_storage.clear_was_impersonated()
