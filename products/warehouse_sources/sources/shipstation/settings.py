@@ -33,6 +33,8 @@ class ShipStationEndpointConfig:
     # Stable creation-time field used for datetime partitioning.
     partition_key: Optional[str] = None
     paginated: bool = True
+    # Follow the response's `links.next.href` instead of sending a page number.
+    follow_next_link: bool = False
     page_size: int = PAGE_SIZE
     default_incremental_field: Optional[str] = None
     params: dict[str, str] = field(default_factory=dict)
@@ -289,7 +291,9 @@ SHIPSTATION_V2_ENDPOINTS: dict[str, ShipStationEndpointConfig] = {
         data_key="users",
         page_size=100,
     ),
-    # Products and the inventory lists have no date filter, so they full-refresh.
+    # Products and the inventory lists have no date filter, so they full-refresh. The inventory
+    # references document `page_size` and a `links.next` envelope but no `page` param, so those
+    # lists follow the next link.
     "products": ShipStationEndpointConfig(
         name="products",
         path="/products",
@@ -304,6 +308,7 @@ SHIPSTATION_V2_ENDPOINTS: dict[str, ShipStationEndpointConfig] = {
         primary_key=["sku", "inventory_location_id"],
         data_key="inventory",
         page_size=100,
+        follow_next_link=True,
         params={"group_by": "location"},
     ),
     "inventory_warehouses": ShipStationEndpointConfig(
@@ -312,6 +317,7 @@ SHIPSTATION_V2_ENDPOINTS: dict[str, ShipStationEndpointConfig] = {
         primary_key="inventory_warehouse_id",
         data_key="inventory_warehouses",
         page_size=100,
+        follow_next_link=True,
     ),
     "inventory_locations": ShipStationEndpointConfig(
         name="inventory_locations",
@@ -319,6 +325,7 @@ SHIPSTATION_V2_ENDPOINTS: dict[str, ShipStationEndpointConfig] = {
         primary_key="inventory_location_id",
         data_key="inventory_locations",
         page_size=100,
+        follow_next_link=True,
     ),
     "services": ShipStationEndpointConfig(
         name="services",

@@ -8,6 +8,7 @@ from requests import Response
 from products.warehouse_sources.sources.sdk import (
     APIKeyAuth,
     HttpBasicAuth,
+    JSONResponsePaginator,
     PageNumberPaginator,
     RESTAPIConfig,
     ResumableSourceManager,
@@ -96,6 +97,8 @@ class ShipStationResumeConfig:
     # state is a single ``{"page": <next page>}`` dict, so it maps straight onto this existing field.
     page: int = 1
     fanout_state: Optional[dict[str, Any]] = None
+    # Set instead of `page` for endpoints that follow the response's next link.
+    next_url: Optional[str] = None
 
 
 class ShipStationPageNumberPaginator(PageNumberPaginator):
@@ -227,7 +230,13 @@ def shipstation_source(
     dialect = _dialect(api_version)
     config = endpoints_for_version(api_version)[endpoint]
 
-    paginator = ShipStationPageNumberPaginator(config.page_size) if config.paginated else SinglePagePaginator()
+    paginator: ShipStationPageNumberPaginator | JSONResponsePaginator | SinglePagePaginator
+    if not config.paginated:
+        paginator = SinglePagePaginator()
+    elif config.follow_next_link:
+        paginator = JSONResponsePaginator(next_url_path="links.next.href")
+    else:
+        paginator = ShipStationPageNumberPaginator(config.page_size)
     params = _build_params(
         config, should_use_incremental_field, db_incremental_field_last_value, incremental_field, dialect
     )
@@ -302,12 +311,19 @@ def shipstation_source(
     if config.paginated and resumable_source_manager.can_resume():
         resume = resumable_source_manager.load_state()
         if resume is not None:
-            initial_paginator_state = {"page": resume.page}
+            if config.follow_next_link:
+                initial_paginator_state = {"next_url": resume.next_url} if resume.next_url else None
+            else:
+                initial_paginator_state = {"page": resume.page}
 
     def save_checkpoint(state: Optional[dict[str, Any]]) -> None:
         # Persist only while a next page remains; save AFTER a page is yielded so a crash re-yields
         # the last page (merge dedupes on primary key) rather than skipping it.
-        if state and state.get("page") is not None:
+        if not state:
+            return
+        if state.get("next_url") is not None:
+            resumable_source_manager.save_state(ShipStationResumeConfig(next_url=state["next_url"]))
+        elif state.get("page") is not None:
             resumable_source_manager.save_state(ShipStationResumeConfig(page=int(state["page"])))
 
     resource = rest_api_resource(

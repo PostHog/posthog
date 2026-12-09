@@ -170,37 +170,13 @@ class TestExtractionShapes:
 
 class TestPagination:
     @pytest.mark.parametrize(
-        "endpoint, rows, extra_params",
+        "endpoint, rows",
         [
-            ("users", [{"user_id": "user-a"}, {"user_id": "user-b"}], {}),
-            ("products", [{"product_id": 1, "sku": "SKU-A"}, {"product_id": 2, "sku": "SKU-B"}], {}),
-            (
-                "inventory",
-                [
-                    {"sku": "SKU-A", "inventory_location_id": "loc-a", "on_hand": 3},
-                    {"sku": "SKU-A", "inventory_location_id": "loc-b", "on_hand": 0},
-                ],
-                # Without the grouping, rows have no stable (sku, location) key.
-                {"group_by": ["location", "location"]},
-            ),
-            (
-                "inventory_warehouses",
-                [{"inventory_warehouse_id": "wh-a"}, {"inventory_warehouse_id": "wh-b"}],
-                {},
-            ),
-            (
-                "inventory_locations",
-                [
-                    {"inventory_location_id": "loc-a", "inventory_warehouse_id": "wh-a"},
-                    {"inventory_location_id": "loc-b", "inventory_warehouse_id": "wh-a"},
-                ],
-                {},
-            ),
+            ("users", [{"user_id": "user-a"}, {"user_id": "user-b"}]),
+            ("products", [{"product_id": 1, "sku": "SKU-A"}, {"product_id": 2, "sku": "SKU-B"}]),
         ],
     )
-    def test_v2_paginated_lists_walk_every_page(
-        self, endpoint: str, rows: list[dict[str, object]], extra_params: dict[str, list[str]]
-    ) -> None:
+    def test_v2_paginated_lists_walk_every_page(self, endpoint: str, rows: list[dict[str, object]]) -> None:
         result = _driver().run(
             endpoint,
             [
@@ -215,9 +191,72 @@ class TestPagination:
         assert result.paths == [f"/v2/{endpoint}"] * 2
         assert result.params("page") == ["1", "2"]
         assert result.params("page_size") == ["100", "100"]
-        for param, values in extra_params.items():
-            assert result.params(param) == values
         assert result.saved_states == [ShipStationResumeConfig(page=2)]
+
+    @pytest.mark.parametrize(
+        "endpoint, rows, first_query",
+        [
+            (
+                "inventory",
+                [
+                    {"sku": "SKU-A", "inventory_location_id": "loc-a", "on_hand": 3},
+                    {"sku": "SKU-A", "inventory_location_id": "loc-b", "on_hand": 0},
+                ],
+                # Without the grouping, rows have no stable (sku, location) key.
+                {"page_size": ("100",), "group_by": ("location",)},
+            ),
+            (
+                "inventory_warehouses",
+                [{"inventory_warehouse_id": "wh-a"}, {"inventory_warehouse_id": "wh-b"}],
+                {"page_size": ("100",)},
+            ),
+            (
+                "inventory_locations",
+                [
+                    {"inventory_location_id": "loc-a", "inventory_warehouse_id": "wh-a"},
+                    {"inventory_location_id": "loc-b", "inventory_warehouse_id": "wh-a"},
+                ],
+                {"page_size": ("100",)},
+            ),
+        ],
+    )
+    @pytest.mark.parametrize("resume", [False, True])
+    def test_v2_inventory_lists_follow_the_next_link(
+        self,
+        endpoint: str,
+        rows: list[dict[str, object]],
+        first_query: dict[str, tuple[str, ...]],
+        resume: bool,
+    ) -> None:
+        next_url = f"https://api.shipstation.com/v2/{endpoint}?cursor=page-two"
+        last_page = ScriptedResponse(json={endpoint: [rows[1]], "links": {"next": None}})
+        script = [last_page]
+        if not resume:
+            # The API returns a relative link; it resolves against the request host.
+            script.insert(
+                0,
+                ScriptedResponse(
+                    json={endpoint: [rows[0]], "links": {"next": {"href": f"/v2/{endpoint}?cursor=page-two"}}}
+                ),
+            )
+
+        result = _driver().run(
+            endpoint,
+            script,
+            api_version=SHIPSTATION_V2,
+            resume_state=ShipStationResumeConfig(next_url=next_url) if resume else None,
+        )
+
+        assert result.raised is None
+        assert result.rows == (rows[1:] if resume else rows)
+        if resume:
+            assert result.urls == [next_url]
+            assert result.saved_states == []
+        else:
+            assert result.queries[0] == first_query
+            assert result.urls[1] == next_url
+            assert result.params("page") == [None, None]
+            assert result.saved_states == [ShipStationResumeConfig(next_url=next_url)]
 
     def test_paginates_using_pages_total(self):
         result = _driver().run(

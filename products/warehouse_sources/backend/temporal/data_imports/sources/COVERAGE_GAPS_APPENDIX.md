@@ -13435,7 +13435,7 @@ Note on `/v2/reporting/runs`: skipped deliberately. Each row is a report job the
 
 ## ShipStation — gaps
 
-API v2 (11): `batches`, `carriers`, `labels`, `manifests`, `packages`, `pickups`, `services`, `shipments`, `tags`, `users`, `warehouses`.
+API v2 (15): `batches`, `carriers`, `inventory`, `inventory_locations`, `inventory_warehouses`, `labels`, `manifests`, `packages`, `pickups`, `products`, `services`, `shipments`, `tags`, `users`, `warehouses`.
 
 API v1 (11): `customers`, `fulfillments`, `marketplaces`, `orders`, `packages`, `products`, `services`, `shipments`, `stores`, `users`, `warehouses`.
 
@@ -13463,7 +13463,7 @@ Re-audited 2026-11-19 against: <https://raw.githubusercontent.com/shipstation/mc
 
 Note (2026-11-19): Parsed the v2 OpenAPI spec and diffed all GET collection routes against the v2 tables. Excluded webhooks, rates, downloads, single-record gets, batch errors and carrier options (small static lists). Inventory endpoints use limit paging.
 
-Built 2026-12-09: all four tables use full refresh. The official v2 reference documents `page_size` and a `page`/`pages` envelope for each list, so they use the same page-number paging as the other v2 lists. The inventory table requests `group_by=location` and uses the key (`sku`, `inventory_location_id`).
+Built 2026-12-09: all four tables use full refresh. `products` uses `page` and `page_size` paging. For the inventory lists, the GitHub spec above names only `limit`, but the official reference (<https://docs.shipstation.com/openapi/inventory>) names `page_size`. Neither names a `page` param, so the inventory tables send `page_size` and follow `links.next.href`. The inventory table requests `group_by=location` and uses the key (`sku`, `inventory_location_id`).
 
 ## ShopWired — **thin**
 
