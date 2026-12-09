@@ -6990,8 +6990,7 @@ class HogFlowViewSet(
         self._typed_inputs_by_action = self._submitted_step_inputs(request)
 
     def _submitted_step_inputs(self, request: Request) -> Optional[dict[str, Any]]:
-        # A copy taken before validation, which writes recovered secrets into the request's own step
-        # dicts. Also read before the write transaction, so a flag lookup never holds the row lock.
+        # Copied before validation, which writes recovered secrets into the request's own step dicts.
         actions = request.data.get("actions") if self.action in ("create", "update", "partial_update") else None
         if not isinstance(actions, list) or not cdp_facade.binds_secret_origins(self.team):
             return None

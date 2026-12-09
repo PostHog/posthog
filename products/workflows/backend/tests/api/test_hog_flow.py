@@ -9623,7 +9623,6 @@ class TestHogFlowSecretOriginBindings(SecretFlowTestCase):
 
         flow = HogFlow.objects.get(id=flow_id)
         assert flow.encrypted_inputs["action_1"]["api_key"]["value"] == "STAGED-SECRET"
-        # A secret-only publish still moves the version, so no binding names the published config.
         assert flow.version == 2
         assert self._binding("SUPER-SECRET") == _LEARNED_BINDING
         assert self._binding("STAGED-SECRET") == _LEARNED_BINDING
@@ -9634,8 +9633,7 @@ class TestHogFlowSecretOriginBindings(SecretFlowTestCase):
     ):
         flow_id = self._create()
         url = f"/api/projects/{self.team.id}/hog_flows/{flow_id}"
-        # The first resend after a create rewrites normalized content, so the edit below is the one
-        # that changes only the secret.
+        # The first resend after a create rewrites normalized content.
         assert self.client.patch(url, self._flow_payload()).status_code == 200
         before = HogFlow.objects.get(id=flow_id).version
         self.flag.return_value = variant

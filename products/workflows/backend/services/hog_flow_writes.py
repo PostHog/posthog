@@ -433,12 +433,8 @@ def _stage_revision_bump(
 
 
 def _bump_for_secret_change(instance: HogFlow, before: HogFlow, bumped: bool, *, binding: bool = False) -> bool:
-    # A change to secret inputs alone has no secret-free content diff, but the plugin server learns a
-    # secret's origins only from sends of the version its binding names, so the version must still
-    # advance. Behind the binding flag, so the version history is unchanged while it is off. Runs
-    # after the save, inside its transaction, which the worker reload waits for. `binding` is True
-    # when the caller already read the flag as on for this save: a second read could see a refreshed
-    # flag and write the binding without the version it names.
+    # Workers learn origins only from the version a binding names, so a secret-only change needs a new version.
+    # `binding` carries the caller's flag read, because a second read could see a refreshed flag.
     if bumped or not cdp_facade.secret_inputs_changed(before.encrypted_inputs, instance.encrypted_inputs, by_step=True):
         return bumped
     if not binding and not cdp_facade.binds_secret_origins(instance.team):

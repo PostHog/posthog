@@ -29,7 +29,6 @@ if TYPE_CHECKING:
 
 SECRET_ORIGIN_BINDING_FLAG = "cdp-secret-origin-binding"
 SECRET_ORIGIN_BINDING_VARIANTS = frozenset({"shadow", "enforce"})
-# Written beside an input's value when it is validated, so a recompile changes them while the config stays the same.
 # The first key of the two-key advisory lock form, so these locks never collide with another feature's.
 _ROTATION_LOCK_CLASS = zlib.crc32(b"cdp_secret_origin_binding_rotation") & 0x7FFFFFFF
 _DERIVED_INPUT_FIELDS = ("bytecode", "bytecode_contract", "transpiled", "order")
@@ -50,10 +49,8 @@ def config_version(kind: str, object_id: object, version: int) -> str:
 
 
 def binds_secret_origins(team: "Team") -> bool:
-    # Local evaluation only: every save of a function or workflow asks, and a remote /flags call
-    # would put the flags service on that path for teams outside the rollout. Without loaded
-    # definitions the SDK fetches them inside the call, so the flag reads as off until the poller
-    # has loaded them.
+    # Local only, so no save waits on the flags service. Without loaded definitions the SDK would fetch them inside
+    # the call, so the flag reads as off until the poller has loaded them.
     if feature_flag_definitions() is None:
         return False
     variant = get_feature_flag_or_none(
@@ -82,7 +79,8 @@ def _authored_entries(inputs: Any) -> Any:
 
 
 def secret_inputs_changed(before: Any, after: Any, *, by_step: bool = False) -> bool:
-    """Whether a save changed what a person set in the secret inputs. A function stores one map of
+    """Whether a save changed what a person set in the secret inputs, ignoring the fields validation rewrites on
+    every recompile. A function stores one map of
     inputs, and a workflow stores one map per step (`by_step`). Compared as JSON, because Python
     equality reads `True` and `1` as the same value."""
 
@@ -129,18 +127,15 @@ def authorize_typed_secrets(team_id: int, values: Iterable[str], learn_version: 
         return
     keys = settings.CDP_SECRET_FINGERPRINT_KEYS
     if not keys:
-        # Raised, so the save rolls back: a typed value may be meant to revoke the origins its row
-        # already holds, and saving without the reset would keep them.
+        # Raised so the save rolls back, because a typed value may be meant to revoke the origins its row holds.
         raise SecretFingerprintKeysUnset()
     primary, *retired = keys
-    # canonical=True keeps the literal team id, which bulk_create writes and the plugin server
-    # fingerprints with. The default resolves a child environment to its parent, and the delete
-    # would then miss the child's rows.
+    # canonical=True keeps the literal team id that bulk_create writes and the plugin server fingerprints with. The
+    # default resolves a child environment to its parent, and the delete would miss the child's rows.
     with team_scope(team_id, canonical=True):
         if retired:
-            # While a key is promoted, writers rank the same keys differently, and two saves of one
-            # value could each delete the other's row before either inserts. One lock per team for
-            # the rotation window serializes those saves with one round trip, however many values.
+            # While a key is promoted, writers rank the keys differently, and two saves of one value could each delete
+            # the other's row before either inserts.
             with connections[router.db_for_write(SecretOriginBinding)].cursor() as cursor:
                 cursor.execute("SELECT pg_advisory_xact_lock(%s, %s)", [_ROTATION_LOCK_CLASS, team_id])
             # A row under a retired key would still hold origins the reset is meant to drop.

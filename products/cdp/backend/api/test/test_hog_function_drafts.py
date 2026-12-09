@@ -936,7 +936,6 @@ class TestSecretOriginBindingsOnSave(DraftTestCase):
         assert response.status_code == status.HTTP_200_OK, response.json()
         function = HogFunction.objects.get(id=function_id)
         assert function.encrypted_inputs["token"]["value"] == "staged-token"
-        # A secret-only publish still moves the version, so no binding names the published config.
         assert function.version == 2
         assert self._binding("live-token") == LEARNED
         assert self._binding("staged-token") == LEARNED
@@ -1048,8 +1047,7 @@ class TestSecretOriginBindingsOnSave(DraftTestCase):
         real_should_route_to_draft = HogFunctionViewSet._should_route_to_draft
 
         def equal_edit_commits_first(viewset, serializer):
-            # The same edit commits between this request's unlocked fetch and its write, so this
-            # save writes equal content from an instance that still holds version 1.
+            # The equal edit commits after this request's unlocked fetch and before its write.
             HogFunction.objects.filter(id=function_id).update(hog=EDITED_HOG, version=2)
             return real_should_route_to_draft(viewset, serializer)
 

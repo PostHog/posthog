@@ -142,7 +142,6 @@ def warehouse_tables_with_enabled_hog_functions(
 
 def binds_secret_origins(team: Team) -> bool:
     """Whether this team's saves bind typed secret input values to the origins they may reach."""
-    # The service imports the serializer validation module, which drags DRF.
     from products.cdp.backend.services import secret_origin_bindings  # noqa: PLC0415
 
     return secret_origin_bindings.binds_secret_origins(team)

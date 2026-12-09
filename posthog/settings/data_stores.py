@@ -686,13 +686,9 @@ CDP_LIQUID_VALIDATE_JWT_SECRETS = get_list(
 )
 
 
-# Keys for the HMAC that identifies a secret input value in SecretOriginBinding rows. Django and the
-# plugin server must hold the same list. Comma-separated, newest first: the first key writes rows,
-# every key finds them. Empty outside dev/test, so no binding is written until provisioned. Rotate
-# in two deploys: append the new key, then move it first once every process holds it, because a
-# process on the old list cannot find rows written under a key it lacks.
+# HMAC keys for SecretOriginBinding fingerprints, newest first; the plugin server holds the same list. Rotate in two
+# deploys (append the new key, then move it first), because a process on the old list cannot find rows under a new key.
 def secret_fingerprint_keys(raw: str) -> list[str]:
-    # A stray comma or a blank value must read as no key, never as an empty HMAC key.
     return [key for key in get_list(raw) if key]
 
 

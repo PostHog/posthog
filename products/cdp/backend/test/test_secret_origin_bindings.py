@@ -122,8 +122,7 @@ class TestAuthorizeTypedSecrets(BaseTest):
             if child
             else self.team
         )
-        # bulk_create, like the plugin server's raw insert, keeps the literal team id that save()
-        # would rewrite to the parent.
+        # bulk_create keeps the literal team id, as the plugin server's insert does; save() would rewrite it.
         SecretOriginBinding.objects.unscoped().bulk_create(
             [
                 SecretOriginBinding(
