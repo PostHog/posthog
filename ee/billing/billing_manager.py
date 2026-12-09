@@ -1194,6 +1194,11 @@ class BillingManager:
         # A paid product's limit is the organization's spend limit in units, so the project routes never get it.
         return self._organization_get(organization, grants, "project/usage/status/")
 
+    def get_project_forecast(
+        self, organization: Organization, grants: EffectiveBillingGrants, team_ids: list[int]
+    ) -> dict[str, Any]:
+        return self._organization_get(organization, grants, "project/forecast/", {"team_ids": json.dumps(team_ids)})
+
     def get_organization_spend(self, organization: Organization, grants: EffectiveBillingGrants) -> dict[str, Any]:
         return self._organization_get(organization, grants, "spend/")
 

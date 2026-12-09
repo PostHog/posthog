@@ -170,6 +170,30 @@ tools:
             such as group analytics is available before suggesting it. Beta: behind the organization-billing-api flag,
             and the output shape may change while it is.
         feature_flag: organization-billing-api
+    billing-project-forecast-get:
+        operation: billing_project_forecast_retrieve
+        enabled: true
+        scopes:
+            - billing:read
+        annotations:
+            readOnly: true
+            destructive: false
+            idempotent: true
+        title: Get a project's forecast for the billing period
+        description: >
+            The forecast for the active project to the end of the billing period, per product and add-on. For each it
+            returns the project's projected usage, from the trend of its own daily usage across its environments, and
+            the project's share of the organization's projected amount. It also says whether the organization is
+            projected to pass the item's limit before the period ends. It does not return the limit, tiers or discounts,
+            which belong to the organization. Needs usage read access. Owners always have it, and admins have it when
+            owner-only billing is off. Members have it when owner-only billing is off and the organization allows member
+            usage and spend reads, for the projects they can see. Works with an API key or OAuth token limited to
+            specific projects when the key covers this project. Use it for "what will this project cost this month" or
+            "is this project on track to hit a limit". For the organization's forecast call billing-forecast-get with an
+            organization-wide key, and for this project's spend so far call billing-project-spend-summary-get. Beta:
+            behind the organization-billing-api flag, and the output shape may change while it is.
+        feature_flag: organization-billing-api
+        url_prefix: /organization/billing/spend
     billing-project-products-summary-get:
         operation: billing_project_products_summary_retrieve
         enabled: true
@@ -190,6 +214,29 @@ tools:
             it is.
         feature_flag: organization-billing-api
         url_prefix: /organization/billing/overview
+    billing-project-spend-summary-get:
+        operation: billing_project_spend_retrieve
+        enabled: true
+        scopes:
+            - billing:read
+        annotations:
+            readOnly: true
+            destructive: false
+            idempotent: true
+        title: Get a project's spend this billing period
+        description: >
+            The active project's share of the organization's spend so far this billing period, per usage key and in
+            total, summed across the project's environments. It returns dollar amounts with the billing period they
+            cover. Needs usage read access. Owners always have it, and admins have it when owner-only billing is off.
+            Members have it when owner-only billing is off and the organization allows member usage and spend reads, for
+            the projects they can see. Works with an API key or OAuth token limited to specific projects when the key
+            covers this project. Use it for "what has this project cost so far this month". For the organization total
+            call billing-spend-summary-get, for this project's spend over time call
+            billing-project-spend-timeseries-get, and for where it will end the period call
+            billing-project-forecast-get. Beta: behind the organization-billing-api flag, and the output shape may
+            change while it is.
+        feature_flag: organization-billing-api
+        url_prefix: /organization/billing/spend
     billing-project-spend-timeseries-get:
         operation: billing_project_spend_timeseries_retrieve
         enabled: true

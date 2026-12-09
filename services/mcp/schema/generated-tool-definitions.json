@@ -2620,6 +2620,22 @@
         },
         "feature_flag": "organization-billing-api"
     },
+    "billing-project-forecast-get": {
+        "description": "The forecast for the active project to the end of the billing period, per product and add-on. For each it returns the project's projected usage, from the trend of its own daily usage across its environments, and the project's share of the organization's projected amount. It also says whether the organization is projected to pass the item's limit before the period ends. It does not return the limit, tiers or discounts, which belong to the organization. Needs usage read access. Owners always have it, and admins have it when owner-only billing is off. Members have it when owner-only billing is off and the organization allows member usage and spend reads, for the projects they can see. Works with an API key or OAuth token limited to specific projects when the key covers this project. Use it for \"what will this project cost this month\" or \"is this project on track to hit a limit\". For the organization's forecast call billing-forecast-get with an organization-wide key, and for this project's spend so far call billing-project-spend-summary-get. Beta: behind the organization-billing-api flag, and the output shape may change while it is.",
+        "category": "Billing",
+        "feature": "billing",
+        "summary": "Get a project's forecast for the billing period",
+        "title": "Get a project's forecast for the billing period",
+        "required_scopes": ["billing:read"],
+        "api_operations": ["GET /api/projects/{project_id}/billing/forecast/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+        },
+        "feature_flag": "organization-billing-api"
+    },
     "billing-project-products-summary-get": {
         "description": "Every product the organization of the active project can use, with its add-ons and the names of its features, without prices or plans. A product or add-on says whether the organization subscribes to it. A feature says whether it is available to the organization and lists the add-ons that carry it. The answer is the same for every project in the organization. Readable by any member. Works with an API key or OAuth token limited to specific projects when the key covers this project. Use it to find the product, add-on or feature a question is about. Beta: behind the organization-billing-api flag, and the output shape may change while it is.",
         "category": "Billing",
@@ -2628,6 +2644,22 @@
         "title": "Get every product in summary for a project",
         "required_scopes": ["billing:read"],
         "api_operations": ["GET /api/projects/{project_id}/billing/products/summary/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+        },
+        "feature_flag": "organization-billing-api"
+    },
+    "billing-project-spend-summary-get": {
+        "description": "The active project's share of the organization's spend so far this billing period, per usage key and in total, summed across the project's environments. It returns dollar amounts with the billing period they cover. Needs usage read access. Owners always have it, and admins have it when owner-only billing is off. Members have it when owner-only billing is off and the organization allows member usage and spend reads, for the projects they can see. Works with an API key or OAuth token limited to specific projects when the key covers this project. Use it for \"what has this project cost so far this month\". For the organization total call billing-spend-summary-get, for this project's spend over time call billing-project-spend-timeseries-get, and for where it will end the period call billing-project-forecast-get. Beta: behind the organization-billing-api flag, and the output shape may change while it is.",
+        "category": "Billing",
+        "feature": "billing",
+        "summary": "Get a project's spend this billing period",
+        "title": "Get a project's spend this billing period",
+        "required_scopes": ["billing:read"],
+        "api_operations": ["GET /api/projects/{project_id}/billing/spend/"],
         "annotations": {
             "destructiveHint": false,
             "idempotentHint": true,

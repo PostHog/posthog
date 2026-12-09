@@ -1,7 +1,7 @@
-"""Billing reads for one project: its usage and its share of the organization's spend.
+"""Billing reads for one project: its usage, its share of the organization's spend and its forecast.
 
-Every read is the organization read pinned to the project's teams. A project's numbers match what
-the organization routes report for it, and billing serves no new query.
+The usage and spend reads are the organization reads pinned to the project's teams, so a project's
+numbers match what the organization routes report for it. The forecast is billing's project forecast.
 
 Features, the products summary and usage status belong to the organization and are the same for
 every project in it. The project routes return them as the organization routes do.
@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import Any, Optional
 
 from django.http import StreamingHttpResponse
@@ -32,10 +33,12 @@ from ee.api.organization_billing import (
     BillingPeriodSerializer,
     BillingProductsSummarySerializer,
     BillingReadViewSet,
+    CatalogKind,
     PaginatedBillingSpendTimeSeriesListSerializer,
     PaginatedBillingTimeSeriesPointListSerializer,
     ProjectBillingUsageStatusSerializer,
     _billing_period,
+    _iso,
     _usage_status,
 )
 from ee.billing.grants import BillingEntitlement
@@ -102,7 +105,72 @@ class ProjectUsageSummarySerializer(serializers.Serializer):
     results = ProjectUsageItemSerializer(many=True, help_text="One entry per usage counter the project reported.")
 
 
-PROJECT_BILLING_READ_ACTIONS = ["usage", "usage_timeseries", "spend_timeseries", "usage_export", "spend_export"]
+class ProjectSpendItemSerializer(serializers.Serializer):
+    usage_key = serializers.CharField(help_text="The usage counter, as the spend series names it.")
+    name = serializers.CharField(help_text="The counter's display name.")
+    current_amount_usd = serializers.CharField(
+        help_text="The project's share of the organization's spend on the counter so far this billing period."
+    )
+
+
+class ProjectSpendSummarySerializer(serializers.Serializer):
+    billing_period = BillingPeriodSerializer(
+        allow_null=True,
+        help_text=(
+            "The billing period the spend covers. An organization without a subscription has a rolling 30-day "
+            "period. Null when billing returns no period, and the spend then covers the current calendar month in UTC."
+        ),
+    )
+    current_total_amount_usd = serializers.CharField(help_text="The sum of the amounts in `results`.")
+    results = ProjectSpendItemSerializer(many=True, help_text="One entry per usage counter the project has spend on.")
+
+
+class ProjectForecastItemSerializer(serializers.Serializer):
+    kind = serializers.ChoiceField(choices=CatalogKind.choices)
+    key = serializers.CharField()
+    usage_key = serializers.CharField(allow_null=True)
+    projected_usage = serializers.IntegerField(
+        allow_null=True,
+        help_text=(
+            "The project's projected usage for the whole billing period, from the trend of its own daily usage. "
+            "Null for an item with no usage price."
+        ),
+    )
+    projected_amount_usd = serializers.CharField(
+        allow_null=True,
+        help_text=(
+            "The project's share of the organization's projected amount for the item, split by projected usage. "
+            "Null for an item with no usage price."
+        ),
+    )
+    projected_to_exceed_limit = serializers.BooleanField(
+        help_text=(
+            "True when the organization's projected usage of the item passes its limit before the period ends. "
+            "The limit belongs to the organization, so the value is the same for every project in it."
+        )
+    )
+
+
+class ProjectProductForecastSerializer(ProjectForecastItemSerializer):
+    addons = ProjectForecastItemSerializer(many=True)
+
+
+class ProjectForecastSerializer(serializers.Serializer):
+    billing_period = BillingPeriodSerializer(allow_null=True)
+    projected_total_amount_usd = serializers.CharField(help_text="The sum of the project's projected amounts.")
+    products = ProjectProductForecastSerializer(many=True)
+    computed_at = serializers.DateTimeField()
+
+
+PROJECT_BILLING_READ_ACTIONS = [
+    "usage",
+    "spend",
+    "forecast",
+    "usage_timeseries",
+    "spend_timeseries",
+    "usage_export",
+    "spend_export",
+]
 # The organization's own reads, the same for every project in it, and readable by any member.
 ORGANIZATION_READ_ACTIONS = ["features", "products_summary", "usage_status"]
 EXPORT_THROTTLES = [BillingReadBurstRateThrottle, BillingReadSustainedRateThrottle, BillingExportThrottle]
@@ -133,13 +201,9 @@ class ProjectBillingViewSet(BillingReadViewSet):
             )
         )
 
-    @extend_schema(
-        operation_id="billing_project_usage_retrieve",
-        summary="Get a project's usage so far this billing period",
-        responses={200: OpenApiResponse(response=ProjectUsageSummarySerializer)},
-    )
-    @action(methods=["GET"], detail=False, url_path="usage")
-    def usage(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+    def _period_series(self, request: Request, kind: str) -> tuple[Optional[dict[str, Any]], list[dict[str, Any]]]:
+        """The billing period and the project's usage or spend series per usage counter since the period
+        began."""
         organization = self.organization
         grants = self._grants(request, organization)
         self._require(grants, BillingEntitlement.USAGE_READ)
@@ -164,18 +228,79 @@ class ProjectBillingViewSet(BillingReadViewSet):
         }
         self._scope_projects(request, grants, organization, params)
         try:
-            data = manager.get_organization_timeseries(organization, grants, "usage", params)
+            data = manager.get_organization_timeseries(organization, grants, kind, params)
         except requests.Timeout:
             raise BillingQueryTimeout()
+        return period, data.get("results", [])
+
+    @extend_schema(
+        operation_id="billing_project_usage_retrieve",
+        summary="Get a project's usage so far this billing period",
+        responses={200: OpenApiResponse(response=ProjectUsageSummarySerializer)},
+    )
+    @action(methods=["GET"], detail=False, url_path="usage")
+    def usage(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        period, series_list = self._period_series(request, "usage")
         results = [
             {
                 "usage_key": _usage_key(series.get("breakdown_value")),
                 "name": series.get("label") or "",
                 "usage": float(sum(value or 0 for value in series.get("data") or [])),
             }
-            for series in data.get("results", [])
+            for series in series_list
         ]
         return Response({"billing_period": period, "results": results})
+
+    @extend_schema(
+        operation_id="billing_project_spend_retrieve",
+        summary="Get a project's share of spend so far this billing period",
+        responses={200: OpenApiResponse(response=ProjectSpendSummarySerializer)},
+    )
+    @action(methods=["GET"], detail=False, url_path="spend")
+    def spend(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        period, series_list = self._period_series(request, "spend")
+        amounts = [
+            (series, sum((Decimal(str(value or 0)) for value in series.get("data") or []), Decimal(0)))
+            for series in series_list
+        ]
+        return Response(
+            {
+                "billing_period": period,
+                "current_total_amount_usd": _usd(sum((amount for _, amount in amounts), Decimal(0))),
+                "results": [
+                    {
+                        "usage_key": _usage_key(series.get("breakdown_value")),
+                        "name": series.get("label") or "",
+                        "current_amount_usd": _usd(amount),
+                    }
+                    for series, amount in amounts
+                ],
+            }
+        )
+
+    @extend_schema(
+        operation_id="billing_project_forecast_retrieve",
+        summary="Get a project's forecast for the rest of the billing period",
+        responses={200: OpenApiResponse(response=ProjectForecastSerializer)},
+    )
+    @action(methods=["GET"], detail=False, url_path="forecast")
+    def forecast(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        organization = self.organization
+        grants = self._grants(request, organization)
+        self._require(grants, BillingEntitlement.USAGE_READ)
+        params: dict[str, Any] = {"team_ids": json.dumps(self._project_team_ids())}
+        self._scope_projects(request, grants, organization, params)
+        try:
+            data = self._manager().get_project_forecast(organization, grants, json.loads(params["team_ids"]))
+        except requests.Timeout:
+            raise BillingQueryTimeout()
+        return Response(
+            {
+                **data,
+                "billing_period": _billing_period(data.get("billing_period")),
+                "computed_at": _iso(data.get("computed_at")),
+            }
+        )
 
     @extend_schema(
         operation_id="billing_project_usage_timeseries_retrieve",
@@ -253,6 +378,10 @@ class ProjectBillingViewSet(BillingReadViewSet):
         organization = self.organization
         grants = self._grants(request, organization)
         return Response(_usage_status(organization, self._manager().get_project_usage_status(organization, grants)))
+
+
+def _usd(amount: Decimal) -> str:
+    return f"{amount:.2f}"
 
 
 def _usage_key(breakdown_value: Any) -> str:

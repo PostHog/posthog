@@ -168,6 +168,24 @@ const billingProjectFeaturesGet = (): ToolBase<
     },
 })
 
+const BillingProjectForecastGetSchema = () => z.object({})
+
+const billingProjectForecastGet = (): ToolBase<
+    ReturnType<typeof BillingProjectForecastGetSchema>,
+    Schemas.ProjectForecast
+> => ({
+    name: 'billing-project-forecast-get',
+    schema: BillingProjectForecastGetSchema(),
+    handler: async (context: Context, _params: z.infer<ReturnType<typeof BillingProjectForecastGetSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<Schemas.ProjectForecast>({
+            method: 'GET',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/billing/forecast/`,
+        })
+        return result
+    },
+})
+
 const BillingProjectProductsSummaryGetSchema = () => z.object({})
 
 const billingProjectProductsSummaryGet = (): ToolBase<
@@ -181,6 +199,24 @@ const billingProjectProductsSummaryGet = (): ToolBase<
         const result = await context.api.request<Schemas.BillingProductsSummary>({
             method: 'GET',
             path: `/api/projects/${encodeURIComponent(String(projectId))}/billing/products/summary/`,
+        })
+        return result
+    },
+})
+
+const BillingProjectSpendSummaryGetSchema = () => z.object({})
+
+const billingProjectSpendSummaryGet = (): ToolBase<
+    ReturnType<typeof BillingProjectSpendSummaryGetSchema>,
+    Schemas.ProjectSpendSummary
+> => ({
+    name: 'billing-project-spend-summary-get',
+    schema: BillingProjectSpendSummaryGetSchema(),
+    handler: async (context: Context, _params: z.infer<ReturnType<typeof BillingProjectSpendSummaryGetSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<Schemas.ProjectSpendSummary>({
+            method: 'GET',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/billing/spend/`,
         })
         return result
     },
@@ -700,7 +736,9 @@ export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'billing-product-get': billingProductGet,
     'billing-products-summary-get': billingProductsSummaryGet,
     'billing-project-features-get': billingProjectFeaturesGet,
+    'billing-project-forecast-get': billingProjectForecastGet,
     'billing-project-products-summary-get': billingProjectProductsSummaryGet,
+    'billing-project-spend-summary-get': billingProjectSpendSummaryGet,
     'billing-project-spend-timeseries-get': billingProjectSpendTimeseriesGet,
     'billing-project-usage-status-get': billingProjectUsageStatusGet,
     'billing-project-usage-summary-get': billingProjectUsageSummaryGet,

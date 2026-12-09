@@ -1883,6 +1883,71 @@ export interface PaginatedBillingTimeSeriesPointListApi {
     results: BillingTimeSeriesPointApi[]
 }
 
+export interface ProjectForecastItemApi {
+    kind: CatalogKindEnumApi
+    key: string
+    /** @nullable */
+    usage_key: string | null
+    /**
+     * The project's projected usage for the whole billing period, from the trend of its own daily usage. Null for an item with no usage price.
+     * @nullable
+     */
+    projected_usage: number | null
+    /**
+     * The project's share of the organization's projected amount for the item, split by projected usage. Null for an item with no usage price.
+     * @nullable
+     */
+    projected_amount_usd: string | null
+    /** True when the organization's projected usage of the item passes its limit before the period ends. The limit belongs to the organization, so the value is the same for every project in it. */
+    projected_to_exceed_limit: boolean
+}
+
+export interface ProjectProductForecastApi {
+    kind: CatalogKindEnumApi
+    key: string
+    /** @nullable */
+    usage_key: string | null
+    /**
+     * The project's projected usage for the whole billing period, from the trend of its own daily usage. Null for an item with no usage price.
+     * @nullable
+     */
+    projected_usage: number | null
+    /**
+     * The project's share of the organization's projected amount for the item, split by projected usage. Null for an item with no usage price.
+     * @nullable
+     */
+    projected_amount_usd: string | null
+    /** True when the organization's projected usage of the item passes its limit before the period ends. The limit belongs to the organization, so the value is the same for every project in it. */
+    projected_to_exceed_limit: boolean
+    addons: ProjectForecastItemApi[]
+}
+
+export interface ProjectForecastApi {
+    billing_period: BillingPeriodApi | null
+    /** The sum of the project's projected amounts. */
+    projected_total_amount_usd: string
+    products: ProjectProductForecastApi[]
+    computed_at: string
+}
+
+export interface ProjectSpendItemApi {
+    /** The usage counter, as the spend series names it. */
+    usage_key: string
+    /** The counter's display name. */
+    name: string
+    /** The project's share of the organization's spend on the counter so far this billing period. */
+    current_amount_usd: string
+}
+
+export interface ProjectSpendSummaryApi {
+    /** The billing period the spend covers. An organization without a subscription has a rolling 30-day period. Null when billing returns no period, and the spend then covers the current calendar month in UTC. */
+    billing_period: BillingPeriodApi | null
+    /** The sum of the amounts in `results`. */
+    current_total_amount_usd: string
+    /** One entry per usage counter the project has spend on. */
+    results: ProjectSpendItemApi[]
+}
+
 export interface ProjectUsageItemApi {
     /** The usage counter, as the usage series names it. */
     usage_key: string

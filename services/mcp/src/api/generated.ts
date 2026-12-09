@@ -111307,6 +111307,53 @@ export namespace Schemas {
       web_analytics_pre_aggregated_tables_enabled?: boolean | null;
     }
 
+    export interface ProjectForecastItem {
+      kind: CatalogKindEnum;
+      key: string;
+      /** @nullable */
+      usage_key: string | null;
+      /**
+         * The project's projected usage for the whole billing period, from the trend of its own daily usage. Null for an item with no usage price.
+         * @nullable
+         */
+      projected_usage: number | null;
+      /**
+         * The project's share of the organization's projected amount for the item, split by projected usage. Null for an item with no usage price.
+         * @nullable
+         */
+      projected_amount_usd: string | null;
+      /** True when the organization's projected usage of the item passes its limit before the period ends. The limit belongs to the organization, so the value is the same for every project in it. */
+      projected_to_exceed_limit: boolean;
+    }
+
+    export interface ProjectProductForecast {
+      kind: CatalogKindEnum;
+      key: string;
+      /** @nullable */
+      usage_key: string | null;
+      /**
+         * The project's projected usage for the whole billing period, from the trend of its own daily usage. Null for an item with no usage price.
+         * @nullable
+         */
+      projected_usage: number | null;
+      /**
+         * The project's share of the organization's projected amount for the item, split by projected usage. Null for an item with no usage price.
+         * @nullable
+         */
+      projected_amount_usd: string | null;
+      /** True when the organization's projected usage of the item passes its limit before the period ends. The limit belongs to the organization, so the value is the same for every project in it. */
+      projected_to_exceed_limit: boolean;
+      addons: ProjectForecastItem[];
+    }
+
+    export interface ProjectForecast {
+      billing_period: BillingPeriod | null;
+      /** The sum of the project's projected amounts. */
+      projected_total_amount_usd: string;
+      products: ProjectProductForecast[];
+      computed_at: string;
+    }
+
     export interface ProjectLimits {
       /** The project's daily limit of sandbox training runs, across all its pipelines. 0 means training is turned off. */
       max_training_runs_per_day: number;
@@ -111947,6 +111994,24 @@ export namespace Schemas {
       source_version: string;
       /** Structured profile content. v1 has `inventory` only. Omitted when `summary_only=true`. */
       payload?: ProjectProfilePayload;
+    }
+
+    export interface ProjectSpendItem {
+      /** The usage counter, as the spend series names it. */
+      usage_key: string;
+      /** The counter's display name. */
+      name: string;
+      /** The project's share of the organization's spend on the counter so far this billing period. */
+      current_amount_usd: string;
+    }
+
+    export interface ProjectSpendSummary {
+      /** The billing period the spend covers. An organization without a subscription has a rolling 30-day period. Null when billing returns no period, and the spend then covers the current calendar month in UTC. */
+      billing_period: BillingPeriod | null;
+      /** The sum of the amounts in `results`. */
+      current_total_amount_usd: string;
+      /** One entry per usage counter the project has spend on. */
+      results: ProjectSpendItem[];
     }
 
     export interface ProjectUsageItem {

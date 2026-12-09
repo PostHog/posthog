@@ -3,7 +3,7 @@
  * MCP service uses these Zod schemas for generated tool handlers.
  * To regenerate: hogli build:openapi
  *
- * PostHog API - MCP 22 enabled ops
+ * PostHog API - MCP 24 enabled ops
  * OpenAPI spec version: 1.0.0
  */
 import * as zod from 'zod'
@@ -743,9 +743,43 @@ export const BillingProjectFeaturesRetrieveParams = () => zod.object({
  * A credential reaches a project when it covers the project. An organization-wide session, personal
  * key or OAuth token covers every project. A project-scoped key covers its projects, and a project
  * secret key with `billing:read` covers its own project.
+ * @summary Get a project's forecast for the rest of the billing period
+ */
+export const BillingProjectForecastRetrieveParams = () => zod.object({
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+/**
+ * Read one project's usage and its share of the organization's spend, and its organization's
+ * features, products and usage status.
+ *
+ * A credential reaches a project when it covers the project. An organization-wide session, personal
+ * key or OAuth token covers every project. A project-scoped key covers its projects, and a project
+ * secret key with `billing:read` covers its own project.
  * @summary Get every product in summary for the project's organization
  */
 export const BillingProjectProductsSummaryRetrieveParams = () => zod.object({
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+/**
+ * Read one project's usage and its share of the organization's spend, and its organization's
+ * features, products and usage status.
+ *
+ * A credential reaches a project when it covers the project. An organization-wide session, personal
+ * key or OAuth token covers every project. A project-scoped key covers its projects, and a project
+ * secret key with `billing:read` covers its own project.
+ * @summary Get a project's share of spend so far this billing period
+ */
+export const BillingProjectSpendRetrieveParams = () => zod.object({
     project_id: zod
         .string()
         .describe(

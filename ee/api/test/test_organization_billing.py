@@ -509,6 +509,25 @@ PROJECT_USAGE_STATUS: dict[str, Any] = {
     ],
 }
 
+PROJECT_FORECAST: dict[str, Any] = {
+    "status": "ok",
+    "customer_id": 42,
+    "billing_period": {"current_period_start": PERIOD_START, "current_period_end": PERIOD_END, "interval": "month"},
+    "projected_total_amount_usd": "50.00",
+    "computed_at": PERIOD_START,
+    "products": [
+        {
+            "kind": "product",
+            "key": "product_analytics",
+            "usage_key": "events",
+            "projected_usage": 310,
+            "projected_amount_usd": "50.00",
+            "projected_to_exceed_limit": False,
+            "addons": [],
+        }
+    ],
+}
+
 SPEND: dict[str, Any] = {
     "status": "ok",
     "customer_id": 42,
@@ -1146,6 +1165,87 @@ class TestProjectBillingAPI(OrganizationBillingTestMixin, APILicensedTest):
         self.assertEqual(
             mock_get.call_args.kwargs["params"]["start_date"], expected_period["current_period_start"][:10]
         )
+
+    @patch("ee.billing.billing_manager.http_session.get")
+    def test_project_spend_sums_the_series_since_the_billing_period_began(self, mock_get):
+        series = {
+            **SERIES,
+            "results": [
+                {
+                    "id": i,
+                    "label": label,
+                    "data": data,
+                    "dates": ["2026-09-01", "2026-09-02"],
+                    "breakdown_type": "type",
+                    "breakdown_value": key,
+                }
+                for i, (key, label, data) in enumerate(
+                    [("event_count_in_period", "Events", [1.1, 2.2]), ("recording_count_in_period", "Replay", [0.1, 0])]
+                )
+            ],
+        }
+        mock_get.side_effect = [_response(PROJECT_USAGE_STATUS), _response(series)]
+        response = self.client.get(self._project_url("spend/"))
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+        body = response.json()
+        self.assertEqual(body["current_total_amount_usd"], "3.40")
+        self.assertEqual(
+            body["results"],
+            [
+                {"usage_key": "event_count_in_period", "name": "Events", "current_amount_usd": "3.30"},
+                {"usage_key": "recording_count_in_period", "name": "Replay", "current_amount_usd": "0.10"},
+            ],
+        )
+        sent = mock_get.call_args
+        self.assertTrue(sent.args[0].endswith("/api/v2/billing/spend/timeseries/"), sent.args[0])
+        self.assertEqual(
+            (sent.kwargs["params"]["start_date"], json.loads(sent.kwargs["params"]["team_ids"])),
+            ("2026-09-01", [self.team.id]),
+        )
+
+    @parameterized.expand(
+        [
+            ("session", True),
+            ("organization_oauth_token", True),
+            ("personal_key_for_this_project", True),
+            ("personal_key_for_another_project", False),
+            ("project_secret_key_for_this_project", True),
+            ("project_secret_key_for_another_project", False),
+        ]
+    )
+    @patch("ee.billing.billing_manager.http_session.get")
+    def test_project_forecast_reads_only_the_project_a_credential_covers(self, credential, allowed, mock_get):
+        mock_get.return_value = _response(PROJECT_FORECAST)
+        response = self.client.get(self._project_url("forecast/"), **self._credential(credential))
+        if not allowed:
+            self.assertIn(response.status_code, (status.HTTP_403_FORBIDDEN, status.HTTP_404_NOT_FOUND))
+            mock_get.assert_not_called()
+            return
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+        sent = mock_get.call_args
+        self.assertTrue(sent.args[0].endswith("/api/v2/billing/project/forecast/"), sent.args[0])
+        self.assertEqual(json.loads(sent.kwargs["params"]["team_ids"]), [self.team.id])
+        body = response.json()
+        self.assertEqual(
+            body,
+            {
+                "billing_period": {
+                    "current_period_start": "2026-09-01T00:00:00Z",
+                    "current_period_end": "2026-10-01T00:00:00Z",
+                    "interval": "month",
+                },
+                "projected_total_amount_usd": "50.00",
+                "computed_at": "2026-09-01T00:00:00Z",
+                "products": PROJECT_FORECAST["products"],
+            },
+        )
+
+    @patch("ee.billing.billing_manager.http_session.get")
+    def test_project_forecast_timeout_tells_the_person_to_ask_for_less(self, mock_get):
+        mock_get.side_effect = requests.Timeout()
+        response = self.client.get(self._project_url("forecast/"))
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.content)
+        self.assertEqual(response.json()["code"], "usage_query_timeout")
 
     @parameterized.expand([("session",), ("organization_oauth_token",), ("personal_key_for_this_project",)])
     @patch("ee.billing.billing_manager.http_session.get")
