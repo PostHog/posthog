@@ -25,6 +25,7 @@ from posthog.temporal.warehouse_sources_queue_partition_management.activities im
     _terminalize_stranded_runs,
     manage_warehouse_sources_queue_partitions,
 )
+from posthog.temporal.warehouse_sources_queue_partition_management.types import ManagePartitionsActivityInput
 
 # Activity-level integration
 
@@ -121,18 +122,27 @@ def _day(offset: int) -> str:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("partitions", "default_rows", "denied_creates", "denied_retention", "expected_alert"),
+    ("partitions", "default_rows", "denied_creates", "denied_retention", "alert_on_failure", "expected_alert"),
     [
-        ({}, {}, {f"sourcebatch_{_day(1)}"}, set(), "`sourcebatch`: 2026-09-23"),
-        ({}, {}, {f"sourcebatch_{_day(0)}"}, set(), None),
-        ({}, {}, {f"sourcebatch_{_day(6)}"}, set(), None),
-        ({"sourcebatch": [f"sourcebatch_{_day(-9)}"]}, {}, set(), {f"sourcebatch_{_day(-9)}"}, "oldest 2026-09-13"),
-        ({"sourcebatch": [f"sourcebatch_{_day(-8)}"]}, {}, set(), {f"sourcebatch_{_day(-8)}"}, None),
+        ({}, {}, {f"sourcebatch_{_day(1)}"}, set(), True, "`sourcebatch`: 2026-09-23"),
+        ({}, {}, {f"sourcebatch_{_day(1)}"}, set(), False, None),
+        ({}, {}, {f"sourcebatch_{_day(0)}"}, set(), True, None),
+        ({}, {}, {f"sourcebatch_{_day(6)}"}, set(), True, None),
+        (
+            {"sourcebatch": [f"sourcebatch_{_day(-9)}"]},
+            {},
+            set(),
+            {f"sourcebatch_{_day(-9)}"},
+            True,
+            "oldest 2026-09-13",
+        ),
+        ({"sourcebatch": [f"sourcebatch_{_day(-8)}"]}, {}, set(), {f"sourcebatch_{_day(-8)}"}, True, None),
         (
             {"sourcebatch": ["sourcebatch_default"]},
             {"sourcebatch_default": [datetime(2026, 9, 13, 12, tzinfo=UTC)]},
             set(),
             {"sourcebatch_default"},
+            True,
             "`sourcebatch_default`: rows created before 2026-09-14",
         ),
         (
@@ -140,11 +150,13 @@ def _day(offset: int) -> str:
             {"sourcebatch_default": [datetime(2026, 9, 14, 12, tzinfo=UTC)]},
             set(),
             {"sourcebatch_default"},
+            True,
             None,
         ),
     ],
     ids=[
         "tomorrow_missing",
+        "tomorrow_missing_on_an_early_attempt",
         "only_today_missing",
         "newest_partition_first_failure",
         "drop_overdue_a_day",
@@ -159,6 +171,7 @@ async def test_activity_posts_to_slack_only_when_someone_must_act(
     default_rows: dict[str, list[datetime]],
     denied_creates: set[str],
     denied_retention: set[str],
+    alert_on_failure: bool,
     expected_alert: str | None,
 ) -> None:
     conn = _FakePgConn(
@@ -179,7 +192,9 @@ async def test_activity_posts_to_slack_only_when_someone_must_act(
         patch.object(activities_module.requests, "post") as post,
         patch.object(activities_module, "_terminalize_stranded_runs"),
     ):
-        result = await activity_environment.run(manage_warehouse_sources_queue_partitions)
+        result = await activity_environment.run(
+            manage_warehouse_sources_queue_partitions, ManagePartitionsActivityInput(alert_on_failure=alert_on_failure)
+        )
 
     assert result["success"] is False
     if expected_alert is None:
