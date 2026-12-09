@@ -298,6 +298,13 @@ def _agent_run_disabled_response() -> Response:
 
 
 _SANDBOX_RUN_DISABLED_MESSAGE = "Task sandboxes cannot start this kind of run"
+_TASK_REPOSITORY_FIELDS = (
+    "repository",
+    "repositories",
+    "repository_integration",
+    "github_integration",
+    "github_user_integration",
+)
 
 
 def _sandbox_run_disabled_response() -> Response:
@@ -1302,6 +1309,10 @@ class TaskViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             and authenticator.access_token.sandbox_task_id is not None
         ):
             raise PermissionDenied("Task agents cannot move tasks between channels.")
+        if is_sandbox_origin_request(request) and any(field in request.data for field in _TASK_REPOSITORY_FIELDS):
+            raise PermissionDenied(
+                "Task sandboxes cannot change a task's repositories or its GitHub or GitLab connection"
+            )
         if not tasks_facade.task_visible(pk, self.team_id, self._user_id(), for_control=True):
             raise NotFound()
         current = tasks_facade.get_task_repository_state(pk, self.team_id, self._user_id())

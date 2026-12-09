@@ -19,6 +19,7 @@ A sandbox token can start a background agent run through `start_run` or the task
 - The new run is always a background run. Its state records `agent_parent_task_id` and `agent_parent_run_id`, and callers cannot change or remove them.
 
 Sandbox tokens still cannot start runs through warm creation, warm activation, warm resumes, cloud resumes, a `resume_from_run_id` on the `run` endpoint, custom image builder sessions, custom image builds, or the endpoints under `/tasks/{task_id}/runs/`.
+A sandbox token cannot change a task's repositories or its GitHub or GitLab connection.
 A sandbox token cannot send commands to a run, get its connection token or relay its messages to Slack, unless the token was issued for that run.
 The same applies to any change to a run that waits for its first message.
 No sandbox token can send a command to a waiting run or get its connection token, including the token issued for that run.

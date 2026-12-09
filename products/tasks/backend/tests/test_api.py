@@ -2746,14 +2746,17 @@ class TestTaskAPI(BaseTaskAPITest):
         task.save(update_fields=["repository", "repositories"])
         return task
 
-    def _connect_gitlab(self, task: Task) -> None:
-        task.repository_integration_id = Integration.objects.create(
+    def _gitlab_connection(self, repository: str | None) -> Integration:
+        return Integration.objects.create(
             team=self.team,
             kind="gitlab",
-            integration_id=str(task.id),
-            config={"hostname": "https://gitlab.com", "path_with_namespace": task.repository},
+            integration_id=f"gitlab-{Integration.objects.count()}",
+            config={"hostname": "https://gitlab.com", "path_with_namespace": repository},
             sensitive_config={"access_token": "token123"},
-        ).id
+        )
+
+    def _connect_gitlab(self, task: Task) -> None:
+        task.repository_integration_id = self._gitlab_connection(task.repository).id
         task.save(update_fields=["repository_integration_id"])
 
     @parameterized.expand(
@@ -2826,6 +2829,58 @@ class TestTaskAPI(BaseTaskAPITest):
 
         self.assertEqual(child.runs.count(), earlier_runs + (1 if starts else 0), response.json())
         self.assertEqual(mock_workflow.called, starts)
+
+    @parameterized.expand(
+        [
+            ("repository", False),
+            ("repositories", False),
+            ("github_integration", False),
+            ("github_user_integration", False),
+            ("repository_integration", False),
+            ("title", True),
+        ]
+    )
+    def test_sandbox_cannot_change_task_repository_configuration(self, field, allowed):
+        task = self._task_in_repository("posthog/alpha")
+        if field != "repository_integration":
+            task.github_integration = Integration.objects.create(team=self.team, kind="github", integration_id="123")
+            task.save(update_fields=["github_integration"])
+        task.create_run(environment=TaskRun.Environment.CLOUD)
+        value: object
+        if field == "github_integration":
+            value = Integration.objects.create(team=self.team, kind="github", integration_id="456").id
+        elif field == "github_user_integration":
+            value = str(_grant_user_github_access(self.user).id)
+        elif field == "repository_integration":
+            value = self._gitlab_connection("posthog/alpha").id
+        else:
+            value = {"repository": "posthog/beta", "repositories": ["posthog/beta"], "title": "Renamed"}[field]
+        task.refresh_from_db()
+        before = (
+            task.repositories,
+            task.github_integration_id,
+            task.github_user_integration_id,
+            task.repository_integration_id,
+        )
+
+        response = self._sandbox_oauth_client(task.id).patch(
+            f"/api/projects/@current/tasks/{task.id}/", {field: value}, format="json"
+        )
+
+        self.assertEqual(
+            response.status_code, status.HTTP_200_OK if allowed else status.HTTP_403_FORBIDDEN, response.json()
+        )
+        task.refresh_from_db()
+        self.assertEqual(
+            (
+                task.repositories,
+                task.github_integration_id,
+                task.github_user_integration_id,
+                task.repository_integration_id,
+            ),
+            before,
+        )
+        self.assertEqual(task.title == "Renamed", allowed)
 
     @parameterized.expand(
         [(path, limit) for path in ("create", "run") for limit in ("agent_run_fanout_cap", "agent_run_rate_limited")]
