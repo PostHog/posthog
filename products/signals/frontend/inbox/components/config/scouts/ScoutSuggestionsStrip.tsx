@@ -5,6 +5,8 @@ import { IconChevronDown, IconEllipsis, IconRefresh, IconSparkles, IconX } from 
 import { LemonButton, LemonMenu, LemonSkeleton, Link, Popover, Spinner } from '@posthog/lemon-ui'
 
 import { TZLabel } from 'lib/components/TZLabel'
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
+import { cn } from 'lib/utils/css-classes'
 
 import { captureScoutSuggestionDisclosureOpened, type ScoutSuggestionSurface } from '../../../inboxAnalytics'
 import { scoutSuggestionsLogic } from '../../../logics/scoutSuggestionsLogic'
@@ -34,9 +36,22 @@ export function ScoutSuggestionsStrip(): JSX.Element | null {
         return null
     }
 
+    return <StripFrame collapsed={collapsed} />
+}
+
+/** Reads the experiment flag only once the strip is on screen, so only people who saw it count as exposed. */
+function StripFrame({ collapsed }: { collapsed: boolean }): JSX.Element {
+    const prominent = useFeatureFlag('SCOUT_SUGGESTIONS_PROMINENT', 'test')
     return (
-        <section className="flex flex-col gap-3 rounded border border-primary bg-surface-secondary p-3">
-            {collapsed ? <CollapsedHeader /> : <ExpandedHeader />}
+        <section
+            className={cn(
+                'flex flex-col gap-3 rounded border p-3',
+                prominent && collapsed
+                    ? 'border-accent bg-accent-highlight-secondary'
+                    : 'border-primary bg-surface-secondary'
+            )}
+        >
+            {collapsed ? <CollapsedHeader prominent={prominent} /> : <ExpandedHeader prominent={prominent} />}
             <StripBody />
             <ScoutSuggestionCreateHost surface="strip" />
         </section>
@@ -44,7 +59,7 @@ export function ScoutSuggestionsStrip(): JSX.Element | null {
 }
 
 /** One bar that names the picks. The bar and its labeled button both expand it. */
-function CollapsedHeader(): JSX.Element {
+function CollapsedHeader({ prominent }: { prominent: boolean }): JSX.Element {
     const { suggestions } = useValues(scoutSuggestionsLogic)
     const { setCollapsed, hideStrip } = useActions(scoutSuggestionsLogic)
     const count = suggestions.length
@@ -59,7 +74,7 @@ function CollapsedHeader(): JSX.Element {
                 className="flex min-w-0 flex-1 basis-60 cursor-pointer flex-col items-start gap-0.5 text-left"
             >
                 <span className="flex items-center gap-1.5 text-sm font-semibold">
-                    <IconSparkles className="shrink-0 text-secondary" />
+                    <IconSparkles className={cn('shrink-0', prominent ? 'text-accent' : 'text-secondary')} />
                     {count > 0
                         ? `${count} ${count === 1 ? 'scout' : 'scouts'} suggested for this project`
                         : 'Suggested scouts'}
@@ -73,7 +88,7 @@ function CollapsedHeader(): JSX.Element {
             </button>
             <div className="flex shrink-0 items-center gap-1">
                 <LemonButton
-                    type="secondary"
+                    type={prominent ? 'primary' : 'secondary'}
                     size="xsmall"
                     onClick={() => setCollapsed(false)}
                     data-attr="scout-suggestions-collapse"
@@ -93,13 +108,13 @@ function CollapsedHeader(): JSX.Element {
     )
 }
 
-function ExpandedHeader(): JSX.Element {
+function ExpandedHeader({ prominent }: { prominent: boolean }): JSX.Element {
     const { suggestions } = useValues(scoutSuggestionsLogic)
     return (
         <div className="flex items-start gap-3">
             <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                 <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                    <IconSparkles className="text-secondary" />
+                    <IconSparkles className={prominent ? 'text-accent' : 'text-secondary'} />
                     <h3 className="m-0 text-sm font-semibold">Suggested scouts</h3>
                     {suggestions.length > 0 && (
                         <span className="text-xs tabular-nums text-muted">{suggestions.length}</span>
