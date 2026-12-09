@@ -57,23 +57,25 @@ function LemonSuccessActions({ retriable, hideRatingAndRetry, content }: Success
                         onClick={() => copyToClipboard(stripMarkdown(content))}
                     />
                 )}
-                {!hideRatingAndRetry && rating !== 'bad' && (
-                    <LemonButton
-                        icon={rating === 'good' ? <IconThumbsUpFilled /> : <IconThumbsUp />}
-                        type="tertiary"
-                        size="xsmall"
-                        tooltip="Good answer"
-                        onClick={() => submitRating('good')}
-                    />
-                )}
-                {!hideRatingAndRetry && rating !== 'good' && (
-                    <LemonButton
-                        icon={rating === 'bad' ? <IconThumbsDownFilled /> : <IconThumbsDown />}
-                        type="tertiary"
-                        size="xsmall"
-                        tooltip="Bad answer"
-                        onClick={() => submitRating('bad')}
-                    />
+                {!hideRatingAndRetry && (
+                    <>
+                        <LemonButton
+                            icon={rating === 'good' ? <IconThumbsUpFilled /> : <IconThumbsUp />}
+                            type="tertiary"
+                            size="xsmall"
+                            tooltip={rating === 'good' ? 'Remove rating' : 'Good answer'}
+                            aria-pressed={rating === 'good'}
+                            onClick={() => submitRating('good')}
+                        />
+                        <LemonButton
+                            icon={rating === 'bad' ? <IconThumbsDownFilled /> : <IconThumbsDown />}
+                            type="tertiary"
+                            size="xsmall"
+                            tooltip={rating === 'bad' ? 'Remove rating' : 'Bad answer'}
+                            aria-pressed={rating === 'bad'}
+                            onClick={() => submitRating('bad')}
+                        />
+                    </>
                 )}
                 {!hideRatingAndRetry && retriable && (
                     <LemonButton

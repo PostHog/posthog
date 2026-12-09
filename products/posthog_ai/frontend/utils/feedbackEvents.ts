@@ -20,16 +20,21 @@ function feedbackContext(sessionId: string, traceId: string | null, run: RunRef 
     }
 }
 
+/** `'none'` is an unrated answer: the value a removal sends, and the `previous_rating` of a first rating. */
+export type TurnRatingValue = 'good' | 'bad' | 'none'
+
 export function captureTurnRating(
     sessionId: string,
     traceId: string | null,
-    rating: 'good' | 'bad',
+    rating: TurnRatingValue,
+    previousRating: TurnRatingValue,
     turnIndex: number,
     run?: RunRef
 ): void {
     posthog.capture('$ai_metric', {
         $ai_metric_name: 'quality',
         $ai_metric_value: rating,
+        previous_rating: previousRating,
         turn_index: turnIndex,
         ...feedbackContext(sessionId, traceId, run),
     })

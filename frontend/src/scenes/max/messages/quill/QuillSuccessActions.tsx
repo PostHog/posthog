@@ -39,15 +39,23 @@ export function QuillSuccessActions({ retriable, hideRatingAndRetry, content }: 
         <div className="flex flex-col gap-2">
             <ChatMessageFooter className="min-h-5 items-center gap-1 ps-0">
                 {content && <QuillCopyButton value={stripMarkdown(content)} label="Copy answer" />}
-                {!hideRatingAndRetry && rating !== 'bad' && (
-                    <QuillFooterButton label="Good answer" onClick={() => submitRating('good')}>
-                        {rating === 'good' ? <IconThumbsUpFilled /> : <IconThumbsUp />}
-                    </QuillFooterButton>
-                )}
-                {!hideRatingAndRetry && rating !== 'good' && (
-                    <QuillFooterButton label="Bad answer" onClick={() => submitRating('bad')}>
-                        {rating === 'bad' ? <IconThumbsDownFilled /> : <IconThumbsDown />}
-                    </QuillFooterButton>
+                {!hideRatingAndRetry && (
+                    <>
+                        <QuillFooterButton
+                            label={rating === 'good' ? 'Remove rating' : 'Good answer'}
+                            pressed={rating === 'good'}
+                            onClick={() => submitRating('good')}
+                        >
+                            {rating === 'good' ? <IconThumbsUpFilled /> : <IconThumbsUp />}
+                        </QuillFooterButton>
+                        <QuillFooterButton
+                            label={rating === 'bad' ? 'Remove rating' : 'Bad answer'}
+                            pressed={rating === 'bad'}
+                            onClick={() => submitRating('bad')}
+                        >
+                            {rating === 'bad' ? <IconThumbsDownFilled /> : <IconThumbsDown />}
+                        </QuillFooterButton>
+                    </>
                 )}
                 {!hideRatingAndRetry && retriable && (
                     <QuillFooterButton label="Try again" onClick={() => retryLastMessage()}>
