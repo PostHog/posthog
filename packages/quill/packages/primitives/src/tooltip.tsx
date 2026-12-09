@@ -55,16 +55,17 @@ const TooltipTrigger = React.forwardRef(function TooltipTrigger(
 const TooltipContent = React.forwardRef<
     React.ComponentRef<typeof TooltipPrimitive.Popup>,
     TooltipPrimitive.Popup.Props &
-        Pick<TooltipPrimitive.Positioner.Props, 'align' | 'alignOffset' | 'side' | 'sideOffset'>
+        Pick<TooltipPrimitive.Positioner.Props, 'align' | 'alignOffset' | 'side' | 'sideOffset'> &
+        Pick<TooltipPrimitive.Portal.Props, 'container'>
 >(function TooltipContent(
-    { className, side = 'top', sideOffset = 4, align = 'center', alignOffset = 0, children, ...props },
+    { className, side = 'top', sideOffset = 4, align = 'center', alignOffset = 0, container, children, ...props },
     ref
 ) {
     const glide = React.useContext(TooltipGlideContext)
     const tracksCursor = React.useContext(TooltipTracksCursorContext)
     const direction = useDirection()
     return (
-        <TooltipPrimitive.Portal>
+        <TooltipPrimitive.Portal container={container}>
             {/* The popup is portaled out of the app's `dir`, so it restates the DirectionProvider's. Its
                 text and the logical inset of a start-aligned arrow (tooltip.css) both follow it. */}
             <TooltipPrimitive.Positioner

@@ -37,6 +37,12 @@ class EasypostEndpointConfig:
     ascending: bool = False
     # Values substituted for `{}` in `path`. Each value is walked in turn into the same table.
     path_values: tuple[str, ...] = ()
+    # Fan-out child: `{}` in `path` is the id of each row of this parent endpoint. Child rows
+    # carry that id in `parent_id_field`.
+    parent_endpoint: Optional[str] = None
+    parent_id_field: str = "parent_id"
+    # Monthly snapshot: `{}` in `path` is each closed `YYYY-MM` month from this one on.
+    first_month: Optional[str] = None
 
 
 def _created_at_fields() -> list[IncrementalField]:
@@ -124,6 +130,34 @@ EASYPOST_ENDPOINTS: dict[str, EasypostEndpointConfig] = {
         path="/claims",
         incremental_fields=_created_at_fields(),
     ),
+    "claim_messages": EasypostEndpointConfig(
+        name="claim_messages",
+        path="/claims/{}/messages",
+        # One request per claim, and the list takes no time filter, so full refresh only. A new
+        # message can land on an old claim, so a `created_at` filter on the claims would miss it.
+        incremental_fields=[],
+        should_sync_default=False,
+        supports_start_datetime=False,
+        response_key="messages",
+        ascending=True,
+        primary_keys=["claim_id", "id"],
+        parent_endpoint="claims",
+        parent_id_field="claim_id",
+    ),
+    "claim_payout_reports": EasypostEndpointConfig(
+        name="claim_payout_reports",
+        path="/claim_payout_reports/{}",
+        # One snapshot per closed month. Accounts outside the monthly payout flow get a 404 for
+        # every month, so it stays unselected by default. A snapshot still changes after it is
+        # closed (`status`, and `payout_id` once the payout is sent), so full refresh only.
+        incremental_fields=[],
+        partition_key=None,
+        should_sync_default=False,
+        paginated=False,
+        supports_start_datetime=False,
+        # The EasyPost client libraries added the Claims API in July 2024. No payout month is earlier.
+        first_month="2024-07",
+    ),
     "end_shippers": EasypostEndpointConfig(
         name="end_shippers",
         path="/end_shippers",
@@ -154,6 +188,16 @@ EASYPOST_ENDPOINTS: dict[str, EasypostEndpointConfig] = {
         name="refunds",
         path="/refunds",
         incremental_fields=_created_at_fields(),
+    ),
+    "referral_customers": EasypostEndpointConfig(
+        name="referral_customers",
+        path="/referral_customers",
+        # Forge partner accounts only, and production-key only. No time filter, so full refresh only.
+        incremental_fields=[],
+        should_sync_default=False,
+        supports_start_datetime=False,
+        # A User object can carry its API keys.
+        redacted_fields=("api_keys",),
     ),
     "reports": EasypostEndpointConfig(
         name="reports",

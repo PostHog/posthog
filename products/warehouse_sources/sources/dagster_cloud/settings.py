@@ -165,6 +165,10 @@ class DagsterCloudEndpointConfig:
     # rows genuinely arrive descending.
     sort_mode: SortMode = "asc"
     should_sync_default: bool = True
+    # Set when the root field exists only on some Dagster+ deployments (slasForAssets). A schema
+    # without the field rejects the whole query, and that error never changes between runs, so the
+    # table syncs no rows instead of failing and retrying on every run.
+    root_field_optional: bool = False
 
 
 DAGSTER_CLOUD_ENDPOINTS: dict[str, DagsterCloudEndpointConfig] = {
@@ -234,6 +238,7 @@ DAGSTER_CLOUD_ENDPOINTS: dict[str, DagsterCloudEndpointConfig] = {
         name="asset_slas",
         query=ASSET_SLAS_QUERY,
         response_field="slasForAssets",
+        root_field_optional=True,
         primary_keys=["assetKeyId"],
         timestamp_fields=["since"],
         should_sync_default=False,

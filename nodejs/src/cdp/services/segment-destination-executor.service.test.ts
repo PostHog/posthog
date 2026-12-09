@@ -404,5 +404,21 @@ describe('SegmentDestinationExecutorService', () => {
             expect('company' in requestBody.dataFields).toBe(expectEmptyValues)
             expect('phoneNumber' in requestBody.dataFields).toBe(expectEmptyValues)
         })
+
+        it.each(['constructor', '__proto__'])(
+            'rejects the inherited key %s as internal_partner_action without sending a request',
+            async (inheritedKey) => {
+                const fn = createHogFunction({ name: 'Plugin test', template_id: 'segment-actions-amplitude' })
+                const invocation = createExampleSegmentInvocation(fn, {
+                    ...amplitudeInputs,
+                    internal_partner_action: inheritedKey,
+                })
+
+                const result = await service.execute(invocation)
+
+                expect(String(result.error)).toBe(`Error: Action ${inheritedKey} not found`)
+                expect(mockFetch).not.toHaveBeenCalled()
+            }
+        )
     })
 })

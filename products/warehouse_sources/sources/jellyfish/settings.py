@@ -220,6 +220,17 @@ JELLYFISH_ENDPOINTS: dict[str, JellyfishEndpointConfig] = {
         fan_out=JellyfishFanOut(parent="engineers", param="person_id"),
         partition_key="window_start_date",
     ),
+    "devex_insights_by_team": JellyfishEndpointConfig(
+        name="devex_insights_by_team",
+        path="devex/insights/by_team",
+        window_mode="month",
+        fan_out=JellyfishFanOut(parent="teams", param="team_id"),
+        partition_key="window_start_date",
+    ),
+    "allocations_filter_fields": JellyfishEndpointConfig(
+        name="allocations_filter_fields",
+        path="allocations/filter_fields",
+    ),
 }
 
 ENDPOINTS = tuple(JELLYFISH_ENDPOINTS.keys())

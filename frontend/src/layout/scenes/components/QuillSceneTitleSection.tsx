@@ -24,6 +24,7 @@ import { SceneTitleSettingsButton } from './SceneTitleSettingsButton'
 
 export function QuillSceneTitleSection({
     name,
+    nameCopyable,
     nameSuffix,
     nameAction,
     description,
@@ -120,7 +121,11 @@ export function QuillSceneTitleSection({
                         }
                         icon={resourceIcon}
                         iconLeadsName={resourceType.iconLeadsName}
-                        current={staticName ? { name, description: description || undefined } : undefined}
+                        current={
+                            staticName
+                                ? { name, description: description || undefined, copyable: nameCopyable }
+                                : undefined
+                        }
                     />
                 }
                 title={

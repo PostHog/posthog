@@ -27,6 +27,7 @@ from posthog.security.llm_prompt_sanitization import sanitize_user_text
 
 from products.aeo.backend import catalog
 from products.aeo.backend.brand import brand_pattern
+from products.aeo.backend.cache_aliases import SUGGESTION_CACHE_ALIAS
 from products.aeo.backend.engines import MAX_PROMPT_LENGTH, AICreditsExhausted
 from products.aeo.backend.facade.contracts import (
     BRAND_NAME_MAX_LENGTH,
@@ -66,9 +67,6 @@ TOKENS_PER_SUGGESTION = 300
 MAX_SUGGESTION_TOKENS = 16000
 MAX_EXISTING_PROMPTS_IN_INSTRUCTIONS = 100
 REASON_MAX_LENGTH = 300
-# Pinned to the Redis writer: jobs are polled right after they are created, and a replica can lag.
-# Keyword suggestion jobs use it too, under their own key prefix.
-SUGGESTION_CACHE_ALIAS = "aeo_prompt_suggestions"
 SUGGESTION_JOB_TTL_SECONDS = 60 * 60
 # A job still pending past the task's hard time limit lost its worker, so readers see it as failed.
 SUGGESTION_JOB_STALE_SECONDS = 8 * 60

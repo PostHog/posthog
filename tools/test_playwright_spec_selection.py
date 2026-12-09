@@ -366,7 +366,6 @@ class TestPlaywrightSpecSelection(unittest.TestCase):
         all_specs = selection.discover_specs(selection.REPO_ROOT)
         surveys_file = "products/surveys/frontend/logic.ts"
         surveys_specs = selection.select([surveys_file], area_map, all_specs)["spec_files"]
-        billing_specs = selection.expand_target("products/billing/frontend/e2e/", all_specs)
         # (changed file, expected full-run category or "" for a selected run, specs the run must add)
         cases: list[tuple[str, str, set[str]]] = [
             (".github/actions/paths-filter/src/filter.ts", "force_full", set()),
@@ -377,8 +376,9 @@ class TestPlaywrightSpecSelection(unittest.TestCase):
             ("posthog/test/test_middleware.py", "", set()),
             ("posthog/settings/test_celery.py", "", set()),
             ("frontend/src/mocks/handlers.ts", "", set()),
-            ("frontend/src/mocks/fixtures/_billing.tsx", "", billing_specs),
-            ("frontend/src/mocks/fixtures/_billing_platform_addons.tsx", "", billing_specs),
+            # No spec reads the billing fixtures, so a change to them fails closed
+            ("frontend/src/mocks/fixtures/_billing.tsx", "unmapped_path", set()),
+            ("frontend/src/mocks/fixtures/_billing_platform_addons.tsx", "unmapped_path", set()),
         ]
         for path, full_category, added_specs in cases:
             with self.subTest(path):
@@ -408,14 +408,9 @@ class TestPlaywrightSpecSelection(unittest.TestCase):
         area_map = selection.load_map(selection.MAP_PATH)
         all_specs = selection.discover_specs(selection.REPO_ROOT)
         result = selection.select(["products/messaging/frontend/generated/api.ts"], area_map, all_specs)
-        self.assertEqual(result["mode"], "selected")
-        self.assertTrue(
-            {
-                "playwright/e2e/workflows-hidden-templates-load.spec.ts",
-                "playwright/e2e/webhook-secret-headers.spec.ts",
-            }
-            <= set(result["spec_files"])
-        )
+        self.assertEqual(result["mode"], "full")
+        self.assertEqual(result["full_run_reason_category"], "unmapped_product")
+        self.assertEqual(result["full_run_reason_detail"], "messaging")
 
     def test_smoke_only_scenes_are_consistent(self) -> None:
         # A scene in both `scenes` and `scenes_smoke_only` is a contradiction — the

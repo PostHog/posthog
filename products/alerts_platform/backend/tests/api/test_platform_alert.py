@@ -469,6 +469,18 @@ class TestPlatformAlertAPI(APIBaseTest):
         assert (configuration.source_config["condition"], configuration.grouping["mode"]) == (CONDITION, "single")
         assert (configuration.labels, configuration.annotations) == ({}, {})
 
+    def test_returns_when_each_declarative_client_last_reached_the_alert(self) -> None:
+        self._set_flag(True)
+        configuration = self._create_configuration(self.team, "API errors", owner="platform")
+        PlatformAlertConfiguration.objects.for_team(self.team.id).filter(id=configuration.id).update(
+            managed_via={"terraform": "2026-11-06T12:00:00+00:00", "unknown-client": "2026-11-06T12:00:00+00:00"}
+        )
+
+        response = self.client.get(self._edit_url(configuration))
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert response.json()["managed_via"] == {"terraform": "2026-11-06T12:00:00Z"}
+
     def test_settings_a_full_update_may_leave_out_are_stored_and_kept(self) -> None:
         self._set_flag(True)
         configuration = self._create_configuration(self.team, "API errors", owner="platform")

@@ -22,7 +22,6 @@ from posthog.egress.limiter.policies import Priority
 from products.review_hog.backend.reviewer.artefact_content import ThreadVerdictArtefact
 from products.review_hog.backend.reviewer.constants import REVIEW_HOG_FINDING_MARKER
 from products.review_hog.backend.reviewer.tools.github_client import (
-    GITHUB_API_BASE,
     GitHubAPIError,
     github_api_request,
     is_app_bot_author,
@@ -109,7 +108,7 @@ def github_graphql_request(
     """
     response = github_request(
         "POST",
-        f"{GITHUB_API_BASE}/graphql",
+        "/graphql",
         source=_SOURCE,
         headers={"Authorization": f"Bearer {token}"},
         installation_id=installation_id,

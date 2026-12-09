@@ -27,6 +27,7 @@ class TestListEndpoints:
             ("teams", f"{UPSTASH_API_BASE_URL}/teams", "team_id"),
             ("vector_indexes", f"{UPSTASH_API_BASE_URL}/vector/index", "id"),
             ("search_indexes", f"{UPSTASH_API_BASE_URL}/search", "id"),
+            ("qstash_users", f"{UPSTASH_API_BASE_URL}/qstash/users", "id"),
             # Audit logs are served from the unversioned host, not api.upstash.com/v2.
             ("audit_logs", f"{UPSTASH_ROOT_BASE_URL}/auditlogs", "log_id"),
         ]
@@ -44,7 +45,7 @@ class TestListEndpoints:
 
         assert isinstance(result.raised, ValueError)
 
-    @parameterized.expand([("vector_indexes",), ("search_indexes",)])
+    @parameterized.expand([("vector_indexes",), ("search_indexes",), ("qstash_users",)])
     def test_index_tokens_are_stripped_from_rows(self, endpoint: str) -> None:
         result = _driver().run(
             endpoint,
@@ -76,6 +77,25 @@ class TestStatsFanOut:
                 [{"database_id": "db1"}, {"database_id": "db2"}],
                 {"/v2/redis/stats/db1": {"daily_net_commands": 1}, "/v2/redis/stats/db2": {"daily_net_commands": 2}},
                 [{"daily_net_commands": 1, "database_id": "db1"}, {"daily_net_commands": 2, "database_id": "db2"}],
+            ),
+            (
+                # Backup lists are arrays; a database with no backups contributes no rows.
+                "redis_backups",
+                "/redis/databases",
+                [{"database_id": "db1"}, {"database_id": "db2"}, {"database_id": "db3"}],
+                {
+                    "/v2/redis/list-backup/db1": [
+                        {"database_id": "db1", "backup_id": "b1", "state": "completed"},
+                        {"database_id": "db1", "backup_id": "b2", "state": "pending"},
+                    ],
+                    "/v2/redis/list-backup/db2": [],
+                    "/v2/redis/list-backup/db3": [{"database_id": "db3", "backup_id": "b3", "state": "failed"}],
+                },
+                [
+                    {"backup_id": "b1", "state": "completed", "database_id": "db1"},
+                    {"backup_id": "b2", "state": "pending", "database_id": "db1"},
+                    {"backup_id": "b3", "state": "failed", "database_id": "db3"},
+                ],
             ),
             (
                 # Member lists are arrays: every member of every team becomes its own row.
@@ -181,6 +201,8 @@ class TestHttpSampleCapture:
             ("search_indexes", False),
             ("vector_index_stats", False),
             ("qstash_stats", False),
+            ("qstash_users", False),
+            ("redis_backups", True),
             ("teams", True),
             ("team_members", True),
             ("redis_stats", True),

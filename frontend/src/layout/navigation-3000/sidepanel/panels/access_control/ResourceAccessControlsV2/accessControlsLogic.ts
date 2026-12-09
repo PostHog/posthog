@@ -16,11 +16,11 @@ import { loaders } from 'kea-loaders'
 import { router, urlToAction } from 'kea-router'
 import { subscriptions } from 'kea-subscriptions'
 
-import api from 'lib/api'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { captureAccessControlEvent, resourceLabel } from 'lib/utils/accessControlUtils'
 import { toSentenceCase } from 'lib/utils/strings'
+import { organizationLogic } from 'scenes/organizationLogic'
 import { userLogic } from 'scenes/userLogic'
 
 import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
@@ -38,6 +38,11 @@ import {
     SidePanelTab,
 } from '~/types'
 
+import {
+    organizationsProjectsAccessControlDefaultsRetrieve,
+    organizationsProjectsAccessControlMembersRetrieve,
+    organizationsProjectsAccessControlRolesRetrieve,
+} from 'products/access_control/frontend/generated/api'
 import type { ScopeObjectEnumApi } from 'products/access_control/frontend/generated/api.schemas'
 
 import type { FeatureFlagsSet } from '../../../../../../lib/logic/featureFlagLogic'
@@ -54,9 +59,6 @@ import {
     AccessControlRoleEntry,
     AccessControlSettingsEntry,
     AccessControlsTab,
-    EntryData,
-    GroupedAccessControlRuleModalLogicProps,
-    ScopeType,
 } from './types'
 
 export interface AccessControlsLogicProps {
@@ -114,6 +116,7 @@ function matchesFilters(
 export interface accessControlsLogicValues {
     featureFlags: FeatureFlagsSet // featureFlagLogic
     sortedMembers: OrganizationMemberType[] | null // membersLogic
+    currentOrganizationId: string // organizationLogic
     resources: APIScopeObject[] // resourcesAccessControlLogic
     roles: RoleType[] // roleAccessControlLogic
     selectedTab: SidePanelTab | null // sidePanelStateLogic
@@ -122,7 +125,6 @@ export interface accessControlsLogicValues {
     hasAvailableFeature: (feature: AvailableFeature, currentUsage?: number) => boolean // userLogic
     accessDetailDialogOpen: boolean
     accessDetailInDialog: boolean
-    accessDetailPanelEnabled: boolean
     activePanelSubject: AccessDetailSubject | null
     activeTab: AccessControlsTab
     allMembers: OrganizationMemberType[]
@@ -163,12 +165,13 @@ export interface accessControlsLogicValues {
     }[]
     rolesData: AccessControlRolesResponse | null
     rolesDataLoading: boolean
-    ruleModalState: GroupedAccessControlRuleModalLogicProps | null
     ruleOptions: {
         key: AccessControlLevel
         label: string
     }[]
     searchText: string
+    serviceAccountsData: AccessControlMembersResponse | null
+    serviceAccountsDataLoading: boolean
     showAllProducts: boolean
     terraformDisabledReason: string | undefined
     visibleResourceKeySet: Set<APIScopeObject>
@@ -320,9 +323,6 @@ export interface accessControlsLogicActions {
     closeAccessDetailDialog: () => {
         value: true
     }
-    closeRuleModal: () => {
-        value: true
-    }
     loadDefaults: () => any
     loadDefaultsFailure: (
         error: string,
@@ -338,7 +338,7 @@ export interface accessControlsLogicActions {
         defaults: AccessControlDefaultsResponse
         payload?: any
     }
-    loadMembers: () => any
+    loadMembers: (_: void) => void
     loadMembersFailure: (
         error: string,
         errorObject?: any
@@ -348,10 +348,10 @@ export interface accessControlsLogicActions {
     }
     loadMembersSuccess: (
         membersData: AccessControlMembersResponse,
-        payload?: any
+        payload?: void
     ) => {
         membersData: AccessControlMembersResponse
-        payload?: any
+        payload?: void
     }
     loadPanelEntry: (subject: AccessDetailSubject) => {
         subject: AccessDetailSubject
@@ -389,26 +389,27 @@ export interface accessControlsLogicActions {
         rolesData: AccessControlRolesResponse
         payload?: any
     }
+    loadServiceAccounts: (_: void) => void
+    loadServiceAccountsFailure: (
+        error: string,
+        errorObject?: any
+    ) => {
+        error: string
+        errorObject?: any
+    }
+    loadServiceAccountsSuccess: (
+        serviceAccountsData: AccessControlMembersResponse,
+        payload?: void
+    ) => {
+        serviceAccountsData: AccessControlMembersResponse
+        payload?: void
+    }
     openAccessDetail: (
         scopeType: AccessDetailSubjectScope,
         subjectId: string
     ) => {
         scopeType: AccessDetailSubjectScope
         subjectId: string
-    }
-    openRuleModal: (state: GroupedAccessControlRuleModalLogicProps) => {
-        state: GroupedAccessControlRuleModalLogicProps
-    }
-    saveGroupedRules: (params: {
-        projectLevel: AccessControlLevel | null
-        resourceLevels: Record<APIScopeObject, AccessControlLevel | null>
-        scopeId: string
-        scopeType: ScopeType
-    }) => {
-        projectLevel: AccessControlLevel | null
-        resourceLevels: Record<APIScopeObject, AccessControlLevel | null>
-        scopeId: string
-        scopeType: ScopeType
     }
     setActiveTab: (activeTab: AccessControlsTab) => {
         activeTab: AccessControlsTab
@@ -449,8 +450,7 @@ export interface accessControlsLogicMeta {
     key: string
     __keaTypeGenInternalSelectorTypes: {
         allMembers: (sortedMembers: OrganizationMemberType[] | null) => OrganizationMemberType[]
-        accessDetailPanelEnabled: (featureFlags: FeatureFlagsSet) => boolean
-        accessDetailInDialog: (accessDetailPanelEnabled: boolean, featureFlags: FeatureFlagsSet) => boolean
+        accessDetailInDialog: (featureFlags: FeatureFlagsSet) => boolean
         openDetailSubject: (
             accessDetailInDialog: boolean,
             accessDetailDialogOpen: boolean,
@@ -529,11 +529,18 @@ export interface accessControlsLogicMeta {
         ) => AccessControlRoleEntry[]
         filteredMembers: (
             membersData: AccessControlMembersResponse | null,
+            serviceAccountsData: AccessControlMembersResponse | null,
             searchText: string,
             filters: AccessControlFilters,
-            visibleResourceKeySet: Set<ScopeObjectEnumApi>
+            visibleResourceKeySet: Set<ScopeObjectEnumApi>,
+            activeTab: AccessControlsTab
         ) => AccessControlMemberEntry[]
-        loading: (defaultsLoading: boolean, rolesDataLoading: boolean, membersDataLoading: boolean) => boolean
+        loading: (
+            defaultsLoading: boolean,
+            rolesDataLoading: boolean,
+            membersDataLoading: boolean,
+            serviceAccountsDataLoading: boolean
+        ) => boolean
     }
 }
 
@@ -580,6 +587,8 @@ export const accessControlsLogic = kea<accessControlsLogicType>([
             ['openSidePanel'],
         ],
         values: [
+            organizationLogic,
+            ['currentOrganizationId'],
             userLogic,
             ['hasAvailableFeature'],
             membersLogic,
@@ -599,8 +608,6 @@ export const accessControlsLogic = kea<accessControlsLogicType>([
         setActiveTab: (activeTab: AccessControlsTab) => ({ activeTab }),
         setFilters: (filters: Partial<AccessControlFilters>) => ({ filters }),
         setSearchText: (searchText: string) => ({ searchText }),
-        openRuleModal: (state: GroupedAccessControlRuleModalLogicProps) => ({ state }),
-        closeRuleModal: true,
         openAccessDetail: (scopeType: AccessDetailSubjectScope, subjectId: string) => ({ scopeType, subjectId }),
         closeAccessDetailDialog: true,
         loadPanelEntry: (subject: AccessDetailSubject) => ({ subject }),
@@ -620,37 +627,55 @@ export const accessControlsLogic = kea<accessControlsLogicType>([
             resource: APIScopeObject,
             level: AccessControlLevel | null
         ) => ({ scopeType, subjectId, resource, level }),
-        saveGroupedRules: (params: {
-            scopeType: ScopeType
-            scopeId: string
-            projectLevel: AccessControlLevel | null
-            resourceLevels: Record<APIScopeObject, AccessControlLevel | null>
-        }) => params,
     }),
 
-    loaders(({ props }) => ({
+    loaders(({ props, values }) => ({
         defaults: [
             null as AccessControlDefaultsResponse | null,
             {
                 loadDefaults: async () =>
-                    // nosemgrep: prefer-codegen-api -- Legacy raw API call with a hand-written URL and an unchecked response type. Use organizationsProjectsAccessControlDefaultsRetrieve() from 'products/access_control/frontend/generated/api' instead.
-                    api.get<AccessControlDefaultsResponse>(`api/projects/${props.projectId}/access_control_defaults`),
+                    (await organizationsProjectsAccessControlDefaultsRetrieve(
+                        values.currentOrganizationId,
+                        Number(props.projectId)
+                    )) as AccessControlDefaultsResponse,
             },
         ],
         rolesData: [
             null as AccessControlRolesResponse | null,
             {
                 loadRoles: async () =>
-                    // nosemgrep: prefer-codegen-api -- Legacy raw API call with a hand-written URL and an unchecked response type. Use organizationsProjectsAccessControlRolesRetrieve() from 'products/access_control/frontend/generated/api' instead.
-                    api.get<AccessControlRolesResponse>(`api/projects/${props.projectId}/access_control_roles`),
+                    (await organizationsProjectsAccessControlRolesRetrieve(
+                        values.currentOrganizationId,
+                        Number(props.projectId)
+                    )) as AccessControlRolesResponse,
             },
         ],
         membersData: [
             null as AccessControlMembersResponse | null,
             {
-                loadMembers: async () =>
-                    // nosemgrep: prefer-codegen-api -- Legacy raw API call with a hand-written URL and an unchecked response type. Use organizationsProjectsAccessControlMembersRetrieve() from 'products/access_control/frontend/generated/api' instead.
-                    api.get<AccessControlMembersResponse>(`api/projects/${props.projectId}/access_control_members`),
+                loadMembers: async (_: void, breakpoint) => {
+                    const response = await organizationsProjectsAccessControlMembersRetrieve(
+                        values.currentOrganizationId,
+                        Number(props.projectId),
+                        { user_type: 'human' }
+                    )
+                    breakpoint()
+                    return response as AccessControlMembersResponse
+                },
+            },
+        ],
+        serviceAccountsData: [
+            null as AccessControlMembersResponse | null,
+            {
+                loadServiceAccounts: async (_: void, breakpoint) => {
+                    const response = await organizationsProjectsAccessControlMembersRetrieve(
+                        values.currentOrganizationId,
+                        Number(props.projectId),
+                        { user_type: 'service_account' }
+                    )
+                    breakpoint()
+                    return response as AccessControlMembersResponse
+                },
             },
         ],
         /** The subject shown in the side panel, fetched alone so opening it never pays for the whole list. */
@@ -658,16 +683,20 @@ export const accessControlsLogic = kea<accessControlsLogicType>([
             null as AccessControlSettingsEntry | null,
             {
                 loadPanelEntry: async ({ subject }) => {
-                    const query =
-                        subject.scopeType === 'role'
-                            ? `access_control_roles?role_id=${subject.subjectId}`
-                            : `access_control_members?member_id=${subject.subjectId}`
                     try {
-                        // nosemgrep: prefer-codegen-api -- Legacy raw API call with a hand-written URL and an unchecked response type. No generated function covers this endpoint yet. Find out why the generated client skips it (no schema, no product tag, or excluded from the spec) and fix that first.
-                        const response = await api.get<{ results: AccessControlSettingsEntry[] }>(
-                            `api/projects/${props.projectId}/${query}`
-                        )
-                        return response.results[0] ?? null
+                        const response =
+                            subject.scopeType === 'role'
+                                ? await organizationsProjectsAccessControlRolesRetrieve(
+                                      values.currentOrganizationId,
+                                      Number(props.projectId),
+                                      { role_id: subject.subjectId }
+                                  )
+                                : await organizationsProjectsAccessControlMembersRetrieve(
+                                      values.currentOrganizationId,
+                                      Number(props.projectId),
+                                      { member_id: subject.subjectId }
+                                  )
+                        return (response.results[0] as AccessControlSettingsEntry) ?? null
                     } catch {
                         // 404 (deleted subject, bad deep link) renders as "not found" rather than an error state
                         return null
@@ -694,16 +723,6 @@ export const accessControlsLogic = kea<accessControlsLogicType>([
             '',
             {
                 setSearchText: (_, { searchText }) => searchText,
-            },
-        ],
-        ruleModalState: [
-            null as GroupedAccessControlRuleModalLogicProps | null,
-            {
-                openRuleModal: (
-                    _: GroupedAccessControlRuleModalLogicProps | null,
-                    { state }: { state: GroupedAccessControlRuleModalLogicProps }
-                ) => state,
-                closeRuleModal: () => null,
             },
         ],
         /**
@@ -741,17 +760,10 @@ export const accessControlsLogic = kea<accessControlsLogicType>([
             (sortedMembers: OrganizationMemberType[] | null): OrganizationMemberType[] => sortedMembers ?? [],
         ],
 
-        /** The member and role detail panel is opt-in while the new UI rolls out. */
-        accessDetailPanelEnabled: [
-            (s) => [s.featureFlags],
-            (featureFlags: FeatureFlagsSet): boolean => !!featureFlags[FEATURE_FLAGS.ACCESS_CONTROL_DETAIL_PANEL],
-        ],
-
         /** The Today layout has no side panel tab for the detail, so it opens in a dialog over the list. */
         accessDetailInDialog: [
-            (s) => [s.accessDetailPanelEnabled, s.featureFlags],
-            (accessDetailPanelEnabled: boolean, featureFlags: FeatureFlagsSet): boolean =>
-                accessDetailPanelEnabled && !!featureFlags[FEATURE_FLAGS.TODAY_RAIL_NAV],
+            (s) => [s.featureFlags],
+            (featureFlags: FeatureFlagsSet): boolean => !!featureFlags[FEATURE_FLAGS.TODAY_RAIL_NAV],
         ],
 
         /** The subject whose detail is on screen, in the dialog or the side panel, or null when neither shows one. */
@@ -967,19 +979,30 @@ export const accessControlsLogic = kea<accessControlsLogicType>([
         ],
 
         filteredMembers: [
-            (s) => [s.membersData, s.searchText, s.filters, s.visibleResourceKeySet],
+            (s) => [
+                s.membersData,
+                s.serviceAccountsData,
+                s.searchText,
+                s.filters,
+                s.visibleResourceKeySet,
+                s.activeTab,
+            ],
             (
                 membersData: AccessControlMembersResponse | null,
+                serviceAccountsData: AccessControlMembersResponse | null,
                 searchText: string,
                 filters: AccessControlFilters,
-                visibleResourceKeySet: Set<APIScopeObject>
+                visibleResourceKeySet: Set<APIScopeObject>,
+                activeTab: AccessControlsTab
             ): AccessControlMemberEntry[] => {
-                if (!membersData) {
+                const data = activeTab === 'service_accounts' ? serviceAccountsData : membersData
+                if (!data) {
                     return []
                 }
                 const search = searchText.trim().toLowerCase()
-                return membersData.results.filter((member) => {
+                return data.results.filter((member) => {
                     if (
+                        activeTab === 'members' &&
                         filters.memberIds.length > 0 &&
                         !filters.memberIds.includes(member.organization_membership_id)
                     ) {
@@ -999,9 +1022,13 @@ export const accessControlsLogic = kea<accessControlsLogicType>([
         ],
 
         loading: [
-            (s) => [s.defaultsLoading, s.rolesDataLoading, s.membersDataLoading],
-            (defaultsLoading: boolean, rolesLoading: boolean, membersLoading: boolean): boolean =>
-                defaultsLoading || rolesLoading || membersLoading,
+            (s) => [s.defaultsLoading, s.rolesDataLoading, s.membersDataLoading, s.serviceAccountsDataLoading],
+            (
+                defaultsLoading: boolean,
+                rolesLoading: boolean,
+                membersLoading: boolean,
+                serviceAccountsLoading: boolean
+            ): boolean => defaultsLoading || rolesLoading || membersLoading || serviceAccountsLoading,
         ],
     }),
 
@@ -1017,14 +1044,13 @@ export const accessControlsLogic = kea<accessControlsLogicType>([
                 actions.loadRoles()
             } else if (activeTab === 'members' && !values.membersData && !values.membersDataLoading) {
                 actions.loadMembers()
+            } else if (
+                activeTab === 'service_accounts' &&
+                !values.serviceAccountsData &&
+                !values.serviceAccountsDataLoading
+            ) {
+                actions.loadServiceAccounts()
             }
-        },
-
-        openRuleModal: ({ state }) => {
-            captureAccessControlEvent('access_control_rule_modal_opened', {
-                scope_type: state.scopeType,
-                ui_version: 'v2',
-            })
         },
 
         setSubjectProjectAccess: ({ scopeType, subjectId, level }) => {
@@ -1042,18 +1068,22 @@ export const accessControlsLogic = kea<accessControlsLogicType>([
                         resource,
                         access_level: level,
                         role: scopeType === 'role' ? subjectId : null,
-                        organization_member: scopeType === 'member' ? subjectId : null,
+                        organization_member: scopeType !== 'role' ? subjectId : null,
                     },
                 ],
-                scopeType
+                scopeType === 'service_account' ? 'member' : scopeType
             )
         },
 
         openAccessDetail: ({ scopeType, subjectId }) => {
-            captureAccessControlEvent(
-                scopeType === 'role' ? 'access_control_role_detail_opened' : 'access_control_member_detail_opened',
-                { ui_version: 'v2' }
-            )
+            if (scopeType === 'role') {
+                captureAccessControlEvent('access_control_role_detail_opened', { ui_version: 'v2' })
+            } else {
+                captureAccessControlEvent('access_control_member_detail_opened', {
+                    ui_version: 'v2',
+                    user_type: scopeType === 'service_account' ? 'service_account' : 'human',
+                })
+            }
             // The panel fetches its one subject, so opening it never pays for the whole member list.
             // Load on the action rather than a subscription on activePanelSubject: re-opening the same
             // subject nulls panelEntry without changing the subject, so a subscription would never refire.
@@ -1063,124 +1093,17 @@ export const accessControlsLogic = kea<accessControlsLogicType>([
             }
         },
 
-        saveGroupedRules: async ({ scopeType, scopeId, projectLevel, resourceLevels }) => {
-            // If the selected level equals the inherited level, we save null (clear override)
-            // If the selected level differs from inherited, we save it as an override
-
-            let entryData: EntryData | null = null
-
-            if (scopeType === 'default' && values.defaults) {
-                // For defaults, there's no inheritance
-                entryData = {
-                    project: {
-                        access_level: values.defaults.project_access_level,
-                        effective_access_level: values.defaults.project_access_level,
-                        inherited_access: null,
-                    },
-                    resources: Object.fromEntries(
-                        Object.entries(values.defaults.resource_access_levels).map(([k, v]) => [
-                            k,
-                            {
-                                access_level: v.access_level,
-                                effective_access_level: v.access_level,
-                                inherited_access: null,
-                            },
-                        ])
-                    ),
-                }
-            } else if (scopeType === 'role') {
-                const role = values.rolesData?.results.find((r) => r.role_id === scopeId)
-                if (role) {
-                    entryData = { project: role.project, resources: role.resources }
-                }
-            } else if (scopeType === 'member') {
-                const member = values.membersData?.results.find((m) => m.organization_membership_id === scopeId)
-                if (member) {
-                    entryData = { project: member.project, resources: member.resources }
-                }
-            }
-
-            if (!entryData) {
-                actions.closeRuleModal()
-                return
-            }
-
-            const updates: { resource: APIScopeObject; level: AccessControlLevel | null }[] = []
-
-            // Process project
-            const currentProjectEffective = entryData.project.effective_access_level
-            const currentProjectSaved = entryData.project.access_level
-            const projectInherited = entryData.project.inherited_access?.access_level ?? null
-
-            if (projectLevel !== currentProjectEffective) {
-                // User changed the level - determine what to save
-                // If new level equals inherited, save null (clear override)
-                // Otherwise save the new level
-                const levelToSave = projectLevel === projectInherited ? null : projectLevel
-                if (levelToSave !== currentProjectSaved) {
-                    updates.push({ resource: 'project' as APIScopeObject, level: levelToSave })
-                }
-            }
-
-            // Process resources
-            const allResourceKeys = new Set<APIScopeObject>([
-                ...(Object.keys(entryData.resources) as APIScopeObject[]),
-                ...(Object.keys(resourceLevels) as APIScopeObject[]),
-            ])
-
-            for (const resourceKey of allResourceKeys) {
-                const resourceEntry = entryData.resources[resourceKey]
-                const newLevel = resourceLevels[resourceKey] ?? null
-                const currentEffective = resourceEntry?.effective_access_level ?? null
-                const currentSaved = resourceEntry?.access_level ?? null
-                const inherited = resourceEntry?.inherited_access?.access_level ?? null
-
-                if (newLevel !== currentEffective) {
-                    // If new level equals inherited (or both null), save null (clear override)
-                    // Otherwise save the new level
-                    const levelToSave = newLevel === inherited ? null : newLevel
-                    if (levelToSave !== currentSaved) {
-                        updates.push({ resource: resourceKey, level: levelToSave })
-                    }
-                }
-            }
-
-            const projectUpdate = updates.find((u) => u.resource === 'project')
-            const otherUpdates = updates.filter((u) => u.resource !== 'project')
-
-            if (projectUpdate) {
-                if (scopeType === 'default') {
-                    actions.updateAccessControlDefault(projectUpdate.level ?? AccessControlLevel.None, 'v2')
-                } else if (scopeType === 'role') {
-                    actions.updateAccessControlRoles([{ role: scopeId, level: projectUpdate.level }], 'v2')
-                } else if (scopeType === 'member') {
-                    actions.updateAccessControlMembers([{ member: scopeId, level: projectUpdate.level }], 'v2')
-                }
-            }
-
-            if (otherUpdates.length > 0) {
-                actions.updateResourceAccessControls(
-                    otherUpdates.map((u) => ({
-                        resource: u.resource,
-                        access_level: u.level,
-                        role: scopeType === 'role' ? scopeId : null,
-                        organization_member: scopeType === 'member' ? scopeId : null,
-                    })),
-                    scopeType
-                )
-            }
-
-            actions.closeRuleModal()
-        },
-
         updateAccessControlDefaultSuccess: () => {
             actions.loadDefaults()
             // Only reload roles/members if they were already loaded
             if (values.rolesData) {
                 actions.loadRoles()
             }
-            if (values.membersData) {
+            if (values.membersData || values.membersDataLoading) {
                 actions.loadMembers()
+            }
+            if (values.serviceAccountsData || values.serviceAccountsDataLoading) {
+                actions.loadServiceAccounts()
             }
             if (values.activePanelSubject) {
                 actions.loadPanelEntry(values.activePanelSubject)
@@ -1189,23 +1112,34 @@ export const accessControlsLogic = kea<accessControlsLogicType>([
         updateAccessControlRolesSuccess: () => {
             actions.loadRoles()
             // Members inherit from roles, so reload if already loaded
-            if (values.membersData) {
+            if (values.membersData || values.membersDataLoading) {
                 actions.loadMembers()
+            }
+            if (values.serviceAccountsData || values.serviceAccountsDataLoading) {
+                actions.loadServiceAccounts()
             }
             if (values.activePanelSubject) {
                 actions.loadPanelEntry(values.activePanelSubject)
             }
         },
         updateAccessControlMembersSuccess: () => {
-            actions.loadMembers()
+            if (values.membersData || values.membersDataLoading) {
+                actions.loadMembers()
+            }
+            if (values.serviceAccountsData || values.serviceAccountsDataLoading) {
+                actions.loadServiceAccounts()
+            }
             if (values.activePanelSubject) {
                 actions.loadPanelEntry(values.activePanelSubject)
             }
         },
         roleMembershipsChanged: () => {
             // A member's roles decide what they inherit, so both lists go stale at once
-            if (values.membersData) {
+            if (values.membersData || values.membersDataLoading) {
                 actions.loadMembers()
+            }
+            if (values.serviceAccountsData || values.serviceAccountsDataLoading) {
+                actions.loadServiceAccounts()
             }
             if (values.rolesData) {
                 actions.loadRoles()
@@ -1215,8 +1149,11 @@ export const accessControlsLogic = kea<accessControlsLogicType>([
             }
         },
         deleteRoleSuccess: () => {
-            if (values.membersData) {
+            if (values.membersData || values.membersDataLoading) {
                 actions.loadMembers()
+            }
+            if (values.serviceAccountsData || values.serviceAccountsDataLoading) {
+                actions.loadServiceAccounts()
             }
             if (values.rolesData) {
                 actions.loadRoles()
@@ -1231,8 +1168,11 @@ export const accessControlsLogic = kea<accessControlsLogicType>([
             if (values.rolesData) {
                 actions.loadRoles()
             }
-            if (values.membersData) {
+            if (values.membersData || values.membersDataLoading) {
                 actions.loadMembers()
+            }
+            if (values.serviceAccountsData || values.serviceAccountsDataLoading) {
+                actions.loadServiceAccounts()
             }
             if (values.activePanelSubject) {
                 actions.loadPanelEntry(values.activePanelSubject)
@@ -1286,7 +1226,7 @@ export const accessControlsLogic = kea<accessControlsLogicType>([
             // URL would re-open the linked member and reset the tab after each of those.
             router.actions.replace(router.values.location.pathname, link.rest, hashParams)
             if (link.memberId) {
-                actions.openAccessDetail('member', link.memberId)
+                actions.openAccessDetail(link.tab === 'service_accounts' ? 'service_account' : 'member', link.memberId)
             }
         },
     })),

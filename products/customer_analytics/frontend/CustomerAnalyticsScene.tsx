@@ -22,7 +22,7 @@ import { urls } from 'scenes/urls'
 import { FeaturePreviewSceneGate } from '~/layout/scenes/components/FeaturePreviewSceneGate'
 import { SceneContent } from '~/layout/scenes/components/SceneContent'
 import { SceneTitleSection } from '~/layout/scenes/components/SceneTitleSection'
-import { useTodayPeopleTitle } from '~/layout/today/todayPeopleRows'
+import { TODAY_PEOPLE_ROWS, useTodayPeopleTitle } from '~/layout/today/todayPeopleRows'
 import { todayShellLogic } from '~/layout/today/todayShellLogic'
 import { dataNodeCollectionLogic } from '~/queries/nodes/DataNode/dataNodeCollectionLogic'
 import { ProductIntentContext, ProductKey } from '~/queries/schema/schema-general'
@@ -50,6 +50,8 @@ import { customerAnalyticsSceneLogic } from './customerAnalyticsSceneLogic'
 import { customerAnalyticsEmptyState } from './emptyState/customerAnalyticsEmptyState'
 import { customerAnalyticsFeaturePreviewGate } from './featurePreviewGate'
 import { QuillCustomerAnalyticsSceneActions } from './QuillCustomerAnalyticsSceneActions'
+
+const GATED_TABS = ['feed', 'product_activity', 'notes', 'announcements', 'feature_requests', 'tasks'] as const
 
 export const scene: SceneExport = {
     component: CustomerAnalyticsScene,
@@ -95,29 +97,9 @@ function CustomerAnalyticsSceneContent(): JSX.Element {
         reportCustomerAnalyticsViewed()
     })
 
-    // Accounts, Notes, Announcements and Feed are gated by CUSTOMER_ANALYTICS_CSP; without it the
-    // tabs do not exist, so guessed `/customer_analytics/{accounts,notes,announcements,feed}` URLs
-    // are 404s.
-    if (
-        (activeTab === 'accounts' || activeTab === 'notes' || activeTab === 'announcements' || activeTab === 'feed') &&
-        !featureFlags[FEATURE_FLAGS.CUSTOMER_ANALYTICS_CSP]
-    ) {
-        return <NotFound object="page" />
-    }
-
-    if (
-        activeTab === 'product_activity' &&
-        (!featureFlags[FEATURE_FLAGS.CUSTOMER_ANALYTICS_CSP] ||
-            !featureFlags[FEATURE_FLAGS.CUSTOMER_ANALYTICS_DOT_MATRIX])
-    ) {
-        return <NotFound object="page" />
-    }
-
-    if (activeTab === 'feature_requests' && !featureFlags[FEATURE_FLAGS.CUSTOMER_ANALYTICS_FEATURE_REQUESTS]) {
-        return <NotFound object="page" />
-    }
-
-    if (activeTab === 'tasks' && !featureFlags[FEATURE_FLAGS.CUSTOMER_ANALYTICS_CUSTOMER_TASKS]) {
+    // A tab whose People pane row is off does not exist, so a guessed URL for it is a 404. The accounts URL
+    // redirects to the dashboard instead, in customerAnalyticsSceneLogic.
+    if (GATED_TABS.some((tab) => tab === activeTab && !TODAY_PEOPLE_ROWS[tab].enabled(featureFlags))) {
         return <NotFound object="page" />
     }
 
@@ -195,7 +177,7 @@ function CustomerAnalyticsSceneContent(): JSX.Element {
         })
     }
 
-    if (featureFlags[FEATURE_FLAGS.CUSTOMER_ANALYTICS_FEATURE_REQUESTS]) {
+    if (TODAY_PEOPLE_ROWS.feature_requests.enabled(featureFlags)) {
         tabs.push({
             key: 'feature_requests',
             label: 'Feature requests',
@@ -204,7 +186,7 @@ function CustomerAnalyticsSceneContent(): JSX.Element {
         })
     }
 
-    if (featureFlags[FEATURE_FLAGS.CUSTOMER_ANALYTICS_CUSTOMER_TASKS]) {
+    if (TODAY_PEOPLE_ROWS.tasks.enabled(featureFlags)) {
         tabs.push({
             key: 'tasks',
             label: 'Tasks',

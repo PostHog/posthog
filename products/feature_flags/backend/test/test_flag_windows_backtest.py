@@ -1,5 +1,6 @@
 import io
 import json
+import secrets
 import tempfile
 import itertools
 import dataclasses
@@ -16,6 +17,7 @@ from django.test import SimpleTestCase
 
 from parameterized import param, parameterized
 
+from posthog.constants import GROUP_TYPES_LIMIT
 from posthog.exceptions import ClickHouseQueryTimeOut
 from posthog.models import Team
 from posthog.models.activity_logging.activity_log import ActivityLog
@@ -25,11 +27,9 @@ from products.early_access_features.backend.models import EarlyAccessFeature
 from products.feature_flags.backend.exposure_change import FlagExposureConfig, classify_exposure_change
 from products.feature_flags.backend.flag_windows.backtest import (
     DEFAULT_PARAMETERS,
-    ActorHours,
     BacktestData,
     BacktestWindow,
     Label,
-    WindowData,
     dump_data,
     fetch_data,
     find_candidates,
@@ -46,6 +46,7 @@ from products.feature_flags.backend.flag_windows.history import FlagHistory, Fla
 from products.feature_flags.backend.flag_windows.opening import watched_edit
 from products.feature_flags.backend.flag_windows.query import WatchedCondition, WatchedEdit
 from products.feature_flags.backend.flag_windows.window import CloseReason
+from products.feature_flags.backend.flag_windows.window_data import ActorHours, WindowData
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.rollback_reason import RollbackReason
 from products.feature_flags.backend.test.flag_window_fixtures import exposure_counts, split
@@ -60,12 +61,14 @@ def _flag(
     active: bool = True,
     payloads: Mapping[str, Any] | None = None,
     variants: Sequence[Mapping[str, Any]] | None = None,
+    aggregation: int | None = None,
 ) -> FlagExposureConfig:
     filters: dict[str, Any] = {
+        "aggregation_group_type_index": aggregation,
         "groups": [
             {"properties": [{"key": f"plan_{index}", "value": "pro", "type": "person"}], "rollout_percentage": rollout}
             for index, rollout in enumerate(rollouts)
-        ]
+        ],
     }
     if payloads is not None:
         filters["payloads"] = payloads
@@ -157,6 +160,16 @@ class TestFindCandidates(SimpleTestCase):
         assert [window.edit.id for window in candidates.windows] == ["entry-1"]
         assert (candidates.windows[0].rollback is not None) == rollback
         assert candidates.misses == ()
+
+    def test_a_raise_on_a_group_type_without_a_column_opens_no_window(self) -> None:
+        history = _history(
+            (None, _flag(10, aggregation=GROUP_TYPES_LIMIT), None),
+            (timedelta(0), _flag(25, aggregation=GROUP_TYPES_LIMIT), None),
+        )
+
+        candidates = find_candidates([history], EDITED_AT, EDITED_AT + timedelta(days=1), DEFAULT_PARAMETERS)
+
+        assert candidates.windows == ()
 
     @parameterized.expand(
         [
@@ -473,6 +486,13 @@ class TestWatchedEdit(SimpleTestCase):
             ),
             param("enabling", before=_flag(100, 10, active=False), after=_flag(100, 10), enables=True, positions=[]),
             param(
+                "more_conditions_than_the_limit",
+                before=_flag(*[100] * 100, 10),
+                after=_flag(*[100] * 100, 50),
+                enables=False,
+                positions=[],
+            ),
+            param(
                 "new_split",
                 before=_flag(100, 10, variants=[{"key": "a", "rollout_percentage": 100}]),
                 after=_flag(
@@ -567,6 +587,44 @@ class TestFlagHistories(BaseTest):
             (EDITED_AT + 2 * HOUR, ("new-checkout:deleted:1", True, filters_at[25])),
         ]
         assert [version.rollback_reason for version in history.versions] == [None, None, None, RollbackReason.PLANNED]
+
+    def test_a_byte_budget_leaves_out_the_oldest_entries_that_change_the_config(self) -> None:
+        filters_at: dict[int, dict[str, Any]] = {
+            rollout: {"groups": [{"properties": [], "rollout_percentage": rollout}]} for rollout in (10, 25, 50)
+        }
+        flag = FeatureFlag.objects.create(team=self.team, key="new-checkout", filters=filters_at[50], active=True)
+        # Creating the row logs an entry of its own, now.
+        ActivityLog.objects.filter(team_id=self.team.pk, item_id=str(flag.pk)).delete()
+        # Random hex compresses poorly, so the oldest entry stays over the budget as stored.
+        self._log(
+            flag,
+            "updated",
+            EDITED_AT,
+            {
+                "changes": [{"field": "filters", "before": filters_at[10], "after": filters_at[25]}],
+                "name": secrets.token_hex(32_000),
+            },
+        )
+        self._log(
+            flag,
+            "updated",
+            EDITED_AT + HOUR,
+            {"changes": [{"field": "filters", "before": filters_at[25], "after": filters_at[50]}]},
+        )
+        # An entry that changes no field of the config stays out of the read, and so out of the budget.
+        self._log(
+            flag,
+            "updated",
+            EDITED_AT + 2 * HOUR,
+            {"changes": [{"field": "name", "before": "", "after": secrets.token_hex(32_000)}]},
+        )
+
+        [history] = flag_histories(self.team.pk, EDITED_AT - HOUR, max_detail_bytes=10_000)
+
+        assert [(version.since, version.config and version.config.filters) for version in history.versions] == [
+            (None, filters_at[25]),
+            (EDITED_AT + HOUR, filters_at[50]),
+        ]
 
 
 class TestCountOnly(BaseTest):
@@ -693,7 +751,7 @@ class TestFetchData(ClickhouseTestMixin, BaseTest):
             return read(team, edits, *args, **kwargs)
 
         now = EDITED_AT + timedelta(days=3)
-        with patch(f"{fetch_data.__module__}.exposure_by_bucket", side_effect=exposure_or_timeout):
+        with patch(f"{WindowData.__module__}.exposure_by_bucket", side_effect=exposure_or_timeout):
             data = fetch_data(self.team, [window, slow], DEFAULT_PARAMETERS, now=now)
         # The queries of the slow edit fit now, so the rerun would read it if it read the skipped edits again.
         rerun = fetch_data(self.team, [window, slow], DEFAULT_PARAMETERS, now=now, earlier=data)

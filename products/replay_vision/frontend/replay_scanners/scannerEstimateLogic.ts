@@ -292,10 +292,17 @@ export const scannerEstimateLogic: LogicWrapper<scannerEstimateLogicType> = kea<
             try {
                 // Under the flag the scope holds the live edit, not the older column.
                 const scope = scannerExperimentScope(scanner, scannerScopeEnabled())
-                const isExperimentType = scanner.scanner_type === 'experiment'
+                // On the scope as well as the type: any answer format can carry one, and reading
+                // the type alone sizes a scoped scanner against every session the filters match.
+                const watchesExperiment = scanner.scanner_type === 'experiment' || !!scanner.scope
                 const context = values.experimentContext
                 const waitsForLaunch = context?.experiment.id === scope?.experimentId && !context?.experiment.start_date
-                if (isExperimentType && (!scope || waitsForLaunch)) {
+                // Flag off, the mirror writes a scope onto legacy-targeted scanners too, so reading
+                // it here would blank the estimate for a scanner that used to get one.
+                const holdsForExperiment = scannerScopeEnabled()
+                    ? watchesExperiment
+                    : scanner.scanner_type === 'experiment'
+                if (holdsForExperiment && (!scope || waitsForLaunch)) {
                     // No population to count yet: without an experiment the preview would count
                     // every session, and a draft has no exposed sessions.
                     actions.loadScannerEstimateFailure(null)
@@ -306,13 +313,11 @@ export const scannerEstimateLogic: LogicWrapper<scannerEstimateLogicType> = kea<
                     // Sent alongside the query so the preview counts the same exposed-person
                     // population the scan will, instead of every eligible session. The API
                     // refuses a request that sends both fields.
-                    // On the scope, not the type: a scanner of any answer format can carry one, and
-                    // sending its targeting instead would count every matching session rather than
-                    // the experiment's participants.
-                    experiment_targeting:
-                        isExperimentType || scanner.scope ? null : (scanner.experiment_targeting ?? null),
+                    // Sending its targeting instead would count every matching session rather
+                    // than the experiment's participants.
+                    experiment_targeting: watchesExperiment ? null : (scanner.experiment_targeting ?? null),
                     experiment:
-                        (isExperimentType || scanner.scope) && scope
+                        watchesExperiment && scope
                             ? { experiment_id: scope.experimentId, variants: scope.variants }
                             : null,
                     sampling_rate: scanner.sampling_rate,

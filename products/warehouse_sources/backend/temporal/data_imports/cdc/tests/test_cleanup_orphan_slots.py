@@ -57,10 +57,10 @@ def _mock_adapter(*, lag_bytes=0, retention_cap_mb=None, slot_survives_drop=Fals
     """Adapter mock that decodes config for real (proving the encrypted-job_inputs path)
     but stubs every database connection."""
     adapter = MagicMock()
-    adapter.parse_cdc_config.side_effect = lambda source: PostgresCDCConfig.from_source(source)
+    adapter.parse_cdc_settings.side_effect = PostgresCDCConfig.from_dict
 
     @contextmanager
-    def _conn(source, connect_timeout=15):
+    def _conn(target, connect_timeout=15):
         yield MagicMock()
 
     adapter.management_connection.side_effect = _conn
@@ -114,6 +114,17 @@ def test_encrypted_cdc_source_is_selected(team):
     _run(adapter)
 
     adapter.get_lag.assert_called_once()
+
+
+@pytest.mark.parametrize("paused", [False, True])
+def test_a_paused_source_type_is_not_checked(team, paused):
+    _create_source(team, job_inputs=_cdc_job_inputs())
+    adapter = _mock_adapter(lag_bytes=0)
+
+    with patch("posthoganalytics.feature_enabled", return_value=paused):
+        _run(adapter)
+
+    assert adapter.get_lag.called is not paused
 
 
 @pytest.mark.parametrize(

@@ -398,6 +398,7 @@ export const terminalLogic = kea<terminalLogicType>([
             actions.setPasting(true)
             actions.setClipboardError(null)
             try {
+                // oxlint-disable-next-line react-doctor/async-defer-await
                 const text = await navigator.clipboard.readText()
                 if (values.confirmation) {
                     return

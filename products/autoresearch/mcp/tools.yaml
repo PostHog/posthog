@@ -77,6 +77,31 @@ tools:
             - status
             - iteration_budget_remaining
         feature_flag: autoresearch
+    autoresearch-limits-partial-update:
+        operation: autoresearch_limits_partial_update
+        enabled: true
+        scopes:
+            - autoresearch:write
+        annotations:
+            readOnly: false
+            destructive: true
+            idempotent: true
+        title: Change the project training budget
+        description: >
+            Set or clear the project's monthly training budget in whole US dollars, with
+            max_training_spend_usd_per_month. The budget covers sandbox training runs only, the token and compute cost
+            of every pipeline's runs in the project. When this month's training spend reaches the budget, a new training
+            run is refused, a run in progress finishes, and scoring and validation continue, so live models keep writing
+            predictions. The month is the UTC calendar month: spend resets to 0 at the start of the next month, at
+            training_spend_resets_at. The budget cannot be above training_spend_ceiling_usd_per_month, which only staff
+            can change; a higher value is refused with a 400 that names the ceiling. 0 turns training off. Null clears
+            the project's budget, so the ceiling applies and training can spend up to it. This tool takes only the
+            training budget: the daily run limit, the iteration limit and the live pipeline limit are staff-only, so
+            when the user also asks to change one of those, tell them it needs staff before you change the budget. A
+            request from inside a sandbox, the training agent included, is refused with a 403. Returns every limit with
+            current usage, including training_spend_usd and the effective max_training_spend_usd_per_month. The change
+            is recorded in the activity log.
+        feature_flag: autoresearch
     autoresearch-limits-retrieve:
         operation: autoresearch_limits_retrieve
         enabled: false
@@ -109,7 +134,10 @@ tools:
         description: >
             List autoresearch prediction pipelines for the current project. Archived pipelines are excluded. Each
             pipeline entry includes its status (draft, bootstrapping, running, converged, paused), target event,
-            horizon, and timestamps. Use autoresearch-retrieve to get full details including population definitions.
+            horizon, research_mode (search, refresh, waiting_for_outcomes or needs_attention: what the next scheduled
+            research run is), and timestamps. A pipeline in needs_attention has no scheduled research until a person
+            looks, and its scores may not be trustworthy. Use autoresearch-retrieve to get full details including
+            population definitions and why the research mode was set.
         feature_flag: autoresearch
         response:
             include:
@@ -126,6 +154,8 @@ tools:
                 - training_phase
                 - next_research_at
                 - research_backoff_failed_runs
+                - research_mode
+                - research_mode_source
                 - last_scored_at
                 - created_at
                 - updated_at
@@ -238,8 +268,12 @@ tools:
             segments work with it off. Use iterations_per_run and research_interval_days to change the training
             schedule; null research_interval_days stops scheduled research. Use agent_model and agent_reasoning_effort
             to change the model the training agent runs on; null returns a field to the autoresearch default, and
-            effective_agent_model in the response shows what the next run uses. target_event, target_definition,
-            horizon_days, training_lookback_days and the two populations cannot change once a model has been trained.
+            effective_agent_model in the response shows what the next run uses. Use research_mode to choose what
+            scheduled research runs: search (the agent's full search), refresh (only refit the current model on fresh
+            data, 1 iteration per run, much cheaper) or needs_attention (no scheduled research). A mode you set is never
+            changed by the agent's verdict or by PostHog; setting search hands it back to the agent's verdicts. Scoring
+            continues in every mode. target_event, target_definition, horizon_days, training_lookback_days and the two
+            populations cannot change once a model has been trained.
         exclude_params:
             - id
             - created_by
@@ -322,7 +356,10 @@ tools:
         title: Get pipeline
         description: >
             Get full details for a specific autoresearch pipeline by ID, including population definitions, training
-            configuration, and current status.
+            configuration, and current status. research_mode says what the next scheduled research run is, with
+            research_mode_source (agent, backend or person), research_mode_reason and research_mode_changed_at saying
+            who set it, why and when. next_research_at follows the mode, and is null in waiting_for_outcomes and
+            needs_attention.
         feature_flag: autoresearch
         response:
             exclude:
@@ -621,8 +658,11 @@ tools:
             report_notebook_short_id. Pass verdict, your advice on what this pipeline's research should do next:
             continue, refresh_only, wait_for_outcomes or needs_attention, with verdict_reason (one or two plain
             sentences, cut at 300 characters) and optionally verdict_next_run_in_days (a suggestion the backend clamps).
-            The verdict is evidence the backend checks against its own data, and an unknown value is dropped without
-            failing the completion.
+            The backend checks the verdict against its own data before it sets the pipeline's research mode: continue
+            sets search, needs_attention stops scheduled research, refresh_only needs at least 3 completed research runs
+            with no better model, and wait_for_outcomes needs a champion with no realized result yet. A verdict on a run
+            started by hand or opened by an external agent, or on a pipeline whose mode a person set, is stored as
+            advice only. An unknown value is dropped without failing the completion.
         feature_flag: autoresearch
         response:
             include:
@@ -728,7 +768,8 @@ tools:
             List training runs for a pipeline, ordered most recent first. Check status (completed/failed),
             iteration_count, and best_holdout_score to understand training history. task_id, task_run_id and task_url
             point to the run's Tasks sandbox run, which holds its log, cost and failure reason. They are null for a run
-            that an external agent opened.
+            that an external agent opened. verdict is the agent's advice on what research should do next, and
+            verdict_applied says whether the backend's evidence supported it and it set the pipeline's research mode.
         feature_flag: autoresearch
         response:
             include:
@@ -741,6 +782,9 @@ tools:
                 - iteration_budget
                 - iteration_count
                 - best_holdout_score
+                - verdict
+                - verdict_reason
+                - verdict_applied
                 - error
                 - task_id
                 - task_run_id

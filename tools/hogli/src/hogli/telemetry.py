@@ -1,7 +1,7 @@
 """Anonymous opt-out telemetry for hogli CLI.
 
-Events are queued in-process and sent as batch POSTs to a PostHog-compatible
-``/batch/`` endpoint -- eagerly via :func:`flush_async`, or blocking via
+Events are queued in-process and sent as batch POSTs to PostHog's capture v1
+endpoint (``/i/v1/analytics/events``) -- eagerly via :func:`flush_async`, or blocking via
 :func:`flush` (registered atexit, which also joins in-flight sends).
 
 Telemetry is **disabled** unless an API key is configured via the
@@ -34,6 +34,10 @@ import requests
 from hogli.manifest import get_manifest
 
 _DEFAULT_HOST = "https://us.i.posthog.com"
+_CAPTURE_PATH = "/i/v1/analytics/events"
+_SDK_INFO = "hogli/1.0"
+# hogli events are anonymous, so they never create a person profile.
+ANONYMOUS_OPTIONS = {"process_person_profile": False}
 
 # Environment variables set by common CI providers. Presence of any one means
 # we're in CI: telemetry is disabled, and (where enabled) the `is_ci` event
@@ -198,17 +202,13 @@ class TelemetryClient:
         if not self.is_active():
             return
 
-        props: dict[str, Any] = {
-            "$process_person_profile": False,
-        }
-        if properties:
-            props.update(properties)
-
         entry = {
             "event": event,
+            "uuid": str(uuid.uuid4()),
             "distinct_id": self.get_anonymous_id(),
-            "properties": props,
-            "timestamp": datetime.now(UTC).isoformat(),
+            "properties": dict(properties or {}),
+            "options": ANONYMOUS_OPTIONS,
+            "timestamp": datetime.now(UTC).isoformat(timespec="milliseconds"),
         }
 
         _debug(f"queued: {event}")
@@ -252,18 +252,53 @@ class TelemetryClient:
             self._inflight.append(thread)
 
     def _send_batch(self, batch: list[dict[str, Any]]) -> None:
-        host = self._host
-        api_key = self._api_key
-        url = f"{host}/batch/"
-
-        body = {"api_key": api_key, "batch": batch}
-        _debug(f"POST {url} ({len(batch)} events)", body)
-
+        _debug(f"POST {self._host}{_CAPTURE_PATH} ({len(batch)} events)", {"batch": batch})
         try:
-            resp = requests.post(url, json=body, timeout=5)
-            _debug(f"POST {url} -> {resp.status_code}")
+            resp = post_events(self._host, self._api_key, batch, timeout=5)
+            _debug(f"POST -> {resp.status_code}, not stored: {not_stored(resp, [e['uuid'] for e in batch]) or 'none'}")
         except Exception as exc:
             _debug(f"POST failed: {exc}")
+
+
+def post_events(host: str, api_key: str, events: list[dict[str, Any]], timeout: float) -> requests.Response:
+    """POST events that already carry a uuid and timestamp to capture v1, in one attempt."""
+    sent_at = datetime.now(UTC).isoformat(timespec="milliseconds")
+    return requests.post(
+        f"{host}{_CAPTURE_PATH}",
+        json={"created_at": sent_at, "batch": events},
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "User-Agent": _SDK_INFO,
+            "PostHog-Sdk-Info": _SDK_INFO,
+            "PostHog-Attempt": "1",
+            "PostHog-Request-Id": str(uuid.uuid4()),
+            "PostHog-Request-Timestamp": sent_at,
+        },
+        timeout=timeout,
+        # A redirect would resend the body to whatever host it names.
+        allow_redirects=False,
+    )
+
+
+def printable(text: str) -> str:
+    """Masks control characters, because the host is configurable and its reply can reach the terminal."""
+    return "".join(c if c.isprintable() else "?" for c in text)
+
+
+def not_stored(response: requests.Response, uuids: list[str]) -> list[str]:
+    """The sent events capture did not confirm, as `result (details)`. Capture answers with one result per event."""
+    try:
+        results = response.json()["results"]
+        outcomes = [results.get(event_uuid) for event_uuid in uuids]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return ["unconfirmed (unreadable response)"] * len(uuids)
+    rejected = []
+    for outcome in outcomes:
+        if not isinstance(outcome, dict):
+            rejected.append("unconfirmed (no result for the event)")
+        elif outcome.get("result") not in ("ok", "warning"):
+            rejected.append(printable(f"{outcome.get('result')} ({outcome.get('details') or 'no details'})"))
+    return rejected
 
 
 # ---------------------------------------------------------------------------

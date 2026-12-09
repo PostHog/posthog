@@ -1,10 +1,13 @@
 import typing
+import dataclasses
 import collections.abc
 
 import google.auth.transport.requests
 from google.api_core.exceptions import NotFound, PermissionDenied
 from google.cloud import bigquery, iam_admin_v1
 
+from posthog.dataclasses import frozen
+from posthog.integrations.contracts import IntegrationRecord
 from posthog.models.integration import GoogleCloudServiceAccountIntegration
 
 from products.batch_exports.backend.destination_tests.base import (
@@ -25,6 +28,14 @@ class ServiceAccountInfo(typing.TypedDict):
     private_key_id: str
     token_uri: str
     client_email: str
+
+
+@frozen
+class IntegrationRecordValues:
+    """The reads of an integration row that `GoogleCloudServiceAccountIntegration` makes, held as plain values."""
+
+    config: collections.abc.Mapping[str, typing.Any]
+    sensitive_config: collections.abc.Mapping[str, typing.Any] = dataclasses.field(repr=False)
 
 
 def get_client(
@@ -411,6 +422,7 @@ class BigQueryDestinationTest(DestinationTest):
     def __init__(self):
         self.project_id: str | None = None
         self.integration: GoogleCloudServiceAccountIntegration | None = None
+        self.organization_id: str | None = None
         self.service_account_email: str | None = None
         self.dataset_id: str | None = None
         self.table_id: str | None = None
@@ -431,7 +443,15 @@ class BigQueryDestinationTest(DestinationTest):
 
         integration = kwargs.get("integration", None)
         if integration is not None:
-            self.integration = GoogleCloudServiceAccountIntegration(integration)
+            self.integration = GoogleCloudServiceAccountIntegration(
+                typing.cast(
+                    IntegrationRecord,
+                    IntegrationRecordValues(
+                        config=integration["config"], sensitive_config=integration["sensitive_config"]
+                    ),
+                )
+            )
+            self.organization_id = integration["organization_id"]
 
     @property
     def service_account_info(self) -> ServiceAccountInfo | None:
@@ -458,7 +478,7 @@ class BigQueryDestinationTest(DestinationTest):
             BigQueryVerifyServiceAccountOwnershipTestStep(
                 project_id=self.project_id,
                 integration=self.integration,
-                organization_id=str(self.integration.integration.team.organization_id) if self.integration else None,
+                organization_id=self.organization_id,
             ),
             BigQueryProjectTestStep(
                 project_id=self.project_id,

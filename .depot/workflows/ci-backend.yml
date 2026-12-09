@@ -85,6 +85,8 @@
 # - Shard planning uses test durations from Depot Cache under the posthog-test-durations-
 #   prefix. .github/workflows/ci-backend-update-test-timing.yml writes the cache from Depot
 #   runners and uploads a `test-durations` artifact that shards use when the cache misses.
+#   Depot Cache is repository-scoped and the timing job runs only in PostHog/posthog, so
+#   other repositories read its `test-durations` artifact in turbo-discover.
 
 name: Backend CI on Depot
 on:
@@ -1059,6 +1061,17 @@ jobs:
                   key: posthog-test-durations-${{ github.run_id }}
                   restore-keys: |
                       posthog-test-durations-
+            - name: Mint a token that reads PostHog/posthog timing artifacts
+              id: durations-token
+              if: ${{ hashFiles('.test_durations') == '' }}
+              continue-on-error: true
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+              with:
+                  client-id: ${{ secrets.GH_APP_POSTHOG_TESTS_APP_ID }}
+                  private-key: ${{ secrets.GH_APP_POSTHOG_TESTS_PRIVATE_KEY }}
+                  owner: PostHog
+                  repositories: posthog
+                  permission-actions: read
             - name: Fall back to the last published durations
               # .test_durations is not in the repo. The timing workflow refreshes the
               # cache several times a day and publishes the same files as an artifact
@@ -1069,15 +1082,15 @@ jobs:
               if: ${{ hashFiles('.test_durations') == '' }}
               continue-on-error: true
               env:
-                  GH_TOKEN: ${{ github.token }}
+                  GH_TOKEN: ${{ steps.durations-token.outputs.token || github.token }}
               run: |
-                  run_id=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci-backend-update-test-timing.yml \
+                  run_id=$(gh run list --repo PostHog/posthog --workflow ci-backend-update-test-timing.yml \
                       --branch master --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
                   if [ -z "$run_id" ]; then
                       echo "::warning::No successful timing run to fall back to, sharding without durations"
                       exit 0
                   fi
-                  gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name test-durations --dir . \
+                  gh run download "$run_id" --repo PostHog/posthog --name test-durations --dir . \
                       || echo "::warning::Timing artifact of run $run_id unavailable, sharding without durations"
             - name: Restore per-segment test durations from cache
               timeout-minutes: 2
@@ -2130,9 +2143,9 @@ jobs:
             # passes, and a new finding, a stale or new ledger line or a new unknown fails the
             # job. A crossing (public-surface, model-crossings, get-model) only
             # reports. A finding on a line the pull request adds or edits becomes an annotation, and
-            # the step summary splits the rows that block from the rows that only report. The full
-            # view (`--all`) lists every row, which the default view can cut short. The script only
-            # reports; Hoglint's exit decides the step. It runs before the scaffold, which edits
+            # the step summary splits the rows that block from the rows that only report. The script
+            # reads Hoglint's JSON (`--json`, every row, none cut) and only reports; Hoglint's exit
+            # decides the step. It runs before the scaffold, which edits
             # tracked files that compare would read as part of the change. Exit 1 (violations) and 2
             # (a blocking incomplete result or a config error) come from the tree, so they are a
             # deterministic failure. Exit 2 with a line about "the base engine" is not: compare
@@ -2142,15 +2155,15 @@ jobs:
             - name: Check boundaries (hoglint)
               id: hoglint
               run: |
-                  output="$RUNNER_TEMP/hoglint.txt"
+                  output="$RUNNER_TEMP/hoglint.json"
                   errors="$RUNNER_TEMP/hoglint-stderr.txt"
                   status=0
                   if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
-                      timeout --kill-after=10s 5m hoglint compare --base HEAD^1 --all > "$output" 2> "$errors" || status=$?
-                      python .github/scripts/hoglint_shadow.py "$output" --stderr "$errors" --status "$status" --base HEAD^1 || true
+                      timeout --kill-after=10s 5m hoglint compare --base HEAD^1 --json > "$output" 2> "$errors" || status=$?
+                      python .github/scripts/hoglint_ci_report.py "$output" --stderr "$errors" --status "$status" --base HEAD^1 || true
                   else
-                      timeout --kill-after=10s 5m hoglint check --all > "$output" 2> "$errors" || status=$?
-                      python .github/scripts/hoglint_shadow.py "$output" --stderr "$errors" --status "$status" || true
+                      timeout --kill-after=10s 5m hoglint check --json > "$output" 2> "$errors" || status=$?
+                      python .github/scripts/hoglint_ci_report.py "$output" --stderr "$errors" --status "$status" || true
                   fi
                   transient=false
                   case "$status" in
@@ -5317,6 +5330,7 @@ jobs:
                   python3 tools/runtime_test_map.py merge \
                       --input /tmp/runtime-test-map-records/ \
                       --durations /tmp/test-durations/.test_durations \
+                      --source-commit "$GITHUB_SHA" \
                       --output /tmp/runtime-test-map/map.json.gz
 
             - name: Upload runtime test map
@@ -5500,6 +5514,11 @@ jobs:
               run: |
                   set -euo pipefail
                   mkdir -p /tmp/verdict/runtime
+                  map_commit=$(python3 -I -c 'import gzip, json, sys; print(json.load(gzip.open(sys.argv[1], "rt")).get("source_commit") or "")' /tmp/runtime-test-map/map.json.gz || true)
+                  if [[ "$map_commit" =~ ^[0-9a-f]{40}$ ]]; then
+                      git fetch --no-tags --filter=blob:none --depth=1 origin "$map_commit" \
+                          || echo "Could not fetch the map's commit $map_commit, so every function the map does not know falls back to snob."
+                  fi
                   uv run --no-project --with numpy python -m tools.runtime_test_selection \
                       --map /tmp/runtime-test-map/map.json.gz \
                       --base-ref "$DIFF_BASE" \
@@ -5511,7 +5530,7 @@ jobs:
                       --event-path /tmp/verdict/runtime/event.json \
                       > /tmp/verdict/runtime/verdict.json
                   jq -c --arg map_key "$MAP_KEY" --slurpfile selection /tmp/verdict/runtime/selection.json \
-                      '. + {map_key: $map_key, used_snob: $selection[0].runtime.used_snob, unread_files: $selection[0].runtime.unread_files[:20], runtime_reasons: $selection[0].runtime.reasons[:20]}' \
+                      '$selection[0].runtime as $runtime | . + {map_key: $map_key, map_source_commit: $runtime.map_source_commit, map_age_seconds: ($runtime.map_recorded_at | if . then now - fromdateiso8601 | floor else null end), used_snob: $runtime.used_snob, unread_files: $runtime.unread_files[:20], runtime_reasons: $runtime.reasons[:20], runtime_reason_counts: $runtime.reason_counts}' \
                       /tmp/verdict/runtime/event.json > /tmp/verdict/runtime/event-with-map.json
 
             - name: Upload verdict

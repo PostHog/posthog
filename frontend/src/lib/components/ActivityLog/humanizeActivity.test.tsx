@@ -466,6 +466,36 @@ describe('humanizeActivity', () => {
         })
     })
 
+    it.each([
+        [
+            'a typed service account',
+            { type: 'service_account' as const, uuid: 'uuid-1', email: 'deploy@example.com' },
+            null,
+            'Service account uuid-1',
+            true,
+        ],
+        ['an untyped service account address', { email: 'user-uuid-1@service.posthog.com' }, null, null, false],
+        [
+            'a person',
+            { type: 'human' as const, email: 'deploy@example.com' },
+            'deploy@example.com',
+            'deploy@example.com',
+            false,
+        ],
+        [
+            'a person at the service account domain',
+            { type: 'human' as const, email: 'me@service.posthog.com' },
+            null,
+            null,
+            false,
+        ],
+    ])('offers the account type instead of the email for %s', (_case, user, email, actorHint, isServiceAccount) => {
+        const logItem = makeLogItem({ user: { first_name: 'Deploy', last_name: '', ...user } })
+        const [row] = humanize([logItem], () => defaultDescriber)
+
+        expect(row).toMatchObject({ name: 'Deploy', email, actorHint, isServiceAccount })
+    })
+
     describe('ActivityLogUserName', () => {
         // Base UI marks the element it merges the tooltip trigger onto. Opening the popup is not
         // reliable in jsdom because of the hover delay, so assert on the trigger instead.

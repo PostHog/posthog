@@ -13,14 +13,14 @@ from posthog.dataclasses import frozen
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.replay_vision.backend.highlight_feed import HIGHLIGHT_FEED_MIN_ITEMS
 from products.replay_vision.backend.highlight_feed_impressions import feed_impression_counts
-from products.replay_vision.backend.highlight_rank import (
-    ISSUE_CATEGORIES,
+from products.replay_vision.backend.highlight_rank.feed_selection import (
     feed_window,
     rank_highlight_feed_by_embedding,
     select_embedding_filler,
     select_embedding_picks,
     views_by,
 )
+from products.replay_vision.backend.highlight_rank.taxonomy import ISSUE_CATEGORIES
 from products.replay_vision.backend.models.replay_observation import (
     ObservationStatus,
     ReplayObservation,

@@ -34,6 +34,12 @@ Product and Storybook builds still run from source.
 In `products/desktop`, the backend starts `pnpm bootstrap:cloud-task` in the background while the agent boots.
 Run `pnpm bootstrap:cloud-task:wait` there before any other `pnpm` command, so a second install does not race it.
 
+## Screenshots
+
+`hogli pr:upload-image` needs the checkout's `.venv`, so run `uv sync` in the checkout first, then run the command from there.
+It does not need `bootstrap-dev-stack` or the running stack.
+If it prints markdown image lines instead of attaching the files, add those lines to the PR description yourself, and do not upload the files again.
+
 ## Tests
 
 Scope every run to what you changed, with `hogli test --changed` or the test files that cover the touched code.

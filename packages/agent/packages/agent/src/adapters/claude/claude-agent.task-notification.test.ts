@@ -736,6 +736,28 @@ describe("ClaudeAcpAgent — task-notification results", () => {
     }
   });
 
+  it("marks a refused prompt turn as a rejected request", async () => {
+    const { agent } = makeAgent();
+    const sessionId = "s-prompt-refusal";
+    const { query, input } = installFakeSession(agent, sessionId);
+
+    const promptPromise = agent.prompt({
+      sessionId,
+      prompt: [{ type: "text", text: "hi" }],
+    });
+    await tick();
+    await echoUserMessage(query, input);
+    await send(query, {
+      ...resultSuccess(sessionId, "result-1"),
+      stop_reason: "refusal",
+    });
+
+    await expect(promptPromise).resolves.toMatchObject({
+      stopReason: "refusal",
+      _meta: { errorCategory: "upstream_request_rejected" },
+    });
+  });
+
   it("emits background_turn_complete with a refusal stop reason on a task-notification refusal", async () => {
     const { agent, client } = makeAgent();
     const sessionId = "s-task-notification-refusal";

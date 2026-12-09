@@ -32,11 +32,13 @@ from posthog.hogql.printer.postgres import PostgresPrinter
 from posthog.hogql.printer.redshift import RedshiftPrinter
 from posthog.hogql.printer.snowflake import SnowflakePrinter
 from posthog.hogql.resolver import ResolverFactory, resolve_types, swapping_flag_calls_in_views
+from posthog.hogql.transforms.bot_classification_out_of_prewhere import keep_bot_classification_out_of_prewhere
 from posthog.hogql.transforms.cross_join import DirectEqualities, optimize_cross_joins
 from posthog.hogql.transforms.events_predicate_pushdown import apply_events_predicate_pushdown, events_pushdown_enabled
 from posthog.hogql.transforms.events_read_in_order import order_events_reads_by_sort_key
 from posthog.hogql.transforms.fast_property_filters_first import put_fast_property_filters_first
 from posthog.hogql.transforms.flag_calls_from_flag_evaluations import resolve_flag_calls_from_flag_evaluations
+from posthog.hogql.transforms.ignore_unread_column_skip_indexes import ignore_unread_column_skip_indexes
 from posthog.hogql.transforms.in_cohort import resolve_in_cohorts, resolve_in_cohorts_conjoined
 from posthog.hogql.transforms.json_property_pushdown import (
     has_rewritable_json_extract,
@@ -53,6 +55,7 @@ from posthog.hogql.transforms.type_aware_simplification import (
     simplify_argmax_over_non_nullable,
     simplify_redundant_type_operations,
 )
+from posthog.hogql.transforms.whole_document_use import may_calculate_on_whole_document, raise_on_whole_document_use
 from posthog.hogql.visitor import clone_expr
 from posthog.hogql.workload import WorkloadCollector
 
@@ -291,6 +294,14 @@ def prepare_ast_for_printing(
         else:
             node = resolve(node)
 
+    if (
+        dialect == "clickhouse"
+        and context.uses_new_events_schema()
+        and not may_calculate_on_whole_document(context.team_id)
+    ):
+        with context.timings.measure("whole_document_use"):
+            raise_on_whole_document_use(node, context)
+
     # Project constant-key JSONExtractString on argMax lazy tables (groups/persons) into the
     # aggregate, so it does not materialize the whole JSON blob per row. Rewrites the call to a
     # property access and re-resolves, so the resolver assigns types rather than us building them.
@@ -484,6 +495,10 @@ def prepare_ast_for_printing(
             with context.timings.measure("fast_property_filters_first"):
                 node = put_fast_property_filters_first(node, context)
 
+        # Before property resolution, while a property read is still a PropertyAccess that carries its key path.
+        with context.timings.measure("bot_classification_out_of_prewhere"):
+            node = keep_bot_classification_out_of_prewhere(node, context)
+
         with context.timings.measure("clickhouse_property_resolution"):
             # Deferred to break the module-level cycle cpr → printer.base → printer package init →
             # utils → cpr, so clickhouse_property_resolution imports standalone in a bare
@@ -493,6 +508,9 @@ def prepare_ast_for_printing(
             )
 
             node = clickhouse_property_resolution(node, context, settings)
+
+        with context.timings.measure("ignore_unread_column_skip_indexes"):
+            ignore_unread_column_skip_indexes(node, context)
 
         if context.order_events_reads_by_sort_key:
             # After property resolution, so the timestamp column is already wrapped and every table type is final.

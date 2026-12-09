@@ -43,7 +43,7 @@ const USE_CASES: readonly UseCase[] = [
     { text: 'Feature flags and experiments', products: ['feature-flags', 'experiments'] },
     { text: 'Debugging errors (error tracking)', products: ['error-tracking'] },
     { text: 'Logs, metrics, and tracing (APM)', products: ['logs', 'metrics', 'tracing'] },
-    { text: 'Querying data from other tools (data warehouse)', products: ['data-warehouse'] },
+    { text: 'Querying data from other tools (data warehouse)', products: ['warehouse'] },
     { text: 'Tracking how agents use an MCP server (MCP analytics)', products: ['mcp-analytics'] },
     {
         text: 'Checking metrics or answering product questions',
@@ -55,7 +55,7 @@ const USE_CASES: readonly UseCase[] = [
         products: [],
         command: '`hog skills read instrument-reverse-proxy`',
     },
-    { text: 'AI observability (LLM analytics)', products: ['llm-analytics'], onlyWhenChosen: true },
+    { text: 'AI observability (LLM analytics)', products: ['ai-observability'], onlyWhenChosen: true },
 ]
 
 function findUseCase(id: ProductId): UseCase | undefined {

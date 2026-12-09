@@ -1,8 +1,9 @@
 import re
 import json
 import uuid
+import shutil
 import datetime as dt
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import IO, Any
 from urllib.parse import parse_qs
@@ -19,6 +20,7 @@ from temporalio.exceptions import ApplicationError
 from products.managed_warehouse.backend.temporal import gigahog_client as client_module
 from products.managed_warehouse.backend.temporal.gigahog_client import GigahogClient, GigahogConfig
 from products.managed_warehouse.backend.temporal.gigahog_register_data_imports import (
+    REPLACEMENT_MAX_FILES,
     gigahog_columns,
     gigahog_commit_refused,
     gigahog_landing_uri,
@@ -72,6 +74,14 @@ class _FakeGigahog:
         self.token_faults: list[str] = []
         # A table another writer creates right after this writer's lookup misses it.
         self.created_concurrently: dict[str, Any] | None = None
+        self.creations: dict[str, dict[str, Any]] = {}
+        self.creation_requests: list[tuple[str, dict[str, Any]]] = []
+        # Table creation faults. "prepare_conflict" refuses the next prepare as stale. "target_moves" is another
+        # writer's commit landing before the next publish. "publish_unavailable" and "abort_unavailable" refuse every
+        # publish or abort, and a refused publish is not applied.
+        self.creation_faults: set[str] = set()
+        # Every publish is applied, and then answered with a 503, so the writer cannot learn the outcome from it.
+        self.publish_blackout = False
 
     def install(self, mocker: requests_mock.Mocker) -> None:
         mocker.post(TOKEN_URL, json=self._token)
@@ -138,6 +148,8 @@ class _FakeGigahog:
         ):
             context.status_code = 404
             return {"error": "namespace_not_found"}
+        if match := re.fullmatch(r"/table-creations/([^/]+)(/commit|/abort)?", path):
+            return self._creation(context, match.group(1), match.group(2), body)
         if match := re.fullmatch(r"/namespaces/([^/]+)", path):
             assert request.method == "GET"
             containment = self.namespaces[match.group(1)]
@@ -169,6 +181,84 @@ class _FakeGigahog:
         if path == "/commit/replacements/prepared":
             return self._replace(context, body)
         raise AssertionError(f"unexpected {request.method} {path}")
+
+    def _receipt(self, operation: str) -> dict[str, Any]:
+        creation = self.creations[operation]
+        return {
+            "operation_id": operation,
+            "table_uuid": creation["table_uuid"],
+            "namespace": creation["definition"]["namespace"],
+            "name": creation["definition"]["name"],
+            "columns": creation["definition"]["columns"],
+            "write_path": creation["write_path"],
+            "state": creation["state"],
+            **({"reason": creation["reason"]} if creation.get("reason") else {}),
+            **({"snapshot_id": creation["snapshot_id"]} if "snapshot_id" in creation else {}),
+        }
+
+    def _creation(self, context: Any, operation: str, action: str | None, body: dict[str, Any]) -> Any:
+        if action is None:
+            self.creation_requests.append(("prepare", body))
+            if "prepare_conflict" in self.creation_faults:
+                self.creation_faults.discard("prepare_conflict")
+                context.status_code = 409
+                return {"error": "commit_conflict"}
+            if body["namespace"] != "team_42" or not body.get("message") or "author" in body:
+                context.status_code = 422
+                return {"error": "validation"}
+            existing = self.creations.get(operation)
+            if existing is not None:
+                if existing["definition"] != body:
+                    context.status_code = 422
+                    return {"error": "idempotency_key_reused"}
+                return self._receipt(operation)
+            table_uuid = str(uuid.uuid4())
+            self.creations[operation] = {
+                "definition": body,
+                "table_uuid": table_uuid,
+                "write_path": f"{DATA_PATH}org_id={ORG.lower()}/team_id={TEAM}/{table_uuid}/",
+                "state": "prepared",
+            }
+            return self._receipt(operation)
+        creation = self.creations[operation]
+        if action == "/abort":
+            if "abort_unavailable" in self.creation_faults:
+                context.status_code = 503
+                return {"error": "unavailable"}
+            if creation["state"] == "prepared":
+                creation.update(state="aborted", reason="client_abort")
+            return self._receipt(operation)
+        self.creation_requests.append(("publish", body))
+        if "publish_unavailable" in self.creation_faults:
+            context.status_code = 503
+            return {"error": "unavailable"}
+        if creation["state"] == "prepared":
+            if "target_moves" in self.creation_faults:
+                self.creation_faults.discard("target_moves")
+                self.snapshot += 1
+            if any(not file["path"].startswith(creation["write_path"]) for file in body["files"]):
+                context.status_code = 422
+                return {"error": "validation", "detail": "a file is outside the write path"}
+            definition = creation["definition"]
+            key = (definition["namespace"], definition["name"])
+            guard = definition["replacement"]
+            current = self.tables.get(key)
+            if (
+                current is None
+                or current["table_uuid"] != guard["expected_table_uuid"]
+                or self.snapshot != guard["read_snapshot"]
+            ):
+                creation.update(state="rejected", reason="target_changed")
+            else:
+                self.tables[key] = {**current, "table_uuid": creation["table_uuid"], "columns": definition["columns"]}
+                self.live_files[key] = body["files"]
+                self.snapshot += 1
+                self.commits += 1
+                creation.update(state="committed", snapshot_id=self.snapshot)
+        if self.publish_blackout:
+            context.status_code = 503
+            return {"error": "unavailable"}
+        return self._receipt(operation)
 
     def _replace(self, context: Any, body: dict[str, Any]) -> Any:
         fault = self.commit_faults.pop(0) if self.commit_faults else None
@@ -211,6 +301,15 @@ class _LocalFiles:
 
     def open(self, path: str, mode: str = "rb") -> IO[bytes]:
         return self.local(path).open(mode)
+
+    def copy(self, sources: Sequence[str], destinations: Sequence[str]) -> None:
+        for source, destination in zip(sources, destinations):
+            self.local(destination).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(self.local(source), self.local(destination))
+
+    def delete(self, paths: Sequence[str]) -> None:
+        for path in paths:
+            self.local(path).unlink(missing_ok=True)
 
 
 @pytest.fixture
@@ -278,6 +377,7 @@ def _register(
         landing_paths=paths,
         hive_partition_columns=hive_partition_columns,
         filesystem=files,
+        object_store=files,
         should_publish=should_publish,
     )
 
@@ -308,6 +408,7 @@ def test_registration_creates_the_team_table_and_each_sync_replaces_all_its_file
 
     assert [file["path"] for file in gigahog.live_files[("team_42", TABLE)]] == second
     assert gigahog.tokens_issued == 1
+    assert gigahog.creations == {}
 
 
 @pytest.mark.parametrize(
@@ -374,8 +475,6 @@ def test_a_repeated_commit_lands_the_generation_once(
     [
         ("outside_team_prefix", False),
         ("data_in_hive_partition", False),
-        ("changed_columns", False),
-        ("changed_columns_from_a_concurrent_create", False),
         ("unsupported_type", False),
         ("case_only_names", False),
         ("columns_with_field_ids", False),
@@ -402,18 +501,6 @@ def test_registration_refuses_without_committing(gigahog, files, case, retryable
         gigahog.known_teams.clear()
     elif case == "namespace_of_another_org":
         gigahog.mark(TEAM, str(uuid.UUID(int=1)))
-    elif case.startswith("changed_columns"):
-        other_table = {
-            "namespace": "team_42",
-            "name": TABLE,
-            "table_uuid": str(uuid.uuid4()),
-            "columns": [{"name": "id", "type": "string", "nullable": True}],
-        }
-        if case == "changed_columns":
-            gigahog.tables[("team_42", TABLE)] = other_table
-            gigahog.live_files[("team_42", TABLE)] = [{"path": "old"}]
-        else:
-            gigahog.created_concurrently = other_table
     elif case == "unsupported_type":
         tables = {"a.parquet": pa.table({"tags": pa.array([["a"]], pa.list_(pa.string()))})}
     elif case == "columns_with_field_ids":
@@ -431,8 +518,6 @@ def test_registration_refuses_without_committing(gigahog, files, case, retryable
     if case.startswith(("namespace_", "team_")):
         assert gigahog.tables == {}
         assert ("team_42" in gigahog.namespaces) is (case != "namespace_missing")
-    if case == "changed_columns":
-        assert gigahog.live_files[("team_42", TABLE)] == [{"path": "old"}]
 
 
 @pytest.mark.parametrize(
@@ -473,6 +558,142 @@ def test_a_stale_generation_commits_nothing(gigahog, files, newer_generation: st
 
     assert _register(files, landing_uri, paths, should_publish=should_publish).published is False
     assert gigahog.commits == 0
+
+
+def _first_generation_with_only_ids(gigahog, files) -> dict[str, Any]:
+    uri = _landing_uri("1000000000_aaaaaaaa")
+    paths = _write_generation(files, uri, {"a.parquet": pa.table({"id": ["1"]})})
+    assert _register(files, uri, paths).published
+    return dict(gigahog.tables[("team_42", TABLE)])
+
+
+def test_a_column_change_replaces_the_definition_and_files_in_one_snapshot(gigahog, files) -> None:
+    old_table = _first_generation_with_only_ids(gigahog, files)
+    read_snapshot = gigahog.snapshot
+    uri = _landing_uri("2000000000_bbbbbbbb")
+    paths = _write_generation(files, uri, {"a.parquet": _charges(1, 2), "sub/b.parquet": _charges(3)})
+
+    result = _register(files, uri, paths, attempt=ATTEMPT)
+
+    assert (result.published, result.row_count, result.replaced_through_write_path) == (True, 3, True)
+    operation = str(uuid.uuid5(uuid.UUID(ATTEMPT), f"replace:{old_table['table_uuid']}:{read_snapshot}"))
+    creation = gigahog.creations[operation]
+    write_path = f"{DATA_PATH}org_id={ORG.lower()}/team_id={TEAM}/{creation['table_uuid']}/"
+    assert creation["write_path"] == write_path
+    assert gigahog.creation_requests[0] == (
+        "prepare",
+        {
+            "namespace": "team_42",
+            "name": TABLE,
+            "columns": [
+                {"name": "id", "type": "string", "nullable": True},
+                {"name": "amount", "type": "long", "nullable": True},
+            ],
+            "replacement": {"expected_table_uuid": old_table["table_uuid"], "read_snapshot": read_snapshot},
+            "message": f"data import {ATTEMPT}",
+        },
+    )
+    published = gigahog.live_files[("team_42", TABLE)]
+    assert gigahog.creation_requests[1] == ("publish", {"files": published})
+    assert [(file["path"], file["record_count"]) for file in published] == [
+        (f"{write_path}a.parquet", 2),
+        (f"{write_path}sub/b.parquet", 1),
+    ]
+    assert all(
+        file["file_size_bytes"] == files.local(file["path"]).stat().st_size and file["footer_size"] > 0
+        for file in published
+    )
+    assert gigahog.tables[("team_42", TABLE)]["table_uuid"] == creation["table_uuid"]
+    assert [column["name"] for column in gigahog.tables[("team_42", TABLE)]["columns"]] == ["id", "amount"]
+    assert all(files.local(path).exists() for path in paths)
+
+
+@pytest.mark.parametrize("moved", ["publish_rejected_as_target_changed", "prepare_refused_as_stale"])
+def test_a_column_change_reads_the_table_again_when_it_moved(gigahog, files, moved: str) -> None:
+    _first_generation_with_only_ids(gigahog, files)
+    gigahog.creation_faults.add("target_moves" if moved.startswith("publish") else "prepare_conflict")
+    uri = _landing_uri("2000000000_bbbbbbbb")
+    paths = _write_generation(files, uri, {"a.parquet": _charges(1)})
+
+    assert _register(files, uri, paths).replaced_through_write_path
+
+    creations = list(gigahog.creations.values())
+    published = gigahog.live_files[("team_42", TABLE)]
+    assert [file["path"] for file in published] == [f"{creations[-1]['write_path']}a.parquet"]
+    if moved.startswith("publish"):
+        assert [creation["reason"] for creation in creations[:1]] == ["target_changed"]
+        assert not files.local(f"{creations[0]['write_path']}a.parquet").exists()
+    assert gigahog.commits == 2
+
+
+@pytest.mark.parametrize(
+    "faults, blackout, outcome",
+    [
+        ({"publish_unavailable"}, False, "copies_deleted"),
+        # An abort that fails leaves the publication's outcome unknown, so a table may reference the copies.
+        ({"publish_unavailable", "abort_unavailable"}, False, "copies_kept"),
+        (set(), True, "published"),
+    ],
+)
+def test_a_failed_publication_is_aborted_and_its_copies_deleted_unless_it_won(
+    gigahog, files, faults: set[str], blackout: bool, outcome: str
+) -> None:
+    old_table = _first_generation_with_only_ids(gigahog, files)
+    old_files = list(gigahog.live_files[("team_42", TABLE)])
+    gigahog.creation_faults |= faults
+    gigahog.publish_blackout = blackout
+    uri = _landing_uri("2000000000_bbbbbbbb")
+    paths = _write_generation(files, uri, {"a.parquet": _charges(1)})
+
+    if outcome == "published":
+        assert _register(files, uri, paths).replaced_through_write_path
+    else:
+        with pytest.raises(ApplicationError) as raised:
+            _register(files, uri, paths)
+        assert raised.value.non_retryable is False
+    (creation,) = gigahog.creations.values()
+    copy = files.local(f"{creation['write_path']}a.parquet")
+
+    assert copy.exists() is (outcome != "copies_deleted")
+    assert (
+        creation["state"] == {"copies_deleted": "aborted", "copies_kept": "prepared", "published": "committed"}[outcome]
+    )
+    if outcome != "published":
+        assert gigahog.tables[("team_42", TABLE)] == old_table
+        assert gigahog.live_files[("team_42", TABLE)] == old_files
+        assert not any(files.local(path).exists() for path in paths)
+
+
+def test_a_generation_over_the_file_limit_is_refused_before_anything_is_read(gigahog, files) -> None:
+    uri = _landing_uri()
+    paths = [f"{uri}/{index}.parquet" for index in range(REPLACEMENT_MAX_FILES + 1)]
+
+    with pytest.raises(ApplicationError, match=f"at most {REPLACEMENT_MAX_FILES}") as raised:
+        _register(files, uri, paths)
+
+    assert raised.value.non_retryable is True
+    assert gigahog.tables == {} and gigahog.creations == {}
+
+
+def test_a_column_change_over_the_definition_limit_is_refused_before_anything_is_copied(
+    gigahog, files, monkeypatch
+) -> None:
+    old_table = _first_generation_with_only_ids(gigahog, files)
+    old_files = gigahog.live_files[("team_42", TABLE)]
+    uri = _landing_uri("2000000000_bbbbbbbb")
+    paths = _write_generation(files, uri, {"a.parquet": _charges(1), "b.parquet": _charges(2)})
+    monkeypatch.setattr(
+        "products.managed_warehouse.backend.temporal.gigahog_register_data_imports.TABLE_DEFINITION_MAX_FILES", 1
+    )
+
+    with pytest.raises(ApplicationError, match="new table definition with at most 1") as raised:
+        _register(files, uri, paths)
+
+    assert raised.value.non_retryable is True
+    assert gigahog.creations == {}
+    assert gigahog.tables[("team_42", TABLE)] == old_table
+    assert gigahog.live_files[("team_42", TABLE)] == old_files
+    assert not any(files.local(path).exists() for path in paths)
 
 
 @pytest.mark.parametrize(

@@ -16,8 +16,10 @@ import requests
 from parameterized import parameterized
 
 from posthog.integrations import IntegrationManager
+from posthog.models import OrganizationMembership
 
 from products.cohorts.backend.models.cohort import Cohort
+from products.messaging.backend.facade.provider_imports import ProviderImportRejected, check_domain_setup
 from products.messaging.backend.models.email_hard_bounce import EmailHardBounce
 from products.messaging.backend.models.message_category import MessageCategory
 from products.messaging.backend.models.message_preferences import (
@@ -62,7 +64,7 @@ from products.messaging.backend.tests.people_import_recorder import PeopleImport
 
 CONTACT_STEPS = ["contacts", "new_people"]
 # The steps that need neither object storage nor person lookups.
-ALL_STEPS = [spec.key for spec in SendGridImportProvider.steps if spec.key not in CONTACT_STEPS]
+ALL_STEPS = [spec.key for spec in SendGridImportProvider.steps if spec.key not in CONTACT_STEPS and not spec.opt_in]
 _CLIENT = "products.messaging.backend.services.sendgrid_client"
 
 
@@ -339,6 +341,46 @@ class TestSendGridImport(BaseTest):
         assert any("s1._domainkey.example.com" in note for note in domains["example.com"]["notes"])
         assert any("feedback subdomain" in note for note in domains["mail.example.org"]["notes"])
         assert run.progress["domains"]["imported"] == 0
+
+    def test_domain_setup_adds_each_authenticated_domain_once(self) -> None:
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save()
+        create_ses_domain = self._patch("products.workflows.backend.facade.api.create_ses_email_domain")
+        self.state.account["domains"] += [
+            # A second, unverified authentication of a verified domain, such as one per subuser.
+            {"id": 3, "domain": "example.com", "subdomain": "em99", "valid": False, "dns": {}},
+            {
+                "id": 4,
+                "domain": "news.example.net",
+                "subdomain": "feedback",
+                "valid": True,
+                "dns": {"mail_cname": {"valid": True, "type": "cname", "host": "feedback.news.example.net"}},
+            },
+        ]
+
+        # Two per page, so the two authentications of example.com land on different pages.
+        self._patch("products.messaging.backend.provider_imports.sendgrid.DOMAIN_PAGE_SIZE", 2)
+
+        check = check_domain_setup(self.team.id, str(self.organization.id), "sendgrid", FULL_KEY)
+        run = self._run(["domains", "domain_setup"])
+
+        assert list(check.fits) == ["example.com", "news.example.net"]
+        assert run.steps == ["domain_setup"]
+        assert run.progress["domain_setup"]["counts"] == {"created": 2, "not_verified": 1}
+        assert sorted(
+            (call.args[0], call.kwargs["mail_from_subdomain"]) for call in create_ses_domain.call_args_list
+        ) == [("example.com", "feedback"), ("news.example.net", "bounce")]
+        with self.assertRaisesMessage(ProviderImportRejected, "whitelabel.read"):
+            check_domain_setup(self.team.id, str(self.organization.id), "sendgrid", NARROW_KEY)
+
+        # A rate limit that resets after the check's budget ends the check early instead of waiting for it.
+        self.state.rate_limits["/v3/whitelabel/domains"] = (1, 60)
+        self.state._windows.clear()
+        self.sleep.reset_mock()
+        with patch(f"{_CLIENT}._seconds_until_reset", return_value=42.0):
+            check = check_domain_setup(self.team.id, str(self.organization.id), "sendgrid", FULL_KEY)
+        assert not check.checked_all
+        assert 42.0 not in [call.args[0] for call in self.sleep.call_args_list]
 
     def test_something_deleted_mid_import_does_not_fail_the_step(self) -> None:
         self.state.account["single_sends"][1]["email_config"]["design_id"] = "deleted-design"

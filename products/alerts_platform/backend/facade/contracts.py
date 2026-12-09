@@ -1344,6 +1344,8 @@ class PlatformAlertConfigurationView:
     annotations: dict[str, str] = field(default_factory=dict)
     created_by_id: int | None = None
     first_enabled_at: datetime | None = None
+    # When each declarative client last read or wrote the alert, keyed by `ManagedClient` value.
+    managed_via: dict[str, datetime] = field(default_factory=dict)
 
     @property
     def destination_alert_id(self) -> UUID:
@@ -2152,6 +2154,7 @@ class SlackMessageContent:
     text: str
     blocks: list[dict[str, Any]]
     attachments: list[dict[str, Any]] = field(default_factory=list)
+    parse: Literal["none"] | None = None
 
 
 class SourceSlackRenderer(Protocol):
@@ -2515,5 +2518,6 @@ MANAGED_READ_HEADER: Final = "X-PostHog-Managed-Read"
 MANAGED_VIA_HELP: Final = (
     "When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as "
     "`terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages "
-    "the alert. Empty when no such client has read or changed it."
+    "the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also "
+    "stamps an alert when a plan imports it, even if nobody applies that import."
 )

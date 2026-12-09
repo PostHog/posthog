@@ -216,7 +216,7 @@ def build_metric(metric_dict: dict[str, Any]) -> ExperimentMetric:
 
 
 # A metric reads a data warehouse table when any of its source nodes is an ExperimentDataWarehouseNode.
-# Such metrics never precompute (the precomputed table lacks the join keys). The source-bearing fields
+# They never precompute metric events, and precompute exposures only on a person_id join. The source-bearing fields
 # are the same across the two readers below: source, series[*], numerator, denominator, start_event,
 # completion_event. Keep the pair in step — one reads the typed metric, the other a raw saved definition.
 def metric_source_nodes(metric: ExperimentMetric) -> list[Any]:

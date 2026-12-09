@@ -1,6 +1,8 @@
 import { Meta, StoryObj } from '@storybook/react'
 import { delay, HttpResponse } from 'msw'
 
+import { FEATURE_FLAGS } from 'lib/constants'
+
 import { useStorybookMocks } from '~/mocks/browser'
 import { InsightActorsQuery, NodeKind } from '~/queries/schema/schema-general'
 
@@ -107,6 +109,16 @@ export const WithResults: Story = {
                 />
             </div>
         )
+    },
+}
+
+export const QuillWithResults: Story = {
+    render: WithResults.render,
+    parameters: {
+        // The quill modal renders into a portal, so only a fullscreen snapshot of the page body captures it.
+        layout: 'fullscreen',
+        featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV],
+        testOptions: { waitForSelector: '[data-attr="persons-modal"] [data-attr^="persons-modal-expand-"]' },
     },
 }
 

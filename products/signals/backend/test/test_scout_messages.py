@@ -1,9 +1,12 @@
+import uuid
+from collections import Counter
 from contextlib import contextmanager
 from datetime import timedelta
 from typing import Any
+from urllib.parse import urlencode
 
 from posthog.test.base import APIBaseTest, BaseTest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from django.apps import apps
 from django.test import SimpleTestCase
@@ -34,6 +37,7 @@ from products.signals.backend.scout_harness.message_send import DELIVERY_REPUBLI
 from products.signals.backend.scout_harness.runner import _message_routes_for_run, _self_heal_stale_runs
 from products.signals.backend.scout_harness.slack_delivery import (
     ScoutSlackPermanentDeliveryError,
+    mark_scout_message_delivery_failed,
     post_scout_message_to_slack,
 )
 from products.signals.backend.scout_harness.tools.messages import MESSAGE_REFUSALS_METADATA_KEY, list_messages
@@ -522,6 +526,30 @@ class TestScoutMessageRoutesConfigAPI(_MessagesFixture, APIBaseTest):
         config.refresh_from_db()
         assert not config.output_destinations.get("messages")
 
+    def test_routes_in_a_form_body_are_refused_without_skill_editor_access(self) -> None:
+        config = SignalScoutConfig.objects.create(team=self.team, skill_name="signals-scout-foo")
+        form = {
+            "output_destinations.slack.integration_id": self.integration.id,
+            "output_destinations.messages[0]key": "big-change",
+            "output_destinations.messages[0]when": "When it happens",
+            "output_destinations.messages[0]to[0]type": _DM["type"],
+            "output_destinations.messages[0]to[0]user": _DM["user"],
+        }
+
+        with patch(
+            "products.signals.backend.scout_harness.views.SignalScoutConfigViewSet._has_skill_editor_access",
+            return_value=False,
+        ):
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/signals/scout/configs/{config.id}/",
+                data=urlencode(form),
+                content_type="application/x-www-form-urlencoded",
+            )
+
+        assert response.status_code == status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, response.content
+        config.refresh_from_db()
+        assert not config.output_destinations.get("messages")
+
     @parameterized.expand(
         [
             ("within_the_ceiling", None, 10, True, status.HTTP_200_OK, 10),
@@ -666,6 +694,47 @@ class TestSendQueuedScoutMessages(_MessagesFixture, BaseTest):
         enqueue.assert_not_called()
         capture.assert_not_called()
 
+    @parameterized.expand(
+        [
+            ("on_by_default", None, 3, [3]),
+            ("turned_off", False, 3, [1, 1, 1]),
+            ("past_the_post_ceiling", True, 6, [3, 3]),
+        ]
+    )
+    def test_a_runs_messages_to_one_recipient_go_out_as_one_post(
+        self, _name: str, combine: bool | None, count: int, expected_post_sizes: list[int]
+    ) -> None:
+        run = self._run()
+        assert run.scout_config is not None
+        SignalScoutConfig.all_teams.filter(pk=run.scout_config.pk).update(
+            combine_messages=combine, max_messages_per_day=10
+        )
+        # Both routes reach the same member, and only the second also reaches a channel.
+        self._set_routes(run.scout_config, _route("big-change", _DM), _route("billing", _DM, _CHANNEL))
+        report = self._report(run)
+        for index in range(count - 1):
+            self._message(run, key=f"pr-{index}", status=SignalScoutMessage.Status.QUEUED, report=report)
+        last = self._message(
+            run, key="billing", status=SignalScoutMessage.Status.QUEUED, report=report, route_key="billing"
+        )
+        SignalScoutMessage.all_teams.filter(pk=last.pk).update(created_at=timezone.now() + timedelta(seconds=1))
+
+        enqueue, capture = self._send(run)
+
+        deliveries = list(SignalScoutMessageDelivery.all_teams.filter(message__run=run))
+        member_posts = Counter(d.post_group or d.pk for d in deliveries if d.target_id == "U0123ABC456")
+        assert sorted(member_posts.values()) == expected_post_sizes
+        assert [d.post_group for d in deliveries if d.target_id == "C0456DEF789"] == [None]
+        assert enqueue.call_count == len(expected_post_sizes) + 1
+        events = {
+            event["properties"]["dedupe_key"]: event["properties"]
+            for call in capture.call_args_list
+            for event in call.kwargs["events"]
+        }
+        assert len(events) == count
+        assert events["billing"]["combined_post_size"] == expected_post_sizes[-1]
+        assert events["billing"]["combined"] == (expected_post_sizes[-1] > 1)
+
     def test_a_run_end_recovers_what_earlier_runs_of_the_scout_left_behind(self) -> None:
         TaskRun = apps.get_model("tasks", "TaskRun")
         earlier = self._run(task_run_status=TaskRun.Status.FAILED)
@@ -676,14 +745,23 @@ class TestSendQueuedScoutMessages(_MessagesFixture, BaseTest):
         # A daily scout's next run ends more than a day after the failed send.
         a_daily_schedule_later = timezone.now() - timedelta(hours=30)
         SignalScoutMessage.all_teams.filter(pk=stranded.pk).update(created_at=a_daily_schedule_later)
-        unpublished = SignalScoutMessageDelivery.all_teams.create(
-            team_id=self.team.id,
-            message=sent,
-            target_type=SignalScoutMessageDelivery.TargetType.SLACK_DM,
-            target_id="U0123ABC456",
-            integration_id=self.integration.id,
+        also_sent = self._message(
+            earlier, key="pr-3", status=SignalScoutMessage.Status.SENT, report=self._report(earlier)
         )
-        SignalScoutMessageDelivery.all_teams.filter(pk=unpublished.pk).update(
+        # Two deliveries of one combined post, which its task posts together.
+        post_group = uuid.uuid4()
+        unpublished = [
+            SignalScoutMessageDelivery.all_teams.create(
+                team_id=self.team.id,
+                message=message,
+                target_type=SignalScoutMessageDelivery.TargetType.SLACK_DM,
+                target_id="U0123ABC456",
+                integration_id=self.integration.id,
+                post_group=post_group,
+            )
+            for message in (sent, also_sent)
+        ]
+        SignalScoutMessageDelivery.all_teams.filter(pk__in=[delivery.pk for delivery in unpublished]).update(
             created_at=a_daily_schedule_later,
             updated_at=timezone.now() - DELIVERY_REPUBLISH_AFTER - timedelta(minutes=1),
         )
@@ -692,9 +770,9 @@ class TestSendQueuedScoutMessages(_MessagesFixture, BaseTest):
 
         stranded.refresh_from_db()
         assert stranded.status == SignalScoutMessage.Status.SENT
-        published = {call.kwargs["output_id"] for call in enqueue.call_args_list}
-        assert str(unpublished.pk) in published
+        published = [call.kwargs["output_id"] for call in enqueue.call_args_list]
         assert len(published) == 2
+        assert len({str(delivery.pk) for delivery in unpublished} & set(published)) == 1
 
 
 class TestRunSentMessageCount(_MessagesFixture, BaseTest):
@@ -793,3 +871,109 @@ class TestPostScoutMessageToSlack(_MessagesFixture, BaseTest):
             )
 
         assert raised.exception.error_code == refusal
+
+    def _combined_post(self, run: SignalScoutRun, *, shared_report: bool) -> list[SignalScoutMessageDelivery]:
+        assert run.scout_config is not None
+        self._set_routes(run.scout_config, _route("big-change", _DM), _route("billing", _DM))
+        post_group = uuid.uuid4()
+        report = self._report(run)
+        deliveries = []
+        for index, route_key in enumerate(("big-change", "billing", "big-change")):
+            message = self._message(
+                run,
+                key=f"pr-{index}",
+                status=SignalScoutMessage.Status.SENT,
+                report=report if shared_report else self._report(run),
+                route_key=route_key,
+                title=f"Change {index}",
+            )
+            SignalScoutMessage.all_teams.filter(pk=message.pk).update(
+                created_at=timezone.now() + timedelta(seconds=index)
+            )
+            deliveries.append(
+                SignalScoutMessageDelivery.all_teams.create(
+                    team_id=self.team.id,
+                    message=message,
+                    target_type=SignalScoutMessageDelivery.TargetType.SLACK_DM,
+                    target_id="U0123ABC456",
+                    integration_id=self.integration.id,
+                    post_group=post_group,
+                )
+            )
+        return deliveries
+
+    def _post(self, delivery: SignalScoutMessageDelivery) -> MagicMock:
+        client = MagicMock()
+        client.chat_postMessage.return_value = {"ts": "1785418710.000100"}
+        delivery = SignalScoutMessageDelivery.all_teams.select_related(
+            "message__run__team", "message__run__scout_config", "message__report"
+        ).get(pk=delivery.pk)
+        with (
+            _messaging(),
+            patch("products.signals.backend.scout_harness.slack_delivery.SlackIntegration") as slack,
+        ):
+            slack.return_value.client = client
+            post_scout_message_to_slack(
+                delivery, delivery_id=str(delivery.pk), integration_id=self.integration.id, channel="U0123ABC456"
+            )
+        return client
+
+    @parameterized.expand([("one_report", True, 1), ("a_report_each", False, 3)])
+    def test_a_combined_post_carries_every_message_once_with_its_report_links(
+        self, _name: str, shared_report: bool, report_buttons: int
+    ) -> None:
+        deliveries = self._combined_post(self._run(), shared_report=shared_report)
+
+        client = self._post(deliveries[0])
+
+        assert client.chat_postMessage.call_count == 1
+        blocks = client.chat_postMessage.call_args.kwargs["blocks"]
+        titles = [block["elements"][0]["elements"][0]["text"] for block in blocks if block["type"] == "rich_text"]
+        assert titles == ["Change 0", "Change 1", "Change 2"]
+        buttons = [
+            element["text"]["text"] for block in blocks if block["type"] == "actions" for element in block["elements"]
+        ]
+        assert buttons.count("View report") == report_buttons
+        assert buttons.count("View scout") == 1
+        assert {
+            (delivery.status, delivery.slack_ts)
+            for delivery in SignalScoutMessageDelivery.all_teams.filter(pk__in=[d.pk for d in deliveries])
+        } == {(SignalScoutMessageDelivery.Status.SENT, "1785418710.000100")}
+
+    def test_a_combined_post_drops_a_message_its_route_no_longer_allows_and_sends_the_rest(self) -> None:
+        run = self._run()
+        deliveries = self._combined_post(run, shared_report=True)
+        assert run.scout_config is not None
+        self._set_routes(run.scout_config, _route("big-change", _DM))
+
+        client = self._post(deliveries[0])
+
+        blocks = client.chat_postMessage.call_args.kwargs["blocks"]
+        assert [block["elements"][0]["elements"][0]["text"] for block in blocks if block["type"] == "rich_text"] == [
+            "Change 0",
+            "Change 2",
+        ]
+        outcomes = {
+            delivery.message.dedupe_key: (delivery.status, delivery.error_code)
+            for delivery in SignalScoutMessageDelivery.all_teams.select_related("message").filter(
+                pk__in=[d.pk for d in deliveries]
+            )
+        }
+        assert outcomes == {
+            "pr-0": (SignalScoutMessageDelivery.Status.SENT, None),
+            "pr-1": (SignalScoutMessageDelivery.Status.FAILED, "route_removed"),
+            "pr-2": (SignalScoutMessageDelivery.Status.SENT, None),
+        }
+
+    def test_a_failed_combined_post_fails_every_delivery_in_it(self) -> None:
+        deliveries = self._combined_post(self._run(), shared_report=True)
+
+        mark_scout_message_delivery_failed(
+            team_id=self.team.id, delivery_id=str(deliveries[0].pk), error_code="channel_not_found"
+        )
+
+        assert set(
+            SignalScoutMessageDelivery.all_teams.filter(pk__in=[d.pk for d in deliveries]).values_list(
+                "status", "error_code"
+            )
+        ) == {(SignalScoutMessageDelivery.Status.FAILED, "channel_not_found")}

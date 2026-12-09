@@ -2,3 +2,9 @@
     width: auto;
     padding: 0;
 }
+
+.TimeRangePicker__cleared {
+    display: inline-flex;
+    gap: 0.125rem;
+    align-items: center;
+}

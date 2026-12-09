@@ -26,6 +26,12 @@ from products.replay_vision.backend.models.replay_observation import (
     ObservationTrigger,
     ReplayObservation,
 )
+from products.replay_vision.backend.models.replay_observation_feed_dismissal import ReplayObservationFeedDismissal
+from products.replay_vision.backend.models.replay_observation_feed_impression import ReplayObservationFeedImpression
+from products.replay_vision.backend.models.replay_observation_label import ReplayObservationLabel
+from products.replay_vision.backend.models.replay_observation_media import ReplayObservationMedia
+from products.replay_vision.backend.models.replay_observation_rank import ReplayObservationRank
+from products.replay_vision.backend.models.replay_observation_view import ReplayObservationView
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner
 from products.replay_vision.backend.models.replay_scanner_backfill import BackfillStatus, ReplayScannerBackfill
 from products.replay_vision.backend.models.replay_vision_admission_budget import (
@@ -33,6 +39,7 @@ from products.replay_vision.backend.models.replay_vision_admission_budget import
     org_admission_budget_row,
     write_scanner_admission_budget,
 )
+from products.replay_vision.backend.models.vision_alert import VisionAlertMatch
 from products.replay_vision.backend.quota import (
     BillingPeriod,
     OrgCreditCap,
@@ -57,6 +64,7 @@ from products.replay_vision.backend.temporal.metrics import (
 )
 from products.replay_vision.backend.temporal.query_budget import bounded_queries
 from products.replay_vision.backend.temporal.snapshots import BackfillScannerSnapshot, ScannerSnapshot
+from products.replay_vision.backend.temporal.state import clear_observation_state
 from products.replay_vision.backend.temporal.types import CreateObservationInputs, CreateObservationOutput
 
 # One event per scanner and reason per hour. Without a gate, an org past its limit emits one event
@@ -118,7 +126,7 @@ def capture_scan_blocked(
 @activity.defn
 @track_activity()
 def create_observation_activity(inputs: CreateObservationInputs) -> CreateObservationOutput:
-    """Snapshot the full scanner state and INSERT the row in `pending`; UNIQUE conflicts return `was_created=False` unless the row is this workflow's own lost-result insert, which is reclaimed."""
+    """Snapshot the full scanner state and INSERT the row in `pending`; UNIQUE conflicts return no attempt unless the row is this workflow's own lost-result insert, which is reclaimed."""
     release_claim = True
     try:
         return _create_observation(inputs)
@@ -229,7 +237,7 @@ def _skip_for_quota(
         triggered_by=inputs.triggered_by,
         quota=quota,
     )
-    return CreateObservationOutput(observation_id=None, was_created=False, scanner_type=scanner.scanner_type)
+    return CreateObservationOutput(observation_id=None, scanner_type=scanner.scanner_type)
 
 
 def _admit_within_org_limit(
@@ -285,29 +293,74 @@ def _reclaim_own_pending_insert(inputs: CreateObservationInputs) -> CreateObserv
     existing_snapshot = ScannerSnapshot.load_for(existing.id, existing.scanner_snapshot)
     return CreateObservationOutput(
         observation_id=existing.id,
-        was_created=True,
         scanner_type=existing_snapshot.scanner_type,
         watches_experiment=experiment_id_of(existing_snapshot) is not None,
+        attempt_created_at=existing.created_at,
     )
 
 
-def _retake_failed_row(inputs: CreateObservationInputs, row_fields: dict[str, Any]) -> CreateObservationOutput | None:
-    """Retake the session's FAILED row for a backfill, so the failed scan re-runs.
+def _retakeable_statuses(inputs: CreateObservationInputs, backfill: ReplayScannerBackfill | None) -> tuple[str, ...]:
+    """The finished statuses this run re-scans in place: a person's retry also takes back an ineligible session."""
+    if inputs.triggered_by == ObservationTrigger.RETRY:
+        return (ObservationStatus.FAILED, ObservationStatus.INELIGIBLE)
+    if backfill is not None:
+        return (ObservationStatus.FAILED,)
+    return ()
 
-    Filtered on FAILED so a concurrent success wins and this no-ops."""
+
+def _clear_prior_attempt(observation: ReplayObservation) -> None:
+    """Delete what hangs off the row's earlier attempt, as the CASCADE did when a retry replaced the row.
+
+    A model that gains a foreign key to ReplayObservation belongs here too, or it carries over to the new result."""
+    ReplayObservationLabel.objects.filter(observation_id=observation.id, team_id=observation.team_id).delete()
+    # Loaded rather than bulk-deleted so the post_delete receiver expires the exported assets.
+    ReplayObservationMedia.objects.unscoped().filter(observation_id=observation.id).delete()
+    for model in (
+        ReplayObservationRank,
+        ReplayObservationView,
+        ReplayObservationFeedImpression,
+        ReplayObservationFeedDismissal,
+        VisionAlertMatch,
+    ):
+        model.objects.unscoped().filter(observation_id=observation.id).delete()
+    # The fetch activities skip a stashed key, so the earlier attempt's events would be scanned again.
+    transaction.on_commit(lambda: clear_observation_state(str(observation.id)))
+
+
+_RETAKE_KEEPS = frozenset({"id", "scanner", "team", "session_id"})
+
+
+def _fresh_attempt_defaults(row_fields: dict[str, Any]) -> dict[str, Any]:
+    """Model defaults for every column `row_fields` leaves out, so a retake starts from what an insert would.
+
+    Without it the failed attempt's error_reason, started_at and session metadata would survive onto the new run."""
+    return {
+        field.attname: field.get_default()
+        for field in ReplayObservation._meta.concrete_fields
+        if field.name not in _RETAKE_KEEPS and field.name not in row_fields and field.attname not in row_fields
+    }
+
+
+def _retake_finished_row(
+    inputs: CreateObservationInputs, row_fields: dict[str, Any], statuses: tuple[str, ...]
+) -> CreateObservationOutput | None:
+    """Retake the session's finished row in place, so the scan re-runs without freeing the UNIQUE slot.
+
+    Filtered on `statuses` so a concurrent success wins and this no-ops."""
     retaken = ReplayObservation.objects.filter(
-        scanner_id=inputs.scanner_id, session_id=inputs.session_id, status=ObservationStatus.FAILED
-    ).update(**row_fields)
+        scanner_id=inputs.scanner_id, session_id=inputs.session_id, status__in=statuses
+    ).update(**_fresh_attempt_defaults(row_fields), **row_fields)
     if not retaken:
         return None
     existing = ReplayObservation.objects.get(scanner_id=inputs.scanner_id, session_id=inputs.session_id)
+    _clear_prior_attempt(existing)
     # Route through the validator so a malformed snapshot surfaces as a tagged non-retryable error.
     existing_snapshot = ScannerSnapshot.load_for(existing.id, existing.scanner_snapshot)
     return CreateObservationOutput(
         observation_id=existing.id,
-        was_created=True,
         scanner_type=existing_snapshot.scanner_type,
         watches_experiment=experiment_id_of(existing_snapshot) is not None,
+        attempt_created_at=existing.created_at,
     )
 
 
@@ -333,7 +386,7 @@ def _create_observation(inputs: CreateObservationInputs) -> CreateObservationOut
                 "Skipping observation: backfill cancelled",
                 extra={"backfill_id": str(inputs.backfill_id), "session_id": inputs.session_id},
             )
-            return CreateObservationOutput(observation_id=None, was_created=False, scanner_type=scanner.scanner_type)
+            return CreateObservationOutput(observation_id=None, scanner_type=scanner.scanner_type)
 
     # No AI processing of recordings without organization consent, even for scanners created earlier.
     if not scanner.team.organization.is_ai_data_processing_approved:
@@ -345,7 +398,6 @@ def _create_observation(inputs: CreateObservationInputs) -> CreateObservationOut
         capture_scan_blocked(scanner=scanner, reason="consent", triggered_by=inputs.triggered_by)
         return CreateObservationOutput(
             observation_id=None,
-            was_created=False,
             scanner_type=scanner.scanner_type,
         )
 
@@ -458,7 +510,6 @@ def _create_observation(inputs: CreateObservationInputs) -> CreateObservationOut
                     )
                     return CreateObservationOutput(
                         observation_id=None,
-                        was_created=False,
                         scanner_type=scanner.scanner_type,
                     )
             refused_quota = _admit_within_org_limit(organization_id, cost, cap, ceiling)
@@ -467,8 +518,8 @@ def _create_observation(inputs: CreateObservationInputs) -> CreateObservationOut
             # A retake spends fresh budget, so it must commit in the same transaction as its admissions:
             # a rolled-back retake then gives the credits back. It cannot wait for the IntegrityError
             # handler, which runs after the transaction aborted.
-            if backfill is not None:
-                retaken_output = _retake_failed_row(inputs, row_fields)
+            if retakeable := _retakeable_statuses(inputs, backfill):
+                retaken_output = _retake_finished_row(inputs, row_fields, retakeable)
                 if retaken_output is not None:
                     return retaken_output
 
@@ -512,8 +563,8 @@ def _create_observation(inputs: CreateObservationInputs) -> CreateObservationOut
             )
         # Route through the validator so a malformed legacy snapshot surfaces as a tagged non-retryable error.
         existing_snapshot = ScannerSnapshot.load_for(existing.id, existing.scanner_snapshot)
-        if backfill is not None and existing.status == ObservationStatus.FAILED:
-            # The row turned FAILED after admission looked at it. A retake here would skip admission, so retry
+        if existing.status in _retakeable_statuses(inputs, backfill):
+            # The row finished after admission looked at it. A retake here would skip admission, so retry
             # the activity, which retakes it under admission.
             raise ApplicationError(
                 f"Observation for ({inputs.scanner_id}, {inputs.session_id}) failed mid-create",
@@ -523,9 +574,9 @@ def _create_observation(inputs: CreateObservationInputs) -> CreateObservationOut
         reclaimed = existing.workflow_id == inputs.workflow_id and existing.status == ObservationStatus.PENDING
         return CreateObservationOutput(
             observation_id=existing.id,
-            was_created=reclaimed,
             scanner_type=existing_snapshot.scanner_type,
             watches_experiment=experiment_id_of(existing_snapshot) is not None,
+            attempt_created_at=existing.created_at if reclaimed else None,
         )
 
     # Read off the snapshot this row froze, not the live scanner. A backfill apply runs the frozen
@@ -535,7 +586,7 @@ def _create_observation(inputs: CreateObservationInputs) -> CreateObservationOut
     frozen_snapshot = ScannerSnapshot.load_for(observation.id, snapshot_dict)
     return CreateObservationOutput(
         observation_id=observation.id,
-        was_created=True,
         scanner_type=frozen_snapshot.scanner_type,
         watches_experiment=experiment_id_of(frozen_snapshot) is not None,
+        attempt_created_at=observation.created_at,
     )

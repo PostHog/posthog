@@ -49,6 +49,19 @@ class DagsterCloudRetryableError(Exception):
     pass
 
 
+class DagsterCloudGraphQLError(Exception):
+    def __init__(self, messages: list[str]) -> None:
+        super().__init__(f"Dagster Cloud GraphQL error: {'; '.join(messages)}")
+        self.messages = messages
+
+
+def _is_missing_root_field(error: DagsterCloudGraphQLError, field_name: str) -> bool:
+    # graphql-core quotes the field name with double quotes in newer versions and single quotes in
+    # older ones, so accept both.
+    pattern = re.compile(rf"Cannot query field [\"']{re.escape(field_name)}[\"'] on type ")
+    return any(pattern.search(message) for message in error.messages)
+
+
 @frozen
 class DagsterCloudResumeConfig:
     # Top-level endpoints: the next page cursor to request.
@@ -190,10 +203,11 @@ def _raise_for_graphql_errors(response: requests.Response, payload: dict[str, An
     # back with the real error here on a 4xx status, so this check must run before the status-only
     # fallback below. Running it after would let the opaque status line replace the useful message.
     if "errors" in payload:
-        messages = "; ".join(e.get("message", "") for e in payload["errors"])
-        if "rate limit" in messages.lower():
-            raise DagsterCloudRetryableError(f"Dagster Cloud: rate limited - {messages}")
-        raise Exception(f"Dagster Cloud GraphQL error: {messages}")
+        messages = [e.get("message", "") for e in payload["errors"]]
+        joined = "; ".join(messages)
+        if "rate limit" in joined.lower():
+            raise DagsterCloudRetryableError(f"Dagster Cloud: rate limited - {joined}")
+        raise DagsterCloudGraphQLError(messages)
 
     if not response.ok:
         raise Exception(f"{response.status_code} Client Error: {response.reason} for url: {url}")
@@ -754,6 +768,13 @@ def _make_fanout_request(
             resume_config,
             watermark_epoch,
             datetime.now(tz=UTC).timestamp(),
+        )
+    except DagsterCloudGraphQLError as e:
+        if not (endpoint_config.root_field_optional and _is_missing_root_field(e, endpoint_config.response_field)):
+            raise
+        logger.warning(
+            f"Dagster Cloud {endpoint_config.name}: this deployment has no {endpoint_config.response_field} "
+            f"field, so the table syncs no rows ({e})"
         )
     finally:
         sess.close()

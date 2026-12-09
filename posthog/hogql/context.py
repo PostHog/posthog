@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 
     from posthog.hogql.database.database import Database
     from posthog.hogql.database.models import Table
+    from posthog.hogql.database.trino_locator import TrinoLocatorKey
     from posthog.hogql.observability import HogQLTypeObservability
     from posthog.hogql.property_metadata import PropertyMetadata
     from posthog.hogql.transforms.flag_calls_from_flag_evaluations import FlagCallPropertyMetadata
@@ -77,7 +78,7 @@ class HogQLContext:
     # Metadata discovered for a direct Postgres connection, if one is selected
     direct_postgres_connection_metadata: dict[str, Any] | None = None
     # Query-scoped mappings preserve resolved logical tables through Trino lowering.
-    trino_table_locators: Mapping[str, tuple[str, str, str]] = field(default_factory=dict)
+    trino_table_locators: Mapping["TrinoLocatorKey", tuple[str, str, str]] = field(default_factory=dict)
     # Detached printer stages snapshot these values so they do not retain the schema database.
     timezone: Optional[str] = None
     week_start_day: Optional[WeekStartDay] = None
@@ -102,6 +103,9 @@ class HogQLContext:
     output_format: str | None = None
     emit_top_level_settings: bool = True
     top_level_settings: dict[str, object] = field(default_factory=dict)
+    # ClickHouse settings that the query executor sends with the query and that are never printed into its SQL. The
+    # API returns the SQL to the caller, so a setting whose value the caller must not see goes here.
+    execution_only_settings: dict[str, str] = field(default_factory=dict)
     # Globals that will be resolved in the context of the query
     globals: Optional[dict] = None
     # Standard-library names the bytecode compiler accepts for a direct call. The Python and Node

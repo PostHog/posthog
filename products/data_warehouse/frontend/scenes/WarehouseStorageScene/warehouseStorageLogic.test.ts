@@ -37,7 +37,7 @@ describe('warehouseStorageLogic', () => {
     it('loads storage when it mounts after the status already resolved to ready', async () => {
         jest.mocked(api.dataWarehouseWarehouseStatusRetrieve).mockResolvedValue({
             state: 'ready',
-            trino: { state: 'ready', hoglake: false, connection: null },
+            trino: { state: 'ready', hoglake: false, shared_hoglake_access: false, connection: null },
         } as never)
         jest.mocked(api.managedWarehouseConsoleStorageRetrieve).mockResolvedValue({
             tables: [],
