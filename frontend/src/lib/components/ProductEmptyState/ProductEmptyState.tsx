@@ -33,6 +33,16 @@ export interface ProductEmptyStateProps {
 
 const ACCENT_TEXT = 'text-[var(--empty-state-accent)] dark:text-[var(--empty-state-accent-dark)]'
 
+/** A scene fills the viewport and stacks a narrow preview; an embedded surface has no room for either. */
+function layoutClasses(embedded: boolean): { grid: string; preview: string } {
+    return embedded
+        ? { grid: '', preview: 'hidden @min-[64rem]/product-empty-state:flex' }
+        : {
+              grid: 'min-h-[calc(100vh-var(--breadcrumbs-height-full,0px)-var(--scene-padding,1rem)-4rem)]',
+              preview: 'flex',
+          }
+}
+
 /** A single action covers every mode; a mode-keyed one applies only to the modes it names. */
 function resolvePrimaryAction(
     primaryAction: ProductEmptyStateConfig['primaryAction'],
@@ -130,6 +140,7 @@ export function ProductEmptyState({
     const Preview = config.Preview
     const hedgehogBeside = config.hedgehogPlacement === 'beside'
 
+    const layout = layoutClasses(embedded)
     const primaryAction = resolvePrimaryAction(config.primaryAction, mode)
     // Safe to call unconditionally: it answers with a loading reason until the team lands, and
     // the widest scope is a no-op for actions that declare no restriction.
@@ -235,7 +246,7 @@ export function ProductEmptyState({
                 // preview rather than squeezing both into columns too narrow to read.
                 className={cn(
                     'grid w-full flex-1 grid-cols-1 items-stretch gap-10 @min-[64rem]/product-empty-state:grid-cols-[minmax(0,1fr)_40%]',
-                    !embedded && 'min-h-[calc(100vh-var(--breadcrumbs-height-full,0px)-var(--scene-padding,1rem)-4rem)]'
+                    layout.grid
                 )}
             >
                 <div
@@ -321,8 +332,7 @@ export function ProductEmptyState({
                     // Tighter padding while stacked, where the width goes to the preview itself.
                     className={cn(
                         'min-w-0 flex-col justify-center gap-3 p-6 @min-[64rem]/product-empty-state:p-10 rounded-md border border-primary dark:[--empty-state-accent:var(--empty-state-accent-dark)]',
-                        // Embedded surfaces have no room to stack, so the preview only shows side by side.
-                        embedded ? 'hidden @min-[64rem]/product-empty-state:flex' : 'flex',
+                        layout.preview,
                         config.previewClassName
                     )}
                     style={{
