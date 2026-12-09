@@ -130,10 +130,28 @@ class _Transformer(CloningVisitor):
         matched = _matched_property_access(node, self.context)
         if matched is not None:
             chain, key = matched
-            # JSONExtractString returns '' for a missing key; property access returns NULL. Wrap in
-            # ifNull(..., '') to keep that contract and the non-nullable String type.
+            # Property access strips surrounding JSON quotes but leaves escape sequences (e.g. `\"`)
+            # intact, so wrap the extracted value as a single-element JSON array and re-extract with
+            # JSONExtractString to decode all escapes before returning. JSONExtractString returns ''
+            # for a missing key; property access returns NULL — the outer ifNull preserves that contract.
             return ast.Call(
                 name="ifNull",
-                args=[ast.Field(chain=[*chain, key]), ast.Constant(value="")],
+                args=[
+                    ast.Call(
+                        name="JSONExtractString",
+                        args=[
+                            ast.Call(
+                                name="concat",
+                                args=[
+                                    ast.Constant(value='["'),
+                                    ast.Field(chain=[*chain, key]),
+                                    ast.Constant(value='"]'),
+                                ],
+                            ),
+                            ast.Constant(value=1),
+                        ],
+                    ),
+                    ast.Constant(value=""),
+                ],
             )
         return super().visit_call(node)

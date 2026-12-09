@@ -749,6 +749,14 @@ services:
                         exit 1
                     fi
                 done
+                # The CDP intake encoder accepts up to 1.5 MiB (INTAKE_MESSAGE_MAX_BYTES) but
+                # Redpanda's default max.message.bytes is 1 MiB, causing silent 503 loops for
+                # messages between 1 MiB and 1.5 MiB. Set all three intake topics to 2 MiB to
+                # match the producer limit.
+                for t in cdp_intake_transactional_email cdp_intake_workflow_webhook cdp_intake_dlq; do
+                    rpk topic alter-config "$$t" --set max.message.bytes=2000000 --brokers kafka:9092 \
+                        || echo "WARNING: could not set max.message.bytes on $$t"
+                done
         volumes:
             - ./docker/kafka/topics.txt:/topics.txt:ro
         depends_on:
