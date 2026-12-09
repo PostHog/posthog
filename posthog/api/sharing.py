@@ -90,7 +90,11 @@ from products.exports.backend.url_security import is_heatmap_url_allowed
 from products.notebooks.backend.facade.content import extract_inline_query_nodes, filter_notebook_content_for_sharing
 from products.notebooks.backend.models import Notebook
 from products.notebooks.backend.presentation.views.notebook import NotebookSerializer
-from products.product_analytics.backend.facade.api import insight_variables_for_team, record_insight_view
+from products.product_analytics.backend.facade.api import (
+    insight_variables_for_team,
+    lock_insight_for_evaluation,
+    record_insight_view,
+)
 from products.product_analytics.backend.facade.models import Insight
 from products.product_analytics.backend.presentation.insight import InsightSerializer
 from products.session_replay.backend.facade import api as session_replay_api
@@ -588,16 +592,13 @@ class SharingConfigurationViewSet(
 
         # Publishing is the access decision for shared links (queries on the public page execute
         # without warehouse access control), so gate every update that widens the audience: the
-        # publisher must have access to everything the artifact queries, or sharing becomes an
-        # escalation channel.
-        publish_error: str | None = None
-        if (
-            # The state is read again under the lock below, because a concurrent update can change it.
+        # publisher must have access to everything the artifact queries and shows, or sharing
+        # becomes an escalation channel.
+        gate_widening = (
             _widens_share(request.data, None)
             and self.team.organization.is_feature_available(AvailableFeature.ACCESS_CONTROL)
             and not self.user_access_control.is_organization_admin
-        ):
-            publish_error = _publish_access_error(cast(User, request.user), self.team, instance)
+        )
         serializer = self.get_serializer(instance, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
 
@@ -607,7 +608,15 @@ class SharingConfigurationViewSet(
 
             instance.lock_resource()
             instance = self._get_sharing_configuration(context, dedupe=True)
-            if publish_error and _widens_share(request.data, instance):
+            widens = gate_widening and _widens_share(request.data, instance)
+            if widens:
+                # An insight save holds this lock while it checks whether its dashboards are shared, so
+                # the queries read below are the queries the link serves once this request commits.
+                for insight_id in sorted(instance.get_connected_insight_ids()):
+                    lock_insight_for_evaluation(team_id=self.team_id, insight_id=insight_id)
+            # Checked under the resource lock: a tile transfer holds the same lock while it checks the share state.
+            publish_error = _publish_access_error(cast(User, request.user), self.team, instance) if widens else None
+            if publish_error:
                 raise ValidationError(publish_error)
             serializer.instance = instance
             was_enabled = instance.enabled

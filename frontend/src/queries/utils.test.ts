@@ -1,6 +1,6 @@
 import { TaxonomicFilterGroupType } from 'lib/components/TaxonomicFilter/types'
 
-import { DataTableNode, DataVisualizationNode, Node, NodeKind } from '~/queries/schema/schema-general'
+import { DataTableNode, DataVisualizationNode, InsightVizNode, Node, NodeKind } from '~/queries/schema/schema-general'
 import type { InsightQueryNode } from '~/queries/schema/schema-general'
 import { ChartDisplayType } from '~/types'
 
@@ -11,6 +11,7 @@ import {
     isMetricInsightQuery,
     supportsBarValueStacking,
     taxonomicSessionFilterToHogQL,
+    withoutQueryTags,
 } from './utils'
 
 describe('taxonomicSessionFilterToHogQL', () => {
@@ -204,5 +205,29 @@ describe('isMetricInsightQuery', () => {
         ],
     ])('identifies a %s', (_label, query, expected) => {
         expect(isMetricInsightQuery(query as Node)).toBe(expected)
+    })
+})
+
+describe('withoutQueryTags', () => {
+    const tags = { productKey: 'product_analytics', scene: 'EventDefinition', name: 'definition_matching_events' }
+
+    test.each([
+        [
+            'a data table source',
+            { kind: NodeKind.DataTableNode, source: { kind: NodeKind.EventsQuery, select: ['*'], tags } },
+            { kind: NodeKind.DataTableNode, source: { kind: NodeKind.EventsQuery, select: ['*'] } },
+        ],
+        [
+            'an insight source',
+            { kind: NodeKind.InsightVizNode, source: { kind: NodeKind.TrendsQuery, series: [], tags } },
+            { kind: NodeKind.InsightVizNode, source: { kind: NodeKind.TrendsQuery, series: [] } },
+        ],
+        [
+            'a query without tags',
+            { kind: NodeKind.TrendsQuery, series: [] },
+            { kind: NodeKind.TrendsQuery, series: [] },
+        ],
+    ])('drops the tags from %s', (_name, query, expected) => {
+        expect(withoutQueryTags(query as DataTableNode | InsightVizNode)).toEqual(expected)
     })
 })

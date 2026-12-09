@@ -2,12 +2,13 @@ import json
 import math
 import uuid
 import datetime
+import dataclasses
 from dataclasses import dataclass
 from typing import Any, cast, get_args
 from zoneinfo import ZoneInfo
 
 from django.conf import settings
-from django.db import transaction
+from django.db import models, transaction
 from django.db.models import Exists, OuterRef, Q, QuerySet
 from django.db.models.fields.json import KeyTextTransform
 from django.http.response import HttpResponseBase
@@ -48,19 +49,20 @@ from products.replay_vision.backend.api.access import require_recording_access, 
 from products.replay_vision.backend.api.cloud_only import ReplayVisionCloudOnly
 from products.replay_vision.backend.api.errors import ReplayVisionErrorSerializer
 from products.replay_vision.backend.api.filters import (
+    CsvField,
+    DateBoundField,
     MultiChoiceFilter,
     OrderByFilter,
     ordering_enum,
     split_csv,
     validate_csv_choices,
-    validate_date_bound,
 )
 from products.replay_vision.backend.api.observation_progress import stream_observation_progress
-from products.replay_vision.backend.api.schema_fields import ScannerModelOutputField
+from products.replay_vision.backend.api.schema_fields import ScannerConfigField, ScannerModelOutputField
 from products.replay_vision.backend.consent import is_ai_data_processing_approved, require_ai_consent
 from products.replay_vision.backend.core.constants import VISION_SIGNALS_SOURCE_PRODUCT, VISION_SIGNALS_SOURCE_TYPE
 from products.replay_vision.backend.core.scanners.monitor import MonitorVerdict
-from products.replay_vision.backend.error_kinds import ERROR_REASON_HELP_TEXT
+from products.replay_vision.backend.error_kinds import ALL_ERROR_KINDS, ERROR_REASON_HELP_TEXT, parse_error_reason
 from products.replay_vision.backend.experiment_variants import UNATTRIBUTED_VARIANT
 from products.replay_vision.backend.highlight_rank.rank_store import current_ranks
 from products.replay_vision.backend.highlight_rank.taxonomy import ISSUE_CATEGORIES
@@ -153,7 +155,7 @@ class ScannerSnapshotSerializer(serializers.Serializer):
     emits_signals = serializers.BooleanField(
         help_text="Whether the observation was run with Signal emission enabled.",
     )
-    scanner_config = serializers.JSONField(
+    scanner_config = ScannerConfigField(
         help_text="Scanner-type-specific configuration at run time (prompt, tags, scale, etc.).",
     )
     variant_sampling_rates = serializers.DictField(
@@ -282,6 +284,19 @@ class ObservationThumbnailQuerySerializer(serializers.Serializer):
     )
 
 
+class ObservationStatsQuerySerializer(serializers.Serializer):
+    recent_days = serializers.IntegerField(
+        default=14,
+        help_text="Window size in days for the coverage `recent_sessions` count. Clamped to [1, 365]. Defaults to 14.",
+    )
+
+
+# A Choices class names the OpenAPI enum after itself, so it can't collide with another `error_kind` field.
+ObservationErrorKind = models.TextChoices(  # type: ignore[call-overload]
+    "ObservationErrorKind", [(kind.name, kind.value) for kind in ALL_ERROR_KINDS]
+)
+
+
 class ReplayObservationSerializer(serializers.ModelSerializer):
     scanner_id = serializers.UUIDField(read_only=True, help_text="The scanner that produced this observation.")
     scanner_origin = serializers.ChoiceField(
@@ -300,6 +315,12 @@ class ReplayObservationSerializer(serializers.ModelSerializer):
         help_text="Observation status (pending, running, succeeded, failed, ineligible).",
     )
     error_reason = serializers.CharField(read_only=True, allow_blank=True, help_text=ERROR_REASON_HELP_TEXT)
+    error_kind = serializers.SerializerMethodField(
+        help_text=(
+            "The kind half of `error_reason`, parsed. Null while the observation is pending, running or succeeded, "
+            "and for a reason this API doesn't recognize."
+        ),
+    )
     workflow_id = serializers.CharField(
         read_only=True,
         allow_blank=True,
@@ -311,6 +332,12 @@ class ReplayObservationSerializer(serializers.ModelSerializer):
     scanner_result = serializers.SerializerMethodField(
         help_text="Result data persisted on success; null until the observation succeeds.",
     )
+
+    @extend_schema_field(serializers.ChoiceField(choices=ObservationErrorKind.choices, allow_null=True))
+    def get_error_kind(self, obj: ReplayObservation) -> str | None:
+        terminal = obj.status in (ObservationStatus.FAILED, ObservationStatus.INELIGIBLE)
+        kind = parse_error_reason(obj.error_reason).kind if terminal and obj.error_reason else None
+        return kind.value if kind is not None else None
 
     @extend_schema_field(ScannerSnapshotSerializer(allow_null=True))
     def get_scanner_snapshot(self, obj: ReplayObservation) -> dict | None:
@@ -472,6 +499,7 @@ class ReplayObservationSerializer(serializers.ModelSerializer):
             "session_id",
             "status",
             "error_reason",
+            "error_kind",
             "workflow_id",
             "scanner_snapshot",
             "scanner_result",
@@ -579,7 +607,7 @@ class ObservationVersionMarkerSerializer(serializers.Serializer):
         allow_blank=True,
         help_text="The prompt text this version ran with, taken from the observation run snapshots.",
     )
-    scanner_config = serializers.JSONField(
+    scanner_config = ScannerConfigField(
         help_text=(
             "The full type-specific config this version ran with (prompt plus, depending on scanner type, "
             "allow_inconclusive, tags, scale, or length), taken from the observation run snapshots."
@@ -934,7 +962,7 @@ class ReplayObservationFilter(django_filters.FilterSet):
     def _filter_tags(
         self, queryset: QuerySet[ReplayObservation], _name: str, value: str
     ) -> QuerySet[ReplayObservation]:
-        tags = [t for t in (t.strip() for t in value.split(",")) if t]
+        tags = split_csv(value)
         if not tags:
             return queryset
         # Only the scanner the caller already reached, so a filter result says nothing about other scanners' configs.
@@ -1216,16 +1244,7 @@ class ReplayObservationViewSet(
     @extend_schema(
         parameters=[
             *ReplayObservationFilter.schema_parameters(),
-            OpenApiParameter(
-                "recent_days",
-                int,
-                OpenApiParameter.QUERY,
-                description=(
-                    "Window size in days for the coverage `recent_sessions` count. Clamped to [1, 365]. "
-                    "Defaults to 14 when omitted."
-                ),
-                required=False,
-            ),
+            ObservationStatsQuerySerializer,
         ],
         responses={200: ObservationStatsSerializer},
         description=(
@@ -1237,12 +1256,9 @@ class ReplayObservationViewSet(
     def stats(self, request: Request, **kwargs: Any) -> Response:
         scanner = self._scanner_for_url()
         queryset = self.filter_queryset(self.get_queryset())
-        recent_days_raw = request.query_params.get("recent_days")
-        try:
-            recent_days = int(recent_days_raw) if recent_days_raw is not None else 14
-        except (TypeError, ValueError):
-            recent_days = 14
-        payload = compute_observation_stats(scanner, queryset, recent_days=recent_days)
+        params = ObservationStatsQuerySerializer(data=request.query_params)
+        params.is_valid(raise_exception=True)
+        payload = compute_observation_stats(scanner, queryset, recent_days=params.validated_data["recent_days"])
         return Response(payload)
 
     @extend_schema(
@@ -1555,11 +1571,13 @@ class ObservationSearchQuerySerializer(serializers.Serializer):
         required=False,
         help_text="Search a single scanner's observations. Defaults to every scanner you can read.",
     )
-    verdict = serializers.CharField(
+    # Same contract as the list endpoint's verdict filter: an unknown verdict is a 400, not a silent empty result.
+    verdict = CsvField(
+        choices=_MONITOR_VERDICTS,
         required=False,
         help_text="Comma-separated monitor verdicts to keep, e.g. `yes,inconclusive`.",
     )
-    tags = serializers.CharField(
+    tags = CsvField(
         required=False,
         help_text="Comma-separated classifier tags to keep. Matching is case- and format-insensitive. "
         "Unlike `verdict`, tags are not validated against a fixed list, so an unknown tag matches nothing.",
@@ -1570,14 +1588,16 @@ class ObservationSearchQuerySerializer(serializers.Serializer):
     max_score = serializers.FloatField(
         required=False, help_text="Keep only scorer observations with a score at or below this value."
     )
-    date_from = serializers.CharField(
+    date_from = DateBoundField(
+        end_of_range=False,
         required=False,
         help_text=(
             "Only observations analyzed at or after this time. Accepts ISO 8601, a relative date like `-7d`, "
             "or `now`; values without an explicit offset are interpreted in the project's timezone."
         ),
     )
-    date_to = serializers.CharField(
+    date_to = DateBoundField(
+        end_of_range=True,
         required=False,
         help_text=(
             "Only observations analyzed at or before this time. Accepts ISO 8601, a relative date like `-1d`, "
@@ -1592,19 +1612,6 @@ class ObservationSearchQuerySerializer(serializers.Serializer):
         default=DEFAULT_SEARCH_LIMIT,
         help_text=f"Maximum number of results (default {DEFAULT_SEARCH_LIMIT}, at most {MAX_SEARCH_LIMIT}).",
     )
-
-    def validate_date_from(self, value: str) -> str:
-        return validate_date_bound(value)
-
-    def validate_date_to(self, value: str) -> str:
-        return validate_date_bound(value)
-
-    def validate_verdict(self, value: str) -> str:
-        # Same contract as the list endpoint's verdict filter: an unknown verdict is a 400, not a silent empty result.
-        invalid = sorted({v for v in split_csv(value) if v not in _MONITOR_VERDICTS})
-        if invalid:
-            raise serializers.ValidationError(f"Invalid value(s) {invalid}; allowed: {sorted(_MONITOR_VERDICTS)}.")
-        return value
 
     def validate_min_score(self, value: float) -> float:
         return self._finite_score(value)
@@ -1666,10 +1673,6 @@ class SearchSuggestionsResponseSerializer(serializers.Serializer):
         help_text=f"Up to {MAX_SUGGESTED_QUERIES} example searches naming the largest active themes in recent "
         "issue observations. Empty until a scanner has a named theme.",
     )
-
-
-def _csv_values(raw: str | None) -> list[str] | None:
-    return split_csv(raw) or None if raw else None
 
 
 @extend_schema_view(
@@ -1734,7 +1737,9 @@ class SessionReplayObservationViewSet(ReplayObservationViewSet):
     def search(self, request: Request, **kwargs: Any) -> Response:
         """Rank observations by semantic similarity to the search text, optionally filtered by exact outcome
         (verdict, score, tags)."""
-        params = ObservationSearchQuerySerializer(data=request.query_params)
+        params = ObservationSearchQuerySerializer(
+            data=request.query_params, context={"timezone_info": self.team.timezone_info}
+        )
         params.is_valid(raise_exception=True)
         validated = params.validated_data
 
@@ -1743,14 +1748,15 @@ class SessionReplayObservationViewSet(ReplayObservationViewSet):
             return self._search_response([])
         # Gate before the embedding call so an opted-out org gets an actionable 400, not an opaque failure.
         require_ai_consent(self.team.id, "search Replay Vision observations")
-        filters = ObservationSearchFilters.from_raw(
-            verdict=_csv_values(validated.get("verdict")),
-            tags=_csv_values(validated.get("tags")),
-            min_score=validated.get("min_score"),
-            max_score=validated.get("max_score"),
+        filters = dataclasses.replace(
+            ObservationSearchFilters.from_raw(
+                verdict=validated.get("verdict"),
+                tags=validated.get("tags"),
+                min_score=validated.get("min_score"),
+                max_score=validated.get("max_score"),
+            ),
             date_from=validated.get("date_from"),
             date_to=validated.get("date_to"),
-            timezone_info=self.team.timezone_info,
         )
         team, query = self.team, validated["q"]
         try:

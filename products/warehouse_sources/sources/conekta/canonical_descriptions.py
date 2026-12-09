@@ -6,6 +6,32 @@ _DOCS = "https://developers.conekta.com/reference"
 # Amounts are integers in the smallest currency unit and timestamps are int64 Unix seconds
 # throughout the API, so those two facts are repeated on the relevant columns rather than assumed.
 CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
+    "antifraud_blacklists": {
+        "description": "An antifraud rule that blocks payments whose card, email, or other field matches a value.",
+        "docs_url": f"{_DOCS}/getruleblacklist",
+        "columns": {
+            "id": "Unique identifier for the rule.",
+            "created_at": "Time the rule was created, as an ISO 8601 timestamp.",
+            "description": "Description of the rule.",
+            "field": "Payment field the rule matches on, such as 'email'.",
+            "is_global": "True when the rule is global.",
+            "is_test": "True when the rule applies in test mode.",
+            "value": "Value the field must match for the rule to apply.",
+        },
+    },
+    "antifraud_whitelists": {
+        "description": "An antifraud rule that allows payments whose card, email, or other field matches a value.",
+        "docs_url": f"{_DOCS}/getrulewhitelist",
+        "columns": {
+            "id": "Unique identifier for the rule.",
+            "created_at": "Time the rule was created, as an ISO 8601 timestamp.",
+            "description": "Description of the rule.",
+            "field": "Payment field the rule matches on, such as 'email'.",
+            "is_global": "True when the rule is global.",
+            "is_test": "True when the rule applies in test mode.",
+            "value": "Value the field must match for the rule to apply.",
+        },
+    },
     "balance": {
         "description": "The account's current balance, split by state and currency.",
         "docs_url": f"{_DOCS}/getbalance",

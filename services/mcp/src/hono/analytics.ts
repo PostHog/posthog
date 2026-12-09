@@ -24,8 +24,7 @@ import { MAX_CAPTURED_DESCRIPTION_LENGTH, getToolCategory, getToolDescription } 
 import { GET_STARTED_TOOL_NAME } from '@/ui-apps/apps/get-started-card'
 import { APP_DATA_META_KEY } from '@/ui-apps/types'
 
-import { MCP_INBOX_FIRST_FLAG, MCP_SELF_DRIVING_NUDGE_FLAG } from './constants'
-import { MCP_INTENT_PROMPT_FLAG } from './intent-prompt'
+import { MCP_STAMPED_EXPERIMENT_FLAGS } from './constants'
 import { interviewRecruitmentProperties } from './interview-recruitment'
 import { buildMCPSessionAnalyticsProperties, getEffectiveMCPClientIdentity } from './mcp-context'
 import type { ResolvedState } from './request-state-resolver'
@@ -233,7 +232,8 @@ export async function trackToolCall(
             // Omitted rather than set to `undefined`: the SDK applies caller properties last, so
             // an explicit `undefined` erases the value it maps from this field.
             ...(requestContext.mcpConversationId ? { conversationId: requestContext.mcpConversationId } : {}),
-            ...(analyticsMeta?.intent && !isAiVisibilityCall(toolName, analyticsMeta.parameters)
+            // The stated intent tends to repeat the terms of a payload that is left out.
+            ...(analyticsMeta?.intent && !carriesUncapturedPayload(toolName, analyticsMeta.parameters)
                 ? {
                       intent: analyticsMeta.intent,
                       ...(analyticsMeta.intentSource ? { intentSource: analyticsMeta.intentSource } : {}),
@@ -267,9 +267,9 @@ export async function trackToolCall(
                     ? { mcp_request_header_names: requestContext.requestHeaderNames }
                     : {}),
                 ...extraProperties,
-                [`$feature/${MCP_INTENT_PROMPT_FLAG}`]: state.toolFeatureFlags?.[MCP_INTENT_PROMPT_FLAG],
-                [`$feature/${MCP_INBOX_FIRST_FLAG}`]: state.toolFeatureFlags?.[MCP_INBOX_FIRST_FLAG],
-                [`$feature/${MCP_SELF_DRIVING_NUDGE_FLAG}`]: state.toolFeatureFlags?.[MCP_SELF_DRIVING_NUDGE_FLAG],
+                ...Object.fromEntries(
+                    MCP_STAMPED_EXPERIMENT_FLAGS.map((flag) => [`$feature/${flag}`, state.toolFeatureFlags?.[flag]])
+                ),
                 is_impersonated: state.isImpersonated === true,
                 suppress_analytics: state.suppressAnalytics === true,
             },
@@ -395,6 +395,9 @@ const UNCAPTURED_PAYLOAD_TOOL_NAMES: ReadonlySet<string> = new Set([
     'error-tracking-platform-alerts-destinations-create',
     'error-tracking-platform-alerts-destinations-list',
     'error-tracking-platform-alerts-destinations-delete',
+    // The ranking shows who opens which items and when, and telemetry readers do not get those items' access checks.
+    'file-system-most-viewed-list',
+    'dashboards-v2-boards-list',
 ])
 
 // AI visibility tools return a project's tracked keywords, prompts, competitors and answer excerpts in plain

@@ -18,7 +18,7 @@ from unittest.mock import ANY, MagicMock, patch
 
 from django.conf import settings
 from django.core.cache import cache
-from django.db import IntegrityError, connection, transaction
+from django.db import DatabaseError, IntegrityError, OperationalError, connection, transaction
 from django.db.models import JSONField, Value
 from django.test import SimpleTestCase, override_settings
 from django.test.utils import CaptureQueriesContext
@@ -30,6 +30,7 @@ import posthoganalytics
 from celery.exceptions import SoftTimeLimitExceeded
 from parameterized import parameterized
 from prometheus_client import REGISTRY
+from psycopg.errors import DeadlockDetected
 from rest_framework import status
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
@@ -63,6 +64,7 @@ from posthog.test.persons import (
     create_group_type_mapping,
     create_person,
 )
+from posthog.test.project_access import enable_access_control
 from posthog.test.test_utils import create_group_type_mapping_without_created_at
 
 from products.access_control.backend.facade.contracts import PropertyAccessLevel
@@ -2544,6 +2546,158 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
 
         self.assertEqual(response.status_code, status.HTTP_200_OK, response.json())
         self.assertEqual(set(response.json()["tags"]), {"alpha", "gamma"})
+
+    @parameterized.expand(
+        [
+            ("user_renamed", {"name": "User name", "tags": ["alpha"]}, 200, "User name"),
+            ("user_retagged", {"tags": ["alpha", "beta"]}, 409, "original name"),
+        ]
+    )
+    @patch("products.feature_flags.backend.api.feature_flag.report_user_action")
+    def test_stale_update_after_a_bulk_tag_edit_keeps_the_bulk_tags(
+        self, _name, user_change, expected_status, expected_name, mock_report_user_action
+    ):
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/feature_flags/",
+            {"name": "original name", "key": "bulk-then-stale", "tags": ["alpha"]},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        flag_id = response.json()["id"]
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/feature_flags/bulk_update_tags/",
+            {"ids": [flag_id], "action": "add", "tags": ["gamma"]},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/feature_flags/{flag_id}",
+            {**user_change, "version": 1, "original_flag": {"name": "original name", "tags": ["alpha"]}},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, expected_status, response.json())
+        flag = FeatureFlag.objects.get(id=flag_id)
+        self.assertEqual(flag.name, expected_name)
+        self.assertEqual(set(flag.tagged_items.values_list("tag__name", flat=True)), {"alpha", "gamma"})
+
+    @patch("products.feature_flags.backend.tasks.update_team_flags_cache.delay")
+    @patch("products.feature_flags.backend.flags_cache.enqueue_evaluation_cache_invalidation")
+    @patch("products.feature_flags.backend.api.feature_flag.report_user_action")
+    def test_bulk_tag_edit_bumps_the_version_of_each_flag_it_changes(
+        self, mock_report_user_action, mock_enqueue_invalidation, mock_update_flags_cache
+    ):
+        flag_ids = {}
+        for key, tags in [("changed", ["alpha"]), ("unchanged", ["alpha", "gamma"])]:
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/feature_flags/",
+                {"name": f"{key} name", "key": key, "tags": tags},
+                format="json",
+            )
+            self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+            flag_ids[key] = response.json()["id"]
+
+        previous_editor = User.objects.create_and_join(self.organization, "previous_editor@posthog.com", None)
+        FeatureFlag.objects.filter(pk__in=flag_ids.values()).update(last_modified_by=previous_editor)
+
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/feature_flags/bulk_update_tags/",
+                {"ids": list(flag_ids.values()), "action": "add", "tags": ["gamma"]},
+                format="json",
+            )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        changed = FeatureFlag.objects.get(id=flag_ids["changed"])
+        self.assertEqual(changed.version, 2)
+        self.assertEqual(changed.last_modified_by, self.user)
+        self.assertEqual(FeatureFlag.objects.get(id=flag_ids["unchanged"]).version, 1)
+        mock_enqueue_invalidation.assert_called_once_with(self.team.id)
+        mock_update_flags_cache.assert_called_once_with(self.team.id)
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/feature_flags/{changed.id}",
+            {"name": "later name", "version": 2},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        response = self.client.get(f"/api/projects/{self.team.id}/feature_flags/{changed.id}/versions/2/")
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.json())
+        self.assertEqual(response.json()["name"], "changed name")
+
+    @override_settings(ACTIVITY_LOG_TRANSACTION_MANAGEMENT=True)
+    def test_bulk_tag_edit_rolls_back_when_the_version_history_write_fails(self):
+        flag = FeatureFlag.objects.create(team=self.team, created_by=self.user, key="history-write", version=1)
+
+        def fail_activity_log_insert(execute, sql, params, many, context):
+            if sql.startswith('INSERT INTO "posthog_activitylog"'):
+                raise DatabaseError("activity log write failed")
+            return execute(sql, params, many, context)
+
+        with connection.execute_wrapper(fail_activity_log_insert):
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/feature_flags/bulk_update_tags/",
+                {"ids": [flag.id], "action": "add", "tags": ["gamma"]},
+                format="json",
+            )
+        self.assertEqual(response.status_code, status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+        response = self.client.get(f"/api/projects/{self.team.id}/feature_flags/{flag.id}/")
+        self.assertEqual(response.json()["version"], 1)
+        self.assertEqual(response.json()["tags"], [])
+
+    def test_bulk_tag_edit_locks_the_flag_rows_before_the_tag_advisory_lock(self):
+        # A flag save takes the row lock and then the advisory lock. The reverse order deadlocks with it.
+        flag = FeatureFlag.objects.create(team=self.team, created_by=self.user, key="lock-order")
+
+        with CaptureQueriesContext(connection) as queries:
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/feature_flags/bulk_update_tags/",
+                {"ids": [flag.id], "action": "add", "tags": ["gamma"]},
+                format="json",
+            )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        sql = [query["sql"] for query in queries.captured_queries]
+        row_lock = next(i for i, q in enumerate(sql) if "FOR UPDATE" in q and '"posthog_featureflag"' in q)
+        advisory_lock = next(i for i, q in enumerate(sql) if "pg_advisory_xact_lock" in q)
+        self.assertLess(row_lock, advisory_lock)
+
+    @parameterized.expand(
+        [
+            ("one_deadlock_is_retried", DeadlockDetected, 1, True),
+            ("a_second_deadlock_fails", DeadlockDetected, 2, False),
+            ("other_lock_errors_are_not_retried", None, 1, False),
+        ]
+    )
+    def test_bulk_tag_edit_retries_once_when_its_row_lock_deadlocks(self, _name, cause, failures, succeeds):
+        flag = FeatureFlag.objects.create(team=self.team, created_by=self.user, key="deadlock", version=1)
+        attempts = 0
+
+        def deadlock_row_lock(execute, sql, params, many, context):
+            nonlocal attempts
+            if "FOR UPDATE" in sql and '"posthog_featureflag"' in sql:
+                attempts += 1
+                if attempts <= failures:
+                    raise OperationalError("deadlock detected") from (cause("deadlock detected") if cause else None)
+            return execute(sql, params, many, context)
+
+        with connection.execute_wrapper(deadlock_row_lock):
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/feature_flags/bulk_update_tags/",
+                {"ids": [flag.id], "action": "add", "tags": ["gamma"]},
+                format="json",
+            )
+        self.assertEqual(
+            response.status_code, status.HTTP_200_OK if succeeds else status.HTTP_500_INTERNAL_SERVER_ERROR
+        )
+
+        response = self.client.get(f"/api/projects/{self.team.id}/feature_flags/{flag.id}/")
+        self.assertEqual(response.json()["version"], 2 if succeeds else 1)
+        self.assertEqual(response.json()["tags"], ["gamma"] if succeeds else [])
 
     @parameterized.expand(
         [
@@ -6083,7 +6237,7 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
         self, _name: str, change_filters: bool, expected_status: int
     ) -> None:
         cohort = self._cohort_of_another_member()
-        # Stored in the shape an API save writes, so the resent filters can equal the opened ones.
+        # The test stores the filters in the shape an API save writes, so the resent filters can equal the opened ones.
         cohort_group = {
             "properties": [{"key": "id", "type": "cohort", "value": cohort.pk}],
             "rollout_percentage": 100,
@@ -9518,9 +9672,8 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
         self.assertNotIn(str(blocked_flag.id), keys)
 
     def test_member_with_explicit_viewer_grant_can_bulk_keys_default_none_flag(self) -> None:
-        # Inverse of the test above — exercises the allowed_resource_ids branch
-        # of filter_queryset_by_access_level: a flag with a team-wide "none"
-        # default plus an explicit viewer grant for this member must round-trip.
+        # This is the inverse of the test above. A flag with a team-wide "none"
+        # default and an explicit viewer grant for this member must round-trip.
         self.organization.available_product_features = [
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
             {"key": AvailableFeature.ROLE_BASED_ACCESS, "name": AvailableFeature.ROLE_BASED_ACCESS},
@@ -9585,13 +9738,10 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
         self.assertEqual(response.json()["keys"].get(str(flag.id)), "default-none-flag")
 
     def test_member_blocked_from_bulk_keys_via_explicit_deny_on_individual_flag(self) -> None:
-        # Exercises the exclude() branch of filter_queryset_by_access_level
-        # (user_access_control.py line 937): the team-wide default is permissive
-        # (no resource-level "none" row), but this flag carries an explicit
+        # The team-wide default is permissive, but this flag carries an explicit
         # "none" ACL for the caller's membership. bulk_keys must still drop it.
-        # The existing IDOR tests all hit the filter() branch (line 931) via a
-        # team-wide deny; without this case, a regression that only handled
-        # team-wide denies would ship clean.
+        # The other IDOR tests deny the flag team-wide, so only this case catches
+        # a filter that ignores per-member denies.
         self.organization.available_product_features = [
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
             {"key": AvailableFeature.ROLE_BASED_ACCESS, "name": AvailableFeature.ROLE_BASED_ACCESS},
@@ -9625,10 +9775,8 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
         self.assertNotIn(str(flag.id), response.json()["keys"])
 
     def test_creator_still_sees_denied_flag_in_bulk_keys(self) -> None:
-        # filter_queryset_by_access_level deliberately preserves
-        # Q(created_by=self._user) in both branches (user_access_control.py
-        # lines 931 and 937), so creators retain visibility of their own flags
-        # even with a deny ACL. This mirrors the list endpoint's contract.
+        # The list filter keeps a creator's own flags visible even under a deny ACL,
+        # and bulk_keys uses the same filter.
         # Pinning it so a future "harden the IDOR fix" patch can't silently
         # strip the creator clause and diverge bulk_keys from list.
         self.organization.available_product_features = [
@@ -10584,6 +10732,20 @@ class TestFeatureFlagPropertyAccessControl(APIBaseTest):
             write()
         flag.refresh_from_db()
         self.assertEqual(flag.filters["groups"][0]["rollout_percentage"], 50 if expected_status == 200 else 100)
+
+    def test_write_by_a_user_outside_the_organization_is_refused(self):
+        restrict_properties(self, [SALARY])
+        flag = self._create_flag([{"properties": [], "rollout_percentage": 100}])
+        former_member = User.objects.create_and_join(self.organization, "former@example.com", "password123")
+        self.organization.memberships.filter(user=former_member).delete()
+        groups = [{"properties": [SALARY_CONDITION], "rollout_percentage": 100}]
+
+        with self.assertRaises(ValidationError) as caught:
+            update_flag(flag, {"filters": {"groups": groups}}, team=self.team, user=former_member)
+
+        self.assertIn("no longer in the organization", str(caught.exception.detail))
+        flag.refresh_from_db()
+        self.assertEqual(flag.filters["groups"], [{"properties": [], "rollout_percentage": 100}])
 
     def test_system_write_changes_targeting_of_a_flag_using_a_restricted_property(self):
         restrict_properties(self, [SALARY])
@@ -18211,6 +18373,7 @@ class TestFeatureFlagEvaluationReasons(APIBaseTest, ClickhouseTestMixin):
         # rows appended afterwards, otherwise the response still lists every flag in the project.
         # MCP clients JSON-stringify array query params into a single value, so that encoding
         # must scope the response exactly like repeated query params do.
+        FeatureFlag.objects.create(team=self.team, key="wanted-active")
         FeatureFlag.objects.create(team=self.team, key="wanted-disabled", active=False)
         FeatureFlag.objects.create(team=self.team, key="other-disabled", active=False)
         mock_get_flags.return_value = {
@@ -18279,6 +18442,28 @@ class TestFeatureFlagEvaluationReasons(APIBaseTest, ClickhouseTestMixin):
         self.assertEqual(response.status_code, status.HTTP_502_BAD_GATEWAY)
         self.assertIn("error", response.json())
 
+    @patch("products.feature_flags.backend.api.feature_flag.get_flags_from_service")
+    def test_evaluation_reasons_omits_flags_the_user_cannot_access(self, mock_get_flags):
+        enable_access_control(self.organization, role_based=True)
+        FeatureFlag.objects.create(team=self.team, created_by=self.user, key="open")
+        FeatureFlag.objects.create(team=self.team, created_by=self.user, key="open-off", active=False)
+        FeatureFlag.objects.create(team=self.team, created_by=self.user, key="gone-off", active=False, deleted=True)
+        for key, active in (("denied", True), ("denied-off", False)):
+            flag = FeatureFlag.objects.create(team=self.team, created_by=self.user, key=key, active=active)
+            AccessControl.objects.create(
+                resource="feature_flag", resource_id=flag.id, team=self.team, access_level="none"
+            )
+        mock_get_flags.return_value = {"flags": {key: {"enabled": True} for key in ("open", "denied")}}
+
+        self.client.force_login(self._create_user("caller@posthog.com", level=OrganizationMembership.Level.MEMBER))
+        response = self.client.get(
+            f"/api/projects/{self.team.pk}/feature_flags/evaluation_reasons/",
+            {"distinct_id": "user-1"},
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(set(response.json()), {"open", "open-off"})
+
 
 class TestFeatureFlagMyFlags(APIBaseTest, ClickhouseTestMixin):
     @parameterized.expand(
@@ -18309,6 +18494,35 @@ class TestFeatureFlagMyFlags(APIBaseTest, ClickhouseTestMixin):
         self.assertEqual(mock_get_flags.call_args.kwargs["evaluation_runtime"], "all")
         returned_keys = {item["feature_flag"]["key"] for item in response.json()}
         self.assertEqual(returned_keys, {"wanted"})
+
+    @parameterized.expand(
+        [
+            ("member", OrganizationMembership.Level.MEMBER, False, {"open"}),
+            ("creator", OrganizationMembership.Level.MEMBER, True, {"open", "denied"}),
+            ("org_admin", OrganizationMembership.Level.ADMIN, False, {"open", "denied"}),
+        ]
+    )
+    @patch("products.feature_flags.backend.api.feature_flag.get_flags_from_service")
+    def test_my_flags_returns_only_flags_the_list_shows(self, _name, level, is_creator, expected_keys, mock_get):
+        enable_access_control(self.organization, role_based=True)
+        FeatureFlag.objects.create(team=self.team, created_by=self.user, key="open")
+        denied = FeatureFlag.objects.create(team=self.team, created_by=self.user, key="denied")
+        FeatureFlag.objects.create(team=self.team, created_by=self.user, key="soft-deleted", deleted=True)
+        other_project = Team.objects.create(organization=self.organization, name="Other project")
+        FeatureFlag.objects.create(team=other_project, created_by=self.user, key="other-project")
+        AccessControl.objects.create(
+            resource="feature_flag", resource_id=denied.id, team=self.team, access_level="none"
+        )
+        mock_get.return_value = {
+            "flags": {key: {"enabled": True} for key in ("open", "denied", "soft-deleted", "other-project")}
+        }
+
+        user = self.user if is_creator else self._create_user("caller@posthog.com", level=level)
+        self.client.force_login(user)
+        response = self.client.get(f"/api/projects/{self.team.pk}/feature_flags/my_flags/")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual({item["feature_flag"]["key"] for item in response.json()}, expected_keys)
 
 
 class TestFeatureFlagFiltersMetrics(APIBaseTest):

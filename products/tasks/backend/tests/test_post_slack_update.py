@@ -747,9 +747,7 @@ class TestMappedPRRepositoryValidation(TestCase):
             if provider.startswith("github_") and other_pr_url.startswith("https://github.com/"):
                 assert github.call_args.args == (
                     "GET",
-                    other_pr_url.replace("https://github.com/", "https://api.github.com/repos/").replace(
-                        "/pull/", "/pulls/"
-                    ),
+                    other_pr_url.replace("https://github.com/", "/repos/").replace("/pull/", "/pulls/"),
                 )
                 assert github.call_args.kwargs["headers"] == {"Authorization": "Bearer test-run-token"}
                 assert github.call_args.kwargs["allow_redirects"] is False

@@ -2,6 +2,7 @@ from dataclasses import replace
 from datetime import timedelta
 from typing import Any
 
+import pytest
 from posthog.test.base import APIBaseTest
 from unittest.mock import MagicMock, patch
 
@@ -33,6 +34,7 @@ from products.workflows.backend.tasks.ab_tests import (
     autoship_workflow_ab_tests_task,
     notify_workflow_ab_test_shipped,
 )
+from products.workflows.backend.tests.fakes.fake_capture import properties_of, recorded_analytics_events
 
 DAY = timedelta(days=1)
 MODULE = "products.workflows.backend.services.ab_test_autoship"
@@ -281,9 +283,24 @@ class TestAutoshipWorkflowABTests(APIBaseTest):
         with (
             patch(f"{MODULE}.ab_tests_enabled", return_value=flag_on),
             patch("products.experiments.backend.facade.queries.ExperimentQueryRunner", side_effect=runner),
+            recorded_analytics_events() as events,
         ):
             list(autoship_workflow_ab_tests(timezone.now()))
 
+        shipped = [
+            {key: event.get(key) for key in ("experiment_id", "variant", "holdout", "refused", "days_running")}
+            for event in properties_of(events, "workflow ab test shipped")
+        ]
+        won = {
+            "experiment_id": experiment_id,
+            "variant": "test",
+            "holdout": holdout,
+            "refused": False,
+            "days_running": 3,
+        }
+        # The edit flips the goal, so control wins, and the changed metrics hash refuses the ship.
+        refused = {**won, "variant": "control", "refused": True}
+        assert shipped == ([won] if expected_conclusion == "won" else [refused] if primary == "edited" else [])
         # Untagged queries lose their attribution in ClickHouse.
         assert features <= {Feature.AB_TEST_AUTOSHIP}
         experiment = self.client.get(f"/api/projects/{self.team.id}/experiments/{experiment_id}/").json()
@@ -373,6 +390,21 @@ class TestAutoshipWorkflowABTests(APIBaseTest):
 
         experiment = get_experiment(team=self.team, experiment_id=experiment_id)
         assert experiment is not None and experiment.conclusion is None
+
+    def test_a_failed_flush_does_not_hide_the_scan_error(self) -> None:
+        self.addCleanup(cache.clear)
+
+        with (
+            patch(
+                "products.workflows.backend.tasks.ab_tests.autoship_workflow_ab_tests", side_effect=RuntimeError("scan")
+            ),
+            patch("posthoganalytics.flush", side_effect=ValueError("flush")) as flush,
+            pytest.raises(RuntimeError, match="scan"),
+        ):
+            autoship_workflow_ab_tests_task()
+
+        flush.assert_called_once()
+        assert cache.get(SCAN_LOCK_KEY) is None
 
     @parameterized.expand([("a member", True), ("someone who left the organization", False)])
     @override_settings(EMAIL_HOST="localhost")

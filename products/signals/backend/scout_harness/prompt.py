@@ -54,8 +54,10 @@ SUGGESTED_SOURCE_PRODUCTS = ", ".join(f"`{product.value}`" for product in Sugges
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+    from decimal import Decimal
 
     from products.signals.backend.scout_experiments import ScoutExperimentResolution
+    from products.signals.backend.scout_harness.run_spend import ScoutRunSpend
     from products.signals.backend.scout_harness.tools.scratchpad import ScratchpadCounts
 
 
@@ -91,6 +93,15 @@ def _compute_harness_prompt_version() -> str:
     return hashlib.sha256(source + rendered_imports.encode()).hexdigest()[:12]
 
 
+def _experiment_variants(*sections: ScoutPromptSection) -> list[str]:
+    return [
+        f"{experiment.flag_key}/{section.value}/{variant}={text}"
+        for experiment in SCOUT_EXPERIMENTS
+        for section in sections
+        for variant, text in sorted(experiment.prompt_sections.get(section, {}).items())
+    ]
+
+
 # Values imported from other modules that templates in this file render into the prompt.
 _RENDERED_IMPORTS: dict[str, object] = {
     "ACTIONABILITY_CRITERIA": ACTIONABILITY_CRITERIA,
@@ -99,11 +110,8 @@ _RENDERED_IMPORTS: dict[str, object] = {
     "MAX_LIVE_METRIC_QUERY_SERIES": MAX_LIVE_METRIC_QUERY_SERIES,
     "MAX_LIVE_METRIC_WINDOW_DAYS": MAX_LIVE_METRIC_WINDOW_DAYS,
     "MAX_METRIC_SERIES_POINTS": MAX_METRIC_SERIES_POINTS,
-    "REPORT_WRITING_STYLE_VARIANTS": [
-        (experiment.flag_key, sorted(experiment.prompt_sections[ScoutPromptSection.REPORT_WRITING_STYLE].items()))
-        for experiment in SCOUT_EXPERIMENTS
-        if ScoutPromptSection.REPORT_WRITING_STYLE in experiment.prompt_sections
-    ],
+    "REPORT_WRITING_STYLE_VARIANTS": _experiment_variants(ScoutPromptSection.REPORT_WRITING_STYLE),
+    "SPEND_VARIANTS": _experiment_variants(ScoutPromptSection.SPEND, ScoutPromptSection.SPEND_SELF_IMPROVEMENT),
     "SANDBOX_REPOSITORIES_ROOT": SANDBOX_REPOSITORIES_ROOT,
     "MAX_REPORT_CHARTS": MAX_REPORT_CHARTS,
     "MAX_REPORT_METRICS": MAX_REPORT_METRICS,
@@ -294,6 +302,33 @@ The live entries you created on this project, counted when this run started:
 - live: {counts.live}
 - with no expiry: {counts.without_expiry}
 - not updated in the last {OWN_SCRATCHPAD_STALE_DAYS} days: {counts.not_updated_since_cutoff}"""
+
+
+# The window *Your spend* covers. The runner computes the cutoff from it.
+OWN_SPEND_WINDOW_DAYS = 14
+
+
+def _own_spend_section(spend: ScoutRunSpend | None, *, is_private_trial: bool) -> str:
+    """This scout's recent recorded spend, and nothing when there is none to read.
+
+    None renders nothing: the project is not in the spend-aware arm, the scout's runs are not billed,
+    too few runs have recorded spend, or the read failed. A private trial renders nothing too,
+    because the figures would describe the team's runs rather than the trial's.
+    """
+    if spend is None or is_private_trial:
+        return ""
+    return f"""# Your spend
+
+This scout's finished runs on this project in the last {OWN_SPEND_WINDOW_DAYS} days that have recorded spend, read when this run started:
+
+- runs: {spend.runs}
+- total: {_credits_with_usd(spend, spend.total_cents)}
+- median per run: {_credits_with_usd(spend, spend.median_cents)}
+- runs that emitted no finding and authored or edited no report: {spend.quiet_runs}"""
+
+
+def _credits_with_usd(spend: ScoutRunSpend, cents: Decimal) -> str:
+    return f"{spend.credits(cents):,} credits (${spend.usd(cents):,.2f})"
 
 
 _ACTIVITY_SUMMARY_SEARCH_NUDGE = """# Find people who read the work
@@ -856,14 +891,15 @@ _WRITING_REPORT = f"""# Writing the report
 
 A report you author renders in the inbox like any pipeline report: `title` is the headline, `summary` is the body, and each `evidence` item becomes a bound signal backing the report.
 
-- **Title:** one tight headline naming the issue and the entity it affects.
+- **Title:** one tight headline naming what you found and the entity it affects, for example `Taxonomic filter: users mix up events and properties`. Leave out your own name, the word "digest", and the run date: the inbox and Slack already show which scout wrote the report and when. A self-improvement report keeps the fixed title its own guidance sets.
+- **Brief:** one or two plain sentences that say what you found and, when the report needs a person, what you need from them. A reader should know from the brief alone whether to open the report. Do not write it in the first person. Leave out your own name, the run date and openers such as "Summary for", because the post already shows who wrote it and when. "Nothing new" is a valid brief when it is true: say so and give the one reason.
 - **Summary:** front-load the verdict and structure the body per *Writing the summary* below.
 {_REPORT_WRITING_STYLE}- **Evidence:** concrete observations (`description` + a stable `source_id`). These are the report's backbone and what the safety judge, and any later research, reasons over. At least one is required.
 - **Charts:** when the finding rests on data moving, attach the chart that shows it and place it from the summary, per *Attaching charts* below.
 - **Actionability:** set `actionability` honestly, against the criteria below. `immediately_actionable` surfaces as READY, `requires_human_input` as PENDING_INPUT, `not_actionable` is suppressed. The safety judge can suppress regardless, so don't inflate it.
 - **Already addressed:** set `already_addressed` when the fix has landed *or* is already in flight: an open pull request, a recently active branch, or an assigned / in-progress issue or agent task covering the same problem. An immediately-actionable report can open a draft PR on its own, so leaving this `false` on work someone already has going produces a competing PR the team has to throw away. Say what you found in `actionability_explanation` and keep filing the report: a team wants to know the issue is real and being handled, it just must not be worked twice.
 
-If your skill body defines its own report structure (required sections, a fixed template), follow that instead: the skill body owns the prose contract.
+If your skill body defines its own report structure (required sections, a fixed template), follow that instead: the skill body owns the prose contract. The brief sits outside that structure, so write it either way.
 
 ## Actionability criteria
 
@@ -1012,7 +1048,7 @@ When a report would have had better evidence from a product this project does no
 # edit-only guidance name it exactly; the surface it describes is the section's first sentence.
 _WRITING_SUMMARY = f"""# Writing the summary
 
-Everything you write for a reader follows one rule: {_FRONT_LOAD_RULE}. Whatever you name by id, link it, per *Linking what you reference*.
+Everything you write for a reader follows one rule: {_FRONT_LOAD_RULE}. Open with that verdict, never with your own name, the run date, or a preamble such as "Summary for <scout>": the reader already sees which scout wrote it and when. Whatever you name by id, link it, per *Linking what you reference*.
 
 Your close-out `summary` renders in the scout's run history **collapsed to the first ~2 lines** until expanded, so applied here that means one or two sentences stating the outcome (what was found, with the key number, or that the run was quiet), a blank line, then two to five short bullets for what you checked, what you skipped and why, and what you wrote to memory. When the run fixed entries per *Scratchpad upkeep*, one bullet says how many it corrected, retired and merged. A run that changed no entry adds nothing.
 
@@ -1064,6 +1100,26 @@ This scout's skill was authored by your team, and you are the only one who sees 
 # edited reports off this prefix, so the prompt wording and the event classification share one
 # definition and can't silently drift apart.
 SELF_IMPROVEMENT_REPORT_TITLE_PREFIX = "Scout self-improvement:"
+
+# Anchored, but lenient on case, spacing and hyphens, because LLM-written titles drift and a missed
+# match undercounts the self-improvement funnel. Kept here and not in `tools/report.py` because Slack
+# delivery needs it, and `tools/report.py` imports Slack delivery.
+_SELF_IMPROVEMENT_TITLE_RE = re.compile(r"^\s*scout\s+self[\s-]?improvement\s*:", re.IGNORECASE)
+assert _SELF_IMPROVEMENT_TITLE_RE.match(SELF_IMPROVEMENT_REPORT_TITLE_PREFIX)
+
+
+def is_self_improvement_title(title: str | None) -> bool:
+    """Whether a report title marks it as a scout self-improvement report.
+
+    The lifecycle events, the run row's derived metadata, and the Slack delivery all classify
+    reports through this one predicate, so they can never disagree."""
+    return _SELF_IMPROVEMENT_TITLE_RE.match(title or "") is not None
+
+
+def strip_self_improvement_prefix(title: str) -> str:
+    """The title with its self-improvement prefix removed, or the title unchanged when it has none."""
+    return _SELF_IMPROVEMENT_TITLE_RE.sub("", title, count=1).strip()
+
 
 # Report-channel custom scouts additionally escalate strong suggestions to the inbox with the report
 # tools they already hold. Two variants because an emit-only scout must never be pointed at
@@ -1927,6 +1983,7 @@ def build_run_prompt(
     strict_reviewer_selection: bool = False,
     inbox_reports_search_available: bool = False,
     scout_experiments: ScoutExperimentResolution | None = None,
+    own_spend: ScoutRunSpend | None = None,
 ) -> str:
     """Render the opening prompt for one scout run.
 
@@ -2006,6 +2063,11 @@ def build_run_prompt(
     `activity_summary_search_available` is the harness-side check that the team can search activity
     summaries and the run holds `activity-summary-search`. True renders a reviewer-routing nudge on
     the report channel; False renders nothing. A failed check is False.
+
+    `own_spend` is the scout's recent recorded spend, rendered as *Your spend* next to *Your
+    scratchpad*. None or a private trial renders nothing. The runner passes None outside the
+    spend-aware arm of `SPEND_AWARENESS_EXPERIMENT`, whose *Spend* section renders in the same block,
+    with *Suggest changes that cut spend* after it on a custom scout.
 
     `inbox_reports_search_available` is the harness-side check that the team is on the
     `inbox-reports-search` flag and the run holds `inbox-reports-search`. True points every inbox search
@@ -2145,8 +2207,13 @@ def build_run_prompt(
             checkout_section,
             structured_output_section,
             _messages_section(message_routes, dry_run=messages_dry_run, message_cap=message_cap),
+            experiment_prompt_text(scout_experiments, ScoutPromptSection.SPEND, default=""),
+            experiment_prompt_text(scout_experiments, ScoutPromptSection.SPEND_SELF_IMPROVEMENT, default="")
+            if skill.origin == "custom"
+            else "",
             run_identity,
             _own_scratchpad_section(own_scratchpad, is_private_trial=is_private_trial),
+            _own_spend_section(own_spend, is_private_trial=is_private_trial),
             _precheck_result_section(precheck_rows),
             writing_style,
             # Last, because it is the most per-run value in the prompt.

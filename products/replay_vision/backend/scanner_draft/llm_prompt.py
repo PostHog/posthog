@@ -6,12 +6,18 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from products.replay_vision.backend.billing import observation_credits_for_model
+from products.replay_vision.backend.models.replay_scanner import ScannerModel
 from products.replay_vision.backend.queries.visited_paths import VisitedPath
 from products.replay_vision.backend.scanner_query import combines_with_and
 
 from ee.hogai.utils.untrusted import as_untrusted_data
 
 from . import goal_matching, team_context
+
+_CHEAPEST = ScannerModel.GEMINI_3_5_FLASH_LITE.value
+_BALANCED = ScannerModel.GEMINI_3_FLASH_PREVIEW.value
+_MOST_CAPABLE = ScannerModel.GEMINI_3_8_FLASH.value
 
 
 def _scanner_context_line(s: team_context._ExistingScanner) -> str:
@@ -113,11 +119,12 @@ class _LlmDraft(BaseModel):
         "rather than surveys in general. Only use a property and value the briefing showed; anything else is "
         "dropped. Leave empty when the event alone is what the goal means.",
     )
-    model: Literal["gemini-3.5-flash-lite", "gemini-3-flash-preview", "gemini-3.8-flash"] = Field(
-        default="gemini-3-flash-preview",
+    model: Literal[tuple(ScannerModel.values)] = Field(  # type: ignore[valid-type]
+        default=_BALANCED,
         description="The model that watches each recording. Pick by how much judgment the goal needs: "
-        "'gemini-3.5-flash-lite' (cheapest, 2 credits) for a simple yes/no check, 'gemini-3-flash-preview' "
-        "(balanced, 5 credits) for an everyday scanner, 'gemini-3.8-flash' (most capable, 15 credits) for "
+        f"'{_CHEAPEST}' (cheapest, {observation_credits_for_model(_CHEAPEST)} credits) for a simple yes/no check, "
+        f"'{_BALANCED}' (balanced, {observation_credits_for_model(_BALANCED)} credits) for an everyday scanner, "
+        f"'{_MOST_CAPABLE}' (most capable, {observation_credits_for_model(_MOST_CAPABLE)} credits) for "
         "nuanced scoring, summarizing, or subtle judgment. A pricier model watches fewer recordings for the "
         "same budget, so only step up when the goal truly needs the extra judgment.",
     )
@@ -243,11 +250,11 @@ Pick the single type that best fits the goal, then draft the scanner:
   one cohort; it ANDs with every other filter.
 - model: which model watches each recording, chosen by how much judgment the goal needs, NOT by budget
   (the budget is spent by watching fewer recordings, never by dropping to a weaker model):
-  - gemini-3.5-flash-lite (cheapest): a simple, unambiguous yes/no monitor where the answer is obvious
+  - {cheapest} (cheapest): a simple, unambiguous yes/no monitor where the answer is obvious
     from the recording ("did the user reach the confirmation page?").
-  - gemini-3-flash-preview (balanced): the default. Most everyday monitors and classifiers, where the
+  - {balanced} (balanced): the default. Most everyday monitors and classifiers, where the
     judgment is moderate.
-  - gemini-3.8-flash (most capable): scoring intensity, summarizing, or any goal needing subtle reading
+  - {most_capable} (most capable): scoring intensity, summarizing, or any goal needing subtle reading
     of intent, emotion, or a hard multi-step judgment.
 - rationale: one or two sentences, addressed to the user, explaining why the chosen type, model, and
   settings fit their goal (e.g. why a scorer on the capable model, or which pages the filter covers and
@@ -292,6 +299,9 @@ _EXPERIMENT_TYPE_RULE_LEGACY = """ Setting it means scanner_type is
 _EXPERIMENT_TYPE_RULE_SCOPED = ""
 
 _SYSTEM_PROMPT_LEGACY = _SYSTEM_PROMPT_TEMPLATE.format(
+    cheapest=_CHEAPEST,
+    balanced=_BALANCED,
+    most_capable=_MOST_CAPABLE,
     experiment_type=_EXPERIMENT_TYPE_LEGACY,
     experiment_type_rule=_EXPERIMENT_TYPE_RULE_LEGACY,
     experiment_brief="""  - experiment: the scanner already knows the experiment's name, hypothesis and variants, and must never
@@ -301,6 +311,9 @@ _SYSTEM_PROMPT_LEGACY = _SYSTEM_PROMPT_TEMPLATE.format(
 )
 
 _SYSTEM_PROMPT_SCOPED = _SYSTEM_PROMPT_TEMPLATE.format(
+    cheapest=_CHEAPEST,
+    balanced=_BALANCED,
+    most_capable=_MOST_CAPABLE,
     experiment_type=_EXPERIMENT_TYPE_SCOPED,
     experiment_type_rule=_EXPERIMENT_TYPE_RULE_SCOPED,
     experiment_brief=_EXPERIMENT_BRIEF,

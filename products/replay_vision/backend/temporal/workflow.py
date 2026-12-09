@@ -255,8 +255,8 @@ class ApplyScannerWorkflow(PostHogWorkflow):
             schedule_to_close_timeout=STATE_ACTIVITY_SCHEDULE_TO_CLOSE,
             retry_policy=_CREATE_OBSERVATION_RETRY,
         )
-        if not create_result.was_created or create_result.observation_id is None:
-            return  # Either an existing observation owns this (scanner, session_id), or the org's monthly quota is exhausted.
+        if create_result.observation_id is None or create_result.attempt_created_at is None:
+            return  # This run owns no row; see `CreateObservationOutput.attempt_created_at`.
 
         observation_id = create_result.observation_id
         scanner_type = create_result.scanner_type
@@ -416,7 +416,7 @@ class ApplyScannerWorkflow(PostHogWorkflow):
                 # drops the volatile cause so error tracking groups the outage by the stable message alone
                 # instead of minting a fresh issue per errno and pod address.
                 # Interpolate the code and detail into the message text, not `extra={...}`: the worker's
-                # stdlib formatter chain has no `ExtraAdder`, so record attributes never reach the rendered
+                # stdlib formatter chain keeps only allow-listed `extra=` fields, so these never reach the rendered
                 # line, and the promised on-call copy would carry neither field.
                 wf.logger.warning(
                     "replay_vision.rasterizer_infra_transient code=%s detail=%s",

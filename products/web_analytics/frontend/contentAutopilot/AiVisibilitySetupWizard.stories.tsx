@@ -30,8 +30,22 @@ const CONTEXT: AEOSetupContextApi = {
     website_days: 7,
     first_run_checks: [],
     engines: [
-        { engine: 'claude-web-search', mode: 'web_search', available: true, enabled: true, frequency: 'daily' },
-        { engine: 'openai-web-search', mode: 'web_search', available: true, enabled: true, frequency: 'daily' },
+        {
+            engine: 'claude-web-search',
+            notice: null,
+            mode: 'web_search',
+            available: true,
+            enabled: true,
+            frequency: 'daily',
+        },
+        {
+            engine: 'openai-web-search',
+            notice: null,
+            mode: 'web_search',
+            available: true,
+            enabled: true,
+            frequency: 'daily',
+        },
     ],
 }
 

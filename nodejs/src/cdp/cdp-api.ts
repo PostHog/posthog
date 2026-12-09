@@ -6,7 +6,7 @@ import { ModifiedRequest } from '~/common/api/router'
 import type { RedisV2 } from '~/common/redis/redis-v2'
 import { logger } from '~/common/utils/logger'
 import { UUID, UUIDT, delay } from '~/common/utils/utils'
-import { LogRecord } from '~/logs/log-record-avro'
+import type { LogRecord } from '~/logs/log-record-avro'
 import {
     DEFAULT_LOG_TRANSFORMATION_TIMEOUT_MS,
     buildLogRecordGlobals,
@@ -73,6 +73,7 @@ import {
 } from './services/monitoring/hog-watcher.service'
 import { WorkflowsActivationReporter } from './services/monitoring/workflows-activation-reporter'
 import { NativeDestinationExecutorService } from './services/native-destination-executor.service'
+import { DEACTIVATED_RUN_CANCELED, OrganizationAdmission } from './services/organization-admission'
 import { SegmentDestinationExecutorService } from './services/segment-destination-executor.service'
 import { CdpUsageReporterService } from './services/usage/cdp-usage-reporter.service'
 import { HOG_FUNCTION_TEMPLATES } from './templates'
@@ -231,6 +232,7 @@ export class CdpApi {
     private liquidValidateJwt: ScopedServiceJwt
     private resumeBatchJwt: ScopedServiceJwt
     private transactionalEmail: TransactionalEmailRouter
+    private organizationAdmission: OrganizationAdmission
 
     constructor(
         private config: PluginsServerConfig,
@@ -253,6 +255,7 @@ export class CdpApi {
         this.hogWatcherMirror = services.hogWatcherMirror
         this.invocationResultsService = services.invocationResultsService
         this.workflowsActivationReporter = services.workflowsActivationReporter
+        this.organizationAdmission = services.organizationAdmission
 
         // API-only services. The hog-transformer's monitoring service reuses the same
         // resolved outputs registry as the core CDP services — no separate construction.
@@ -262,7 +265,11 @@ export class CdpApi {
         })
         this.hogQueue = jobQueues.hogQueue
         this.hogflowQueue = jobQueues.hogflowQueue
-        this.cdpSourceWebhooksConsumer = new CdpSourceWebhooksConsumer(config, deps, jobQueues)
+        this.cdpSourceWebhooksConsumer = new CdpSourceWebhooksConsumer(
+            config,
+            { ...deps, organizationAdmission: this.organizationAdmission },
+            jobQueues
+        )
         this.emailTrackingService = services.emailTrackingService
         this.sandboxFeedbackService = new SandboxFeedbackService(
             config,
@@ -336,6 +343,7 @@ export class CdpApi {
     async start(): Promise<void> {
         // CdpSourceWebhooksConsumer.start() calls startAsProducer on both queues
         await this.cdpSourceWebhooksConsumer.start()
+        await this.organizationAdmission.start()
 
         // Rerun endpoints don't run the work — they just enqueue a wrapper
         // job onto the cyclotron-v2 'rerun' queue. A dedicated consumer
@@ -361,6 +369,7 @@ export class CdpApi {
             this.rerunJobManager?.disconnect() ?? Promise.resolve(),
             this.cdpUsageReporter.shutdown(),
             this.invocationResultsService.stop(),
+            this.organizationAdmission.stop(),
         ])
     }
 
@@ -373,8 +382,16 @@ export class CdpApi {
         const router = express.Router()
 
         // API routes (authentication handled globally by middleware)
-        router.post('/api/projects/:team_id/hog_functions/:id/invocations', asyncHandler(this.postFunctionInvocation))
-        router.post('/api/projects/:team_id/hog_flows/:id/invocations', asyncHandler(this.postHogflowInvocation))
+        router.post(
+            '/api/projects/:team_id/hog_functions/:id/invocations',
+            this.refuseWhenTestInvocationsDisabled,
+            asyncHandler(this.postFunctionInvocation)
+        )
+        router.post(
+            '/api/projects/:team_id/hog_flows/:id/invocations',
+            this.refuseWhenTestInvocationsDisabled,
+            asyncHandler(this.postHogflowInvocation)
+        )
         router.post(
             '/api/projects/:team_id/hog_flows/:id/scheduled_invocations',
             asyncHandler(this.postHogflowScheduledInvocation)
@@ -600,6 +617,20 @@ export class CdpApi {
             }
         }
 
+    private refuseWhenTestInvocationsDisabled = (
+        _req: ModifiedRequest,
+        res: express.Response,
+        next: express.NextFunction
+    ): void => {
+        if (this.config.CDP_API_TEST_INVOCATIONS_DISABLED) {
+            res.status(503).json({
+                error: 'Testing is turned off for now. Try again later. Saved functions and workflows still run.',
+            })
+            return
+        }
+        next()
+    }
+
     private postFunctionInvocation = async (req: ModifiedRequest, res: express.Response): Promise<any> => {
         const requestOrigins = new Set<string>()
         try {
@@ -681,6 +712,15 @@ export class CdpApi {
             }
 
             if (['destination', 'internal_destination'].includes(compoundConfiguration.type)) {
+                if (this.organizationAdmission.cancels(team.id, 'hog_function_dispatch')) {
+                    return res.json({
+                        result: null,
+                        status: 'skipped',
+                        errors: [],
+                        logs: [{ level: 'info', timestamp: DateTime.now(), message: DEACTIVATED_RUN_CANCELED }],
+                        request_origins: [],
+                    })
+                }
                 const {
                     invocations,
                     logs: filterLogs,
@@ -702,6 +742,7 @@ export class CdpApi {
                     logs.push(log)
                 })
 
+                let canceled = false
                 for (const invocation of invocations) {
                     invocation.id = invocationID
 
@@ -729,9 +770,10 @@ export class CdpApi {
                     if (response.error) {
                         errors.push(response.error)
                     }
+                    canceled ||= !!response.canceled
                 }
 
-                const wasSkipped = invocations.length === 0
+                const wasSkipped = invocations.length === 0 || canceled
 
                 res.json({
                     result: result,
@@ -955,6 +997,18 @@ export class CdpApi {
                 return res.status(404).json({ error: 'Hog flow not found' })
             }
 
+            if (this.organizationAdmission.cancels(team.id, 'hog_flow_dispatch')) {
+                return res.json({
+                    nextActionId: null,
+                    status: 'skipped',
+                    errors: [],
+                    logs: [{ level: 'info', timestamp: DateTime.now(), message: DEACTIVATED_RUN_CANCELED }],
+                    variables: {},
+                    execResult: null,
+                    request_origins: [],
+                })
+            }
+
             const globals: HogFunctionInvocationGlobals | null = isConvertibleClickHouseEvent(clickhouse_event)
                 ? convertToHogFunctionInvocationGlobals(
                       clickhouse_event,
@@ -1060,9 +1114,10 @@ export class CdpApi {
                 this.hogFlowExecutor.executeCurrentAction(invocation, { hogExecutorOptions: options })
             )
 
+            const skipped = result.skipped || result.canceled
             res.json({
-                nextActionId: result.skipped ? null : result.invocation.state.currentAction?.id,
-                status: result.error ? 'error' : result.skipped ? 'skipped' : 'success',
+                nextActionId: skipped ? null : result.invocation.state.currentAction?.id,
+                status: result.error ? 'error' : skipped ? 'skipped' : 'success',
                 errors: result.error ? [result.error] : [],
                 logs: [...result.logs, ...logs],
                 variables: result.invocation.state.variables ?? {},
@@ -1917,7 +1972,7 @@ export class CdpApi {
                 )
 
                 return res.json({
-                    status: result.error ? 'error' : 'success',
+                    status: result.error ? 'error' : result.canceled ? 'skipped' : 'success',
                     errors: result.error ? [String(result.error)] : [],
                     logs: result.logs,
                 })

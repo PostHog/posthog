@@ -1,6 +1,6 @@
 import { createMockJobQueue } from '~/tests/helpers/mocks/job-queue.mock'
 import { mockProducerObserver } from '~/tests/helpers/mocks/producer.mock'
-import { mockFetch } from '~/tests/helpers/mocks/request.mock'
+import { mockFetch, mockInternalFetch } from '~/tests/helpers/mocks/request.mock'
 
 import crypto from 'crypto'
 import { Server } from 'http'
@@ -10,15 +10,18 @@ import express from 'ultimate-express'
 
 import { insertHogFunction, insertHogFunctionTemplate } from '~/cdp/_tests/fixtures'
 import { CdpApi } from '~/cdp/cdp-api'
-import { HogFunctionType } from '~/cdp/types'
+import { JobQueue } from '~/cdp/services/job-queue/job-queue.interface'
+import { CyclotronJobInvocationHogFunction, CyclotronJobInvocationResult, HogFunctionType } from '~/cdp/types'
 import { setupExpressApp } from '~/common/api/router'
 import { KAFKA_WAREHOUSE_SOURCE_WEBHOOKS } from '~/common/config/kafka-topics'
 import { closeHub, createHub } from '~/common/utils/db/hub'
+import { PostgresUse } from '~/common/utils/db/postgres'
 import { parseJSON } from '~/common/utils/json-parse'
 import { createCdpConsumerDeps } from '~/tests/helpers/cdp'
 import { createTestTeamFixture } from '~/tests/helpers/sql'
 import { Hub, Team } from '~/types'
 
+import { OrganizationAdmission } from '../services/organization-admission'
 import { compileInputs } from '../templates/test/test-helpers'
 
 const STRIPE_TEMPLATE_ID = 'template-warehouse-source-stripe'
@@ -327,6 +330,121 @@ describe('DWH source webhooks', () => {
                     data: { object: { id: 'inv_1', object: 'invoice' } },
                 }),
             })
+        })
+
+        const deactivateInEnforceMode = async (): Promise<void> => {
+            const admission = new OrganizationAdmission('enforce', hub.postgres, 1_000)
+            api['cdpSourceWebhooksConsumer']['organizationAdmission'] = admission
+            api['cdpSourceWebhooksConsumer']['hogExecutorAsync'].organizationAdmission = admission
+            await hub.postgres.query(
+                PostgresUse.COMMON_WRITE,
+                'UPDATE posthog_organization SET is_active = false WHERE id = $1',
+                [team.organization_id],
+                'setOrganizationActive'
+            )
+            await admission.refreshSnapshot()
+        }
+
+        it('still produces the webhook of a deactivated organization to the warehouse in enforce mode', async () => {
+            await deactivateInEnforceMode()
+            const webhookReq = createStripeWebhookRequest(signingSecret)
+
+            const res = await doDwhPostRequest({ headers: webhookReq.headers, body: webhookReq.body })
+            await waitForBackgroundTasks()
+
+            expect([res.status, res.body]).toEqual([201, { status: 'queued' }])
+            expect(getDwhKafkaMessages().map((message) => message.key)).toEqual([`${team.id}:${invoiceSchemaId}`])
+        })
+
+        const insertWarehouseWebhook = async (name: string, code: string): Promise<HogFunctionType> => {
+            const templateId = `template-warehouse-source-${name}-${team.id}`
+            await insertHogFunctionTemplate(hub.postgres, {
+                id: templateId,
+                name,
+                type: 'warehouse_source_webhook',
+                code,
+                inputs_schema: [],
+            })
+            return insertHogFunction(hub.postgres, team.id, {
+                type: 'warehouse_source_webhook',
+                template_id: templateId,
+                bytecode: [],
+                inputs: {},
+            })
+        }
+
+        const runQueuedInWorker = async (): Promise<
+            CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>
+        > => {
+            const consumer = api['cdpSourceWebhooksConsumer']
+            const [[[queued]]] = (consumer['hogQueue'] as jest.Mocked<JobQueue>).queueInvocationResults.mock.calls
+            const workerRun = await consumer['hogExecutorAsync'].executeWithAsyncFunctions(
+                queued.invocation as CyclotronJobInvocationHogFunction
+            )
+            await consumer['invocationResultsService'].queueInvocationResultsAndFlush([workerRun])
+            return workerRun
+        }
+
+        it('cancels the fetch of the warehouse webhook of a deactivated organization and still produces to the warehouse', async () => {
+            await deactivateInEnforceMode()
+            const webhook = await insertWarehouseWebhook(
+                'egress',
+                "produceToWarehouseWebhooks(request.body, 'egress-schema')\nfetch('https://example.com/egress')"
+            )
+
+            await doDwhPostRequest({ webhookId: webhook.id, body: { id: 'evt_egress' } })
+            await waitForBackgroundTasks()
+            const workerRun = await runQueuedInWorker()
+
+            expect(getDwhKafkaMessages().map((message) => message.key)).toEqual([`${team.id}:egress-schema`])
+            expect(workerRun.canceled).toBe(true)
+            expect(mockFetch).not.toHaveBeenCalled()
+        })
+
+        it('writes the history row of a deactivated organization in the worker', async () => {
+            await deactivateInEnforceMode()
+            const webhook = await insertWarehouseWebhook(
+                'history',
+                "produceToWarehouseWebhooks(request.body, 'egress-schema')\nproduceToWarehouseWebhooks(request.body, 'history-schema')"
+            )
+
+            await doDwhPostRequest({ webhookId: webhook.id, body: { id: 'evt_history' } })
+            await waitForBackgroundTasks()
+            await runQueuedInWorker()
+
+            expect(getDwhKafkaMessages().map((message) => message.key)).toEqual([
+                `${team.id}:egress-schema`,
+                `${team.id}:history-schema`,
+            ])
+        })
+
+        it('cancels an internal API call of the warehouse webhook of a deactivated organization', async () => {
+            await deactivateInEnforceMode()
+            const webhook = await insertWarehouseWebhook(
+                'ticket',
+                "produceToWarehouseWebhooks(request.body, 'egress-schema')\npostHogGetTicket({'ticket_id': 'ticket'})"
+            )
+
+            await doDwhPostRequest({ webhookId: webhook.id, body: { id: 'evt_ticket' } })
+            await waitForBackgroundTasks()
+            const workerRun = await runQueuedInWorker()
+
+            expect(workerRun.canceled).toBe(true)
+            expect(mockInternalFetch).not.toHaveBeenCalled()
+        })
+
+        it('drops the events captured by the warehouse webhook of a deactivated organization and still writes its row', async () => {
+            await deactivateInEnforceMode()
+            const webhook = await insertWarehouseWebhook(
+                'capture',
+                "postHogCapture({'event': 'device-event', 'distinct_id': 'device', 'properties': {}})\nproduceToWarehouseWebhooks(request.body, 'egress-schema')"
+            )
+
+            await doDwhPostRequest({ webhookId: webhook.id, body: { id: 'evt_capture' } })
+            await waitForBackgroundTasks()
+
+            expect(getDwhKafkaMessages().map((message) => message.key)).toEqual([`${team.id}:egress-schema`])
+            expect(mockInternalFetch).not.toHaveBeenCalled()
         })
 
         it('should return 400 for invalid Stripe signature', async () => {

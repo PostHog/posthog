@@ -15,13 +15,12 @@ from products.replay_vision.backend.temporal.state import (
     store_data_in_redis,
 )
 from products.replay_vision.backend.temporal.types import FetchSessionNetworkInputs
-from products.session_replay.backend.facade.api import list_recording_blocks
+from products.session_replay.backend.facade.api import list_recording_blocks, recording_block_reader
 from products.session_replay.backend.facade.contracts import (
     RecordingApiConfigurationError,
     RecordingBlock,
     RecordingDeletedError,
 )
-from products.session_replay.backend.recordings.recording_api_client import recording_api_client
 
 logger = structlog.get_logger(__name__)
 
@@ -159,7 +158,7 @@ async def _collect(blocks: list[RecordingBlock], *, session_id: str, team_id: in
     partial = False
     deadline = time.monotonic() + _READ_BUDGET_SECONDS
 
-    async with recording_api_client() as client:
+    async with recording_block_reader() as client:
 
         async def fetch(block: RecordingBlock) -> list[str] | None:
             try:

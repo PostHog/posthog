@@ -13,7 +13,7 @@ from posthog.temporal.cimd_provisioning_review.types import (
 )
 from posthog.temporal.common.base import PostHogWorkflow
 
-# Spaced out so an ai-gateway or Firecrawl outage of several minutes still ends in a verdict.
+# Spaced out so a Firecrawl outage of several minutes still ends with the evidence on the review.
 _JUDGING_RETRY = common.RetryPolicy(
     initial_interval=timedelta(seconds=30),
     backoff_coefficient=2.0,
@@ -25,9 +25,9 @@ _SETTLE_RETRY = common.RetryPolicy(initial_interval=timedelta(seconds=5), maximu
 
 @workflow.defn(name="cimd-provisioning-review")
 class CIMDProvisioningReviewWorkflow(PostHogWorkflow):
-    """Researches a self-registered provisioning partner on the web, has Jev judge it with that
-    evidence, and settles the review. A pipeline failure hands the review to staff, so the partner
-    never stays pending with nothing working on it."""
+    """Researches a self-registered provisioning partner on the web and hands the review to staff with
+    that evidence. A pipeline failure hands the review to staff too, so the partner never stays
+    pending with nothing working on it."""
 
     inputs_cls = CIMDProvisioningReviewInputs
 

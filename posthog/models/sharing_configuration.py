@@ -31,7 +31,7 @@ class SharingConfiguration(models.Model):
     insight = models.ForeignKey("product_analytics.Insight", on_delete=models.CASCADE, null=True)
     recording = models.ForeignKey(
         "replay.SessionRecording",
-        related_name="sharing_configurations",
+        related_name="+",
         on_delete=models.CASCADE,
         to_field="session_id",
         null=True,
@@ -317,7 +317,11 @@ class SharingConfiguration(models.Model):
             if self.dashboard.deleted:
                 return []
             # Check whether this sharing configuration's dashboard contains this insight
-            return list(self.dashboard.tiles.exclude(insight__deleted=True).values_list("insight__id", flat=True))
+            return list(
+                self.dashboard.tiles.filter(insight__isnull=False)
+                .exclude(insight__deleted=True)
+                .values_list("insight__id", flat=True)
+            )
         elif self.notebook:
             # Recompute on every call so that edits to the notebook automatically grant/revoke access
             # to the insights it embeds. Mirrors dashboard semantics.

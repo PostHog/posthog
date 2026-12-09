@@ -1,7 +1,7 @@
+use std::sync::Arc;
+
 use metrics::counter;
 use uuid::Uuid;
-
-use crate::metric_rules::build_metric_rules_otlp_payload;
 
 use super::context::{AppSource, LogsPipelineContext};
 use super::process::MetricTalliesByTeam;
@@ -36,46 +36,38 @@ pub async fn emit_metric_rule_tallies(
     by_team: &MetricTalliesByTeam,
 ) {
     let states: Vec<_> = by_team.lock().unwrap().clone();
+    let mut batches = Vec::with_capacity(states.len());
     for (team_id, state) in states {
-        let (token, payload) = {
-            let state = state.lock().unwrap();
-            let team = team_id.to_string();
-            let tallies = &state.tallies;
-            if tallies.value_skipped > 0 {
-                counter!("logs_metrics_rules_value_skipped_total", "team_id" => team.clone())
-                    .increment(tallies.value_skipped);
-            }
-            if tallies.eval_errors > 0 {
-                counter!("logs_metrics_rules_eval_error_total", "team_id" => team.clone())
-                    .increment(tallies.eval_errors);
-            }
-            let overflow: u64 = tallies.series_overflow.values().sum();
-            if overflow > 0 {
-                counter!("logs_metrics_rules_series_overflow_total", "team_id" => team.clone())
-                    .increment(overflow);
-            }
-            let matched: u64 = tallies
-                .by_rule
-                .values()
-                .flat_map(|m| m.values())
-                .map(|e| e.count)
-                .sum();
-            if matched > 0 {
-                counter!("logs_metrics_rules_records_matched_total", "team_id" => team)
-                    .increment(matched);
-            }
-            (
-                state.token.clone(),
-                build_metric_rules_otlp_payload(&state.rules, tallies, context.now_ms()),
-            )
-        };
-        let Some(payload) = payload else {
-            continue;
-        };
-        if let Some(emitter) = &context.deps.metrics_emitter {
-            emitter.emit(&token, team_id, &payload).await;
+        // The pass is over, so the batch state is taken rather than copied.
+        let batch = std::mem::take(&mut *state.lock().unwrap());
+        let team: Arc<str> = Arc::from(team_id.to_string());
+        let tallies = &batch.tallies;
+        if tallies.value_skipped > 0 {
+            counter!("logs_metrics_rules_value_skipped_total", "team_id" => team.clone())
+                .increment(tallies.value_skipped);
         }
+        if tallies.eval_errors > 0 {
+            counter!("logs_metrics_rules_eval_error_total", "team_id" => team.clone())
+                .increment(tallies.eval_errors);
+        }
+        let overflow: u64 = tallies.series_overflow.values().sum();
+        if overflow > 0 {
+            counter!("logs_metrics_rules_series_overflow_total", "team_id" => team.clone())
+                .increment(overflow);
+        }
+        let matched: u64 = tallies
+            .by_rule
+            .values()
+            .flat_map(|m| m.values())
+            .map(|e| e.count)
+            .sum();
+        if matched > 0 {
+            counter!("logs_metrics_rules_records_matched_total", "team_id" => team)
+                .increment(matched);
+        }
+        batches.push((team_id, batch));
     }
+    context.metric_rules_emission.emit_batch(batches).await;
 }
 
 pub async fn emit_usage_metrics(context: &LogsPipelineContext, usage: &UsageStatsByTeam) {

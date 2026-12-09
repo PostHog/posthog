@@ -25,6 +25,10 @@ export class KeySession {
         return this.key
     }
 
+    get stored(): boolean {
+        return this.storage !== null
+    }
+
     private async renew(storage: AccessKeyStorage, rejectedToken?: string): Promise<AccessKey> {
         while (this.renewal) {
             // A failed renewal fails its waiters too, so an outage costs one exchange and not one per request.

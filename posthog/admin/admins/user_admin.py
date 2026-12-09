@@ -23,6 +23,7 @@ from posthog.admin.inlines.totp_device_inline import TOTPDeviceInline
 from posthog.admin.inlines.user_social_auth_inline import UserSocialAuthInline
 from posthog.helpers.email_utils import EmailLookupHandler
 from posthog.models import User
+from posthog.models.user import STAFF_EMAIL_REQUIRED_MESSAGE, email_allows_staff
 from posthog.models.webauthn_credential import WebauthnCredential
 
 
@@ -34,11 +35,10 @@ class UserChangeForm(DjangoUserChangeForm):
     class Meta(DjangoUserChangeForm.Meta):
         exclude = ("password",)
 
-    def clean_is_staff(self):
+    def clean_is_staff(self) -> bool:
         is_staff = bool(self.cleaned_data.get("is_staff", False))
-        enabled_is_staff = is_staff and (not getattr(self.instance, "is_staff", False))
-        if enabled_is_staff and not self.instance.email.endswith("@posthog.com"):
-            raise ValidationError("Only users with a posthog.com email address may be promoted to staff.")
+        if is_staff and not email_allows_staff(self.instance.email):
+            raise ValidationError(STAFF_EMAIL_REQUIRED_MESSAGE)
 
         return is_staff
 

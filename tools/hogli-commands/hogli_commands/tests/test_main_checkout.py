@@ -3,10 +3,12 @@ from __future__ import annotations
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from hogli_commands.main_checkout import Outcome, refresh
+from hogli_commands import main_checkout
+from hogli_commands.main_checkout import Outcome, Process, is_in_use, refresh
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -30,8 +32,8 @@ def _push(other: Path, *files: str) -> list[str]:
     return shas
 
 
-def _nobody() -> set[Path]:
-    return set()
+def _nobody() -> list[Process]:
+    return []
 
 
 @pytest.fixture
@@ -87,7 +89,7 @@ def test_refresh_leaves_a_checkout_with_pending_work_alone(
     setup(main)
     head_before = _git(main, "rev-parse", "HEAD")
 
-    _, outcome = refresh(main, cwds=_nobody)
+    _, outcome = refresh(main, processes=_nobody)
 
     assert outcome == expected
     assert _git(main, "rev-parse", "HEAD") == head_before
@@ -110,7 +112,7 @@ def test_refresh_never_overwrites_an_ignored_local_file(
     _git(other, "push", "-q", "origin", "master")
     _ignore_local(main, ignored)
 
-    _, outcome = refresh(main, cwds=_nobody)
+    _, outcome = refresh(main, processes=_nobody)
 
     assert outcome == Outcome.LOCAL_FILES_IN_THE_WAY
     assert (main / ignored).read_text() == "SECRET=local"
@@ -120,8 +122,8 @@ def test_refresh_stops_before_a_lockfile_change_and_waits_there(checkouts: tuple
     main, other = checkouts
     before_lockfile, _, _ = _push(other, "app.py", "uv.lock", "later.py")
 
-    state, first = refresh(main, cwds=_nobody)
-    _, second = refresh(main, cwds=_nobody)
+    state, first = refresh(main, processes=_nobody)
+    _, second = refresh(main, processes=_nobody)
 
     assert state.behind_commits == 3
     assert (first, second) == (Outcome.REFRESHED_UNTIL_LOCKFILE_CHANGE, Outcome.BLOCKED_BY_LOCKFILE_CHANGE)
@@ -135,7 +137,7 @@ def test_refresh_runs_no_hook_from_the_fetched_commits(checkouts: tuple[Path, Pa
     _commit(other, ".husky/post-merge", f"#!/bin/sh\ntouch {marker}\n", executable=True)
     _git(other, "push", "-q", "origin", "master")
 
-    _, outcome = refresh(main, cwds=_nobody)
+    _, outcome = refresh(main, processes=_nobody)
 
     assert outcome == Outcome.REFRESHED
     assert _git(main, "rev-parse", "HEAD") == _git(other, "rev-parse", "HEAD")
@@ -150,7 +152,113 @@ def test_refresh_waits_for_a_process_in_the_checkout_but_not_for_one_in_a_nested
     nested = main / ".claude" / "worktrees" / "agent"
     _git(main, "worktree", "add", "-q", "--detach", str(nested))
 
-    _, busy = refresh(main, cwds=lambda: {main / "frontend"})
-    _, free = refresh(main, cwds=lambda: {nested / "frontend"})
+    def dev_stack_in(cwd: Path) -> list[Process]:
+        return [Process(pid=10, parent_pid=1, command="phrocs", cwd=cwd)]
+
+    _, busy = refresh(main, processes=lambda: dev_stack_in(main / "frontend"))
+    _, free = refresh(main, processes=lambda: dev_stack_in(nested / "frontend"))
 
     assert (busy, free) == (Outcome.IN_USE, Outcome.REFRESHED)
+
+
+def test_refresh_leaves_a_branch_alone_that_someone_switched_to_during_the_check(
+    checkouts: tuple[Path, Path],
+) -> None:
+    main, other = checkouts
+    _push(other, "app.py")
+    _git(main, "branch", "feature")
+    feature_before = _git(main, "rev-parse", "feature")
+
+    def switch_while_checking() -> list[Process]:
+        _git(main, "switch", "-q", "feature")
+        return []
+
+    _, outcome = refresh(main, processes=switch_while_checking)
+
+    assert outcome == Outcome.OTHER_BRANCH
+    assert _git(main, "rev-parse", "feature") == feature_before
+
+
+# Each process is (pid, parent pid, command line, works in the main checkout).
+SESSION = (20, 1, "-zsh", True)
+AGENT = (21, 20, "claude", True)
+
+
+@pytest.mark.parametrize(
+    "table, expected",
+    [
+        ([SESSION, AGENT, (22, 21, "node /opt/mcp/server.js", True)], False),
+        ([SESSION, AGENT, (22, 21, "/repo/tools/phrocs/dist/phrocs mcp", True)], False),
+        ([SESSION, AGENT, (22, 21, "python -m pytest posthog/test", True)], False),
+        ([SESSION, (22, 20, "bash bin/download-mmdb", True)], False),
+        ([SESSION, AGENT, (22, 21, "/repo/tools/phrocs/dist/phrocs", True)], True),
+        ([SESSION, AGENT, (22, 21, "/repo/tools/phrocs/dist/phrocs --config mcp", True)], True),
+        (
+            [
+                SESSION,
+                AGENT,
+                (22, 21, "phrocs --config bin/phrocs.yaml", False),
+                (23, 22, "node frontend/node_modules/.bin/vite", True),
+            ],
+            True,
+        ),
+        ([SESSION, (22, 20, "granian --interface asgi posthog.asgi:application", True)], True),
+        ([SESSION, AGENT, (22, 21, "python manage.py runserver", True)], True),
+    ],
+    ids=[
+        "mcp_server_of_an_agent",
+        "phrocs_mcp_server_of_an_agent",
+        "test_run_by_an_agent",
+        "script_in_a_shell",
+        "dev_stack_started_by_an_agent",
+        "phrocs_with_a_config_named_mcp",
+        "dev_stack_worker_of_an_agent",
+        "web_server_started_by_hand",
+        "runserver_started_by_an_agent",
+    ],
+)
+def test_only_the_dev_stack_and_the_devbox_sync_hold_the_checkout(
+    checkouts: tuple[Path, Path], tmp_path: Path, table: list[tuple[int, int, str, bool]], expected: bool
+) -> None:
+    main, _ = checkouts
+    elsewhere = tmp_path / "elsewhere"
+    processes = [
+        Process(pid=pid, parent_pid=parent, command=command, cwd=main if inside else elsewhere)
+        for pid, parent, command, inside in table
+    ]
+
+    assert is_in_use(main, processes) is expected
+
+
+@pytest.mark.parametrize(
+    "daemon_running, sessions, expected",
+    [
+        (True, [{"alpha": {"path": "MAIN"}, "paused": False}], True),
+        (True, [{"alpha": {"path": "MAIN"}, "paused": True}], False),
+        (True, [{"alpha": {"path": "MAIN/.claude/worktrees/agent"}, "paused": False}], False),
+        (True, None, True),
+        (False, [{"alpha": {"path": "MAIN"}, "paused": False}], False),
+    ],
+    ids=["mirrors_the_main_checkout", "paused_mirror", "mirrors_a_worktree", "sessions_unknown", "no_daemon_running"],
+)
+def test_a_devbox_sync_of_the_main_checkout_holds_it_wherever_its_daemon_runs(
+    checkouts: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    daemon_running: bool,
+    sessions: list[dict[str, Any]] | None,
+    expected: bool,
+) -> None:
+    main, _ = checkouts
+    for session in sessions or []:
+        session["alpha"]["path"] = session["alpha"]["path"].replace("MAIN", str(main))
+    asked: list[bool] = []
+
+    def sync_sessions() -> list[dict[str, Any]] | None:
+        asked.append(True)
+        return sessions
+
+    monkeypatch.setattr(main_checkout.mutagen, "daemon_running", lambda: daemon_running)
+    monkeypatch.setattr(main_checkout.mutagen, "sync_sessions", sync_sessions)
+
+    assert is_in_use(main, []) is expected
+    assert bool(asked) is daemon_running

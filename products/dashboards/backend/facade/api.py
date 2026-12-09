@@ -536,6 +536,17 @@ def live_tile_insight_ids(dashboard_id: int) -> list[int]:
     )
 
 
+def tile_queries_as_rendered(
+    *, team_id: int, dashboard_id: int, insight_ids: Collection[int]
+) -> list[dict[str, JsonValue]]:
+    """The queries these insights' tiles on the dashboard run, with the dashboard's filters and
+    variables and each tile's overrides applied as rendering applies them. A removed tile counts,
+    because a restore brings it back without another check by the caller."""
+    return insight_membership_logic.tile_queries_as_rendered(
+        team_id=team_id, dashboard_id=dashboard_id, insight_ids=insight_ids
+    )
+
+
 def live_tile_insight_ids_on_dashboards(dashboard_ids: Collection[int], *, team_id: int) -> set[int]:
     """Ids of the insights on the live tiles of these dashboards of this team, leaving out deleted insights, in one query."""
     if not dashboard_ids:
@@ -776,57 +787,54 @@ def insights_with_dashboard_edit_access(
     return editable | (set(insight_ids) - linked)
 
 
-def restore_tiles_for_insights(insight_ids: Collection[int], *, user_access_control: UserAccessControl) -> None:
+def restore_tiles_for_insights(
+    insight_ids: Collection[int], *, user: User, user_access_control: UserAccessControl
+) -> None:
     """Re-activate soft-deleted tiles of these insights, on live dashboards the requester may edit.
 
-    A tile stays hidden where the shared-dashboard publish gate would refuse to add its insight,
-    because the restore puts the insight back on that dashboard's public link or subscription.
     Run inside the caller's transaction: it is one half of restoring the insights themselves.
     Tiles removed before the delete may also reappear; acceptable for the immediate-undo case
     this backs.
     """
-    from posthog.api.sharing_publish_gate import dashboard_shared_or_subscribed, insight_add_error
-
     candidate_tiles = list(
         DashboardTile.objects_including_soft_deleted.filter(
             insight_id__in=insight_ids, deleted=True, dashboard__deleted=False
-        ).select_related("dashboard", "insight")
+        ).select_related("dashboard__team__organization", "insight")
     )
     access_by_team = _dashboard_edit_access_by_team([tile.dashboard for tile in candidate_tiles], user_access_control)
-    exposed_dashboard_ids = {
-        dashboard.id
-        for dashboard in {tile.dashboard.id: tile.dashboard for tile in candidate_tiles}.values()
-        if dashboard_shared_or_subscribed(_to_summary(dashboard)) is not None
-    }
-    # Whether the gate refuses an insight depends on the environment its query compiles in, not on
-    # which exposed dashboard shows it, so each insight is checked once per environment.
-    refused: dict[tuple[int, int | None], bool] = {}
-
-    def gate_refuses(tile: DashboardTile) -> bool:
-        if tile.dashboard_id not in exposed_dashboard_ids:
-            return False
-        key = (tile.dashboard.team_id, tile.insight_id)
-        if key not in refused:
-            refused[key] = (
-                insight_add_error(
-                    user_access_control.user,
-                    _to_summary(tile.dashboard),
-                    tile.insight.query if tile.insight else None,
-                    user_access_control,
-                    insight_id=tile.insight_id,
-                )
-                is not None
-            )
-        return refused[key]
-
-    restorable_tile_ids = [
-        tile.id
+    restorable_tiles = [
+        tile
         for tile in candidate_tiles
         if access_by_team[tile.dashboard.team_id].check_access_level_for_object(tile.dashboard, "editor")
-        and not gate_refuses(tile)
     ]
+    from posthog.api.sharing_publish_gate import check_can_add_insight_to_dashboard
+
+    # A restored tile shows its insight and its stored overrides on the dashboard's public link again.
+    for tile in restorable_tiles:
+        check_can_add_insight_to_dashboard(
+            user,
+            tile.dashboard,
+            tile.insight.query if tile.insight is not None else None,
+            user_access_control,
+            tile_overrides=tile.filters_overrides,
+        )
+    restorable_tile_ids = [tile.id for tile in restorable_tiles]
     if restorable_tile_ids:
         insight_membership_logic.restore_tiles(restorable_tile_ids)
+
+
+def lock_dashboards_for_tile_add(dashboard_ids: Collection[int]) -> None:
+    """Lock these dashboards' rows in id order, before a tile add reads their share state.
+
+    Enabling sharing locks the dashboard row and then its insights, so the share state read under
+    this lock can't change before commit. Take it before locking any insight, to keep that order.
+    """
+    insight_membership_logic.lock_dashboards(dashboard_ids)
+
+
+def lock_dashboards_with_hidden_tiles_of(insight_ids: Collection[int]) -> None:
+    """Lock the live dashboards holding removed tiles of these insights, which a restore of the insights brings back."""
+    insight_membership_logic.lock_dashboards_with_hidden_tiles_of(insight_ids)
 
 
 def restore_tiles_for_insights_without_access_check(insight_ids: Collection[int]) -> None:
@@ -914,12 +922,28 @@ def _place_insight_tile(
     if dashboard_access is not None and not dashboard_access.check_access_level_for_object(dashboard, "editor"):
         raise CannotAddToDashboard(dashboard.id)
 
+    hidden_overrides = insight_membership_logic.hidden_tile_overrides(dashboard=dashboard, insight_id=insight_id)
+
     # The dashboard's public link or subscription must not expose a query the editor can't run.
     from posthog.api.sharing_publish_gate import check_can_add_insight_to_dashboard
 
-    check_can_add_insight_to_dashboard(user, _to_summary(dashboard), query, user_access_control, insight_id=insight_id)
+    check_can_add_insight_to_dashboard(
+        user, _to_summary(dashboard), query, user_access_control, tile_overrides=hidden_overrides
+    )
 
     return insight_membership_logic.restore_or_create_insight_tile(dashboard=dashboard, insight_id=insight_id)
+
+
+def locked_insight_query(*, team_id: int, insight_id: int) -> Mapping[str, JsonValue] | None:
+    """Lock the insight and return its stored query. An insight save takes this lock before checking its
+    query, so the query returned is the one a tile shows once the caller's transaction commits.
+    Raises LookupError when the insight is not in the team. Run inside the caller's transaction."""
+    from products.product_analytics.backend.facade.api import lock_insight_for_evaluation
+    from products.product_analytics.backend.facade.models import Insight
+
+    if not lock_insight_for_evaluation(team_id=team_id, insight_id=insight_id):
+        raise LookupError(insight_id)
+    return Insight.objects_including_soft_deleted.values_list("query", flat=True).get(pk=insight_id)
 
 
 def add_insight_to_dashboard(
@@ -939,8 +963,13 @@ def add_insight_to_dashboard(
 
     Run inside the caller's transaction.
     """
+    lock_dashboards_for_tile_add([dashboard_id])
     dashboard = Dashboard.objects.filter(team_id=insight_team_id, pk=dashboard_id).first()
     if dashboard is None:
+        raise DashboardNotFound(str(dashboard_id))
+    try:
+        query = locked_insight_query(team_id=insight_team_id, insight_id=insight_id)
+    except LookupError:
         raise DashboardNotFound(str(dashboard_id))
     live_tile = DashboardTile.objects.filter(insight_id=insight_id, dashboard=dashboard).first()
     if live_tile is not None:
@@ -1394,6 +1423,9 @@ def dashboard_template_non_portable_references(
 
 
 __all__ = [
+    "lock_dashboards_for_tile_add",
+    "lock_dashboards_with_hidden_tiles_of",
+    "tile_queries_as_rendered",
     "CannotAddToDashboard",
     "CannotRemoveFromDashboard",
     "DashboardInsightTile",
@@ -1639,10 +1671,13 @@ def hidden_board_ids(team_id: int, access: contracts.BoardListAccess) -> list[st
 
 
 def list_boards(
-    team_id: int, page: PageRequest, access: contracts.BoardListAccess | None
+    team_id: int,
+    page: PageRequest,
+    access: contracts.BoardListAccess | None,
+    query: contracts.BoardListQuery,
 ) -> Page[contracts.BoardSummary]:
-    """List a team's live boards the viewer may see, the most recently saved first. `None` access lists them all."""
-    return v2_boards.list_boards(team_id, page, access)
+    """List a team's live boards the viewer may see, filtered and ordered by `query`. `None` access lists them all."""
+    return v2_boards.list_boards(team_id, page, access, query)
 
 
 def get_board(team_id: int, uid: str) -> contracts.BoardDetail:
@@ -1658,20 +1693,33 @@ def check_board_spec(spec: dict[str, JsonValue]) -> None:
     board_specs_api.check_storable(spec)
 
 
-def create_board(team_id: int, user_id: int, spec: dict[str, JsonValue]) -> contracts.BoardDetail:
-    """Save a document as a new native board at version 1, upgraded to the current schema. Raises `BoardSpecInvalid`."""
-    return v2_boards.create_board(team_id, user_id, spec)
+def create_board(
+    team_id: int, user_id: int, spec: dict[str, JsonValue], *, can_access: Callable[[str, int | None], bool]
+) -> contracts.BoardDetail:
+    """Save a document as a new native board at version 1, upgraded to the current schema. Raises `BoardSpecInvalid`.
+
+    `can_access(resource, project)` says whether the user may view a product in a project. A save that
+    adds or changes a tile of a product they can't view raises `BoardPanelAccessDenied`.
+    """
+    return v2_boards.create_board(team_id, user_id, spec, can_access=can_access)
 
 
 def update_board(
-    team_id: int, uid: str, user_id: int, spec: dict[str, JsonValue], base_version: int | None, message: str = ""
+    team_id: int,
+    uid: str,
+    user_id: int,
+    spec: dict[str, JsonValue],
+    base_version: int | None,
+    message: str = "",
+    *,
+    can_access: Callable[[str, int | None], bool],
 ) -> contracts.BoardDetail:
     """Replace a board's document and add 1 to its version.
 
-    Raises `BoardVersionConflict` when `base_version` is given and the board is at another version, and
-    `BoardReadOnly` for a board that is not native.
+    Raises `BoardVersionConflict` when `base_version` is given and the board is at another version,
+    `BoardReadOnly` for a board that is not native, and `BoardPanelAccessDenied` as `create_board` does.
     """
-    return v2_boards.update_board(team_id, uid, user_id, spec, base_version, message)
+    return v2_boards.update_board(team_id, uid, user_id, spec, base_version, message, can_access=can_access)
 
 
 def list_board_versions(team_id: int, uid: str, page: PageRequest) -> Page[contracts.BoardVersionSummary]:
@@ -1680,13 +1728,20 @@ def list_board_versions(team_id: int, uid: str, page: PageRequest) -> Page[contr
 
 
 def restore_board(
-    team_id: int, uid: str, user_id: int, version: int, base_version: int | None
+    team_id: int,
+    uid: str,
+    user_id: int,
+    version: int,
+    base_version: int | None,
+    *,
+    can_access: Callable[[str, int | None], bool],
 ) -> contracts.BoardDetail:
     """Save an earlier version's document as the board's next version. History is never rewritten.
 
-    Raises `BoardVersionNotFound`, `BoardVersionConflict` and `BoardReadOnly` as `update_board` does.
+    Raises `BoardVersionNotFound`, `BoardVersionConflict`, `BoardReadOnly` and `BoardPanelAccessDenied` as
+    `update_board` does.
     """
-    return v2_boards.restore_board(team_id, uid, user_id, version, base_version)
+    return v2_boards.restore_board(team_id, uid, user_id, version, base_version, can_access=can_access)
 
 
 def delete_board(team_id: int, uid: str, user_id: int) -> None:

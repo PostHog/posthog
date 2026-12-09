@@ -8,6 +8,8 @@ import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 
 import { SceneSection } from '~/layout/scenes/components/SceneSection'
 import { Query } from '~/queries/Query/Query'
+import { ProductKey } from '~/queries/schema/schema-general'
+import { Scene } from '~/scenes/sceneTypes'
 import { urls } from '~/scenes/urls'
 import { EventDefinition, SchemaEnforcementMode } from '~/types'
 
@@ -55,6 +57,23 @@ function PropertyGroupCard({
     const queryResult = useMemo(
         () => buildPropertyGroupTrendsQuery(eventName, schema.property_group.properties, eventFirstSeen),
         [eventName, eventFirstSeen, schema.property_group.properties]
+    )
+
+    // Only the chart on this page gets the scene tag, which stops the backend from logging it as usage of the
+    // event. The linked insight is a real query by the user, so the link keeps the untagged query.
+    const embeddedQuery = useMemo(
+        () => ({
+            ...queryResult.query,
+            source: {
+                ...queryResult.query.source,
+                tags: {
+                    productKey: ProductKey.PRODUCT_ANALYTICS,
+                    scene: Scene.EventDefinition,
+                    name: 'event_schema_property_coverage',
+                },
+            },
+        }),
+        [queryResult.query]
     )
 
     const linkQuery = useMemo(
@@ -123,7 +142,7 @@ function PropertyGroupCard({
                             </div>
                         )}
                         <div className="flex flex-col h-48">
-                            <Query query={queryResult.query} readOnly embedded />
+                            <Query query={embeddedQuery} readOnly embedded />
                         </div>
                     </div>
                 </>

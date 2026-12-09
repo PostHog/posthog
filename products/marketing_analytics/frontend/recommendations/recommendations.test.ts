@@ -8,6 +8,7 @@ import {
     reconcileResolutionOverrides,
     recommendationDataGaps,
     recommendationsShownState,
+    recommendationsSource,
     searchConsoleMissing,
     sectionRecommendations,
     serverDataGaps,
@@ -41,18 +42,22 @@ function recommendation(overrides: Partial<MarketingAnalyticsRecommendation>): M
     }
 }
 
-function googleAdsSource(id: string, prefix: string): ExternalDataSource {
-    const schema = (name: string): ExternalDataSource['schemas'][number] =>
+function googleAdsSource(id: string, prefix: string, tables: Record<string, boolean> = {}): ExternalDataSource {
+    const schema = (name: string, should_sync: boolean = true): ExternalDataSource['schemas'][number] =>
         ({
             name,
-            should_sync: true,
-            table: { name: `${prefix}.google_ads.${name}` },
+            should_sync,
+            table: should_sync ? { name: `${prefix}.google_ads.${name}` } : null,
         }) as ExternalDataSource['schemas'][number]
     return {
         id,
         prefix,
         source_type: 'GoogleAds',
-        schemas: [schema('campaign'), schema('campaign_stats')],
+        schemas: [
+            schema('campaign'),
+            schema('campaign_stats'),
+            ...Object.entries(tables).map(([name, synced]) => schema(name, synced)),
+        ],
     } as ExternalDataSource
 }
 
@@ -96,12 +101,42 @@ describe('recommendations', () => {
                 expected: ['search_analytics_by_query', 'search_analytics_by_query_page'],
             },
             {
+                name: 'does not ask for the ad group overview table while ad_group_stats syncs',
+                sources: [googleAdsSource('ads', 'us', { ad_group_overview_stats: false, ad_group_stats: true })],
+                expected: [],
+            },
+            {
+                name: 'asks for the ad group overview table when neither ad group stats table syncs',
+                sources: [googleAdsSource('ads', 'us', { ad_group_overview_stats: false, ad_group_stats: false })],
+                expected: ['ad_group_overview_stats'],
+            },
+            {
                 name: 'lists nothing without an ad account, because no rule runs',
                 sources: [searchConsoleSource({ search_analytics_by_query: true, sites: false })],
                 expected: [],
             },
         ])('$name', ({ sources, expected }) => {
             expect(recommendationDataGaps(sources).map((gap) => gap.table)).toEqual(expected)
+        })
+    })
+
+    describe('recommendationsSource', () => {
+        it.each([
+            {
+                name: 'reads the overview stats tables when they sync',
+                tables: { campaign_overview_stats: true, ad_group_overview_stats: true, ad_group_stats: true },
+                expected: ['us.google_ads.campaign_overview_stats', 'us.google_ads.ad_group_overview_stats'],
+            },
+            {
+                name: 'falls back to the click type stats tables',
+                tables: { campaign_overview_stats: false, ad_group_overview_stats: false, ad_group_stats: true },
+                expected: ['us.google_ads.campaign_stats', 'us.google_ads.ad_group_stats'],
+            },
+        ])('$name', ({ tables, expected }) => {
+            const source = recommendationsSource(googleAdsSource('ads', 'us', tables))
+            expect(
+                source?.sourceType === 'GoogleAds' ? [source.campaignStatsTable, source.adGroupStatsTable] : null
+            ).toEqual(expected)
         })
     })
 

@@ -9,7 +9,7 @@ import {
     withoutStepUpChallenge,
     withResourceMetadata,
 } from '@/lib/auth-errors'
-import { ErrorCode, PostHogPermissionError } from '@/lib/errors'
+import { ErrorCode, formatPermissionErrorMessage, PostHogPermissionError } from '@/lib/errors'
 import { InsufficientScopeError } from '@/lib/missing-scope'
 
 describe('rejected token challenge', () => {
@@ -52,17 +52,21 @@ describe('step-up challenge', () => {
 describe('withoutStepUpChallenge', () => {
     it('drops the challenge from a step-up 403 so a batch is not replayed', () => {
         const error = new PostHogPermissionError({
-            detail: "API key missing required scope 'user:read'",
-            missingScope: 'user:read',
-            challengeScopes: ['user:read'],
-            url: 'https://us.posthog.com/api/users/@me/',
+            detail: "API key missing required scope 'person:read'",
+            missingScopes: ['person:read', 'cohort:read'],
+            challengeScopes: ['person:read', 'cohort:read'],
+            url: 'https://us.posthog.com/api/projects/1/persons/cohorts/',
             method: 'GET',
         })
         expect(mapErrorToAuthResponse(error)!.headers.get('WWW-Authenticate')).not.toBeNull()
 
-        const response = mapErrorToAuthResponse(withoutStepUpChallenge(error))!
+        const stripped = withoutStepUpChallenge(error)
+        const response = mapErrorToAuthResponse(stripped)!
 
         expect(response.status).toBe(403)
         expect(response.headers.get('WWW-Authenticate')).toBeNull()
+        expect(formatPermissionErrorMessage(stripped as PostHogPermissionError)).toContain(
+            "Missing PostHog API scopes: 'person:read', 'cohort:read'"
+        )
     })
 })
