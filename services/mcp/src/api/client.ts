@@ -276,6 +276,54 @@ export interface ApiConfig {
 // Matches ACTIVITY_LOG_INTENT_MAX_LENGTH in posthog/models/activity_logging/utils.py.
 const MAX_INTENT_HEADER_LENGTH = 500
 
+function readHeaderEntries(headers?: HeadersInit): Array<[string, string]> {
+    if (!headers) {
+        return []
+    }
+    if (headers instanceof Headers) {
+        return [...headers.entries()]
+    }
+    if (Array.isArray(headers)) {
+        const entries: Array<[string, string]> = []
+        for (const [name, value] of headers) {
+            if (name !== undefined && value !== undefined) {
+                entries.push([name, value])
+            }
+        }
+        return entries
+    }
+    return Object.entries(headers)
+}
+
+function mergeHeaders(
+    defaultHeaders: Record<string, string>,
+    overrideEntries: Array<[string, string]>
+): Record<string, string> {
+    if (overrideEntries.length === 0) {
+        return defaultHeaders
+    }
+    const mergedByLower = new Map<string, { key: string; value: string }>()
+    for (const [key, value] of Object.entries(defaultHeaders)) {
+        mergedByLower.set(key.toLowerCase(), { key, value })
+    }
+    const seenOverrides = new Set<string>()
+    for (const [key, value] of overrideEntries) {
+        const lower = key.toLowerCase()
+        if (seenOverrides.has(lower)) {
+            const existing = mergedByLower.get(lower)!
+            mergedByLower.set(lower, { key: existing.key, value: `${existing.value}, ${value}` })
+        } else {
+            seenOverrides.add(lower)
+            mergedByLower.set(lower, { key, value })
+        }
+    }
+    const merged: Record<string, string> = {}
+    for (const { key, value } of mergedByLower.values()) {
+        merged[key] = value
+    }
+    return merged
+}
+
 // The intent rides along on every API call, so a bad value must cost the header, never the call.
 function intentHeaderValue(intent: unknown): string | undefined {
     if (typeof intent !== 'string') {
@@ -348,18 +396,11 @@ export class ApiClient {
     // Every request, SSE stream and endpoint helper on this class funnels through here, which is what
     // lets `ForwardingApiClient` re-route a whole client at one seam (see lib/connection-forwarding.ts).
     protected async fetch(url: string, options?: RequestInit): Promise<Response> {
-        const authValues = [this.config.apiToken]
-        if (options?.headers) {
-            const entries =
-                options.headers instanceof Headers
-                    ? [...options.headers.entries()]
-                    : Array.isArray(options.headers)
-                      ? options.headers
-                      : Object.entries(options.headers)
-            authValues.push(
-                ...entries.filter(([name]) => name.toLowerCase() === 'authorization').map(([, value]) => value)
-            )
-        }
+        const overrideEntries = readHeaderEntries(options?.headers)
+        const authValues = [
+            this.config.apiToken,
+            ...overrideEntries.filter(([name]) => name.toLowerCase() === 'authorization').map(([, value]) => value),
+        ]
         // Reject instead of sanitizing credentials: changing a token would authenticate a different value.
         if (authValues.some((value) => /[\x00-\x1f\x7f-\x9f\u0100-\uffff]/.test(value))) {
             throw new PostHogApiError({
@@ -371,7 +412,7 @@ export class ApiClient {
                 message: ErrorCode.INVALID_API_KEY,
             })
         }
-        const defaultHeaders: HeadersInit = {
+        const defaultHeaders: Record<string, string> = {
             Authorization: `Bearer ${this.config.apiToken}`,
             // Every value below originates from the MCP client, so it is sanitized here at
             // assembly rather than trusted to have been sanitized on the boundary it arrived
@@ -424,10 +465,7 @@ export class ApiClient {
         try {
             response = await fetch(url, {
                 ...options,
-                headers: {
-                    ...defaultHeaders,
-                    ...options?.headers,
-                },
+                headers: mergeHeaders(defaultHeaders, overrideEntries),
             })
         } catch (cause) {
             if (isAbortError(cause) && !isTimeoutError(cause)) {
