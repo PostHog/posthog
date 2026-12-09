@@ -11,6 +11,7 @@ description: "Diagnoses a PostHog feature flag that doesn't do what the user exp
 A flag that "stopped working" usually changed, or the inputs it reads changed.
 The [feature flag best practices](https://posthog.com/docs/feature-flags/best-practices) say unexpected results are almost always input problems.
 So check what changed in PostHog, and the person's distinct ID and properties, before you suspect PostHog or read the code.
+When other people can read your replies, or you can't tell who can, don't ask for or repeat person identifiers, group keys, person properties or the values in a flag's conditions. Ask the user to continue in a direct message instead.
 
 ## Step 1: Find what changed
 
