@@ -105,6 +105,24 @@ class BacktickIdentifierQuoter(_BaseQuoter):
     _close = "`"
 
 
+class BigQueryIdentifierQuoter(_BaseQuoter):
+    """BigQuery quoting with backticks that keeps flexible column names such as `updated at`.
+
+    BigQuery names never contain a backtick or a backslash, so refusing both, and control
+    characters, leaves nothing that can end the quoted identifier early.
+    """
+
+    _open = "`"
+    _close = "`"
+
+    def quote(self, identifier: str) -> str:
+        if not identifier:
+            raise InvalidIdentifierError("Identifier may not be empty")
+        if any(ch in "`\\" or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in identifier):
+            raise InvalidIdentifierError(f"Invalid SQL identifier: {identifier!r}")
+        return f"{self._open}{identifier}{self._close}"
+
+
 class AnsiIdentifierQuoter(_BaseQuoter):
     """ANSI SQL quoting with double-quotes (Postgres, Redshift, Snowflake, DuckDB).
 

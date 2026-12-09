@@ -5,6 +5,7 @@ from urllib.parse import parse_qs, quote, urlparse
 from posthog.test.base import NonAtomicAPIBaseTest
 from unittest.mock import patch
 
+from django.conf import settings
 from django.core.cache import cache
 
 from kombu.exceptions import OperationalError
@@ -80,6 +81,14 @@ class AuthorizeTestBase(ProvisioningTestBase):
         if team_id is not None:
             body["team_id"] = team_id
         return self._post_api("/api/agentic/authorize/confirm/", body)
+
+    def _require_two_factor(self, organization: Organization) -> None:
+        organization.enforce_2fa = True
+        organization.save()
+        # Enforcement applies only to sessions created after its rollout date.
+        session = self.client.session
+        session[settings.SESSION_COOKIE_CREATED_AT_KEY] = 1_800_000_000
+        session.save()
 
     def _make_skip_consent_partner(self) -> OAuthApplication:
         return OAuthApplication.objects.create(
@@ -199,18 +208,63 @@ class TestAgenticAuthorize(AuthorizeTestBase):
             # Fail closed: a partner-identified pending state missing the flag (e.g. cached by an
             # older pod mid-deploy) must not auto-approve either.
             ("flag_missing_fails_closed", {}),
+            ("two_factor_unmet", {"consent_required": False}),
+            ("verified_domain_unmet", {"consent_required": False}),
         ]
     )
     def test_skip_consent_partner_not_auto_approved(self, name, extra):
         partner = self._make_skip_consent_partner()
+        policy_unmet = name in ("two_factor_unmet", "verified_domain_unmet")
+        if policy_unmet:
+            # With no reachable project, the view would otherwise create one in the organization.
+            self._restrict_team_access(self.team)
+            self.organization.available_product_features = [
+                {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+                MEMBERS_CAN_CREATE_PROJECTS_FEATURE,
+                UNLIMITED_PROJECTS_FEATURE,
+            ]
+            self.organization.members_can_create_projects = True
+            self.organization.save()
+        if name == "two_factor_unmet":
+            self._require_two_factor(self.organization)
+        elif name == "verified_domain_unmet":
+            self.organization.enforce_verified_domains = True
+            self.organization.save()
         state = f"state_{name}"
         self._set_pending_auth(state, self.user.email, partner=partner, **extra)
+        team_count = Team.objects.count()
         res = self.client.get(f"/api/agentic/authorize?state={state}")
         assert res.status_code == 302
         assert "/agentic/authorize?" in res["Location"]
         assert not res["Location"].startswith(PARTNER_CALLBACK)
         assert "code=" not in res["Location"]
         assert cache.get(f"{PENDING_AUTH_CACHE_PREFIX}{state}") is not None
+        if policy_unmet:
+            assert Team.objects.count() == team_count
+
+    def test_auto_created_project_applies_the_organizations_ip_policy(self) -> None:
+        partner = self._make_skip_consent_partner()
+        self.team.is_demo = True
+        self.team.save()
+        self.organization.available_product_features = [UNLIMITED_PROJECTS_FEATURE]
+        self.organization.save()
+        # The IP middleware checks only the current project's organization, not the one a project goes in.
+        elsewhere = Team.objects.create(organization=Organization.objects.create(name="Elsewhere"), is_demo=True)
+        self.user.current_team = elsewhere
+        self.user.current_organization = elsewhere.organization
+        self.user.save()
+        with self.captureOnCommitCallbacks(execute=True):
+            OrganizationIPRestrictions.objects.create(
+                organization=self.organization, ip_restrictions=["203.0.113.0/24"]
+            )
+        self._set_pending_auth("state_ip_create", self.user.email, partner=partner, consent_required=False)
+        team_count = Team.objects.count()
+
+        res = self.client.get("/api/agentic/authorize?state=state_ip_create", REMOTE_ADDR="198.51.100.7")
+
+        assert res.status_code == 302
+        assert res["Location"].endswith("/agentic/authorize?state=state_ip_create")
+        assert Team.objects.count() == team_count
 
     def test_paying_partner_goes_to_consent_without_touching_the_users_projects(self) -> None:
         partner = self._make_skip_consent_partner()
@@ -392,6 +446,43 @@ class TestAgenticAuthorizeConfirm(AgenticAuthorizeMultiOrgBase):
             assert Team.objects.count() == team_count
         else:
             assert self._code_data(response)["org_id"] == str(target.id)
+
+    @parameterized.expand(
+        [
+            (paid, policy, error)
+            for paid in (False, True)
+            for policy, error in (
+                ("2fa", "two_factor_setup_required"),
+                ("verified_domain", "verified_domain_required"),
+            )
+        ]
+    )
+    def test_confirm_applies_the_resolved_organizations_login_policy(self, paid: bool, policy: str, error: str) -> None:
+        if paid:
+            self.partner.update_provisioning(pays_for_customers=True)
+            target = self._partner_organization()
+        else:
+            target = self.org2
+        if policy == "2fa":
+            self._require_two_factor(target)
+        else:
+            target.enforce_verified_domains = True
+            target.save()
+        self._set_pending_auth("state_login_policy", self.user.email)
+
+        response = self._post_api(
+            "/api/agentic/authorize/confirm/",
+            {
+                "state": "state_login_policy",
+                "team_id": self.team2.id,
+                "pays_for_customers": paid,
+                "partner_organization_id": str(target.id) if paid else None,
+            },
+        )
+
+        assert response.status_code == 403, response.content
+        assert response.json()["code"] == error
+        assert cache.get(f"{PENDING_AUTH_CACHE_PREFIX}state_login_policy") is not None
 
     def _code_data(self, res) -> dict:
         code = res.json()["redirect_url"].split("code=")[1].split("&")[0]

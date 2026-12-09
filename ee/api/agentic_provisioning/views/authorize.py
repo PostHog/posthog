@@ -13,6 +13,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterator
 from contextlib import contextmanager
+from functools import partial
 from typing import Any, cast
 from urllib.parse import urlencode
 
@@ -22,6 +23,7 @@ from django.db import transaction
 from django.http import HttpResponseRedirect
 from django.http.response import HttpResponseBase
 
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
@@ -29,10 +31,13 @@ from rest_framework.views import APIView
 
 from posthog.caching.signed_provisioning_records import ProvisioningRecordType, get_signed_record
 from posthog.exceptions_capture import capture_exception
+from posthog.helpers.two_factor_session import enforce_two_factor, missing_two_factor_step
+from posthog.helpers.verified_domain_enforcement import VERIFIED_DOMAIN_REQUIRED_ERROR
 from posthog.ip_restrictions import enforce_ip_restrictions
 from posthog.middleware import organization_block_page
 from posthog.models.oauth import OAuthApplication
-from posthog.models.organization import OrganizationMembership
+from posthog.models.organization import Organization, OrganizationMembership
+from posthog.models.organization_domain import OrganizationDomain
 from posthog.models.team.team import Team
 from posthog.models.user import User
 
@@ -155,6 +160,24 @@ def _reachable_teams_or_new_project(user: User, memberships: list[OrganizationMe
     return [team]
 
 
+def _login_policy_unmet(request: Any, user: User, organization: Organization) -> bool:
+    try:
+        enforce_ip_restrictions(request, user, organization_id=str(organization.id))
+    except PermissionDenied:
+        return True
+    return missing_two_factor_step(
+        request, user, organization
+    ) is not None or OrganizationDomain.objects.is_user_blocked_by_domain_enforcement(user, organization)
+
+
+def _authorize_organization(request: Request, user: User, organization: Organization) -> None:
+    enforce_ip_restrictions(request, user, request.successful_authenticator, organization_id=str(organization.id))
+    # Session auth checks only the current organization's policies, and the code meets no check later.
+    enforce_two_factor(request, user, organization)
+    if OrganizationDomain.objects.is_user_blocked_by_domain_enforcement(user, organization):
+        raise PermissionDenied(detail=VERIFIED_DOMAIN_REQUIRED_ERROR, code="verified_domain_required")
+
+
 def _partner_team_refused_response(
     partner: OAuthApplication | None, refused: PartnerOrganizationChanged | ProjectCreationRefusedError
 ) -> Response:
@@ -208,6 +231,12 @@ def agentic_authorize(request: Any) -> HttpResponseBase:
         capture_provisioning_event("authorize", "no_organization")
         return HttpResponseRedirect(f"{settings.SITE_URL}?error=no_organization")
 
+    # A plain Django view skips session auth's 2FA and domain checks, and the IP middleware checks only
+    # the current organization. The consent page enforces all three, so nothing is created or approved here.
+    organization = memberships[0].organization
+    if _login_policy_unmet(request, user, organization):
+        return _consent_page_redirect(state)
+
     try:
         non_demo_teams = _reachable_teams_or_new_project(user, memberships)
     except ProjectCreationRefusedError as refused:
@@ -225,7 +254,6 @@ def agentic_authorize(request: Any) -> HttpResponseBase:
         )
 
     if is_trusted_partner and len(memberships) == 1 and len(non_demo_teams) == 1:
-        organization = memberships[0].organization
         team = non_demo_teams[0]
 
         callback_url = get_callback_url(partner_app)
@@ -321,6 +349,8 @@ class AuthorizeConfirmView(APIView):
             capture_provisioning_event("authorize_confirm", "invalid_request")
             return Response({"error": "state and team_id are required"}, status=400)
 
+        authorize_organization = partial(_authorize_organization, request, user)
+
         if paying_partner is None:
             try:
                 team = Team.objects.get(id=team_id, is_demo=False)
@@ -340,9 +370,7 @@ class AuthorizeConfirmView(APIView):
                 capture_provisioning_event("authorize_confirm", "team_not_accessible", team_id=team_id)
                 return Response({"error": "team_not_accessible"}, status=403)
 
-            enforce_ip_restrictions(
-                request, user, request.successful_authenticator, organization_id=str(team.organization_id)
-            )
+            authorize_organization(team.organization)
 
         if confirm_partner is not None and not confirm_partner.provisioning_allowed:
             provisioning_cache.delete(pending_key)
@@ -366,9 +394,7 @@ class AuthorizeConfirmView(APIView):
                         user,
                         paying_partner,
                         approved_organization_id=request.data.get("partner_organization_id"),
-                        authorize_organization=lambda organization: enforce_ip_restrictions(
-                            request, user, request.successful_authenticator, organization_id=str(organization.id)
-                        ),
+                        authorize_organization=authorize_organization,
                     )
                     success_properties["partner_organization"] = "created" if created else "reused"
 

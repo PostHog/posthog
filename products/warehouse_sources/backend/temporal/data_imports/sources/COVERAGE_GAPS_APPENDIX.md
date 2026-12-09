@@ -2257,11 +2257,11 @@ Re-audited 2026-11-19 against: <https://bloomerang-api-documentation.s3.us-west-
 
 - [x] `Users (GET /v2/users)` — resolve the UserId on tasks we sync and the staff behind fundraisers and audit trails (high)
 - [x] `Tributes (GET /v2/tributes)` — resolve the TributeId on transaction designations to report tribute and memorial giving (medium)
-- [ ] `Groups (GET /v2/groups)` — list constituent groups for segmenting donors (low)
+- [x] `Groups (GET /v2/groups)` — list constituent groups for segmenting donors (low)
 - [x] `Relationship roles (GET /v2/relationshiproles)` — role lookup for the relationship roles used by the relationships table (low)
 - [x] `Processors (GET /v2/processors)` — payment processor lookup for wallet items and recurring gifts (low)
-- [ ] `Wallet items (GET /v2/walletitems)` — stored payment methods per constituent, linked to a processor account (low)
-- [ ] `Email interests (GET /v2/emailInterests)` — lookup for email interest categories used in constituent communication settings (low)
+- [x] `Wallet items (GET /v2/walletitems)` — stored payment methods per constituent, linked to a processor account (low)
+- [x] `Email interests (GET /v2/emailInterests)` — lookup for email interest categories used in constituent communication settings (low)
 
 Note (2026-11-19): Parsed the OpenAPI file and listed every collection GET. Users, tributes, processors, relationship roles, wallet items, email interests and groups use skip/take paging and are not synced. Roles are already embedded in the relationships table, so that lookup is low value. Custom fields, designations and pledge payments are embedded or reachable through tables we sync, so I left them out. Walletitems may need a constituent filter.
 
@@ -2489,7 +2489,7 @@ Re-audited 2026-11-19 against <https://docs.browse.ai/api/llms.txt>: no new gaps
 
 ## Browserbase — **thin**
 
-Today (10): `agent_run_messages`, `agent_runs`, `agents`, `downloads`, `function_invocations`, `functions`, `project_usage`, `projects`, `session_logs`, `sessions`
+Today (13): `agent_run_messages`, `agent_runs`, `agents`, `downloads`, `function_build_logs`, `function_builds`, `function_invocations`, `functions`, `project_usage`, `projects`, `session_logs`, `session_replay_pages`, `sessions`
 
 Diffed against: <https://docs.browserbase.com/reference/api/openapi.v1.yaml>
 
@@ -2501,11 +2501,11 @@ Diffed against: <https://docs.browserbase.com/reference/api/openapi.v1.yaml>
 - [ ] `GET /v1/contexts` — lookup resolving the contextId (persistent browser profile) attached to sessions (medium). Skipped: the v1 spec has no list route, only `GET /v1/contexts/{id}`, and a per-session fetch would repeat the same context once for every session that uses it.
 - [x] `GET /v1/functions and GET /v1/functions/versions/{id}/invocations` — deployed function inventory plus per-invocation records for reliability and cost analysis (medium)
 - [x] `GET /v1/downloads` — artifacts produced by sessions, joinable to the session table (medium)
-- [ ] `GET /v1/sessions/{id}/replays and /v1/sessions/{id}/recording` — per-page replay metadata and timings for a session (low)
-- [ ] `GET /v1/functions/builds and /v1/functions/builds/{id}/logs` — build history and failure diagnostics for deployed functions (low)
-- [ ] `GET /v1/sessions/{id}/uploads` — files pushed into a session, completing the session artifact picture (low)
+- [x] `GET /v1/sessions/{id}/replays and /v1/sessions/{id}/recording` — per-page replay metadata and timings for a session (low). Built as `session_replay_pages`. The v1 spec has no `GET /v1/sessions/{id}/recording`; its replacement `recording/downloads` needs a POST to start and returns short-lived signed URLs, so it is not a table.
+- [x] `GET /v1/functions/builds and /v1/functions/builds/{id}/logs` — build history and failure diagnostics for deployed functions (low)
+- [ ] `GET /v1/sessions/{id}/uploads` — files pushed into a session, completing the session artifact picture (low). Skipped: the v1 spec has only `POST /v1/sessions/{id}/uploads`, which uploads a file; there is no route that lists uploads.
 
-Note: Fetched the official OpenAPI v1 spec (124KB, 38 paths). The agent platform (/v1/agents, /v1/agents/runs and run messages), per-project usage, per-session logs and downloads, functions and function invocations are now synced. What remains is function builds, session uploads and replays, and the contexts lookup, which has no list route. Every Browserbase endpoint is full refresh: the agent endpoints filter on creation time while the rows keep changing afterwards, and the downloads filter applies per session, so it saves no requests.
+Note: Fetched the official OpenAPI v1 spec (124KB, 38 paths). The agent platform (/v1/agents, /v1/agents/runs and run messages), per-project usage, per-session logs, downloads and replay pages, functions, function invocations, function builds and build logs are now synced. What remains is session uploads (POST only) and the contexts lookup, which has no list route. Every Browserbase endpoint is full refresh: the agent endpoints filter on creation time while the rows keep changing afterwards, and the downloads filter applies per session, so it saves no requests.
 
 ## BrowserUse — adequate
 
@@ -5085,8 +5085,8 @@ Diffed against: <https://spec.speakeasy.com/dub/dub/dub-with-code-samples>
 - [x] `GET /analytics` — Dub's headline metric endpoint - clicks/leads/sales aggregated by timeseries, countries, cities, regions, continents, devices, browsers, os, referers, top_links, top_urls, trigger; none of these breakdown dimensions are reachable from the raw event tables today (high)
 - [x] `GET /partners/analytics` — per-partner clicks/leads/sales/earnings rollup, the core affiliate-program metric (medium)
 - [x] `GET /partners/applications` — pending partner applications for partner-acquisition funnel analysis (medium)
-- [ ] `GET /bounties/{bountyId}/submissions` — bounty submission records and their approval state (low)
-- [ ] `GET /links/count` — link counts grouped by domain/tag/folder/userId without paging all links (low)
+- [ ] `GET /bounties/{bountyId}/submissions` — bounty submission records and their approval state (low) Skipped: no endpoint lists bounties, so there are no bounty IDs to fan out over.
+- [ ] `GET /links/count` — link counts grouped by domain/tag/folder/userId without paging all links (low) Skipped: returns a count that the synced `links` table already gives.
 
 Note: api.dub.co/openapi.json 404s; the live spec is served from spec.speakeasy.com. Coverage of the object model (links, tags, folders, domains, customers, partners, commissions, payouts, and the three event types) is essentially complete - the gap is the aggregation layer.
 
@@ -8004,7 +8004,7 @@ Note (2026-11-19): Re-read the live swagger.json and listed every GET and POST p
 
 ## Invoiced — gaps
 
-Today (13): `coupons`, `credit_balance_adjustments`, `credit_notes`, `customers`, `estimates`, `events`, `invoices`, `items`, `payments`, `plans`, `subscriptions`, `tasks`, `tax_rates`
+Today (17): `contacts`, `coupons`, `credit_balance_adjustments`, `credit_notes`, `customers`, `estimates`, `events`, `invoices`, `items`, `notes`, `payment_plans`, `payments`, `pending_line_items`, `plans`, `subscriptions`, `tasks`, `tax_rates`
 
 Diffed against: <https://developer.invoiced.com/api/coupons>
 
@@ -8012,10 +8012,10 @@ Diffed against: <https://developer.invoiced.com/api/coupons>
 - [x] `GET /tax_rates` — lookup table resolving the tax rate IDs carried on invoices, items and line items we already sync (high)
 - [x] `GET /credit_balance_adjustments` — customer credit balance transactions, missing from the AR picture (medium)
 - [x] `GET /tasks` — AR collection tasks and chasing cadence per customer (medium)
-- [ ] `GET /customers/{id}/contacts` — contact-level lookup for the customers we sync (billing vs technical recipients) (medium)
-- [ ] `GET /customers/{id}/pending_line_items` — metered billing usage accrued but not yet invoiced (medium)
-- [ ] `GET /invoices/{id}/payment_plan` — installment schedule attached to an invoice; explains partial payments (medium)
-- [ ] `GET /notes` — customer and invoice notes used for collections context (low)
+- [x] `GET /customers/{id}/contacts` — contact-level lookup for the customers we sync (billing vs technical recipients) (medium). Added as `contacts`.
+- [x] `GET /customers/{id}/pending_line_items` — metered billing usage accrued but not yet invoiced (medium). Added as `pending_line_items`; the documented path is `GET /customers/{id}/line_items`.
+- [x] `GET /invoices/{id}/payment_plan` — installment schedule attached to an invoice; explains partial payments (medium). Added as `payment_plans`, requested only for invoices whose `payment_plan` id is set.
+- [x] `GET /notes` — customer and invoice notes used for collections context (low). Added as `notes`.
 - [ ] `GET /customers/{id}/payment_sources` — payment method mix per customer (low)
 
 Note: Docs are HTML only (no sitemap, no llms.txt, no OpenAPI); the resource list came from the docs nav on the coupons page and each resource page was fetched to confirm GET endpoints. Charges and refunds are POST-only (POST /charges, POST /charges/{id}/refund) with no list endpoint, so they are not syncable.
@@ -10085,16 +10085,16 @@ Note: Compared the official SDK protobuf service and its documented read methods
 
 ## MoEngage — **thin**
 
-Today (6): `campaign_report`, `campaigns`, `daily_campaign_report`, `flows`, `segments`, `subscription_categories`
+Today (7): `campaign_report`, `campaigns`, `coupon_lists`, `daily_campaign_report`, `flows`, `segments`, `subscription_categories`
 
 Diffed against: <https://moengage.com/docs/llms-full.txt>
 
 - [x] `Search Flows (POST /v5/flows/search; GET /v5/flows/{flow_id})` — resolve flow_id on synced child campaigns and analyze journey stages, versions, and lifecycle states (high)
 - [x] `List Segments (GET /v3/custom-segments)` — resolve custom segment references in campaign audience filters and compare targeting definitions (high)
 - [x] `Get Subscription Categories (GET /v5/subscription-categories)` — resolve subscription_category values on email campaigns to display names, groups, and descriptions (high)
-- [ ] `Get Query Results (GET /v5/analytics/query/{request_id}/results)` — import retention, funnel conversion, behavior, and acquisition results that campaign statistics cannot provide (high)
-- [ ] `Dashboard charts and chart data (GET /v5/analytics/dashboards; GET /v5/analytics/dashboards/{dashboard_id}/charts; GET /v5/analytics/dashboards/{dashboard_id}/charts/{chart_id})` — reproduce existing dashboard metrics and compare campaign performance with the underlying customer behavior (medium)
-- [ ] `Fetch All Coupon Lists (GET /v1/coupon-list)` — track available and issued coupon counts, expiry dates, and campaign incentive availability (medium)
+- [ ] `Get Query Results (GET /v5/analytics/query/{request_id}/results)` — import retention, funnel conversion, behavior, and acquisition results that campaign statistics cannot provide (high) Skipped: results exist only for a query the user registers first with an analysis POST, so there is no fixed catalog to sync.
+- [ ] `Dashboard charts and chart data (GET /v5/analytics/dashboards; GET /v5/analytics/dashboards/{dashboard_id}/charts; GET /v5/analytics/dashboards/{dashboard_id}/charts/{chart_id})` — reproduce existing dashboard metrics and compare campaign performance with the underlying customer behavior (medium) Skipped: the dashboard APIs take only a new Dashboard & Analyze API key, not the Campaign report key the source collects, and chart rows change shape with each chart analysis type.
+- [x] `Fetch All Coupon Lists (GET /v1/coupon-list)` — track available and issued coupon counts, expiry dates, and campaign incentive availability (medium)
 
 Note: Compared operations in the full official reference and parsed the corresponding OpenAPI files. Campaign search already includes child and archived campaigns, so execution listings are duplicate coverage. Chart imports need dashboard enumeration; analytics queries need registration, polling, and result schemas selected by users. Flow endpoints have early access restrictions; excluded write operations, template configuration, and streaming ingestion.
 
@@ -10400,14 +10400,14 @@ Note: The help center is behind a Cloudflare challenge and returns 403 to curl, 
 
 ## NewsData — gaps
 
-Today (5): `archive`, `crypto`, `latest`, `market`, `sources`
+Today (7): `archive`, `crypto`, `crypto_count`, `latest`, `market`, `market_count`, `sources`
 
 Diffed against: <https://newsdata.io/llms.txt>
 
 - [x] `/api/1/market` — stock-market and financial news with ticker-symbol filtering - a distinct corpus from latest/crypto and the obvious peer of the crypto table already synced (high)
-- [ ] `/api/1/count` — pre-aggregated article counts per hour/day for a query, useful for coverage/share-of-voice trends without paging every article (low)
-- [ ] `/api/1/crypto/count` — same aggregation over the crypto corpus already synced (low)
-- [ ] `/api/1/market/count` — same aggregation over the market corpus (low)
+- [ ] `/api/1/count` — pre-aggregated article counts per hour/day for a query, useful for coverage/share-of-voice trends without paging every article (low) Skipped: the endpoint needs a content filter (`q`, `country`, `language` and similar) and the source has no filter inputs.
+- [x] `/api/1/crypto/count` — same aggregation over the crypto corpus already synced (low). Added as `crypto_count` (daily buckets, incremental on `dateTime`).
+- [x] `/api/1/market/count` — same aggregation over the market corpus (low). Added as `market_count` (daily buckets, incremental on `dateTime`).
 
 Note: newsdata.io/documentation is a client-rendered SPA that returns no endpoint text to curl; the vendor publishes a machine-readable llms.txt at the domain root which enumerates all 8 endpoints. PostHog covers 4 of 8. /news is documented as a legacy alias of /latest, so it is not a gap.
 
@@ -10899,17 +10899,17 @@ Note: Endpoint inventory taken from api.fda.gov/download.json, which enumerates 
 
 ## OpenRouter — gaps
 
-Today (13): `activity`, `api_keys`, `batches`, `credits`, `end_users`, `model_endpoints`, `models`, `organization_members`, `providers`, `session_costs`, `task_classifications`, `workspace_members`, `workspaces`
+Today (16): `activity`, `api_keys`, `app_rankings`, `batches`, `benchmarks`, `credits`, `daily_model_rankings`, `end_users`, `model_endpoints`, `models`, `organization_members`, `providers`, `session_costs`, `task_classifications`, `workspace_members`, `workspaces`
 
 Diffed against: <https://openrouter.ai/docs/llms.txt>
 
 - [x] `model endpoints (list all endpoints for a model)` — per-provider pricing, context length and availability - the lookup that joins the models and providers tables we already sync (high)
-- [ ] `/api/v1/analytics/query (+ /analytics/meta)` — metric/dimension query over usage - richer breakdowns than the 30-day activity rollup we sync (high)
+- [ ] `/api/v1/analytics/query (+ /analytics/meta)` — metric/dimension query over usage - richer breakdowns than the 30-day activity rollup we sync (high) Skipped: a POST query engine whose metrics and dimensions the caller picks, not a listable resource; /analytics/meta is only its catalog.
 - [x] `workspace members` — membership table linking the workspaces and organization_members we already sync (high)
-- [ ] `benchmarks` — model benchmark scores, a lookup for model quality comparison (medium)
+- [x] `benchmarks` — model benchmark scores, a lookup for model quality comparison (medium)
 - [x] `task classifications (market share)` — per-task-category model market share, a breakdown dimension for usage analysis (medium)
-- [ ] `app rankings (top apps by token usage)` — token usage leaderboard by app (medium)
-- [ ] `daily rankings (daily token totals for top 50 models)` — daily model-level token time series (medium)
+- [x] `app rankings (top apps by token usage)` — token usage leaderboard by app (medium)
+- [x] `daily rankings (daily token totals for top 50 models)` — daily model-level token time series (medium)
 - [ ] `workspace budgets` — per-workspace spend limits, needed to compare spend against budget (low)
 - [x] `/end-users` — registered end-user tracking IDs, the lookup for the `user` field on inference requests and API keys (medium)
 - [x] `/batches` — asynchronous batch inference jobs with status, request counts, usage and cost (medium)
@@ -15508,10 +15508,10 @@ Re-audited 2026-11-19 against: <https://docs.x.com/x-ads-api/campaign-management
 - [ ] `Account history (GET /12/accounts/{account_id}/account_history)` — Skipped because X restricts this beta endpoint to allowlisted apps. It requires a separate request for each entity (high)
 - [x] `Promoted accounts (GET /12/accounts/{account_id}/promoted_accounts)` — X user accounts that line items promote (medium)
 - [x] `Accounts (GET /12/accounts)` — Name and time zone of the selected ad account (medium)
-- [ ] `Tweets (GET /12/accounts/{account_id}/tweets)` — Tweet text and metadata for promoted and organic tweets, resolves tweet ids on promoted_tweets (medium)
-- [ ] `Custom audiences (GET /12/accounts/{account_id}/custom_audiences)` — Audience definitions and sizes used for targeting (medium)
-- [ ] `Scheduled promoted tweets (GET /12/accounts/{account_id}/scheduled_promoted_tweets)` — Promoted tweets queued for later, a pending creative state (low)
-- [ ] `Tracking tags (GET /12/accounts/{account_id}/tracking_tags)` — Third party click and view trackers on creatives (low)
+- [x] `Tweets (GET /12/accounts/{account_id}/tweets)` — Tweet text and metadata for promoted and organic tweets, resolves tweet ids on promoted_tweets (medium)
+- [x] `Custom audiences (GET /12/accounts/{account_id}/custom_audiences)` — Audience definitions and sizes used for targeting (medium)
+- [x] `Scheduled promoted tweets (GET /12/accounts/{account_id}/scheduled_promoted_tweets)` — Promoted tweets queued for later, a pending creative state (low)
+- [x] `Tracking tags (GET /12/accounts/{account_id}/tracking_tags)` — Third party click and view trackers on creatives (low)
 - [ ] `Product catalogs and products (GET /12/product_catalogs; GET /12/product_catalogs/{product_catalog_id}/products)` — Dynamic product ad catalogs and items (low)
 - [ ] `Reach stats (GET /12/stats/accounts/{account_id}/reach/campaigns)` — Unique reach and average frequency per campaign, not in the standard metrics (low)
 
@@ -16343,7 +16343,7 @@ Today (8): `campaign_stats`, `campaigns`, `funding_instruments`, `lead_forms`, `
 
 Diffed against: <https://docs.x.com/x-ads-api/analytics.md>
 
-- [ ] `Tweets (GET /12/accounts/{account_id}/tweets)` — resolve tweet_id values on promoted tweets into ad text and creative content (high)
+- [x] `Tweets (GET /12/accounts/{account_id}/tweets)` — resolve tweet_id values on promoted tweets into ad text and creative content (high)
 - [ ] `Account media (GET /12/accounts/{account_id}/account_media)` — resolve account_media_id values on synced media creatives into media asset details (high)
 - [ ] `Promoted Tweet analytics (GET /12/stats/accounts/{account_id}, entity=PROMOTED_TWEET)` — compare individual ad performance within each line item (high)
 - [ ] `Segmented and historical analytics (POST /12/stats/jobs/accounts/{account_id}; GET /12/stats/jobs/accounts/{account_id})` — analyze performance by audience segment and recover historical data beyond the source backfill limit (high)
