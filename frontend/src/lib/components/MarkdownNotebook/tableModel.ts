@@ -48,6 +48,20 @@ export function getTableEdgeCellPosition(
     return direction === 'next' ? (positions[0] ?? null) : (positions[positions.length - 1] ?? null)
 }
 
+export function getVerticalTableCellPosition(
+    node: NotebookTableBlockNode,
+    position: TableCellPosition,
+    direction: InsertMenuSelectionDirection
+): TableCellPosition | null {
+    const positions = getTableCellPositions(node)
+    const index = positions.findIndex((candidate) => tableCellPositionsEqual(candidate, position))
+    if (index === -1) {
+        return null
+    }
+    const columnCount = getTableColumnCount(node)
+    return positions[index + (direction === 'next' ? columnCount : -columnCount)] ?? null
+}
+
 export function getTableCellAtPosition(
     node: NotebookTableBlockNode,
     position: TableCellPosition

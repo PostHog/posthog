@@ -9181,6 +9181,33 @@ ${' '}
         expect(getCells()).toHaveLength(cells.length)
     })
 
+    it.each([
+        { key: '{ArrowUp}', startCell: 2, startOffset: 5, edgeOffset: 0, targetCell: 0, targetOffset: 4 },
+        { key: '{ArrowDown}', startCell: 0, startOffset: 0, edgeOffset: 4, targetCell: 2, targetOffset: 0 },
+    ])(
+        'moves the caret to the cell edge and then the vertical neighbor with $key',
+        async ({ key, startCell, startOffset, edgeOffset, targetCell, targetOffset }) => {
+            const user = userEvent.setup()
+            const { container } = render(
+                createElement(MarkdownNotebook, {
+                    value: withNotebookTitle('| Name | Count |\n| --- | --- |\n| Event | 7 |'),
+                })
+            )
+            const getCells = (): HTMLElement[] =>
+                Array.from(container.querySelectorAll('.MarkdownNotebook__table-cell-content')) as HTMLElement[]
+            await user.click(getCells()[startCell])
+            selectTextInElement(getCells()[startCell], startOffset, startOffset)
+
+            await user.keyboard(key)
+            expect(document.activeElement).toEqual(getCells()[startCell])
+            expect(window.getSelection()?.getRangeAt(0).startOffset).toEqual(edgeOffset)
+
+            await user.keyboard(key)
+            expect(document.activeElement).toEqual(getCells()[targetCell])
+            expect(window.getSelection()?.getRangeAt(0).startOffset).toEqual(targetOffset)
+        }
+    )
+
     it('moves to the preceding block with Shift-Tab in the first table cell', async () => {
         const user = userEvent.setup()
         const { container } = render(
@@ -9194,14 +9221,32 @@ ${' '}
         expect(document.activeElement).toEqual(getEditableTextBlocks(container)[0])
     })
 
-    it('places a clicked cell caret at the end and selects its contents on double-click', async () => {
+    it('places a clicked cell caret at the click point, at the end off the text, and selects its contents on double-click', async () => {
         const user = userEvent.setup()
+        const caretDocument = document as Document & { caretRangeFromPoint?: (x: number, y: number) => Range | null }
+        const originalCaretRangeFromPoint = caretDocument.caretRangeFromPoint
         const { container } = render(
             createElement(MarkdownNotebook, {
                 value: '| Name |\n| --- |\n| **Sample** value |',
             })
         )
         const cell = container.querySelector('td .MarkdownNotebook__table-cell-content') as HTMLElement
+        const caret = document.createRange()
+        caret.setStart(getFirstTextNode(cell), 2)
+        caret.collapse(true)
+        Object.defineProperty(document, 'caretRangeFromPoint', { configurable: true, value: () => caret })
+        try {
+            await user.click(cell)
+        } finally {
+            Object.defineProperty(document, 'caretRangeFromPoint', {
+                configurable: true,
+                value: originalCaretRangeFromPoint,
+            })
+        }
+        expect(window.getSelection()?.isCollapsed).toEqual(true)
+        expect(window.getSelection()?.getRangeAt(0).startContainer.textContent).toEqual('Sample')
+        expect(window.getSelection()?.getRangeAt(0).startOffset).toEqual(2)
+
         selectTextInElement(cell, 0, 0)
         await user.click(cell)
         expect(window.getSelection()?.isCollapsed).toEqual(true)
