@@ -54,9 +54,12 @@ from products.marketing_analytics.backend.hogql_queries.marketing_analytics_tabl
     MarketingAnalyticsTableQueryRunner,
 )
 from products.marketing_analytics.backend.hogql_queries.marketing_recommendations import (
+    BELOW_AVERAGE,
     DISAPPROVED,
     GOOGLE_ADS_ACCOUNT_LABEL,
+    KEYWORD_MAX_CHARACTERS,
     LIMITED_APPROVALS,
+    QUALITY_KEYWORDS_SHOWN,
     RATED_AD_STRENGTHS,
     RECOMMENDATION_SOURCE_TYPES,
     Ad,
@@ -65,6 +68,7 @@ from products.marketing_analytics.backend.hogql_queries.marketing_recommendation
     ExcludedSearch,
     FlaggedAd,
     Keyword,
+    KeywordSample,
     KeywordTracking,
     NetworkSpend,
     OrganicQueryStats,
@@ -92,6 +96,12 @@ from products.warehouse_sources.backend.facade.api import (
 class GoogleAdsSessions:
     total: int
     with_keyword: int
+
+
+@frozen
+class BelowAverageKeywords:
+    ctr: KeywordSample = KeywordSample()
+    relevance: KeywordSample = KeywordSample()
 
 
 @frozen
@@ -1078,6 +1088,7 @@ class MarketingAnalyticsRecommendationsQueryRunner(
             strengths=ast.Array(exprs=[ast.Constant(value=strength) for strength in RATED_AD_STRENGTHS]),
             name_max=ast.Constant(value=NAME_MAX_CHARACTERS),
         )
+        ratings = self._below_average_keywords(source)
         return [
             AdGroupAds(
                 campaign_id=row[0],
@@ -1088,9 +1099,53 @@ class MarketingAnalyticsRecommendationsQueryRunner(
                 responsive_search_ads=int(row[5] or 0),
                 # indexOf is 1-based and 0 for a strength Google has not rated, such as PENDING.
                 best_ad_strength=RATED_AD_STRENGTHS[row[6] - 1] if row[6] else None,
+                below_average_ctr_keywords=ratings.get(row[1], BelowAverageKeywords()).ctr,
+                below_average_relevance_keywords=ratings.get(row[1], BelowAverageKeywords()).relevance,
             )
             for row in rows
         ]
+
+    def _below_average_keywords(
+        self, source: MarketingAnalyticsRecommendationsSource
+    ) -> dict[str, BelowAverageKeywords]:
+        table = source.keywordTable
+        if not table or not self._readable(table):
+            return {}
+        rows = self._select(
+            """
+            SELECT toString(ad_group_id),
+                arraySlice(arraySort(groupUniqArrayIf({keyword}, toString({ctr}) = {below_average})), 1, {shown}),
+                uniqExactIf({keyword}, toString({ctr}) = {below_average}),
+                arraySlice(arraySort(groupUniqArrayIf({keyword}, toString({relevance}) = {below_average})), 1, {shown}),
+                uniqExactIf({keyword}, toString({relevance}) = {below_average})
+            FROM {table}
+            WHERE toString(ad_group_criterion_status) = 'ENABLED' AND trim(ad_group_criterion_keyword_text) != ''
+            GROUP BY ad_group_id
+            HAVING countIf(toString({ctr}) = {below_average} OR toString({relevance}) = {below_average}) > 0
+            """,
+            table,
+            ctr=self._field(table, "ad_group_criterion_quality_info_search_predicted_ctr"),
+            relevance=self._field(table, "ad_group_criterion_quality_info_creative_quality_score"),
+            below_average=ast.Constant(value=BELOW_AVERAGE),
+            shown=ast.Constant(value=QUALITY_KEYWORDS_SHOWN),
+            keyword=ast.Call(
+                name="left",
+                args=[
+                    ast.Call(
+                        name="lower",
+                        args=[ast.Call(name="trim", args=[ast.Field(chain=["ad_group_criterion_keyword_text"])])],
+                    ),
+                    ast.Constant(value=KEYWORD_MAX_CHARACTERS),
+                ],
+            ),
+        )
+        return {
+            row[0]: BelowAverageKeywords(
+                ctr=KeywordSample(examples=tuple(row[1]), count=row[2]),
+                relevance=KeywordSample(examples=tuple(row[3]), count=row[4]),
+            )
+            for row in rows
+        }
 
     def _policy_ads(self, source: MarketingAnalyticsRecommendationsSource) -> tuple[PolicyAds, ...] | None:
         if (
