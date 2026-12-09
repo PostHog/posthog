@@ -37,6 +37,7 @@ from posthog.models.activity_logging.activity_log import (
     changes_between,
     field_name_overrides,
     log_activity,
+    mask_change_values,
     mask_dict_values,
 )
 from posthog.models.activity_logging.model_activity import (
@@ -584,15 +585,10 @@ def _log_workload_trust_activity(
         return
     changes = changes_between(scope, previous=before_update, current=after_update)
     if instance.provider == _custom_oidc_provider_key():
-        # A custom issuer's claims can hold personal data, such as an email address. Project members can read the
-        # activity log, while only organization admins can read the policy, so the log keeps the claim names and
-        # marks which values changed.
-        changes = [
-            dataclasses.replace(change, **dataclasses.asdict(mask_dict_values(change.before, change.after)))
-            if change.field == "conditions"
-            else change
-            for change in changes
-        ]
+        # A custom issuer's subject and claims can hold personal data, such as an email address. Project members
+        # can read the activity log, while only organization admins can read the policy, so the log keeps that
+        # these fields changed, and for conditions which claims, without their values.
+        changes = [_masked_custom_policy_change(change) for change in changes]
     log_activity(
         organization_id=instance.team.organization_id,
         team_id=instance.team_id,
@@ -603,6 +599,16 @@ def _log_workload_trust_activity(
         activity=activity,
         detail=Detail(name=instance.name, changes=changes),
     )
+
+
+def _masked_custom_policy_change(change: Change) -> Change:
+    if change.field == "conditions":
+        masked = mask_dict_values(change.before, change.after)
+    elif change.field in ("subject", "subject_name"):
+        masked = mask_change_values(str(change.type), change.field, change.before, change.after)
+    else:
+        return change
+    return dataclasses.replace(change, before=masked.before, after=masked.after)
 
 
 def _custom_oidc_provider_key() -> str:
