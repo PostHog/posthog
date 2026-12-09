@@ -13,7 +13,7 @@ import { LemonTableLink } from 'lib/lemon-ui/LemonTable/LemonTableLink'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { urls } from 'scenes/urls'
 
-import { AccessControlLevel, AccessControlResourceType } from '~/types'
+import { AccessControlLevel, AccessControlResourceType, ExternalDataSource } from '~/types'
 
 import { StatusTagSetting } from 'products/data_warehouse/frontend/utils'
 
@@ -22,7 +22,7 @@ import { isFileUploadSource, sourceTypeLabel } from '../fileUploadSources'
 import { managedSourcesTableLogic, syncingSchemasByStatus, totalRowsSynced } from '../logics/managedSourcesTableLogic'
 import { sourceManagementLogic } from '../logics/sourceManagementLogic'
 import { FreeHistoricalSyncsBanner } from './FreeHistoricalSyncsBanner'
-import { DATA_WAREHOUSE_APP_SOURCE } from './metrics/DataWarehouseMetrics'
+import { DATA_WAREHOUSE_APP_SOURCE, sourceSchemasInstanceFilter } from './metrics/DataWarehouseMetrics'
 // eslint-disable-next-line import/no-cycle
 import { SourceIcon } from './SourceIcon'
 
@@ -139,7 +139,7 @@ export function ManagedSourcesTable(): JSX.Element {
                               {
                                   title: 'Rows synced (7d)',
                                   key: 'rows_synced_sparkline',
-                                  render: function RenderSparkline(_: unknown, source: { id: string }) {
+                                  render: function RenderSparkline(_: unknown, source: ExternalDataSource) {
                                       return (
                                           <AppMetricsSparkline
                                               logicKey={`dwh-source-sparkline-${source.id}`}
@@ -149,6 +149,9 @@ export function ManagedSourcesTable(): JSX.Element {
                                               forceParams={{
                                                   appSource: DATA_WAREHOUSE_APP_SOURCE,
                                                   appSourceId: source.id,
+                                                  ...sourceSchemasInstanceFilter(
+                                                      (source.schemas ?? []).map((schema) => schema.id)
+                                                  ),
                                                   metricName: ['rows_synced'],
                                                   breakdownBy: 'metric_name',
                                                   interval: 'day',
