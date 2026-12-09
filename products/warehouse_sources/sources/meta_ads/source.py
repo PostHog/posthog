@@ -4,6 +4,7 @@ from typing import cast
 from products.warehouse_sources.sources.meta_ads._config import MetaAdsSourceConfig
 from products.warehouse_sources.sources.meta_ads.meta_ads import (
     ENTITY_PAGE_REFUSED_ERROR_MESSAGE,
+    INCONSISTENT_INSIGHTS_ERROR_MESSAGE,
     META_ADS_API_VERSION_V25,
     META_ADS_API_VERSION_V26,
     META_AUTH_ERROR_MESSAGE,
@@ -199,6 +200,12 @@ class MetaAdsSource(ResumableSource[MetaAdsSourceConfig, MetaAdsResumeConfig], O
                 "Meta couldn't return this data even at the smallest request size. Lower the sync "
                 "history for insights in your Meta Ads source settings, then run the sync again."
             ),
+            # Raised by `_iter_time_range_pagination` once a single day's insights still
+            # contradict themselves (zero impressions with a nonzero cpm/ctr) — the narrowest
+            # window that pagination falls back to. Retrying immediately re-issues the same
+            # request against the same (still bad) stored data on Meta's side, so only a later
+            # sync, after Meta's backend reconciles the day, can succeed.
+            INCONSISTENT_INSIGHTS_ERROR_MESSAGE: INCONSISTENT_INSIGHTS_ERROR_MESSAGE,
             # Graph API code 2642, or code 100 with subcode 1885719: the pagination cursor was
             # rejected as invalid. The resumable source manager would resume this exact job with
             # the same saved cursor and fail the same way every time, so retrying is pointless —

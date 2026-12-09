@@ -1788,6 +1788,9 @@ class TestNonRetryableErrors:
             'without cursor","error_user_title":"Invalid Pagination Cursor Data"}})',
             # Schema set to incremental/append with no incremental field stored in its config.
             "incremental_field and incremental_field_type can't be None",
+            # A single day's insights still contradict themselves after pagination narrowed to
+            # its smallest window — retrying re-issues the same request against the same data.
+            f"{INCONSISTENT_INSIGHTS_ERROR_MESSAGE} (date: 2026-03-01)",
         ],
     )
     def test_errors_match_pattern(self, error_message: str) -> None:
