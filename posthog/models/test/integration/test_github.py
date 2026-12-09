@@ -1166,7 +1166,15 @@ class TestGitHubIntegrationModel(BaseTest):
         assert result["success"] is False
         mock_patch.assert_not_called()
 
-    def test_search_issues_drops_results_from_other_repositories(self):
+    @parameterized.expand(
+        [
+            ("issues_only", False, ["1"], " type:issue"),
+            ("with_pull_requests", True, ["1", "3"], ""),
+        ]
+    )
+    def test_search_issues_drops_results_from_other_repositories(
+        self, _name: str, include_pull_requests: bool, expected_ids: list[str], type_qualifier: str
+    ):
         # Search-syntax operators in the query (e.g. "foo OR bar") can escape the repo:
         # qualifier, so results must be filtered by the repository they actually belong to.
         integration = self.create_integration(
@@ -1198,13 +1206,21 @@ class TestGitHubIntegrationModel(BaseTest):
             ]
         }
         with patch.object(github, "api_request", return_value=mock_response) as mock_request:
-            results = github.search_issues("posthog", 'crash" repo:microsoft/vscode "')
-        assert [result["id"] for result in results] == ["1"]
+            results = github.search_issues(
+                "posthog", 'crash" repo:microsoft/vscode "', include_pull_requests=include_pull_requests
+            )
+        assert [result["id"] for result in results] == expected_ids
         assert results[0]["external_context"] == {"repository": "posthog", "number": 1}
+        if include_pull_requests:
+            assert results[1]["external_context"] == {
+                "repository": "posthog",
+                "number": 3,
+                "resource_type": "pull_request",
+            }
         # The user's text is quoted so its qualifiers and operators match literally instead of
         # rewriting the query and filling the result page with foreign matches.
         sent_query = mock_request.call_args.kwargs["params"]["q"]
-        assert sent_query == 'repo:PostHog/posthog "crash  repo:microsoft/vscode" in:title type:issue'
+        assert sent_query == f'repo:PostHog/posthog "crash  repo:microsoft/vscode" in:title{type_qualifier}'
 
     def test_search_issues_retrieves_an_issue_by_number(self):
         integration = self.create_integration(
@@ -3103,6 +3119,42 @@ class TestGitHubIntegrationGraphQL(BaseTest):
         with pytest.raises(GitHubIntegrationError):
             github._gh_graphql("query {}", {}, endpoint="/graphql:test")
         assert mock_request.call_count == GitHubIntegration._GRAPHQL_TRANSIENT_ATTEMPTS
+
+    @patch("posthog.egress.transport.transport.requests.request")
+    @patch("posthog.models.integration.github.GitHubIntegration.access_token_expired", return_value=False)
+    def test_a_deadline_bounds_every_attempt_together(self, _mock_expired, mock_request):
+        clock = [100.0]
+        timeouts: list[float] = []
+
+        def slow_transient_answer(*args, **kwargs):
+            timeouts.append(kwargs["timeout"])
+            clock[0] += 3
+            return self._graphql_response(
+                {"data": None, "errors": [{"type": "SERVICE_UNAVAILABLE", "message": "unavailable"}]}
+            )
+
+        mock_request.side_effect = slow_transient_answer
+        github = GitHubIntegration(self._create_integration(), source="test", priority=Priority.CRITICAL)
+        with (
+            patch("posthog.models.github_integration_base.monotonic", lambda: clock[0]),
+            pytest.raises(GitHubIntegrationError),
+        ):
+            github._gh_graphql("query {}", {}, endpoint="/graphql:test", timeout=4, deadline=105.0)
+        assert timeouts == [4, 2.0]
+
+    @patch("posthog.egress.transport.transport.requests.request")
+    @patch("posthog.models.integration.github.GitHubIntegration.access_token_expired", return_value=False)
+    def test_issue_states_leave_out_a_number_that_does_not_fit_a_graphql_int(self, _mock_expired, mock_request):
+        mock_request.return_value = self._graphql_response(
+            {"data": {"i0": {"issueOrPullRequest": {"__typename": "Issue", "state": "OPEN", "stateReason": None}}}}
+        )
+
+        github = GitHubIntegration(self._create_integration(), source="test", priority=Priority.CRITICAL)
+        states = github.issue_and_pull_request_states([("web", 2**31), ("web", 42)])
+
+        assert list(states) == [("web", 42)]
+        variables = mock_request.call_args.kwargs["json"]["variables"]
+        assert {name: value for name, value in variables.items() if name.startswith("n")} == {"n0": 42}
 
     @patch("posthog.egress.transport.transport.requests.request")
     @patch("posthog.models.integration.github.GitHubIntegration.access_token_expired", return_value=False)

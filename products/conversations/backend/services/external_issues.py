@@ -1,7 +1,7 @@
 """Create, link and unlink issues in external trackers (GitHub, GitLab, Linear, Jira) on support tickets."""
 
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 from django.conf import settings
@@ -13,7 +13,13 @@ import structlog
 from posthog.egress.limiter.policies import Priority
 from posthog.egress.transport.transport import EgressBudgetExhausted
 from posthog.exceptions_capture import capture_exception
-from posthog.integrations import IntegrationKind, IntegrationManager, IntegrationNotFound, IntegrationRecord
+from posthog.integrations import (
+    IntegrationKind,
+    IntegrationManager,
+    IntegrationNotFound,
+    IntegrationRecord,
+    IntegrationReference,
+)
 from posthog.models.integration import (
     GitHubIntegration,
     GitLabIntegration,
@@ -26,6 +32,7 @@ from posthog.models.integration import (
 from posthog.models.user import User
 
 from products.conversations.backend.models import Ticket, TicketExternalReference
+from products.conversations.backend.models.constants import ExternalResourceType
 
 logger = structlog.get_logger(__name__)
 
@@ -66,6 +73,27 @@ def get_issue_tracker_integration(team_id: int, integration_id: int) -> Integrat
         return _ISSUE_TRACKER_INTEGRATIONS.get(team_id, integration_id)
     except IntegrationNotFound:
         raise ExternalIssueError("This integration is not connected to the project, or it cannot track issues.")
+
+
+def issue_tracker_integrations_by_reference(
+    team_id: int, references: Iterable[TicketExternalReference]
+) -> dict[str, IntegrationRecord]:
+    """The integration each link was made with, keyed by the link's stored integration reference.
+
+    A link whose integration was disconnected has no entry. The caller checks the user's access to each one.
+    """
+    integration_ids: set[int] = set()
+    for reference in references:
+        try:
+            parsed = IntegrationReference.parse(reference.integration_reference or "")
+        except ValueError:
+            continue
+        if parsed.legacy_id is not None:
+            integration_ids.add(parsed.legacy_id)
+    if not integration_ids:
+        return {}
+    integrations = _ISSUE_TRACKER_INTEGRATIONS.get_many(team_id, integration_ids)
+    return {integration.reference: integration for integration in integrations.values()}
 
 
 def _github(integration: IntegrationRecord) -> GitHubIntegration:
@@ -145,11 +173,18 @@ def link_external_issue(
     title: str | None,
     user: User | None,
 ) -> tuple[TicketExternalReference, bool]:
-    """Link an issue that already exists in the tracker. Returns the link and whether it is new."""
+    """Link an issue or a GitHub pull request that already exists. Returns the link and whether it is new."""
     try:
         identifiers = clean_external_issue_identifiers(integration.kind, external_context)
     except InvalidExternalIssueIdentifiers as e:
         raise ExternalIssueError(str(e))
+    # The cleaner keeps only the identifiers, so the type of a GitHub link is carried over here.
+    # external_issue_url reads it to link to the pull request instead of an issue.
+    if (
+        integration.kind == IntegrationKind.GITHUB
+        and external_context.get("resource_type") == ExternalResourceType.PULL_REQUEST
+    ):
+        identifiers["resource_type"] = ExternalResourceType.PULL_REQUEST.value
     return _save_reference(
         ticket=ticket, integration=integration, identifiers=identifiers, title=_clean_title(title), user=user
     )
@@ -232,10 +267,12 @@ def unlink_external_issue(*, ticket: Ticket, reference_id: str) -> TicketExterna
 def search_external_issues(
     *, integration: IntegrationRecord, search: str, repository: str | None
 ) -> list[dict[str, Any]]:
-    """Issues in the tracker that match the search, for the link-existing picker."""
+    """Issues in the tracker that match the search, for the link-existing picker. GitHub also returns pull requests."""
     try:
         if integration.kind == IntegrationKind.GITHUB:
-            return _github(integration).search_issues(_clean_github_repository(repository), search)
+            return _github(integration).search_issues(
+                _clean_github_repository(repository), search, include_pull_requests=True
+            )
         if integration.kind == IntegrationKind.GITLAB:
             return GitLabIntegration(integration).search_issues(search)
         if integration.kind == IntegrationKind.LINEAR:

@@ -74,6 +74,14 @@ def _rate_limit_wait_seconds(response: requests.Response) -> int:
 
 
 @frozen
+class LinearIssueState:
+    # The name the workspace gave the state, such as "In review".
+    name: str
+    # Linear's category of the state, such as "backlog", "started", "completed" or "canceled".
+    type: str
+
+
+@frozen
 class LinearIssueForReference:
     identifier: str
     previous_identifiers: tuple[str, ...]
@@ -216,6 +224,15 @@ class LinearIntegration:
         if body.get("errors") or not common.dot_get(body, "data.issueUpdate.success"):
             raise ValidationError(f"Failed to move the Linear issue to a {state_type} state")
 
+    @staticmethod
+    def _identifier_filters(identifiers: Sequence[str]) -> list[dict[str, Any]]:
+        filters: list[dict[str, Any]] = []
+        for identifier in identifiers:
+            match = _ISSUE_IDENTIFIER.fullmatch(identifier)
+            if match is not None:
+                filters.append({"team": {"key": {"eq": match.group(1)}}, "number": {"eq": int(match.group(2))}})
+        return filters
+
     def issue_state_types(self, identifiers: Sequence[str]) -> dict[str, str]:
         """The workflow state category of each issue, keyed by identifier.
 
@@ -224,11 +241,7 @@ class LinearIntegration:
         The issues connection answers those cases with no node, where `issue(id:)` answers with
         an error, so a failed request is always a failed request. Raises LinearIntegrationError.
         """
-        filters: list[dict[str, Any]] = []
-        for identifier in identifiers:
-            match = _ISSUE_IDENTIFIER.fullmatch(identifier)
-            if match is not None:
-                filters.append({"team": {"key": {"eq": match.group(1)}}, "number": {"eq": int(match.group(2))}})
+        filters = self._identifier_filters(identifiers)
         if not filters:
             return {}
 
@@ -248,6 +261,35 @@ class LinearIntegration:
             for node in nodes
             if isinstance(node.get("identifier"), str) and isinstance((node.get("state") or {}).get("type"), str)
         }
+
+    def issue_states(self, identifiers: Sequence[str], *, timeout: float = 10) -> dict[str, LinearIssueState]:
+        """The workflow state of each issue, with the name the workspace gave it, keyed by identifier.
+
+        An identifier that Linear does not return is absent from the result, for the reasons
+        `issue_state_types` gives. Raises LinearIntegrationError.
+        """
+        filters = self._identifier_filters(identifiers)
+        if not filters:
+            return {}
+
+        states_query = """
+        query IssueStatesWithNames($filter: IssueFilter!, $first: Int!) {
+            issues(filter: $filter, first: $first, includeArchived: true) {
+                nodes { identifier state { name type } }
+            }
+        }
+        """
+        body = self._read(states_query, variables={"filter": {"or": filters}, "first": len(filters)}, timeout=timeout)
+        nodes = common.dot_get(body, "data.issues.nodes")
+        if body.get("errors") or not isinstance(nodes, list):
+            raise LinearIntegrationError("Failed to read the Linear issue states")
+        states: dict[str, LinearIssueState] = {}
+        for node in nodes:
+            identifier, state = node.get("identifier"), node.get("state") or {}
+            name, state_type = state.get("name"), state.get("type")
+            if isinstance(identifier, str) and isinstance(name, str) and isinstance(state_type, str):
+                states[identifier] = LinearIssueState(name=name, type=state_type)
+        return states
 
     def issue_for_reference(self, issue_id: str, actor_id: str) -> LinearIssueForReference | None:
         query = """
@@ -307,13 +349,13 @@ class LinearIntegration:
         state_type = nodes[0].get("type") if nodes else None
         return state_type if isinstance(state_type, str) else None
 
-    def _read(self, query: str, variables: dict[str, Any]) -> dict[str, Any]:
+    def _read(self, query: str, variables: dict[str, Any], *, timeout: float = 10) -> dict[str, Any]:
         """`query`, but a rate-limited answer raises LinearRateLimitedError with the time until Linear resets."""
         response = requests.post(
             "https://api.linear.app/graphql",
             headers={"Authorization": f"Bearer {self.integration.sensitive_config['access_token']}"},
             json={"query": query, "variables": variables},
-            timeout=10,
+            timeout=timeout,
         )
         body = response.json()
         error_codes = {

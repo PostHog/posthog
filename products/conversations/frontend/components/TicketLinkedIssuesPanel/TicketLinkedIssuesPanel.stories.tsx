@@ -5,7 +5,7 @@ import { integrationsLogic } from 'lib/integrations/integrationsLogic'
 
 import { useStorybookMocks } from '~/mocks/browser'
 
-import type { TicketExternalReferenceApi } from '../../generated/api.schemas'
+import type { TicketExternalReferenceApi, TicketExternalReferenceStatusApi } from '../../generated/api.schemas'
 import { TicketLinkedIssuesPanel } from './TicketLinkedIssuesPanel'
 
 const TICKET_ID = '0190a1b2-0000-7000-8000-000000000001'
@@ -37,6 +37,38 @@ const references: TicketExternalReferenceApi[] = [
         title: 'Retry payment webhooks after a timeout with a much longer title than fits',
         created_at: '2024-01-03T00:00:00Z',
     },
+    {
+        id: '0190a1b2-0000-7000-8000-0000000000a3',
+        provider: 'github',
+        external_id: 'web#1260',
+        url: 'https://github.com/example-org/web/pull/1260',
+        title: 'Retry the payment webhook after a timeout',
+        created_at: '2024-01-04T00:00:00Z',
+    },
+]
+
+const statuses: TicketExternalReferenceStatusApi[] = [
+    {
+        reference_id: references[0].id,
+        category: 'open',
+        label: 'Open',
+        pull_requests: [
+            {
+                external_id: 'web#1240',
+                title: 'Bind the checkout click handler after hydration',
+                url: 'https://github.com/example-org/web/pull/1240',
+                state: 'merged',
+            },
+            {
+                external_id: 'web#1251',
+                title: 'Add a Safari regression test for checkout',
+                url: 'https://github.com/example-org/web/pull/1251',
+                state: 'draft',
+            },
+        ],
+    },
+    { reference_id: references[1].id, category: 'in_progress', label: 'In review', pull_requests: [] },
+    { reference_id: references[2].id, category: 'in_progress', label: 'Changes requested', pull_requests: [] },
 ]
 
 function PanelStory({
@@ -49,6 +81,7 @@ function PanelStory({
     useStorybookMocks({
         get: {
             [`/api/projects/:team_id/conversations/tickets/${TICKET_ID}/external_references/`]: linked,
+            [`/api/projects/:team_id/conversations/tickets/${TICKET_ID}/external_references/statuses/`]: statuses,
             '/api/projects/:team_id/integrations/': {
                 count: integrations.length,
                 next: null,

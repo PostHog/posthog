@@ -439,7 +439,9 @@ export const ConversationsTicketsAttachmentsCreateBody = /* @__PURE__ */ zod.obj
 })
 
 /**
- * Create a new issue in a tracker and link it to the ticket, or link an issue that already exists.
+ * Create a new issue in a tracker and link it to the ticket, or link one that already exists.
+ *
+ * An existing GitHub pull request can be linked the same way as an issue.
  *
  * A new issue gets a link back to the ticket. Customer messages are not copied into the issue.
  */
@@ -456,6 +458,8 @@ export const conversationsTicketsExternalReferencesCreateBodyNewIssueOneTeamIdMa
 export const conversationsTicketsExternalReferencesCreateBodyNewIssueOneProjectKeyMax = 100
 
 export const conversationsTicketsExternalReferencesCreateBodyExistingIssueOneRepositoryMax = 100
+
+export const conversationsTicketsExternalReferencesCreateBodyExistingIssueOneNumberMax = 2147483647
 
 export const conversationsTicketsExternalReferencesCreateBodyExistingIssueOneIdMax = 100
 
@@ -508,7 +512,19 @@ export const ConversationsTicketsExternalReferencesCreateBody = /* @__PURE__ */ 
                 .max(conversationsTicketsExternalReferencesCreateBodyExistingIssueOneRepositoryMax)
                 .optional()
                 .describe('GitHub only: the repository name, without the owner.'),
-            number: zod.number().min(1).optional().describe('GitHub only: the issue number.'),
+            number: zod
+                .number()
+                .min(1)
+                .max(conversationsTicketsExternalReferencesCreateBodyExistingIssueOneNumberMax)
+                .optional()
+                .describe('GitHub only: the number of the issue or pull request.'),
+            resource_type: zod
+                .enum(['issue', 'pull_request'])
+                .describe('\* `issue` - Issue\n\* `pull_request` - Pull request')
+                .optional()
+                .describe(
+                    "GitHub only: 'pull_request' when the number is a pull request. Leave it out for an issue.\n\n\* `issue` - Issue\n\* `pull_request` - Pull request"
+                ),
             issue_id: zod.number().min(1).optional().describe("GitLab only: the issue's number in the project (iid)."),
             id: zod
                 .string()
@@ -523,7 +539,7 @@ export const ConversationsTicketsExternalReferencesCreateBody = /* @__PURE__ */ 
         })
         .optional()
         .describe(
-            'Link an issue that already exists, identified by these fields. Send either new_issue or existing_issue, not both.'
+            'Link an issue or a GitHub pull request that already exists, identified by these fields. Send either new_issue or existing_issue, not both.'
         ),
     title: zod
         .string()

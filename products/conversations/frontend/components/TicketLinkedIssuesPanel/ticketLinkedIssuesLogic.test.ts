@@ -3,11 +3,12 @@ import { expectLogic } from 'kea-test-utils'
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 
-import type { TicketExternalReferenceApi } from '../../generated/api.schemas'
+import type { TicketExternalReferenceApi, TicketExternalReferenceStatusApi } from '../../generated/api.schemas'
 import { ticketLinkedIssuesLogic } from './ticketLinkedIssuesLogic'
 
 const TICKET_ID = 'ticket-1'
 const REFERENCES_URL = `/api/projects/:team_id/conversations/tickets/${TICKET_ID}/external_references/`
+const STATUSES_URL = `${REFERENCES_URL}statuses/`
 
 function makeReference(id: string, externalId: string): TicketExternalReferenceApi {
     return {
@@ -23,10 +24,16 @@ function makeReference(id: string, externalId: string): TicketExternalReferenceA
 describe('ticketLinkedIssuesLogic', () => {
     let logic: ReturnType<typeof ticketLinkedIssuesLogic.build>
     const existing = makeReference('ref-1', 'web#42')
+    const existingStatus: TicketExternalReferenceStatusApi = {
+        reference_id: 'ref-1',
+        category: 'open',
+        label: 'Open',
+        pull_requests: [],
+    }
 
     beforeEach(async () => {
         useMocks({
-            get: { [REFERENCES_URL]: () => [200, [existing]] },
+            get: { [REFERENCES_URL]: () => [200, [existing]], [STATUSES_URL]: () => [200, [existingStatus]] },
             post: { [REFERENCES_URL]: () => [200, existing] },
         })
         initKeaTests()
@@ -58,5 +65,29 @@ describe('ticketLinkedIssuesLogic', () => {
         expect(logic.values.saveError).toMatchObject({ detail: 'The tracker did not create the issue.' })
         expect(logic.values.references).toEqual([existing])
         expect(logic.values.saving).toBe(false)
+    })
+
+    it('reads the statuses again after a new link, and keeps the shown ones when that read fails', async () => {
+        expect(logic.values.statusByReferenceId).toEqual({ 'ref-1': existingStatus })
+
+        const added = makeReference('ref-2', 'web#43')
+        const addedStatus: TicketExternalReferenceStatusApi = {
+            ...existingStatus,
+            reference_id: 'ref-2',
+            label: 'Closed',
+        }
+        useMocks({
+            get: { [STATUSES_URL]: () => [200, [existingStatus, addedStatus]] },
+            post: { [REFERENCES_URL]: () => [201, added] },
+        })
+        await logic.asyncActions.linkIssue({ integrationId: 1, link: { repository: 'web', number: 43 }, title: '' })
+        await expectLogic(logic).toFinishAllListeners()
+        expect(logic.values.statusByReferenceId).toEqual({ 'ref-1': existingStatus, 'ref-2': addedStatus })
+
+        useMocks({ get: { [STATUSES_URL]: () => [500, { detail: 'The tracker is down.' }] } })
+        logic.actions.loadStatuses()
+        await expectLogic(logic).toFinishAllListeners()
+        expect(logic.values.statusByReferenceId).toEqual({ 'ref-1': existingStatus, 'ref-2': addedStatus })
+        expect(logic.values.references).toEqual([existing, added])
     })
 })
