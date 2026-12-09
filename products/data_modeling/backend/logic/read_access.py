@@ -248,7 +248,7 @@ def _join_probe_sql(source_table_name: str, field_name: str, joining_table_key: 
         raise exceptions.ValidationError(f"Join key {joining_table_key} must be a table field")
     return ast.SelectQuery(
         select=[ast.Field(chain=[JOIN_PROBE_SOURCE_ALIAS, field_name, *joined_field])],
-        select_from=ast.JoinExpr(table=parse_expr(source_table_name), alias=JOIN_PROBE_SOURCE_ALIAS),
+        select_from=ast.JoinExpr(table=ast.Field(chain=[*source_table_name.split(".")]), alias=JOIN_PROBE_SOURCE_ALIAS),
     ).to_hogql()
 
 
