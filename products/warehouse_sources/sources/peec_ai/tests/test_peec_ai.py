@@ -1,6 +1,8 @@
+from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
+import time_machine
 
 import requests
 
@@ -8,6 +10,15 @@ from products.warehouse_sources.sources.peec_ai._config import PeecAISourceConfi
 from products.warehouse_sources.sources.peec_ai.peec_ai import PeecAIResumeConfig, validate_credentials
 from products.warehouse_sources.sources.peec_ai.source import PeecAISource
 from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, SourceDriver, always, scripted_network
+
+NOW = datetime(2026, 10, 13, 12, tzinfo=UTC)
+TODAY = NOW.date()
+
+
+@pytest.fixture(autouse=True)
+def pinned_clock() -> Iterator[None]:
+    with time_machine.travel(NOW, tick=False):
+        yield
 
 
 @pytest.fixture
@@ -94,7 +105,6 @@ def test_actions_paginate_through_post_body(driver: SourceDriver) -> None:
         }
 
 
-TODAY = datetime.now(UTC).date()
 REPORT_BODY = {"dimensions": ["date", "model_channel_id"]}
 
 
