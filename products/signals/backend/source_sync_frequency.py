@@ -24,9 +24,11 @@ from uuid import UUID
 import structlog
 
 from posthog.exceptions_capture import capture_exception
-from posthog.models import Team, User
+from posthog.models import OrganizationMembership, Team
 
-from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.signals.backend.contracts import (
     SOURCE_SYNC_FREQUENCIES,
     SYNC_FREQUENCY_AUTHORIZED_BY_KEY,
@@ -125,13 +127,14 @@ def _authorizer_may_edit(team_id: int, schema_id: UUID, user_id: object) -> bool
     # No one to act for: the value came from a caller without warehouse access, or from a project secret key.
     if not isinstance(user_id, int) or isinstance(user_id, bool):
         return False
-    user = User.objects.filter(id=user_id, is_active=True).first()
-    if user is None:
+    team_organization = Team.objects.filter(id=team_id).values("organization_id")
+    if not OrganizationMembership.objects.filter(
+        user_id=user_id, user__is_active=True, organization_id__in=team_organization
+    ).exists():
         return False
-    team = Team.objects.select_related("organization").get(id=team_id)
-    if not team.organization.members.filter(pk=user.pk).exists():
+    subject = Subject(user_id=user_id)
+    if not authorization.check(
+        resource=Resource(type=ResourceType.PROJECT, id=str(team_id)), action=Action.VIEW, subject=subject
+    ):
         return False
-    access = UserAccessControl(user=user, team=team)
-    if not access.has_project_access:
-        return False
-    return schema_id in warehouse_api.editable_schema_ids(team_id, [schema_id], access)
+    return schema_id in warehouse_api.editable_schema_ids(team_id, [schema_id], subject)

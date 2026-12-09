@@ -107,6 +107,7 @@ __all__ = [
     "list_schemas_for_source",
     "list_syncing_schemas",
     "editable_schema_ids",
+    "may_edit_sources",
     "github_repositories_syncing",
     "list_imported_schema_snapshots",
     "source_locations_for_tables",
@@ -477,32 +478,62 @@ def list_syncing_schemas(team_id: int, source_types: Collection[str]) -> list[co
     return [_to_schema(s) for s in qs]
 
 
-def editable_schema_ids(
-    team_id: int, schema_ids: Collection[UUID], user_access_control: "UserAccessControl"
-) -> frozenset[UUID]:
-    """The ids among ``schema_ids`` whose sync settings this caller may change.
+def editable_schema_ids(team_id: int, schema_ids: Collection[UUID], subject: Subject | None = None) -> frozenset[UUID]:
+    """The ids among ``schema_ids`` whose sync settings ``subject`` may change, checked through the authorization SDK.
 
-    Mirrors the schema API: editor on sources, or on one specific source, then editor on each table,
-    which resolves through its warehouse table, then its source.
+    Mirrors the schema API: editor on the table's source, and editor on its warehouse table, which falls back
+    to the source. A schema with no table yet needs the source only. ``subject=None`` is the request's user.
     """
-    from products.access_control.backend.facade.user_access_control import (  # noqa: PLC0415
-        access_level_satisfied_for_resource,
+    rows = list(
+        _ExternalDataSchema.objects.filter(team_id=team_id, id__in=schema_ids).values_list(
+            "id", "source_id", "source__created_by_id", "table_id", "table__created_by_id"
+        )
     )
-
-    if not (
-        user_access_control.check_access_level_for_resource("external_data_source", "editor")
-        or user_access_control.has_any_specific_access_for_resource("external_data_source", "editor")
-    ):
-        return frozenset()
-    schemas = list(
-        _ExternalDataSchema.objects.select_related("table", "source").filter(team_id=team_id, id__in=schema_ids)
-    )
+    requests: list[CheckRequest] = []
+    for _schema_id, source_id, source_created_by_id, table_id, table_created_by_id in rows:
+        requests.append(
+            CheckRequest(
+                resource=Resource(
+                    type=ResourceType.EXTERNAL_DATA_SOURCE,
+                    id=str(source_id),
+                    project_id=team_id,
+                    created_by_id=source_created_by_id,
+                ),
+                action=Action.EDIT,
+                subject=subject,
+            )
+        )
+        if table_id is not None:
+            requests.append(
+                CheckRequest(
+                    resource=Resource(
+                        type=ResourceType.WAREHOUSE_TABLE,
+                        id=str(table_id),
+                        project_id=team_id,
+                        created_by_id=table_created_by_id,
+                        parent=Parent(type=ResourceType.EXTERNAL_DATA_SOURCE, id=str(source_id)),
+                    ),
+                    action=Action.EDIT,
+                    subject=subject,
+                )
+            )
+    allowed = iter(authorization.check(requests)) if requests else iter(())
     editable: set[UUID] = set()
-    for schema in schemas:
-        level = user_access_control.get_user_access_level(schema.table or schema.source)
-        if level is not None and access_level_satisfied_for_resource("warehouse_table", level, "editor"):
-            editable.add(schema.id)
+    for schema_id, _source_id, _source_created_by_id, table_id, _table_created_by_id in rows:
+        source_ok = next(allowed)
+        table_ok = next(allowed) if table_id is not None else True
+        if source_ok and table_ok:
+            editable.add(schema_id)
     return frozenset(editable)
+
+
+def may_edit_sources(team_id: int, subject: Subject | None = None) -> bool:
+    """Whether ``subject`` has editor access to data warehouse sources in the project, checked through the SDK."""
+    return authorization.check(
+        resource=Resource(type=ResourceType.EXTERNAL_DATA_SOURCE, project_id=team_id),
+        action=Action.EDIT,
+        subject=subject,
+    )
 
 
 def github_repositories_syncing(team_id: int, endpoint: str) -> frozenset[str]:

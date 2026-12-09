@@ -1,14 +1,17 @@
 from datetime import timedelta
 
 from posthog.test.base import BaseTest
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 from parameterized import parameterized
 
+from products.authorization.backend.facade.contracts import Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.warehouse_sources.backend.facade.api import editable_schema_ids
 from products.warehouse_sources.backend.logic.sync_frequency import set_schema_sync_frequency
 from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
 from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
+from products.warehouse_sources.backend.models.table import DataWarehouseTable
 
 TEMPORAL = "products.data_warehouse.backend.facade.api"
 SETTER = "products.warehouse_sources.backend.logic.sync_frequency"
@@ -141,24 +144,38 @@ class TestSetSchemaSyncFrequency(BaseTest):
 class TestEditableSchemaIds(BaseTest):
     @parameterized.expand(
         [
-            ("editor_on_sources", True, False, True),
-            ("editor_on_one_specific_source", False, True, True),
+            ("editor_on_the_source_and_the_table", True, True, True),
             # Editor on the tables but only a viewer of sources: the schema API refuses this member.
-            ("viewer_of_sources", False, False, False),
+            ("viewer_of_the_source", False, True, False),
+            ("viewer_of_the_table", True, False, False),
         ]
     )
-    def test_needs_editor_access_to_sources_as_well_as_the_table(
-        self, _name, resource_editor, specific_editor, expected_editable
+    def test_needs_editor_access_to_the_source_and_the_table(
+        self, _name, source_editor, table_editor, expected_editable
     ) -> None:
         source = ExternalDataSource.objects.create(
             team=self.team, source_type="Linear", status="Running", prefix="linear_"
         )
-        schema = ExternalDataSchema.objects.create(team=self.team, source=source, name="issues", should_sync=True)
-        access = MagicMock()
-        access.check_access_level_for_resource.return_value = resource_editor
-        access.has_any_specific_access_for_resource.return_value = specific_editor
-        access.get_user_access_level.return_value = "editor"
+        table = DataWarehouseTable.objects.create(
+            team=self.team, name="linear_issues", format="Parquet", url_pattern="s3://bucket/linear_issues"
+        )
+        schema = ExternalDataSchema.objects.create(
+            team=self.team, source=source, table=table, name="issues", should_sync=True
+        )
+        allowed = {ResourceType.EXTERNAL_DATA_SOURCE: source_editor, ResourceType.WAREHOUSE_TABLE: table_editor}
 
-        editable = editable_schema_ids(self.team.id, [schema.id], access)
+        with patch(
+            "products.authorization.backend.facade.api.check",
+            side_effect=lambda requests: [
+                request.action == Action.EDIT and allowed[request.resource.type] for request in requests
+            ],
+        ) as check:
+            editable = editable_schema_ids(self.team.id, [schema.id], Subject(user_id=self.user.id))
 
         assert editable == ({schema.id} if expected_editable else frozenset())
+        table_request = next(
+            request for request in check.call_args.args[0] if request.resource.type == ResourceType.WAREHOUSE_TABLE
+        )
+        # The table falls back to its source's rules, as in the schema API.
+        assert table_request.resource.parent.id == str(source.id)
+        assert {request.subject for request in check.call_args.args[0]} == {Subject(user_id=self.user.id)}

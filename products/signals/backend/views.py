@@ -85,6 +85,7 @@ from posthog.permissions import (
     get_authenticator_scoped_team_ids,
     get_authenticator_scopes,
     is_service_auth,
+    request_subject,
     scopes_caller_lacks,
 )
 from posthog.rate_limit import ClickHouseBurstRateThrottle, ClickHouseSustainedRateThrottle
@@ -1064,7 +1065,7 @@ class SignalSourceConfigViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         if is_service_auth(self.request):
             return
         if not tables:
-            if not self.user_access_control.check_access_level_for_resource("external_data_source", "editor"):
+            if not warehouse_api.may_edit_sources(self.team_id, request_subject(self.request)):
                 raise exceptions.PermissionDenied(
                     "You need editor access to data warehouse sources to change how often this source syncs."
                 )
@@ -1078,10 +1079,7 @@ class SignalSourceConfigViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
     def _may_edit_warehouse_sources(self) -> bool:
         if scopes_caller_lacks(self.request, ["external_data_source:write"]) or is_service_auth(self.request):
             return False
-        access = self.user_access_control
-        return access.check_access_level_for_resource(
-            "external_data_source", "editor"
-        ) or access.has_any_specific_access_for_resource("external_data_source", "editor")
+        return warehouse_api.may_edit_sources(self.team_id, request_subject(self.request))
 
     def _authorizing_user_id(self) -> int | None:
         # A project secret key acts for no person, so a table's first import has no one to act for.
@@ -1093,7 +1091,7 @@ class SignalSourceConfigViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         # Service credentials are gated by scope and project membership, like the schema API.
         if is_service_auth(self.request):
             return frozenset(schema_ids)
-        return warehouse_api.editable_schema_ids(self.team_id, schema_ids, self.user_access_control)
+        return warehouse_api.editable_schema_ids(self.team_id, schema_ids, request_subject(self.request))
 
     # Maps source_product to ExternalDataSourceType value for data import sources
     _DATA_IMPORT_SOURCE_TYPE_MAP: dict[str, str] = {
