@@ -1275,6 +1275,7 @@ class PendingBatch:
             "external_destination_ids": self.metadata.get("external_destination_ids"),
             "replace_scope": self.metadata.get("replace_scope"),
             "continued_job_ids": self.metadata.get("continued_job_ids"),
+            "projections": self.metadata.get("projections"),
         }
 
 

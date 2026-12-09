@@ -44,7 +44,11 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.table_handles import (
     GROUP_TABLE_HANDLES,
 )
-from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import ExportSignalMessage
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import (
+    IDENTITY_PROJECTION,
+    SCD2_PROJECTION,
+    ExportSignalMessage,
+)
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.postgres_queue import (
     consumer as consumer_module,
 )
@@ -2372,13 +2376,22 @@ class TestFailRun:
 
         mock_fail_run.assert_called_once()  # queue batches still marked failed
 
+    @pytest.mark.parametrize(
+        "metadata",
+        [
+            {},
+            # The loader refuses this value, and the failed run still has scratch tables to drop.
+            {"projections": {IDENTITY_PROJECTION: False}},
+        ],
+        ids=["plain", "malformed_projections"],
+    )
     @pytest.mark.asyncio
-    async def test_aborting_destinations_gets_a_parsed_export_signal(self):
+    async def test_aborting_destinations_gets_a_parsed_export_signal(self, metadata: dict[str, Any]):
         # `to_export_signal()` returns a dict. Handing that straight to the abort path made every
         # field access raise, so a destination that failed reported an AttributeError instead of
         # the real error, and its scratch tables were never dropped.
         consumer = _make_consumer()
-        batch = _make_batch(destination_ids=["11111111-1111-1111-1111-111111111111"])
+        batch = _make_batch(destination_ids=["11111111-1111-1111-1111-111111111111"], metadata=metadata)
         seen: list[Any] = []
 
         with (
@@ -5175,8 +5188,21 @@ class TestCoalesceGroup:
             # Queued before the producer recorded the subset, so every id counts as external.
             {"destination_ids": ["dest-1"]},
             {"latest_attempt": 1},
+            {"metadata": {"projections": [IDENTITY_PROJECTION, SCD2_PROJECTION]}},
+            # A malformed value loads alone, so only its own batch fails when it is decoded.
+            {"metadata": {"projections": []}},
+            {"metadata": {"projections": {IDENTITY_PROJECTION: False}}},
         ],
-        ids=["cdc", "scd2_companion", "external_destinations", "unknown_subset", "redelivery"],
+        ids=[
+            "cdc",
+            "scd2_companion",
+            "external_destinations",
+            "unknown_subset",
+            "redelivery",
+            "history_projection",
+            "empty_projections",
+            "non_list_projections",
+        ],
     )
     def test_batches_the_sink_loads_one_at_a_time(self, overrides: dict[str, Any]):
         batches = [
