@@ -295,6 +295,49 @@ class TestHogFlowScheduleAPI(APIBaseTest):
         schedules = HogFlowSchedule.objects.filter(hog_flow_id=workflow["id"])
         assert schedules.count() == 2
 
+    @parameterized.expand(
+        [
+            ("draft_swaps_to_the_new_schedule", "draft", True, "new", 200, ["FREQ=DAILY;INTERVAL=1"]),
+            ("draft_clears_every_schedule", "draft", True, None, 200, []),
+            ("draft_keeps_the_same_schedule", "draft", True, "same", 200, [SCHEDULE_DATA["rrule"]]),
+            (
+                "draft_only_is_refused_once_live",
+                "active",
+                True,
+                "new",
+                409,
+                [SCHEDULE_DATA["rrule"], "FREQ=MONTHLY;INTERVAL=1"],
+            ),
+            ("unconditional_swaps_a_live_workflow", "active", False, "new", 200, ["FREQ=DAILY;INTERVAL=1"]),
+        ]
+    )
+    def test_replace_schedules(self, _name, workflow_status, require_draft, schedule, expected_status, expected_rrules):
+        workflow = self._create_batch_workflow(workflow_status=workflow_status)
+        first = self.client.post(self._schedules_url(workflow["id"]), SCHEDULE_DATA, format="json").json()
+        if schedule != "same":
+            self.client.post(
+                self._schedules_url(workflow["id"]),
+                {**SCHEDULE_DATA, "rrule": "FREQ=MONTHLY;INTERVAL=1"},
+                format="json",
+            )
+        body = {
+            "new": {**SCHEDULE_DATA, "rrule": "FREQ=DAILY;INTERVAL=1"},
+            "same": SCHEDULE_DATA,
+            None: None,
+        }[schedule]
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/hog_flows/{workflow['id']}/replace_schedules/",
+            {"schedule": body, "require_draft": require_draft},
+            format="json",
+        )
+
+        assert response.status_code == expected_status, response.json()
+        stored = HogFlowSchedule.objects.filter(hog_flow_id=workflow["id"]).order_by("created_at", "id")
+        assert [row.rrule for row in stored] == expected_rrules
+        if schedule == "same":
+            assert [row["id"] for row in response.json()] == [first["id"]]
+
     def test_rejects_invalid_rrule(self):
         workflow = self._create_batch_workflow()
         response = self.client.post(self._schedules_url(workflow["id"]), {**SCHEDULE_DATA, "rrule": "INVALID"})

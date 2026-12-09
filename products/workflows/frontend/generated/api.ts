@@ -37,6 +37,7 @@ import type {
     HogFlowOptimizationApi,
     HogFlowPublishRequestApi,
     HogFlowPublishResponseApi,
+    HogFlowReplaceSchedulesApi,
     HogFlowRevisionApi,
     HogFlowRevisionRestoreRequestApi,
     HogFlowRunRequestApi,
@@ -1086,6 +1087,30 @@ export const hogFlowsPublishCreate = async (
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
         body: JSON.stringify(hogFlowPublishRequestApi),
+    })
+}
+
+export const getHogFlowsReplaceSchedulesCreateUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/hog_flows/${id}/replace_schedules/`
+}
+
+/**
+ * Replace every schedule of the workflow with the given one, or with none, in one step.
+ *
+ * Separate deletes and creates can interleave with a launch from another tab or client and leave
+ * the workflow with two schedules or none. This takes the same lock as a workflow update instead.
+ */
+export const hogFlowsReplaceSchedulesCreate = async (
+    projectId: string,
+    id: string,
+    hogFlowReplaceSchedulesApi: NonReadonly<HogFlowReplaceSchedulesApi>,
+    options?: RequestInit
+): Promise<HogFlowScheduleApi[]> => {
+    return apiMutator<HogFlowScheduleApi[]>(getHogFlowsReplaceSchedulesCreateUrl(projectId, id), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(hogFlowReplaceSchedulesApi),
     })
 }
 

@@ -1,5 +1,5 @@
 import json
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 from datetime import datetime, timedelta
 from typing import Any, NoReturn
 from uuid import UUID
@@ -21,6 +21,8 @@ from posthog.plugins.plugin_server_api import (
 from products.workflows.backend.facade.contracts import (
     BroadcastLocked,
     ProcessedSchedules,
+    ReplacedSchedules,
+    WorkflowNotDraft,
     WorkflowSchedule,
     WorkflowScheduleNotFound,
 )
@@ -140,6 +142,59 @@ def update_schedule(
 
 def delete_schedule(*, team_id: int, hog_flow_id: UUID, schedule_id: UUID) -> None:
     _get_schedule_row(team_id, hog_flow_id, schedule_id).delete()
+
+
+def _matches(schedule: HogFlowSchedule, values: Mapping[str, Any]) -> bool:
+    return (
+        schedule.rrule == values["rrule"]
+        and schedule.starts_at == values["starts_at"]
+        and schedule.timezone == values.get("timezone", "UTC")
+        and schedule.variables == values.get("variables", {})
+    )
+
+
+def replace_schedules(
+    *,
+    team_id: int,
+    hog_flow_id: UUID,
+    fields: Mapping[str, Any] | None,
+    require_draft: bool,
+    check_create: Callable[[], None] | None = None,
+) -> ReplacedSchedules:
+    """Leaves the workflow with exactly the given schedule, or none.
+
+    Takes the same row lock as a workflow update, so a draft-only replace and a launch never interleave.
+    Raises WorkflowNotDraft when require_draft is set and the workflow is not a draft, and BroadcastLocked
+    for a schedule on a broadcast that already sent. check_create runs under the lock before a schedule is created.
+    """
+    values = (
+        None if fields is None else {key: value for key, value in fields.items() if key in WRITABLE_SCHEDULE_FIELDS}
+    )
+    with transaction.atomic():
+        flow = HogFlow.objects.select_for_update().get(pk=hog_flow_id, team_id=team_id)
+        if require_draft and flow.status != HogFlow.State.DRAFT:
+            raise WorkflowNotDraft()
+        if values is not None and broadcast_is_locked(flow):
+            raise BroadcastLocked()
+        if values is not None and check_create is not None:
+            check_create()
+        existing = list(
+            HogFlowSchedule.objects.filter(hog_flow_id=hog_flow_id, team_id=team_id).order_by("created_at", "id")
+        )
+        if values is not None and len(existing) == 1 and _matches(existing[0], values):
+            return ReplacedSchedules(removed=[], created=None, schedules=[_to_schedule(existing[0])])
+        HogFlowSchedule.objects.filter(team_id=team_id, id__in=[schedule.id for schedule in existing]).delete()
+        created = (
+            None
+            if values is None
+            else HogFlowSchedule.objects.create(team_id=team_id, hog_flow_id=hog_flow_id, **values)
+        )
+    created_schedule = None if created is None else _to_schedule(created)
+    return ReplacedSchedules(
+        removed=[_to_schedule(schedule) for schedule in existing],
+        created=created_schedule,
+        schedules=[] if created_schedule is None else [created_schedule],
+    )
 
 
 def _advance_next_run(schedule: HogFlowSchedule, after: datetime | None = None) -> list[datetime]:

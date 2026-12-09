@@ -38,8 +38,7 @@ import {
     hogFlowsCreate,
     hogFlowsPartialUpdate,
     hogFlowsRetrieve,
-    hogFlowsSchedulesCreate,
-    hogFlowsSchedulesDestroy,
+    hogFlowsReplaceSchedulesCreate,
     hogFlowsUserBlastRadiusCreate,
 } from 'products/workflows/frontend/generated/api'
 import type {
@@ -142,8 +141,8 @@ import {
 export type BroadcastWizardStep = 'recipients' | 'goal' | 'content' | 'schedule' | 'review'
 
 const DEFAULT_BROADCAST_NAME = 'New broadcast'
-const EMAIL_AUTOSAVE_RETRIES = 3
-const EMAIL_AUTOSAVE_RETRY_MS = 2000
+const AUTOSAVE_RETRIES = 3
+const AUTOSAVE_RETRY_MS = 2000
 
 export const BROADCAST_WIZARD_STEPS: BroadcastWizardStep[] = ['recipients', 'goal', 'content', 'schedule', 'review']
 
@@ -523,6 +522,9 @@ export interface broadcastWizardLogicActions {
         value: true
     }
     archiveBroadcast: () => {
+        value: true
+    }
+    autosaveSchedule: () => {
         value: true
     }
     brandApplied: (content: Pick<BroadcastEmailValue, 'design' | 'html'>) => {
@@ -1029,6 +1031,7 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
         setRecurringStartsAtFromPicker: (pickerDate: string | null) => ({ pickerDate }),
         setScheduleTimezone: (timezone: string, previousTimezone?: string) => ({ timezone, previousTimezone }),
         setRecurringRepeating: (repeating: boolean) => ({ repeating }),
+        autosaveSchedule: true,
         hydrateFromBroadcast: (broadcast: HogFlowApi) => ({ broadcast }),
         saveBroadcastFinished: (broadcast: HogFlowApi | null) => ({ broadcast }),
         ensureDraft: true,
@@ -2326,12 +2329,12 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
                     cache.autosaveConflict = true
                     actions.applyExternalEdit(error.latest, values.broadcast)
                     lemonToast.info(EDITED_ELSEWHERE_MESSAGE)
-                } else if ((cache.emailAutosaveRetries ?? 0) < EMAIL_AUTOSAVE_RETRIES) {
+                } else if ((cache.emailAutosaveRetries ?? 0) < AUTOSAVE_RETRIES) {
                     // The edit stays pending, which keeps a new draft on /broadcasts/new until it saves, so retry
                     // a failed save rather than wait for Continue. Continue saves it and reports a lasting failure.
                     cache.emailAutosaveRetries = (cache.emailAutosaveRetries ?? 0) + 1
                     actions.replayDeferredEdit()
-                    await breakpoint(EMAIL_AUTOSAVE_RETRY_MS)
+                    await breakpoint(AUTOSAVE_RETRY_MS)
                     actions.setEmail(values.email)
                     return
                 }
@@ -2596,21 +2599,21 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
                         saves.run(() =>
                             patchWithoutClobbering(projectId, toActivate, { status: 'active' }, saved.updated_at)
                         )
-                    // An old schedule would fire alongside the new one, and a paused one can't be resumed, so
-                    // launch replaces them. The flow stays a draft until the swap is done, and the scheduler
-                    // skips drafts, so a failure part way never leaves two live schedules or none.
-                    const oldScheduleIds = (values.broadcast?.schedules ?? []).map((existing) => existing.id)
                     // Stop before touching schedules if the assistant saved meanwhile. Otherwise the guarded
-                    // activation below would 409 after the old schedule is already gone.
+                    // activation below would 409 after the schedule was already replaced.
                     const current = await hogFlowsRetrieve(projectId, toActivate)
                     if (current.updated_at !== saved.updated_at) {
                         throw new EditedElsewhereError(current)
                     }
+                    // An old schedule would fire alongside the new one, and a paused one can't be resumed, so launch
+                    // replaces them. The draft-only replace stops a launch that lost to another tab's.
+                    const schedule = values.scheduleMode === 'now' ? null : wizardSchedule(values)
+                    await replaceSchedules(projectId, broadcastId, schedule, true)
+                    activated = await activate()
+                    // Another tab's autosave can replace the schedule before the activation lands. The server
+                    // refuses autosaves once the broadcast is live, so this replace is the last one.
+                    await replaceSchedules(projectId, broadcastId, schedule, false)
                     if (values.scheduleMode === 'now') {
-                        for (const id of oldScheduleIds) {
-                            await hogFlowsSchedulesDestroy(projectId, broadcastId, id)
-                        }
-                        activated = await activate()
                         const batchJob = await hogFlowsBatchJobsCreate(projectId, broadcastId, {
                             hog_flow: broadcastId,
                             variables: {},
@@ -2622,11 +2625,6 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
                                 : 'Broadcast is sending'
                         )
                     } else {
-                        await hogFlowsSchedulesCreate(projectId, broadcastId, wizardSchedule(values) as any)
-                        for (const id of oldScheduleIds) {
-                            await hogFlowsSchedulesDestroy(projectId, broadcastId, id)
-                        }
-                        activated = await activate()
                         lemonToast.success('Broadcast scheduled')
                     }
                 } catch (error: any) {
@@ -2890,6 +2888,55 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
     })),
 
     listeners(({ actions, values, cache }) => ({
+        setScheduleMode: () => actions.autosaveSchedule(),
+        setSendAt: () => actions.autosaveSchedule(),
+        setScheduleState: () => actions.autosaveSchedule(),
+        setRecurringStartsAt: () => actions.autosaveSchedule(),
+        setRecurringRepeating: () => actions.autosaveSchedule(),
+        setScheduleTimezone: () => actions.autosaveSchedule(),
+        autosaveSchedule: async (_, breakpoint) => {
+            // Read before the wait, so moving to another step within it still saves the pick.
+            const pickedOnScheduleStep = values.currentStep === 'schedule'
+            await breakpoint(1000)
+            // Switching to Send now deletes the saved schedule, so that waits for Continue.
+            if (
+                !pickedOnScheduleStep ||
+                values.scheduleMode === 'now' ||
+                values.launching ||
+                values.broadcast?.status !== 'draft' ||
+                !values.currentProjectId ||
+                cache.handedOffToWorkflowEditor
+            ) {
+                return
+            }
+            const projectId = String(values.currentProjectId)
+            try {
+                // Queued, so a launch or Continue never runs between this tab's own schedule writes.
+                await getSaveQueue(cache, values).run(async () => {
+                    if (values.launching || values.scheduleMode === 'now') {
+                        return
+                    }
+                    actions.draftAutosaved(await saveDraftSchedule(projectId, values.broadcast!, values))
+                })
+                cache.scheduleAutosaveRetries = 0
+            } catch (error: any) {
+                // A broadcast launched in another tab refuses the save, and Continue reports that.
+                if (!(error instanceof EditedElsewhereError)) {
+                    if ((cache.scheduleAutosaveRetries ?? 0) < AUTOSAVE_RETRIES) {
+                        cache.scheduleAutosaveRetries = (cache.scheduleAutosaveRetries ?? 0) + 1
+                        actions.replayDeferredEdit()
+                        await breakpoint(AUTOSAVE_RETRY_MS)
+                        actions.autosaveSchedule()
+                        return
+                    }
+                    cache.scheduleAutosaveRetries = 0
+                    lemonToast.error(
+                        `Couldn't save the send time: ${error?.detail || error?.message || 'unknown error'}`
+                    )
+                }
+            }
+            actions.replayDeferredEdit()
+        },
         // Registered after the listener that applies the draft, so the landing sees the drafted email.
         loadAiEmailDraftSuccess: () => {
             if (cache.landingAwaitsAiDraft) {
@@ -3043,6 +3090,29 @@ async function saveDraftAndSchedule(
 }
 
 /**
+ * Leaves the broadcast with exactly this schedule, or none, in one server step. With requireDraft the server refuses
+ * a broadcast that went live meanwhile, which surfaces as an edit made elsewhere.
+ */
+async function replaceSchedules(
+    projectId: string,
+    broadcastId: string,
+    schedule: ReturnType<typeof wizardSchedule> | null,
+    requireDraft: boolean
+): Promise<HogFlowApi['schedules']> {
+    try {
+        return await hogFlowsReplaceSchedulesCreate(projectId, broadcastId, {
+            schedule: schedule as any,
+            require_draft: requireDraft,
+        })
+    } catch (error: any) {
+        if (requireDraft && error?.status === 409) {
+            throw new EditedElsewhereError(await hogFlowsRetrieve(projectId, broadcastId))
+        }
+        throw error
+    }
+}
+
+/**
  * Stores the timing picked in the wizard on the draft, so the workflow editor and a reload open with it.
  * The scheduler skips drafts. Returns the draft with the schedules it now has.
  */
@@ -3054,22 +3124,10 @@ async function saveDraftSchedule(
     if (values.stepValidationErrors.schedule.length > 0) {
         return broadcast
     }
-    const existing = broadcast.schedules ?? []
+    // Another tab can change the schedule without this tab seeing it, so always send it. The server keeps an
+    // identical schedule as it is.
     const wanted = values.scheduleMode === 'now' ? null : wizardSchedule(values)
-    const unchanged = wanted
-        ? existing.length === 1 &&
-          existing[0].rrule === wanted.rrule &&
-          dayjs(existing[0].starts_at).isSame(dayjs(wanted.starts_at)) &&
-          existing[0].timezone === wanted.timezone
-        : existing.length === 0
-    if (unchanged) {
-        return broadcast
-    }
-    const created = wanted ? await hogFlowsSchedulesCreate(projectId, broadcast.id, wanted as any) : null
-    for (const schedule of existing) {
-        await hogFlowsSchedulesDestroy(projectId, broadcast.id, schedule.id)
-    }
-    return { ...broadcast, schedules: created ? [created] : [] }
+    return { ...broadcast, schedules: await replaceSchedules(projectId, broadcast.id, wanted, true) }
 }
 
 function seedTeamUtmDefaults(

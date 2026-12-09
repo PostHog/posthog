@@ -98,6 +98,10 @@ describe('broadcastWizardLogic', () => {
     let holdPatch: Promise<void> | null
     let onPatchStarted: (() => void) | null
     let failPatches: number
+    let failReplaces: number
+    // What the fake replace_schedules endpoint received. It refuses a draft-only replace once the broadcast is live,
+    // as the server does under the flow's row lock.
+    let replacedSchedules: { schedule: Record<string, any> | null; require_draft: boolean }[]
 
     beforeEach(() => {
         patchedSubjects = []
@@ -107,6 +111,9 @@ describe('broadcastWizardLogic', () => {
         holdPatch = null
         onPatchStarted = null
         failPatches = 0
+        failReplaces = 0
+        replacedSchedules = []
+        latest = savedBroadcast({ name: '', subject: '', updatedAt: '2026-09-24T10:00:00Z' })
         const created = new Promise<void>((resolve) => {
             releaseCreate = resolve
         })
@@ -119,6 +126,22 @@ describe('broadcastWizardLogic', () => {
                 },
             },
             post: {
+                '/api/projects/:team_id/hog_flows/:id/replace_schedules/': async ({ request }) => {
+                    const body = (await request.json()) as (typeof replacedSchedules)[number]
+                    if (failReplaces > 0) {
+                        failReplaces--
+                        return [503, { detail: 'Service unavailable' }]
+                    }
+                    if (body.require_draft && latest.status !== 'draft') {
+                        return [409, { detail: 'This workflow is no longer a draft.' }]
+                    }
+                    replacedSchedules.push(body)
+                    const schedules = body.schedule
+                        ? [{ id: `schedule-${replacedSchedules.length}`, ...body.schedule }]
+                        : []
+                    latest = { ...latest, schedules: schedules as any }
+                    return [200, schedules]
+                },
                 '/api/projects/:team_id/hog_flows/user_blast_radius/': () => [200, { affected: 0, total: 0 }],
                 '/api/projects/:team_id/hog_flows/new/invocations/': () => [
                     200,
@@ -680,14 +703,14 @@ describe('broadcastWizardLogic', () => {
                 },
             },
             post: {
-                '/api/projects/:team_id/hog_flows/:id/schedules/': async ({ request }) => {
+                '/api/projects/:team_id/hog_flows/:id/replace_schedules/': async ({ request }) => {
                     if (failSchedules > 0) {
                         failSchedules -= 1
                         return [500, { detail: 'Simulated outage' }]
                     }
-                    const body = (await request.json()) as Record<string, any>
-                    createdSchedules.push(body)
-                    return [201, { id: 'schedule-1', ...body }]
+                    const { schedule } = (await request.json()) as Record<string, any>
+                    createdSchedules.push(schedule)
+                    return [200, [{ id: 'schedule-1', ...schedule }]]
                 },
             },
         })
@@ -866,16 +889,6 @@ describe('broadcastWizardLogic', () => {
             path: '/broadcasts/broadcast-1',
         },
     ])('creates the draft and stores its send time when $firstSave before any other save', async (testCase) => {
-        const createdSchedules: Record<string, any>[] = []
-        useMocks({
-            post: {
-                '/api/projects/:team_id/hog_flows/:id/schedules/': async ({ request }) => {
-                    const body = (await request.json()) as Record<string, any>
-                    createdSchedules.push(body)
-                    return [201, { id: 'schedule-1', ...body }]
-                },
-            },
-        })
         const sendAt = dayjs().add(1, 'day').startOf('minute').toISOString()
         router.actions.push('/broadcasts/new')
         logic.actions.setScheduleMode('later')
@@ -885,8 +898,41 @@ describe('broadcastWizardLogic', () => {
 
         await expectLogic(logic, testCase.save).toDispatchActions(['saveBroadcastFinished']).toFinishAllListeners()
 
-        expect(createdSchedules).toEqual([expect.objectContaining({ starts_at: sendAt, rrule: expect.any(String) })])
+        expect(replacedSchedules).toEqual([
+            {
+                schedule: expect.objectContaining({ starts_at: sendAt, rrule: expect.any(String) }),
+                require_draft: true,
+            },
+        ])
         expect(router.values.location.pathname).toContain(testCase.path)
+    })
+
+    it.each([
+        { outcome: 'saves it', launchedElsewhere: false, failures: 0, saved: 1 },
+        { outcome: 'saves it on a retry after a failed save', launchedElsewhere: false, failures: 1, saved: 1 },
+        {
+            outcome: 'is refused once another tab launched the broadcast',
+            launchedElsewhere: true,
+            failures: 0,
+            saved: 0,
+        },
+    ])('on a send time picked on the schedule step, $outcome', async ({ launchedElsewhere, failures, saved }) => {
+        router.actions.push('/broadcasts/new')
+        logic.actions.setStep('content')
+        releaseCreate()
+        await expectLogic(logic).toDispatchActions(['draftAutosaved'])
+        latest = { ...logic.values.broadcast!, status: launchedElsewhere ? 'active' : 'draft' }
+        logic.actions.setStep('schedule')
+        const sendAt = dayjs().add(1, 'day').startOf('minute').toISOString()
+        logic.actions.setScheduleMode('later')
+        await expectLogic(logic).toFinishAllListeners()
+        failReplaces = failures
+
+        logic.actions.setSendAt(sendAt)
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(replacedSchedules.filter(({ schedule }) => schedule?.starts_at === sendAt)).toHaveLength(saved)
+        expect(logic.values.broadcast?.schedules).toHaveLength(saved)
     })
 
     it('keeps an email edit made while Continue is saving and moves to the draft URL after it saves', async () => {
@@ -1048,6 +1094,76 @@ describe('broadcastWizardLogic', () => {
         if (leaves) {
             logic.mount()
         }
+    })
+
+    it.each([
+        {
+            outcome: 'sends now with no schedule left after another tab saved one during the activation',
+            scheduleMode: 'now' as const,
+            remaining: [],
+        },
+        {
+            outcome: 'keeps its own send time after another tab replaced it during the activation',
+            scheduleMode: 'later' as const,
+            remaining: ['launch'],
+        },
+        {
+            outcome: 'leaves the schedule alone when another tab launched first',
+            scheduleMode: 'later' as const,
+            otherTabLaunchedFirst: true,
+            remaining: ['other-tab'],
+        },
+        {
+            outcome: 'keeps its send time when the activation went through but its response was lost',
+            scheduleMode: 'later' as const,
+            activationResponseLost: true,
+            remaining: ['launch'],
+        },
+    ])('on launch, $outcome', async ({ scheduleMode, otherTabLaunchedFirst, activationResponseLost, remaining }) => {
+        latest = savedBroadcast({ name: '', subject: 'Spring sale', updatedAt: '2026-09-24T10:00:00Z' })
+        const sendAt = dayjs().add(1, 'day').startOf('minute').toISOString()
+        const otherTabSchedule = { id: 'other-tab', rrule: 'FREQ=DAILY', starts_at: sendAt } as any
+        useMocks({
+            get: { '/api/projects/:team_id/hog_flows/:id/batch_jobs/': { results: [] } },
+            post: { '/api/projects/:team_id/hog_flows/:id/batch_jobs/': [201, { id: 'job-1', status: 'queued' }] },
+            patch: {
+                '/api/projects/:team_id/hog_flows/:id/': async ({ request }) => {
+                    const { status } = (await request.json()) as { status?: string }
+                    if (status === 'active' && otherTabLaunchedFirst) {
+                        latest = { ...latest, status: 'active', schedules: [otherTabSchedule] }
+                        return [409, { detail: 'edited elsewhere' }]
+                    }
+                    if (status === 'active' && activationResponseLost) {
+                        latest = { ...latest, status: 'active' }
+                        return [504, { detail: 'gateway timeout' }]
+                    }
+                    if (status === 'active') {
+                        // Another tab's autosave lands while this launch activates.
+                        latest = { ...latest, status: 'active', schedules: [otherTabSchedule] }
+                    }
+                    return [200, { ...latest, status: status ?? latest.status }]
+                },
+            },
+        })
+        router.actions.push('/broadcasts/new')
+        logic.actions.setEmail({
+            ...DEFAULT_BROADCAST_EMAIL,
+            from: { ...DEFAULT_BROADCAST_EMAIL.from, integrationId: 1 },
+            subject: 'Spring sale',
+            html: '<p>Hi</p>',
+        })
+        releaseCreate()
+        logic.actions.setScheduleMode(scheduleMode)
+        if (scheduleMode === 'later') {
+            logic.actions.setSendAt(sendAt)
+        }
+        logic.actions.setStep('review')
+
+        await expectLogic(logic, () => logic.actions.launchBroadcast()).toDispatchActions(['launchBroadcastFinished'])
+
+        expect(
+            (latest.schedules ?? []).map((schedule) => (schedule.id === 'other-tab' ? 'other-tab' : 'launch'))
+        ).toEqual(remaining)
     })
 
     it('refreshes the realtime cohort status until the cohort is ready, past a failed check', async () => {

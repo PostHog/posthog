@@ -2037,6 +2037,15 @@ export interface HogFlowPublishResponseApi {
     workflow?: HogFlowApi | null
 }
 
+export interface HogFlowReplaceSchedulesApi {
+    /** The one schedule the workflow keeps. Null removes every schedule. */
+    schedule: HogFlowScheduleApi | null
+    /** Refuse with 409 unless the workflow is a draft. Checked under the same lock as a launch, so a draft-only replace never lands on a workflow that went live meanwhile. */
+    require_draft?: boolean
+    /** Audience confirm token from user_blast_radius. Agents need it to schedule a batch send. */
+    confirm_token?: string
+}
+
 /**
  * * `running` - running
  * * `succeeded` - succeeded
