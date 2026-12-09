@@ -1959,13 +1959,13 @@ export const getInternalHogFlowsBatchJobsStatusUpdateUrl = (teamId: string, batc
 }
 
 /**
- * Internal endpoint for the Node-side batch resolver to write the terminal
- * status of a HogFlowBatchJob run. Idempotent: if the row is already in a
- * terminal status, returns 200 without re-writing — the resolver retries
- * this call via cyclotron retry semantics, so safe repeats are required.
+ * Internal endpoint for the Node-side batch resolver to report that a HogFlowBatchJob
+ * run finished fanning out, or failed to. Idempotent: if the row has already moved on,
+ * returns 200 without re-writing — the resolver retries this call via cyclotron retry
+ * semantics, so safe repeats are required.
  *
- * Accepts: { status: "completed" | "failed" }. A completed run can later move to
- * failed or partially_failed, once its child runs show errored sends.
+ * Accepts: { status: "completed" | "failed" }. On completed the run waits as active
+ * until every child run has ended, then settles at completed, failed or partially_failed.
  */
 export const internalHogFlowsBatchJobsStatusUpdate = async (
     teamId: string,
