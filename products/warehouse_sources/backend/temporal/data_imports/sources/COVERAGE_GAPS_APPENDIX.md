@@ -503,7 +503,7 @@ Diffed against: <https://raw.githubusercontent.com/algolia/api-clients-automatio
 - [x] `GET /2/countries and /2/users/count` — geography breakdown and unique-user counts for search traffic (medium) → `top_countries` (a top-N snapshot, full refresh) and `users_count` (daily, incremental)
 - [x] `GET /1/runs and /1/runs/{runID}/events (Ingestion API)` — connector run history and per-run events for pipeline reliability reporting (medium) → `ingestion_runs` (incremental on `createdAt` via `startDate`) and `ingestion_run_events` (fan-out over `ingestion_runs`, each request starting at its run's `createdAt`)
 - [x] `GET /1/logs (Search API)` — raw API request log including query, timing and errors (medium) → `api_logs` (full refresh: Algolia keeps seven days and has no date filter)
-- [ ] `GET /1/incidents, /1/latency/{clusters}, /1/indexing/{clusters} (Monitoring API)` — cluster latency, indexing time and incident history (low)
+- [ ] `GET /1/incidents, /1/latency/{clusters}, /1/indexing/{clusters} (Monitoring API)` — cluster latency, indexing time and incident history (low) Skipped: Algolia-wide infrastructure status, not data for the application; cluster-scoped calls need cluster names and a separate Monitoring API key.
 - [x] `GET /1/logs/{indexName} (Query Suggestions API)` — query-suggestions build logs per index (low) → `query_suggestions_logs` (fan-out over the new `query_suggestions_configs` table from `GET /1/configs`)
 
 Note: Static schema list, no dynamic index discovery. The Analytics API is now covered end to end — the headline tables (top searches, top hits, zero-result and zero-click searches), the daily conversion/revenue/click/user time series, and the filter and country breakdowns — alongside A/B tests (via the GA `/3/abtests`). The Ingestion API runs and events, the Search API request log and the Query Suggestions logs are covered too. The Monitoring API is still absent: it reports Algolia-wide infrastructure status rather than data for the application, and its latency and indexing endpoints need cluster names the source does not know. Also diffed against the bundled abtesting.yml, insights.yml, monitoring.yml, ingestion.yml and search.yml specs in the same repo.
@@ -1806,7 +1806,7 @@ Note: Azure DevOps is one of the largest APIs in this batch (47 spec areas in th
 
 ## Babelforce — gaps
 
-Today (19): `agent_groups`, `agents`, `calls`, `conferences`, `conversation_events`, `conversations`, `dialer_call_reports`, `event_definitions`, `inbound_call_reports`, `numbers`, `outbound_call_reports`, `outbound_campaign_statistics`, `outbound_campaigns`, `outbound_leads`, `outbound_lists`, `phonebook`, `queues`, `recordings`, `sms`
+Today (22): `agent_groups`, `agents`, `audit_logs`, `calls`, `conferences`, `conversation_events`, `conversations`, `dialer_call_reports`, `event_definitions`, `inbound_call_reports`, `numbers`, `outbound_call_reports`, `outbound_campaign_statistics`, `outbound_campaigns`, `outbound_leads`, `outbound_lists`, `phonebook`, `queue_selections`, `queues`, `recordings`, `sms`, `users`
 
 Diffed against: <https://apps.babelforce.com/developer-hub/manager/>
 
@@ -1815,12 +1815,12 @@ Diffed against: <https://apps.babelforce.com/developer-hub/manager/>
 - [x] `GET /api/v2/outbound/campaigns and /{id}/statistics` — outbound dialer campaigns plus their performance stats - a whole product area with no coverage (high)
 - [x] `GET /api/v2/outbound/lists and /{id}/leads` — dialer lists and the leads dialed, joinable to calls (medium)
 - [x] `GET /api/v2/calls/reporting/simple/{reportType}` — pre-aggregated call report dimensions the vendor exposes alongside the raw reporting feed (medium)
-- [ ] `GET /api/v2/queues/{queueId}/selections` — queue-to-agent/group/tag routing membership - resolves which agents serve which queue (medium)
-- [ ] `GET /api/v2/users and /api/v2/users/roles` — user and role lookup distinct from agents, resolving actor IDs on events and audit rows (medium)
+- [x] `GET /api/v2/queues/{queueId}/selections` — queue-to-agent/group/tag routing membership - resolves which agents serve which queue (medium) → `queue_selections` (fan-out over `queues`)
+- [x] `GET /api/v2/users and /api/v2/users/roles` — user and role lookup distinct from agents, resolving actor IDs on events and audit rows (medium) → `users`. `/users/roles` skipped: it returns only the fixed list of role names, which each user row already carries in `roles`.
 - [x] `GET /api/v2/phonebook` — contact directory resolving caller numbers on calls and sms (medium)
 - [x] `GET /api/v2/conferences` — conference sessions, a call type not represented in the calls table (medium)
-- [ ] `GET /api/v2/outbound/metrics` — outbound dialer metrics for campaign performance reporting (medium)
-- [ ] `GET /api/v2/audit/request` — API audit trail of who changed what (low)
+- [ ] `GET /api/v2/outbound/metrics` — outbound dialer metrics for campaign performance reporting (medium) Skipped: live snapshot of the logged-in agent's campaign with no id or timestamp, so no history to sync.
+- [x] `GET /api/v2/audit/request` — API audit trail of who changed what (low) → `audit_logs` (incremental on `dateCreated` via `filters.dateCreated.start`)
 - [ ] `GET /api/v2/logs` — platform logs for call-flow debugging (low)
 
 Note: The developer hub serves a Swagger UI whose visible initializer points at the petstore default; the real spec (babelforce API 0.7.0, ~110 paths) is embedded in https://apps.babelforce.com/developer-hub/manager/swagger-ui-init.js. Excluded config surfaces: applications, routings, triggers, business-hours, calendars, prompts, integrations, settings, babeldesk dashboards/widgets, sessions. `GET /api/v2/events` turned out to be the catalog of event types available for automations (id, type, name, code, label), not a stream of events that happened, so it landed as the `event_definitions` lookup table; the per-conversation timeline in `conversation_events` is the fact table the note was reaching for. `/calls/reporting/simple/{reportType}` returns one row per call with timing metrics (not aggregates) for the `inbound`, `outbound` and `dialer` report types; it landed as one incremental table per report type, because a row cannot tell a dialer call from another outbound call. `GET /api/v2/outbound/metrics` is skipped: it is a live snapshot of the logged-in agent's campaign (ringing calls, waiting agents) with no id or timestamp, so it has no history to sync.
