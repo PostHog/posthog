@@ -64,10 +64,10 @@ _ACCOUNT_COMMUNICATION_LAZY_FIELDS = frozenset({"email_threads", "support_ticket
 # read another access-controlled table, or because it declares no scope of its own.
 # `system.activity_logs` limits Canvas rows to the canvases in `system.canvases`, and v2 board rows to
 # `system._dashboard_v2_boards` (see activity_log_visibility.py), so its rows follow the caller's Canvas
-# and dashboard grants: without partitioning on both too, two users with identical activity-log access
+# dashboard and board grants: without partitioning on them too, two users with identical activity-log access
 # but different grants share one cache key, and the narrower one is served the wider one's rows.
 _TRANSITIVE_SYSTEM_TABLE_SCOPES: dict[str, frozenset[str]] = {
-    "system.activity_logs": frozenset({"canvas", "dashboard"}),
+    "system.activity_logs": frozenset({"canvas", "dashboard", "dashboard_v2_board"}),
     # These predicates resolve scoped parents at execution, after a cache hit would return.
     # Keep row filtering on the parent so its creator exemption also applies to junction rows.
     "system._account_tagged_items": frozenset({"account"}),
