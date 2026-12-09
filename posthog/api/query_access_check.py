@@ -12,6 +12,8 @@ from django.db import DatabaseError
 import structlog
 import posthoganalytics
 
+from posthog.schema import QuerySchemaRoot
+
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.errors import TableAccessDeniedError
 from posthog.hogql.modifiers import create_default_modifiers_for_user
@@ -146,6 +148,8 @@ def dashboard_tile_query(
     try:
         # Copied, because applying variables writes into the query, and callers pass the insight's own.
         query = upgrade(copy.deepcopy(query))
+        # Rendering validates first, which fills defaults such as an omitted `source.kind`; filters skip a source without one.
+        query = QuerySchemaRoot.model_validate(query).root.model_dump(exclude_none=True)
         effective = resolve_effective_dashboard_filters(
             query,
             dashboard_filters if isinstance(dashboard_filters, dict) else None,

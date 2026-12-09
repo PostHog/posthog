@@ -2496,7 +2496,13 @@ class TestSharingPublishGate(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK, response.content
         assert response.json()["enabled"] is True
 
-    def test_dashboard_filter_bound_into_a_denied_subquery_is_refused(self):
+    @parameterized.expand(
+        [
+            ("hogql", lambda q: {"kind": "HogQLQuery", "query": q}),
+            ("visualization_without_source_kind", lambda q: {"kind": "DataVisualizationNode", "source": {"query": q}}),
+        ]
+    )
+    def test_dashboard_filter_bound_into_a_denied_subquery_is_refused(self, _name, make_query):
         # With no filter set the placeholder compiles to `true`, so only the query as the dashboard
         # renders it reads the denied view.
         self._deny_warehouse()
@@ -2506,10 +2512,9 @@ class TestSharingPublishGate(APIBaseTest):
             insight=Insight.objects.create(
                 team=self.team,
                 created_by=self.user,
-                query={
-                    "kind": "HogQLQuery",
-                    "query": "SELECT count() FROM events WHERE {filters((SELECT count() FROM governed_view) AS 'plan')}",
-                },
+                query=make_query(
+                    "SELECT count() FROM events WHERE {filters((SELECT count() FROM governed_view) AS 'plan')}"
+                ),
             ),
         )
         SharingConfiguration.objects.create(team=self.team, dashboard=dashboard, enabled=True)
