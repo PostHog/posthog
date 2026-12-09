@@ -372,9 +372,11 @@ class EmailIntegration:
 
         changes: dict[str, str] = {
             "name": name,
-            "mail_from_subdomain": mail_from_subdomain,
             "reply_to": config.get("reply_to", self.integration.config.get("reply_to", "")),
         }
+        # An unchanged value is the request's snapshot, and writing it back would undo a concurrent change.
+        if mail_from_changed:
+            changes["mail_from_subdomain"] = mail_from_subdomain
         if setup_method := config.get("setup_method"):
             changes["setup_method"] = setup_method
         # The SDK merges the patch under a row lock, so a concurrent verification write is kept.
