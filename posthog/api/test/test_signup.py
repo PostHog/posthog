@@ -410,18 +410,30 @@ class TestSignupAPI(APIBaseTest):
             ("signup_sso_enforced", "/api/signup/", "saml", status.HTTP_400_BAD_REQUEST),
             ("precheck_sso_enforced", "/api/signup/precheck", "saml", status.HTTP_400_BAD_REQUEST),
             ("signup_sso_not_enforced", "/api/signup/", "", status.HTTP_201_CREATED),
+            (
+                "signup_sso_enforced_fullwidth_domain",
+                "/api/signup/",
+                "saml",
+                status.HTTP_400_BAD_REQUEST,
+                "jane@hogflix.ｅxample.com",
+            ),
         ]
     )
     @pytest.mark.skip_on_multitenancy
     def test_signup_on_verified_domain_follows_sso_enforcement(
-        self, _name: str, path: str, sso_enforcement: str, expected_status: int
+        self,
+        _name: str,
+        path: str,
+        sso_enforcement: str,
+        expected_status: int,
+        email: str = "jane@hogflix.example.com",
     ) -> None:
         _create_verified_saml_domain("hogflix.example.com", sso_enforcement=sso_enforcement)
 
         with self.is_cloud(True):
             response = self.client.post(
                 path,
-                {"first_name": "Jane", "email": "jane@hogflix.example.com", "password": VALID_TEST_PASSWORD},
+                {"first_name": "Jane", "email": email, "password": VALID_TEST_PASSWORD},
             )
 
         self.assertEqual(response.status_code, expected_status, response.content)
@@ -431,10 +443,7 @@ class TestSignupAPI(APIBaseTest):
                 response.json()["detail"],
                 "SSO login is enforced for this domain. Please log in with your SSO credentials.",
             )
-        self.assertEqual(
-            User.objects.filter(email="jane@hogflix.example.com").exists(),
-            expected_status == status.HTTP_201_CREATED,
-        )
+        self.assertEqual(User.objects.filter(email=email).exists(), expected_status == status.HTTP_201_CREATED)
 
     @pytest.mark.skip_on_multitenancy
     def test_signup_allowed_with_internationalized_domain(self):
