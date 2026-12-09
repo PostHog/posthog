@@ -17173,6 +17173,7 @@ class TestTaskRunCommandAPI(BaseTaskAPITest):
             ("command", "other_sandbox", False, status.HTTP_403_FORBIDDEN),
             ("command", "person", True, status.HTTP_200_OK),
             ("connection_token", "other_sandbox", False, status.HTTP_403_FORBIDDEN),
+            ("relay_message", "other_sandbox", False, status.HTTP_403_FORBIDDEN),
             ("update", "other_sandbox", True, status.HTTP_403_FORBIDDEN),
             ("update", "other_sandbox", False, status.HTTP_200_OK),
             ("update", "sibling_sandbox", True, status.HTTP_403_FORBIDDEN),
@@ -17203,6 +17204,12 @@ class TestTaskRunCommandAPI(BaseTaskAPITest):
         elif endpoint == "connection_token":
             reset_sandbox_jwt_key_cache()
             response = client.get(f"/api/projects/@current/tasks/{task.id}/runs/{run.id}/connection_token/")
+        elif endpoint == "relay_message":
+            response = client.post(
+                f"/api/projects/@current/tasks/{task.id}/runs/{run.id}/relay_message/",
+                {"text": "Hello"},
+                format="json",
+            )
         else:
             response = client.patch(
                 f"/api/projects/@current/tasks/{task.id}/runs/{run.id}/",

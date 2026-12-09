@@ -2490,7 +2490,7 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         "artifacts_preview",
     )
     _VISIBILITY_ONLY_ACTIONS = ("analyze",)
-    _AGENT_DRIVING_ACTIONS = ("command", "connection_token")
+    _AGENT_DRIVING_ACTIONS = ("command", "connection_token", "relay_message")
 
     def _one_shot_analysis_response(self, task_id: str) -> Response | None:
         """Refuse to add runs to a server-created analysis task; see the facade reader."""
