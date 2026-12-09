@@ -417,6 +417,28 @@ class TestSignupAPI(APIBaseTest):
                 status.HTTP_400_BAD_REQUEST,
                 "jane@hogflix.ｅxample.com",
             ),
+            (
+                "signup_sso_enforced_without_identity_provider",
+                "/api/signup/",
+                "saml",
+                status.HTTP_400_BAD_REQUEST,
+                "jane@hogflix.example.com",
+                "no_identity_provider",
+            ),
+            (
+                "signup_sso_enforced_without_license",
+                "/api/signup/",
+                "saml",
+                status.HTTP_400_BAD_REQUEST,
+                "jane@hogflix.example.com",
+                "no_license",
+            ),
+            (
+                "precheck_sso_enforced_with_unconfigured_instance_provider",
+                "/api/signup/precheck",
+                "google-oauth2",
+                status.HTTP_400_BAD_REQUEST,
+            ),
         ]
     )
     @pytest.mark.skip_on_multitenancy
@@ -427,8 +449,14 @@ class TestSignupAPI(APIBaseTest):
         sso_enforcement: str,
         expected_status: int,
         email: str = "jane@hogflix.example.com",
+        incomplete_setup: str | None = None,
     ) -> None:
-        _create_verified_saml_domain("hogflix.example.com", sso_enforcement=sso_enforcement)
+        organization = _create_verified_saml_domain("hogflix.example.com", sso_enforcement=sso_enforcement).organization
+        if incomplete_setup == "no_identity_provider":
+            IdentityProviderConfig.objects.filter(organization=organization).delete()
+        elif incomplete_setup == "no_license":
+            organization.available_product_features = []
+            organization.save()
 
         with self.is_cloud(True):
             response = self.client.post(

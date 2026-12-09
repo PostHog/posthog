@@ -1,6 +1,5 @@
 import json
 import uuid as uuid_module
-from contextlib import suppress
 from datetime import timedelta
 from typing import Any, Optional, TypedDict, Union, cast
 from urllib.parse import quote, urlencode, urlparse
@@ -46,7 +45,6 @@ from posthog.helpers.ai_signup_attribution import classify_ai_signup
 from posthog.helpers.email_utils import (
     EmailLookupHandler,
     EmailValidationHelper,
-    email_domain,
     reject_lookalike_email_characters,
     reject_plus_addressed_email,
     validate_display_name,
@@ -211,12 +209,7 @@ def get_redirect_url(uuid: str, is_email_verified: bool, next_url: str | None = 
 
 
 def reject_sso_enforced_email(email: str) -> None:
-    domain = email_domain(email)
-    if domain:
-        # Mail goes to the ASCII form of a domain, so the SSO rule of that form applies to the address.
-        with suppress(UnicodeError):
-            email = email.removesuffix(domain) + domain.encode("idna").decode("ascii")
-    if OrganizationDomain.objects.get_sso_enforcement_for_email_address(email):
+    if OrganizationDomain.objects.requires_sso_for_email_address(email):
         raise serializers.ValidationError(
             "SSO login is enforced for this domain. Please log in with your SSO credentials.", code="sso_enforced"
         )

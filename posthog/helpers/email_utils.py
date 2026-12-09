@@ -264,6 +264,22 @@ def email_domain(email: str) -> str | None:
     return domain
 
 
+def canonical_email_domain(email: str) -> str | None:
+    """The domain of `email` in the ASCII form that mail goes to, or None when it carries no domain.
+
+    A domain spelled with Unicode look-alikes, such as a fullwidth letter, reaches the same mailbox as its
+    ASCII form, so a rule set on the ASCII domain must apply to it as well. A domain that the IDNA codec
+    refuses has no ASCII form, so it cannot match a registered domain and is returned unchanged.
+    """
+    domain = email_domain(email)
+    if domain is None:
+        return None
+    try:
+        return domain.encode("idna").decode("ascii")
+    except UnicodeError:
+        return domain
+
+
 def strip_email_alias(email: str) -> str:
     """
     Strip a Gmail-style '+suffix' from the local part of an email (e.g.

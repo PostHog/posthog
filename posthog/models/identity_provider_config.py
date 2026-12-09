@@ -8,6 +8,7 @@ import structlog
 
 from posthog.constants import AvailableFeature
 from posthog.dataclasses import frozen
+from posthog.helpers.email_utils import canonical_email_domain
 from posthog.helpers.encrypted_fields import EncryptedJSONField
 from posthog.models.activity_logging.model_activity import ModelActivityMixin
 from posthog.models.utils import UUIDModel
@@ -84,10 +85,10 @@ class IdentityProviderConfigQuerySet(models.QuerySet["IdentityProviderConfig"]):
         return self.filter(models.Q(config_scope=config_scope) | models.Q(config_scope__isnull=True))
 
     def with_verified_domain_for_email(self, email: str) -> "IdentityProviderConfigQuerySet":
-        if "@" not in email:
+        domain = canonical_email_domain(email)
+        if domain is None:
             return self.none()
 
-        domain = email.rsplit("@", 1)[-1]
         explicitly_linked = models.Q(
             linked_identity_provider_configs__organization_domain__domain__iexact=domain,
             linked_identity_provider_configs__organization_domain__verified_at__isnull=False,

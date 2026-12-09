@@ -1315,6 +1315,10 @@ class VercelIntegration:
 
         if signup_refused(email, call_site="vercel_provisioning"):
             raise exceptions.PermissionDenied(SIGNUP_BLOCKED_DETAIL, code=SECURITY_REFUSAL_CODE)
+        if OrganizationDomain.objects.requires_sso_for_email_address(email):
+            raise exceptions.PermissionDenied(
+                "SSO login is enforced for this domain. Please log in with your SSO credentials.", code="sso_enforced"
+            )
 
         user = User.objects.create_user(
             email=email,
@@ -1391,7 +1395,7 @@ class VercelIntegration:
             # The same checks _sso_login_block_reason applies to an existing account. With an enforced identity
             # provider, the login page offers only that provider, so the account and the membership come from its
             # login and the continue step, never from this Vercel token.
-            sso_enforced = OrganizationDomain.objects.get_sso_enforcement_for_email_address(claims.user_email)
+            sso_enforced = OrganizationDomain.objects.requires_sso_for_email_address(claims.user_email)
             domain_blocked = OrganizationDomain.objects.is_email_blocked_by_domain_enforcement(
                 claims.user_email, installation.organization
             )

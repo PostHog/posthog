@@ -2727,6 +2727,16 @@ class TestEESAMLAuthenticationAPI(APILicensedTest):
             },
         )
 
+    @parameterized.expand([("ascii", "helloworld@posthog.com"), ("fullwidth_letter", "helloworld@ｐosthog.com")])
+    def test_login_precheck_finds_enforced_saml_for_each_spelling_of_the_domain(self, _name: str, email: str) -> None:
+        self.organization_domain.sso_enforcement = "saml"
+        self.organization_domain.save()
+
+        response = self.client.post("/api/login/precheck", {"email": email})
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+        self.assertEqual((response.json()["sso_enforcement"], response.json()["saml_available"]), ("saml", True))
+
     # Initiate SAML flow
 
     def _grant_saml(self) -> None:

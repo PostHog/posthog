@@ -874,18 +874,31 @@ class TestVercelIntegration(TestCase):
         new_user = User.objects.get(email=payload_without_name["account"]["contact"]["email"])
         assert new_user.first_name == payload_without_name["account"]["contact"]["email"].split("@")[0]
 
-    @patch("ee.vercel.integration.signup_refused", return_value=True)
+    @parameterized.expand([("access_rule", "access_blocked"), ("sso_enforced_domain", "sso_enforced")])
     @patch("ee.vercel.integration.report_user_signed_up")
-    def test_upsert_installation_refused_by_an_access_rule_creates_no_user(self, mock_report, _refused):
+    def test_upsert_installation_refused_for_the_contact_email_creates_no_user(
+        self, refusal: str, expected_code: str, mock_report
+    ):
         new_user_claims = self._create_user_claims("refused_user_789")
         new_user_claims.installation_id = self.NEW_INSTALLATION_ID
         new_user_claims.sub = "account:test:user:refused"
+        if refusal == "sso_enforced_domain":
+            OrganizationDomain.objects.create(
+                domain="example.com",
+                organization=self.organization,
+                verified_at=timezone.now(),
+                sso_enforcement="google-oauth2",
+            )
 
-        with pytest.raises(exceptions.PermissionDenied) as raised:
+        with (
+            patch("ee.vercel.integration.signup_refused", return_value=refusal == "access_rule"),
+            pytest.raises(exceptions.PermissionDenied) as raised,
+        ):
             VercelIntegration.upsert_installation(self.NEW_INSTALLATION_ID, self.payload, new_user_claims)
 
-        assert raised.value.get_codes() == "access_blocked"
+        assert raised.value.get_codes() == expected_code
         assert not User.objects.filter(email=self.payload["account"]["contact"]["email"]).exists()
+        assert not OrganizationIntegration.objects.filter(integration_id=self.NEW_INSTALLATION_ID).exists()
 
     @patch("ee.vercel.integration.report_user_signed_up")
     def test_upsert_installation_does_not_reactivate_inactive_user(self, mock_report):

@@ -11,7 +11,7 @@ import dns.resolver
 from posthog.cloud_utils import is_cloud
 from posthog.constants import AvailableFeature
 from posthog.dns_utils import dnssec_resolver
-from posthog.helpers.email_utils import email_domain
+from posthog.helpers.email_utils import canonical_email_domain
 from posthog.models import Organization
 from posthog.models.activity_logging.model_activity import ModelActivityMixin
 from posthog.models.identity_provider_config import ConfigScope, DomainScope, IdentityProviderConfig, saml_configured_q
@@ -44,10 +44,21 @@ class OrganizationDomainManager(models.Manager):
         Returns an `OrganizationDomain` configuration for a specific email address (if it exists and is verified),
         using the domain of the email address
         """
-        domain = email_domain(email)
+        domain = canonical_email_domain(email)
         if domain is None:
             return None
         return self.verified_domains().filter(domain__iexact=domain).first()
+
+    def requires_sso_for_email_address(self, email: str) -> bool:
+        """Whether a verified domain enforces SSO for `email`, even when its provider or license is not ready.
+
+        Creating an account uses this check and not `get_sso_enforcement_for_email_address`, so a domain with
+        enforcement turned on never admits a password account while its SSO setup is incomplete.
+        """
+        domain = canonical_email_domain(email)
+        if domain is None:
+            return False
+        return self.verified_domains().filter(domain__iexact=domain).exclude(sso_enforcement="").exists()
 
     def get_sso_enforcement_for_email_address(
         self, email: str, organization: Organization | None = None
@@ -56,7 +67,7 @@ class OrganizationDomainManager(models.Manager):
         Returns the specific `sso_enforcement` applicable for an email address or an `OrganizationDomain` objects.
         Validates SSO providers are properly configured and all the proper licenses exist.
         """
-        domain = email_domain(email)
+        domain = canonical_email_domain(email)
         if domain is None:
             return None
         queryset = self.verified_domains().filter(domain__iexact=domain).exclude(sso_enforcement="")
@@ -115,7 +126,7 @@ class OrganizationDomainManager(models.Manager):
 
     def is_domain_verified_for_organization(self, email: str, organization: Organization) -> bool:
         """Whether the domain of `email` is a verified domain owned by `organization`."""
-        domain = email_domain(email)
+        domain = canonical_email_domain(email)
         if domain is None:
             return False
         return self.verified_domains().filter(organization=organization, domain__iexact=domain).exists()
