@@ -1968,6 +1968,44 @@ class TestEvaluationConfigsApi(APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.json())
         self.assertEqual(response.data["conditions"][0]["rollout_percentage"], rollout_percentage)
 
+    def test_create_without_conditions_generates_a_match_all_set(self) -> None:
+        response = self.client.post(
+            f"/api/environments/{self.team.id}/evaluations/",
+            {
+                "name": "No conditions",
+                "evaluation_type": "hog",
+                "evaluation_config": {"source": "return true"},
+                "output_type": "boolean",
+                "output_config": {},
+                "enabled": True,
+            },
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.json())
+        self.assertEqual(len(response.data["conditions"]), 1)
+        self.assertEqual(response.data["conditions"][0]["rollout_percentage"], 100)
+
+        stored = Evaluation.objects.get(id=response.data["id"])
+        self.assertEqual(stored.conditions[0]["rollout_percentage"], 100)
+
+    def test_create_with_empty_conditions_keeps_them_empty(self) -> None:
+        response = self.client.post(
+            f"/api/environments/{self.team.id}/evaluations/",
+            {
+                "name": "Empty conditions",
+                "evaluation_type": "hog",
+                "evaluation_config": {"source": "return true"},
+                "output_type": "boolean",
+                "output_config": {},
+                "enabled": True,
+                "conditions": [],
+            },
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.json())
+        self.assertEqual(response.data["conditions"], [])
+
+        stored = Evaluation.objects.get(id=response.data["id"])
+        self.assertEqual(stored.conditions, [])
+
     @parameterized.expand([(["a", "b"],), ("trace",), (5,)])
     def test_non_dict_target_config_returns_400(self, bad_config):
         response = self.client.post(

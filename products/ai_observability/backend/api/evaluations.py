@@ -419,6 +419,10 @@ class EvaluationConditionSerializer(ConditionSetSerializer):
     )
 
 
+def _default_condition_set() -> dict[str, Any]:
+    return EvaluationConditionSerializer().run_validation({})
+
+
 class EvaluationSerializer(UserAccessControlSerializerMixin, serializers.ModelSerializer):
     """An evaluation that scores LLM generations, traces, or sessions."""
 
@@ -485,7 +489,9 @@ class EvaluationSerializer(UserAccessControlSerializerMixin, serializers.ModelSe
         help_text=(
             "Trigger conditions that filter which events are evaluated. OR between condition sets, "
             "AND within each. Each set is {id, rollout_percentage, properties[]} — `rollout_percentage` "
-            "(0-100, defaults to 100) is the sampling field the dispatcher reads."
+            "(0-100, defaults to 100) is the sampling field the dispatcher reads. "
+            "When creating, omit this field to match all eligible traffic. "
+            "Send an empty list to schedule no automatic runs."
         ),
     )
 
@@ -960,11 +966,13 @@ class EvaluationSerializer(UserAccessControlSerializerMixin, serializers.ModelSe
         model_config.save()
         return model_config
 
-    def create(self, validated_data):
+    def create(self, validated_data: dict[str, Any]) -> Evaluation:
         request = self.context["request"]
         team = self.context["get_team"]()
         validated_data["team"] = team
         validated_data["created_by"] = request.user
+        if "conditions" not in validated_data:
+            validated_data["conditions"] = [_default_condition_set()]
 
         model_config_data = validated_data.pop("model_configuration", None)
         if model_config_data:
