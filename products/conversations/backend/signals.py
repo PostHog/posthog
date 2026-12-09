@@ -1,7 +1,5 @@
-from email.utils import make_msgid
 from typing import Any, cast
 
-from django.conf import settings
 from django.db import transaction
 from django.db.models import F
 from django.db.models.functions import Greatest
@@ -28,11 +26,11 @@ from .events import (
     capture_private_message_sent,
     capture_ticket_created,
 )
-from .models import ConversationDeliveryPart, EmailOutboxMessage, Ticket
+from .models import ConversationDeliveryPart, Ticket
 from .models.constants import WORKFLOW_AUTHOR_TYPE, Channel
 from .services.delivery import enqueue_slack_body_delivery
-from .services.messages import visible_ticket_messages
-from .tasks.email import send_email_reply
+from .services.email_outbox import enqueue_email_reply
+from .services.messages import is_outbound_reply, is_private_message, visible_ticket_messages
 from .tasks.github import post_reply_to_github
 from .tasks.slack import wake_delivery_part
 from .tasks.teams import post_reply_to_teams, post_reply_to_teams_via_graph
@@ -42,36 +40,9 @@ from .teams import parse_teams_root_message_id, resolve_shared_channel_team_id
 logger = structlog.get_logger(__name__)
 
 
-def _is_private_message(item_context: dict | None) -> bool:
-    """Check if a message is marked as private."""
-    if not isinstance(item_context, dict):
-        return False
-    return item_context.get("is_private", False) is True
-
-
 def _get_comment_created_by_id(comment: Comment) -> int | None:
     created_by_id = getattr(comment, "created_by_id", None)
     return created_by_id if isinstance(created_by_id, int) else None
-
-
-def _is_outbound_reply(item_context: dict | None, created_by_id: int | None) -> bool:
-    """True for messages that should be delivered to the customer's channel.
-
-    This includes human team replies (has created_by, non-customer, non-private) and
-    public AI replies (author_type == "AI" with is_private == False).
-    """
-    if not isinstance(item_context, dict):
-        return False
-    if _is_private_message(item_context):
-        return False
-    author_type = item_context.get("author_type")
-    if created_by_id and author_type != "customer":
-        return True
-    # No created_by: only these authors are team replies. A workflow message with any other
-    # type would be stored and never delivered.
-    if author_type in ("AI", WORKFLOW_AUTHOR_TYPE):
-        return True
-    return False
 
 
 def _unattributed_author_name(item_context: dict | None) -> str:
@@ -218,7 +189,7 @@ def update_ticket_on_message(sender, instance: Comment, created: bool, **kwargs)
     item_context = instance.item_context
     created_by_id = _get_comment_created_by_id(instance)
 
-    def do_update():
+    def do_update() -> None:
         author_type = item_context.get("author_type") if isinstance(item_context, dict) else None
 
         # Private messages don't update denormalized stats (to avoid leaking to widget).
@@ -226,7 +197,7 @@ def update_ticket_on_message(sender, instance: Comment, created: bool, **kwargs)
         # that carries no note body — so workflows on `$conversation_message_sent`
         # (e.g. customer notifications) never receive private content, and the event
         # stream never exposes note text to members without access to the ticket.
-        if _is_private_message(item_context):
+        if is_private_message(item_context):
             if not (created_by_id and author_type != "customer"):
                 return
             try:
@@ -243,7 +214,7 @@ def update_ticket_on_message(sender, instance: Comment, created: bool, **kwargs)
 
         # New message: update denormalized stats
         is_team_message = (created_by_id and author_type != "customer") or (
-            author_type in ("AI", WORKFLOW_AUTHOR_TYPE) and not _is_private_message(item_context)
+            author_type in ("AI", WORKFLOW_AUTHOR_TYPE) and not is_private_message(item_context)
         )
 
         update_fields = {
@@ -364,8 +335,8 @@ def handle_comment_soft_delete(sender, instance: Comment, **kwargs):
         item_context = instance.item_context
         created_by_id = _get_comment_created_by_id(instance)
 
-        def do_soft_delete_update():
-            is_private = _is_private_message(item_context)
+        def do_soft_delete_update() -> None:
+            is_private = is_private_message(item_context)
 
             # Only decrement counts if this wasn't a private message
             # (private messages weren't counted in the first place)
@@ -403,7 +374,7 @@ def handle_comment_soft_delete(sender, instance: Comment, **kwargs):
 
 
 @receiver(post_save, sender=Comment)
-def post_slack_reply_on_team_message(sender, instance: Comment, created: bool, **kwargs):
+def post_slack_reply_on_team_message(sender: type[Comment], instance: Comment, created: bool, **kwargs) -> None:
     """
     When a team member or AI bot replies to a Slack-sourced ticket, persist a
     durable delivery row with the comment, then wake a Celery task.
@@ -422,7 +393,7 @@ def post_slack_reply_on_team_message(sender, instance: Comment, created: bool, *
     item_context = instance.item_context
     created_by_id = _get_comment_created_by_id(instance)
 
-    if not _is_outbound_reply(item_context, created_by_id):
+    if not is_outbound_reply(item_context, created_by_id):
         return
 
     # Don't echo messages that originated from Slack back to Slack
@@ -446,7 +417,7 @@ def post_slack_reply_on_team_message(sender, instance: Comment, created: bool, *
 
 
 @receiver(post_save, sender=Comment)
-def send_email_reply_on_team_message(sender, instance: Comment, created: bool, **kwargs):
+def send_email_reply_on_team_message(sender: type[Comment], instance: Comment, created: bool, **kwargs) -> None:
     """
     When a team member or AI bot replies to an email-sourced ticket, send the reply
     back to the customer via email through a Celery task.
@@ -465,61 +436,29 @@ def send_email_reply_on_team_message(sender, instance: Comment, created: bool, *
     item_context = instance.item_context
     created_by_id = _get_comment_created_by_id(instance)
 
-    if not _is_outbound_reply(item_context, created_by_id):
+    if not is_outbound_reply(item_context, created_by_id):
         return
 
     # Don't echo messages that originated from email back via email
     if isinstance(item_context, dict) and item_context.get("from_email"):
         return
 
-    team_id = instance.team_id
-    item_id = instance.item_id
-    comment = instance
-
     # Resolve the ticket + email config now (synchronously, in the comment's transaction)
     # so the durable outbox row commits atomically with the reply. If Celery/the broker
     # is down, the row still exists and flush_pending_email_replies will send it.
     ticket = (
         Ticket.objects.select_related("team", "email_config")
-        .filter(id=item_id, team_id=team_id, channel_source=Channel.EMAIL)
+        .filter(id=instance.item_id, team_id=instance.team_id, channel_source=Channel.EMAIL)
         .first()
     )
     if not ticket:
         return
 
-    # Deliverability verdicts (team email_enabled, customer address, channel config) are NOT
-    # checked here: every customer-facing reply on an email ticket gets an outbox row, and
-    # _process_outbox_row fails undeliverable ones with a reason. Skipping row creation instead
-    # would leave the reply looking sent in the agent UI, with no record of why nothing went out.
-
-    config = ticket.email_config
-    inbound_domain = settings.CONVERSATIONS_EMAIL_INBOUND_DOMAIN or (config.domain if config else None)
-    message_id = make_msgid(domain=inbound_domain) if inbound_domain else make_msgid()
-
-    # One outbox row per reply comment; get_or_create keeps the signal idempotent.
-    outbox, _ = EmailOutboxMessage.objects.get_or_create(
-        comment=comment,
-        defaults={
-            "team_id": team_id,
-            "ticket": ticket,
-            "message_id": message_id,
-        },
-    )
-
-    outbox_id = str(outbox.id)
-
-    def enqueue_immediate_send():
-        # Low-latency happy path; the periodic sweeper is the durability backstop.
-        try:
-            cast(Any, send_email_reply).delay(outbox_id=outbox_id)
-        except Exception:
-            logger.exception("email_reply_signal_failed", item_id=item_id)
-
-    transaction.on_commit(enqueue_immediate_send)
+    enqueue_email_reply(ticket, instance)
 
 
 @receiver(post_save, sender=Comment)
-def post_teams_reply_on_team_message(sender, instance: Comment, created: bool, **kwargs):
+def post_teams_reply_on_team_message(sender: type[Comment], instance: Comment, created: bool, **kwargs) -> None:
     """
     When a team member or AI bot replies to a Teams-sourced ticket, post the reply
     back to the Teams conversation via a Celery task.
@@ -539,7 +478,7 @@ def post_teams_reply_on_team_message(sender, instance: Comment, created: bool, *
     item_context = instance.item_context
     created_by_id = _get_comment_created_by_id(instance)
 
-    if not _is_outbound_reply(item_context, created_by_id):
+    if not is_outbound_reply(item_context, created_by_id):
         return
 
     # Don't echo messages that originated from Teams back to Teams
@@ -608,7 +547,7 @@ def post_teams_reply_on_team_message(sender, instance: Comment, created: bool, *
 
 
 @receiver(post_save, sender=Comment)
-def post_github_reply_on_team_message(sender, instance: Comment, created: bool, **kwargs):
+def post_github_reply_on_team_message(sender: type[Comment], instance: Comment, created: bool, **kwargs) -> None:
     """
     When a team member or AI bot replies to a GitHub-sourced ticket, post the reply
     back to the GitHub issue via a Celery task.
@@ -628,7 +567,7 @@ def post_github_reply_on_team_message(sender, instance: Comment, created: bool, 
     item_context = instance.item_context
     created_by_id = _get_comment_created_by_id(instance)
 
-    if not _is_outbound_reply(item_context, created_by_id):
+    if not is_outbound_reply(item_context, created_by_id):
         return
 
     if isinstance(item_context, dict) and item_context.get("from_github"):
