@@ -334,7 +334,7 @@ def _commit_edit(
         check.fingerprint = candidate.fingerprint
         changed |= {*_ASSERTION_FIELDS, "fingerprint"}
 
-    if check.definition_author_id != editor.id and (_edits_the_assertion(requested) or _author_cannot_run(check, team)):
+    if check.definition_author_id != editor.id and _edits_the_assertion(requested):
         # An automated run of an edited definition authorizes as whoever last changed what it reads,
         # not as whoever created it years ago.
         check.definition_author = editor

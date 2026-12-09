@@ -919,19 +919,20 @@ class TestDataQualityCheckAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("re_create_with_no_author", "re_create", "remove"),
-            ("re_create_with_a_deactivated_author", "re_create", "deactivate"),
-            ("rename_with_a_deactivated_author", "rename", "deactivate"),
+            ("re_create_with_no_author", "re_create", "remove", True),
+            ("re_create_with_a_deactivated_author", "re_create", "deactivate", True),
+            ("rename_with_a_deactivated_author", "rename", "deactivate", False),
         ]
     )
-    def test_a_save_by_another_member_adopts_a_check_its_author_cannot_run(
-        self, _name: str, save: str, author_change: str
+    def test_only_a_save_that_carries_the_definition_adopts_a_check_its_author_cannot_run(
+        self, _name: str, save: str, author_change: str, adopts: bool
     ) -> None:
         check = self._create_check()
         if author_change == "remove":
             DataQualityCheck.objects.for_team(self.team.id).filter(id=check.id).update(definition_author=None)
         else:
             User.objects.filter(id=self.user.id).update(is_active=False)
+        original_author = DataQualityCheck.objects.for_team(self.team.id).get(id=check.id).definition_author
         requester = self._create_user("adopting-member@example.com")
         self.client.force_login(requester)
 
@@ -942,7 +943,7 @@ class TestDataQualityCheckAPI(APIBaseTest):
 
         assert response.status_code == status.HTTP_200_OK, response.json()
         check.refresh_from_db()
-        assert check.definition_author == requester
+        assert check.definition_author == (requester if adopts else original_author)
 
     @parameterized.expand(
         [

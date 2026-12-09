@@ -53,7 +53,8 @@ STAGED_FILES_UNREADABLE = "The staged files could not be read, so this data was 
 MAX_CACHED_DATABASES = 4
 
 NO_PERSON_TO_RUN_AS = (
-    "No one with access to this project is set to run this check. Open the check and save it, and it will run as you."
+    "No one with access to this project is set to run this check. "
+    "Run it yourself, or save a change to its definition so it runs as you."
 )
 
 tracer = trace.get_tracer(__name__)
