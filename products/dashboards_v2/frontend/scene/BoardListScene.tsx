@@ -318,7 +318,7 @@ function BoardRowMenu({ board }: { board: BoardListItemApi }): JSX.Element {
                     <Button
                         variant="default"
                         size="icon-sm"
-                        aria-label={`Actions for ${board.title}`}
+                        aria-label="Dashboard actions"
                         data-attr="dashboards-v2-list-row-menu"
                     />
                 }
