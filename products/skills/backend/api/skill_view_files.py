@@ -20,7 +20,7 @@ from products.skills.backend.api.metrics import skills_track_latency
 from ..models.skills import LLMSkillFile
 from .archive_guards import SkillPublishRefused
 from .skill_analytics import file_extension, record_skill_event, skill_analytics_props
-from .skill_error_responses import skill_write_error_response
+from .skill_error_responses import skill_file_not_found_response, skill_write_error_response
 from .skill_serializers import (
     LLMSkillFileCreateSerializer,
     LLMSkillFileDeleteQuerySerializer,
@@ -89,10 +89,7 @@ class SkillFileActionsMixin(SkillAccessMixin):
             skill_file = skill_file or LLMSkillFile(skill=skill, path=file_path)
             skill_file.content = variant_content
         if skill_file is None:
-            return Response(
-                {"detail": f"File '{file_path}' not found in skill '{skill_name}'."},
-                status=status.HTTP_404_NOT_FOUND,
-            )
+            return skill_file_not_found_response(skill_name, file_path)
 
         context = {
             "content_offset": version_params.get("content_offset"),
@@ -201,10 +198,7 @@ class SkillFileActionsMixin(SkillAccessMixin):
                 raise
             return response
         except LLMSkillFileNotFoundError as err:
-            return Response(
-                {"detail": f"File '{err.path}' not found in skill '{skill_name}'."},
-                status=status.HTTP_404_NOT_FOUND,
-            )
+            return skill_file_not_found_response(skill_name, err.path)
 
         props = {
             **skill_analytics_props(published_skill),
@@ -261,10 +255,7 @@ class SkillFileActionsMixin(SkillAccessMixin):
                 raise
             return response
         except LLMSkillFileNotFoundError as err:
-            return Response(
-                {"detail": f"File '{err.path}' not found in skill '{skill_name}'."},
-                status=status.HTTP_404_NOT_FOUND,
-            )
+            return skill_file_not_found_response(skill_name, err.path)
         except LLMSkillFilePathConflictError as err:
             return Response(
                 {"detail": f"File '{err.path}' already exists in skill '{skill_name}'."},
