@@ -109,6 +109,7 @@ export interface savedDashboardLogicValues {
     } | null
     dashboard: Dashboard | null
     disabledReasonFor: (action: DashboardAction) => string | null
+    editDisabledReason: string | null
     history: DashboardHistory | null
     invalidProblems: LocatedProblem[]
     saveState: SaveState | null
@@ -224,11 +225,12 @@ export interface savedDashboardLogicMeta {
             theirs: string[]
             yours: string[]
         } | null
-        disabledReasonFor: (
+        editDisabledReason: (
             dashboard: Dashboard | null,
             board: Board | null,
             conflict: BoardConflict | null
-        ) => (action: DashboardAction) => string | null
+        ) => string | null
+        disabledReasonFor: (editDisabledReason: any) => (action: DashboardAction) => string | null
     }
 }
 
@@ -384,29 +386,30 @@ export const savedDashboardLogic = kea<savedDashboardLogicType>([
                       }
                     : null,
         ],
-        disabledReasonFor: [
+        editDisabledReason: [
             (s) => [s.dashboard, s.board, s.conflict],
             // Every edit needs Editor on this board, as on v1 dashboards. Without a level from the API, this falls
             // back to the project-wide dashboard level.
-            (
-                dashboard: Dashboard | null,
-                board: Board | null,
-                conflict: BoardConflict | null
-            ): ((action: DashboardAction) => string | null) =>
-                () => {
-                    if (board && board.managed_by !== 'native') {
-                        return 'This dashboard is managed outside PostHog, so it can only be changed there'
-                    }
-                    if (conflict) {
-                        return 'Someone else saved this dashboard. Choose which version to keep first'
-                    }
-                    return getAccessControlDisabledReason(
-                        AccessControlResourceType.Dashboard,
-                        AccessControlLevel.Editor,
-                        accessLevelOf(board?.user_access_level) ?? dashboard?.user_access_level,
-                        false
-                    )
-                },
+            (dashboard: Dashboard | null, board: Board | null, conflict: BoardConflict | null): string | null => {
+                if (board && board.managed_by !== 'native') {
+                    return 'This dashboard is managed outside PostHog, so it can only be changed there'
+                }
+                if (conflict) {
+                    return 'Someone else saved this dashboard. Choose which version to keep first'
+                }
+                return getAccessControlDisabledReason(
+                    AccessControlResourceType.Dashboard,
+                    AccessControlLevel.Editor,
+                    accessLevelOf(board?.user_access_level) ?? dashboard?.user_access_level,
+                    false
+                )
+            },
+        ],
+        disabledReasonFor: [
+            (s) => [s.editDisabledReason],
+            (editDisabledReason: string | null): ((action: DashboardAction) => string | null) =>
+                () =>
+                    editDisabledReason,
         ],
     }),
     listeners(({ actions, values, props, cache }) => ({

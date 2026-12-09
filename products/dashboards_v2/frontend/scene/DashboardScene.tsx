@@ -161,7 +161,8 @@ function deleteBoard(board: Board): void {
 }
 
 function DashboardV2(): JSX.Element {
-    const { board, dashboard, canUndo, canRedo, unavailable, invalidProblems } = useValues(savedDashboardLogic)
+    const { board, dashboard, canUndo, canRedo, unavailable, invalidProblems, editDisabledReason } =
+        useValues(savedDashboardLogic)
     // TODO(2026-12-04): Sync boards into the project file system (tree, search, Recents) as canvases do.
     // Views are logged now, but a board has no file system entry, so it never shows in Recents.
     useFileSystemLogView({ type: 'dashboard_v2', ref: board?.id })
@@ -236,13 +237,13 @@ function DashboardV2(): JSX.Element {
                           label: 'Delete dashboard',
                           dataAttr: 'dashboard-v2-delete',
                           destructive: true,
-                          disabledReason: disabledReasonFor('deleteBoard'),
+                          disabledReason: editDisabledReason,
                           onSelect: () => deleteBoard(board),
                       },
                   ]
                 : []),
         ],
-        [disabledReasonFor, runsRealQueries, board]
+        [disabledReasonFor, runsRealQueries, board, editDisabledReason]
     )
     const tileActions = useTileLinks(shownTabId, !!dashboard)
     if (!dashboard) {
