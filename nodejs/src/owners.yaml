@@ -38,6 +38,8 @@ rules:
           - '/common/services/quota-limiting-read-modes.test.*'
           - '/common/usage-ingestion/*.test.*'
       owners: team-billing
+    - match: '/common/clickhouse-credential.test.*'
+      owners: clickhouse
     - match:
           - '/common/api/*.test.*'
           - '/common/api/middleware/*.test.*'
@@ -69,5 +71,6 @@ rules:
           - '/common/utils/connection-rate-limiter.test.*'
           - '/common/utils/scrub-url-for-logs.test.*'
           - '/common/utils/seal-intrinsics.test.*'
+          - '/common/utils/runtime-audit.test.*'
           - '/messaging/push-subscriptions/*.test.*'
       owners: team-workflows

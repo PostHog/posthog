@@ -8,6 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import * as construction2Png from '@posthog/brand/hoggies/png/construction-2'
 import * as stopPng from '@posthog/brand/hoggies/png/stop'
 import { LemonBanner, LemonButton } from '@posthog/lemon-ui'
+import { Button, Callout, CalloutContent, CalloutDescription, CalloutIcon } from '@posthog/quill'
 
 import { pngHoggie } from 'lib/brand/hoggies'
 import { FloatingContainerContext } from 'lib/hooks/useFloatingContainerContext'
@@ -15,12 +16,13 @@ import useIsHovering from 'lib/hooks/useIsHovering'
 import { HotkeysInterface, useKeyboardHotkeys } from 'lib/hooks/useKeyboardHotkeys'
 import { usePageVisibilityCb } from 'lib/hooks/usePageVisibility'
 import { useResizeBreakpoints } from 'lib/hooks/useResizeObserver'
-import { Link } from 'lib/lemon-ui/Link'
+import { Link, LinkPrimitive } from 'lib/lemon-ui/Link'
 import { humanFriendlyDuration } from 'lib/utils/durations'
 import { useNotebookDrag } from 'scenes/notebooks/AddToNotebook/DraggableToNotebook'
 import { PlayerFrameCommentOverlay } from 'scenes/session-recordings/player/commenting/PlayerFrameCommentOverlay'
 import { RecordingDeleted } from 'scenes/session-recordings/player/RecordingDeleted'
 import { RecordingNotFound } from 'scenes/session-recordings/player/RecordingNotFound'
+import { playerUsesWatchLayout } from 'scenes/session-recordings/playlist/replayLayout'
 import { urls } from 'scenes/urls'
 
 import { ClipOverlay } from './controller/ClipRecording'
@@ -38,6 +40,8 @@ import {
     sessionRecordingPlayerLogic,
 } from './sessionRecordingPlayerLogic'
 import { SessionRecordingPlayerExplorer } from './view-explorer/SessionRecordingPlayerExplorer'
+import { QuillPlayerWarning } from './watch/QuillPlayerWarning'
+import { QuillRecordingUnplayable } from './watch/QuillRecordingUnplayable'
 
 const HedgehogConstruction2 = pngHoggie(construction2Png)
 const HedgehogStop = pngHoggie(stopPng)
@@ -113,7 +117,8 @@ export function PurePlayer({ noMeta = false, noBorder = false }: PurePlayerProps
     } = useValues(sessionRecordingDataCoordinatorLogic(logicProps))
     const { loadSnapshots } = useActions(sessionRecordingDataCoordinatorLogic(logicProps))
 
-    const { isPlaylistCollapsed, showMetadataFooter } = useValues(playerSettingsLogic)
+    const { isPlaylistCollapsed, showMetadataFooter, replayLayout } = useValues(playerSettingsLogic)
+    const quill = playerUsesWatchLayout(replayLayout, logicProps)
     const { setPlaylistCollapsed } = useActions(playerSettingsLogic)
 
     const mode = logicProps.mode ?? SessionRecordingPlayerMode.Standard
@@ -328,9 +333,20 @@ export function PurePlayer({ noMeta = false, noBorder = false }: PurePlayerProps
     if (loadMetaError) {
         return (
             <div className="flex-1 w-full flex justify-center items-center p-4">
-                <LemonBanner type="error" className="max-w-xl">
-                    There was an error loading this recording. Please try again later.
-                </LemonBanner>
+                {quill ? (
+                    <Callout data-quill tone="destructive" className="max-w-xl">
+                        <CalloutIcon />
+                        <CalloutContent>
+                            <CalloutDescription>
+                                There was an error loading this recording. Please try again later.
+                            </CalloutDescription>
+                        </CalloutContent>
+                    </Callout>
+                ) : (
+                    <LemonBanner type="error" className="max-w-xl">
+                        There was an error loading this recording. Please try again later.
+                    </LemonBanner>
+                )}
             </div>
         )
     }
@@ -342,6 +358,25 @@ export function PurePlayer({ noMeta = false, noBorder = false }: PurePlayerProps
             </div>
         )
     }
+
+    const playbackWarning = (
+        <>
+            {hasLateFullSnapshot ? (
+                <>
+                    The first {humanFriendlyDuration(leadingUnplayableMs / 1000, { maxUnits: 2 })} of this recording
+                    can't be played. The first screen snapshot arrived late, so playback starts at the first frame we
+                    can render.{' '}
+                </>
+            ) : null}
+            {hasUnrenderableWindow ? (
+                <>
+                    {humanFriendlyDuration(unrenderableWindowMs / 1000, { maxUnits: 2 })} of this recording can't be
+                    played. A browser window opened without sending a screen snapshot, so the player stays blank while
+                    that window is on screen.{' '}
+                </>
+            ) : null}
+        </>
+    )
 
     return (
         <div
@@ -371,7 +406,12 @@ export function PurePlayer({ noMeta = false, noBorder = false }: PurePlayerProps
                                 {/* Keep the meta bar so the activity/inspector panel stays reachable */}
                                 <div className="relative">{showMeta ? <PlayerMetaBar /> : null}</div>
                                 <div className="flex flex-1 flex-col items-center justify-center p-4 text-center">
-                                    {isOldAndInvalid && !isRecentAndInvalid ? (
+                                    {quill ? (
+                                        <QuillRecordingUnplayable
+                                            stillIngesting={isRecentAndInvalid}
+                                            onReload={loadSnapshots}
+                                        />
+                                    ) : isOldAndInvalid && !isRecentAndInvalid ? (
                                         <>
                                             <HedgehogStop height={200} width={200} />
                                             <h1>This recording can't be played</h1>
@@ -415,37 +455,36 @@ export function PurePlayer({ noMeta = false, noBorder = false }: PurePlayerProps
                             <div className="flex w-full h-full">
                                 <div className="flex flex-col flex-1 w-full relative">
                                     {(hasLateFullSnapshot || hasUnrenderableWindow) && !hidePlayerElements ? (
-                                        <LemonBanner
-                                            type="warning"
-                                            // The player column over-commits its height, so a flexible banner gets
-                                            // squashed and its text spills out of the border in narrow players
-                                            className="shrink-0"
-                                            dismissKey={`late-full-snapshot-${sessionRecordingId}`}
-                                        >
-                                            {hasLateFullSnapshot ? (
-                                                <>
-                                                    The first{' '}
-                                                    {humanFriendlyDuration(leadingUnplayableMs / 1000, {
-                                                        maxUnits: 2,
-                                                    })}{' '}
-                                                    of this recording can't be played. The first screen snapshot arrived
-                                                    late, so playback starts at the first frame we can render.{' '}
-                                                </>
-                                            ) : null}
-                                            {hasUnrenderableWindow ? (
-                                                <>
-                                                    {humanFriendlyDuration(unrenderableWindowMs / 1000, {
-                                                        maxUnits: 2,
-                                                    })}{' '}
-                                                    of this recording can't be played. A browser window opened without
-                                                    sending a screen snapshot, so the player stays blank while that
-                                                    window is on screen.{' '}
-                                                </>
-                                            ) : null}
-                                            <Link to="https://posthog.com/docs/session-replay/troubleshooting">
-                                                Learn more
-                                            </Link>
-                                        </LemonBanner>
+                                        quill ? (
+                                            <QuillPlayerWarning dismissKey={`late-full-snapshot-${sessionRecordingId}`}>
+                                                {playbackWarning}
+                                                <Button
+                                                    variant="link"
+                                                    size="inline"
+                                                    render={
+                                                        <LinkPrimitive
+                                                            to="https://posthog.com/docs/session-replay/troubleshooting"
+                                                            target="_blank"
+                                                        />
+                                                    }
+                                                >
+                                                    Learn more
+                                                </Button>
+                                            </QuillPlayerWarning>
+                                        ) : (
+                                            <LemonBanner
+                                                type="warning"
+                                                // The player column over-commits its height, so a flexible banner gets
+                                                // squashed and its text spills out of the border in narrow players
+                                                className="shrink-0"
+                                                dismissKey={`late-full-snapshot-${sessionRecordingId}`}
+                                            >
+                                                {playbackWarning}
+                                                <Link to="https://posthog.com/docs/session-replay/troubleshooting">
+                                                    Learn more
+                                                </Link>
+                                            </LemonBanner>
+                                        )
                                     ) : null}
                                     <div className="relative">{showMeta ? <PlayerMetaBar /> : null}</div>
                                     <div

@@ -8,6 +8,7 @@ from django.conf import settings
 from django.db import DatabaseError
 from django.utils import timezone
 
+from pydantic import ValidationError
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
@@ -20,7 +21,12 @@ from products.tasks.backend.logic.services.agent_egress import AGENT_EGRESS_LEAS
 from products.tasks.backend.logic.services.agent_egress_enrollment import AgentEgressRunConfig
 from products.tasks.backend.logic.services.agent_egress_git import GitGrantUnavailable
 from products.tasks.backend.logic.services.agent_egress_git_worker import publish_agent_egress_git_grant
-from products.tasks.backend.logic.services.agent_egress_github import GitHubGrantUnavailable
+from products.tasks.backend.logic.services.agent_egress_github import (
+    GitHubApiReadAccess,
+    GitHubGrantUnavailable,
+    github_api_read_access,
+    github_api_read_grant_ready,
+)
 from products.tasks.backend.logic.services.agent_egress_github_worker import publish_agent_egress_github_grant
 from products.tasks.backend.logic.services.agent_egress_lifecycle import (
     AgentEgressExecution,
@@ -55,6 +61,7 @@ class AgentEgressPrepared:
     duration_seconds: int
     enrollment_expires_at: float | None = None
     publish_git_read_grant: bool = False
+    publish_github_api_read_grant: bool = False
 
 
 @frozen
@@ -104,30 +111,46 @@ def _prepare(input: AgentEgressExecutionInput) -> AgentEgressPrepared:
             enrollment_expires_at=session.enrollment_expires_at,
             publish_git_read_grant=isinstance(session.config, AgentEgressRunConfig)
             and session.config.publish_git_read_grant,
+            publish_github_api_read_grant=isinstance(session.config, AgentEgressRunConfig)
+            and TaskRun.objects.filter(id=session.config.run_id, team_id=session.config.team_id)
+            .values_list("github_api_read_access", flat=True)
+            .first()
+            is not None,
         )
 
 
 @asyncify
 def _initialize_git_grant(input: AgentEgressExecutionInput) -> None:
     with lifecycle(input) as session:
-        if isinstance(session.config, AgentEgressRunConfig) and session.config.publish_git_read_grant:
+        api_read_access_requested = (
+            TaskRun.objects.filter(id=session.config.run_id, team_id=session.config.team_id)
+            .values_list("github_api_read_access", flat=True)
+            .first()
+            is not None
+        )
+        if isinstance(session.config, AgentEgressRunConfig) and (
+            session.config.publish_git_read_grant or api_read_access_requested
+        ):
             if input.probe.sandbox_id is None:
                 raise ValueError("Git grant publication requires a provisioned sandbox")
             try:
-                publish_agent_egress_git_grant(
-                    team_id=session.config.team_id,
-                    run_id=session.config.run_id,
-                    execution_id=session.execution_id,
-                    sandbox_id=input.probe.sandbox_id,
-                    initialize=True,
-                )
-                publish_agent_egress_github_grant(
-                    team_id=session.config.team_id,
-                    run_id=str(session.config.run_id),
-                    execution_id=str(session.execution_id),
-                    sandbox_id=input.probe.sandbox_id,
-                    initialize=True,
-                )
+                if session.config.publish_git_read_grant:
+                    publish_agent_egress_git_grant(
+                        team_id=session.config.team_id,
+                        run_id=session.config.run_id,
+                        execution_id=session.execution_id,
+                        sandbox_id=input.probe.sandbox_id,
+                        initialize=True,
+                    )
+                if api_read_access_requested:
+                    if publish_agent_egress_github_grant(
+                        team_id=session.config.team_id,
+                        run_id=str(session.config.run_id),
+                        execution_id=str(session.execution_id),
+                        sandbox_id=input.probe.sandbox_id,
+                        initialize=True,
+                    ):
+                        session.mark_github_api_read_grant_published()
                 session.configure_git_read()
             except DatabaseError:
                 raise GitGrantUnavailable("Git grant storage unavailable") from None
@@ -170,6 +193,46 @@ def await_agent_egress_git(input: AgentEgressProbeInput) -> None:
         is None
     ):
         raise ValueError("Git egress authority is no longer active")
+
+
+@activity.defn
+@asyncify
+def await_agent_egress_github_api(input: AgentEgressProbeInput) -> None:
+    run = TaskRun.objects.select_related("task").get(id=input.run_id, team_id=input.team_id)
+    if run.is_terminal or (run.state or {}).get("cancel_requested_at"):
+        raise ValueError("The task run has ended")
+    if (run.state or {}).get("sandbox_id") != input.sandbox_id:
+        raise ValueError("GitHub API egress belongs to another sandbox")
+    if run.github_api_read_access is None:
+        return
+    try:
+        declared_access = GitHubApiReadAccess.model_validate(run.github_api_read_access)
+    except ValidationError:
+        raise NonReportableApplicationError(
+            "GitHub API egress scope is invalid", type="GitHubGrantUnavailable"
+        ) from None
+    if not declared_access.repositories:
+        return
+    access = github_api_read_access(run)
+    if not access.repositories:
+        raise NonReportableApplicationError("GitHub API egress authority is unavailable", type="GitHubGrantUnavailable")
+    raw = (run.state or {}).get("agent_egress_probe")
+    if not raw:
+        raise NonReportableApplicationError("GitHub API egress enrollment is not ready", type="GitHubGrantUnavailable")
+    state = AgentEgressExecution.model_validate(raw)
+    if state.closed or state.expires_at <= timezone.now().timestamp():
+        raise ValueError("GitHub API egress enrollment has ended")
+    if state.sandbox_id != input.sandbox_id:
+        raise ValueError("GitHub API egress authority is no longer active")
+    if (
+        AgentEgressRegistry(region=settings.AGENT_EGRESS_REGION).lookup(
+            team_id=input.team_id, run_id=UUID(input.run_id), execution_id=state.execution_id
+        )
+        is None
+    ):
+        raise ValueError("GitHub API egress authority is no longer active")
+    if not github_api_read_grant_ready(run, execution_id=state.execution_id, region=settings.AGENT_EGRESS_REGION):
+        raise NonReportableApplicationError("GitHub API egress grant is not ready", type="GitHubGrantUnavailable")
 
 
 @activity.defn

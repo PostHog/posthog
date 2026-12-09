@@ -9,13 +9,6 @@
 //! meaningful.
 //!
 //! Wired in at startup via `common_metrics::setup_metrics_routes_with_overrides`.
-//!
-//! One unit trap to know about: `http_requests_duration_seconds`, recorded by the
-//! `common_metrics` axum middleware, observes seconds while the default ladder is
-//! millisecond-shaped, so every sub-second request collapses into the first bucket. This already
-//! applies to the `/api/v1/projects/:project_id/property_definitions` route mounted in `main`, so
-//! any quantile over that endpoint is meaningless until a seconds-shaped override is added here.
-//! It has not mattered so far because the endpoint serves no production traffic.
 
 use common_metrics::Matcher;
 

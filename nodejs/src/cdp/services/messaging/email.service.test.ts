@@ -71,6 +71,7 @@ import { RecipientsManagerService } from '../managers/recipients-manager.service
 import { TeamWorkflowsConfigService } from '../managers/team-workflows-config.service'
 import { HogFunctionMonitoringService } from '../monitoring/hog-function-monitoring.service'
 import { MAX_PENDING_EMAIL_REPORTS, WorkflowsActivationReporter } from '../monitoring/workflows-activation-reporter'
+import { DEACTIVATED_RUN_CANCELED, OrganizationAdmission } from '../organization-admission'
 import { OPTIONAL_VALKEY_TIMEOUT_MS, createSesRateLimiterValkeyPool } from '../rate-limiter/rate-limiter-valkey-pool'
 import { CLAIM_DEADLINE_MS, RateLimiterService } from '../rate-limiter/rate-limiter.service'
 import { AttachmentStore } from './attachment-store'
@@ -269,6 +270,7 @@ describe('EmailService', () => {
             attachmentStore?: AttachmentStore
             teamConfigDb?: PostgresRouter
             emailStatusService?: EmailStatusService
+            organizationAdmission?: OrganizationAdmission
         } = {}
     ): EmailService =>
         new EmailService(
@@ -296,7 +298,8 @@ describe('EmailService', () => {
             limiters.teamEmailRateLimiter ?? null,
             collaborators.attachmentStore ?? null,
             limiters.sesCopyBucket ?? null,
-            limiters.sesTestSendMetering ?? null
+            limiters.sesTestSendMetering ?? null,
+            collaborators.organizationAdmission
         )
     // The limiter's script reads the time from Redis, which a test cannot freeze. This client answers
     // TIME from Date.now instead, so a test that freezes Date.now also stops the bucket's refill.
@@ -2795,6 +2798,28 @@ describe('EmailService', () => {
             invocation.queueParameters = createEmailParams({
                 from: { integrationId: 1 },
             })
+        })
+
+        it('cancels a send when the organization is deactivated while its sender loads', async () => {
+            const organizationAdmission = new OrganizationAdmission('enforce', hub.postgres, 1_000)
+            await organizationAdmission.refreshSnapshot()
+            const loadSender = hub.integrationManager.get.bind(hub.integrationManager)
+            jest.spyOn(hub.integrationManager, 'get').mockImplementationOnce(async (id) => {
+                const sender = await loadSender(id)
+                await hub.postgres.query(
+                    PostgresUse.COMMON_WRITE,
+                    'UPDATE posthog_organization SET is_active = false WHERE id = $1',
+                    [team.organization_id],
+                    'setOrganizationActive'
+                )
+                await organizationAdmission.refreshSnapshot()
+                return sender
+            })
+
+            const result = await createService({}, {}, { organizationAdmission }).executeSendEmail(invocation)
+
+            expect([result.finished, result.canceled, result.error, ses.sent]).toEqual([true, true, undefined, []])
+            expect(result.logs.map(({ message }) => message)).toContain(DEACTIVATED_RUN_CANCELED)
         })
 
         it.each([

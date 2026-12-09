@@ -1184,6 +1184,24 @@ class TestQuery(ClickhouseTestMixin, APIBaseTest):
                 ],
             )
 
+    @parameterized.expand([("session", False), ("personal_api_key", True)])
+    def test_native_events_table_rejects_a_whole_properties_calculation_from_an_api_key_only(self, _name, api_key):
+        headers = (
+            {"Authorization": f"Bearer {self.create_personal_api_key_with_scopes(['query:read'])}"} if api_key else {}
+        )
+        response = self.client.post(
+            f"/api/environments/{self.team.id}/query/",
+            {"query": {"kind": "HogQLQuery", "query": "SELECT toString(properties) FROM events LIMIT 1"}},
+            format="json",
+            headers=headers,
+        )
+
+        if api_key and settings.CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA:
+            assert response.status_code == 400, response.content
+            assert "whole properties column" in response.json()["detail"]
+        else:
+            assert response.status_code == 200, response.content
+
     @snapshot_clickhouse_queries
     def test_full_hogql_query_async(self):
         with time_machine.travel("2020-01-10 12:00:00", tick=False):
