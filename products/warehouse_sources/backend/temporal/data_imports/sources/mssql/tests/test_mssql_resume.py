@@ -112,7 +112,7 @@ class _FakeCursor:
             after = tuple(_comparable(args[f"keyset_{index}"]) for index in range(len(order_columns)))
             rows = [row for row in rows if order(row) > after]
         if "incremental_value" in args:
-            match = re.search(r"\[(\w+)\] (>=|>) %\(incremental_value\)s", query)
+            match = re.search(r"\[(\w+)\] (>=|>) (?:CAST\()?%\(incremental_value\)s", query)
             assert match is not None
             position, floor = columns.index(match.group(1)), _comparable(args["incremental_value"])
             inclusive = match.group(2) == ">="
@@ -139,13 +139,7 @@ class _FakeSQLServer:
         self.rows = rows
         self.queries: list[tuple[str, dict[str, Any]]] = []
 
-    def __enter__(self) -> "_FakeSQLServer":
-        return self
-
-    def __exit__(self, *args: Any) -> None:
-        return None
-
-    def autocommit(self, status: bool) -> None:
+    def close(self) -> None:
         return None
 
     def cursor(self, **kwargs: Any) -> _FakeCursor:
@@ -261,7 +255,7 @@ def serve(mocker):
         mocker.patch.object(MSSQLImplementation, "get_chunk_size", return_value=_CHUNK_ROWS)
         mocker.patch.object(MSSQLImplementation, "get_partition_settings", return_value=None)
         server = _FakeSQLServer([name for name, _ in columns], rows)
-        mocker.patch(f"{_MSSQL_MODULE}.pymssql.connect", return_value=server)
+        mocker.patch(f"{_MSSQL_MODULE}.open_connection", return_value=server)
         return server
 
     return _serve

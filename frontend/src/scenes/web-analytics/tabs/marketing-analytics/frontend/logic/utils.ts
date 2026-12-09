@@ -240,6 +240,7 @@ export function findSchemaByFieldName<T extends { name: string }>(
     const fallbacks = LEGACY_TABLE_NAME_FALLBACKS[sourceType as NativeMarketingSource]?.[fieldName]
     if (fallbacks) {
         for (const fallbackName of fallbacks) {
+            // oxlint-disable-next-line react-doctor/js-index-maps
             const fallbackSchema = schemas?.find((s) => s.name === fallbackName)
             if (fallbackSchema) {
                 return fallbackSchema

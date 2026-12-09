@@ -257,6 +257,33 @@ describe('scannerWizardLogic', () => {
             expect(logic.values.scanner?.experiment_targeting).toBeNull()
         })
 
+        it('holds an experiment draft that names no experiment, rather than scoping it to everything', async () => {
+            // A draft that asked for an experiment but carries no id used to fall back to a null
+            // scope, which the API stores as "watch every session the filters match". The stub
+            // keeps the intent so the editor's validator blocks the save and asks for the experiment.
+            featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.VISION_SCANNER_SCOPE]: true })
+            draftSpy.mockReturnValue([
+                200,
+                {
+                    name: 'Checkout drop-off',
+                    description: 'Watches the checkout experiment.',
+                    scanner_type: 'experiment',
+                    scanner_config: { prompt: 'Did the user give up in checkout?', length: 'medium' },
+                    rationale: 'A summarizer fits the question.',
+                },
+            ])
+            router.actions.push(urls.replayVisionScannerGoal('new'))
+
+            await expectLogic(logic, () =>
+                logic.actions.draftScannerFromGoal({
+                    goal: 'how does the checkout experiment do',
+                    spend: { monthlyCreditBudget: 2500 },
+                })
+            ).toFinishAllListeners()
+
+            expect(logic.values.scanner?.scope).toMatchObject({ kind: 'experiment', experiment_id: null })
+        })
+
         it.each([
             {
                 flow: 'free',

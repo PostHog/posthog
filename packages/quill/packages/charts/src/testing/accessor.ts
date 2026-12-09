@@ -117,6 +117,10 @@ export interface ChartAccessor<Meta = unknown> {
     valueLabels(): ValueLabelSummary[]
     /** All anomaly point markers currently rendered (TimeSeriesLineChart only). */
     anomalyPoints(): AnomalyPointSummary[]
+    /** The badges of an `AnnotationsOverlay` that hold annotations. Add targets are left out. */
+    annotationBadges(): HTMLElement[]
+    /** The `AnnotationsOverlay` element, or null when the chart has none. */
+    annotationsOverlay(): HTMLElement | null
     slope: {
         /** Value labels currently rendered (start + end columns). */
         valueLabels(): SlopeValueLabelSummary[]
@@ -338,6 +342,9 @@ export function getChart<Meta = unknown>(
                 element: el,
                 color: el.style.backgroundColor,
             })),
+        annotationBadges: () =>
+            Array.from(wrapper.querySelectorAll<HTMLElement>('[data-attr="hog-chart-annotation-badge"]')),
+        annotationsOverlay: () => wrapper.querySelector<HTMLElement>('[data-attr="hog-chart-annotations"]'),
         slope: {
             valueLabels: () =>
                 Array.from(wrapper.querySelectorAll<HTMLElement>('[data-attr="hog-chart-slope-value-label"]')).map(

@@ -214,7 +214,6 @@ import {
     MCP_CURSOR_EXEC_MODE_FLAG,
     MCP_EXEC_SKILLS_FEATURE_FLAG,
     MCP_SELF_DRIVING_NUDGE_FLAG,
-    MCP_SERVED_SKILLS_LIST_FLAG,
 } from '@/hono/constants'
 import { MCP_GET_STARTED_FLAG } from '@/hono/get-started'
 import { GUIDANCE_RULE_FLAGS } from '@/hono/guidance/rules'
@@ -912,7 +911,6 @@ describe('RequestStateResolver MCP client contexts', () => {
         MCP_INTERVIEW_RECRUITMENT_FLAG,
         MCP_INTENT_PROMPT_FLAG,
         MCP_CURSOR_EXEC_MODE_FLAG,
-        MCP_SERVED_SKILLS_LIST_FLAG,
         'flag-only-a-served-skill-names',
     ])('evaluates %s even though no generated tool declares it', async (flag) => {
         const servedSkillFlags = vi

@@ -16,6 +16,7 @@ from products.marketing_analytics.backend.hogql_queries.marketing_recommendation
     ExcludedSearch,
     FlaggedAd,
     Keyword,
+    KeywordSample,
     KeywordTracking,
     NetworkSpend,
     OrganicQueryStats,
@@ -44,6 +45,10 @@ GENERIC_POLICY_FIX = (
 
 PRIMARY_ACTION_LINKS = ("Goals", None, None)
 UTM_CHECK_LINKS = (None, "marketing analytics docs")
+
+
+def _keyword_sample(keywords: tuple[str, ...]) -> KeywordSample:
+    return KeywordSample(examples=keywords, count=len(keywords))
 
 
 def _campaign(**overrides: object) -> CampaignStats:
@@ -1814,29 +1819,30 @@ class TestMarketingRecommendations(SimpleTestCase):
 
     @parameterized.expand(
         [
-            ("no_ads", (), 200.0, 0.0, {}, {}, ("Add a responsive search ad", 2)),
-            ("one_strong_ad", ("GOOD",), 200.0, 1500.0, {}, {}, ("Add a second responsive search ad", 2)),
+            ("no_ads", 0, None, 200.0, 0.0, {}, {}, ("Add a responsive search ad", 2)),
+            ("one_strong_ad", 1, "GOOD", 200.0, 1500.0, {}, {}, ("Add a second responsive search ad", 2)),
             (
                 "one_weak_ad",
-                ("AVERAGE",),
+                1,
+                "AVERAGE",
                 200.0,
                 1500.0,
                 {},
                 {},
                 ("Add a second responsive search ad and improve ad strength", 3),
             ),
-            ("two_weak_ads", ("POOR", "AVERAGE"), 200.0, 1500.0, {}, {}, ("Improve ad strength", 2)),
-            ("two_ads_one_strong", ("POOR", "EXCELLENT"), 200.0, 1500.0, {}, {}, None),
-            ("two_strong_ads", ("GOOD", "EXCELLENT"), 200.0, 1500.0, {}, {}, None),
-            ("two_ads_not_rated_yet", ("PENDING", "PENDING"), 200.0, 1500.0, {}, {}, None),
-            ("too_few_impressions_to_test", ("AVERAGE",), 200.0, 900.0, {}, {}, None),
-            ("no_ads_with_few_impressions", (), 200.0, 900.0, {}, {}, ("Add a responsive search ad", 2)),
-            ("under_one_percent_of_spend", (), 9.0, 1500.0, {}, {}, None),
-            ("paused_campaign", (), 200.0, 1500.0, {"primary_status": "PAUSED"}, {}, None),
-            ("not_search", (), 200.0, 1500.0, {"channel_type": "PERFORMANCE_MAX"}, {}, None),
+            ("two_weak_ads", 2, "AVERAGE", 200.0, 1500.0, {}, {}, ("Improve ad strength", 2)),
+            ("two_ads_one_strong", 2, "EXCELLENT", 200.0, 1500.0, {}, {}, None),
+            ("two_ads_not_rated_yet", 2, None, 200.0, 1500.0, {}, {}, None),
+            ("too_few_impressions_to_test", 1, "AVERAGE", 200.0, 900.0, {}, {}, None),
+            ("no_ads_with_few_impressions", 0, None, 200.0, 900.0, {}, {}, ("Add a responsive search ad", 2)),
+            ("under_one_percent_of_spend", 0, None, 9.0, 1500.0, {}, {}, None),
+            ("paused_campaign", 0, None, 200.0, 1500.0, {"primary_status": "PAUSED"}, {}, None),
+            ("not_search", 0, None, 200.0, 1500.0, {"channel_type": "PERFORMANCE_MAX"}, {}, None),
             (
                 "strong_ads_with_low_expected_ctr",
-                ("GOOD", "EXCELLENT"),
+                2,
+                "EXCELLENT",
                 200.0,
                 1500.0,
                 {},
@@ -1845,7 +1851,8 @@ class TestMarketingRecommendations(SimpleTestCase):
             ),
             (
                 "low_ad_relevance_with_too_few_impressions_to_test",
-                ("AVERAGE",),
+                1,
+                "AVERAGE",
                 200.0,
                 900.0,
                 {},
@@ -1854,7 +1861,8 @@ class TestMarketingRecommendations(SimpleTestCase):
             ),
             (
                 "second_ad_and_both_ratings",
-                ("GOOD",),
+                1,
+                "GOOD",
                 200.0,
                 1500.0,
                 {},
@@ -1867,7 +1875,8 @@ class TestMarketingRecommendations(SimpleTestCase):
             ),
             (
                 "low_expected_ctr_under_one_percent_of_spend",
-                ("GOOD", "GOOD"),
+                2,
+                "GOOD",
                 9.0,
                 1500.0,
                 {},
@@ -1879,7 +1888,8 @@ class TestMarketingRecommendations(SimpleTestCase):
     def test_ad_copy_asks_for_two_responsive_search_ads_rated_good_or_better(
         self,
         _name: str,
-        strengths: tuple[str, ...],
+        responsive_search_ads: int,
+        best_ad_strength: str | None,
         cost: float,
         impressions: float,
         campaign: dict[str, object],
@@ -1892,9 +1902,10 @@ class TestMarketingRecommendations(SimpleTestCase):
             name="Pricing",
             cost=cost,
             impressions=impressions,
-            ad_strengths=strengths,
-            below_average_ctr_keywords=ratings.get("below_average_ctr_keywords", ()),
-            below_average_relevance_keywords=ratings.get("below_average_relevance_keywords", ()),
+            responsive_search_ads=responsive_search_ads,
+            best_ad_strength=best_ad_strength,
+            below_average_ctr_keywords=_keyword_sample(ratings.get("below_average_ctr_keywords", ())),
+            below_average_relevance_keywords=_keyword_sample(ratings.get("below_average_relevance_keywords", ())),
         )
         inputs = replace(_inputs((_campaign(**campaign),)), ad_groups=(ad_group,))
 

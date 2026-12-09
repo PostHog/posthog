@@ -19,7 +19,6 @@ use crate::charge_limit::ChargeLimit;
 use crate::committer::{CommitError, Committer};
 use crate::config::Config;
 use crate::debug_recorder::{record_if, CommitOffset, DebugEventKind, DebugRecorder};
-use crate::discovery::DiscoveryMode;
 use crate::grpc_transport::GrpcTransport;
 use crate::ledger_rejection::{report_rejection, RejectedSlice};
 use crate::partition_budget::BudgetLimits;
@@ -31,6 +30,7 @@ use crate::rebalance::{
     partition_error, partition_names, Drain, Event, RebalanceContext, Unassign,
 };
 use crate::settlement::{Commit, GroupSettlement, Settlement};
+use common_worker_routing::discovery::DiscoveryMode;
 
 fn batcher_partitions(partitions: &[TopicPartition]) -> Vec<(String, i32)> {
     partitions

@@ -7,69 +7,48 @@
  * PostHog API - generated
  * OpenAPI spec version: 1.0.0
  */
-/**
- * Read-only serializer for Integration info embedded in external references
- */
-export interface SessionRecordingExternalReferenceIntegrationApi {
-    readonly id: number
-    /** The provider of the integration, for example 'github'. */
-    readonly kind: string
-    readonly display_name: string
+export interface SessionRecordingExternalReferenceCreateApi {
+    /** The id of a Linear, GitHub, GitLab or Jira integration of this project. */
+    integration_id: number
+    /** The session id of the recording to link. */
+    session_recording_id: string
+    /** The issue to create, in the provider's shape: a title and a description or body, plus the repository (GitHub), team (Linear) or project_key (Jira). A timestamp in seconds links the issue to that moment of the recording. */
+    config: unknown
 }
 
 /**
- * Get provider-specific metadata (e.g. repository for GitHub, project for Jira)
+ * Provider details: the repository for GitHub, the project for Jira.
  */
 export type SessionRecordingExternalRefApiMetadata = { [key: string]: string }
 
 /**
- * Serializer for linking session recordings to external issue trackers.
- * Reuses error tracking's integration infrastructure
+ * Read-only serializer for Integration info embedded in external references
+ */
+export interface SessionRecordingExternalReferenceIntegrationApi {
+    /** The integration's id. */
+    readonly id: number
+    /** The provider of the integration, for example 'github'. */
+    readonly kind: string
+    /** The integration's name as shown in PostHog. */
+    readonly display_name: string
+}
+
+/**
+ * An issue in an external tracker that links to a session recording.
  */
 export interface SessionRecordingExternalRefApi {
+    /** The link's id. */
     readonly id: string
+    /** The issue tracker integration, or null when it was removed. */
     readonly integration: SessionRecordingExternalReferenceIntegrationApi | null
-    integration_id: number
-    config: unknown
-    session_recording_id: string
+    /** The issue's URL in the tracker. */
     readonly external_url: string
+    /** The issue's title. */
     readonly title: string
-    /** Get the external issue ID (e.g., POST-123) from the issue tracker */
+    /** The issue's id in the tracker, for example POST-123. */
     readonly issue_id: string
-    /** Get provider-specific metadata (e.g. repository for GitHub, project for Jira) */
+    /** Provider details: the repository for GitHub, the project for Jira. */
     readonly metadata: SessionRecordingExternalRefApiMetadata
-}
-
-export interface PaginatedSessionRecordingExternalRefListApi {
-    count: number
-    /** @nullable */
-    next?: string | null
-    /** @nullable */
-    previous?: string | null
-    results: SessionRecordingExternalRefApi[]
-}
-
-/**
- * Get provider-specific metadata (e.g. repository for GitHub, project for Jira)
- */
-export type PatchedSessionRecordingExternalRefApiMetadata = { [key: string]: string }
-
-/**
- * Serializer for linking session recordings to external issue trackers.
- * Reuses error tracking's integration infrastructure
- */
-export interface PatchedSessionRecordingExternalRefApi {
-    readonly id?: string
-    readonly integration?: SessionRecordingExternalReferenceIntegrationApi | null
-    integration_id?: number
-    config?: unknown
-    session_recording_id?: string
-    readonly external_url?: string
-    readonly title?: string
-    /** Get the external issue ID (e.g., POST-123) from the issue tracker */
-    readonly issue_id?: string
-    /** Get provider-specific metadata (e.g. repository for GitHub, project for Jira) */
-    readonly metadata?: PatchedSessionRecordingExternalRefApiMetadata
 }
 
 /**
@@ -486,17 +465,6 @@ export interface SessionRecordingBulkDeleteResponseApi {
     total_requested: number
     /** Session IDs that were found but could not be deleted. These can be retried. */
     failed_ids: string[]
-}
-
-export type SessionRecordingExternalReferencesListParams = {
-    /**
-     * Number of results to return per page.
-     */
-    limit?: number
-    /**
-     * The initial index from which to return the results.
-     */
-    offset?: number
 }
 
 export type SessionRecordingPlaylistsListParams = {

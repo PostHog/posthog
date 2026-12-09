@@ -670,6 +670,7 @@ export function OutputPane({ tabId, showToolbar = true, biMode = false, onShareT
 
     const [progressCache, setProgressCache] = useState<Record<string, number>>({})
 
+    // oxlint-disable-next-line react-doctor/no-usememo-simple-expression
     const vizKey = useMemo(() => `SQLEditorScene`, [])
 
     const [selectedRow, setSelectedRow] = useState<Record<string, any> | null>(null)
@@ -1171,6 +1172,7 @@ const ErrorState = ({
         : response && 'error' in response && !!response.error
           ? response.error
           : responseError
+    // oxlint-disable-next-line react-doctor/rendering-hoist-jsx
     const fixWithAI = <FixErrorButton contentOverride="Fix error with AI" type="primary" source="query-error" />
 
     return (

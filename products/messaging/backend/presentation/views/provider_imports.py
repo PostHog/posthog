@@ -7,7 +7,7 @@ from django.db import models
 from drf_spectacular.utils import OpenApiResponse, extend_schema
 from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import APIException, NotFound, PermissionDenied, ValidationError
+from rest_framework.exceptions import APIException, NotFound, PermissionDenied, Throttled, ValidationError
 from rest_framework.request import Request
 from rest_framework.response import Response
 
@@ -19,6 +19,7 @@ from posthog.event_usage import report_user_action
 from posthog.exceptions import Conflict
 from posthog.permissions import REQUIRED_LEVEL_ACTIONS, TeamMemberStrictManagementPermission, get_authenticator_scopes
 from posthog.scopes.checks import scopes_not_covered
+from posthog.token_bucket import Budget, consume_or_local
 
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import Resource
@@ -197,7 +198,7 @@ class StartProviderImportSerializer(serializers.Serializer):
         required=False,
         write_only=True,
         max_length=512,
-        help_text="The provider's API key. For Customer.io, an App API key: leave it out to reuse the stored key. For Resend, a full access key. For Postmark, a server token or the account token. For SendGrid, a key with read access to the selected steps. For Mailgun, an account key that can read suppressions. For Mailchimp, a Marketing API key ending in its data center, such as -us21. PostHog deletes a Resend, Postmark, SendGrid, Mailgun or Mailchimp key when the run ends, so send it every time.",
+        help_text="The provider's API key. For Customer.io, an App API key: leave it out to reuse the stored key. For Resend, a full access key. For Postmark, a server token or the account token. For SendGrid, a key with read access to the selected steps. For Mailgun, an account key that can read suppressions. For Mailchimp, a Marketing API key ending in its data center, such as -us21. For Loops, an API key. PostHog deletes a Resend, Postmark, SendGrid, Mailgun, Mailchimp or Loops key when the run ends, so send it every time.",
     )
     settings = serializers.DictField(
         child=serializers.CharField(max_length=64),
@@ -243,6 +244,19 @@ class DomainSetupCheckSerializer(serializers.Serializer):
 class ProviderUnavailable(APIException):
     status_code = status.HTTP_503_SERVICE_UNAVAILABLE
     default_code = "provider_unavailable"
+
+
+# The check lists every domain in the person's provider account inside the request, for up to 15 seconds. The import
+# window runs one check per key or step change, so a person never needs more than a few a minute.
+DOMAIN_CHECK_BUDGET = Budget(burst=10, per_hour=60)
+# Each worker's own limit while Redis is down.
+DOMAIN_CHECK_FALLBACK_BUDGET = Budget(burst=2, per_hour=60)
+
+
+class DomainCheckThrottled(Throttled):
+    default_detail = "This project checked its sending domains too many times."
+    extra_detail_singular = "Try again in {wait} second."
+    extra_detail_plural = "Try again in {wait} seconds."
 
 
 class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
@@ -405,6 +419,7 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             400: OpenApiResponse(
                 description="The provider can't add sending domains, or the API key is missing or rejected."
             ),
+            429: OpenApiResponse(description="The project checked its sending domains too many times."),
             503: OpenApiResponse(description="The provider did not respond."),
         },
         summary="Check which sending domains an import would add",
@@ -413,8 +428,18 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     def domain_setup_check(self, request: ValidatedRequest, **kwargs: Any) -> Response:
         self._require_project_access("editor")
         data = request.validated_data
-        if data["provider"] not in {provider.key for provider in self._providers()}:
+        provider = next((option for option in self._providers() if option.key == data["provider"]), None)
+        if provider is None:
             raise ValidationError(f"Unknown import provider: {data['provider']}.")
+        if DOMAIN_SETUP_STEP not in {step.key for step in provider.steps}:
+            raise ValidationError(f"{provider.label} can't add sending domains.")
+        # After the access check, the default throttles and the step check, so a request they refuse spends none of the
+        # budget.
+        decision = consume_or_local(
+            f"email_import_domain_check_rate:{self.team_id}", DOMAIN_CHECK_BUDGET, fallback=DOMAIN_CHECK_FALLBACK_BUDGET
+        )
+        if not decision.allowed:
+            raise DomainCheckThrottled(decision.retry_after)
         try:
             check = check_domain_setup(
                 self.team_id,

@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -287,6 +287,7 @@ class TestFundamentalsRows:
         [
             ("dividends", "historical_dividends", [None]),
             ("splits", "historical_stock_splits", [None]),
+            ("ratios", "financial_ratios", [None]),
             (
                 "cash_flow",
                 "cash_flow_statement",
@@ -375,6 +376,76 @@ class TestFundamentalsRows:
         stopped = _driver(start_date=start_date).run(endpoint, [ScriptedResponse(status=401)])
         assert isinstance(stopped.raised, requests.HTTPError)
         assert len(stopped.requests) == 1
+
+
+class TestCalendarWindows:
+    def test_earnings_calendar_keeps_each_event_once_when_the_api_ignores_the_window(self) -> None:
+        # The earnings calendar docs list no `from` / `to`. If the API serves the same events for every
+        # window, only the window that holds an event's date may keep it, or the table repeats rows.
+        today = datetime.now(UTC).date()
+        events = [
+            {"symbol": "AAPL", "date": today.isoformat(), "time": "amc"},
+            {"symbol": "MSFT", "date": (today + timedelta(days=45)).isoformat(), "time": "bmo"},
+        ]
+        result = _driver(start_date=today.isoformat()).run("earnings_calendar", always(ScriptedResponse(json=events)))
+
+        assert len(result.requests) > 1
+        assert sorted(row["symbol"] for row in result.rows) == ["AAPL", "MSFT"]
+        assert result.paths[0] == "/fnd/earning-calendar"
+        assert result.raised is None
+
+
+class TestPreviousCloseRows:
+    def test_pins_the_requested_symbol_and_skips_a_symbol_without_a_bar(self) -> None:
+        bar = {"o": 1, "h": 2, "l": 0.5, "c": 1.5, "v": 100, "t": 1614805200000}
+        result = _driver("NODATA,AAPL").run(
+            "previous_close",
+            [
+                ScriptedResponse(json={"symbol": "NODATA", "totalResults": 0, "results": []}),
+                ScriptedResponse(json={"symbol": "MSFT", "totalResults": 1, "results": [bar]}),
+            ],
+        )
+
+        assert result.rows == [{**bar, "symbol": "AAPL", "date": "2021-03-03"}]
+        assert result.paths == ["/agg/stock/prev-close/NODATA", "/agg/stock/prev-close/AAPL"]
+        assert result.raised is None
+
+
+class TestSnapshotRows:
+    @parameterized.expand(
+        [
+            ("stock", "stock_snapshot", "/snapshot/stock"),
+            ("forex", "forex_snapshot", "/snapshot/forex"),
+            ("crypto", "crypto_snapshot", "/snapshot/crypto"),
+        ]
+    )
+    def test_splits_quotes_and_trades_into_typed_rows_for_the_whole_market(
+        self, _name: str, endpoint: str, path: str
+    ) -> None:
+        # The snapshot needs no configured symbols, so the forex and crypto tables must not be gated
+        # on their optional symbol fields. Trades are only sent when asked for.
+        quote = {"s": "AAA", "a": 2.0, "b": 1.0, "asz": 1, "bsz": 5, "t": 1726494971049}
+        trade = {"s": "AAA", "p": 1.5, "sz": 1, "t": 1726494971050}
+        result = _driver().run(
+            endpoint, [ScriptedResponse(json={"totalResults": 1, "lastQuotes": [quote], "lastTrades": [trade]})]
+        )
+
+        assert result.rows == [
+            {**quote, "symbol": "AAA", "type": "quote"},
+            {**trade, "symbol": "AAA", "type": "trade"},
+        ]
+        assert result.paths == [path]
+        assert result.requests[0].param("quotes") == "true"
+        assert result.requests[0].param("trades") == "true"
+        assert result.requests[0].param("symbols") is None
+        assert result.raised is None
+
+    def test_rejects_an_entry_that_cannot_be_keyed(self) -> None:
+        result = _driver().run(
+            "stock_snapshot", [ScriptedResponse(json={"lastQuotes": [{"a": 1.0, "b": 0.9}], "lastTrades": []})]
+        )
+        assert isinstance(result.raised, ValueError)
+        assert result.rows == []
 
 
 class TestSymbolProfileRows:

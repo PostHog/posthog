@@ -161,6 +161,21 @@ GITGUARDIAN_ENDPOINTS: dict[str, GitGuardianEndpointConfig] = {
         should_sync_default=False,
         incremental_fields=[],
     ),
+    # Honeytoken activity logs: the action and notes history of each honeytoken (creation,
+    # revocation, resets, comments), fanned out per honeytoken. Rows carry `honeytoken_id`, which
+    # leads the key. There is no server-side time filter, so full refresh. Off by default because
+    # it costs at least one request per honeytoken.
+    "honeytoken_activity_logs": GitGuardianEndpointConfig(
+        name="honeytoken_activity_logs",
+        path="/v1/honeytokens/{parent_id}/activity-logs",
+        parent_endpoint="honeytokens",
+        partition_key="created_at",
+        ordering="created_at",
+        primary_keys=["honeytoken_id", "id"],
+        required_scope="honeytokens:read",
+        should_sync_default=False,
+        incremental_fields=[],
+    ),
     # Incident notes: analyst comments left on each secret incident, fanned out per incident.
     # Notes can be edited (`updated_at`) and there is no server-side time filter, so full
     # refresh. Off by default because it costs at least one request per incident.

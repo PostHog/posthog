@@ -4,12 +4,12 @@ import structlog
 
 from posthog.hogql import ast
 from posthog.hogql.parser import parse_select
-from posthog.hogql.query import execute_hogql_query
 
 from posthog.clickhouse.client.connection import ClickHouseUser
-from posthog.clickhouse.query_tagging import Feature, Product, tag_queries
+from posthog.clickhouse.workload import Workload
 from posthog.models import Team
 
+from products.replay_vision.backend.queries.execution import run_query
 from products.replay_vision.backend.queries.session_identity import clean_identity_value
 
 logger = structlog.get_logger(__name__)
@@ -30,7 +30,6 @@ def fetch_session_group_keys(*, team: Team, session_id: str, start: dt.datetime,
     activity belongs to, where a lexicographic pick would attribute the observation to whichever key
     happened to sort highest.
     """
-    tag_queries(team_id=team.id, product=Product.REPLAY_VISION, feature=Feature.QUERY)
     selects = ", ".join(
         f"argMaxIf(`$group_{i}`, timestamp, `$group_{i}` != '') AS group_{i}" for i in GROUP_TYPE_INDEXES
     )
@@ -43,10 +42,16 @@ def fetch_session_group_keys(*, team: Team, session_id: str, start: dt.datetime,
             "end": ast.Constant(value=end + _TIMESTAMP_SLACK),
         },
     )
-    response = execute_hogql_query(query=query, team=team, ch_user=ClickHouseUser.REPLAY_VISION)
-    if not response.results:
+    rows = run_query(
+        query,
+        team=team,
+        query_type="ReplayVisionSessionGroupKeysQuery",
+        workload=Workload.OFFLINE,
+        ch_user=ClickHouseUser.REPLAY_VISION,
+    )
+    if not rows:
         return {}
-    row = response.results[0]
+    row = rows[0]
     return {index: key for index, key in zip(GROUP_TYPE_INDEXES, row) if key}
 
 
@@ -58,7 +63,6 @@ def fetch_group_display_names(*, team: Team, group_keys: dict[int, str]) -> dict
     """
     if not group_keys:
         return {}
-    tag_queries(team_id=team.id, product=Product.REPLAY_VISION, feature=Feature.QUERY)
     pairs = ast.Tuple(
         exprs=[
             ast.Tuple(exprs=[ast.Constant(value=index), ast.Constant(value=key)])
@@ -69,9 +73,15 @@ def fetch_group_display_names(*, team: Team, group_keys: dict[int, str]) -> dict
         "SELECT index, key, properties.name AS name FROM groups WHERE (index, key) IN {pairs}",
         placeholders={"pairs": pairs},
     )
-    response = execute_hogql_query(query=query, team=team, ch_user=ClickHouseUser.REPLAY_VISION)
+    rows = run_query(
+        query,
+        team=team,
+        query_type="ReplayVisionGroupDisplayNamesQuery",
+        workload=Workload.OFFLINE,
+        ch_user=ClickHouseUser.REPLAY_VISION,
+    )
     names: dict[int, str] = {}
-    for index, _key, name in response.results or []:
+    for index, _key, name in rows:
         cleaned = clean_identity_value(name)
         if cleaned:
             names[int(index)] = cleaned

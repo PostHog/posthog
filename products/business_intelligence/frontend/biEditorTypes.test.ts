@@ -64,6 +64,23 @@ const countryField: BIField = {
 }
 
 describe('BI editor query generation', () => {
+    it.each([undefined, 'expanded', 'collapsed'] as const)(
+        'restores the %s initial pivot group state',
+        (pivotInitialState) => {
+            const config: BIConfig = {
+                ...DEFAULT_BI_CONFIG,
+                source: eventField.source,
+                chartType: ChartDisplayType.TwoDimensionalHeatmap,
+                rows: [eventField, browserField],
+                pivotInitialState,
+            }
+            const restored = parseBIEditorState(BIEditorView.BI, JSON.stringify(config))!.config
+            expect(restored.pivotInitialState).toBe(pivotInitialState)
+            expect(buildBIQuery(restored)?.node.source).toEqual(
+                buildBIQuery({ ...config, pivotInitialState: undefined })?.node.source
+            )
+        }
+    )
     it.each(
         [ChartDisplayType.ActionsTable, ChartDisplayType.ActionsLineGraph, ChartDisplayType.ScatterPlot]
             .flatMap((chartType) => [

@@ -452,6 +452,12 @@ def _parse_chart_date(label: Any, end: date) -> date:
         return date.fromisoformat(label)
     except ValueError:
         pass
+    # The sessions charts label each day with a midnight datetime, such as "2026-09-08T00:00:00",
+    # which date.fromisoformat refuses.
+    try:
+        return datetime.fromisoformat(label).date()
+    except ValueError:
+        pass
     for fmt in _CHART_DATE_FORMATS:
         try:
             return datetime.strptime(label, fmt).date()

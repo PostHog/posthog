@@ -35,6 +35,7 @@ from products.marketing_analytics.backend.hogql_queries.marketing_analytics_tabl
     MarketingAnalyticsTableQueryRunner,
 )
 from products.marketing_analytics.backend.hogql_queries.marketing_recommendations import (
+    KEYWORD_MAX_CHARACTERS,
     FlaggedAd,
     Keyword,
     OrganicQueryStats,
@@ -42,6 +43,8 @@ from products.marketing_analytics.backend.hogql_queries.marketing_recommendation
     PolicyTopic,
 )
 from products.marketing_analytics.backend.hogql_queries.marketing_recommendations_query_runner import (
+    NAME_MAX_CHARACTERS,
+    ROW_LIMIT,
     MarketingAnalyticsRecommendationsQueryRunner,
     _asset_texts,
     _policy_topics,
@@ -803,11 +806,17 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
             "Google Ads applies 2 recommendation types without review: raise your budgets and use broad match keywords"
         ]
 
-    def test_ad_copy_reads_enabled_search_ad_groups_with_their_ads_and_spend(self) -> None:
+    @parameterized.expand([("under_the_row_limit", ROW_LIMIT, 2), ("at_the_row_limit", 1, 1)])
+    def test_ad_copy_reads_enabled_search_ad_groups_with_their_ads_and_spend(
+        self, _name: str, row_limit: int, ad_groups_read: int
+    ) -> None:
+        # A custom view can return names longer than Google Ads allows.
+        campaign_name = "Search" + " campaign" * 40
+        ad_group_name = "Pricing" + " ad group" * 40
         campaigns = self._table(
             "campaign",
             CAMPAIGN_COLUMNS,
-            ",".join(CAMPAIGN_COLUMNS) + "\n1,Search,SEARCH,100000000,0\n",
+            ",".join(CAMPAIGN_COLUMNS) + f"\n1,{campaign_name},SEARCH,100000000,0\n",
         )
         stats = self._table(
             "campaign_stats",
@@ -830,13 +839,15 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
             "ad",
             ad_columns,
             ",".join(ad_columns) + "\n"
+            "12,1,ENABLED,RESPONSIVE_SEARCH_AD,GOOD\n"
+            "12,1,ENABLED,RESPONSIVE_SEARCH_AD,AVERAGE\n"
+            "13,1,ENABLED,RESPONSIVE_SEARCH_AD,POOR\n"
             "11,1,ENABLED,RESPONSIVE_SEARCH_AD,AVERAGE\n"
             # A paused ad and an expanded text ad do not lift the ad group's best ad strength.
             "11,1,PAUSED,RESPONSIVE_SEARCH_AD,EXCELLENT\n"
             "11,1,ENABLED,EXPANDED_TEXT_AD,\n"
-            "12,1,ENABLED,RESPONSIVE_SEARCH_AD,GOOD\n"
-            "12,1,ENABLED,RESPONSIVE_SEARCH_AD,AVERAGE\n"
-            "13,1,ENABLED,RESPONSIVE_SEARCH_AD,POOR\n",
+            # Ads in ad groups that did not spend can take the row limit from the ones that did.
+             + "".join(f"{ad_group},1,ENABLED,RESPONSIVE_SEARCH_AD,GOOD\n" for ad_group in range(1, 11)),
         )
         ad_group_columns = {
             "ad_group_id": "Int64",
@@ -849,7 +860,7 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
             "ad_group",
             ad_group_columns,
             ",".join(ad_group_columns) + "\n"
-            "11,1,Pricing,ENABLED,SEARCH_STANDARD\n"
+            f"11,1,{ad_group_name},ENABLED,SEARCH_STANDARD\n"
             "12,1,Features,ENABLED,SEARCH_STANDARD\n"
             "13,1,Old copy,PAUSED,SEARCH_STANDARD\n",
         )
@@ -863,7 +874,7 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
             },
             "ad_group_id,segments_date,metrics_cost_micros,metrics_impressions\n"
             "11,2026-01-15,300000000,2000\n"
-            "12,2026-01-15,300000000,2000\n"
+            "12,2026-01-15,200000000,2000\n"
             "13,2026-01-15,300000000,2000\n"
             # Spend after the selected dates does not count.
             "11,2026-02-05,900000000,5000\n",
@@ -882,27 +893,31 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
             "12,CRM Software ,ENABLED,BELOW_AVERAGE,ABOVE_AVERAGE\n"
             "12,crm software,ENABLED,BELOW_AVERAGE,ABOVE_AVERAGE\n"
             "12,free crm,PAUSED,BELOW_AVERAGE,BELOW_AVERAGE\n"
-            "12,crm,ENABLED,AVERAGE,BELOW_AVERAGE\n",
+            "12,crm,ENABLED,AVERAGE,BELOW_AVERAGE\n"
+            "12,crm tool,ENABLED,BELOW_AVERAGE,ABOVE_AVERAGE\n"
+            "12,best crm,ENABLED,BELOW_AVERAGE,ABOVE_AVERAGE\n"
+            f"12,crm app{' pro' * 30},ENABLED,BELOW_AVERAGE,ABOVE_AVERAGE\n",
         )
 
-        response = MarketingAnalyticsRecommendationsQueryRunner(
-            query=MarketingAnalyticsRecommendationsQuery(
-                dateRange=DateRange(date_from="2026-01-01", date_to="2026-01-30"),
-                sources=[
-                    MarketingAnalyticsRecommendationsSource(
-                        sourceType="GoogleAds",
-                        campaignTable=campaigns,
-                        campaignStatsTable=stats,
-                        adTable=ads,
-                        adGroupTable=ad_groups,
-                        adGroupStatsTable=ad_group_stats,
-                        keywordTable=keywords,
-                    )
-                ],
-            ),
-            team=self.team,
-            user=self.user,
-        ).calculate()
+        with patch(f"{MarketingAnalyticsRecommendationsQueryRunner.__module__}.ROW_LIMIT", row_limit):
+            response = MarketingAnalyticsRecommendationsQueryRunner(
+                query=MarketingAnalyticsRecommendationsQuery(
+                    dateRange=DateRange(date_from="2026-01-01", date_to="2026-01-30"),
+                    sources=[
+                        MarketingAnalyticsRecommendationsSource(
+                            sourceType="GoogleAds",
+                            campaignTable=campaigns,
+                            campaignStatsTable=stats,
+                            adTable=ads,
+                            adGroupTable=ad_groups,
+                            adGroupStatsTable=ad_group_stats,
+                            keywordTable=keywords,
+                        )
+                    ],
+                ),
+                team=self.team,
+                user=self.user,
+            ).calculate()
 
         assert [
             (rec.subject, rec.campaign, rec.action, rec.reason.split(". ")[:2])
@@ -910,21 +925,22 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
             if rec.rule == "ad_copy"
         ] == [
             (
-                "Pricing",
-                "Search",
+                ad_group_name[:NAME_MAX_CHARACTERS],
+                campaign_name[:NAME_MAX_CHARACTERS],
                 "Add a second responsive search ad and improve ad strength",
                 ["It spent $300 in the selected dates", "It has 1 enabled responsive search ad"],
             ),
             (
                 "Features",
-                "Search",
+                campaign_name[:NAME_MAX_CHARACTERS],
                 "Write headlines for its low-CTR keywords and match its ads to its low-relevance keywords",
                 [
-                    "It spent $300 in the selected dates",
-                    'Google rates the expected click-through rate below average for "crm software"',
+                    "It spent $200 in the selected dates",
+                    'Google rates the expected click-through rate below average for 4 keywords, such as "best crm", '
+                    f'"{("crm app" + " pro" * 30)[:KEYWORD_MAX_CHARACTERS]}" and "crm software"',
                 ],
             ),
-        ]
+        ][:ad_groups_read]
 
     def _signups(self, utm_campaign: str, count: int, utm_source: str = "google") -> None:
         for index in range(count):
@@ -1225,6 +1241,9 @@ class TestMarketingAnalyticsRecommendationsSourceDiscovery(BaseTest):
             {
                 "campaign": True,
                 "campaign_stats": True,
+                "campaign_overview_stats": True,
+                "ad_group_stats": True,
+                "ad_group_overview_stats": False,
                 "search_term_stats": True,
                 "search_term_conversion_action_stats": True,
                 "ad": True,
@@ -1245,7 +1264,8 @@ class TestMarketingAnalyticsRecommendationsSourceDiscovery(BaseTest):
             {
                 "sourceType": "GoogleAds",
                 "campaignTable": "googleads.acme.campaign",
-                "campaignStatsTable": "googleads.acme.campaign_stats",
+                "campaignStatsTable": "googleads.acme.campaign_overview_stats",
+                "adGroupStatsTable": "googleads.acme.ad_group_stats",
                 "searchTermTable": "googleads.acme.search_term_stats",
                 "searchTermConversionActionTable": "googleads.acme.search_term_conversion_action_stats",
                 "adTable": "googleads.acme.ad",

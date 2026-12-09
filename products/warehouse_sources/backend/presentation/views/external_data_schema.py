@@ -1,5 +1,6 @@
 import uuid
 import datetime as dt
+import functools
 from collections.abc import Callable, Iterable, Sequence
 from typing import Any, Optional, cast
 
@@ -11,6 +12,7 @@ from asgiref.sync import async_to_sync
 from drf_spectacular.utils import OpenApiResponse, extend_schema, extend_schema_field, extend_schema_view
 from rest_framework import filters, serializers, status, viewsets
 from rest_framework.exceptions import MethodNotAllowed, PermissionDenied, ValidationError
+from rest_framework.permissions import SAFE_METHODS
 from rest_framework.request import Request
 from rest_framework.response import Response
 
@@ -48,6 +50,7 @@ from products.data_warehouse.backend.facade.api import (
 )
 from products.warehouse_sources.backend.facade.api import route_table_on_enabled_webhook, webhook_issues
 from products.warehouse_sources.backend.facade.column_sensitivity import classify_column_sensitivity
+from products.warehouse_sources.backend.facade.connector_executor import ConnectorExecutor, get_executor
 from products.warehouse_sources.backend.facade.contracts import (
     HISTORY_ACCESS_RULES_NOT_ALLOWED_MESSAGE,
     ConfigValueError,
@@ -138,6 +141,7 @@ from products.warehouse_sources.backend.facade.source_management import (
 from products.warehouse_sources.backend.facade.types import (
     IncrementalFieldType,
     IncrementalSyncBlockedReason,
+    SourceKey,
     WarehouseColumnSensitivity,
     WebhookIssue,
 )
@@ -294,23 +298,29 @@ def _discovery_error_response(source_impl: AnySource, error: Exception) -> Respo
     return Response(status=status.HTTP_400_BAD_REQUEST, data={"message": error_text})
 
 
-def describe_pinned_schema(source_impl: AnySource, config: Config, schema: ExternalDataSchema) -> SourceSchema | None:
+def describe_pinned(
+    executor: ConnectorExecutor, source_type: SourceKey, config: Config, schema: ExternalDataSchema
+) -> SourceSchema | None:
     """The source's own description of a pinned schema, or None when the schema isn't pinned or the
     source can't describe it. The source also checks that the credentials can read the schema's data."""
     if not is_pinned_schema(schema):
         return None
-    return source_impl.describe_pinned_schema(config, schema.team_id, schema.name, schema.schema_metadata or {})
+    return executor.describe_schema(source_type, config, schema.team_id, schema.name, schema.schema_metadata or {})
 
 
 def discover_existing_schema(
-    source_impl: AnySource, config: Config, schema: ExternalDataSchema, api_version: str | None
+    executor: ConnectorExecutor,
+    source_type: SourceKey,
+    config: Config,
+    schema: ExternalDataSchema,
+    api_version: str | None,
 ) -> list[SourceSchema]:
     """What the source reports for one stored schema. Discovery can't report a pinned schema, so the
     source describes a pinned schema from its stored definition when it can."""
-    pinned = describe_pinned_schema(source_impl, config, schema)
+    pinned = describe_pinned(executor, source_type, config, schema)
     if pinned is not None:
         return [pinned]
-    return source_impl.get_schemas(config, schema.team_id, names=[schema.name], api_version=api_version)
+    return executor.discover_schemas(source_type, config, schema.team_id, names=[schema.name], api_version=api_version)
 
 
 def xmin_unavailable_errors(
@@ -339,23 +349,27 @@ def xmin_unavailable_errors(
     if not source_inputs:
         return {str(schema.id): unavailable(schema) for schema in schemas}
     try:
-        source_impl = SourceRegistry.get_source(known_source_key(source.source_type))
+        source_type = known_source_key(source.source_type)
+        source_impl = SourceRegistry.get_source(source_type)
         config = source_impl.parse_config(source_inputs)
     except Exception:
         return {str(schema.id): unavailable(schema) for schema in schemas}
 
+    executor = get_executor(source.team_id)
     discovered: list[SourceSchema] = []
     try:
         unpinned_names: list[str] = []
         for schema in schemas:
-            pinned = describe_pinned_schema(source_impl, config, schema)
+            pinned = describe_pinned(executor, source_type, config, schema)
             if pinned is None:
                 unpinned_names.append(schema.name)
             else:
                 discovered.append(pinned)
         if unpinned_names:
             discovered.extend(
-                source_impl.get_schemas(config, source.team_id, names=unpinned_names, api_version=api_version)
+                executor.discover_schemas(
+                    source_type, config, source.team_id, names=unpinned_names, api_version=api_version
+                )
             )
     except Exception as e:
         message, is_expected_source_error = source_helpers._classify_refresh_schemas_error(source_impl, e)
@@ -379,6 +393,26 @@ def source_row_filter_columns(source_type: str, schema_name: str) -> tuple[Any, 
         capture_exception(e)
         return None
     return source.row_filter_columns_for_schema(schema_name)
+
+
+@functools.cache
+def _resync_history_limits(source_type: str) -> dict[str, int]:
+    # The credential-free catalog is defined in code, so one read per source type holds for the process.
+    try:
+        source = SourceRegistry.get_source(source_type)
+    except Exception as e:
+        capture_exception(e)
+        return {}
+    return {
+        table["name"]: table["resync_history_limit_days"]
+        for table in source.get_documented_tables()
+        if table.get("resync_history_limit_days") is not None
+    }
+
+
+def source_resync_history_limit_days(source_type: str, schema_name: str) -> int | None:
+    """How many days of history a resync of this schema re-imports, or None when it restores everything."""
+    return _resync_history_limits(source_type).get(schema_name)
 
 
 def source_requires_exact_column_metadata(source_type: str) -> bool:
@@ -1265,6 +1299,14 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             "schema accepts no row filter."
         ),
     )
+    resync_history_limit_days = serializers.SerializerMethodField(
+        read_only=True,
+        help_text=(
+            "How many days back a resync of this schema re-imports, or `null` when a resync restores all "
+            "the history the source has. A resync deletes the table first, so rows older than this "
+            "window are lost."
+        ),
+    )
     api_version = serializers.CharField(
         required=False,
         allow_null=True,
@@ -1366,6 +1408,7 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             "masked_columns",
             "row_filters",
             "row_filter_columns",
+            "resync_history_limit_days",
             "available_columns",
             "source_column_metadata_available",
             "history_table_name",
@@ -1395,6 +1438,7 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             "next_full_refresh_at",
             "description",
             "row_filter_columns",
+            "resync_history_limit_days",
             "available_columns",
             "source_column_metadata_available",
             "history_table_name",
@@ -1537,6 +1581,10 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             {"name": column.name, "data_type": column.data_type, "operators": list(column.operators)}
             for column in columns
         ]
+
+    @extend_schema_field(serializers.IntegerField(allow_null=True))
+    def get_resync_history_limit_days(self, schema: ExternalDataSchema) -> int | None:
+        return source_resync_history_limit_days(schema.source.source_type, schema.name)
 
     @extend_schema_field(ExternalDataSourceApiVersionDeprecationSerializer(allow_null=True))
     def get_api_version_deprecation(self, schema: ExternalDataSchema) -> dict[str, Any] | None:
@@ -2767,7 +2815,8 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         try:
             config = source_impl.parse_config(source_inputs)
             source_schemas = discover_existing_schema(
-                source_impl,
+                get_executor(schema.team_id),
+                source_type,
                 config,
                 schema,
                 api_version=source_impl.resolve_api_version(self._effective_probe_api_version(schema, source_impl)),
@@ -2814,7 +2863,8 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         if not source_inputs:
             return unsupported
         try:
-            source_impl = SourceRegistry.get_source(source.source_type)
+            source_type = known_source_key(source.source_type)
+            source_impl = SourceRegistry.get_source(source_type)
         except Exception:
             return unsupported
         if not isinstance(source_impl, WebhookSource):
@@ -2822,7 +2872,8 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         try:
             config = source_impl.parse_config(source_inputs)
             source_schemas = discover_existing_schema(
-                source_impl,
+                get_executor(schema.team_id),
+                source_type,
                 config,
                 schema,
                 api_version=source_impl.resolve_api_version(self._effective_probe_api_version(schema, source_impl)),
@@ -2957,7 +3008,9 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         # Source pin only: webhook-sync schemas cannot carry a schema-level override (validate()
         # rejects it), so there is no per-schema precedence to honor here.
         effective_api_version = source_impl.resolve_api_version(source.api_version)
-        source_schemas = source_impl.get_schemas(config, schema.team_id, api_version=effective_api_version)
+        source_schemas = get_executor(schema.team_id).discover_schemas(
+            source_type, config, schema.team_id, api_version=effective_api_version
+        )
         webhook_source_schemas = {s.name for s in source_schemas if s.supports_webhooks}
 
         if schema.name not in webhook_source_schemas:
@@ -3324,6 +3377,9 @@ class WarehouseTableAccessPermission(AccessControlPermission):
         return True
 
 
+_LOCAL_ONLY_SCHEMA_ACTIONS = frozenset({"cancel", "delete_history_table"})
+
+
 @extend_schema(extensions={"x-product": "warehouse_sources"})
 @extend_schema_view(list=extend_schema(parameters=[ExternalDataSchemaListQuerySerializer]))
 class ExternalDataSchemaViewset(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
@@ -3354,6 +3410,15 @@ class ExternalDataSchemaViewset(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         if self.action == "destinations" and request.method == "GET":
             return ["external_data_source:read"]
         return None
+
+    def initial(self, request: Request, *args: Any, **kwargs: Any) -> None:
+        super().initial(request, *args, **kwargs)
+        # Every change to a schema of a paused source type is refused, so no action can reach its source.
+        # Cancelling a run and deleting the history table stay available because they do not connect to it.
+        if request.method in SAFE_METHODS or "pk" not in kwargs or self.action in _LOCAL_ONLY_SCHEMA_ACTIONS:
+            return
+        # The normal lookup, so a missing or restricted schema still answers 404 or 403.
+        source_helpers.refuse_if_source_type_paused(self.team_id, self.get_object().source.source_type)
 
     def check_object_permissions(self, request: Request, obj: Any) -> None:
         super().check_object_permissions(request, obj)
@@ -3839,6 +3904,7 @@ class ExternalDataSchemaViewset(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         source_type_key = known_source_key(source.source_type)
 
         new_source = SourceRegistry.get_source(source_type_key)
+        executor = get_executor(self.team_id)
         try:
             config = new_source.parse_config(source_inputs)
         except (UndecryptedConfigError, ConfigValueError):
@@ -3849,15 +3915,15 @@ class ExternalDataSchemaViewset(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
             # Discovery can't report a pinned schema, and a source-wide check can fail where the sync
             # works, for example when the key can't list the bucket root. The source checks access to
             # the schema's own data instead.
-            pinned_schema = describe_pinned_schema(new_source, config, instance)
+            pinned_schema = describe_pinned(executor, source_type_key, config, instance)
         except Exception as e:
             return _discovery_error_response(new_source, e)
         if pinned_schema is not None:
             schemas = [pinned_schema]
         else:
             try:
-                credentials_valid, credentials_error = new_source.validate_credentials(
-                    config, self.team_id, instance.name, api_version=effective_api_version
+                credentials_valid, credentials_error = executor.validate(
+                    source_type_key, config, self.team_id, schema_name=instance.name, api_version=effective_api_version
                 )
             except Exception as e:
                 credentials_valid, credentials_error = source_helpers._credentials_validation_failed(
@@ -3875,8 +3941,8 @@ class ExternalDataSchemaViewset(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
                 else None
             )
             try:
-                schemas = new_source.get_schemas(
-                    config, self.team_id, names=[instance.name], api_version=effective_api_version
+                schemas = executor.discover_schemas(
+                    source_type_key, config, self.team_id, names=[instance.name], api_version=effective_api_version
                 )
                 # A stored resource id can outlive the stored name after an upstream rename. Discover every
                 # schema only when the name lookup misses that id, so an unrenamed schema keeps the cheap
@@ -3887,8 +3953,8 @@ class ExternalDataSchemaViewset(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
                         (found.schema_metadata or {}).get(SCHEMA_RESOURCE_ID_METADATA_KEY) if found else None
                     )
                     if str(found_resource_id) != str(stored_resource_id):
-                        schemas = new_source.get_schemas(
-                            config, self.team_id, names=None, api_version=effective_api_version
+                        schemas = executor.discover_schemas(
+                            source_type_key, config, self.team_id, names=None, api_version=effective_api_version
                         )
             except Exception as e:
                 return _discovery_error_response(new_source, e)

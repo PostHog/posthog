@@ -393,11 +393,26 @@ class TestBatchFailureHandling(ClickhouseTestMixin, APIBaseTest):
         assert set(batch.digests) == {team.pk for team in self.teams[1:]}
         assert [len(ids) for ids in calls if failing in ids] == [4, 2, 1]
 
-    def test_a_persistent_memory_error_stops_at_the_query_budget(self):
+    @parameterized.expand(
+        [
+            ("query_count", 3, 0),
+            ("query_time", 15, 400),
+        ]
+    )
+    def test_a_persistent_memory_error_stops_at_the_query_budget(
+        self, _name: str, max_queries: int, seconds_per_query: int
+    ) -> None:
+        clock = [0.0]
+
         def always_too_big(_team_ids, _call_number):
+            clock[0] += seconds_per_query
             raise ClickHouseQueryMemoryLimitExceeded()
 
-        with patch(f"{_BATCH}.MAX_QUERIES_PER_CHUNK", 3):
+        with (
+            patch(f"{_BATCH}.MAX_QUERIES_PER_CHUNK", max_queries),
+            patch(f"{_BATCH}.MAX_QUERY_SECONDS_PER_BUILD", 1200),
+            patch(f"{_BATCH}.time.monotonic", side_effect=lambda: clock[0]),
+        ):
             batch, calls = self._build(always_too_big)
 
         assert [len(ids) for ids in calls] == [4, 2, 1]

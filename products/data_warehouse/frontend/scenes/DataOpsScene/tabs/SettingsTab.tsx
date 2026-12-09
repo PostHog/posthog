@@ -363,6 +363,7 @@ export function SettingsTab(): JSX.Element {
                               <TrinoConnectionDetails
                                   connection={warehouseStatus.trino.connection}
                                   schemaName={teamSchemaName}
+                                  sharedHoglakeSchema={warehouseStatus.trino.shared_hoglake_schema}
                               />
                           ) : (
                               <p className="text-muted text-xs mb-0">

@@ -150,7 +150,6 @@ from products.signals.backend.scout_harness.serializers import (
     EditReportResponseSerializer,
     EmitFindingRequestSerializer,
     EmitFindingResponseSerializer,
-    EmitReportRequestSerializer,
     EmitReportResponseSerializer,
     EvidenceEntrySerializer,
     FleetFindingsSummaryQuerySerializer,
@@ -172,6 +171,7 @@ from products.signals.backend.scout_harness.serializers import (
     RememberRequestSerializer,
     ScoutCheckSummarySerializer,
     ScoutEmissionReportLinkSerializer,
+    ScoutEmitReportRequestSerializer,
     ScoutFleetSyncQuerySerializer,
     ScoutMemberSerializer,
     ScoutMembersQuerySerializer,
@@ -482,7 +482,8 @@ def _raise_rejection(rejection: ScoutRunRejection) -> None:
         raise exceptions.PermissionDenied(detail=rejection.detail)
     if rejection.kind is ScoutRunRejectionKind.CONFLICT:
         raise Conflict(detail=rejection.detail)
-    raise exceptions.Throttled(detail=rejection.detail)
+    # A client reads the gate's reason from `code` to tell a spent limit from DRF's generic `throttled`.
+    raise exceptions.Throttled(detail=rejection.detail, code=rejection.reason)
 
 
 def _reject_if_manual_run_suppressed(team_id: int) -> None:
@@ -639,13 +640,15 @@ def _to_reviewer_inputs(entries: list[dict] | None) -> list[ReviewerInput] | Non
 
 def emit_report_from_validated_data(*, team: Team, author: ReportAuthor, data: dict) -> EmitReportResult:
     """Author a report from a validated `EmitReportRequestSerializer` body. Shared by the scout
-    `emit-report` action and the inbox `create` action, so both authors take one path."""
+    `emit-report` action and the inbox `create` action, so both authors take one path. Only the scout body
+    carries `brief`, so a report a person files has none."""
     try:
         return emit_report_sync(
             team=team,
             author=author,
             title=data["title"],
             summary=data["summary"],
+            brief=data.get("brief"),
             evidence=_to_report_evidence(data["evidence"]) or [],
             actionability_explanation=data["actionability_explanation"],
             actionability=data["actionability"],
@@ -1385,7 +1388,7 @@ class SignalScoutRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             )
 
     @validated_request(
-        request_serializer=EmitReportRequestSerializer,
+        request_serializer=ScoutEmitReportRequestSerializer,
         parameters=[_RUN_ID_PATH_PARAMETER],
         responses={
             200: OpenApiResponse(
@@ -1488,6 +1491,7 @@ class SignalScoutRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                 reviewer_proposal=proposal,
                 title=data.get("title"),
                 summary=data.get("summary"),
+                brief=data.get("brief"),
                 append_note=data.get("append_note"),
                 append_evidence=_to_report_evidence(data.get("append_evidence")),
                 suggested_reviewers=_to_reviewer_inputs(data.get("suggested_reviewers")),

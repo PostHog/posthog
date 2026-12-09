@@ -841,7 +841,7 @@ services:
             file: docker-compose.base.yml
             service: personhog-router-leader
         ports:
-            - '50054:50054'
+            - '127.0.0.1:50054:50054'
         depends_on:
             etcd:
                 condition: service_healthy
@@ -893,7 +893,7 @@ services:
         environment:
             PRIMARY_DATABASE_URL: postgres://posthog:posthog@db:5432/${POSTHOG_PERSONS_DB_NAME:-posthog}
         ports:
-            - '50055:50055'
+            - '127.0.0.1:50055:50055'
         depends_on:
             db:
                 condition: service_healthy

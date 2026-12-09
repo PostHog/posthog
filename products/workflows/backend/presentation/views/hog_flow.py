@@ -37,6 +37,7 @@ from rest_framework.serializers import BaseSerializer
 
 from posthog.schema import ProductKey
 
+from posthog.hogql import ast
 from posthog.hogql.compiler.bytecode import create_bytecode
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.parser import parse_expr
@@ -156,12 +157,8 @@ from products.replay_vision.backend.facade.api import parse_workflow_scan_setup,
 from products.replay_vision.backend.facade.contracts import ObservationRequestRejected
 from products.tasks.backend.facade.api import list_workflow_last_runs
 from products.tasks.backend.facade.contracts import WorkflowLastRunDTO
-from products.tasks.backend.facade.model_catalogue import (
-    TASK_RUN_GATEWAY_PRODUCT,
-    reasoning_efforts_for,
-    runnable_model_choices,
-    uncataloged_runtime_adapter,
-)
+from products.tasks.backend.facade.model_catalogue import product_model_choices
+from products.tasks.backend.facade.run_config import get_reasoning_effort_error
 from products.tasks.backend.facade.workflow_tasks import (
     WorkflowTaskConnectorsInvalid,
     WorkflowTaskSandboxEnvironmentInvalid,
@@ -174,8 +171,8 @@ from products.workflows.backend.facade.ab_tests import (
     AB_TEST_ACTION_TYPE,
     AB_TEST_DEFAULT_GOAL_WINDOW,
     ab_tests_enabled,
-    refuse_ab_test_go_live,
     refuse_empty_conversion_goal,
+    validate_ab_test_flow,
     validate_ab_test_step,
 )
 from products.workflows.backend.facade.activity import (
@@ -225,6 +222,7 @@ from products.workflows.backend.facade.broadcast_conversion import (
 )
 from products.workflows.backend.facade.content import DRAFT_CONTENT_FIELDS, deep_merge, snapshot_content
 from products.workflows.backend.facade.contracts import (
+    BroadcastLocked,
     EmailDesignRenderFailed,
     EmailDesignRenderingNotConfigured,
     StaffPausedError,
@@ -892,6 +890,8 @@ def _looks_like_uuid(value: str) -> bool:
 
 
 CLASSIFIED_WORKFLOW_EVENTS: Final = frozenset({"hog_flow_created", "hog_flow_activated", "hog_flow_draft_published"})
+# Published workflows split by the A/B test flag are the baseline for how many workflows run a test.
+PUBLISHED_WORKFLOW_EVENTS: Final = frozenset({"hog_flow_activated", "hog_flow_draft_published"})
 
 
 def _classification_properties(
@@ -1520,6 +1520,65 @@ def _event_config_has_event_or_action(event_config: dict) -> bool:
     return bool(filters.get("events") or filters.get("actions"))
 
 
+def _always_true(expr: ast.Expr) -> bool:
+    if isinstance(expr, ast.Constant):
+        # The property compiler writes a dropped filter as the constant 1.
+        return isinstance(expr.value, (bool, int)) and bool(expr.value)
+    if isinstance(expr, ast.Or):
+        return any(_always_true(part) for part in expr.exprs)
+    if isinstance(expr, ast.And):
+        return all(_always_true(part) for part in expr.exprs)
+    return False
+
+
+def _refuse_vague_ab_test_goals(context: dict[str, Any], team: Team, actions: list[dict]) -> None:
+    """Refuse to launch a conversion A/B test whose goal is malformed or counts every event as a conversion.
+
+    A step that passes launches with the compiled goal, so the experiment measures what was checked."""
+    for index, step_action in enumerate(actions):
+        config = step_action.get("config") or {}
+        if (
+            step_action.get("type") != AB_TEST_ACTION_TYPE
+            or "experiment_id" in config
+            or config.get("metric") != HogFlowABTestMetric.CONVERSION
+            or not config.get("goal")
+        ):
+            continue
+        compiled = deepcopy(config["goal"])
+        try:
+            _compile_conversion(compiled, context, strict=True)
+        except serializers.ValidationError as error:
+            # Keyed by index, as the serializer keys step errors, so publish can name the step.
+            raise serializers.ValidationError({"actions": cast(Any, {index: {"goal": error.detail}})})
+        if not (compiled["events"] or compiled.get("filters")):
+            raise serializers.ValidationError(
+                {
+                    "actions": cast(
+                        Any, {index: {"goal": "A conversion metric needs a goal with an event or a property."}}
+                    )
+                }
+            )
+        # The goal converts when any of its parts matches, so one part that matches everything makes it match-all.
+        parts = [entry["filters"] for entry in compiled["events"]]
+        if compiled.get("filters"):
+            parts.append({"properties": compiled["filters"]})
+        # The experiment metric drops the test-account filter, so it can't make a match-all goal look specific.
+        if any(_always_true(compile_filters_expr({**part, "filter_test_accounts": False}, team)) for part in parts):
+            raise serializers.ValidationError(
+                {
+                    "actions": cast(
+                        Any,
+                        {
+                            index: {
+                                "goal": "This goal matches every event. Pick an event or action, or a property to match on."
+                            }
+                        },
+                    )
+                }
+            )
+        config["goal"] = compiled
+
+
 def _compile_conversion(conversion: dict[str, Any], context: dict[str, Any], strict: bool) -> None:
     """Compile a conversion goal's filters in place, replacing any bytecode the client sent."""
     filters = conversion.get("filters")
@@ -2052,7 +2111,7 @@ class HogFlowActionSerializer(serializers.Serializer):
             "Weights are whole percents that add up to 100. holdout: true makes the challenger an empty arm "
             "that sends nothing. Wire one 'branch' edge per arm: index 0 is control, index 1 the challenger. "
             "Needs an event, cohort or persons batch trigger. Saving doesn't check the arm wiring, the trigger or "
-            "what the goal matches, and publishing a workflow with an A/B test step is refused for now. "
+            "what the goal matches; publishing does. "
             "exit: {reason}."
         ),
     )
@@ -2244,25 +2303,17 @@ class HogFlowActionSerializer(serializers.Serializer):
         model = model_value.get("model")
         reasoning_effort = model_value.get("reasoning_effort")
         if model:
-            choice = next((c for c in runnable_model_choices(TASK_RUN_GATEWAY_PRODUCT) if c.model == model), None)
-            if choice is not None:
-                supported_efforts = choice.supported_efforts
-            else:
-                runtime_adapter = uncataloged_runtime_adapter(model)
-                if runtime_adapter is None:
+            # An empty catalogue means the gateway is unreachable, not that no model is valid -
+            # skip rather than block every save during an outage.
+            admitted = product_model_choices("workflows", offered_only=False)
+            if admitted:
+                choice = next((c for c in admitted if c.model == model), None)
+                if choice is None:
                     raise serializers.ValidationError({"inputs": {"model": f"'{model}' is not an available model."}})
-                supported_efforts = reasoning_efforts_for(runtime_adapter, model)
-            if reasoning_effort and reasoning_effort not in supported_efforts:
-                raise serializers.ValidationError(
-                    {
-                        "inputs": {
-                            "model": (
-                                f"Reasoning effort '{reasoning_effort}' is not supported for model "
-                                f"'{model}'. Supported values: {', '.join(supported_efforts) or 'none'}."
-                            )
-                        }
-                    }
-                )
+                if reasoning_effort and (
+                    error := get_reasoning_effort_error(choice.runtime_adapter, model, reasoning_effort)
+                ):
+                    raise serializers.ValidationError({"inputs": {"model": error}})
 
         max_parallel_tasks = (inputs.get("max_parallel_tasks") or {}).get("value")
         if max_parallel_tasks is not None:
@@ -2533,12 +2584,24 @@ class HogFlowActionSerializer(serializers.Serializer):
                 return self.context["_ab_tests_enabled"]
 
             stored_config = (self.context.get("stored_ab_test_configs") or {}).get(data.get("id"))
+            # Only publishing sets the hash, so a resent config keeps the stored one whatever it carries.
+            if (
+                isinstance(stored_config, dict)
+                and "metrics_hash" in stored_config
+                and isinstance(data.get("config"), dict)
+            ):
+                data["config"] = {**data["config"], "metrics_hash": stored_config["metrics_hash"]}
             validate_ab_test_step(
                 data,
                 # Outside a request (internal re-saves) nothing new is authored, and a stored step keeps
                 # saving when the flag is dialled down.
                 unchanged=get_team is None or (stored_config is not None and stored_config == data.get("config")),
+                published=isinstance(stored_config, dict) and "experiment_id" in stored_config,
                 enabled=_ab_tests_enabled_once,
+                team_id=get_team().id if get_team else None,
+                check_copy_access=lambda experiment_id, created_by_id: _refuse_copy_without_experiment_access(
+                    self.context, self.context["get_team"](), experiment_id, created_by_id
+                ),
             )
             # Only a conversion test reads a goal, so any other test stores none.
             if data["config"].get("metric") != HogFlowABTestMetric.CONVERSION:
@@ -4160,6 +4223,63 @@ class HogFlowSummarySerializer(HogFlowMinimalSerializer):
         read_only_fields = fields
 
 
+def _refuse_launch_without_experiment_access(context: dict[str, Any], team: Team, actions: list[dict]) -> None:
+    # Publishing an A/B test creates and launches an experiment, so the caller needs the access Experiments asks for.
+    if not any(
+        action.get("type") == AB_TEST_ACTION_TYPE and "experiment_id" not in (action.get("config") or {})
+        for action in actions
+    ):
+        return
+    request = context.get("request")
+    # Canvas enables a workflow with no request, so it can't show the caller's key may start experiments.
+    if request is None:
+        raise serializers.ValidationError(
+            {"actions": "Publish this workflow from the editor or the API to start its A/B test."}
+        )
+    scopes = get_authenticator_scopes(getattr(request, "successful_authenticator", None))
+    if scopes is not None and "*" not in scopes and scopes_not_covered(scopes, ["experiment:write"]):
+        raise serializers.ValidationError(
+            {"actions": "Publishing an A/B test needs a key with the experiment:write scope."}
+        )
+    user = request.user
+    user_id = user.pk if user is not None and user.is_authenticated else None
+    if user_id is None or isinstance(user, SyntheticUser):
+        return
+    if not authorization.check(
+        resource=Resource(type=ResourceType.EXPERIMENT, project_id=team.pk),
+        action=Action.EDIT,
+        subject=Subject(user_id=user_id),
+    ):
+        raise serializers.ValidationError(
+            {"actions": "Publishing an A/B test starts an experiment. Ask for edit access to experiments."}
+        )
+
+
+def _refuse_copy_without_experiment_access(
+    context: dict[str, Any], team: Team, experiment_id: int, created_by_id: int | None
+) -> None:
+    # A copy reads the test's metric and filters from its experiment, so the caller needs to see that experiment.
+    request = context.get("request")
+    scopes = get_authenticator_scopes(getattr(request, "successful_authenticator", None))
+    if scopes is not None and "*" not in scopes and scopes_not_covered(scopes, ["experiment:read"]):
+        raise serializers.ValidationError(
+            {"config": {"experiment_id": "Copying an A/B test needs a key with the experiment:read scope."}}
+        )
+    user = getattr(request, "user", None)
+    if user is None or not user.is_authenticated or isinstance(user, SyntheticUser):
+        return
+    # Experiments live on the project's main team, so its access rules apply in every environment.
+    if not authorization.check(
+        resource=Resource(
+            type=ResourceType.EXPERIMENT, id=str(experiment_id), project_id=team.project_id, created_by_id=created_by_id
+        ),
+        action=Action.VIEW,
+        subject=Subject(user_id=user.pk),
+    ):
+        # The same answer as a missing experiment, so a copy can't tell which ids exist.
+        raise serializers.ValidationError({"config": {"experiment_id": "This project has no such experiment."}})
+
+
 class HogFlowSerializer(HogFlowMinimalSerializer):
     origin_product = serializers.ChoiceField(
         choices=HogFlowOriginProduct.choices,
@@ -4762,7 +4882,8 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
             user_save = getattr(self.context.get("view"), "action", None) in WORKFLOW_SAVE_ACTIONS
             if activating or ("actions" in data and user_save and not self.context.get("stages_draft")):
                 _refuse_unusable_email_senders(actions, team_id=get_team().id)
-                refuse_ab_test_go_live(actions)
+                _refuse_launch_without_experiment_access(self.context, get_team(), actions)
+                _refuse_vague_ab_test_goals(self.context, get_team(), actions)
 
         # The trigger is derived from the actions. We can trust the action level validation and pull it out
         trigger_actions = [action for action in actions if action.get("type") == "trigger"]
@@ -4771,6 +4892,12 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
             raise serializers.ValidationError({"actions": "Exactly one trigger action is required"})
 
         data["trigger"] = trigger_actions[0]["config"]
+
+        stored_flow = instance or self.context.get("instance")
+        # Every A/B step a live write keeps must split people, one restored from a revision included.
+        # A staged draft or a stopped workflow changes no live edges, and publish or enable checks it later.
+        if not is_draft:
+            validate_ab_test_flow(actions, data.get("edges", stored_flow.edges if stored_flow else []), data["trigger"])
 
         # Store the exit condition that actually runs rather than reject one that never fires. The builder
         # shows the exit options only for event triggers, so a value kept from before a trigger change has
@@ -4917,12 +5044,12 @@ def set_workflow_enabled(*, team_id: int, user_id: int, workflow_id: uuid_mod.UU
                 locked,
                 data={"status": target},
                 partial=True,
-                context={"team_id": team_id, "get_team": lambda: team},
+                context={"team_id": team_id, "get_team": lambda: team, "user_id": user_id},
             )
             serializer.is_valid(raise_exception=True)
             return dict(serializer.validated_data)
 
-        save_validated_workflow(team_id=team_id, hog_flow_id=hog_flow.id, validate=_validate_locked)
+        save_validated_workflow(team_id=team_id, hog_flow_id=hog_flow.id, validate=_validate_locked, user_id=user_id)
     return str(target)
 
 
@@ -5302,12 +5429,11 @@ class HogFlowInvocationSerializer(serializers.Serializer):
     )
     globals = serializers.DictField(
         write_only=True,
-        required=False,
         help_text=(
-            "Test trigger payload, typically {event, person, groups}. Shape it like the trigger's real payload: "
-            "an event matching the trigger filters for event triggers, or for an internal-event trigger an event "
-            "named in its filters.events (e.g. $slack_message_received with Slack properties like channel, user, "
-            "text, ts) and no person."
+            "Test trigger payload: {event, person, groups}. event is required for every trigger type. Shape it like "
+            "the trigger's real payload: an event matching the trigger filters for event triggers, or for an "
+            "internal-event trigger an event named in its filters.events (e.g. $slack_message_received with Slack "
+            "properties like channel, user, text, ts) and no person."
         ),
     )
     mock_async_functions = serializers.BooleanField(
@@ -5342,6 +5468,16 @@ class HogFlowInvocationSerializer(serializers.Serializer):
             "returns a non-null 'draft'; it can't be combined with an explicit configuration override."
         ),
     )
+
+    def validate_globals(self, value: dict[str, Any]) -> dict[str, Any]:
+        # The executor refuses a test run without an event, so refuse it here with a reason the caller can act on.
+        if not isinstance(value.get("event"), dict):
+            raise serializers.ValidationError(
+                "globals.event is required for every trigger type: an object like {event, distinct_id, properties}. "
+                "For an event trigger, use an event that matches the trigger filters.",
+                code="missing_event",
+            )
+        return value
 
 
 class HogFlowPublishRequestSerializer(serializers.Serializer):
@@ -6038,6 +6174,14 @@ class _DeletedWorkflow:
 
     id: uuid_mod.UUID
     name: str | None
+
+
+class SentBroadcastLockedError(exceptions.ValidationError):
+    default_detail = (
+        "This broadcast already started sending, so it can't be edited or sent again. Send it again as a new broadcast "
+        "instead."
+    )
+    default_code = "broadcast_locked"
 
 
 class StaleWorkflowUpdateError(exceptions.APIException):
@@ -6774,6 +6918,7 @@ class HogFlowViewSet(
                     "team_id": str(self.team_id),
                     "organization_id": str(self.organization.id),
                     **_classification_properties(event, instance),
+                    **({"ab_tests_enabled": ab_tests_enabled(self.team)} if event in PUBLISHED_WORKFLOW_EVENTS else {}),
                     **(extra_properties or {}),
                 },
                 team=self.team,
@@ -6872,6 +7017,8 @@ class HogFlowViewSet(
             )
         except WorkflowStale:
             raise StaleWorkflowUpdateError()
+        except BroadcastLocked:
+            raise SentBroadcastLockedError()
         serializer.instance = self._written_workflow(result)
         self._report_schedules_paused(result, serializer.instance)
         self._log_activity(
@@ -7053,7 +7200,7 @@ class HogFlowViewSet(
 
     @extend_schema(request=HogFlowGraphUpdateSerializer, responses={200: HogFlowSerializer})
     @action(detail=True, methods=["PATCH"])
-    def graph(self, request: Request, *args, **kwargs):
+    def graph(self, request: Request, *args, **kwargs) -> Response:
         # Surgical graph editing: apply a small, id-addressed op list to the stored graph instead of
         # re-transmitting every action and edge. Reads, applies, validates, and saves atomically so a
         # rejected batch leaves the workflow untouched (and concurrent edits can't interleave).
@@ -7085,6 +7232,8 @@ class HogFlowViewSet(
             )
         except WorkflowStale:
             raise StaleWorkflowUpdateError()
+        except BroadcastLocked:
+            raise SentBroadcastLockedError()
         instance = self._written_workflow(result)
 
         self._report_schedules_paused(result, instance)
@@ -7113,7 +7262,7 @@ class HogFlowViewSet(
         responses={200: HogFlowSerializer},
     )
     @action(detail=True, methods=["PATCH"], url_path=r"actions/(?P<action_id>[^/.]+)/email")
-    def action_email(self, request: Request, *args, **kwargs):
+    def action_email(self, request: Request, *args, **kwargs) -> Response:
         # Surgical email editing for one step: the library template patch's design ops applied to the
         # email embedded in a workflow action, with html re-rendered server-side so the design and the
         # sent content can't diverge. Rides the graph endpoint's draft/staleness/revision machinery.
@@ -7184,6 +7333,8 @@ class HogFlowViewSet(
             )
         except WorkflowStale:
             raise StaleWorkflowUpdateError()
+        except BroadcastLocked:
+            raise SentBroadcastLockedError()
         instance = self._written_workflow(result)
 
         self._log_activity(instance.id, instance.name, "updated", previous=result.previous, current=result.current)
@@ -7291,7 +7442,7 @@ class HogFlowViewSet(
         extensions=_BROADCAST_DOCS,
     )
     @action(detail=True, methods=["POST"])
-    def publish(self, request: Request, *args, **kwargs):
+    def publish(self, request: Request, *args, **kwargs) -> Response:
         # Promote the staged draft to the live config. Two-step by design: a call without confirm only
         # echoes impact (how many runs are in flight), so callers — especially agents — never publish blind.
         param_serializer = HogFlowPublishRequestSerializer(data=request.data)
@@ -7373,6 +7524,8 @@ class HogFlowViewSet(
             )
         except (WorkflowHasNoDraft, WorkflowStale):
             raise StaleWorkflowUpdateError()
+        except BroadcastLocked:
+            raise SentBroadcastLockedError()
         locked = self._written_workflow(result)
 
         self._report_schedules_paused(result, locked)
@@ -7456,7 +7609,7 @@ class HogFlowViewSet(
         responses={200: HogFlowSerializer},
     )
     @action(detail=True, methods=["POST"], url_path=r"revisions/(?P<version>\d+)/restore")
-    def restore_revision(self, request: Request, version: Optional[str] = None, *args, **kwargs):
+    def restore_revision(self, request: Request, version: Optional[str] = None, *args: Any, **kwargs: Any) -> Response:
         # Rollback (or roll-forward) = copy the revision's content into the draft, then go through
         # the normal publish preview + confirm. Nothing here touches the live config, so the impact
         # of the rollback is always previewed and confirmed like any other publish.
@@ -7478,6 +7631,8 @@ class HogFlowViewSet(
             raise DraftExistsError()
         except WorkflowDraftChanged:
             raise StaleWorkflowUpdateError()
+        except BroadcastLocked:
+            raise SentBroadcastLockedError()
         locked = self._written_workflow(result)
 
         self._log_activity(
@@ -7698,7 +7853,9 @@ class HogFlowViewSet(
         url_path=r"proposals/(?P<proposal_id>[^/.]+)/approve",
         filter_backends=[],
     )
-    def approve_proposal(self, request: Request, proposal_id: Optional[str] = None, *args, **kwargs):
+    def approve_proposal(
+        self, request: Request, proposal_id: Optional[str] = None, *args: Any, **kwargs: Any
+    ) -> Response:
         # Approval only stages into the draft, like restore_revision; publish still previews and confirms.
         param_serializer = WorkflowProposalApproveRequestSerializer(data=request.data)
         param_serializer.is_valid(raise_exception=True)
@@ -7735,6 +7892,8 @@ class HogFlowViewSet(
             raise ProposalOutOfDateError(conflicts.conflicts)
         except WorkflowDraftChanged:
             raise StaleWorkflowUpdateError()
+        except BroadcastLocked:
+            raise SentBroadcastLockedError()
         locked = workflow_from_fields(
             fields=approval.current,
             user_access_control=None if is_service_auth(request) else self.user_access_control,
@@ -8889,7 +9048,7 @@ class HogFlowViewSet(
     # GET returns a bare list (no pagination) and ignores the viewset's HogFlow filterset; disable both so the
     # generated schema matches the actual response shape.
     @action(detail=True, methods=["GET", "POST"], pagination_class=None, filter_backends=[])
-    def batch_jobs(self, request: Request, *args, **kwargs):
+    def batch_jobs(self, request: Request, *args, **kwargs) -> Response:
         try:
             hog_flow = self._workflow_ref()
         except (Http404, exceptions.NotFound):
@@ -8947,6 +9106,8 @@ class HogFlowViewSet(
                     # caller-supplied filters are never what actually runs.
                     filters=hog_flow.trigger_filters,
                 )
+            except BroadcastLocked:
+                raise SentBroadcastLockedError()
             except Exception as error:
                 # Saving dispatches the run, and a dispatch that times out after the plugin server queued it
                 # raises here while the run still sends.
@@ -9058,7 +9219,7 @@ class HogFlowViewSet(
     # GET returns a bare list (no pagination) and ignores the viewset's HogFlow filterset; disable both so the
     # generated schema matches the actual response shape.
     @action(detail=True, methods=["GET", "POST"], pagination_class=None, filter_backends=[])
-    def schedules(self, request: Request, *args, **kwargs):
+    def schedules(self, request: Request, *args, **kwargs) -> Response:
         hog_flow = self._workflow_ref()
 
         if request.method == "POST":
@@ -9087,7 +9248,12 @@ class HogFlowViewSet(
             serializer = HogFlowScheduleSerializer(data=request.data, context=self.get_serializer_context())
             serializer.is_valid(raise_exception=True)
             self._require_replay_vision_caller_access(request, self._edit_state().actions)
-            schedule = create_schedule(team_id=self.team_id, hog_flow_id=hog_flow.id, fields=serializer.validated_data)
+            try:
+                schedule = create_schedule(
+                    team_id=self.team_id, hog_flow_id=hog_flow.id, fields=serializer.validated_data
+                )
+            except BroadcastLocked:
+                raise SentBroadcastLockedError()
             self._log_schedule_activity(hog_flow, before=None, after=schedule)
             self._report_workflow_action("hog_flow_schedule_created", hog_flow, {"schedule_id": str(schedule.id)})
             return Response(HogFlowScheduleSerializer(schedule).data, status=201)
@@ -9110,7 +9276,7 @@ class HogFlowViewSet(
         extensions=_BROADCAST_DOCS,
     )
     @action(detail=True, methods=["PATCH", "DELETE"], url_path="schedules/(?P<schedule_id>[^/.]+)")
-    def schedule_detail(self, request: Request, schedule_id=None, *args, **kwargs):
+    def schedule_detail(self, request: Request, schedule_id: str, *args, **kwargs) -> Response:
         hog_flow = self._workflow_ref()
         try:
             schedule = get_schedule(team_id=self.team_id, hog_flow_id=hog_flow.id, schedule_id=schedule_id)
@@ -9131,9 +9297,15 @@ class HogFlowViewSet(
         if "variables" in serializer.validated_data:
             self._require_replay_vision_caller_access(request, self._edit_state().actions)
         previous = schedule
-        schedule = update_schedule(
-            team_id=self.team_id, hog_flow_id=hog_flow.id, schedule_id=schedule.id, fields=serializer.validated_data
-        )
+        try:
+            schedule = update_schedule(
+                team_id=self.team_id,
+                hog_flow_id=hog_flow.id,
+                schedule_id=schedule.id,
+                fields=serializer.validated_data,
+            )
+        except BroadcastLocked:
+            raise SentBroadcastLockedError()
         self._log_schedule_activity(hog_flow, before=previous, after=schedule)
         self._report_workflow_action("hog_flow_schedule_updated", hog_flow, {"schedule_id": str(schedule.id)})
         return Response(HogFlowScheduleSerializer(schedule).data)

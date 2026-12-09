@@ -259,4 +259,43 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "net_cents": "Net earnings in cents: gross minus fees, taxes, and affiliate credit.",
         },
     },
+    "store_offer_codes": {
+        "description": "A discount code in your store, read from the store-wide list. Includes scheduled, expired, and automatic sale codes.",
+        "docs_url": "https://gumroad.com/api#offer-codes",
+        "columns": {
+            "id": "Unique identifier for the offer code.",
+            "name": "The code buyers enter at checkout.",
+            "amount_cents": "Fixed discount in the smallest unit of the currency, for fixed-amount codes.",
+            "percent_off": "Discount percentage, for percentage codes.",
+            "currency_type": "Currency of a fixed discount. Null for percentage codes.",
+            "max_purchase_count": "Cap on how many times the code can be used, when set.",
+            "minimum_amount_cents": "Minimum order total in cents for the code to apply. Null when there is no minimum.",
+            "universal": "Whether the code applies to every product on the account.",
+            "auto_apply": "Whether this universal code applies automatically during its validity period.",
+            "sale_label": "Label shown for an automatic sale. The storefront shows Sale when this is null.",
+            "valid_at": "Start of the validity period, in UTC. Null means no start limit.",
+            "expires_at": "End of the validity period, in UTC. Null means no end limit.",
+            "times_used": "Number of times the code has been used.",
+        },
+    },
+    "categories": {
+        "description": "A Gumroad product category. Categories form a tree that products are filed under.",
+        "docs_url": "https://gumroad.com/api#categories",
+        "columns": {
+            "id": "Unique identifier for the category, matching taxonomy_id on products.",
+            "name": "Slug of the category.",
+            "label": "Display name of the category.",
+            "path": "Slugs from the root category down to this one, joined by slashes. Matches category on products.",
+            "parent_id": "Identifier of the parent category. Null for a root category.",
+        },
+    },
+    "tax_forms": {
+        "description": "A US tax form (1099-K or 1099-MISC) that Gumroad generated for you for one tax year.",
+        "docs_url": "https://gumroad.com/api#tax-forms",
+        "columns": {
+            "tax_year": "Tax year the form covers.",
+            "tax_form_type": "Form type, us_1099_k or us_1099_misc.",
+            "filed_at": "When the form was filed with the IRS. Null if it is not filed yet.",
+        },
+    },
 }

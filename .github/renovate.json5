@@ -139,6 +139,18 @@
       packageNameTemplate: 'ghcr.io/astral-sh/uv',
       datasourceTemplate: 'docker',
     },
+    {
+      customType: 'regex',
+      description: 'Update the Tailscale client version that workflows pass to tailscale/github-action',
+      managerFilePatterns: ['/^\\.github/workflows/.+\\.ya?ml$/'],
+      // The pattern cannot cross the `- ` line that starts the next step, so a step without `version` never takes the version of a later step
+      matchStrings: [
+        'uses: tailscale/github-action@\\S+[^\\n]*\\n\\s+with:\\n(?:\\s+[a-z0-9-]+: [^\\n]*\\n)*?\\s+version: [\'"]?(?<currentValue>\\d+\\.\\d+\\.\\d+)[\'"]?',
+      ],
+      depNameTemplate: 'tailscale/tailscale',
+      datasourceTemplate: 'github-releases',
+      extractVersionTemplate: '^v(?<version>.+)$',
+    },
   ],
   customDatasources: {
     'chrome-for-testing': {
@@ -553,12 +565,12 @@
         'opentelemetry-*',
         // Later releases break `pipeline()` with ONNX models (huggingface/optimum#2324)
         'optimum',
-        // 2.3.12 breaks non-ASCII text decoding
-        'pymssql',
         // 1.1.2 drops strict certificate checks and changes a method that the connector overrides
         'pymysql',
         // 6.13 and later change extracted text for stored documents
         'pypdf',
+        // The MSSQL source builds its login from private names of this library
+        'python-tds',
         // 9.2.0 has regressions (pytest-dev/pytest#15287)
         'pytest',
         // 16.7 writes a retried failure to JUnit twice
@@ -668,6 +680,15 @@
     // so it waits for approval
     {
       matchManagers: ['github-actions'],
+      matchUpdateTypes: ['minor', 'patch'],
+      groupName: 'ci non-major',
+      dependencyDashboardApproval: false,
+      schedule: ['* 12-23 * * 2'],
+    },
+    // The Tailscale client that a workflow installs moves in the same PR as the actions
+    {
+      matchManagers: ['custom.regex'],
+      matchDepNames: ['tailscale/tailscale'],
       matchUpdateTypes: ['minor', 'patch'],
       groupName: 'ci non-major',
       dependencyDashboardApproval: false,

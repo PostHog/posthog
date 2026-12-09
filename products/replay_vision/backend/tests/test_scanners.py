@@ -27,7 +27,7 @@ from products.replay_vision.backend.core.scanners.summarizer import (
 )
 from products.replay_vision.backend.learned_rules import ScanRules
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerModel, ScannerType
-from products.replay_vision.backend.temporal.activities.call_scanner_provider import apply_learned_rules
+from products.replay_vision.backend.temporal.activities.call_scanner_provider.scan_context import apply_learned_rules
 from products.replay_vision.backend.temporal.scanners import scanner_from_db
 from products.replay_vision.backend.temporal.types import EventTable, ScannerCallOutput
 

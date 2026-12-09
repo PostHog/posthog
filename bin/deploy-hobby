@@ -82,13 +82,31 @@ for port in 80 443; do
 done
 
 # send log of this install for continued support!
-curl -o /dev/null -L --header "Content-Type: application/json" -d "{
-    \"api_key\": \"sTMFPsFhdP1Ssg\",
-    \"distinct_id\": \"${DOMAIN}\",
-    \"properties\": {\"domain\": \"${DOMAIN}\"},
-    \"type\": \"capture\",
-    \"event\": \"magic_curl_install_start\"
-}" https://us.i.posthog.com/batch/ &> /dev/null
+# Install telemetry goes to PostHog's own project through capture v1 in one attempt.
+# A failed send never stops the install, which runs under `set -e`.
+send_install_event() {
+    local sent_at
+    sent_at="$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)"
+    curl -o /dev/null --silent --max-time 10 \
+        --header "Content-Type: application/json" \
+        --header "Authorization: Bearer sTMFPsFhdP1Ssg" \
+        --header "PostHog-Sdk-Info: posthog-deploy-hobby/1.0" \
+        --header "PostHog-Attempt: 1" \
+        --header "PostHog-Request-Id: $(cat /proc/sys/kernel/random/uuid)" \
+        --header "PostHog-Request-Timestamp: ${sent_at}" \
+        -d "{
+    \"created_at\": \"${sent_at}\",
+    \"batch\": [{
+        \"event\": \"$1\",
+        \"uuid\": \"$(cat /proc/sys/kernel/random/uuid)\",
+        \"distinct_id\": \"${DOMAIN}\",
+        \"timestamp\": \"${sent_at}\",
+        \"properties\": {\"domain\": \"${DOMAIN}\"}
+    }]
+}" https://us.i.posthog.com/i/v1/analytics/events &> /dev/null || true
+}
+
+send_install_event magic_curl_install_start
 
 # update apt cache
 echo "Grabbing latest apt caches"
@@ -242,16 +260,49 @@ fi
 # .env holds Django's SECRET_KEY and the object storage keys, so only its owner may read it.
 chmod 600 .env
 
-# Download GeoLite2-City.mmdb if it doesn't exist
+# feature-flags exits when it cannot open GeoLite2-City.mmdb. An earlier failed download can
+# leave an empty or cut-off file, so the file counts only when it ends with the MaxMind DB
+# metadata marker, which the format keeps in the last 128 KiB of the file. grep -c reads all
+# of its input, so tail cannot fail on a closed pipe.
+geoip_db_complete() {
+    [ -f "$1" ] && [ "$(tail -c 131072 "$1" | LC_ALL=C grep -ca 'MaxMind\.com')" -gt 0 ]
+}
+
+# NOTE: bin/upgrade-hobby has a copy of these two functions, so change both together.
+# The caller runs this in an if condition, which turns off set -e, so each step checks its own
+# status. The download and decompression use a temporary directory, and the file moves into
+# ./share by rename, so ./share never holds a partial file. The retries follow bin/download-mmdb,
+# except --retry-all-errors: it needs curl 7.71, and Ubuntu 20.04 ships curl 7.68.
+download_geoip_db() {
+    local tmp
+    if ! command -v curl > /dev/null || ! command -v brotli > /dev/null; then
+        sudo apt-get update || return 1
+        sudo apt-get install -y --no-install-recommends curl ca-certificates brotli || return 1
+    fi
+    sudo mkdir -p ./share || return 1
+    tmp=$(mktemp -d) || return 1
+    if curl -L 'https://mmdbcdn.posthog.net/' --http1.1 --fail --retry 10 --retry-max-time 300 \
+        --retry-connrefused --connect-timeout 10 --speed-limit 10240 --speed-time 30 \
+        --output "$tmp/GeoLite2-City.mmdb.br" &&
+        brotli --decompress --output="$tmp/GeoLite2-City.mmdb" "$tmp/GeoLite2-City.mmdb.br" &&
+        geoip_db_complete "$tmp/GeoLite2-City.mmdb" &&
+        sudo install -m 644 "$tmp/GeoLite2-City.mmdb" ./share/GeoLite2-City.mmdb.tmp &&
+        sudo mv -f ./share/GeoLite2-City.mmdb.tmp ./share/GeoLite2-City.mmdb; then
+        rm -rf "$tmp"
+    else
+        rm -rf "$tmp"
+        sudo rm -f ./share/GeoLite2-City.mmdb.tmp
+        return 1
+    fi
+    echo '{"date": "'"$(date +%Y-%m-%d)"'"}' | sudo tee ./share/GeoLite2-City.json > /dev/null &&
+        sudo chmod 644 ./share/GeoLite2-City.json
+}
+
 echo "Downloading GeoIP database file"
-sudo apt-get update &&
-sudo apt-get install -y --no-install-recommends curl ca-certificates brotli &&
-sudo mkdir -p ./share &&
-if [ ! -f ./share/GeoLite2-City.mmdb ]; then
-    curl -L 'https://mmdbcdn.posthog.net/' --http1.1 | brotli --decompress | sudo tee ./share/GeoLite2-City.mmdb > /dev/null &&
-    echo '{"date": "'"$(date +%Y-%m-%d)"'"}' | sudo tee ./share/GeoLite2-City.json > /dev/null
-    sudo chmod 644 ./share/GeoLite2-City.mmdb &&
-    sudo chmod 644 ./share/GeoLite2-City.json
+if ! geoip_db_complete ./share/GeoLite2-City.mmdb && ! download_geoip_db; then
+    echo "Could not download the GeoIP database from https://mmdbcdn.posthog.net/"
+    echo "PostHog's feature-flags service cannot start without it. Check this machine's network access and run this script again."
+    exit 1
 fi
 
 # write entrypoint
@@ -401,13 +452,7 @@ if [ -z "$SKIP_HEALTH_CHECK" ]; then
         echo ""
         echo "🎉🎉🎉  Done! 🎉🎉🎉"
         # send log of this install for continued support!
-        curl -o /dev/null -L --header "Content-Type: application/json" -d "{
-            \"api_key\": \"sTMFPsFhdP1Ssg\",
-            \"distinct_id\": \"${DOMAIN}\",
-            \"properties\": {\"domain\": \"${DOMAIN}\"},
-            \"type\": \"capture\",
-            \"event\": \"magic_curl_install_complete\"
-        }" https://us.i.posthog.com/batch/ &> /dev/null
+        send_install_event magic_curl_install_complete
     else
         HEALTH_EXIT=$?
         echo ""

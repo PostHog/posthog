@@ -528,7 +528,11 @@ async fn mixed_team_projects_supported_v2_beside_v1(#[case] cached: bool) -> Res
             true,
         ),
         ("v2-targeted", v2(json!(false), targeted), true),
-        ("v2-default-null", v2(Value::Null, json!([])), true),
+        (
+            "v2-default-null",
+            json!({"version": 2, "return_type": "string", "default_value": null, "rules": []}),
+            true,
+        ),
         ("v2-inactive", v2(json!(true), json!([])), false),
         (
             "v1-depends-on-malformed",
