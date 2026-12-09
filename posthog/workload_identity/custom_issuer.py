@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from http import HTTPStatus
 from urllib.parse import urlparse
 
-from django.core.cache import cache
+from django.core.cache import caches
 from django.db.models import QuerySet
 
 import structlog
@@ -69,6 +69,10 @@ SAVE_READ_SLOT_SECONDS = 60
 _SAVE_READ_SLOT_PREFIX = "workload_custom_issuer_save_read_slot:"
 
 logger = structlog.get_logger(__name__)
+
+# The writer, never a replica: an exchange that read a replica lagging behind a refresh could still verify with a
+# key the issuer withdrew.
+cache = caches["organization_access"]
 
 
 class CustomIssuerError(Exception):

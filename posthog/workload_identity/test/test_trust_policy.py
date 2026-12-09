@@ -1167,6 +1167,27 @@ class TestCustomIssuerPolicyAPI(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK, response.json()
         discovery.assert_not_called()
 
+    @parameterized.expand(
+        [
+            ("removing_a_scope", ["annotation:write"], status.HTTP_200_OK),
+            ("adding_a_scope", ["annotation:write", "dashboard:read", "insight:read"], status.HTTP_400_BAD_REQUEST),
+        ]
+    )
+    def test_while_the_issuer_is_down_scopes_can_be_removed_but_not_added(
+        self, _name: str, scopes: list[str], expected_status: int
+    ) -> None:
+        created = self.client.post(
+            self.url, _custom_payload(scopes=["annotation:write", "dashboard:read"]), format="json"
+        ).json()
+
+        with patch(
+            "posthog.workload_identity.custom_issuer.fetch_json_document",
+            side_effect=JSONDocumentFetchError("The issuer did not answer"),
+        ):
+            response = self.client.patch(f"{self.url}{created['id']}/", {"scopes": scopes}, format="json")
+
+        assert response.status_code == expected_status, response.json()
+
     def test_enabling_reads_the_issuer_when_the_rollout_reaches_the_author_but_not_the_editor(self) -> None:
         created = self.client.post(self.url, _custom_payload(), format="json").json()
         self.client.patch(f"{self.url}{created['id']}/", {"enabled": False}, format="json")
