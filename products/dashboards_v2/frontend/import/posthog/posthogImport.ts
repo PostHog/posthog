@@ -70,6 +70,7 @@ const VIZ_BY_DISPLAY: Record<string, ChartConfig['viz']> = {
     BoxPlot: { type: 'box-plot' },
     SlopeGraph: { type: 'slope' },
     ScatterPlot: { type: 'scatter' },
+    WorldMap: { type: 'world-map' },
 }
 
 // The query batch endpoint has no frames for a trends query drawn these ways, so the chart could only show an error.
@@ -87,8 +88,6 @@ const VIZ_BY_FUNNEL_TYPE: Record<string, ChartConfig['viz']> = {
 }
 
 const TEXT_APPEARANCE: SavedPanel['appearance'] = { backgroundColor: 'transparent', border: false }
-
-const UNSUPPORTED_DISPLAYS: Record<string, string> = { WorldMap: 'world maps' }
 
 // Kinds whose display picks the chart. Anything else falls back to a table.
 const DISPLAY_KINDS = new Set(['TrendsQuery', 'StickinessQuery', 'HogQLQuery'])
@@ -392,9 +391,6 @@ function variableFilters(
 
 /** What boards can't run or draw about this query, or undefined when a chart can show it. */
 function unsupportedQuery(query: Json, display: unknown): string | undefined {
-    if (typeof display === 'string' && own(UNSUPPORTED_DISPLAYS, display)) {
-        return UNSUPPORTED_DISPLAYS[display]
-    }
     const source = insightSource(query)
     if (source?.kind === 'TrendsQuery' && typeof display === 'string' && own(UNFRAMED_TRENDS_DISPLAYS, display)) {
         return UNFRAMED_TRENDS_DISPLAYS[display]
@@ -423,7 +419,77 @@ interface ConvertedTile {
     text?: string
 }
 
-function convertTile(tile: Json, report: ReturnType<typeof reportBuilder>): ConvertedTile {
+/** The query JSON schema's `definitions`, as `~/queries/schema.json` has them. */
+export type QuerySchemaDefinitions = Record<string, Json>
+
+function resolveRef(node: Json, definitions: QuerySchemaDefinitions): Json {
+    let resolved = node
+    // A ref chain is short; the cap only guards against a cycle.
+    for (let hops = 0; hops < 10 && typeof resolved?.$ref === 'string'; hops++) {
+        resolved = definitions[resolved.$ref.replace('#/definitions/', '')]
+    }
+    return resolved
+}
+
+/** The one schema branch that describes this value, or undefined when it can't be told apart. */
+function schemaFor(value: Json, node: Json, definitions: QuerySchemaDefinitions): Json {
+    const resolved = resolveRef(node, definitions)
+    const union = resolved?.anyOf ?? resolved?.oneOf
+    if (!Array.isArray(union)) {
+        return resolved
+    }
+    const branches = union
+        .map((branch: Json) => resolveRef(branch, definitions))
+        .filter((branch: Json) => branch?.type === 'object' && branch.properties)
+    const byKind = branches.filter((branch: Json) => branch.properties.kind?.const === value?.kind)
+    if (byKind.length === 1) {
+        return byKind[0]
+    }
+    return branches.length === 1 ? branches[0] : undefined
+}
+
+/**
+ * The query without fields the query schema forbids. v1 keeps whatever an insight saved, including fields later
+ * removed from the schema, and the query endpoint rejects a query that carries one.
+ */
+function pruneQuery(
+    value: Json,
+    node: Json,
+    definitions: QuerySchemaDefinitions,
+    dropped: Set<string>,
+    path = ''
+): Json {
+    if (Array.isArray(value)) {
+        const items = resolveRef(node, definitions)?.items
+        return items ? value.map((item) => pruneQuery(item, items, definitions, dropped, path)) : value
+    }
+    if (!value || typeof value !== 'object') {
+        return value
+    }
+    const schema = schemaFor(value, node, definitions)
+    if (!schema?.properties) {
+        return value
+    }
+    const pruned: Json = {}
+    for (const [key, child] of Object.entries(value)) {
+        const property = schema.properties[key]
+        const at = path ? `${path}.${key}` : key
+        if (property) {
+            pruned[key] = pruneQuery(child, property, definitions, dropped, at)
+        } else if (schema.additionalProperties !== false) {
+            pruned[key] = child
+        } else {
+            dropped.add(at)
+        }
+    }
+    return pruned
+}
+
+function convertTile(
+    tile: Json,
+    report: ReturnType<typeof reportBuilder>,
+    definitions: QuerySchemaDefinitions | undefined
+): ConvertedTile {
     const reasons: string[] = []
     let status: TileStatus = 'mapped'
     let panel: Tile['panel']
@@ -433,7 +499,11 @@ function convertTile(tile: Json, report: ReturnType<typeof reportBuilder>): Conv
 
     if (tile.insight) {
         const insight = tile.insight
-        const query = insight.query
+        const dropped = new Set<string>()
+        const query =
+            definitions && insight.query?.kind
+                ? pruneQuery(insight.query, { $ref: `#/definitions/${insight.query.kind}` }, definitions, dropped)
+                : insight.query
         title = String(insight.name || insight.derived_name || 'Untitled insight')
         from = String(insightSource(query)?.kind ?? 'insight')
         const display = displayOf(query)
@@ -449,7 +519,16 @@ function convertTile(tile: Json, report: ReturnType<typeof reportBuilder>): Conv
             panel = notePanel(title, `**Not supported yet:** ${what}`, [])
         } else {
             report.query(true)
-            const { viz, lossy } = chartViz(query)
+            const { viz: chosen, lossy } = chartViz(query)
+            // Read from the saved query, because the query schema no longer has the field and pruning drops it.
+            const hideGrid =
+                insightSource(insight.query)?.trendsFilter?.showGridLines === false &&
+                ['line', 'bar', 'area'].includes(chosen.type)
+            const viz = hideGrid ? { ...chosen, options: { ...(chosen as Json).options, showGrid: false } } : chosen
+            const lost = [...dropped].filter((at) => !at.endsWith('trendsFilter.showGridLines'))
+            if (lost.length > 0) {
+                reasons.push(`Settings the query no longer supports were left out: ${lost.map(inline).join(', ')}.`)
+            }
             if (lossy) {
                 reasons.push(lossy)
             }
@@ -501,7 +580,11 @@ function convertTile(tile: Json, report: ReturnType<typeof reportBuilder>): Conv
  * A PostHog dashboard, as the dashboards API returns it, as a board. Each insight becomes a chart running the insight's
  * query inline, so later edits to the insight don't reach the board. Text cards and buttons become markdown.
  */
-export function importPostHog(input: unknown, sqlVariables: SqlVariableDefinition[]): ImportResult {
+export function importPostHog(
+    input: unknown,
+    sqlVariables: SqlVariableDefinition[],
+    definitions?: QuerySchemaDefinitions
+): ImportResult {
     const root = input as Json
     if (!root || typeof root !== 'object' || !Array.isArray(root.tiles)) {
         throw new Error("This isn't a PostHog dashboard.")
@@ -533,7 +616,7 @@ export function importPostHog(input: unknown, sqlVariables: SqlVariableDefinitio
             place = { x: 0, y: bottom, ...DEFAULT_SIZE }
             bottom += DEFAULT_SIZE.h
         }
-        const { panel, title, from, status, reasons, text } = convertTile(tile, report)
+        const { panel, title, from, status, reasons, text } = convertTile(tile, report, definitions)
         const id = nextId(title || from)
         report.tile({ tileId: id, title, from, status, reasons })
         const key = typeof tile.group_key === 'string' && tile.group_key ? tile.group_key : null

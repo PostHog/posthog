@@ -1,3 +1,5 @@
+import querySchema from '~/queries/schema.json'
+
 import { validateDashboard } from '../../dashboard/document/validateDashboard'
 import { TIME_FILTER_SPEC } from '../../filters/time/timeFilterSpec'
 import { variableFilterSpec } from '../../filters/variable/variableFilterSpec'
@@ -72,6 +74,7 @@ describe('importPostHog', () => {
     it('picks the chart from the query', () => {
         expect(byTitle.Signups.panel.config.viz).toEqual({ type: 'metric' })
         expect(byTitle.Funnel.panel.config.viz).toEqual({ type: 'funnel' })
+        expect(byTitle.Countries.panel.config.viz).toEqual({ type: 'world-map' })
     })
 
     it('reports what it could not convert instead of dropping it', () => {
@@ -79,7 +82,7 @@ describe('importPostHog', () => {
             Signups: 'mapped',
             Funnel: 'mapped',
             Notes: 'mapped',
-            Countries: 'unsupported',
+            Countries: 'mapped',
             Broken: 'unsupported',
             Click: 'unsupported',
             experiment: 'unsupported',
@@ -337,5 +340,36 @@ describe('importPostHog', () => {
         expect(tile.panel.config.text).toBe(text)
         expect(tile.place.h).toBe(rows)
         expect(report.tiles[0].title).toBe(title)
+    })
+
+    it('drops fields the query schema no longer has, so the query still runs', () => {
+        const saved = {
+            kind: 'InsightVizNode',
+            full: null,
+            source: {
+                kind: 'TrendsQuery',
+                series: [{ kind: 'EventsNode', event: 'signed_up', math: null, removedField: 1 }],
+                trendsFilter: { display: 'ActionsLineGraph', showGridLines: false, showLegend: false },
+            },
+        }
+        const { dashboard: converted, report: converting } = importPostHog(
+            { tiles: [insightTile('Signups', saved)] },
+            [],
+            querySchema.definitions
+        )
+        const tile = converted.tabs.flatMap((tab) => ('tiles' in tab ? tab.tiles : []))[0] as any
+        expect(tile.panel.config.query.query).toEqual({
+            kind: 'InsightVizNode',
+            full: null,
+            source: {
+                kind: 'TrendsQuery',
+                series: [{ kind: 'EventsNode', event: 'signed_up', math: null }],
+                trendsFilter: { display: 'ActionsLineGraph', showLegend: false },
+            },
+        })
+        expect(tile.panel.config.viz).toEqual({ type: 'line', options: { showGrid: false } })
+        expect(converting.tiles[0].reasons).toEqual([
+            'Settings the query no longer supports were left out: source.series.removedField.',
+        ])
     })
 })

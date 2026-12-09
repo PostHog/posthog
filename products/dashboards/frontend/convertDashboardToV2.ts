@@ -46,19 +46,21 @@ export async function convertDashboardToV2(dashboard: DashboardType): Promise<vo
     const tab = window.open('', '_blank')
     try {
         // Loaded on click, so the v1 dashboard scene doesn't carry the board code.
-        const [{ importPostHog }, { checkedImport }, { createBoard }, { plural, tileCounts }] = await Promise.all([
-            import('products/dashboards_v2/frontend/import/posthog/posthogImport'),
-            import('products/dashboards_v2/frontend/import/service/importDashboard'),
-            import('products/dashboards_v2/frontend/dashboard/saved/createBoard'),
-            import('products/dashboards_v2/frontend/import/core/importReport'),
-        ])
+        const [{ importPostHog }, { checkedImport }, { createBoard }, { plural, tileCounts }, querySchema] =
+            await Promise.all([
+                import('products/dashboards_v2/frontend/import/posthog/posthogImport'),
+                import('products/dashboards_v2/frontend/import/service/importDashboard'),
+                import('products/dashboards_v2/frontend/dashboard/saved/createBoard'),
+                import('products/dashboards_v2/frontend/import/core/importReport'),
+                import('~/queries/schema.json'),
+            ])
         // Refetched, because the scene's copy carries any `query_variables` overrides from its URL, which would
         // become the board's shared defaults.
         const [saved, variables] = await Promise.all([
             dashboardsRetrieve(String(ApiConfig.getCurrentProjectId()), dashboard.id),
             listAllInsightVariables(),
         ])
-        const result = checkedImport(importPostHog(saved, variables))
+        const result = checkedImport(importPostHog(saved, variables, querySchema.definitions))
         if ('error' in result) {
             tab?.close()
             lemonToast.error(result.error)
