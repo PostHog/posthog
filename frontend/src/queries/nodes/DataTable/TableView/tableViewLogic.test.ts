@@ -1,6 +1,9 @@
 import { MOCK_TEAM_ID } from 'lib/api.mock'
 
+import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
+
+import { urls } from 'scenes/urls'
 
 import { useMocks } from '~/mocks/jest'
 import { defaultDataTableColumns } from '~/queries/nodes/DataTable/utils'
@@ -108,5 +111,40 @@ describe('tableViewLogic', () => {
 
         expect(logic.values.currentView).toBeNull()
         expect(setQuery).not.toHaveBeenCalled()
+    })
+
+    it.each<[string, 'none' | 'resets the query' | 'keeps the query']>([
+        ['reapplies the picked view when a link back to the list resets the query', 'resets the query'],
+        ['leaves the default columns alone when the user resets them without navigating', 'none'],
+        [
+            'leaves the default columns alone when the user resets them after a link that kept the query',
+            'keeps the query',
+        ],
+    ])('%s', async (_label, navigation) => {
+        persistSelection(SHARED_VIEW)
+        const { logic, setQuery } = mountLogic(defaultSelect)
+        await expectLogic(logic, () => {
+            logic.actions.loadViews()
+        }).toFinishAllListeners()
+        const props = { contextKey: PEOPLE_LIST_CONTEXT_KEY, setQuery }
+        const viewQuery = { ...PEOPLE_LIST_DEFAULT_QUERY.source, select: SHARED_VIEW.columns } as ActorsQuery
+        tableViewLogic({ ...props, query: viewQuery })
+        setQuery.mockClear()
+
+        if (navigation !== 'none') {
+            router.actions.push(urls.persons())
+        }
+        if (navigation === 'keeps the query') {
+            tableViewLogic({ ...props, query: { ...viewQuery } })
+        }
+        tableViewLogic({
+            ...props,
+            query: { ...PEOPLE_LIST_DEFAULT_QUERY.source, select: defaultSelect } as ActorsQuery,
+        })
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(setQuery.mock.calls.map(([query]) => query.select)).toEqual(
+            navigation === 'resets the query' ? [SHARED_VIEW.columns] : []
+        )
     })
 })
