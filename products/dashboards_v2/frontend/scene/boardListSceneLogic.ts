@@ -25,6 +25,8 @@ const MAX_SEARCH_LENGTH = 400
 
 export const UNDO_WINDOW_MS = 5000
 
+type DeletableBoard = Pick<BoardListItemApi, 'uid' | 'title'>
+
 // Mirrors the API's `order` choices, which the generated types widen to `string`.
 export const BOARD_LIST_SORT_LABELS = {
     '-last_viewed_at': 'Last viewed by me',
@@ -104,8 +106,8 @@ export interface boardListSceneLogicActions {
     clearFilters: () => {
         value: true
     }
-    commitDeleteBoard: (board: BoardListItemApi) => {
-        board: BoardListItemApi
+    commitDeleteBoard: (board: DeletableBoard) => {
+        board: DeletableBoard
     }
     createBoard: () => {
         value: true
@@ -113,8 +115,8 @@ export interface boardListSceneLogicActions {
     createBoardDone: () => {
         value: true
     }
-    deleteBoard: (board: BoardListItemApi) => {
-        board: BoardListItemApi
+    deleteBoard: (board: DeletableBoard) => {
+        board: DeletableBoard
     }
     loadBoards: (_: null) => null
     loadBoardsFailure: (
@@ -170,8 +172,8 @@ export interface boardListSceneLogicActions {
     setSort: (sort: BoardListSort) => {
         sort: '-last_modified_at' | '-last_viewed_at' | '-title' | 'last_modified_at' | 'last_viewed_at' | 'title'
     }
-    undoDeleteBoard: (board: BoardListItemApi) => {
-        board: BoardListItemApi
+    undoDeleteBoard: (board: DeletableBoard) => {
+        board: DeletableBoard
     }
 }
 
@@ -207,9 +209,9 @@ function listParams(
 export const boardListSceneLogic = kea<boardListSceneLogicType>([
     path(['products', 'dashboardsV2', 'scene', 'boardListSceneLogic']),
     actions({
-        deleteBoard: (board: BoardListItemApi) => ({ board }),
-        undoDeleteBoard: (board: BoardListItemApi) => ({ board }),
-        commitDeleteBoard: (board: BoardListItemApi) => ({ board }),
+        deleteBoard: (board: DeletableBoard) => ({ board }),
+        undoDeleteBoard: (board: DeletableBoard) => ({ board }),
+        commitDeleteBoard: (board: DeletableBoard) => ({ board }),
         createBoard: true,
         createBoardDone: true,
         setSearch: (search: string) => ({ search }),
