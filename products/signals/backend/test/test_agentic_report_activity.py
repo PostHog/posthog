@@ -2569,9 +2569,9 @@ async def test_verification_correction_persists_before_pr_merge(
         )
     assert raw.await_count == 3 + (correction_attempt + 1 if correction_attempt is not None else 5)
     correction_prompt = raw.await_args_list[-1].args[0]
-    assert "probe_hints" in correction_prompt
-    assert "at most 5 items" in correction_prompt
-    assert "7" in correction_prompt
+    assert '"loc": ["checks"]' in correction_prompt
+    assert '"type": "too_long"' in correction_prompt
+    assert "Probe 0" not in correction_prompt
     assert "Correct only the verification plan" in correction_prompt
     assert "Do not do more research" in correction_prompt
     assert result.effective_findings() == [finding]
