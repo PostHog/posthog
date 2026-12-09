@@ -1,8 +1,10 @@
+from collections.abc import Callable
+from functools import partial
 from typing import Optional, cast
 
 from clickhouse_driver.errors import ServerException
 from drf_spectacular.utils import OpenApiResponse, extend_schema, extend_schema_field
-from rest_framework import filters, response, serializers, status, viewsets
+from rest_framework import exceptions, filters, response, serializers, status, viewsets
 
 from posthog.hogql import ast
 from posthog.hogql.constants import HogQLGlobalSettings
@@ -12,7 +14,7 @@ from posthog.hogql.database.lazy_join_tags import DATA_WAREHOUSE
 from posthog.hogql.database.models import LazyJoin
 from posthog.hogql.database.utils import get_join_field_chain
 from posthog.hogql.database.warehouse_join_resolvers import data_warehouse_resolver_params
-from posthog.hogql.errors import QueryError, SyntaxError
+from posthog.hogql.errors import ExposedHogQLError, QueryError, ResolutionError, SyntaxError, TableAccessDeniedError
 from posthog.hogql.parser import parse_expr, parse_select
 from posthog.hogql.query import execute_hogql_query
 
@@ -24,8 +26,11 @@ from posthog.errors import clickhouse_error_message
 from posthog.exceptions_capture import capture_exception
 from posthog.models.team import Team
 from posthog.models.user import User
+from posthog.permissions import scopes_caller_lacks
 
 from products.access_control.backend.presentation.access_control import AccessControlViewSetMixin
+from products.data_modeling.backend.facade import api as modeling_api
+from products.data_modeling.backend.facade.contracts import CONNECTION_BUILD_SCOPE
 from products.data_tools.backend.facade.models import DataWarehouseJoin
 
 MATCH_RATE_SAMPLE_SIZE = 10_000
@@ -303,6 +308,28 @@ class ViewLinkViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, viewset
 
         serializer = self.get_serializer(queryset, many=True)
         return response.Response(serializer.data)
+
+    def perform_create(self, serializer: serializers.BaseSerializer) -> None:
+        self._write_checked_against_connection_builds(partial(super().perform_create, serializer))
+
+    def perform_update(self, serializer: serializers.BaseSerializer) -> None:
+        self._write_checked_against_connection_builds(partial(super().perform_update, serializer))
+
+    def perform_destroy(self, instance: DataWarehouseJoin) -> None:
+        self._write_checked_against_connection_builds(partial(super().perform_destroy, instance))
+
+    def _write_checked_against_connection_builds(self, write: Callable[[], None]) -> None:
+        try:
+            modeling_api.run_checked_against_connection_builds(
+                self.team,
+                cast(User, self.request.user),
+                write,
+                missing_scopes=frozenset(scopes_caller_lacks(self.request, [CONNECTION_BUILD_SCOPE])),
+            )
+        except (TableAccessDeniedError, modeling_api.MaterializationForbiddenError) as e:
+            raise exceptions.PermissionDenied(str(e))
+        except (ExposedHogQLError, ResolutionError) as e:
+            raise exceptions.ValidationError(str(e))
 
     @extend_schema(
         request=ViewLinkValidationSerializer,

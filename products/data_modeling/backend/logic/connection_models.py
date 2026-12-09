@@ -5,7 +5,7 @@ import socket
 import threading
 import contextlib
 import dataclasses
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
@@ -97,6 +97,9 @@ UNTRACKABLE_WATERMARK_ERROR = (
 BUILD_CANCELLED_ERROR = "The build was cancelled."
 NOT_MATERIALIZED_ERROR = "Materialize this view before you run it on its connection."
 SOURCE_EDIT_ACCESS_REFUSAL = "You need edit access to the source this view runs on to materialize it."
+JOIN_SOURCE_EDIT_ACCESS_REFUSAL = (
+    "You need edit access to the source to change a join that PostHog uses to build views in it."
+)
 EXPRESSION_SOURCE_EDIT_ACCESS_REFUSAL = (
     "You need edit access to this source to change its expressions, because PostHog builds views in it."
 )
@@ -263,6 +266,46 @@ def assert_user_can_change_connection_build(
     _connection_source_the_user_can_edit(saved_query, user, missing_scopes)
     if hogql is not None and connection_id is not None:
         assert_user_can_read_connection_build(saved_query.team, hogql, connection_id, user)
+
+
+def run_checked_against_connection_builds(
+    team: "Team", user: "User", change: Callable[[], None], *, missing_scopes: frozenset[str] = frozenset()
+) -> None:
+    with transaction.atomic():
+        built_views = _built_connection_views(team)
+        compiled_before = {view.pk: _compiled_build(team, view) for view in built_views}
+        change()
+        for view in built_views:
+            compiled_after = _compiled_build(team, view)
+            if compiled_after is not None and compiled_after != compiled_before[view.pk]:
+                _assert_user_can_change_build(team, view, user, missing_scopes)
+
+
+def _built_connection_views(team: "Team") -> list[DataWarehouseSavedQuery]:
+    views = (
+        DataWarehouseSavedQuery.objects.filter(team_id=team.pk, is_materialized=True, query__has_key="connectionId")
+        .exclude(deleted=True)
+        .select_related("team")
+    )
+    return [view for view in views if view.engine.is_connection_model and view.engine.connection_id is not None]
+
+
+def _compiled_build(team: "Team", view: DataWarehouseSavedQuery) -> DirectCompilation | None:
+    try:
+        return compile_connection_view(team, view.sql, str(view.engine.connection_id))
+    except (ExposedHogQLError, ResolutionError):
+        return None
+
+
+def _assert_user_can_change_build(
+    team: "Team", view: DataWarehouseSavedQuery, user: "User", missing_scopes: frozenset[str]
+) -> None:
+    connection_id = str(view.engine.connection_id)
+    source = _postgres_connection(team, connection_id)
+    if not source.view_materialization_enabled:
+        return
+    _assert_user_can_edit_source(source, user, missing_scopes, JOIN_SOURCE_EDIT_ACCESS_REFUSAL)
+    assert_user_can_read_connection_build(team, view.sql, connection_id, user)
 
 
 def _feeds_a_connection_build(saved_query: DataWarehouseSavedQuery) -> bool:

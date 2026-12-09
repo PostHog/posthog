@@ -643,6 +643,60 @@ class TestSavedQuery(APIBaseTest):
 
     @parameterized.expand(
         [
+            ("to_a_table_the_editor_reads", "editor", "customers", 200),
+            ("to_a_table_the_editor_is_denied", "editor", "secrets", 403),
+            ("by_a_source_viewer", "viewer", "customers", 403),
+        ]
+    )
+    def test_moving_a_join_that_a_connection_build_reads_is_checked(
+        self, _name: str, source_access_level: str, joining_table_name: str, expected_status: int
+    ) -> None:
+        source = self._direct_postgres_source_with_orders(view_materialization_enabled=True)
+        tables = {
+            name: DataWarehouseTable.objects.create(
+                name=name,
+                format="Parquet",
+                team=self.team,
+                external_data_source=source,
+                url_pattern="",
+                columns={
+                    "id": {"hogql": "IntegerDatabaseField", "clickhouse": "Int64", "valid": True},
+                    "amount": {"hogql": "IntegerDatabaseField", "clickhouse": "Int64", "valid": True},
+                },
+            )
+            for name in ("customers", "secrets")
+        }
+        with team_scope(self.team.id):
+            join = DataWarehouseJoin.objects.create(
+                team=self.team,
+                source_table_name="orders",
+                source_table_key="id",
+                joining_table_name="orders",
+                joining_table_key="id",
+                field_name="match",
+            )
+        enabled_flags = {CONNECTION_MODELS_FEATURE_FLAG, "hogql-warehouse-access-control"}
+
+        with patch("posthoganalytics.feature_enabled", side_effect=lambda key, *_, **__: key in enabled_flags):
+            saved = self._save_view_on_connection(
+                source, "SELECT id, match.amount AS matched_amount FROM orders", columns=("id", "matched_amount")
+            )
+            DataWarehouseSavedQuery.objects.filter(id=saved.json()["id"]).update(is_materialized=True)
+            log_in_with_access_to_source(self, source, source_access_level)
+            AccessControl.objects.create(
+                team=self.team, resource="warehouse_table", resource_id=str(tables["secrets"].id), access_level="none"
+            )
+            response = self.client.patch(
+                f"/api/environments/{self.team.id}/warehouse_view_links/{join.id}/",
+                {"joining_table_name": joining_table_name},
+            )
+
+        self.assertEqual(response.status_code, expected_status, response.content)
+        join.refresh_from_db()
+        self.assertEqual(join.joining_table_name, joining_table_name if expected_status == 200 else "orders")
+
+    @parameterized.expand(
+        [
             ("resume_by_a_source_editor", "resume", "editor", 200, True),
             ("resume_by_a_source_viewer", "resume", "viewer", 403, False),
             ("resume_schedules_by_a_source_viewer", "resume_schedules", "viewer", 202, False),
