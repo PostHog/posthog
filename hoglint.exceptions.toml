@@ -98,3 +98,11 @@ reason = "The hourly workflow A/B test auto-ship task needs a beat entry, and th
 owners = ["team-workflows"]
 scope = "prod"
 review_by = 2027-06-30
+
+[[exception]]
+rule = "thin-commands"
+match = { "src.module" = "products.feature_flags.backend.management.commands.strip_flag_dependency_labels", "dst.module" = "products.feature_flags.backend.models.feature_flag" }
+reason = "One-off backfill that removes stored flag dependency labels from flag filters. Exit: delete the command after it has run in every region."
+owners = ["team-feature-flags"]
+scope = "prod"
+review_by = 2027-03-01
