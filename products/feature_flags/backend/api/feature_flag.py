@@ -3759,7 +3759,9 @@ class FeatureFlagSerializer(
                 code="unsupported_dependency_config_version",
             ) from exc
 
-    def _validate_flag_reference(self, flag_reference, *, required: bool, stored: bool = False) -> Optional[str]:
+    def _validate_flag_reference(
+        self, flag_reference: JsonValue, *, required: bool, stored: bool = False
+    ) -> Optional[str]:
         """Validate a flag reference and return the referenced flag's key.
 
         A flag the caller cannot read, or that does not exist, is an error when ``required`` (a dependency this
@@ -3847,7 +3849,7 @@ class FeatureFlagSerializer(
                     dependencies.add(flag_key)
         return dependencies
 
-    def _check_flag_circular_dependencies(self, filters):
+    def _check_flag_circular_dependencies(self, filters: dict[str, JsonValue]) -> None:
         """Check for circular dependencies in feature flag conditions."""
 
         current_flag_key = getattr(self.instance, "key", None) if self.instance else self.initial_data.get("key")
