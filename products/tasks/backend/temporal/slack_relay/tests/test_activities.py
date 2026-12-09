@@ -172,7 +172,7 @@ class TestRelaySlackMessage(TestCase):
         if reaction_emoji is None:
             mock_update.assert_not_called()
         else:
-            mock_update.assert_called_once_with(reaction_emoji)
+            mock_update.assert_called_once_with()
         reactions_remove = mock_slack.return_value.client.reactions_remove
         if eyes_removed:
             reactions_remove.assert_called_once_with(channel="C123", timestamp="1234.5", name="eyes")
@@ -1062,7 +1062,7 @@ class TestRelaySlackMessageChunking(TestCase):
         assert first_posted.startswith("<@U456> ")
         for call in mock_post.call_args_list[1:]:
             assert not call.args[0].startswith("<@U456>")
-        mock_update.assert_called_once_with("hedgehog")
+        mock_update.assert_called_once_with()
 
         self.task_run.refresh_from_db()
         assert "relay-chunked" in self.task_run.state.get("slack_sent_relay_ids", [])

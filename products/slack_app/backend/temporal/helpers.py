@@ -9,6 +9,8 @@ from typing import TYPE_CHECKING, Any
 
 from slack_sdk.errors import SlackApiError
 
+from products.slack_app.backend.facade.types import SlackResolvedReaction
+
 if TYPE_CHECKING:
     from products.tasks.backend.facade.contracts import PersonalGitHubRepoAccess
 
@@ -256,7 +258,7 @@ def safe_unreact(client: Any, channel: str, timestamp: str, name: str) -> None:
         pass
 
 
-def swap_reaction(client: Any, channel: str, timestamp: str, remove: str, add: str) -> None:
-    """Replace one reaction with another; a missing old reaction is a no-op."""
-    safe_unreact(client, channel, timestamp, remove)
-    safe_react(client, channel, timestamp, add)
+def react_if_enabled(client: Any, channel: str, timestamp: str, reaction: SlackResolvedReaction) -> None:
+    """Add a resolved reaction, unless the person or the workspace turned that kind off."""
+    if reaction.enabled:
+        safe_react(client, channel, timestamp, reaction.emoji)

@@ -175,7 +175,7 @@ class TestPostSlackUpdate(TestCase):
 
         post_slack_update(PostSlackUpdateInput(run_id="run-1", slack_thread_context=self.slack_thread_context))
 
-        mock_update_reaction.assert_called_once_with("x")
+        mock_update_reaction.assert_called_once_with()
         mock_post_error.assert_called_once()
 
     @patch.object(SlackThreadHandler, "post_error")
@@ -408,7 +408,7 @@ class TestPostSlackUpdate(TestCase):
 
         post_slack_update(PostSlackUpdateInput(run_id="run-1", slack_thread_context=self.slack_thread_context))
 
-        mock_update_reaction.assert_called_once_with("x")
+        mock_update_reaction.assert_called_once_with()
         mock_post_error.assert_called_once()
         assert mock_post_error.call_args.args[0] == error_message
         mock_delete_progress.assert_not_called()
