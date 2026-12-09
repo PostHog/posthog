@@ -24,3 +24,9 @@ PERSONHOG_REPLICA_PORT = 15051
 
 PERSONHOG_ROUTER_PORT = 15052
 """Non-default port; the harness points PERSONHOG_ADDR at this router."""
+
+FLAGS_SERVICE_PORT = 13001
+"""Non-default port so a dev-stack feature-flags service on 3001 never collides."""
+
+FLAGS_SERVICE_REDIS_PORT = 16379
+"""A Redis container the harness starts for each run, so the feature-flags service never reads the dev Redis or a cache a sandbox could write."""
