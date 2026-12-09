@@ -1,3 +1,4 @@
+import re
 from copy import deepcopy
 
 from posthog.test.base import APIBaseTest
@@ -17,7 +18,7 @@ from posthog.models.team.team import Team
 
 from products.feature_flags.backend.api.feature_flag import FeatureFlagSerializer
 from products.feature_flags.backend.api.test.feature_flag_write_test_helpers import TURN_ON_MODES, turn_flag_on
-from products.feature_flags.backend.dependency_formats import DEPENDENCY_BATCH_SIZE
+from products.feature_flags.backend.dependency_formats import DEPENDENCY_BATCH_SIZE, validate_dependency_formats
 from products.feature_flags.backend.facade.api import create_flag, set_flag_active, update_flag
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 
@@ -164,6 +165,62 @@ class TestFeatureFlagDependencyFormats(APIBaseTest):
 
     @parameterized.expand(
         [
+            ("key", "Flag dependencies must reference flag IDs (integers), not flag keys."),
+            ("inactive", "Cannot create dependency on disabled flag"),
+            ("self", "cannot depend on itself"),
+            ("cycle", "Circular dependency detected"),
+        ]
+    )
+    @override_settings(FEATURE_FLAG_FILTERS_ENFORCED_RULES=set())
+    def test_group_only_conditions_get_the_dependency_reference_checks(self, case: str, error: str) -> None:
+        source = self.make_flag("source", filters={"groups": []})
+        target = self.make_flag("target", active=case != "inactive")
+        if case == "cycle":
+            target.filters = dependency_filters(source)
+            target.save()
+        filters = dependency_filters(source if case == "self" else target)
+        groups = filters["groups"]
+        assert isinstance(groups, list) and isinstance(groups[0], dict)
+        groups[0]["aggregation_group_type_index"] = 0
+        properties = groups[0]["properties"]
+        assert isinstance(properties, list) and isinstance(properties[0], dict)
+        if case == "key":
+            properties[0]["key"] = target.key
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/feature_flags/{source.id}/", {"filters": filters}, format="json"
+        )
+
+        assert response.status_code == 400, response.json()
+        assert error in response.json()["detail"]
+        source.refresh_from_db()
+        assert source.filters == {"groups": []}
+
+    @parameterized.expand(
+        [
+            (f"{aggregation_name}_{shape_name}", aggregation, shape)
+            for aggregation_name, aggregation in [("person", None), ("group", 0)]
+            for shape_name, shape in [("null_properties", [{"properties": None}]), ("null_group", [None])]
+        ]
+    )
+    @override_settings(FEATURE_FLAG_FILTERS_ENFORCED_RULES=set())
+    def test_dependency_on_a_target_with_malformed_stored_groups_saves(
+        self, _name: str, aggregation: int | None, stored_groups: list[JsonValue]
+    ) -> None:
+        target = self.make_flag("target", filters={"groups": stored_groups})
+        filters = dependency_filters(target)
+        groups = filters["groups"]
+        assert isinstance(groups, list) and isinstance(groups[0], dict)
+        groups[0]["aggregation_group_type_index"] = aggregation
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/feature_flags/", {"key": "source", "filters": filters}, format="json"
+        )
+
+        assert response.status_code == 201, response.json()
+
+    @parameterized.expand(
+        [
             ("omitted", {}, 200),
             ("empty", {"filters": {}}, 200),
             ("merge", {"filters": {"payloads": {"true": "1"}}}, 400),
@@ -305,28 +362,15 @@ class TestFeatureFlagDependencyFormats(APIBaseTest):
         assert not source.active
         assert source.filters == filters
 
-    @parameterized.expand(
-        # Every case allows one membership lookup for the read check on dependencies. The HTTP path reuses
-        # the view's cached membership, so the request-level cost is unchanged.
-        [("person", False, 2, 9), ("group", True, 2, 3), ("wide_group", True, DEPENDENCY_BATCH_SIZE + 1, 4)]
-    )
+    # The read check on dependencies allows one membership lookup. The HTTP path reuses the view's cached membership,
+    # so the request-level cost is unchanged.
     @override_settings(FEATURE_FLAG_FILTERS_ENFORCED_RULES=set())
-    def test_diamond_preserves_dependency_query_bound(
-        self, _name: str, group_only: bool, width: int, query_limit: int
-    ) -> None:
+    def test_diamond_preserves_dependency_query_bound(self) -> None:
         leaf = self.make_flag("leaf", filters={"version": 1.0, "groups": []})
         branches = FeatureFlag.objects.bulk_create(
-            [
-                FeatureFlag(team=self.team, key=f"branch-{index}", filters=dependency_filters(leaf))
-                for index in range(width)
-            ]
+            [FeatureFlag(team=self.team, key=f"branch-{index}", filters=dependency_filters(leaf)) for index in range(2)]
         )
         candidate = dependency_filters(*branches)
-        if group_only:
-            groups = candidate["groups"]
-            assert isinstance(groups, list) and isinstance(groups[0], dict)
-            groups[0]["aggregation_group_type_index"] = 0
-            FeatureFlag.objects.filter(id=leaf.id).update(filters=dependency_filters(leaf))
         serializer = FeatureFlagSerializer(
             data={"key": "source"},
             context={
@@ -339,10 +383,29 @@ class TestFeatureFlagDependencyFormats(APIBaseTest):
         with CaptureQueriesContext(connection) as queries:
             filters = serializer.validate_filters(candidate)
         assert [prop["key"] for prop in filters["groups"][0]["properties"]] == [str(flag.id) for flag in branches]
-        assert len(queries) <= query_limit
+        assert len(queries) <= 9
         response = self.client.post(
             f"/api/projects/{self.team.id}/feature_flags/",
             {"key": "source", "filters": candidate},
             format="json",
         )
         assert response.status_code == 201, response.json()
+
+    @parameterized.expand([("narrow", 2, 2), ("wide", DEPENDENCY_BATCH_SIZE + 1, 3)])
+    def test_format_walk_batches_targets_and_ends_at_a_cycle(self, _name: str, width: int, query_limit: int) -> None:
+        leaf = self.make_flag("leaf", filters={"version": 1.0, "groups": []})
+        leaf.filters = dependency_filters(leaf)
+        leaf.save()
+        branches = FeatureFlag.objects.bulk_create(
+            [
+                FeatureFlag(team=self.team, key=f"branch-{index}", filters=dependency_filters(leaf))
+                for index in range(width)
+            ]
+        )
+        with CaptureQueriesContext(connection) as queries:
+            validate_dependency_formats(dependency_filters(*branches), project_id=self.team.project_id)
+        assert len(queries) <= query_limit
+        id_list_sizes = [
+            len(ids.split(",")) for query in queries for ids in re.findall(r"IN \(([^)]*)\)", query["sql"])
+        ]
+        assert id_list_sizes and max(id_list_sizes) <= DEPENDENCY_BATCH_SIZE

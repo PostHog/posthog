@@ -65,7 +65,7 @@ def validate_dependency_formats(
     project_id: int,
     readable: Callable[[QuerySet[FeatureFlag]], QuerySet[FeatureFlag]] | None = None,
 ) -> None:
-    """Check formats for group-only conditions and writes that enable or restore a flag without filters.
+    """Check formats for writes that enable or restore a flag without filters.
 
     Skip dependency IDs with no matching row in the project and properties that are not
     v1 flag references. The calling write path decides how to handle those cases.
