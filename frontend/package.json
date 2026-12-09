@@ -394,7 +394,7 @@
         "tsconfig-paths": "^4.2.0",
         "typescript": "catalog:compiler-api",
         "typescript-native": "catalog:",
-        "undici": "^6.25.0",
+        "undici": "^6.29.1",
         "vite": "catalog:"
     },
     "optionalDependencies": {

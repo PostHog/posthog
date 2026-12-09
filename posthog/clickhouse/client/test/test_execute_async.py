@@ -870,6 +870,11 @@ class ClickhouseClientTestCase(TestCase, ClickhouseTestMixin):
             # request routing information for debugging purposes
             self.assertIn(f"/* user_id:{self.user_id} request:1 */", first_query)
 
+    def test_commented_query_too_wide_for_sqlparse_still_runs(self):
+        items = ", ".join(str(i) for i in range(6000))
+        result = sync_execute(query=f"-- counts the items\nSELECT count() FROM numbers(10) WHERE number IN ({items})")
+        self.assertEqual(result, [(10,)])
+
     @patch("posthog.clickhouse.client.execute_process_query")
     def test_query_deduplication_prevents_duplicate_execution(self, execute_process_query_mock):
         """Test that identical queries with same cache_key are deduplicated and only one execution occurs."""

@@ -15,7 +15,9 @@ if TYPE_CHECKING:
         Tokenizer,
     )
 
-MAX_DIRECT_SQL_NESTING_DEPTH = 100
+# sqlparse refuses to group past MAX_GROUPING_DEPTH (100) levels, and each nested call uses two levels: one for
+# the function and one for its parentheses. At 50, every shape this guard counts still groups.
+MAX_DIRECT_SQL_NESTING_DEPTH = 50
 _TOO_COMPLEX_ERROR = "Raw query is too complex to validate. Simplify the query and try again."
 
 

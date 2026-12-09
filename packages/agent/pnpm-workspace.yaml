@@ -130,6 +130,7 @@ overrides:
     lodash: 4.18.1
     serialize-javascript: 7.1.4
     '@electron/get>undici': 7.30.1
+    '@earendil-works/pi-coding-agent>undici': 8.12.3
     rollup: 4.67.4
     'brace-expansion@1': 1.1.21
     'brace-expansion@2': 2.1.7
