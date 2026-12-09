@@ -94,6 +94,13 @@ JWT_SIGNING_KEY_FALLBACKS: list[str] = (
     else (SECRET_KEY_FALLBACKS if JWT_SIGNING_KEY == SECRET_KEY else [])
 )
 
+# Signing keys of one link type each (posthog.jwt), so no other audience accepts them. Comma-separated,
+# newest first: the first key signs, and every key verifies. An empty list keeps JWT_SIGNING_KEY. Keep a
+# previous key at the end of its own list, not in JWT_SIGNING_KEY_FALLBACKS, which every audience accepts.
+UNSUBSCRIBE_LINK_SIGNING_KEYS: list[str] = get_list(os.getenv("UNSUBSCRIBE_LINK_SIGNING_KEYS", ""))
+EXPORT_LINK_SIGNING_KEYS: list[str] = get_list(os.getenv("EXPORT_LINK_SIGNING_KEYS", ""))
+SHARING_LINK_SIGNING_KEYS: list[str] = get_list(os.getenv("SHARING_LINK_SIGNING_KEYS", ""))
+
 
 if not DEBUG and not TEST and not STATIC_COLLECTION and SECRET_KEY == DEFAULT_SECRET_KEY:
     logger.critical(

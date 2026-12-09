@@ -62,12 +62,27 @@ def signing_key_fingerprint(key: str) -> str:
     return hashlib.sha256(key.encode()).hexdigest()[:16]
 
 
-def _signing_key() -> str:
-    return settings.JWT_SIGNING_KEY
+_LINK_SIGNING_KEY_SETTINGS: dict[PosthogJwtAudience, str] = {
+    PosthogJwtAudience.UNSUBSCRIBE: "UNSUBSCRIBE_LINK_SIGNING_KEYS",
+    PosthogJwtAudience.EXPORTED_ASSET: "EXPORT_LINK_SIGNING_KEYS",
+    PosthogJwtAudience.SHARING_PASSWORD_PROTECTED: "SHARING_LINK_SIGNING_KEYS",
+}
 
 
-def _verification_keys() -> list[str]:
-    return [_signing_key(), *settings.JWT_SIGNING_KEY_FALLBACKS]
+def _link_signing_keys(audience: PosthogJwtAudience) -> list[str]:
+    setting_name = _LINK_SIGNING_KEY_SETTINGS.get(audience)
+    if setting_name is None:
+        return []
+    return [key for key in getattr(settings, setting_name) if key]
+
+
+def _signing_key(audience: PosthogJwtAudience) -> str:
+    link_keys = _link_signing_keys(audience)
+    return link_keys[0] if link_keys else settings.JWT_SIGNING_KEY
+
+
+def _verification_keys(audience: PosthogJwtAudience) -> list[str]:
+    return _link_signing_keys(audience) or [settings.JWT_SIGNING_KEY, *settings.JWT_SIGNING_KEY_FALLBACKS]
 
 
 def encode_jwt(
@@ -89,14 +104,14 @@ def encode_jwt(
             "exp": datetime.now(tz=UTC) + expiry_delta,
             "aud": audience.value,
         },
-        signing_key or _signing_key(),
+        signing_key or _signing_key(audience),
         algorithm=JWT_ALGORITHM,
     )
 
 
 def decode_jwt(token: str, audience: PosthogJwtAudience, verification_keys: list[str] | None = None) -> dict[str, Any]:
     last_error: jwt.InvalidSignatureError | None = None
-    for key in verification_keys if verification_keys is not None else _verification_keys():
+    for key in verification_keys if verification_keys is not None else _verification_keys(audience):
         try:
             return jwt.decode(token, key, audience=audience.value, algorithms=[JWT_ALGORITHM])
         except jwt.InvalidSignatureError as error:

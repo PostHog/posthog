@@ -140,3 +140,63 @@ class TestJwtSigningKeyDefaults(SimpleTestCase):
         # reuses SECRET_KEY and its fallbacks, so nothing breaks until a key is provisioned.
         assert settings.JWT_SIGNING_KEY == settings.SECRET_KEY
         assert settings.JWT_SIGNING_KEY_FALLBACKS == settings.SECRET_KEY_FALLBACKS
+
+
+SHARED_KEY = "shared-signing-key"
+SHARED_FALLBACK = "shared-previous-signing-key"
+LINK_KEYS: dict[PosthogJwtAudience, tuple[str, str]] = {
+    PosthogJwtAudience.UNSUBSCRIBE: ("unsubscribe-new-key", "unsubscribe-previous-key"),
+    PosthogJwtAudience.EXPORTED_ASSET: ("export-new-key", "export-previous-key"),
+    PosthogJwtAudience.SHARING_PASSWORD_PROTECTED: ("sharing-new-key", "sharing-previous-key"),
+}
+SHARED_KEY_AUDIENCES = [PosthogJwtAudience.IMPERSONATED_USER, PosthogJwtAudience.DELEGATED_USER]
+
+
+def _key_acceptance_cases() -> list[tuple[str, PosthogJwtAudience, str, bool]]:
+    cases = []
+    for audience, own_keys in LINK_KEYS.items():
+        for key in [*own_keys, SHARED_KEY, SHARED_FALLBACK]:
+            cases.append((f"{audience.name} with {key}", audience, key, key in own_keys))
+        for other_audience, other_keys in LINK_KEYS.items():
+            if other_audience is not audience:
+                for key in other_keys:
+                    cases.append((f"{audience.name} with {key}", audience, key, False))
+    for audience in SHARED_KEY_AUDIENCES:
+        for key in [SHARED_KEY, SHARED_FALLBACK]:
+            cases.append((f"{audience.name} with {key}", audience, key, True))
+        for link_keys in LINK_KEYS.values():
+            for key in link_keys:
+                cases.append((f"{audience.name} with {key}", audience, key, False))
+    return cases
+
+
+@override_settings(
+    JWT_SIGNING_KEY=SHARED_KEY,
+    JWT_SIGNING_KEY_FALLBACKS=[SHARED_FALLBACK],
+    UNSUBSCRIBE_LINK_SIGNING_KEYS=list(LINK_KEYS[PosthogJwtAudience.UNSUBSCRIBE]),
+    EXPORT_LINK_SIGNING_KEYS=list(LINK_KEYS[PosthogJwtAudience.EXPORTED_ASSET]),
+    SHARING_LINK_SIGNING_KEYS=list(LINK_KEYS[PosthogJwtAudience.SHARING_PASSWORD_PROTECTED]),
+)
+class TestLinkSigningKeys(SimpleTestCase):
+    @parameterized.expand([(audience.name, audience) for audience in LINK_KEYS])
+    def test_link_token_signs_with_newest_key_of_its_own_list(self, _name: str, audience: PosthogJwtAudience):
+        token = encode_jwt({"id": 7}, timedelta(minutes=5), audience)
+        claims = jwt.decode(token, LINK_KEYS[audience][0], audience=audience.value, algorithms=["HS256"])
+        assert claims["id"] == 7
+
+    @parameterized.expand(_key_acceptance_cases())
+    def test_audience_accepts_only_its_own_keys(
+        self, _name: str, audience: PosthogJwtAudience, signed_with: str, expect_ok: bool
+    ):
+        token = _raw_token(signed_with, audience=audience, claims={"id": 7})
+        if expect_ok:
+            assert decode_jwt(token, audience)["id"] == 7
+        else:
+            with self.assertRaises(jwt.InvalidSignatureError):
+                decode_jwt(token, audience)
+
+    @override_settings(EXPORT_LINK_SIGNING_KEYS=["", ""])
+    def test_blank_link_keys_keep_the_shared_key(self):
+        token = encode_jwt({"id": 7}, timedelta(minutes=5), PosthogJwtAudience.EXPORTED_ASSET)
+        claims = jwt.decode(token, SHARED_KEY, audience=PosthogJwtAudience.EXPORTED_ASSET.value, algorithms=["HS256"])
+        assert claims["id"] == 7
