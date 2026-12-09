@@ -31,6 +31,7 @@ from products.workflows.backend.test.email_domain_api_test_case import (
     EmailDomainApiTestCase,
     email_domain_settings,
 )
+from products.workflows.backend.tests.fakes.faults import AwsFault
 from products.workflows.backend.tests.fakes.world import domain_connect_signing_key_pem
 
 SENDER = f"hello@{DOMAIN}"
@@ -39,6 +40,7 @@ ALL_AUTHENTICATIONS = [*TOKEN_AUTHENTICATIONS, "session"]
 MISSING_WRITE_SCOPE = "API key missing required scope 'integration:write'"
 NO_ADDRESS = object()
 REDIRECT_OUTSIDE_POSTHOG = "redirect_uri must point back to PostHog."
+INVALID_MAIL_FROM_SUBDOMAIN = "Use a subdomain made of letters, digits, hyphens and dots, such as feedback."
 SHARED_MAIL_FROM = "Other projects send from this domain, so change its MAIL FROM subdomain in PostHog."
 
 
@@ -455,6 +457,78 @@ class TestEmailSenderScopedAccess(EmailDomainApiTestCase):
             "This sender uses an email provider that cannot be updated. Create a new sender instead."
         )
         assert self.config() == config_before
+
+    @parameterized.expand(
+        [
+            ("blank_keeps_the_current_subdomain", "", status.HTTP_200_OK),
+            ("apex_host", "@", status.HTTP_400_BAD_REQUEST),
+            ("wildcard_host", "*", status.HTTP_400_BAD_REQUEST),
+            ("empty_label", "bounce..mail", status.HTTP_400_BAD_REQUEST),
+            ("name_longer_than_dns_allows", ".".join(["a" * 63] * 4), status.HTTP_400_BAD_REQUEST),
+        ]
+    )
+    def test_mail_from_subdomain_that_is_not_a_dns_name_never_reaches_ses(
+        self, _name: str, mail_from_subdomain: str, expected_status: int
+    ) -> None:
+        response = self.update_sender({"mail_from_subdomain": mail_from_subdomain}, **self.credentials("session"))
+
+        assert response.status_code == expected_status, response.json()
+        if expected_status == status.HTTP_400_BAD_REQUEST:
+            assert response.json()["attr"] == "mail_from_subdomain"
+            assert response.json()["detail"] == INVALID_MAIL_FROM_SUBDOMAIN
+        assert self.config()["mail_from_subdomain"] == "feedback"
+        assert self.mail_from_domain() == f"feedback.{DOMAIN}"
+
+    def test_sender_stored_with_an_invalid_subdomain_can_still_be_renamed(self) -> None:
+        Integration.objects.filter(id=self.sender).update(config={**self.config(), "mail_from_subdomain": "_bounce"})
+
+        response = self.update_sender({"name": "Acme", "mail_from_subdomain": "_bounce"}, **self.credentials("session"))
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert self.config()["name"] == "Acme"
+
+    def test_apply_url_refuses_a_stored_subdomain_that_is_not_a_dns_name(self) -> None:
+        # What a create stored before the check: SES refused the MAIL FROM write and the create swallowed it.
+        Integration.objects.filter(id=self.sender).update(config={**self.config(), "mail_from_subdomain": "@"})
+        self.world.ses.identities[DOMAIN].mail_from_domain = None
+        self.world.faults.inject("ses.set_identity_mail_from_domain", AwsFault.INVALID_PARAMETER)
+
+        response = self.apply_url({"context": "email", "integration_id": self.sender}, **self.credentials("session"))
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert "url" not in response.json()
+
+    @parameterized.expand(
+        [
+            ("blank_uses_the_default", "", status.HTTP_201_CREATED),
+            ("wildcard_host", "*", status.HTTP_400_BAD_REQUEST),
+        ]
+    )
+    def test_mail_from_subdomain_on_create(self, _name: str, mail_from_subdomain: str, expected_status: int) -> None:
+        Integration.objects.filter(id=self.sender).delete()
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/integrations",
+            {
+                "kind": "email",
+                "config": {
+                    "email": SENDER,
+                    "name": "Example",
+                    "provider": "ses",
+                    "mail_from_subdomain": mail_from_subdomain,
+                },
+            },
+            format="json",
+            **self.credentials("session"),
+        )
+
+        assert response.status_code == expected_status, response.json()
+        if expected_status == status.HTTP_201_CREATED:
+            assert self.config(response.json()["id"])["mail_from_subdomain"] == "feedback"
+            assert self.mail_from_domain() == f"feedback.{DOMAIN}"
+        else:
+            assert response.json()["detail"] == INVALID_MAIL_FROM_SUBDOMAIN
+            assert not Integration.objects.filter(kind="email", team_id=self.team.id).exists()
 
     @parameterized.expand(
         [

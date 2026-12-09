@@ -334,16 +334,24 @@ class TestOneClickEmailDomainSetup(EmailDomainConnectTestCase):
         assert self.world.ses.writes.count("set_identity_mail_from_domain") - writes_before == expected_ses_writes
         assert self.world.ses.identities[DOMAIN].mail_from_domain == f"{mail_from_subdomain}.{DOMAIN}"
 
-    def test_sender_update_keeps_a_verification_written_after_the_sender_was_loaded(self) -> None:
+    @parameterized.expand(
+        [
+            ("verification", {"verified": True}),
+            ("mail_from_change", {"mail_from_subdomain": "notices"}),
+        ]
+    )
+    def test_sender_update_keeps_a_change_written_after_the_sender_was_loaded(
+        self, _name: str, concurrent_change: dict[str, Any]
+    ) -> None:
         sender = self.create_sender(f"hello@{DOMAIN}")
-        loaded_before_verification = Integration.objects.get(id=sender)
-        Integration.objects.filter(id=sender).update(config={**self.config(sender), "verified": True})
+        loaded_before_the_change = Integration.objects.get(id=sender)
+        Integration.objects.filter(id=sender).update(config={**self.config(sender), **concurrent_change})
 
-        EmailIntegration(loaded_before_verification).update_native_integration(
+        EmailIntegration(loaded_before_the_change).update_native_integration(
             {"name": "Renamed", "setup_method": "manual"}, self.team.id
         )
 
-        assert self.config(sender)["verified"] is True
+        assert self.config(sender).items() >= concurrent_change.items()
         assert self.config(sender)["name"] == "Renamed"
         assert self.config(sender)["setup_method"] == "manual"
 

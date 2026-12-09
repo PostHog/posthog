@@ -991,7 +991,7 @@ class SESProvider:
             return mail_from_domain.removesuffix(suffix)
         return None
 
-    def update_mail_from_subdomain(self, domain: str, mail_from_subdomain: str):
+    def update_mail_from_subdomain(self, domain: str, mail_from_subdomain: str) -> None:
         """
         Update the MAIL FROM subdomain for a given identity
         """

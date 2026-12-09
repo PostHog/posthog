@@ -271,6 +271,7 @@ def resolve_email_context(
     """
     from posthog.integrations import IntegrationManager
     from posthog.models.integration import EmailIntegration
+    from posthog.models.integration.email import is_valid_mail_from_subdomain
 
     instance = IntegrationManager.email.credentials.get(team_id, integration_id)
 
@@ -282,6 +283,8 @@ def resolve_email_context(
     dns_records = verification_result.get("dnsRecords", [])
     domain_parts = extract_root_domain_and_host(instance.config.get("domain", ""))
     mail_from_subdomain = instance.config.get("mail_from_subdomain", "feedback")
+    if not is_valid_mail_from_subdomain(mail_from_subdomain):
+        raise ValueError("The stored MAIL FROM subdomain is not a DNS name, so it cannot be a record host.")
 
     verify_token = ""
     dkim_tokens: list[str] = []
