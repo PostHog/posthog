@@ -15,6 +15,7 @@ from asgiref.sync import sync_to_async
 from posthog.dataclasses import frozen
 from posthog.sync import database_sync_to_async_pool
 from posthog.temporal.warehouse_sources_queue_partition_management.schedule import SCHEDULE_ID
+from posthog.temporal.warehouse_sources_queue_partition_management.types import ManagePartitionsActivityInput
 
 logger = structlog.get_logger(__name__)
 
@@ -62,7 +63,10 @@ class _PartitionChanges:
 
 
 @temporalio.activity.defn
-async def manage_warehouse_sources_queue_partitions() -> dict:
+async def manage_warehouse_sources_queue_partitions(
+    inputs: ManagePartitionsActivityInput | None = None,
+) -> dict:
+    alert_on_failure = inputs.alert_on_failure if inputs else True
     errors: list[str] = []
     today = datetime.now(UTC).date()
 
@@ -85,7 +89,7 @@ async def manage_warehouse_sources_queue_partitions() -> dict:
         alerts=changes.alerts,
     )
 
-    if changes.alerts:
+    if changes.alerts and (success or alert_on_failure):
         await sync_to_async(_send_slack_alert, thread_sensitive=False)(changes.alerts)
 
     return {
