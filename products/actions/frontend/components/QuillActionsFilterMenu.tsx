@@ -2,8 +2,8 @@ import { useActions, useValues } from 'kea'
 
 import { DropdownMenu, DropdownMenuContent, FilterClearItem, FilterMenuTrigger } from '@posthog/quill'
 
+import { QuillCreatedBySubMenu } from 'lib/components/QuillCreatedBySubMenu'
 import { QuillTagsFilterSubMenu } from 'lib/components/QuillTagsFilterSubMenu'
-import { AnalyticsCreatedBySubMenu } from 'scenes/analytics/AnalyticsCreatedBySubMenu'
 
 import { membersLogic } from '~/models/membersLogic'
 
@@ -26,9 +26,10 @@ export function QuillActionsFilterMenu(): JSX.Element {
         >
             <FilterMenuTrigger active={active} dataAttr="actions-filter" />
             <DropdownMenuContent align="start" className="min-w-64">
-                <AnalyticsCreatedBySubMenu
-                    selected={filters.createdBy}
-                    onChange={(createdBy) => setFilters({ createdBy })}
+                <QuillCreatedBySubMenu
+                    idKey="id"
+                    selected={filters.createdBy.map(String)}
+                    onChange={(values) => setFilters({ createdBy: values.map(Number) })}
                     dataAttr="actions-filter-created-by"
                     optionDataAttr="actions-filter-created-by-option"
                 />
