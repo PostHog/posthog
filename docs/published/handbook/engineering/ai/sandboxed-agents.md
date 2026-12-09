@@ -171,7 +171,7 @@ task = Task.create_and_run(
 | `mode`                   | No       | Execution mode (default: `"background"`)                                                                                                                                                                                                                                                                                                                                   |
 | `slack_thread_context`   | No       | Slack thread context for agents triggered from Slack                                                                                                                                                                                                                                                                                                                       |
 | `start_workflow`         | No       | Whether to start the Temporal workflow immediately (default: `True`)                                                                                                                                                                                                                                                                                                       |
-| `sandbox_environment_id` | No       | ID of a `SandboxEnvironment` to apply network restrictions (see below)                                                                                                                                                                                                                                                                                                     |
+| `sandbox_environment_id` | No       | ID of a `SandboxEnvironment` to apply network restrictions. Refused when the profile doesn't allow full network access, unless the environment is internal (see below)                                                                                                                                                                                                     |
 | `sandbox_template`       | No       | Image the sandbox boots from, as a `SandboxTemplate` value (default: `"default_base"`). `"autoresearch_base"` adds pandas, numpy, scikit-learn and pyarrow, and runs on Modal and Docker only (a non-default template keeps the run off hogland). `"vm_base"` cannot be requested; VM routing selects it server-side. Later runs of the task keep the first run's template |
 
 ### Adding a new origin product
@@ -525,12 +525,12 @@ Agents should stage changes with `git add`, then use the `git_signed_commit` too
 
 ### Sandbox isolation
 
-|           | Production (Modal)                     | Local dev (Docker)                      |
-| --------- | -------------------------------------- | --------------------------------------- |
-| Isolation | gVisor container or VM microVM         | Standard Docker container               |
-| Network   | Configurable via `SandboxEnvironment`  | Host network via `host.docker.internal` |
-| Image     | `ghcr.io/posthog/posthog-sandbox-base` | Local Dockerfile build                  |
-| Auth      | Modal connect token                    | No token needed                         |
+|           | Production (Modal)                              | Local dev (Docker)                      |
+| --------- | ----------------------------------------------- | --------------------------------------- |
+| Isolation | gVisor container or VM microVM                  | Standard Docker container               |
+| Network   | Set by the task profile or `SandboxEnvironment` | Host network via `host.docker.internal` |
+| Image     | `ghcr.io/posthog/posthog-sandbox-base`          | Local Dockerfile build                  |
+| Auth      | Modal connect token                             | No token needed                         |
 
 ### Runtime selection (gVisor vs Modal VM)
 
@@ -683,11 +683,15 @@ When no candidate remains, provisioning fails with a transient error and Tempora
 
 ### Network access
 
-Network access is configured per-team via `SandboxEnvironment`:
+Each task profile sets a network policy through the `network` field on `TaskProfile`, and a run can also pick a `SandboxEnvironment`. Both use the same three levels:
 
 - **Trusted** — only allows access to a default set of trusted domains (GitHub, npm, PyPI, etc.)
 - **Full** — unrestricted network access
 - **Custom** — explicit allowlist of domains, optionally including the trusted defaults
+
+Without a picked environment, the run uses its profile's network policy. An internal environment also uses the profile's policy.
+A profile without full access refuses any other picked environment, and the run fails with `TaskInvalidStateError`.
+Profiles such as `mcp_analytics`, `space_setup`, `task_analysis` and `wizard` restrict egress, so give a new profile the narrowest level it needs.
 
 Allowed-domain values contain a domain name only, such as `example.com` or `*.example.com`.
 Schemes, paths, ports, IP addresses, rooted names, local host aliases, and wildcards in other positions
@@ -699,7 +703,8 @@ the infrastructure domains required to run the sandbox. Modal and agentsh consum
 forms of one compiled effective policy, including the same infrastructure domain coverage.
 
 To apply network restrictions from your product code,
-create a `SandboxEnvironment` and pass its ID to `Task.create_and_run`:
+create a `SandboxEnvironment` and pass its ID to `Task.create_and_run`.
+The profile must allow full network access to accept a picked environment:
 
 ```python
 from products.tasks.backend.models import SandboxEnvironment, Task
