@@ -1,5 +1,5 @@
 import { registerRendererStateStorage } from "@posthog/ui/shell/rendererStorage";
-import { trpcClient } from "../trpc";
+import { trpcClient } from "@renderer/trpc/client";
 
 registerRendererStateStorage({
   getItem: async (key: string): Promise<string | null> => {
