@@ -44,6 +44,7 @@ from products.signals.backend.scout_harness.message_routes import (
 from products.signals.backend.scout_harness.prompt import is_self_improvement_title, strip_self_improvement_prefix
 from products.signals.backend.scout_harness.scout_naming import scout_display_name
 from products.signals.backend.scout_harness.slack_charts import (
+    CHART_REJECTION_ERROR_CODES,
     ChartRenderBudget,
     build_scout_report_chart_blocks,
     has_chart_blocks,
@@ -91,10 +92,6 @@ _PERMANENT_SLACK_ERROR_CODES = frozenset(
     }
 )
 
-# Slack fetches every `image_url` itself while it renders the message, and rejects the whole message
-# with one of these when it cannot reach one. Neither code is permanent, so a chart Slack cannot
-# fetch would otherwise retry and then drop a report that used to post as text.
-_BLOCK_REJECTION_ERROR_CODES = frozenset({"invalid_blocks", "invalid_blocks_format"})
 # chat.update answers with one of these when the earlier message is gone or can no longer change.
 # The delivery then posts a new message, as it did before the first post.
 _STALE_MESSAGE_ERROR_CODES = frozenset(
@@ -781,7 +778,7 @@ def _post_scout_report_lead_message(
             return _post(message_blocks)
         except SlackApiError as exc:
             error_code = slack_api_error_code(exc)
-            if error_code not in _BLOCK_REJECTION_ERROR_CODES or not has_chart_blocks(message_blocks):
+            if error_code not in CHART_REJECTION_ERROR_CODES or not has_chart_blocks(message_blocks):
                 raise
             logger.warning(
                 "signals_scout.slack_report_charts_rejected",

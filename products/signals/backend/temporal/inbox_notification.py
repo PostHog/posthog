@@ -104,6 +104,10 @@ async def get_inbox_notification_state_activity(input: InboxNotificationInput) -
     )
 
 
+def _inbox_notification_claimed(team_id: int, report_id: str) -> bool:
+    return SignalReport.objects.filter(id=report_id, team_id=team_id, inbox_notified_at__isnull=False).exists()
+
+
 def _claim_inbox_notification(team_id: int, report_id: str) -> bool:
     """Stamp `inbox_notified_at`, returning False when another sender already claimed the report."""
     return bool(
@@ -127,7 +131,7 @@ def _fetch_signals_for_notification(team: Team, report_id: str) -> list[dict]:
     return fetch_signals_for_report_sync(team, report_id, ch_user=ClickHouseUser.SIGNALS, workload=Workload.OFFLINE)
 
 
-def _send_report_inbox_notifications(team_id: int, report_id: str) -> int:
+def _send_report_inbox_notifications(team_id: int, report_id: str, chart_delivery_id: str | None = None) -> int:
     # Guard on status: a deferred wait can outlast the READY state (suppressed/deleted/re-promoted).
     report = SignalReport.objects.filter(id=report_id, team_id=team_id).only("status").first()
     if report is None or report.status != SignalReport.Status.READY:
@@ -139,7 +143,11 @@ def _send_report_inbox_notifications(team_id: int, report_id: str) -> int:
         )
         return 0
 
-    from products.signals.backend.slack_inbox_notifications import dispatch_inbox_item_notifications
+    from products.signals.backend.slack_inbox_notifications import (
+        plan_inbox_item_notifications,
+        refresh_inbox_item_plan,
+        send_inbox_item_notifications,
+    )
 
     # Team may have been deleted during a long deferred wait — degrade to no-op rather than failing.
     team = Team.objects.filter(id=team_id).first()
@@ -174,6 +182,20 @@ def _send_report_inbox_notifications(team_id: int, report_id: str) -> int:
     except Exception:
         logger.exception("inbox notification: support write-back failed", report_id=report_id, team_id=team_id)
 
+    # Saves the renders when a settle of an already-notified report reaches this activity; the claim
+    # below is what holds the report to one card.
+    if _inbox_notification_claimed(team_id, report_id):
+        logger.info("inbox notification skipped: already notified", report_id=report_id, team_id=team_id)
+        return 0
+
+    # Rendering can take minutes, so it runs before the claim and the refresh rereads what it may have
+    # outlived: the report's eligibility and its destinations.
+    plan = plan_inbox_item_notifications(report_id, team_id, chart_delivery_id=chart_delivery_id)
+    if plan is not None:
+        plan = refresh_inbox_item_plan(plan)
+    if plan is None:
+        return 0
+
     # Claim the report immediately before the send. One conditional UPDATE, so a concurrent settle that
     # got past the workflow's already-notified check loses here instead of sending a second card.
     # Nothing else runs under the claim, because a worker that dies while holding it never reaches the
@@ -184,7 +206,7 @@ def _send_report_inbox_notifications(team_id: int, report_id: str) -> int:
         return 0
 
     try:
-        sent = dispatch_inbox_item_notifications(report_id=report_id, team_id=team_id)
+        sent = send_inbox_item_notifications(plan)
     except Exception:
         # Release so a retry or a later settle can still send the card.
         _release_inbox_notification_claim(team_id, report_id)
@@ -200,8 +222,9 @@ def _send_report_inbox_notifications(team_id: int, report_id: str) -> int:
 @temporalio.activity.defn
 @scoped_temporal()
 async def send_report_inbox_notifications_activity(input: InboxNotificationInput) -> int:
+    info = temporalio.activity.info()
     return await database_sync_to_async(_send_report_inbox_notifications, thread_sensitive=False)(
-        input.team_id, input.report_id
+        input.team_id, input.report_id, f"inbox-notification:{info.workflow_id}:{info.workflow_run_id}"
     )
 
 
@@ -289,7 +312,9 @@ class SignalReportInboxNotificationWorkflow:
         sent = await workflow.execute_activity(
             send_report_inbox_notifications_activity,
             inputs,
-            start_to_close_timeout=timedelta(minutes=2),
+            # Sized past the Slack chart render budget (SLACK_REPORT_CHART_RENDER_BUDGET_SECONDS) plus
+            # the signals read, the write-back, and the posts.
+            start_to_close_timeout=timedelta(minutes=8),
             retry_policy=RetryPolicy(maximum_attempts=2),
         )
         workflow.logger.info(

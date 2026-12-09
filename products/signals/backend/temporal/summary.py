@@ -975,8 +975,9 @@ class SignalReportSummaryWorkflow:
                             task_queue=settings.VIDEO_EXPORT_TASK_QUEUE,
                             parent_close_policy=ParentClosePolicy.ABANDON,
                             id_reuse_policy=WorkflowIDReusePolicy.ALLOW_DUPLICATE,
+                            # The PR wait, plus both attempts of the send activity and the GitHub write-back.
                             execution_timeout=timedelta(
-                                seconds=settings.SIGNALS_INBOX_PR_NOTIFICATION_TIMEOUT_SECONDS + 600
+                                seconds=settings.SIGNALS_INBOX_PR_NOTIFICATION_TIMEOUT_SECONDS + 1800
                             ),
                         )
                     else:
@@ -1931,9 +1932,11 @@ class DispatchInboxSlackNotificationsInput:
 async def dispatch_inbox_slack_notifications_activity(input: DispatchInboxSlackNotificationsInput) -> int:
     from products.signals.backend.slack_inbox_notifications import dispatch_inbox_item_notifications
 
+    # No charts: rendering them can outlast this activity's timeout, and a retry would post twice.
     return await database_sync_to_async(dispatch_inbox_item_notifications, thread_sensitive=False)(
         report_id=input.report_id,
         team_id=input.team_id,
+        include_charts=False,
     )
 
 

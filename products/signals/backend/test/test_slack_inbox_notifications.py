@@ -40,6 +40,7 @@ from products.signals.backend.slack_inbox_notifications import (
     _summary_excerpt,
     dispatch_inbox_item_notifications,
     dispatch_reviewer_added_notifications,
+    plan_inbox_item_notifications,
     resolve_suggested_reviewer_user_ids,
 )
 from products.signals.backend.slack_report_threads import report_id_for_slack_thread
@@ -603,6 +604,144 @@ def test_dispatch_posts_to_team_channel_without_per_user_config(org_and_team, ai
     # a reviewer can be added to a retained report after that approval is revoked. Which of the
     # two variants renders is the shared builder's decision, tested in products/slack_app.
     assert ("@PostHog" in call_kwargs["blocks"][-1]["elements"][0]["text"]) is ai_approved
+
+
+_SIGNUPS_CHART = {
+    "chart_id": "signups",
+    "title": "Daily signups",
+    "query": {"kind": "InsightVizNode", "source": {"kind": "TrendsQuery", "series": [{"event": "signup"}]}},
+}
+
+
+def _charted_report_on_team_channel(org: Organization, team: Team) -> tuple[SignalReport, User]:
+    member = _make_reviewer_user(org, "chart-member@example.com", "chart-bot")
+    _make_slack_integration(team, member)
+    _set_team_channel(team, "CTEAM|#posthog-signals")
+    report = _make_ready_report(team, priority=AutonomyPriority.P2)
+    report.charts = [_SIGNUPS_CHART]
+    report.save(update_fields=["charts"])
+    return report, member
+
+
+def _patched_chart_render(**render_kwargs):
+    render_kwargs.setdefault("return_value", (MagicMock(id=7), b"png"))
+    return (
+        patch("products.exports.backend.facade.api.render_png_export", **render_kwargs),
+        patch("products.exports.backend.facade.api.get_delivery_image_url", return_value="https://img/7"),
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("slack_rejects_charts", [False, True])
+def test_dispatch_posts_report_charts_and_drops_them_when_slack_rejects(org_and_team, slack_rejects_charts):
+    org, team = org_and_team
+    report, _ = _charted_report_on_team_channel(org, team)
+
+    fake_client = MagicMock()
+    if slack_rejects_charts:
+        fake_client.chat_postMessage.side_effect = [
+            SlackApiError("invalid_blocks", response={"ok": False, "error": "invalid_blocks"}),
+            {"ok": True},
+        ]
+    render, url = _patched_chart_render()
+    with patch("products.signals.backend.slack_inbox_notifications.SlackIntegration") as slack_cls, render, url:
+        slack_cls.return_value.client = fake_client
+        sent = dispatch_inbox_item_notifications(str(report.id), team.id)
+
+    assert sent == 1
+    posts = [call.kwargs["blocks"] for call in fake_client.chat_postMessage.call_args_list]
+    image_urls = [[block.get("image_url") for block in blocks if block["type"] == "image"] for blocks in posts]
+    assert image_urls == ([["https://img/7"], []] if slack_rejects_charts else [["https://img/7"]])
+    assert posts[-1][0]["text"]["text"] == "Test report"
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("writer", ["pipeline", "member", "member_without_access", "scout"])
+def test_dispatch_renders_charts_as_the_writer_of_the_report(org_and_team, writer):
+    # The PNG reaches a Slack channel, so a render running as anyone with more access than the
+    # writer of the chart would publish data that writer could not see.
+    org, team = org_and_team
+    report, pipeline_member = _charted_report_on_team_channel(org, team)
+    writer_user = User.objects.create(email=f"{writer}-writer@example.com", first_name="Writer")
+    if writer != "member_without_access":
+        OrganizationMembership.objects.create(user=writer_user, organization=org)
+    if writer.startswith("member"):
+        report.user_authored = True
+        report.created_by = writer_user
+        report.save(update_fields=["user_authored", "created_by"])
+    elif writer == "scout":
+        task = apps.get_model("tasks", "Task").objects.create(
+            team=team, title="scout", description="d", created_by=writer_user
+        )
+        SignalScoutRun.objects.for_team(team.id).create(
+            team=team,
+            task_run=apps.get_model("tasks", "TaskRun").objects.create(team=team, task=task),
+            skill_name="signals-scout-general",
+            skill_version=1,
+            edited_report_ids=[str(report.id)],
+        )
+
+    render, url = _patched_chart_render()
+    with (
+        patch("products.signals.backend.slack_inbox_notifications.SlackIntegration") as slack_cls,
+        render as render_mock,
+        url,
+    ):
+        slack_cls.return_value.client = MagicMock()
+        assert dispatch_inbox_item_notifications(str(report.id), team.id) == 1
+
+    expected = {"pipeline": pipeline_member, "member": writer_user, "scout": writer_user}.get(writer)
+    assert [call.kwargs["created_by"] for call in render_mock.call_args_list] == ([expected] if expected else [])
+
+
+@pytest.mark.django_db
+def test_dispatch_skips_a_report_suppressed_while_its_charts_render(org_and_team):
+    org, team = org_and_team
+    report, _ = _charted_report_on_team_channel(org, team)
+
+    def suppress_during_render(**_kwargs):
+        SignalReport.objects.filter(id=report.id).update(status=SignalReport.Status.SUPPRESSED)
+        return MagicMock(id=7), b"png"
+
+    fake_client = MagicMock()
+    render, url = _patched_chart_render(side_effect=suppress_during_render)
+    with patch("products.signals.backend.slack_inbox_notifications.SlackIntegration") as slack_cls, render, url:
+        slack_cls.return_value.client = fake_client
+        assert dispatch_inbox_item_notifications(str(report.id), team.id) == 0
+
+    fake_client.chat_postMessage.assert_not_called()
+
+
+@pytest.mark.django_db
+@override_settings(SIGNALS_SLACK_CHART_CACHE_SIGNING_KEYS=["signing-key"])
+def test_reviewer_added_notification_renders_charts_again_after_access_is_lost(org_and_team):
+    org, team = org_and_team
+    report, _ = _charted_report_on_team_channel(org, team)
+    reviewer = _make_reviewer_user(org, "chart-reviewer@example.com", "chart-reviewer-bot")
+    SignalUserAutonomyConfig.objects.create(
+        user=reviewer,
+        slack_notification_integration=Integration.objects.get(team=team, kind="slack"),
+        slack_notification_channel="CREVIEWER|#inbox",
+    )
+
+    fake_client = MagicMock()
+    render, url = _patched_chart_render(side_effect=[(MagicMock(id=7), b"png"), PermissionError("access revoked")])
+    with (
+        patch("products.signals.backend.slack_inbox_notifications.SlackIntegration") as slack_cls,
+        patch(
+            "products.signals.backend.slack_inbox_notifications.lookup_slack_user_id_by_email",
+            return_value="U_REVIEWER",
+        ),
+        render,
+        url,
+    ):
+        slack_cls.return_value.client = fake_client
+        plan = plan_inbox_item_notifications(str(report.id), team.id, chart_delivery_id="inbox-notification:wf:run")
+        assert plan is not None and plan.chart_blocks
+        assert dispatch_reviewer_added_notifications(str(report.id), team.id, ["chart-reviewer-bot"]) == 1
+
+    reviewer_blocks = fake_client.chat_postMessage.call_args.kwargs["blocks"]
+    assert [block for block in reviewer_blocks if block["type"] == "image"] == []
 
 
 @pytest.mark.django_db
