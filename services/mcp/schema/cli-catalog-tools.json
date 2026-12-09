@@ -233,6 +233,11 @@
                     "param": "member_id",
                     "key": "member_id",
                     "csv": false
+                },
+                {
+                    "param": "user_type",
+                    "key": "user_type",
+                    "csv": false
                 }
             ],
             "body": null,
@@ -252,7 +257,7 @@
                 "kind": "list",
                 "baseUrl": "/settings/environment-access-control"
             },
-            "agentNote": "For a question about one object, for example a dashboard or a table, call access-control-member-objects-list; for a person or event property, access-control-member-properties-list. Rules a role sets on objects or properties are only on the role-objects and role-properties tools. Level bounds per tool are on access-control-defaults-get.\n",
+            "agentNote": "For permissions on individual objects, use access-control-member-objects-list. For person or event properties, use access-control-member-properties-list. These tools return the member's own rules; check the corresponding role and default tools for rules inherited from those sources. Use access-control-defaults-get to find the allowed permission levels.\n",
             "informational": null,
             "textInclude": []
         },
@@ -40229,7 +40234,9 @@
             "textInclude": []
         },
         "input": {
-            "aliases": {},
+            "aliases": {
+                "key": ["attribute", "attribute_key"]
+            },
             "casts": {},
             "validators": []
         }
@@ -46008,6 +46015,10 @@
                     "key": "summary"
                 },
                 {
+                    "param": "brief",
+                    "key": "brief"
+                },
+                {
                     "param": "append_note",
                     "key": "append_note"
                 },
@@ -46179,6 +46190,10 @@
                 {
                     "param": "idempotency_key",
                     "key": "idempotency_key"
+                },
+                {
+                    "param": "brief",
+                    "key": "brief"
                 }
             ],
             "injectBody": {},
@@ -49028,6 +49043,10 @@
                     "key": "summary"
                 },
                 {
+                    "param": "brief",
+                    "key": "brief"
+                },
+                {
                     "param": "append_note",
                     "key": "append_note"
                 },
@@ -49199,6 +49218,10 @@
                 {
                     "param": "idempotency_key",
                     "key": "idempotency_key"
+                },
+                {
+                    "param": "brief",
+                    "key": "brief"
                 }
             ],
             "injectBody": {},

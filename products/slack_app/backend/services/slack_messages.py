@@ -21,8 +21,10 @@ without one.
 
 import re
 import json
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from decimal import Decimal, InvalidOperation
+from functools import partial
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
@@ -71,6 +73,7 @@ def resolve_user_mentions_text(
     text: str,
     *,
     strip_bot_user_id: str | None = None,
+    user_info: Callable[[str], dict[str, Any]] | None = None,
 ) -> str:
     """Label human `<@U…>` mentions with display names; drop every bot mention.
 
@@ -92,12 +95,12 @@ def resolve_user_mentions_text(
     are `U…`-prefixed. The flag is the only authoritative signal.
     """
     cache: dict[str, tuple[str, bool]] = {}
+    lookup = user_info or partial(get_slack_user_info, slack, integration)
 
     def resolve_user(uid: str) -> tuple[str, bool]:
         if uid not in cache:
             try:
-                user_info = get_slack_user_info(slack, integration, uid)
-                user = user_info.get("user", {})
+                user = lookup(uid).get("user", {})
                 profile = user.get("profile", {})
                 display = profile.get("display_name") or profile.get("real_name") or "Unknown"
                 cache[uid] = (display, bool(user.get("is_bot")))

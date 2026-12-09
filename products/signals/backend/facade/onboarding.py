@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any
+from uuid import UUID
 
 from django.db import transaction
 from django.db.models import F
@@ -15,6 +16,9 @@ from posthog.models.user import User
 from posthog.transactional_email import is_transactional_email_configured
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import CheckRequest, Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.replay_vision.backend.facade.api import signal_emitting_scanner_ids
 from products.signals.backend.first_report_completion import first_report_completion_notifications_enabled
 from products.signals.backend.first_report_experiment import (
@@ -24,6 +28,7 @@ from products.signals.backend.first_report_experiment import (
 from products.signals.backend.first_report_notification import register_first_report_notification
 from products.signals.backend.first_report_scout import first_report_state
 from products.signals.backend.first_report_scout_types import FirstReportStatus
+from products.signals.backend.github_disconnect import confirm_github_disconnect, pending_github_disconnect
 from products.signals.backend.github_optional import (
     GITHUB_OPTIONAL_ACTIVATION,
     ResearchAccessPolicy,
@@ -111,8 +116,12 @@ class InboxOnboarding:
             ).exists()
         ):
             jobs["recommendations"] = "failed"
+        disconnect_id = pending_github_disconnect(self.team_id)
+        optional = pilot_enabled or ResearchAccessPolicy.enabled(self.team_id)
         return {
-            "github_optional_available": pilot_enabled or ResearchAccessPolicy.enabled(self.team_id),
+            "github_optional_available": optional,
+            "github_disconnect_id": disconnect_id if optional else None,
+            "can_confirm_github_disconnect": bool(disconnect_id and optional and self._can_confirm_disconnect()),
             "setup_default_skills": setup_default_skills_for_team(self.team.parent_team_id or self.team_id),
             "draft": state.get("draft"),
             "completed_at": state.get("completed_at"),
@@ -139,6 +148,30 @@ class InboxOnboarding:
                 else None
             ),
         }
+
+    def _can_confirm_disconnect(self) -> bool:
+        project_id = self.team.parent_team_id or self.team_id
+        subject = Subject(user_id=self.user.pk)
+        return all(
+            authorization.check(
+                [
+                    CheckRequest(
+                        resource=Resource(type=resource, project_id=project_id), action=Action.EDIT, subject=subject
+                    )
+                    for resource in (ResourceType.INBOX, ResourceType.TASK, ResourceType.SIGNAL_SCOUT)
+                ]
+            )
+        )
+
+    def continue_without_github(self, disconnect_id: UUID) -> None:
+        project = self.team.parent_team or self.team
+        if not self._can_confirm_disconnect():
+            raise InboxOnboardingPermissionError(
+                "Continuing research requires project editor access to the inbox, tasks, and scouts."
+            )
+        if not ResearchAccessPolicy.enabled_for_project(project):
+            raise InboxOnboardingPermissionError("This project cannot continue without GitHub.")
+        confirm_github_disconnect(self.team_id, disconnect_id, self.user.pk)
 
     def state(self) -> dict[str, Any]:
         return self._state(get_or_create_team_extension(self.team, SignalTeamConfig))

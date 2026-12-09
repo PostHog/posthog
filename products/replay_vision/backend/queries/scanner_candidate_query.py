@@ -27,10 +27,11 @@ from products.replay_vision.backend.session_limits import (
     MIN_ACTIVE_SECONDS_FOR_VIDEO_SCANNER_S,
     MIN_SESSION_DURATION_FOR_VIDEO_SCANNER_S,
 )
-from products.session_replay.backend.queries.session_recording_list_from_query import SessionRecordingListFromQuery
-from products.session_replay.backend.queries.sub_queries.group_key_resolver import (
+from products.session_replay.backend.facade import api as session_replay_api
+from products.session_replay.backend.facade.contracts import (
     GROUP_KEY_RESOLUTION_MAX_SECONDS,
     GROUP_KEY_RESOLUTION_QUERY_TYPE,
+    RecordingsListing,
 )
 
 logger = structlog.get_logger(__name__)
@@ -533,7 +534,7 @@ def _candidate_recordings(
     project_exposure_variant: bool,
     events_timestamp_floor: dt.datetime | None = None,
     session_ids_to_exclude: list[str] | None = None,
-) -> SessionRecordingListFromQuery:
+) -> RecordingsListing:
     """The recordings query a candidate walk reads from: the scanner's filters inside the caller's window."""
     inner_query = query.model_copy(deep=True)
     inner_query.date_from = date_from.isoformat()
@@ -548,7 +549,7 @@ def _candidate_recordings(
     if sampling is not None:
         extra_having.append(sampling)
 
-    return SessionRecordingListFromQuery(
+    return session_replay_api.recordings_listing(
         team=team,
         query=inner_query,
         user=user,

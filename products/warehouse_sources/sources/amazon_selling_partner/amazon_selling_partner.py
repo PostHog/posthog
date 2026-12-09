@@ -97,6 +97,10 @@ ACCESS_DENIED_MESSAGE = (
     "and that the app has the roles the tables need."
 )
 UNAVAILABLE_MESSAGE = "Couldn't reach Amazon to check the credentials. Try again in a few minutes."
+FORBIDDEN_TABLE_MESSAGE = (
+    "Amazon refused access to this table. Check that the app has the role the table needs "
+    "and that the account authorized it."
+)
 MISSING_MARKETPLACES_MESSAGE = "Vendor reports need marketplace IDs. Add them in the source settings."
 SELLER_ONLY_MESSAGE = "This table needs a seller account with the role listed in the source description."
 VENDOR_ONLY_MESSAGE = "This table needs a vendor account with the Brand Analytics role."

@@ -224,11 +224,11 @@ class TestBuildInitialParams:
 class TestBuildInitialUrl:
     def test_with_params(self) -> None:
         url = _build_initial_url(GITHUB_ENDPOINTS["issues"], "owner/repo", {"per_page": 100, "state": "all"})
-        assert url == "https://api.github.com/repos/owner/repo/issues?per_page=100&state=all"
+        assert url == "/repos/owner/repo/issues?per_page=100&state=all"
 
     def test_no_params(self) -> None:
         url = _build_initial_url(GITHUB_ENDPOINTS["issues"], "owner/repo", {})
-        assert url == "https://api.github.com/repos/owner/repo/issues"
+        assert url == "/repos/owner/repo/issues"
 
 
 class TestParseNextUrl:
@@ -678,11 +678,16 @@ class TestGetRowsResume:
         # whose yield just completed.
         assert manager.save_state.call_count == 2
         saved_urls = [call.args[0].next_url for call in manager.save_state.call_args_list]
-        assert saved_urls[0] == first_url
+        assert f"https://api.github.com{saved_urls[0]}" == first_url
         assert saved_urls[1] == "https://api.github.com/repos/owner/repo/releases?page=2"
 
-    def test_resume_uses_saved_url(self) -> None:
-        saved_url = "https://api.github.com/repos/owner/repo/releases?page=4"
+    @parameterized.expand(
+        [
+            ("path", "/repos/owner/repo/releases?page=4"),
+            ("legacy_absolute_url", "https://api.github.com/repos/owner/repo/releases?page=4"),
+        ]
+    )
+    def test_resume_uses_saved_url(self, _name: str, saved_url: str) -> None:
         manager = _make_manager(can_resume=True, resume_state=GithubResumeConfig(next_url=saved_url))
         responses = [_make_response(body=[{"id": 42, "updated_at": "2026-01-01T00:00:00Z"}], link="")]
 
@@ -704,8 +709,35 @@ class TestGetRowsResume:
                 )
             )
 
-        assert mock_get.return_value.request.call_args_list[0].args[1] == saved_url
+        assert (
+            mock_get.return_value.request.call_args_list[0].args[1]
+            == "https://api.github.com/repos/owner/repo/releases?page=4"
+        )
         manager.load_state.assert_called_once()
+
+    def test_resume_refuses_a_saved_url_on_another_host(self) -> None:
+        saved_url = "https://attacker.example.com/repos/owner/repo/releases?page=4"
+        manager = _make_manager(can_resume=True, resume_state=GithubResumeConfig(next_url=saved_url))
+
+        with (
+            self._patch_batcher(),
+            mock.patch(
+                "products.warehouse_sources.backend.temporal.data_imports.sources.github.github.make_tracked_session",
+            ) as mock_get,
+            pytest.raises(ValueError),
+        ):
+            list(
+                get_rows(
+                    personal_access_token="tok",
+                    repository="owner/repo",
+                    endpoint="releases",
+                    logger=mock.Mock(),
+                    resumable_source_manager=manager,
+                    should_use_incremental_field=False,
+                )
+            )
+
+        mock_get.return_value.request.assert_not_called()
 
     def test_empty_first_page_ends_loop(self) -> None:
         manager = _make_manager(can_resume=False)
@@ -754,7 +786,7 @@ class TestGetRowsResume:
 
         assert manager.save_state.call_count == 1
         saved = manager.save_state.call_args.args[0]
-        assert saved.next_url == mock_get.return_value.request.call_args_list[0].args[1]
+        assert f"https://api.github.com{saved.next_url}" == mock_get.return_value.request.call_args_list[0].args[1]
 
     def test_empty_repository_409_syncs_zero_rows(self) -> None:
         """An empty repo returns 409 "Git Repository is empty." on the commits
@@ -960,7 +992,7 @@ class TestGetRowsResume:
         # the next-page URL — otherwise item 3 (batched but not yet yielded)
         # would be skipped on resume.
         first_save = manager.save_state.call_args_list[0].args[0]
-        assert first_save.next_url == mock_get.return_value.request.call_args_list[0].args[1]
+        assert f"https://api.github.com{first_save.next_url}" == mock_get.return_value.request.call_args_list[0].args[1]
         assert first_save.next_url != "https://api.github.com/repos/owner/repo/releases?page=2"
 
 

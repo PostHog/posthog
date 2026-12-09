@@ -855,6 +855,19 @@ class OrganizationInviteContext(ActivityContextBase):
     level: str
 
 
+def organization_membership_context(membership: OrganizationMembership) -> OrganizationMembershipContext:
+    member_user = membership.user
+    return OrganizationMembershipContext(
+        organization_id=str(membership.organization_id),
+        organization_name=membership.organization.name,
+        user_id=str(member_user.id),
+        user_email=member_user.email,
+        user_name=f"{member_user.first_name} {member_user.last_name}".strip(),
+        user_type=member_user.type,
+        level=str(OrganizationMembership.Level(membership.level).label),
+    )
+
+
 @mutable_receiver(model_activity_signal, sender=OrganizationMembership)
 def handle_organization_membership_change(
     sender, scope, before_update, after_update, activity, user, was_impersonated=False, **kwargs
@@ -866,17 +879,8 @@ def handle_organization_membership_change(
         return
 
     member_user = membership.user
-    member_name = f"{member_user.first_name} {member_user.last_name}".strip()
-
-    context = OrganizationMembershipContext(
-        organization_id=str(membership.organization_id),
-        organization_name=membership.organization.name,
-        user_id=str(member_user.id),
-        user_email=member_user.email,
-        user_name=member_name,
-        user_type=member_user.type,
-        level=str(OrganizationMembership.Level(membership.level).label),
-    )
+    context = organization_membership_context(membership)
+    member_name = context.user_name
 
     if activity == "created":
         detail_name = f"{member_name} ({member_user.email}) joined {membership.organization.name}"

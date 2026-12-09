@@ -28,7 +28,7 @@ from posthog.models.team import Team
 
 from products.actions.backend.facade.api import existing_action_ids, readable_action_ids
 from products.cohorts.backend.models.cohort import Cohort
-from products.session_replay.backend.queries.sub_queries.events_subquery import ReplayFiltersEventsSubQuery
+from products.session_replay.backend.facade import api as session_replay_api
 
 if TYPE_CHECKING:
     from products.access_control.backend.facade.user_access_control import UserAccessControl
@@ -210,8 +210,7 @@ def query_references(query: dict[str, Any], team: Team) -> QueryReferences:
     """
     parsed = _parsed(query)
     try:
-        builder = ReplayFiltersEventsSubQuery(team, parsed)
-        entities = [*builder.entities, *builder.negated_entities]
+        entities = session_replay_api.recording_filter_entities(team=team, query=parsed)
     except (DRFValidationError, TypeError, ValueError):
         # Entities are untyped in the query, so a malformed one only fails when it is built.
         raise ScannerQueryError("Recording filter is invalid.")

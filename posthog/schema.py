@@ -7565,9 +7565,13 @@ class MarketingAnalyticsRecommendationsSource(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
+    adGroupStatsTable: str | None = Field(
+        default=None,
+        description=("Google Ads daily ad group stats table, used for the spend of each ad group."),
+    )
     adGroupTable: str | None = Field(
         default=None,
-        description=("Google Ads ad group table, used to tell which ad groups are paused or removed."),
+        description=("Google Ads ad group table, used for the name and status of each ad group."),
     )
     adTable: str | None = Field(
         default=None,
@@ -37052,6 +37056,13 @@ class TraceSpansAggregationQuery(BaseModel):
     modifiers: HogQLQueryModifiers | None = Field(default=None, description="Modifiers used when performing the query")
     response: TraceSpansAggregationQueryResponse | None = None
     serviceNames: list[str] | None = None
+    sessionId: constr(max_length=200) | None = Field(
+        default=None,
+        description=(
+            "Only include spans whose session id attribute, under any of the team's"
+            " session id keys, matches this value."
+        ),
+    )
     tags: QueryLogTags | None = None
     version: float | None = Field(default=None, description="version of the node, used for schema migrations")
 
@@ -37106,6 +37117,13 @@ class TraceSpansAttributeBreakdownQuery(BaseModel):
     )
     response: TraceSpansAttributeBreakdownQueryResponse | None = None
     serviceNames: list[str] | None = None
+    sessionId: constr(max_length=200) | None = Field(
+        default=None,
+        description=(
+            "Only include spans whose session id attribute, under any of the team's"
+            " session id keys, matches this value."
+        ),
+    )
     tags: QueryLogTags | None = None
     version: float | None = Field(default=None, description="version of the node, used for schema migrations")
 
@@ -37155,6 +37173,13 @@ class TraceSpansQuery(BaseModel):
     response: TraceSpansQueryResponse | None = None
     rootSpans: bool | None = None
     serviceNames: list[str] | None = None
+    sessionId: constr(max_length=200) | None = Field(
+        default=None,
+        description=(
+            "Only include spans whose session id attribute, under any of the team's"
+            " session id keys, matches this value."
+        ),
+    )
     statusCodes: list[int] | None = None
     tags: QueryLogTags | None = None
     traceId: str | None = None
@@ -37185,6 +37210,13 @@ class TraceSpansTreeQuery(BaseModel):
         ),
     )
     serviceNames: list[str] | None = None
+    sessionId: constr(max_length=200) | None = Field(
+        default=None,
+        description=(
+            "Only include spans whose session id attribute, under any of the team's"
+            " session id keys, matches this value."
+        ),
+    )
     spanName: str = Field(
         ...,
         description=(

@@ -15,3 +15,6 @@ rules:
           - '/unit/scout-config-urls.test.ts'
           - '/unit/scout-list-tools-size.test.ts'
       owners: team-self-driving
+    - match:
+          - '/hono/guidance-messaging.test.ts'
+      owners: team-workflows

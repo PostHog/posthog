@@ -49,7 +49,7 @@ from products.experiments.backend.facade.testing import create_experiment
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.notebooks.backend.models import Notebook
 from products.product_analytics.backend.facade.models import Insight
-from products.session_replay.backend.models.session_recording_playlist import SessionRecordingPlaylist
+from products.session_replay.backend.facade.testing import create_playlist_row
 from products.surveys.backend.models import Survey
 
 
@@ -3597,11 +3597,7 @@ class TestDestroyRepairsLeftoverHogFunctions(APIBaseTest):
         }
 
     def _prepare_session_recording_playlist_case(self):
-        playlist = SessionRecordingPlaylist.objects.create(
-            team=self.team,
-            name="Playlist",
-            created_by=self.user,
-        )
+        playlist = create_playlist_row(team_id=self.team.id, name="Playlist", created_by_id=self.user.id)
         fs_entry = self._ensure_file_system_entry(
             file_type="session_recording_playlist",
             ref=playlist.short_id,

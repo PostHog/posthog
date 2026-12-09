@@ -8,6 +8,7 @@ from typing import Literal
 from django.db.models import Count, IntegerField, OuterRef, Q, Subquery
 from django.db.models.functions import Coalesce
 
+import structlog
 from pydantic import JsonValue
 
 from posthog.schema import RecordingsQuery
@@ -30,8 +31,10 @@ from products.session_replay.backend.facade.contracts import (
     Recording,
     RecordingBlock,
     RecordingViewers,
+    ResolvedRecordingsQuery,
     SavedFilterViews,
 )
+from products.session_replay.backend.logic.playlist_templates import DEFAULT_PLAYLIST_NAMES, DEFAULT_PLAYLISTS
 from products.session_replay.backend.logic.recording_contracts import recording_from_model, recording_person
 from products.session_replay.backend.models.session_recording import SessionRecording
 from products.session_replay.backend.models.session_recording_event import SessionRecordingViewed
@@ -40,7 +43,12 @@ from products.session_replay.backend.models.session_recording_playlist import (
     SessionRecordingPlaylistViewed,
 )
 from products.session_replay.backend.models.session_recording_playlist_item import SessionRecordingPlaylistItem
-from products.session_replay.backend.playlist_templates import DEFAULT_PLAYLIST_NAMES, DEFAULT_PLAYLISTS
+
+logger = structlog.get_logger(__name__)
+
+# Bounds the session_ids IN clause a collection-scoped listing sends to ClickHouse, matching the saved-filter
+# cap (MAX_SAVED_FILTER_SESSION_IDS_PER_PLAYLIST).
+MAX_COLLECTION_SESSION_IDS = 1000
 
 
 def recording_viewer_access(team_id: int, session_ids: Collection[str], subject: Subject | None) -> dict[str, bool]:
@@ -61,7 +69,7 @@ def recording_access_ref(team_id: int, session_id: str) -> ObjectAccessRef | Non
 
 
 async def list_recording_blocks(team_id: int, session_id: str) -> list[RecordingBlock]:
-    from products.session_replay.backend.session_recording_v2_service import (  # noqa: PLC0415 -- keeps the recording-api client off the facade import path
+    from products.session_replay.backend.recordings.block_listing import (  # noqa: PLC0415 -- keeps the recording-api client off the facade import path
         list_blocks_async,
     )
 
@@ -115,7 +123,7 @@ def saved_filter_recordings_query(team: Team, short_id: str, user: User | None) 
     playlist = _viewable_playlist(team, short_id, "filters", user)
     if playlist is None:
         return None
-    from products.session_replay.backend.playlist_filters import (  # noqa: PLC0415 -- keeps ClickHouse queries off the facade import path
+    from products.session_replay.backend.logic.playlist_filters import (  # noqa: PLC0415 -- keeps ClickHouse queries off the facade import path
         convert_playlist_to_recordings_query,
     )
 
@@ -181,6 +189,52 @@ def validate_recordings_result_access(
     access = recording_viewer_access(team.pk, session_ids, Subject(user_id=user.pk))
     if not all(access.values()):
         raise UserAccessControlError("session_recording", "viewer")
+
+
+def resolve_recordings_query(
+    team: Team,
+    user: User | None,
+    *,
+    params: Mapping[str, JsonValue],
+    saved_filter_id: str | None,
+    collection_id: str | None,
+) -> ResolvedRecordingsQuery:
+    from products.session_replay.backend.logic.recordings_query_params import (  # noqa: PLC0415 -- keeps ClickHouse queries off the facade import path
+        filter_from_params_to_query,
+        recordings_query_has_event_filters,
+    )
+
+    params_query = filter_from_params_to_query(dict(params))
+    query = params_query
+    if saved_filter_id:
+        saved_query = saved_filter_recordings_query(team, saved_filter_id, user)
+        if saved_query is None:
+            logger.warning("recordings_query_saved_filter_not_viewable", team_id=team.id)
+        else:
+            # The saved filter owns the date range and filters; the caller only sets sort and page size.
+            query = saved_query.model_copy(
+                update={
+                    "limit": params_query.limit,
+                    "offset": 0,
+                    "order": params_query.order,
+                    "order_direction": params_query.order_direction,
+                }
+            )
+
+    if collection_id:
+        session_ids = collection_session_ids(team, collection_id, user, limit=MAX_COLLECTION_SESSION_IDS)
+        if session_ids is None:
+            logger.warning("recordings_query_collection_not_viewable", team_id=team.id)
+        else:
+            query.session_ids = session_ids
+
+    matching_events_query: dict[str, JsonValue] | None = None
+    # The matching events endpoint rejects a query without an event filter, so none is offered then.
+    if recordings_query_has_event_filters(query):
+        matching_events_query = query.model_dump(mode="json", exclude_none=True)
+        # The player sets the session id per recording.
+        matching_events_query.pop("session_ids", None)
+    return ResolvedRecordingsQuery(query=query, matching_events_query=matching_events_query)
 
 
 def recordings_viewed_count(team_id: int) -> int:

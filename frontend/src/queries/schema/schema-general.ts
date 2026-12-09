@@ -5919,6 +5919,11 @@ export interface TraceSpansQuery extends DataNode<TraceSpansQueryResponse> {
     orderDirection?: 'ASC' | 'DESC'
     filterGroup?: PropertyGroupFilter
     serviceNames?: string[]
+    /**
+     * Only include spans whose session id attribute, under any of the team's session id keys, matches this value.
+     * @maxLength 200
+     */
+    sessionId?: string
     statusCodes?: integer[]
     traceId?: string
     rootSpans?: boolean
@@ -5985,6 +5990,11 @@ export interface TraceSpansAggregationQuery extends DataNode<TraceSpansAggregati
     compareFilter?: CompareFilter
     filterGroup?: PropertyGroupFilter
     serviceNames?: string[]
+    /**
+     * Only include spans whose session id attribute, under any of the team's session id keys, matches this value.
+     * @maxLength 200
+     */
+    sessionId?: string
     /** Also aggregate sessions and people per operation. Off by default: it reads the attribute maps. */
     includeImpact?: boolean
     /**
@@ -6059,6 +6069,11 @@ export interface TraceSpansTreeQuery extends DataNode<TraceSpansTreeQueryRespons
     compareFilter?: CompareFilter
     filterGroup?: PropertyGroupFilter
     serviceNames?: string[]
+    /**
+     * Only include spans whose session id attribute, under any of the team's session id keys, matches this value.
+     * @maxLength 200
+     */
+    sessionId?: string
 }
 
 export interface TraceSpansTreeQueryResponse extends AnalyticsQueryResponseBase {
@@ -6100,6 +6115,11 @@ export interface TraceSpansAttributeBreakdownQuery extends DataNode<TraceSpansAt
     compareFilter?: CompareFilter
     filterGroup?: PropertyGroupFilter
     serviceNames?: string[]
+    /**
+     * Only include spans whose session id attribute, under any of the team's session id keys, matches this value.
+     * @maxLength 200
+     */
+    sessionId?: string
     /**
      * Drop filters targeting the breakdown key itself (including `serviceNames` for a `service_name`
      * breakdown) so a facet's value list stays complete while one of its values is selected.
@@ -9376,8 +9396,10 @@ export interface MarketingAnalyticsRecommendationsSource {
     performanceMaxSearchTermTable?: string
     /** Google Ads ad table, used to read the ad copy and landing pages of each ad group. */
     adTable?: string
-    /** Google Ads ad group table, used to tell which ad groups are paused or removed. */
+    /** Google Ads ad group table, used for the name and status of each ad group. */
     adGroupTable?: string
+    /** Google Ads daily ad group stats table, used for the spend of each ad group. */
+    adGroupStatsTable?: string
     /** Google Ads keyword table, used to tell which searches are already keywords. */
     keywordTable?: string
     /** Google Ads daily campaign conversions split by conversion action. */
@@ -9425,8 +9447,9 @@ export type MarketingAnalyticsRecommendationRule =
     | 'keyword_tracking'
     | 'conversion_mismatch'
     | 'search_settings'
+    | 'ad_copy'
 
-export type MarketingAnalyticsRecommendationLevel = 'account' | 'campaign' | 'search_term'
+export type MarketingAnalyticsRecommendationLevel = 'account' | 'campaign' | 'search_term' | 'ad_group'
 
 export type MarketingAnalyticsRecommendationImpactDirection = 'save' | 'gain' | 'invest' | 'keep'
 
