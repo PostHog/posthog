@@ -32,6 +32,7 @@ from products.tasks.backend.logic.services.agent_egress_git_worker import (
     refresh_agent_egress_git_grant,
 )
 from products.tasks.backend.logic.services.agent_egress_github import AgentEgressGitHubGrants, GitHubReadOperation
+from products.tasks.backend.logic.services.agent_egress_github_worker import AgentEgressGitHubPublisher
 from products.tasks.backend.logic.services.sandbox import ExecutionResult, SandboxBase
 from products.tasks.backend.models import AgentEgressRegistration, Task, TaskRun
 from products.tasks.backend.temporal.process_task.activities.get_task_processing_context import TaskProcessingContext
@@ -342,7 +343,8 @@ class TestAgentEgressGitWorker(TestCase):
         TaskRun.objects.filter(id=self.task_run.id).update(
             github_api_read_access={
                 "repositories": [
-                    {"repository": repository, "operations": ["pull_request_get"]} for repository in repositories
+                    {"repository": repository, "repository_id": index, "operations": ["pull_request_get"]}
+                    for index, repository in enumerate(repositories, 1)
                 ]
             }
             if api_access
@@ -383,11 +385,25 @@ class TestAgentEgressGitWorker(TestCase):
                 response.json.return_value = {
                     "token": "synthetic-api-refreshed-token",
                     "expires_at": (timezone.now() + timedelta(minutes=53)).isoformat(),
+                    "permissions": {"pull_requests": "read", "metadata": "read"},
+                    "repositories": [
+                        {"id": index, "full_name": repository}
+                        for index, repository in enumerate(repositories, 1)
+                        if index in cast(list[int], body["repository_ids"])
+                    ],
                 }
                 return response
             return self.response
 
         self.github_client.side_effect = mint
+        initial_api_version: UUID | None = None
+        if brokered:
+            self.assertTrue(
+                AgentEgressGitHubPublisher().publish(**self.scope, sandbox_id="sb-git-worker", initialize=True)
+            )
+            registration = self.registry.lookup(**self.scope)
+            assert registration is not None
+            initial_api_version = registration.github_api_read_grant_version
         ctx = TaskProcessingContext(
             task_id=str(self.task.id),
             run_id=str(self.task_run.id),
@@ -419,6 +435,7 @@ class TestAgentEgressGitWorker(TestCase):
             self.assertEqual(api_grant is not None, brokered)
             if api_grant is not None:
                 self.assertEqual(api_grant[1].token.get_secret_value(), "synthetic-api-refreshed-token")
+                self.assertNotEqual(api_grant[0].github_api_read_grant_version, initial_api_version)
         self.assertNotIn(b"synthetic-api-refreshed-token", b"".join(sandbox.files.values()))
         self.assertNotIn("synthetic-api-refreshed-token", repr(sandbox.commands))
         if api_access:

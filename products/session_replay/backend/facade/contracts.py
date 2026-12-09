@@ -11,7 +11,7 @@ from posthog.dataclasses import frozen
 from posthog.enums import LabeledStrEnum
 
 if TYPE_CHECKING:
-    from posthog.schema import MatchedRecordingEvent, QueryTiming
+    from posthog.schema import MatchedRecordingEvent, QueryTiming, RecordingsQuery
 
     from posthog.hogql import ast
 
@@ -201,6 +201,25 @@ class DeletionRequest:
     dry_run: bool
     requested_by_id: int
     requested_by_email: str
+
+
+@frozen
+class ReplaySummarySeed:
+    """Summary metadata for a synthetic recording, written by demo and sample-data generators."""
+
+    session_id: str
+    distinct_id: str
+    first_timestamp: datetime
+    last_timestamp: datetime
+    first_url: str | None = None
+    click_count: int = 0
+    keypress_count: int = 0
+    mouse_activity_count: int = 0
+    active_milliseconds: int = 0
+    console_log_count: int = 0
+    console_warn_count: int = 0
+    console_error_count: int = 0
+    retention_period_days: int | None = None
 
 
 @frozen
@@ -481,12 +500,8 @@ class PlaylistWriteRejectedError(ValueError):
     """The write breaks a playlist rule; the message is safe to show to the user."""
 
 
-class RateLimitedRequest(Protocol):
-    """The DRF request a recordings rate limit charges, opaque to the facade."""
-
-
-class RateLimitedView(Protocol):
-    """The DRF view serving that request; the rate limit reads the project from it."""
+class MatchingEventsQueryRejectedError(ValueError):
+    """The query cannot be matched against one session; the message is safe to show to the user."""
 
 
 @frozen
@@ -554,6 +569,14 @@ class RecordingsPage:
 class RecordingViewers:
     viewed: bool
     other_viewers: list[str] | None
+
+
+@frozen
+class ResolvedRecordingsQuery:
+    # Quoted: the generated query schema is too heavy to import with the contracts.
+    query: "RecordingsQuery"
+    # The query the player highlights matching events with, None when it holds no event filter to match.
+    matching_events_query: dict[str, JsonValue] | None
 
 
 @frozen

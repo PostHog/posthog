@@ -293,6 +293,23 @@ class TestUserAPI(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK
         assert response.json() == {"a bag": "of data"}
 
+    @parameterized.expand(
+        [
+            ("profile", "/api/users/@me/", {"first_name": "Alex"}, "first_name", "Alex"),
+            ("avatar", "/api/users/@me/hedgehog_config/", {"color": "blue"}, "hedgehog_config", {"color": "blue"}),
+        ]
+    )
+    def test_profile_write_preserves_account_status(self, _name, url, payload, field, expected):
+        self.user.is_active = False
+        self.client.force_authenticate(user=self.user)
+
+        response = self.client.patch(url, payload, format="json")
+
+        assert response.status_code == status.HTTP_200_OK
+        self.user.refresh_from_db()
+        assert getattr(self.user, field) == expected
+        assert self.user.is_active
+
     def test_can_update_ui_configuration(self):
         configuration = {"version": 1, "sql_editor": {"vim_mode_enabled": True, "vimrc": "imap jj <Esc>"}}
 
@@ -3830,6 +3847,17 @@ class TestStaffUserAPI(APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         response_data = response.json()
         self.assertEqual(response_data["is_staff"], False)
+        user.refresh_from_db()
+        self.assertEqual(user.is_staff, False)
+
+    @override_settings(CLOUD_DEPLOYMENT="US")
+    def test_cannot_make_a_user_without_a_posthog_email_staff(self) -> None:
+        user = self._create_user("newuser@example.com", password="12345678")
+
+        response = self.client.patch(f"/api/users/{user.uuid}/", {"is_staff": True})
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(response.json()["attr"], "is_staff")
         user.refresh_from_db()
         self.assertEqual(user.is_staff, False)
 

@@ -25,6 +25,7 @@ export interface tracingImpactLogicValues {
     currentTeamId: number | null // teamLogic
     filters: TracingFilters // tracingFiltersLogic
     queryFilterGroup: UniversalFiltersGroup // tracingFiltersLogic
+    sessionId: string | null // tracingFiltersLogic
     utcDateRange: {
         date_from: string | null | undefined
         date_to: string
@@ -77,7 +78,7 @@ export const tracingImpactLogic = kea<tracingImpactLogicType>([
     connect(({ id }: TracingImpactLogicProps) => ({
         values: [
             tracingFiltersLogic({ id }),
-            ['utcDateRange', 'queryFilterGroup', 'filters'],
+            ['utcDateRange', 'queryFilterGroup', 'filters', 'sessionId'],
             teamLogic,
             ['currentTeamId'],
         ],
@@ -106,6 +107,7 @@ export const tracingImpactLogic = kea<tracingImpactLogicType>([
                         // The editor's group holds any universal filter, while the endpoint reads
                         // only the span ones, so the narrowing is asserted rather than checked.
                         filterGroup: values.queryFilterGroup as _TracingCountBodyApiFilterGroup,
+                        sessionId: values.sessionId || undefined,
                     }
                     // Re-adding the key aborts the superseded request. A hidden tab must not.
                     const controller = new AbortController()

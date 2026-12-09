@@ -103,7 +103,7 @@ See [Public open source repo guidance](#public-open-source-repo-guidance) for wh
 
 #### Before you push
 
-- **Never bypass the pre-push hooks** (`--no-verify`). They run `hogli ci:preflight --strict` and a merge-queue guard. When one blocks you, fix what it reports — `/running-ci-preflight` has the loop, `/merging-prs` explains the queue guard.
+- **Never bypass the pre-push hooks** (`--no-verify`). They run `hogli ci:preflight --strict`, a merge-queue guard and Hoglint's `compare` of each pushed branch. When one blocks you, fix what it reports — `/running-ci-preflight` has the loop, `/merging-prs` explains the queue guard.
 - **Never force-push a branch that is in the merge queue** — it removes the PR from the queue. That includes restacking a stack whose base is queued.
 - Draft PRs run a narrowed CI matrix. To force the full one, see "Forcing the full matrix on a draft" in `/authoring-ci-workflows`.
 

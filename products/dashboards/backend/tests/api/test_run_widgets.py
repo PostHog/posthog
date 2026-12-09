@@ -17,12 +17,15 @@ from posthog.schema import LogsQueryResponse, RecordingOrder, RecordingOrderDire
 from posthog.api.test.dashboards import DashboardAPI
 from posthog.clickhouse.client.execute import UntaggedQueryError
 from posthog.clickhouse.query_tagging import Feature, Product, get_query_tags
+from posthog.constants import AvailableFeature
 from posthog.models import Team
+from posthog.models.organization import OrganizationMembership
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.scopes.catalog import APIScopeObject
 from posthog.slo.types import SloOperation, SloOutcome
 
+from products.access_control.backend.facade.testing import create_access_control
 from products.access_control.backend.facade.user_access_control import AccessControlLevel, UserAccessControl
 from products.dashboards.backend.constants import (
     ACTIVITY_EVENTS_DEFAULT_LIMIT,
@@ -64,6 +67,7 @@ from products.session_replay.backend.facade.testing import (
     add_legacy_playlist_item,
     create_playlist_row,
     create_recording_row,
+    throttle_recordings_listing,
 )
 
 
@@ -745,34 +749,16 @@ class TestDashboardRunWidgets(APIBaseTest):
         count_query = mock_runner_cls.call_args_list[1].kwargs["query"]
         self.assertEqual(count_query.limit, ACTIVITY_EVENTS_MAX_LIMIT)
 
-    @patch(
-        "products.session_replay.backend.presentation.rate_limits.ListingSustainedRateThrottle.allow_request",
-        return_value=True,
-    )
-    @patch(
-        "products.session_replay.backend.presentation.rate_limits.ListingBurstRateThrottle.allow_request",
-        return_value=False,
-    )
-    @patch(
-        "products.session_replay.backend.presentation.rate_limits.ListingBurstRateThrottle.wait",
-        return_value=30,
-    )
     @patch("products.dashboards.backend.widgets.session_replay_list.session_replay_api.list_recordings_payload")
-    def test_run_widgets_applies_replay_listing_throttles(
-        self,
-        mock_list_recordings: MagicMock,
-        _mock_wait: MagicMock,
-        _mock_burst_allow: MagicMock,
-        _mock_sustained_allow: MagicMock,
-    ) -> None:
-        mock_list_recordings.return_value = _empty_listing_result()
+    def test_run_widgets_applies_replay_listing_throttles(self, mock_list_recordings: MagicMock) -> None:
         dashboard_id, _ = self.dashboard_api.create_dashboard({"name": "dash"})
         _, dashboard_json = self.dashboard_api.create_widget_tile(
             dashboard_id, widget_type="session_replay_list", config={"limit": 10}
         )
         tile_id = dashboard_json["tiles"][0]["id"]
 
-        body = self._run(dashboard_id, [tile_id])
+        with throttle_recordings_listing(retry_after_seconds=30):
+            body = self._run(dashboard_id, [tile_id])
 
         self.assertEqual(body["results"][0]["error"], "Rate limit exceeded. Expected available in 30 seconds.")
         mock_list_recordings.assert_not_called()
@@ -989,14 +975,25 @@ class TestDashboardRunWidgets(APIBaseTest):
         # No None leaks into session_ids — the legacy null-recording item is skipped.
         assert query.session_ids == ["session-a"]
 
-    @patch("products.session_replay.backend.facade.api.collection_session_ids", return_value=None)
     @patch("products.dashboards.backend.widgets.session_replay_list.session_replay_api.list_recordings_payload")
     def test_session_replay_widget_skips_collection_without_object_access(
-        self, mock_list_recordings: MagicMock, _mock_collection_session_ids: MagicMock
+        self, mock_list_recordings: MagicMock
     ) -> None:
         mock_list_recordings.return_value = _empty_listing_result()
-        # The user lacks object-level viewer access to the collection.
         collection = self._collection_with_recordings(self.team, ["session-a"])
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+        ]
+        self.organization.save()
+        create_access_control(
+            team_id=self.team.id,
+            resource="session_recording_playlist",
+            resource_id=str(collection.id),
+            access_level="none",
+            organization_member_id=OrganizationMembership.objects.get(
+                user=self.user, organization=self.organization
+            ).id,
+        )
 
         run_session_replay_list_widget(
             self.team,

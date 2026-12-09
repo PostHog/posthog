@@ -39,7 +39,7 @@ from products.replay_vision.backend.queries.scanner_volume_estimate import (
 from products.session_replay.backend.facade import api as session_replay_api
 from products.session_replay.backend.facade.clickhouse import TRUNCATE_SESSION_REPLAY_EVENTS_TABLE_SQL
 from products.session_replay.backend.facade.contracts import GROUP_KEY_RESOLUTION_MAX_SECONDS
-from products.session_replay.backend.facade.testing import produce_replay_summary
+from products.session_replay.backend.facade.testing import produce_replay_summary, stub_group_key_lookup
 
 _NOW = dt.datetime(2026, 5, 1, 12, 0, 0, tzinfo=dt.UTC)
 _FROZEN_TIME = _NOW.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -253,10 +253,7 @@ def _windowed_query(team, **kwargs) -> WindowedCandidateQuery:
     ],
 )
 def test_group_key_lookup_gets_the_callers_time_budget(make_query, expected_seconds: int, team) -> None:
-    with patch(
-        "products.session_replay.backend.queries.sub_queries.group_key_resolver._query_group_keys",
-        return_value=["org-1"],
-    ) as resolve:
+    with stub_group_key_lookup(["org-1"]) as resolve:
         make_query(team).get_query()
 
     assert resolve.call_count == 1

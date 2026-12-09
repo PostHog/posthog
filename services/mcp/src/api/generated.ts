@@ -3014,9 +3014,26 @@ export namespace Schemas {
      */
     export type AccessControlMemberAccessResources = {[key: string]: SubjectAccessEntry};
 
+    /**
+     * * `human` - Human
+     * * `service_account` - Service account
+     */
+    export type UserTypeEnum = typeof UserTypeEnum[keyof typeof UserTypeEnum];
+
+
+    export const UserTypeEnum = {
+      Human: 'human',
+      ServiceAccount: 'service_account',
+    } as const;
+
     export interface AccessControlMemberUser {
       /** The user's UUID. */
       uuid: string;
+      /** Whether this is a human or service account.
+       *
+       * * `human` - Human
+       * * `service_account` - Service account */
+      type: UserTypeEnum;
       /** The user's first name. */
       first_name: string;
       /** The user's last name. */
@@ -3268,7 +3285,7 @@ export namespace Schemas {
       available_resource_levels: string[];
       /** Whether the caller may change access rules in this project. */
       can_edit: boolean;
-      /** One entry per organization member. */
+      /** One entry per member, including service accounts. */
       results: AccessControlMemberAccess[];
     }
 
@@ -4621,18 +4638,6 @@ export namespace Schemas {
       /** Plain-text email content. */
       readonly content: string;
     }
-
-    /**
-     * * `human` - Human
-     * * `service_account` - Service account
-     */
-    export type UserTypeEnum = typeof UserTypeEnum[keyof typeof UserTypeEnum];
-
-
-    export const UserTypeEnum = {
-      Human: 'human',
-      ServiceAccount: 'service_account',
-    } as const;
 
     /**
      * * `engineering` - Engineering
@@ -24980,6 +24985,11 @@ export namespace Schemas {
          * @nullable
          */
       last_modified_by_id: number | null;
+      /**
+         * The effective access level the user has for this object
+         * @nullable
+         */
+      readonly user_access_level: string | null;
       /** The whole board document, upgraded to the current schema version. */
       spec: BoardDetailSpec;
     }
@@ -25027,6 +25037,11 @@ export namespace Schemas {
          * @nullable
          */
       last_modified_by_id: number | null;
+      /**
+         * The effective access level the user has for this object
+         * @nullable
+         */
+      readonly user_access_level: string | null;
       /** The user who created the board, or null. */
       readonly created_by: UserBasic | null;
       /**
@@ -34697,6 +34712,10 @@ export namespace Schemas {
       head_sha: string;
     }
 
+    export interface ContinueWithoutGithub {
+      disconnect_id: string;
+    }
+
     export type ConversationMessagesItem = { [key: string]: unknown };
 
     export type ConversationPendingApprovalsItem = { [key: string]: unknown };
@@ -37936,6 +37955,8 @@ export namespace Schemas {
       use_dashboard?: number | null;
       /** When deleting, also delete insights that are only on this dashboard. */
       delete_insights?: boolean;
+      /** IDs of insights this delete or restore left unchanged because you can't edit them. Empty otherwise. */
+      readonly skipped_insights: readonly number[];
       _create_in_folder?: string;
     }
 
@@ -38037,6 +38058,8 @@ export namespace Schemas {
       deleted: number[];
       /** Dashboards that were not deleted. */
       skipped: DashboardBulkDeleteSkipped[];
+      /** IDs of insights kept despite `delete_insights` because you can't edit them. */
+      skipped_insights: number[];
     }
 
     /**
@@ -45762,7 +45785,7 @@ export namespace Schemas {
       status: EmailDomainSetupStatusEnum;
       /** Whether the sender can send email. Set by email/verify once SES verifies the domain. */
       verified: boolean;
-      /** When SES and DNS were read. Responses are cached for 10 seconds unless refresh is set. */
+      /** When SES and DNS were read. Responses are cached for 10 seconds unless refresh is set. When the project has checked too often, this is the time of the last recorded status. */
       checked_at: string;
       /** The three setup steps, in order. */
       steps: EmailDomainStatusStep[];
@@ -58490,6 +58513,11 @@ export namespace Schemas {
          * @nullable
          */
       readonly row_filter_columns: readonly RowFilterColumn[] | null;
+      /**
+         * How many days back a resync of this schema re-imports, or `null` when a resync restores all the history the source has. A resync deletes the table first, so rows older than this window are lost.
+         * @nullable
+         */
+      readonly resync_history_limit_days: number | null;
       /** Column metadata (name, data type, nullable) for this schema. For SQL sources this is the source-side schema discovered via `refresh_schemas`; for other sources (and once synced) it falls back to the synced table's columns. Empty only before the first successful sync/refresh. */
       readonly available_columns: readonly ExternalDataSchemaAvailableColumnsItem[];
       /** Whether exact source-side column metadata is available for safe source-query projection. */
@@ -67646,6 +67674,8 @@ export namespace Schemas {
       response?: TraceSpansQueryResponse | null;
       rootSpans?: boolean | null;
       serviceNames?: string[] | null;
+      /** Only include spans whose session id attribute, under any of the team's session id keys, matches this value. */
+      sessionId?: string | null;
       statusCodes?: number[] | null;
       tags?: QueryLogTags | null;
       traceId?: string | null;
@@ -67695,6 +67725,8 @@ export namespace Schemas {
       modifiers?: HogQLQueryModifiers | null;
       response?: TraceSpansAggregationQueryResponse | null;
       serviceNames?: string[] | null;
+      /** Only include spans whose session id attribute, under any of the team's session id keys, matches this value. */
+      sessionId?: string | null;
       tags?: QueryLogTags | null;
       /** version of the node, used for schema migrations */
       version?: number | null;
@@ -67757,6 +67789,8 @@ export namespace Schemas {
       /** Service name that scopes the returned tree. Applied to the spans CTE so the call-tree only contains spans from this service, even when matched traces span multiple services. */
       serviceName: string;
       serviceNames?: string[] | null;
+      /** Only include spans whose session id attribute, under any of the team's session id keys, matches this value. */
+      sessionId?: string | null;
       /** Span name to scope the matched trace set. Required because the `(trace_id, parent_span_id)` self-join is prohibitive without bounding the matched traces — at high name cardinality the query becomes unsafe to run. */
       spanName: string;
       tags?: QueryLogTags | null;
@@ -67827,6 +67861,8 @@ export namespace Schemas {
       orderBy?: TraceSpanBreakdownOrderBy | null;
       response?: TraceSpansAttributeBreakdownQueryResponse | null;
       serviceNames?: string[] | null;
+      /** Only include spans whose session id attribute, under any of the team's session id keys, matches this value. */
+      sessionId?: string | null;
       tags?: QueryLogTags | null;
       /** version of the node, used for schema migrations */
       version?: number | null;
@@ -70819,6 +70855,12 @@ export namespace Schemas {
     }
 
     export interface InboxOnboardingState {
+      can_confirm_github_disconnect?: boolean;
+      /**
+         * The disconnect awaiting a project decision, if any.
+         * @nullable
+         */
+      github_disconnect_id?: string | null;
       /** Whether this project can activate Self-driving without connecting GitHub. */
       github_optional_available?: boolean;
       /** Canonical scout skill names that quick setup enables for this project, with the general scout first. */
@@ -74775,7 +74817,7 @@ export namespace Schemas {
          * @nullable
          */
       readonly effective_sync_interval: string | null;
-      /** How often this view refreshes. 'never' clears the cadence, and with it the pin. Read the stored cadence back from `sync_interval`. Only views and endpoints the team owns accept it.
+      /** How often this view refreshes. 'never' clears the cadence, and with it the pin. Read the stored cadence back from `sync_interval`. Only views the team owns accept it. An endpoint sets its own cadence.
        *
        * * `never` - never
        * * `15min` - 15min
@@ -78372,8 +78414,10 @@ export namespace Schemas {
       readonly year: number;
       /** When the wrap was computed. */
       readonly generated_at: string;
-      /** When the wrap stops showing, 14 days after it was computed. */
+      /** When the wrap stops showing: January 15 of the next year, in UTC. */
       readonly expires_at: string;
+      /** When the pop-up stops opening on its own: January 1 of the next year, in UTC. The header button still opens the wrap until `expires_at`. */
+      readonly pop_up_until: string;
       /** Values for each story card. */
       readonly cards: MCPWrappedCards;
     }
@@ -80398,6 +80442,58 @@ export namespace Schemas {
       direct_people: number;
       /** Direct runs by scouts (scheduled agents), kept apart because one scout can run a metric many times a day. */
       scout_runs: number;
+    }
+
+    export interface SurfaceSource {
+      /** The web app area that ran the query. Empty when it is unknown. */
+      product: string;
+      /** Distinct people who ran the query there. */
+      people: number;
+      /** Query runs from that area. */
+      runs: number;
+    }
+
+    export interface ProposedMetric {
+      /** Proposed metric name. */
+      name: string;
+      /** What the proposed metric counts. */
+      description: string;
+      /** Proposed HogQL definition. */
+      definition: string;
+      /** Recurring measures that this proposal merges. */
+      measures: number;
+      /** Distinct people across the measures, without scouts. */
+      people: number;
+      /** Runs of the measure that a person saw, in the web app or an agent session. At least the built count. */
+      views: number;
+      /** Times a person or an agent wrote the most-built measure in the proposal, plus one per chart, notebook query or canvas query. */
+      built: number;
+      /** The saved charts with the most people. */
+      charts: ChartSource[];
+      /** Saved charts that are not listed in charts. */
+      other_charts: number;
+      /** Web app areas that ran it outside a saved chart. */
+      surfaces: SurfaceSource[];
+      /** Agent use, or null when no agent ran it. */
+      agents: AgentSource | null;
+      /** How hard the query is to write by hand: 1 low, 2 medium, 3 high, 0 when it does not parse. */
+      complexity: number;
+      /** Rank score from complexity, the people who built or viewed the measures, and how many measures the proposal merges. A higher score ranks first. */
+      priority: number;
+    }
+
+    export interface MetricSuggestion {
+      /** ID of the suggestion. */
+      id: string;
+      /** The proposed metric and the places where people use it. */
+      proposal: ProposedMetric;
+    }
+
+    export interface MetricSuggestionList {
+      /** Whether proposed metrics are on for you. When false, results is empty and the refresh endpoint returns 404. */
+      enabled: boolean;
+      /** The project's proposed metrics from the latest run, best first. A proposal is left out when it may read a table or view you can't access. */
+      results: MetricSuggestion[];
     }
 
     /**
@@ -99206,6 +99302,11 @@ export namespace Schemas {
          * @nullable
          */
       readonly row_filter_columns?: readonly RowFilterColumn[] | null;
+      /**
+         * How many days back a resync of this schema re-imports, or `null` when a resync restores all the history the source has. A resync deletes the table first, so rows older than this window are lost.
+         * @nullable
+         */
+      readonly resync_history_limit_days?: number | null;
       /** Column metadata (name, data type, nullable) for this schema. For SQL sources this is the source-side schema discovered via `refresh_schemas`; for other sources (and once synced) it falls back to the synced table's columns. Empty only before the first successful sync/refresh. */
       readonly available_columns?: readonly PatchedExternalDataSchemaAvailableColumnsItem[];
       /** Whether exact source-side column metadata is available for safe source-query projection. */
@@ -101277,7 +101378,7 @@ export namespace Schemas {
          * @nullable
          */
       readonly effective_sync_interval?: string | null;
-      /** How often this view refreshes. 'never' clears the cadence, and with it the pin. Read the stored cadence back from `sync_interval`. Only views and endpoints the team owns accept it.
+      /** How often this view refreshes. 'never' clears the cadence, and with it the pin. Read the stored cadence back from `sync_interval`. Only views the team owns accept it. An endpoint sets its own cadence.
        *
        * * `never` - never
        * * `15min` - 15min
@@ -130865,6 +130966,8 @@ export namespace Schemas {
       sync_methods: string[];
       incremental_fields: string[];
       primary_keys: string[];
+      /** Days of history a resync of this table imports again, or null when a resync restores all the history the source has. A resync deletes the table first, so older rows are lost. */
+      resync_history_limit_days?: number | null;
     }
 
     /**
@@ -132238,15 +132341,6 @@ export namespace Schemas {
       summary_prompt_guide?: string;
       /** Per-delivery rendering options. Every option applies to one subscription kind or delivery target only, and each option's own description says where it applies and whether a mismatch is rejected or ignored. Omit this field unless the user asks for one of the options. */
       delivery_config?: DeliveryConfig;
-    }
-
-    export interface SurfaceSource {
-      /** The web app area that ran the query. Empty when it is unknown. */
-      product: string;
-      /** Distinct people who ran the query there. */
-      people: number;
-      /** Query runs from that area. */
-      runs: number;
     }
 
     export interface SuggestedMetric {
@@ -143962,7 +144056,7 @@ export namespace Schemas {
     export interface _MetricQueryResponse {
       /** One series per (clause, label-set). A single ungrouped query returns exactly one series with empty labels. */
       results: _MetricSeries[];
-      /** Set when the query returned no points, with what to check before querying again, or when a histogram_quantile merged different bucket layouts, with how to read the result. */
+      /** Set when the query returned no points, with what to check before querying again, when a histogram_quantile merged different bucket layouts, with how to read the result, or when a PromQL step is wider than a range in the expression, so samples between steps are skipped. */
       hint?: string;
       /** Number of series left out because every point was zero or null. Set only when dropEmptySeries left some out. */
       omitted_empty_series?: number;
@@ -144598,6 +144692,12 @@ export namespace Schemas {
       compareFilter?: _CompareFilter;
       /** Filter by service names. */
       serviceNames?: string[];
+      /**
+         * Only include spans whose session id equals this value, read from any of the project's session id attribute keys on span or resource attributes. An empty value matches no spans, and null means no session scope.
+         * @maxLength 200
+         * @nullable
+         */
+      sessionId?: string | null;
       /** Property filters applied to spans in both windows. */
       filterGroup?: _SpanPropertyFilter[];
       /**
@@ -144677,6 +144777,12 @@ export namespace Schemas {
       compareFilter?: _CompareFilter;
       /** Filter by service names. */
       serviceNames?: string[];
+      /**
+         * Only include spans whose session id equals this value, read from any of the project's session id attribute keys on span or resource attributes. An empty value matches no spans, and null means no session scope.
+         * @maxLength 200
+         * @nullable
+         */
+      sessionId?: string | null;
       /** Property filters scoping the spans the breakdown runs over (e.g. only error spans). */
       filterGroup?: _SpanPropertyFilter[];
     }
@@ -144753,6 +144859,12 @@ export namespace Schemas {
       dateRange?: _TracingDateRange;
       /** Filter by service names. */
       serviceNames?: string[];
+      /**
+         * Only include spans whose session id equals this value, read from any of the project's session id attribute keys on span or resource attributes. An empty value matches no spans, and null means no session scope.
+         * @maxLength 200
+         * @nullable
+         */
+      sessionId?: string | null;
       /** Filter by OTel span status codes (0 Unset, 1 OK, 2 Error) — not HTTP status codes. Use [2] to select error spans. */
       statusCodes?: number[];
       /** Property filters for the count. Either a flat list of filters or a nested filter group. */
@@ -144776,6 +144888,12 @@ export namespace Schemas {
       dateRange?: _TracingDateRange;
       /** Filter by service names. */
       serviceNames?: string[];
+      /**
+         * Only include spans whose session id equals this value, read from any of the project's session id attribute keys on span or resource attributes. An empty value matches no spans, and null means no session scope.
+         * @maxLength 200
+         * @nullable
+         */
+      sessionId?: string | null;
       /** Filter by OTel span status codes (0 Unset, 1 OK, 2 Error) — not HTTP status codes. Use [2] to select error spans. */
       statusCodes?: number[];
       /** Property filters for the query. */
@@ -144908,6 +145026,12 @@ export namespace Schemas {
       dateRange?: _TracingDateRange;
       /** Filter by service names. */
       serviceNames?: string[];
+      /**
+         * Only include spans whose session id equals this value, read from any of the project's session id attribute keys on span or resource attributes. An empty value matches no spans, and null means no session scope.
+         * @maxLength 200
+         * @nullable
+         */
+      sessionId?: string | null;
       /** Filter by OTel span status codes (0 Unset, 1 OK, 2 Error) — not HTTP status codes. Use [2] to select error spans. */
       statusCodes?: number[];
       /** Property filters for the query. */
@@ -144963,6 +145087,12 @@ export namespace Schemas {
       dateRange?: _TracingDateRange;
       /** Filter by service names. */
       serviceNames?: string[];
+      /**
+         * Only include spans whose session id equals this value, read from any of the project's session id attribute keys on span or resource attributes. An empty value matches no spans, and null means no session scope.
+         * @maxLength 200
+         * @nullable
+         */
+      sessionId?: string | null;
       /** Filter by OTel span status codes (0 Unset, 1 OK, 2 Error) — not HTTP status codes. Use [2] to select error spans. */
       statusCodes?: number[];
       /** Column to order by. Defaults to timestamp. Ordering by timestamp paginates via the keyset cursor ('after'); ordering by duration paginates via 'offset'.
@@ -145032,6 +145162,12 @@ export namespace Schemas {
       dateRange?: _TracingDateRange;
       /** Filter by service names. */
       serviceNames?: string[];
+      /**
+         * Only include spans whose session id equals this value, read from any of the project's session id attribute keys on span or resource attributes. An empty value matches no spans, and null means no session scope.
+         * @maxLength 200
+         * @nullable
+         */
+      sessionId?: string | null;
       /** Filter by OTel span status codes (0 Unset, 1 OK, 2 Error) — not HTTP status codes. Use [2] to select error spans. */
       statusCodes?: number[];
       /** Property filters for the query. */
@@ -145171,6 +145307,12 @@ export namespace Schemas {
       compareFilter?: _CompareFilter;
       /** Filter by service names. */
       serviceNames?: string[];
+      /**
+         * Only include spans whose session id equals this value, read from any of the project's session id attribute keys on span or resource attributes. An empty value matches no spans, and null means no session scope.
+         * @maxLength 200
+         * @nullable
+         */
+      sessionId?: string | null;
       /** Additional property filters applied to spans in both windows. */
       filterGroup?: _SpanPropertyFilter[];
     }
@@ -146365,10 +146507,22 @@ export namespace Schemas {
 
     export type OrganizationsProjectsAccessControlMembersRetrieveParams = {
     /**
-     * Narrow the list to one organization membership id.
+     * Filter by organization membership ID.
      */
     member_id?: string;
+    /**
+     * Filter by account type. Omit to include humans and service accounts.
+     */
+    user_type?: OrganizationsProjectsAccessControlMembersRetrieveUserType;
     };
+
+    export type OrganizationsProjectsAccessControlMembersRetrieveUserType = typeof OrganizationsProjectsAccessControlMembersRetrieveUserType[keyof typeof OrganizationsProjectsAccessControlMembersRetrieveUserType];
+
+
+    export const OrganizationsProjectsAccessControlMembersRetrieveUserType = {
+      Human: 'human',
+      ServiceAccount: 'service_account',
+    } as const;
 
     export type OrganizationsProjectsAccessControlRoleObjectsRetrieveParams = {
     /**
@@ -151632,20 +151786,42 @@ export namespace Schemas {
 
     export type DashboardV2BoardsListParams = {
     /**
+     * Only boards created by these users: comma-separated user UUIDs.
+     * @maxLength 4000
+     */
+    created_by?: string;
+    /**
      * Number of results to return per page.
-     * @maximum 1000
+     * @maximum 100
      */
     limit?: number;
     /**
      * The initial index from which to return the results.
      */
     offset?: number;
+    /**
+     * How to order the boards. A leading `-` puts the latest first.
+     *
+     * * `-last_modified_at` - Last saved, newest first
+     * * `last_modified_at` - Last saved, oldest first
+     * * `-last_viewed_at` - Last viewed by me, newest first
+     * * `last_viewed_at` - Last viewed by me, oldest first
+     * * `title` - Name, A to Z
+     * * `-title` - Name, Z to A
+     * @minLength 1
+     */
+    order?: string;
+    /**
+     * Only boards whose title contains this text.
+     * @maxLength 400
+     */
+    search?: string;
     };
 
     export type DashboardV2BoardsVersionsListParams = {
     /**
      * Number of results to return per page.
-     * @maximum 1000
+     * @maximum 100
      */
     limit?: number;
     /**
@@ -158091,7 +158267,7 @@ export namespace Schemas {
 
     export type IntegrationsEmailStatusRetrieveParams = {
     /**
-     * Skip the 10 second status cache and read SES and DNS again. Use it after changing DNS records.
+     * Skip the 10 second status cache and read SES and DNS again. Use it after changing DNS records. When the project has checked too often, it answers with the last recorded status.
      */
     refresh?: boolean;
     };
@@ -161151,6 +161327,7 @@ export namespace Schemas {
      * * `survey` - survey
      * * `early_access_feature` - early_access_feature
      * * `hog_flow` - hog_flow
+     * * `canvas` - canvas
      */
     export type SearchListEntitiesItem = typeof SearchListEntitiesItem[keyof typeof SearchListEntitiesItem];
 
@@ -161170,6 +161347,7 @@ export namespace Schemas {
       Survey: 'survey',
       EarlyAccessFeature: 'early_access_feature',
       HogFlow: 'hog_flow',
+      Canvas: 'canvas',
     } as const;
 
     export type SessionRecordingPlaylistsListParams = {
@@ -161188,6 +161366,35 @@ export namespace Schemas {
 
     export type SessionRecordingsListParams = {
     /**
+     * Action filters, as a list of action filter objects. Send it JSON-encoded.
+     * @minLength 1
+     */
+    actions?: string;
+    /**
+     * Console log filters, as a list of log entry property filters. Send it JSON-encoded.
+     * @minLength 1
+     */
+    console_log_filters?: string;
+    /**
+     * Only recordings that started at or after this time: an ISO 8601 timestamp or a relative offset like '-7d'. Defaults to '-3d'.
+     * @minLength 1
+     */
+    date_from?: string;
+    /**
+     * Only recordings that started at or before this time: an ISO 8601 timestamp or a relative offset.
+     * @minLength 1
+     */
+    date_to?: string;
+    /**
+     * Event filters, as a list of event filter objects. Send it JSON-encoded.
+     * @minLength 1
+     */
+    events?: string;
+    /**
+     * Leave out recordings from the project's internal and test users.
+     */
+    filter_test_accounts?: boolean;
+    /**
      * Number of results to return per page.
      */
     limit?: number;
@@ -161195,6 +161402,36 @@ export namespace Schemas {
      * The initial index from which to return the results.
      */
     offset?: number;
+    /**
+     * How the filters combine: 'AND' (default) or 'OR'.
+     * @minLength 1
+     */
+    operand?: string;
+    /**
+     * Field to sort by, such as 'start_time' (default), 'duration', 'active_seconds' or 'console_error_count'.
+     * @minLength 1
+     */
+    order?: string;
+    /**
+     * 'DESC' (default) or 'ASC'.
+     * @minLength 1
+     */
+    order_direction?: string;
+    /**
+     * Only recordings of this person.
+     * @minLength 1
+     */
+    person_uuid?: string;
+    /**
+     * Property filters the recordings must match, as a list of property filter objects. Send it JSON-encoded.
+     * @minLength 1
+     */
+    properties?: string;
+    /**
+     * Only these session IDs, as a list of strings. Send it JSON-encoded.
+     * @minLength 1
+     */
+    session_ids?: string;
     };
 
     export type SessionRecordingsConsoleLogsRetrieveParams = {

@@ -1,0 +1,24 @@
+[package]
+name = "common-worker-routing"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+dashmap = { workspace = true }
+futures = { workspace = true }
+k8s-awareness = { path = "../../common/k8s-awareness" }
+kube = { version = "0.98", features = ["client", "runtime"] }
+metrics = { workspace = true }
+rand = { workspace = true }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+metrics-util = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }

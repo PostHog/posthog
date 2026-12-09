@@ -38,25 +38,31 @@ conservative (follow `links.next`, yield rows verbatim, merge on `id`).
 Each child is fetched once per parent row from the parent list, so the parent id is part of the
 primary key. A 404 on a child (parent deleted mid-sync) is skipped.
 
-| Schema                       | Path                                                 | Parent                    | Pagination  | Primary key       | Partition key |
-| ---------------------------- | ---------------------------------------------------- | ------------------------- | ----------- | ----------------- | ------------- |
-| campaign_subscriber_activity | /campaigns/{campaign_id}/reports/subscriber-activity | campaigns (status `sent`) | page number | campaign_id, id   | (none)        |
-| group_subscribers            | /groups/{group_id}/subscribers                       | groups                    | cursor      | group_id, id      | created_at    |
-| segment_subscribers          | /segments/{segment_id}/subscribers                   | segments                  | cursor      | segment_id, id    | created_at    |
-| automation_activity          | /automations/{automation_id}/activity                | automations × status      | page number | automation_id, id | (none)        |
-| ecommerce_orders             | /ecommerce/shops/{shop_id}/orders                    | ecommerce_shops           | page number | shop_id, id       | created_at    |
-| ecommerce_products           | /ecommerce/shops/{shop_id}/products                  | ecommerce_shops           | page number | shop_id, id       | (none)        |
-| ecommerce_categories         | /ecommerce/shops/{shop_id}/categories                | ecommerce_shops           | page number | shop_id, id       | created_at    |
-| ecommerce_customers          | /ecommerce/shops/{shop_id}/customers                 | ecommerce_shops           | page number | shop_id, id       | created_at    |
-| forms_popup_subscribers      | /forms/{form_id}/subscribers                         | forms_popup               | cursor      | form_id, id       | created_at    |
-| forms_embedded_subscribers   | /forms/{form_id}/subscribers                         | forms_embedded            | cursor      | form_id, id       | created_at    |
-| forms_promotion_subscribers  | /forms/{form_id}/subscribers                         | forms_promotion           | cursor      | form_id, id       | created_at    |
+| Schema                       | Path                                                 | Parent                    | Pagination  | Primary key                      | Partition key |
+| ---------------------------- | ---------------------------------------------------- | ------------------------- | ----------- | -------------------------------- | ------------- |
+| campaign_subscriber_activity | /campaigns/{campaign_id}/reports/subscriber-activity | campaigns (status `sent`) | page number | campaign_id, id                  | (none)        |
+| group_subscribers            | /groups/{group_id}/subscribers                       | groups                    | cursor      | group_id, id                     | created_at    |
+| segment_subscribers          | /segments/{segment_id}/subscribers                   | segments                  | cursor      | segment_id, id                   | created_at    |
+| automation_activity          | /automations/{automation_id}/activity                | automations × status      | page number | automation_id, id                | (none)        |
+| ecommerce_orders             | /ecommerce/shops/{shop_id}/orders                    | ecommerce_shops           | page number | shop_id, id                      | created_at    |
+| ecommerce_products           | /ecommerce/shops/{shop_id}/products                  | ecommerce_shops           | page number | shop_id, id                      | (none)        |
+| ecommerce_categories         | /ecommerce/shops/{shop_id}/categories                | ecommerce_shops           | page number | shop_id, id                      | created_at    |
+| ecommerce_customers          | /ecommerce/shops/{shop_id}/customers                 | ecommerce_shops           | page number | shop_id, id                      | created_at    |
+| ecommerce_product_variants   | /ecommerce/shops/{shop_id}/products                  | ecommerce_shops           | page number | shop_id, product_id, id          | (none)        |
+| ecommerce_category_products  | /ecommerce/shops/{shop_id}/products                  | ecommerce_shops           | page number | shop_id, category_id, product_id | (none)        |
+| forms_popup_subscribers      | /forms/{form_id}/subscribers                         | forms_popup               | cursor      | form_id, id                      | created_at    |
+| forms_embedded_subscribers   | /forms/{form_id}/subscribers                         | forms_embedded            | cursor      | form_id, id                      | created_at    |
+| forms_promotion_subscribers  | /forms/{form_id}/subscribers                         | forms_promotion           | cursor      | form_id, id                      | created_at    |
 
 - `campaign_subscriber_activity` sends `include=subscriber`; without it a row carries only its
   counts. Reports exist only for sent campaigns, so the parent list is filtered to `sent`.
 - The e-commerce children fan out over every connected shop. Shop-scoped ids aren't documented as
   globally unique, so the shop id is part of each key. Products carry no creation timestamp, so
   that table is not partitioned. An account with no connected shop syncs empty tables.
+- `ecommerce_product_variants` and `ecommerce_category_products` read the same shop products list
+  as `ecommerce_products`. Each product row carries its `variants` and `categories` inline, so each
+  product turns into one row per variant or per category. This avoids a request per product
+  (`/products/{product_id}/variants`) or per category (`/categories/{category_id}/products`).
 - The membership endpoints (groups, segments, forms) default `filter[status]` to `active`, so they
   hold active members only. The forms list is split by type, so each form type has its own
   signup table, fanned out over that type's form table.

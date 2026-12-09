@@ -269,6 +269,10 @@ class GitHubInstallationUnavailableError(GitHubIntegrationError):
     :meth:`GitHubIntegrationBase.installation_unavailable`). A retry can't."""
 
 
+class GitHubRepositoryRenamedError(GitHubIntegrationError):
+    pass
+
+
 class ReauthorizationRequired(Exception):
     """The stored GitHub tokens cannot produce a usable access token; user must re-authorize."""
 
@@ -563,14 +567,18 @@ class GitHubIntegrationBase:
 
         return cls.uninstall_app_installation(installation_id)
 
-    @staticmethod
-    def verify_user_installation_access(installation_id: str, user_access_token: str) -> bool:
+    @classmethod
+    def verify_user_installation_access(
+        cls, installation_id: str, user_access_token: str, *, require_installation_owner: bool = False
+    ) -> bool:
         """Check that a GitHub user has access to the given App installation.
 
         Calls ``GET /user/installations/{id}/repositories`` with the user's
         OAuth token.  Returns ``True`` when the user has access, ``False``
         when GitHub returns 404 (no access).  Raises on network errors or
         unexpected status codes so callers can surface an appropriate error.
+        With ``require_installation_owner``, the user must also own the account the
+        installation belongs to: an admin of the organization, or the personal account itself.
         """
         # installation_id stays None: this call is authenticated with the *user's* OAuth token, so
         # GitHub meters it against the user's budget, not the installation's — gating or writing
@@ -585,16 +593,86 @@ class GitHubIntegrationBase:
             timeout=10,
             priority=Priority.CRITICAL,
         )
-        if response.status_code == 200:
-            return True
         if response.status_code == 404:
             return False
+        if response.status_code != 200:
+            logger.warning(
+                "verify_user_installation_access: unexpected status",
+                installation_id=installation_id,
+                status_code=response.status_code,
+            )
+            raise requests.RequestException(f"Unexpected status {response.status_code} verifying installation access")
+        if not require_installation_owner:
+            return True
+        if cls._user_owns_installation_account(installation_id, user_access_token):
+            return True
         logger.warning(
-            "verify_user_installation_access: unexpected status",
+            "verify_user_installation_access: user does not own the installation account",
             installation_id=installation_id,
-            status_code=response.status_code,
         )
-        raise requests.RequestException(f"Unexpected status {response.status_code} verifying installation access")
+        return False
+
+    @classmethod
+    def _user_owns_installation_account(cls, installation_id: str, user_access_token: str) -> bool:
+        installation_response = cls.client_request(f"installations/{installation_id}")
+        if installation_response.status_code != 200:
+            raise requests.RequestException(
+                f"Unexpected status {installation_response.status_code} fetching installation account"
+            )
+        account = cls._response_json(installation_response).get("account")
+        if not isinstance(account, dict):
+            raise requests.RequestException("Installation has no account")
+        account_type = account.get("type")
+        account_login = account.get("login")
+
+        if account_type == "User":
+            user_response = cls._user_github_get(user_access_token, "/user", endpoint="/user")
+            if user_response.status_code != 200:
+                raise requests.RequestException(f"Unexpected status {user_response.status_code} fetching GitHub user")
+            user_id = cls._response_json(user_response).get("id")
+            return isinstance(user_id, int) and user_id == account.get("id")
+
+        if account_type == "Organization" and isinstance(account_login, str) and account_login:
+            membership_response = cls._user_github_get(
+                user_access_token,
+                f"/user/memberships/orgs/{account_login}",
+                endpoint="/user/memberships/orgs/{org}",
+            )
+            if membership_response.status_code in (403, 404):
+                return False
+            if membership_response.status_code != 200:
+                raise requests.RequestException(
+                    f"Unexpected status {membership_response.status_code} fetching organization membership"
+                )
+            membership = cls._response_json(membership_response)
+            return membership.get("role") == "admin" and membership.get("state") == "active"
+
+        return False
+
+    @staticmethod
+    def _user_github_get(
+        user_access_token: str, path: str, *, endpoint: str, params: dict[str, str | int] | None = None
+    ) -> requests.Response:
+        return github_request(
+            "GET",
+            path,
+            source=_OBSERVABILITY_SOURCE,
+            headers={"Authorization": f"Bearer {user_access_token}"},
+            endpoint=endpoint,
+            params=params,
+            timeout=10,
+            priority=Priority.CRITICAL,
+        )
+
+    @staticmethod
+    def _response_json(response: requests.Response) -> dict[str, Any]:
+        try:
+            body = response.json()
+        except ValueError as exc:
+            raise requests.RequestException("Invalid response from GitHub") from exc
+        if not isinstance(body, dict):
+            raise requests.RequestException("Invalid response from GitHub")
+        return body
 
     def _record_github_cache_access(
         self, cache_type: Literal["repositories", "branches"], result: Literal["hit", "miss"], repository: str
@@ -720,11 +798,41 @@ class GitHubIntegrationBase:
         return self._mint_scoped_installation_token(permissions, repositories)["token"]
 
     def mint_scoped_installation_credential(
-        self, permissions: Mapping[str, str], repositories: list[str]
+        self,
+        permissions: Mapping[str, str],
+        repositories: list[str] | None = None,
+        *,
+        repositories_by_id: Mapping[int, str] | None = None,
     ) -> GitHubInstallationToken:
-        if not repositories:
+        if not repositories and not repositories_by_id:
             raise GitHubIntegrationError("Scoped installation credential requires at least one repository")
-        data = self._mint_scoped_installation_token(permissions, repositories)
+        if repositories_by_id is not None and (
+            repositories is not None
+            or any(type(repository_id) is not int or repository_id <= 0 for repository_id in repositories_by_id)
+        ):
+            raise GitHubIntegrationError("Invalid scoped installation repository identities")
+        data = self._mint_scoped_installation_token(
+            permissions, repositories, repository_ids=list(repositories_by_id) if repositories_by_id else None
+        )
+        if repositories_by_id is not None:
+            if data.get("permissions") != permissions:
+                raise GitHubIntegrationError("Scoped installation permissions changed")
+            returned = data.get("repositories")
+            if not isinstance(returned, list) or len(returned) != len(repositories_by_id):
+                raise GitHubIntegrationError("Scoped installation repository identities changed")
+            identities = {
+                item["id"]: item["full_name"].lower()
+                for item in returned
+                if isinstance(item, dict)
+                and type(item.get("id")) is int
+                and isinstance(item.get("full_name"), str)
+                and _GITHUB_REPO_PATH_RE.fullmatch(item["full_name"])
+                and all(segment not in {".", ".."} for segment in item["full_name"].split("/"))
+            }
+            if identities.keys() != repositories_by_id.keys():
+                raise GitHubIntegrationError("Scoped installation repository identities changed")
+            if identities != {repository_id: name.lower() for repository_id, name in repositories_by_id.items()}:
+                raise GitHubRepositoryRenamedError("Scoped installation repository names changed")
         try:
             expires_at = datetime.fromisoformat(data["expires_at"])
             if timezone.is_naive(expires_at) or expires_at <= timezone.now():
@@ -734,7 +842,11 @@ class GitHubIntegrationBase:
         return GitHubInstallationToken(token=data["token"], expires_at=expires_at)
 
     def _mint_scoped_installation_token(
-        self, permissions: Mapping[str, str] | None, repositories: list[str] | None
+        self,
+        permissions: Mapping[str, str] | None,
+        repositories: list[str] | None,
+        *,
+        repository_ids: list[int] | None = None,
     ) -> dict[str, Any]:
         installation_id = self.github_installation_id
         if not installation_id:
@@ -745,6 +857,8 @@ class GitHubIntegrationBase:
             body["permissions"] = dict(permissions)
         if repositories:
             body["repositories"] = repositories
+        if repository_ids:
+            body["repository_ids"] = repository_ids
 
         response = self.client_request(f"installations/{installation_id}/access_tokens", method="POST", json_body=body)
         raise_if_github_rate_limited(response)

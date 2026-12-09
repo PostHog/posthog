@@ -74,6 +74,10 @@ SOURCE_TYPE_PAUSED_MESSAGE = (
     "start again on their own when the pause ends."
 )
 
+NEW_SOURCE_TYPE_PAUSED_MESSAGE = (
+    "PostHog has paused setup of new sources of this type for now. You can add this source when the pause ends."
+)
+
 
 class SourceTypePausedError(Exception):
     def __init__(self) -> None:

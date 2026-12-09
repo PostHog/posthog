@@ -9,9 +9,8 @@ from posthog.constants import AvailableFeature
 from posthog.models.organization import OrganizationMembership
 from posthog.models.user import User
 
+from products.access_control.backend.facade.testing import add_role_member, create_access_control, create_role
 from products.access_control.backend.facade.user_access_control import UserAccessControl
-from products.access_control.backend.models.access_control import AccessControl
-from products.access_control.backend.models.role import Role, RoleMembership
 from products.session_replay.backend.logic.recording_listing import RecordingsListingResult
 from products.session_replay.backend.models.session_recording import SessionRecording
 
@@ -47,12 +46,12 @@ class TestSessionRecordingAccessControl(APIBaseTest):
     def _create_access_control(self, user, resource="session_recording", resource_id=None, access_level="viewer"):
         """Helper to create access control for a user"""
         membership = OrganizationMembership.objects.get(user=user, organization=self.organization)
-        return AccessControl.objects.create(
-            team=self.team,
+        return create_access_control(
+            team_id=self.team.id,
             resource=resource,
             resource_id=resource_id,
             access_level=access_level,
-            organization_member=membership,
+            organization_member_id=membership.id,
         )
 
     @patch("products.session_replay.backend.models.session_recording.SessionRecording.load_metadata", return_value=True)
@@ -212,11 +211,11 @@ class TestSessionRecordingAccessControl(APIBaseTest):
     def test_role_based_access(self, mock_load_metadata, _mock_delete_recordings):
         """Test that roles can be used to grant recording access"""
         # Create a role with editor access to recordings
-        role = Role.objects.create(name="Recording Editors", organization=self.organization)
-        RoleMembership.objects.create(user=self.editor_user, role=role)
+        role = create_role(organization_id=self.organization.id, name="Recording Editors")
+        add_role_member(role_id=role, user_id=self.editor_user.id)
 
         # Grant the role editor access
-        AccessControl.objects.create(team=self.team, resource="session_recording", access_level="editor", role=role)
+        create_access_control(team_id=self.team.id, resource="session_recording", access_level="editor", role_id=role)
 
         self.client.force_login(self.editor_user)
         response = self.client.delete(f"/api/projects/{self.team.id}/session_recordings/{self.recording.session_id}/")

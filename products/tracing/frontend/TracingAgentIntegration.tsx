@@ -8,6 +8,7 @@ import { useMcpToolApplyBack } from 'products/posthog_ai/frontend/api/logics'
 
 import {
     TRACING_AGENT_HEADLINES,
+    apmSpansQueryToSessionId,
     apmSpansQueryToViewerFilters,
     apmTraceGetToTraceId,
     buildTracingAgentContext,
@@ -22,8 +23,8 @@ import { tracingViewerLogic } from './tracingViewerLogic'
  * fetched in the drawer. Resolves the viewer instance from the enclosing BindLogic. Renders nothing.
  */
 export function TracingAgentIntegration({ sceneTabIsViewer }: { sceneTabIsViewer: boolean }): null {
-    const { filters } = useValues(tracingFiltersLogic)
-    const { setFilters } = useActions(tracingFiltersLogic)
+    const { filters, sessionId } = useValues(tracingFiltersLogic)
+    const { setFilters, setSessionId } = useActions(tracingFiltersLogic)
     const { selectedTraceId, selectedSpanId } = useValues(tracingViewerLogic)
     const { openTrace } = useActions(tracingViewerLogic)
 
@@ -33,9 +34,10 @@ export function TracingAgentIntegration({ sceneTabIsViewer }: { sceneTabIsViewer
         () =>
             buildTracingAgentContext(
                 debouncedFilters,
-                selectedTraceId ? { traceId: selectedTraceId, spanId: selectedSpanId } : null
+                selectedTraceId ? { traceId: selectedTraceId, spanId: selectedSpanId } : null,
+                sessionId
             ),
-        [debouncedFilters, selectedTraceId, selectedSpanId]
+        [debouncedFilters, selectedTraceId, selectedSpanId, sessionId]
     )
 
     useSceneAgentPanel({
@@ -54,6 +56,13 @@ export function TracingAgentIntegration({ sceneTabIsViewer }: { sceneTabIsViewer
             if (!innerInput) {
                 return
             }
+            const sessionId = apmSpansQueryToSessionId(innerInput)
+            if (sessionId === undefined) {
+                // A blank scope matched no spans, which the viewer cannot show, so keep its current view.
+                return
+            }
+            // skipQuery so the setFilters below runs the one query with the new scope.
+            setSessionId(sessionId, true)
             setFilters(apmSpansQueryToViewerFilters(innerInput))
         },
     })

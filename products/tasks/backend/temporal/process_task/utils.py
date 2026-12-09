@@ -26,6 +26,7 @@ from posthog.models.github_integration_base import (
     GitHubInstallationToken,
     GitHubIntegrationBase,
     GitHubIntegrationError,
+    GitHubRepositoryRenamedError,
 )
 from posthog.models.integration import GitHubIntegration
 from posthog.models.oauth import OAuthAccessToken
@@ -1268,8 +1269,21 @@ def mint_readonly_github_credential(integration: GitHubIntegration, repository: 
     return _mint_github_read_credential(integration, repository, {"contents": "read", "metadata": "read"})
 
 
-def mint_github_api_read_credential(integration: GitHubIntegration, repository: str) -> GitHubInstallationToken | None:
-    return _mint_github_read_credential(integration, repository, {"pull_requests": "read", "metadata": "read"})
+def mint_github_api_read_credential(
+    integration: GitHubIntegration, repository: str, repository_id: int
+) -> GitHubInstallationToken | None:
+    if not _installation_repository_names(integration, [repository]):
+        return None
+    try:
+        return integration.mint_scoped_installation_credential(
+            {"pull_requests": "read", "metadata": "read"}, repositories_by_id={repository_id: repository}
+        )
+    except GitHubRepositoryRenamedError:
+        return None
+    except GitHubIntegrationError as error:
+        if error.status_code == 422:
+            return None
+        raise
 
 
 def _mint_github_read_credential(

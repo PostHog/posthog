@@ -286,6 +286,23 @@ function intentHeaderValue(intent: unknown): string | undefined {
 
 type Endpoint = Record<string, any>
 
+// The scopes go into the remediation the agent is told to follow, so only text in the shape of a
+// PostHog scope name may pass. Any other server text stays in `detail`.
+const SCOPE_NAME = /^[a-z_]+:[a-z_]+$/
+
+/** The scopes a 403 says the caller lacks, from the API's `extra.missing_scopes`. */
+function parseMissingScopes(errorData: any): string[] | undefined {
+    const fromApi: unknown = errorData?.extra?.missing_scopes
+    if (Array.isArray(fromApi)) {
+        const scopes = fromApi.filter((scope): scope is string => typeof scope === 'string' && SCOPE_NAME.test(scope))
+        return scopes.length > 0 ? scopes : undefined
+    }
+    // A self-hosted PostHog from before `extra.missing_scopes` names the scope only in this detail.
+    // nosemgrep: mcp-reads-api-error-fields-not-text
+    const legacyMatch = /required scope ['"]([a-z_]+:[a-z_]+)['"]/.exec(errorData?.detail || '')
+    return legacyMatch ? [legacyMatch[1]!] : undefined
+}
+
 export class ApiClient {
     public config: ApiConfig
     public baseUrl: string
@@ -380,9 +397,9 @@ export class ApiClient {
                 'x-posthog-mcp-oauth-client-name': this.config.oauthClientName,
                 // Forward MCP session and conversation ids so backend logs and OTLP
                 // spans for downstream API hops can correlate with the same MCP context
-                // the events carry. This is attribute-based correlation only — we do
-                // not forward `traceparent` (the Worker emits no OTLP today), so the
-                // Django-rooted span is not a child of any Worker-side span.
+                // the events carry. These attributes still correlate the unsampled
+                // requests, for which the Hono runtime exports no span. The runtime's
+                // undici instrumentation adds `traceparent` to the requests it samples.
                 'x-posthog-mcp-session-id': this.config.mcpSessionId,
                 'x-posthog-mcp-conversation-id': this.config.mcpConversationId,
                 // Forward the sandbox task id so API writes are attributed to the agent's task.
@@ -708,19 +725,19 @@ export class ApiClient {
         }
 
         if (response.status === 403 && errorData?.code === 'permission_denied') {
-            const scopeMatch = /required scope ['"]([a-z_]+:[a-z_]+)['"]/.exec(errorData.detail || '')
-            const missingScope = scopeMatch?.[1]
+            const missingScopes = parseMissingScopes(errorData)
             // Warn, not error: PostHogPermissionError is thrown and handled by callers,
             // and a missing scope is a user-config issue rather than a service bug.
             console.warn(
-                `[API] Permission denied on ${method} ${formatSafeRequestTarget(url)}: 403${missingScope ? ` (missing scope: ${missingScope})` : ''}`
+                `[API] Permission denied on ${method} ${formatSafeRequestTarget(url)}: 403${missingScopes ? ` (missing scope: ${missingScopes.join(', ')})` : ''}`
             )
             return new PostHogPermissionError({
                 detail: errorData.detail || 'permission denied',
-                missingScope,
+                missingScopes,
                 challengeScopes: parseInsufficientScopeChallenge(response.headers.get('WWW-Authenticate')),
                 url,
                 method,
+                reason: typeof errorData.extra?.reason === 'string' ? errorData.extra.reason : undefined,
             })
         }
 

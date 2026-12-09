@@ -1,10 +1,19 @@
 import abc
 import enum
+import typing
 import collections.abc
 
 from asgiref.sync import async_to_sync
 
 from posthog.dataclasses import frozen
+
+
+class IntegrationValues(typing.TypedDict):
+    """The values of an integration that a destination test reads, with no database access."""
+
+    config: dict[str, typing.Any]
+    sensitive_config: dict[str, typing.Any]
+    organization_id: str
 
 
 class Status(enum.StrEnum):
