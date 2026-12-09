@@ -80,6 +80,7 @@ export function MemberSearch({
                   {userDisplayName(member)}
                 </span>
                 <span className="ml-auto shrink-0 truncate text-muted-foreground text-xs">
+                  {member.type === "service_account" && "Service account · "}
                   {member.email}
                 </span>
               </ComboboxItem>

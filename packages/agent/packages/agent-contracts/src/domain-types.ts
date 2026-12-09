@@ -61,6 +61,7 @@ export const FAST_MODE_DOCS_URLS: Record<string, string> = {
 };
 
 export interface UserBasic {
+  type?: "human" | "service_account";
   id: number;
   uuid: string;
   distinct_id?: string | null;
