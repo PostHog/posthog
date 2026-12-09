@@ -816,7 +816,10 @@ def merge_observed_columns_into_schema_metadata(
         observed_renamed_storage.update(
             storage_name for storage_name, source_name in prior_map.items() if storage_name != source_name
         )
-    if observed_renamed_storage:
+    if was_legacy_alias_catalog and observed_renamed_storage:
+        known_real_source_names = set(observed_source_names)
+        if prior_map:
+            known_real_source_names.update(prior_map.values())
         # Drop stale legacy storage-alias entries (e.g. `_email`) that are not themselves real source names.
         columns[:] = [
             col
@@ -825,7 +828,7 @@ def merge_observed_columns_into_schema_metadata(
                 isinstance(col, dict)
                 and isinstance(col.get("name"), str)
                 and col["name"] in observed_renamed_storage
-                and col["name"] not in observed_source_names
+                and col["name"] not in known_real_source_names
             )
         ]
 

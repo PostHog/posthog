@@ -1989,6 +1989,15 @@ def test_observed_schema_metadata_columns_records_source_names_and_storage_label
     assert [col["name"] for col in config["schema_metadata"]["columns"]] == ["id", "email", "Email"]
     assert config["legacy_enabled_columns_mapping"] == {"id": "id", "email": "Email", "_email": "email"}
 
+    # Once the catalog uses exact source names, a refresh that observes only `Email` (with storage
+    # label `email`) must NOT delete the distinct `email` entry from the catalog.
+    partial_observed = observed_schema_metadata_columns(
+        pa.schema([pa.field("id", pa.string(), nullable=False), pa.field("email", pa.string())]),
+        column_source_names={"id": "id", "email": "Email"},
+    )
+    merge_observed_columns_into_schema_metadata(config, partial_observed, has_saved_enabled_columns=True)
+    assert [col["name"] for col in config["schema_metadata"]["columns"]] == ["id", "email", "Email"]
+
 
 def test_merge_observed_columns_creates_schema_metadata_from_empty_config():
     config: dict[str, Any] = {}
