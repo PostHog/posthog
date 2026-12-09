@@ -1,4 +1,4 @@
-"""AWS role/credential-based integrations (S3, Redshift, S3-compatible endpoints)."""
+"""AWS role/credential-based integrations (S3, Redshift, Kinesis, S3-compatible endpoints)."""
 
 import re
 import json
@@ -23,6 +23,7 @@ from . import common, model, row_writes
 from .postgres import RedshiftIntegration
 
 _AWSKindType = Literal[
+    model.Integration.IntegrationKind.AWS_KINESIS,
     model.Integration.IntegrationKind.AWS_REDSHIFT,
     model.Integration.IntegrationKind.AWS_S3,
     model.Integration.IntegrationKind.AWS_WAREHOUSE_SOURCES,
@@ -115,6 +116,7 @@ def is_unique_aws_role_by_organization_id(aws_role_arn: str, organization_id: st
             kind__in=(
                 model.Integration.IntegrationKind.AWS_S3,
                 model.Integration.IntegrationKind.AWS_REDSHIFT,
+                model.Integration.IntegrationKind.AWS_KINESIS,
                 model.Integration.IntegrationKind.AWS_WAREHOUSE_SOURCES,
             ),
             config__aws_role_arn=aws_role_arn,
@@ -174,6 +176,11 @@ def validate_aws_role_arn(aws_role_arn: str, our_aws_role_arn: str, external_id:
 
     if not AWS_ROLE_ARN_RE.match(aws_role_arn):
         raise common.IntegrationError("AWS role ARN is not valid")
+
+    if not our_aws_role_arn:
+        raise common.IntegrationError(
+            "Connecting with an IAM role is not available on this PostHog instance. Connect with access keys instead."
+        )
 
     config = Config(connect_timeout=5, read_timeout=5, retries={"max_attempts": 1})
     sts = boto3.client("sts", config=config)
@@ -316,15 +323,19 @@ class AWSRoleBasedIntegration:
             created_by=created_by,
         )
 
-    @classmethod
-    def our_aws_role_arn(cls) -> str:
-        """The PostHog role that assumes the customer's role."""
-        return get_or_settings("BATCH_EXPORT_S3_EXTERNAL_ROLE_ARN", CredentialsCaller.INTEGRATIONS)
-
     @staticmethod
     def read_extra_configuration_parameters(**config) -> dict[str, Any]:
         """Subclasses can override this to do further processing on the configuration."""
         return {}
+
+    @classmethod
+    def our_aws_role_arn(cls) -> str:
+        """The PostHog role that assumes the customer's role, which the customer's trust policy must name.
+
+        Each subclass names its own setting. A product that adopts this integration then chooses its
+        PostHog role explicitly, instead of inheriting the role of another product.
+        """
+        raise NotImplementedError
 
 
 class AWSS3RoleBasedIntegration(AWSRoleBasedIntegration):
@@ -333,6 +344,22 @@ class AWSS3RoleBasedIntegration(AWSRoleBasedIntegration):
     integration_kind: ClassVar[Literal[model.Integration.IntegrationKind.AWS_S3]] = (
         model.Integration.IntegrationKind.AWS_S3
     )
+
+    @classmethod
+    def our_aws_role_arn(cls) -> str:
+        return get_or_settings("BATCH_EXPORT_S3_EXTERNAL_ROLE_ARN", CredentialsCaller.INTEGRATIONS)
+
+
+class AWSKinesisRoleBasedIntegration(AWSRoleBasedIntegration):
+    """An AWS Kinesis integration storing a customer's AWS role."""
+
+    integration_kind: ClassVar[Literal[model.Integration.IntegrationKind.AWS_KINESIS]] = (
+        model.Integration.IntegrationKind.AWS_KINESIS
+    )
+
+    @classmethod
+    def our_aws_role_arn(cls) -> str:
+        return settings.CDP_AWS_EXTERNAL_ROLE_ARN
 
 
 class AWSWarehouseSourcesRoleBasedIntegration(AWSRoleBasedIntegration):
@@ -482,6 +509,10 @@ class AWSRedshiftRoleBasedIntegration(AWSRoleBasedIntegration):
     def read_extra_configuration_parameters(**config) -> dict[str, Any]:
         return _return_extra_redshift_configuration(**config)
 
+    @classmethod
+    def our_aws_role_arn(cls) -> str:
+        return get_or_settings("BATCH_EXPORT_S3_EXTERNAL_ROLE_ARN", CredentialsCaller.INTEGRATIONS)
+
 
 class AWSCredentialsIntegration:
     """AWS integration for any service that requires storing long-lived AWS credentials.
@@ -571,6 +602,18 @@ class AWSS3Integration(AWSCredentialsIntegration):
 
     integration_kind: ClassVar[Literal[model.Integration.IntegrationKind.AWS_S3]] = (
         model.Integration.IntegrationKind.AWS_S3
+    )
+
+
+class AWSKinesisIntegration(AWSCredentialsIntegration):
+    """An AWS Kinesis integration storing reusable AWS credentials.
+
+    Holds only credentials. The stream name and region stay on the destination inputs, so one
+    credential can serve many streams.
+    """
+
+    integration_kind: ClassVar[Literal[model.Integration.IntegrationKind.AWS_KINESIS]] = (
+        model.Integration.IntegrationKind.AWS_KINESIS
     )
 
 

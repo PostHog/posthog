@@ -251,6 +251,7 @@ export interface integrationsLogicActions {
         kind:
             | 'apns'
             | 'apple-ads'
+            | 'aws-kinesis'
             | 'aws-redshift'
             | 'aws-s3'
             | 'aws-warehouse-sources'
@@ -427,6 +428,7 @@ export interface integrationsLogicActions {
         kind:
             | 'apns'
             | 'apple-ads'
+            | 'aws-kinesis'
             | 'aws-redshift'
             | 'aws-s3'
             | 'aws-warehouse-sources'
@@ -498,6 +500,7 @@ export interface integrationsLogicActions {
         accessRequest:
             | 'apns'
             | 'apple-ads'
+            | 'aws-kinesis'
             | 'aws-redshift'
             | 'aws-s3'
             | 'aws-warehouse-sources'
@@ -554,6 +557,7 @@ export interface integrationsLogicActions {
         accessRequest:
             | 'apns'
             | 'apple-ads'
+            | 'aws-kinesis'
             | 'aws-redshift'
             | 'aws-s3'
             | 'aws-warehouse-sources'

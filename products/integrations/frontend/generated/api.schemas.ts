@@ -235,6 +235,7 @@ export interface PaginatedIntegrationConfigListApi {
  * * `anthropic` - Anthropic
  * * `apple-ads` - Apple Ads
  * * `apns` - Apple Push
+ * * `aws-kinesis` - Aws Kinesis
  * * `aws-redshift` - Aws Redshift
  * * `aws-s3` - Aws S3
  * * `aws-warehouse-sources` - Aws Warehouse Sources
@@ -294,6 +295,7 @@ export const IntegrationKindEnumApi = {
     Anthropic: 'anthropic',
     AppleAds: 'apple-ads',
     Apns: 'apns',
+    AwsKinesis: 'aws-kinesis',
     AwsRedshift: 'aws-redshift',
     AwsS3: 'aws-s3',
     AwsWarehouseSources: 'aws-warehouse-sources',
@@ -358,6 +360,7 @@ export interface IntegrationConfigCreateApi {
      * * `anthropic` - Anthropic
      * * `apple-ads` - Apple Ads
      * * `apns` - Apple Push
+     * * `aws-kinesis` - Aws Kinesis
      * * `aws-redshift` - Aws Redshift
      * * `aws-s3` - Aws S3
      * * `aws-warehouse-sources` - Aws Warehouse Sources
@@ -1219,6 +1222,7 @@ export interface IntegrationAccessRequestApi {
      * * `anthropic` - Anthropic
      * * `apple-ads` - Apple Ads
      * * `apns` - Apple Push
+     * * `aws-kinesis` - Aws Kinesis
      * * `aws-redshift` - Aws Redshift
      * * `aws-s3` - Aws S3
      * * `aws-warehouse-sources` - Aws Warehouse Sources
@@ -1392,6 +1396,7 @@ export type IntegrationsListParams = {
      * * `anthropic` - Anthropic
      * * `apple-ads` - Apple Ads
      * * `apns` - Apple Push
+     * * `aws-kinesis` - Aws Kinesis
      * * `aws-redshift` - Aws Redshift
      * * `aws-s3` - Aws S3
      * * `aws-warehouse-sources` - Aws Warehouse Sources
@@ -1462,6 +1467,7 @@ export const IntegrationsListKind = {
     Anthropic: 'anthropic',
     Apns: 'apns',
     AppleAds: 'apple-ads',
+    AwsKinesis: 'aws-kinesis',
     AwsRedshift: 'aws-redshift',
     AwsS3: 'aws-s3',
     AwsWarehouseSources: 'aws-warehouse-sources',

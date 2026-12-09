@@ -135,6 +135,7 @@ export interface destinationModalLogicActions {
         kind:
             | 'apns'
             | 'apple-ads'
+            | 'aws-kinesis'
             | 'aws-redshift'
             | 'aws-s3'
             | 'aws-warehouse-sources'

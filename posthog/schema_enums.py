@@ -2066,6 +2066,7 @@ class IntegrationKind(StrEnum):
     AWS_S3 = "aws-s3"
     AWS_WAREHOUSE_SOURCES = "aws-warehouse-sources"
     AWS_REDSHIFT = "aws-redshift"
+    AWS_KINESIS = "aws-kinesis"
     S3_COMPATIBLE = "s3-compatible"
     SNOWFLAKE = "snowflake"
     MOTHERDUCK = "motherduck"

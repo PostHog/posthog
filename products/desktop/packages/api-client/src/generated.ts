@@ -7619,6 +7619,7 @@ export namespace Schemas {
         | "aws-s3"
         | "aws-warehouse-sources"
         | "aws-redshift"
+        | "aws-kinesis"
         | "s3-compatible"
         | "snowflake"
         | "motherduck"

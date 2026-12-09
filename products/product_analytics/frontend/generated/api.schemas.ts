@@ -4703,6 +4703,7 @@ export const IntegrationKindApi = {
     AwsS3: 'aws-s3',
     AwsWarehouseSources: 'aws-warehouse-sources',
     AwsRedshift: 'aws-redshift',
+    AwsKinesis: 'aws-kinesis',
     S3Compatible: 's3-compatible',
     Snowflake: 'snowflake',
     Motherduck: 'motherduck',
