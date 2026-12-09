@@ -181,7 +181,9 @@ posthog_hoglint_warm_run() {
 # venv that sandboxed code can write: git comes from git's own exec path, which git sets for its
 # hooks, and the rest from the system directories. The function body is a subshell, so the pinned
 # PATH never reaches the rest of the hook. The warm gets a new environment with only what git,
-# bin/dev-sandbox and hoglint need, so no token the developer exported reaches the venv's code. On
+# bin/dev-sandbox and hoglint need, so no token the developer exported reaches the venv's code.
+# SSH_AUTH_SOCK is among them because bin/dev-sandbox denies that socket only when it sees it, and
+# removes it from the sandboxed command's environment. On
 # macOS it starts only when the sandbox holds: the profile denies writes to bin/, which sandboxed code
 # cannot change, so a warm that can open these helpers for appending was not confined and stops.
 # Linux has no dev sandbox.
@@ -211,6 +213,7 @@ EOF
         # bin/dev-sandbox takes one command string, so the arguments travel in the environment.
         cd "$_ph_root" && exec /usr/bin/env -i HOME="$HOME" USER="${USER:-}" PATH="$_ph_dev_path" \
             TMPDIR="${TMPDIR:-/tmp}" LANG="${LANG:-en_US.UTF-8}" XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}" \
+            SSH_AUTH_SOCK="${SSH_AUTH_SOCK:-}" \
             PH_WARM_HELPERS="$2/../bin/helpers" PH_WARM_TRIGGER="$1" \
             /usr/bin/nohup /usr/bin/nice -n 19 "$2/../bin/dev-sandbox" \
             '[ "$(/usr/bin/uname -s)" = Darwin ] && { : >>"$PH_WARM_HELPERS/hoglint-command.sh"; } 2>/dev/null && exit 0
