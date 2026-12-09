@@ -182,6 +182,9 @@ _ADDRESS_DNS_DOMAINS = frozenset(
     }
 )
 _EMBEDDED_IPV4 = re.compile(r"(?<![0-9])[0-9]{1,3}(?:[.-][0-9]{1,3}){3}(?![0-9])|(?:^|\.)[0-9a-f]{8}(?:\.|$)")
+_EMBEDDED_DOTTED_IPV4 = re.compile(r"(?<![0-9])[0-9]{1,3}(?:[.-][0-9]{1,3}){3}(?![0-9])")
+# Overlapping, so an invalid run such as `999-10-0-0-1` still finds the address after it.
+_WRITTEN_IPV4 = re.compile(r"(?<![0-9])(?=([0-9]{1,3}(?:[.-][0-9]{1,3}){3})(?![0-9]))")
 # A DNS name whose last label starts with a letter, so neither the host nor its top-level label reads as an address.
 _PUBLIC_DNS_NAME = re.compile(r"(?:[a-z0-9_](?:[a-z0-9_-]*[a-z0-9_])?\.)+[a-z](?:[a-z0-9-]*[a-z0-9])?")
 # The bundled public suffix list, so no lookup goes out and no cache file is written. A `.localhost` name or a cluster
@@ -405,12 +408,20 @@ def _hog_templates(content: HogFunctionContent) -> Iterator[str]:
 def _hog_template_inputs(inputs: JsonValue, inputs_schema: JsonValue) -> Iterator[str]:
     if not isinstance(inputs, dict):
         return
-    schema = inputs_schema if isinstance(inputs_schema, list) else []
-    literal_keys = {item.get("key") for item in schema if isinstance(item, dict) and item.get("templating") is False}
+    literal_keys = _literal_keys(inputs_schema)
     for key, entry in inputs.items():
-        # The runtime renders an input with Hog unless it is Liquid or the input or its schema turns templating off.
-        if isinstance(entry, dict) and key not in literal_keys and entry.get("templating") not in ("liquid", False):
-            yield from (text for text in _strings(entry.get("value")) if "{" in text)
+        yield from _hog_templates_of(key, entry, literal_keys)
+
+
+def _literal_keys(inputs_schema: JsonValue) -> frozenset[JsonValue]:
+    schema = inputs_schema if isinstance(inputs_schema, list) else []
+    return frozenset(item.get("key") for item in schema if isinstance(item, dict) and item.get("templating") is False)
+
+
+def _hog_templates_of(key: str, entry: JsonValue, literal_keys: frozenset[JsonValue]) -> Iterator[str]:
+    # The runtime renders an input with Hog unless it is Liquid or the input or its schema turns templating off.
+    if isinstance(entry, dict) and key not in literal_keys and entry.get("templating") not in ("liquid", False):
+        yield from (text for text in _strings(entry.get("value")) if "{" in text)
 
 
 @dataclass(frozen=False, eq=False)
@@ -1120,6 +1131,11 @@ def _hosts_in(texts: Iterable[str]) -> Iterator[str]:
 
 
 def _url_hosts(text: str) -> Iterator[str]:
+    yield from (name for name, _is_username in _url_names(text))
+
+
+def _url_names(text: str) -> Iterator[tuple[str, bool]]:
+    """Each URL host, and each URL username, which says so."""
     for layer in _decoded_layers(text):
         for scheme in _SCHEME.finditer(layer):
             authority = _AUTHORITY.match(layer, scheme.end())
@@ -1130,10 +1146,10 @@ def _url_hosts(text: str) -> Iterator[str]:
             except ValueError:
                 continue
             if parts.hostname:
-                yield parts.hostname
+                yield parts.hostname, False
             # `http://169.254.169.254@example.com` connects to example.com, but probes how a parser reads userinfo.
             if parts.username:
-                yield parts.username
+                yield parts.username, True
 
 
 def _decoded_layers(text: str) -> Iterator[str]:
@@ -1198,3 +1214,182 @@ def _is_security_callback(host: str) -> bool:
 
 def _in_domains(canonical_host: str, domains: frozenset[str]) -> bool:
     return any(canonical_host == domain or canonical_host.endswith(f".{domain}") for domain in domains)
+
+
+# The DNS name limit. A longer host cannot resolve, so the rest of it only pads what a reviewer reads.
+_MAX_NAMED_HOST_CHARS = 253
+
+
+def named_hosts(content: HogFunctionContent) -> tuple[str, ...]:
+    """The hosts of the URLs in the code, the inputs and the masking hash, for a reviewer to read. Hosts that a
+    rule flags come first, so a list cut to length keeps them however many other hosts the code names."""
+    return _flagged_first(_shown_hosts_in(_texts(content)))
+
+
+def hosts_named_in(text: str) -> tuple[str, ...]:
+    """The hosts of the URLs in one piece of code, hosts that a rule flags first."""
+    return _flagged_first(_shown_hosts_in([text]))
+
+
+def _shown_hosts_in(texts: Iterable[str]) -> Iterator[str]:
+    # A URL username is usually a credential, as in `https://sk_live_x:@api.stripe.com`. A reviewer sees one only
+    # when it names a target itself, which is the probe of how a parser reads userinfo.
+    for text in texts:
+        yield from (name for name, is_username in _url_names(text) if not is_username or shows_its_target(name))
+
+
+def shows_its_target(host: str) -> bool:
+    """Whether a host on its own says where a request goes: a host that names an address, or one that a rule flags."""
+    return names_an_address(host) or is_flagged_host(host)
+
+
+def names_an_address(host: str) -> bool:
+    """Whether a host is an address, an internal name, or a name that writes an address in it. A bare eight-hex
+    label counts only under an address DNS domain, because elsewhere it is as likely a token as the hex form of an
+    address. A request catcher's subdomain is left out: it is often the catcher's token."""
+    return is_address_name(host) or _EMBEDDED_DOTTED_IPV4.search(canonicalize_host(host)) is not None
+
+
+def is_address_name(host: str) -> bool:
+    """Whether a host is an address, an internal name, or a name under an address DNS domain, whose labels write an
+    address rather than free text such as a token."""
+    return (
+        ":" in host
+        or host.replace(".", "").isdigit()
+        or _is_internal(host)
+        or _runtime_ipv4(canonicalize_host(host)) is not None
+        or in_address_dns_domain(host)
+    )
+
+
+def registrable_label_count(host: str) -> int:
+    """How many labels at the end of a host make up its registrable domain, such as two for `example.co.uk`'s
+    `co.uk` plus one. Zero for a host with no public suffix, such as a cluster service name."""
+    parts = _DOMAIN_PARTS(canonicalize_host(host))
+    return len(parts.suffix.split(".")) + 1 if parts.suffix and parts.domain else 0
+
+
+def written_addresses(host: str) -> tuple[str, ...]:
+    """Every valid IPv4 address a name writes in it with dots or dashes, as `10-0-0-12.example.com` does."""
+    found: dict[str, None] = {}
+    for match in _WRITTEN_IPV4.finditer(canonicalize_host(host)):
+        octets = [int(part) for part in re.split(r"[.-]", match.group(1))]
+        if all(octet <= 255 for octet in octets):
+            found.setdefault(".".join(str(octet) for octet in octets))
+    return tuple(found)
+
+
+def is_internal_host(host: str) -> bool:
+    return _is_internal(host)
+
+
+def in_address_dns_domain(host: str) -> bool:
+    """Whether a host is under a public domain that resolves a name to the address written in it, as `nip.io` does."""
+    return _in_domains(canonicalize_host(host), _ADDRESS_DNS_DOMAINS)
+
+
+def _flagged_first(hosts: Iterable[str]) -> tuple[str, ...]:
+    flagged: dict[str, bool] = {}
+    for host in hosts:
+        named = host[:_MAX_NAMED_HOST_CHARS]
+        flagged[named] = flagged.get(named, False) or is_flagged_host(host)
+    return tuple(sorted(flagged, key=lambda host: (not flagged[host], host)))
+
+
+def is_flagged_host(host: str) -> bool:
+    """Whether a host is internal, a request catcher or a security callback."""
+    return _is_internal(host) or _is_request_catcher(host) or _is_security_callback(host)
+
+
+@frozen
+class RuleEvidence:
+    rule: Rule
+    # "code", "masking", "input:<key>", or "mapping <n> input:<key>", with a long key cut.
+    location: str
+    # The host the rule matched, or None for a rule that matches the shape of the code.
+    host: str | None
+    # Whether the rules count the host as a place the function sends requests to. Edited code is not traced, so
+    # every input of an edited destination counts, a message body included.
+    request_target: bool
+
+
+def rule_evidence(content: HogFunctionContent) -> tuple[RuleEvidence, ...]:
+    """Where each rule that `matched_rules` reports matched, for a reviewer to weigh."""
+    matched = set(matched_rules(content))
+    url_inputs = _template_url_inputs(content)
+    targets = set(_hosts_in(_request_targets(content, url_inputs)))
+    found: dict[RuleEvidence, None] = {}
+    for location, key, value in _located_values(content):
+        reaches_request = key is None or url_inputs is None or key in url_inputs
+        for host in sorted(set(_hosts_in(_strings(value)))):
+            # The masking hash runs before the function and sends nothing, whatever the code fetches.
+            is_target = reaches_request and host in targets and location != "masking"
+            for rule in _host_rules(host, is_target=is_target, is_reference=reaches_request):
+                if rule in matched:
+                    shown = host[:_MAX_NAMED_HOST_CHARS]
+                    found[RuleEvidence(rule=rule, location=location, host=shown, request_target=is_target)] = None
+    for location, rule in _located_code_rules(content):
+        if rule in matched:
+            found[RuleEvidence(rule=rule, location=location, host=None, request_target=False)] = None
+    return tuple(found)
+
+
+def request_hosts(content: HogFunctionContent) -> tuple[str, ...]:
+    """The hosts the rules count as request targets: literal `fetch` URLs, and the inputs that can reach a URL.
+    Hosts that a rule flags come first."""
+    return _flagged_first(_shown_hosts_in(_request_targets(content, _template_url_inputs(content))))
+
+
+def _host_rules(host: str, *, is_target: bool, is_reference: bool) -> Iterator[Rule]:
+    if _is_internal(host):
+        if is_target:
+            yield Rule.INTERNAL_HOST
+        elif is_reference:
+            yield Rule.INTERNAL_HOST_REFERENCE
+    if _is_request_catcher(host):
+        yield Rule.REQUEST_CATCHER
+    if _is_security_callback(host):
+        yield Rule.SECURITY_CALLBACK
+
+
+def _located_values(content: HogFunctionContent) -> Iterator[tuple[str, str | None, JsonValue]]:
+    """Every value the host rules read, with where it sits and its input key."""
+    yield "code", None, content.hog
+    for location, key, entry, _literal in _located_inputs(content):
+        yield location, key, entry
+    yield "masking", None, content.masking
+
+
+# Input keys have no length limit, and a location only has to point a reviewer at the input.
+_MAX_LOCATION_KEY_CHARS = 100
+
+
+def _location_key(key: str) -> str:
+    # The marker makes a cut key longer than any whole key, so a cut key never names another input.
+    return key if len(key) <= _MAX_LOCATION_KEY_CHARS else f"{key[:_MAX_LOCATION_KEY_CHARS]} [truncated]"
+
+
+def _located_inputs(content: HogFunctionContent) -> Iterator[tuple[str, str, JsonValue, frozenset[JsonValue]]]:
+    """Each input with its location and the literal keys of its schema, read once per schema."""
+    sources: list[tuple[str, JsonValue, JsonValue]] = [("", content.inputs, content.inputs_schema)]
+    for index, mapping in enumerate(content.mappings):
+        if isinstance(mapping, dict):
+            sources.append((f"mapping {index} ", mapping.get("inputs"), mapping.get("inputs_schema")))
+    for prefix, inputs, schema in sources:
+        if isinstance(inputs, dict):
+            literal_keys = _literal_keys(schema)
+            for key, entry in inputs.items():
+                yield f"{prefix}input:{_location_key(key)}", key, entry, literal_keys
+
+
+def _located_code_rules(content: HogFunctionContent) -> Iterator[tuple[str, Rule]]:
+    if content.code_modified_from_template is not False:
+        yield from (("code", rule) for rule in _hog_code_rules(_parse_code, content.hog))
+    for location, key, entry, literal_keys in _located_inputs(content):
+        for template in _hog_templates_of(key, entry, literal_keys):
+            yield from ((location, rule) for rule in _hog_code_rules(_parse_template, template))
+        if isinstance(entry, dict) and entry.get("templating") == "liquid":
+            if any(_has_huge_liquid_range(text) for text in _strings(entry.get("value"))):
+                yield location, Rule.HUGE_RANGE
+    if isinstance(content.masking, dict) and isinstance(masking_hash := content.masking.get("hash"), str):
+        yield from (("masking", rule) for rule in _hog_code_rules(_parse_template, masking_hash))
