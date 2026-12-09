@@ -274,9 +274,7 @@ def _repository_access(task: "Task", state: dict) -> tuple:
         resolve_user_github_integration_for_task,
     )
 
-    token_repositories = state.get("github_access_repositories") or state.get("repositories")
-    if not isinstance(token_repositories, list):
-        token_repositories = task.repositories or ([task.repository] if task.repository else [])
+    token_repositories = state.get("github_access_repositories") or state.get("repositories") or []
     authorship = get_pr_authorship_mode(task, state)
     if authorship == PrAuthorshipMode.BOT:
         personal_connection = task.github_user_integration_id
