@@ -7,6 +7,7 @@ from posthog.test.base import APIBaseTest
 from unittest.mock import patch
 
 from django.db import connection
+from django.db.models import JSONField, Value
 from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 
@@ -50,24 +51,37 @@ def dependency_filters(
     return {"groups": [group]}
 
 
-# The last item says whether the flags cache keeps an active flag that stores these groups.
-STORED_GROUP_SHAPES: list[tuple[str, JsonValue, bool]] = [
-    ("null_properties", [{"properties": None}], True),
-    ("null_groups", None, True),
-    ("null_group", [None], False),
-    ("null_property", [{"properties": [None]}], False),
-    ("string_groups", "invalid", False),
-    ("number_groups", 5, False),
-    ("object_groups", {"properties": []}, False),
-    ("string_properties", [{"properties": "invalid"}], False),
-    ("object_properties", [{"properties": {"key": "value"}}], False),
-    ("list_property", [{"properties": [[]]}], False),
+# The last two items say whether the Python builder and the Rust builder of the flags cache keep an active flag
+# that stores these filters. The Rust column follows the typed decoder in rust/feature-flags/src/flags/flag_models.rs.
+STORED_FILTER_SHAPES: list[tuple[str, JsonValue, bool, bool]] = [
+    ("absent_groups", {}, True, True),
+    ("null_properties", {"groups": [{"properties": None}]}, True, True),
+    ("null_groups", {"groups": None}, True, False),
+    ("empty_object_groups", {"groups": {}}, True, False),
+    ("empty_object_properties", {"groups": [{"properties": {}}]}, True, False),
+    ("false_properties", {"groups": [{"properties": False}]}, True, False),
+    ("null_filters", None, False, False),
+    ("null_group", {"groups": [None]}, False, False),
+    ("null_property", {"groups": [{"properties": [None]}]}, False, False),
+    ("string_groups", {"groups": "invalid"}, False, False),
+    ("number_groups", {"groups": 5}, False, False),
+    ("object_groups", {"groups": {"properties": []}}, False, False),
+    ("string_properties", {"groups": [{"properties": "invalid"}]}, False, False),
+    ("object_properties", {"groups": [{"properties": {"key": "value"}}]}, False, False),
+    ("list_property", {"groups": [{"properties": [[]]}]}, False, False),
 ]
 
 
 class TestFeatureFlagDependencyFormats(APIBaseTest):
     def make_flag(self, key: str, **kwargs: object) -> FeatureFlag:
         return FeatureFlag.objects.create(team=self.team, key=key, **kwargs)
+
+    def make_flag_storing(self, key: str, filters: JsonValue) -> FeatureFlag:
+        flag = self.make_flag(key)
+        # Assigning None to the field stores SQL NULL, which the column refuses. Value stores the JSON literal.
+        FeatureFlag.objects.filter(pk=flag.pk).update(filters=Value(filters, JSONField()))
+        flag.refresh_from_db()
+        return flag
 
     @parameterized.expand(
         [
@@ -260,17 +274,23 @@ class TestFeatureFlagDependencyFormats(APIBaseTest):
 
     @parameterized.expand(
         [
-            (f"{aggregation_name}_{hops}_{shape_name}", aggregation, hops == "transitive", groups, served)
+            (f"{aggregation_name}_{hops}_{shape_name}", aggregation, hops == "transitive", stored, python, rust)
             for aggregation_name, aggregation in [("person", None), ("group", 0)]
             for hops in ["direct", "transitive"]
-            for shape_name, groups, served in STORED_GROUP_SHAPES
+            for shape_name, stored, python, rust in STORED_FILTER_SHAPES
         ]
     )
     @override_settings(FEATURE_FLAG_FILTERS_ENFORCED_RULES=set())
-    def test_dependency_saves_only_on_a_target_the_serving_cache_keeps(
-        self, _name: str, aggregation: int | None, transitive: bool, stored_groups: JsonValue, served: bool
+    def test_dependency_saves_only_on_a_target_both_cache_builders_keep(
+        self,
+        _name: str,
+        aggregation: int | None,
+        transitive: bool,
+        stored: JsonValue,
+        python_keeps: bool,
+        rust_keeps: bool,
     ) -> None:
-        malformed = self.make_flag("malformed", filters={"groups": stored_groups})
+        malformed = self.make_flag_storing("malformed", stored)
         target = self.make_flag("target", filters=dependency_filters(malformed)) if transitive else malformed
         filters = dependency_filters(target, aggregation_group_type_index=aggregation)
 
@@ -278,8 +298,8 @@ class TestFeatureFlagDependencyFormats(APIBaseTest):
             f"/api/projects/{self.team.id}/feature_flags/", {"key": "source", "filters": filters}, format="json"
         )
 
-        assert (malformed in _omit_unsupported_flags(self.team.id, [malformed])) == served
-        if served:
+        assert (malformed in _omit_unsupported_flags(self.team.id, [malformed])) == python_keeps
+        if python_keeps and rust_keeps:
             assert response.status_code == 201, response.json()
         else:
             assert response.status_code == 400, response.json()
@@ -328,11 +348,18 @@ class TestFeatureFlagDependencyFormats(APIBaseTest):
         assert source.version == (7 if expected == 400 else 8)
         assert source.filters == ({"groups": []} if _name == "remove" else before)
 
-    @parameterized.expand([(mode, mode, False) for mode in TURN_ON_MODES] + [("action_transitive", "action", True)])
-    def test_enabling_or_restoring_checks_stored_reachable_formats(
-        self, _name: str, mode: str, transitive: bool
+    @parameterized.expand(
+        [(mode, mode, False, {"version": 2}) for mode in TURN_ON_MODES]
+        + [
+            ("action_transitive", "action", True, {"version": 2}),
+            ("patch_unreadable", "patch", False, {"groups": [None]}),
+            ("action_transitive_unreadable", "action", True, {"groups": None}),
+        ]
+    )
+    def test_enabling_or_restoring_checks_stored_reachable_targets(
+        self, _name: str, mode: str, transitive: bool, target_filters: dict[str, JsonValue]
     ) -> None:
-        target = self.make_flag("target", filters={"version": 2})
+        target = self.make_flag("target", filters=target_filters)
         dependency = self.make_flag("middle", filters=dependency_filters(target)) if transitive else target
         source = self.make_flag(
             "source",
@@ -343,13 +370,17 @@ class TestFeatureFlagDependencyFormats(APIBaseTest):
         )
         response = turn_flag_on(self.client, f"/api/projects/{self.team.id}/feature_flags/{source.id}/", mode)
         assert response.status_code == 400, response.json()
-        assert response.json()["code"] == "unsupported_dependency_config_version"
+        problem = (
+            "uses an unsupported configuration format"
+            if "version" in target_filters
+            else "has release conditions that can't be read"
+        )
         assert response.json()["detail"] == (
-            f"Flag dependency with ID {target.id} uses an unsupported configuration format. "
-            "Remove this dependency to continue."
+            f"Flag dependency with ID {target.id} {problem}. Remove this dependency to continue."
         )
         source.refresh_from_db()
         assert source.version == 7
+        assert source.active == (mode == "restore")
 
     @parameterized.expand([("disable",), ("archive",), ("delete",), ("bulk_delete",)])
     def test_restrictive_actions_do_not_require_graph_repair(self, action: str) -> None:

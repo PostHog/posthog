@@ -156,6 +156,8 @@ from products.feature_flags.backend.api.filters_schema import (
 from products.feature_flags.backend.api.remote_config_shadow import shadow_compare_remote_config
 from products.feature_flags.backend.dependency_formats import (
     DependencyConfigFormatError,
+    UnservedDependencyError,
+    cache_builders_keep,
     dependency_ids as flag_dependency_ids,
     dependency_references as flag_dependency_references,
     parse_flag_reference,
@@ -851,6 +853,13 @@ def _runtime_supports_dependency(dependent_runtime: str | None, dependency_runti
 def _missing_dependency_error(flag_id: int) -> serializers.ValidationError:
     # A flag the caller cannot read raises this error too, so both cases must produce the same message.
     return serializers.ValidationError(f"Flag dependency references non-existent flag with ID {flag_id}")
+
+
+def _unserved_dependency_error(flag_id: int) -> serializers.ValidationError:
+    return serializers.ValidationError(
+        f"Flag dependency with ID {flag_id} has release conditions that can't be read. "
+        f"Remove this dependency to continue."
+    )
 
 
 def find_dependent_flags_batch(
@@ -3715,6 +3724,8 @@ class FeatureFlagSerializer(
                 )
             else:
                 require_v1_config(filters)
+        except UnservedDependencyError as exc:
+            raise _unserved_dependency_error(exc.flag_id) from exc
         except ConfigFormatError as exc:
             if isinstance(exc, DependencyConfigFormatError):
                 flag_id = exc.flag_id
@@ -3761,15 +3772,8 @@ class FeatureFlagSerializer(
             )
 
         self._validate_dependency_formats(flag.filters, flag_id=flag_id)
-        try:
-            references(decode_config(flag.filters))
-        except (AttributeError, TypeError) as exc:
-            # The flags cache reads each active flag's conditions with the same call. It omits a flag that raises
-            # here, and every flag that depends on it, so the dependent would never be evaluated.
-            raise serializers.ValidationError(
-                f"Flag dependency with ID {flag_id} has release conditions that can't be read. "
-                f"Remove this dependency to continue."
-            ) from exc
+        if not cache_builders_keep(flag.filters, evaluable=True):
+            raise _unserved_dependency_error(flag_id)
         return flag.id, flag.key
 
     def _get_properties_from_filters(self, filters: dict, property_type: PropertyFilterType | None = None):
@@ -3823,6 +3827,10 @@ class FeatureFlagSerializer(
 
     def _check_flag_circular_dependencies(self, filters):
         """Check for circular dependencies in feature flag conditions."""
+
+        # Some callers validate filters that reference no flag without a project in the serializer context.
+        if not any(flag_dependency_references(filters)):
+            return
 
         # Only a flag that has an id can be its own dependency, so no message names a flag this write creates.
         current_flag_key = self.instance.key if self.instance is not None else ""

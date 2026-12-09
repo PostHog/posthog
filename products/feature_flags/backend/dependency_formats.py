@@ -18,6 +18,42 @@ class DependencyConfigFormatError(ConfigFormatError):
         self.flag_id = flag_id
 
 
+class UnservedDependencyError(ValueError):
+    """A dependency names a flag that a flags cache builder drops with every flag that depends on it."""
+
+    def __init__(self, flag_id: int) -> None:
+        super().__init__(f"the flags cache drops flag {flag_id}")
+        self.flag_id = flag_id
+
+
+def cache_builders_keep(filters: object, *, evaluable: bool) -> bool:
+    """Whether both flags cache builders keep a row that stores this config version 1 document.
+
+    The builders are ``_omit_unsupported_flags`` in flags_cache.py and ``omit_unsupported_flags`` in
+    rust/feature-flags/src/flags/cache_builder.rs. Both drop a document that is not an object, whatever the row's
+    lifecycle. Both drop an active, undeleted row whose release conditions they cannot read. The Rust builder
+    reads ``groups`` only as a list of objects and ``properties`` only as null or a list of objects. The Python
+    builder also reads any falsy value as an empty list, so this check follows the Rust builder.
+
+    The Rust builder also drops a row when another typed field fails to decode, such as a property filter with no
+    ``type``. This check does not cover those fields.
+    """
+    if not isinstance(filters, Mapping):
+        return False
+    if not evaluable:
+        return True
+    groups = filters.get("groups", [])
+    return isinstance(groups, list) and all(
+        isinstance(group, Mapping) and _is_property_list(group.get("properties")) for group in groups
+    )
+
+
+def _is_property_list(properties: object) -> bool:
+    return properties is None or (
+        isinstance(properties, list) and all(isinstance(prop, Mapping) for prop in properties)
+    )
+
+
 def dependency_references(filters: object) -> Iterator[JsonValue]:
     # Unlike facade.references.flag_dependency_properties, this walk skips malformed
     # stored groups and properties so format checks do not change their validation policy.
@@ -67,6 +103,7 @@ def validate_dependency_formats(
 ) -> None:
     """Check formats for writes that enable or restore a flag without filters.
 
+    Raise ``UnservedDependencyError`` for a reachable target that a flags cache builder drops.
     Skip dependency IDs with no matching row in the project and properties that are not
     v1 flag references. The calling write path decides how to handle those cases.
     Resolve IDs in project scope before inspecting any target configuration.
@@ -81,10 +118,13 @@ def validate_dependency_formats(
         pending.difference_update(batch)
         visited.update(batch)
         targets = FeatureFlag.objects.filter(id__in=batch, team__project_id=project_id)
-        for target_id, target_filters in (readable(targets) if readable else targets).values_list("id", "filters"):
+        rows = (readable(targets) if readable else targets).values_list("id", "filters", "active", "deleted")
+        for target_id, target_filters, active, deleted in rows:
             try:
                 require_v1_config(target_filters)
             except ConfigFormatError as exc:
                 raise DependencyConfigFormatError(exc, flag_id=target_id) from exc
-            pending.update(dependency_ids(target_filters or {}))
+            if not cache_builders_keep(target_filters, evaluable=active and not deleted):
+                raise UnservedDependencyError(target_id)
+            pending.update(dependency_ids(target_filters))
         pending.difference_update(visited)
