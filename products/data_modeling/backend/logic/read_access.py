@@ -47,6 +47,7 @@ JOIN_DEPENDENT_DENIED = "A scheduled view that reads this join would read data y
 EXPRESSION_DEPENDENT_DENIED = "A scheduled view that reads this expression would read data you don't have access to."
 FIELD_DENIED = "You don't have access to a field this query reads."
 JOIN_PROBE_SOURCE_ALIAS = "join_probe_source"
+EXPRESSION_INVALID_IN_ANOTHER_ENVIRONMENT = "This expression doesn't resolve in another environment of this project."
 
 
 class ReadCheckUnavailable(exceptions.APIException):
@@ -147,9 +148,12 @@ def _assert_other_environment_reads_pending_expression(
             }
         )
     fields[field_name] = _pending_expression_field(field_name, expression)
-    _assert_environment_reads_pending_expression(
-        probe_sql, environment, user, database, table_name, field_name, expression
-    )
+    try:
+        _assert_environment_reads_pending_expression(
+            probe_sql, environment, user, database, table_name, field_name, expression
+        )
+    except exceptions.ValidationError:
+        raise exceptions.ValidationError({"expression": [EXPRESSION_INVALID_IN_ANOTHER_ENVIRONMENT]})
 
 
 def _assert_environment_reads_pending_expression(

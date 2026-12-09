@@ -930,6 +930,29 @@ class TestMaterializationRequiresUnderlyingAccess(WarehouseAccessControlTestMixi
         self.assertEqual(response.status_code, expected_status, response.content)
         self.assertFalse(DataWarehouseExpression.objects.unscoped().filter(field_name=field_name).exists())
 
+    def test_expression_that_fails_in_another_environment_does_not_reveal_its_columns(self):
+        child = Team.objects.create(organization=self.organization, project=self.project, parent_team=self.team)
+        for team, columns in (
+            (child, {"id": "String", "amount": "Int64"}),
+            (self.team, {"id": "String", "parent_only_column": "String"}),
+        ):
+            DataWarehouseTable.objects.create(
+                name="orders",
+                format=DataWarehouseTable.TableFormat.Parquet,
+                team=team,
+                url_pattern="s3://bucket/orders/*",
+                columns=columns,
+            )
+
+        response = self.client.post(
+            f"/api/environments/{child.pk}/warehouse_expressions/",
+            {"table_name": "orders", "field_name": "doubled", "expression": "amount * 2"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.content)
+        self.assertNotIn(b"parent_only_column", response.content)
+
     @parameterized.expand(
         [
             ("create_on_the_denied_property", None, {"source_table_key": SECRET_KEY}, status.HTTP_403_FORBIDDEN),
