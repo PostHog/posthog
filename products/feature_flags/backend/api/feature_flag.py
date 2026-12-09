@@ -3724,8 +3724,10 @@ class FeatureFlagSerializer(
                 code="unsupported_dependency_config_version",
             ) from exc
 
-    def _validate_flag_reference(self, flag_reference, *, required: bool, stored: bool = False) -> Optional[str]:
-        """Validate a flag reference and return the referenced flag's key.
+    def _validate_flag_reference(
+        self, flag_reference, *, required: bool, stored: bool = False
+    ) -> Optional[tuple[int, str]]:
+        """Validate a flag reference and return the referenced flag's id and key.
 
         A flag the caller cannot read, or that does not exist, is an error when ``required`` (a dependency this
         write adds) and is skipped otherwise (a stored reference). Both cases skip alike, so a caller cannot tell a
@@ -3759,7 +3761,7 @@ class FeatureFlagSerializer(
             )
 
         self._validate_dependency_formats(flag.filters, flag_id=flag_id)
-        return flag.key
+        return flag.id, flag.key
 
     def _get_properties_from_filters(self, filters: dict, property_type: PropertyFilterType | None = None):
         """
@@ -3791,22 +3793,22 @@ class FeatureFlagSerializer(
         *,
         added_ids: AbstractSet[int] = frozenset(),
         stored_references: AbstractSet[str] = frozenset(),
-    ) -> set[str]:
-        """Extract flag dependency keys from filters, skipping stored references the caller cannot read.
+    ) -> dict[int, str]:
+        """Map the id of each flag dependency in filters to its key, skipping stored references the caller cannot read.
 
         A reference in ``added_ids`` must point at a flag the caller can read.
         """
-        dependencies = set()
+        dependencies: dict[int, str] = {}
         for flag_prop in self._get_properties_from_filters(filters, PropertyFilterType.FLAG):
             flag_reference = flag_prop.get("key")
             if flag_reference:
-                flag_key = self._validate_flag_reference(
+                target = self._validate_flag_reference(
                     flag_reference,
                     required=parse_flag_reference(flag_reference) in added_ids,
                     stored=str(flag_reference) in stored_references,
                 )
-                if flag_key is not None:
-                    dependencies.add(flag_key)
+                if target is not None:
+                    dependencies[target[0]] = target[1]
         return dependencies
 
     def _check_flag_circular_dependencies(self, filters):
@@ -3822,53 +3824,52 @@ class FeatureFlagSerializer(
         added_ids = set(flag_dependency_ids(filters)) - set(flag_dependency_ids(stored_filters))
         project_flags = FeatureFlag.objects.filter(team__project_id=self.context["project_id"])
 
-        def unchecked_dependency_keys(flag_filters: dict, checked_keys: set[str]) -> set[str]:
+        # Keys are unique per team, not per project. The walk therefore identifies each flag by its id.
+        def unchecked_dependencies(flag_filters: dict, checked: dict[int, str]) -> dict[int, str]:
             dependency_ids = set(flag_dependency_ids(flag_filters))
-            if len(dependency_ids) == len(checked_keys):
-                return set()
-            return set(
-                project_flags.filter(id__in=dependency_ids).exclude(key__in=checked_keys).values_list("key", flat=True)
+            if dependency_ids <= checked.keys():
+                return {}
+            return dict(
+                project_flags.filter(id__in=dependency_ids).exclude(id__in=checked.keys()).values_list("id", "key")
             )
 
         stored_references = {str(reference) for reference in flag_dependency_references(stored_filters) if reference}
         flag_dependencies = self._extract_flag_dependencies(
             filters, added_ids=added_ids, stored_references=stored_references
         )
-        hidden_dependencies = unchecked_dependency_keys(filters, flag_dependencies)
+        hidden_dependencies = unchecked_dependencies(filters, flag_dependencies)
         if not flag_dependencies and not hidden_dependencies:
             return
 
-        # Check for self-reference
-        if current_flag_key in flag_dependencies:
+        current_flag_id = self.instance.pk if self.instance is not None else None
+        if current_flag_id in flag_dependencies:
             raise serializers.ValidationError(f"Feature flag '{current_flag_key}' cannot depend on itself")
 
         # A flag that is hidden, or that is reached only through a hidden flag, skips the active and format
         # checks because their messages would name it or reveal the hidden flag's dependencies.
-        def has_cycle(flag_key, path, checked):
-            if flag_key in path:
+        def has_cycle(flag_id: int, flag_key: str, path: list[tuple[int | None, str]], checked: bool) -> None:
+            path_ids = [path_id for path_id, _ in path]
+            if flag_id in path_ids:
                 if not checked:
                     raise serializers.ValidationError(
                         "Circular dependency detected. Remove this dependency to continue."
                     )
-                cycle_path = [*path[path.index(flag_key) :], flag_key]
+                cycle_path = [key for _, key in path[path_ids.index(flag_id) :]] + [flag_key]
                 cycle_display = " → ".join(cycle_path)
                 raise serializers.ValidationError(f"Circular dependency detected: {cycle_display}")
 
-            try:
-                flag = project_flags.get(key=flag_key)
-            except FeatureFlag.DoesNotExist:
-                return  # Non-existent flags have no dependencies
-            flag_filters = flag.filters or {}
-            checked_deps = self._extract_flag_dependencies(flag_filters) if checked else set()
-            for dep_key in checked_deps:
-                has_cycle(dep_key, [*path, flag_key], checked=True)
-            for dep_key in unchecked_dependency_keys(flag_filters, checked_deps):
-                has_cycle(dep_key, [*path, flag_key], checked=False)
+            flag_filters = project_flags.filter(id=flag_id).values_list("filters", flat=True).first() or {}
+            checked_deps = self._extract_flag_dependencies(flag_filters) if checked else {}
+            for dep_id, dep_key in checked_deps.items():
+                has_cycle(dep_id, dep_key, [*path, (flag_id, flag_key)], checked=True)
+            for dep_id, dep_key in unchecked_dependencies(flag_filters, checked_deps).items():
+                has_cycle(dep_id, dep_key, [*path, (flag_id, flag_key)], checked=False)
 
-        for dep_flag_key in flag_dependencies:
-            has_cycle(dep_flag_key, [current_flag_key], checked=True)
-        for dep_flag_key in hidden_dependencies:
-            has_cycle(dep_flag_key, [current_flag_key], checked=False)
+        root: list[tuple[int | None, str]] = [(current_flag_id, current_flag_key)]
+        for dep_id, dep_key in flag_dependencies.items():
+            has_cycle(dep_id, dep_key, root, checked=True)
+        for dep_id, dep_key in hidden_dependencies.items():
+            has_cycle(dep_id, dep_key, root, checked=False)
 
     def _free_key_held_by_soft_deleted_flags(self, key: str, exclude_pk: int | None = None) -> None:
         # The (team, key) unique constraint spans soft-deleted rows, so we must

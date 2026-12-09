@@ -196,6 +196,22 @@ class TestFeatureFlagDependencyFormats(APIBaseTest):
 
     @parameterized.expand([("person", None), ("group", 0)])
     @override_settings(FEATURE_FLAG_FILTERS_ENFORCED_RULES=set())
+    def test_dependency_on_a_key_a_sibling_team_shares_saves(self, _name: str, aggregation: int | None) -> None:
+        sibling_team = Team.objects.create(organization=self.organization, project=self.team.project)
+        FeatureFlag.objects.create(team=sibling_team, key="shared")
+        leaf = self.make_flag("leaf")
+        target = self.make_flag("shared", filters=dependency_filters(leaf))
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/feature_flags/",
+            {"key": "source", "filters": dependency_filters(target, aggregation_group_type_index=aggregation)},
+            format="json",
+        )
+
+        assert response.status_code == 201, response.json()
+
+    @parameterized.expand([("person", None), ("group", 0)])
+    @override_settings(FEATURE_FLAG_FILTERS_ENFORCED_RULES=set())
     def test_stored_key_reference_does_not_block_a_filter_edit(self, _name: str, aggregation: int | None) -> None:
         target = self.make_flag("target")
         stored = dependency_filters(target, aggregation_group_type_index=aggregation)
