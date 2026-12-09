@@ -839,8 +839,92 @@ jobs:
 
     # The warehouse source vendors under products/warehouse_sources/sources/ need no service:
     # no Postgres, ClickHouse, Redis or Kafka. So a pull request that changes only vendors
-    # runs this job, and Backend CI does not start (its `backend` filter excludes that
+    # runs these jobs, and Backend CI does not start (its `backend` filter excludes that
     # directory). code-quality and mypy already run ruff, ty and mypy on the vendors.
+    #
+    # Two jobs, not one. The boundary check reads the whole tree and shares nothing with the
+    # vendor pytest suites, and a serial job adds the two up: measured over 9 pull-request
+    # runs, the boundary check is 80 s and the suites 104 s of a 206 s job. On two runners
+    # both halves run at once, so the job stops ending the pull-request lane ~80 s late.
+    # Overlapping them as steps in one job does not work: this runner has 2 vCPUs and a
+    # `parallel:` block of CPU-bound steps regresses on it (see "Run the python static
+    # checks in a `parallel:` block" in docs/internal/ci-things-already-tried.md).
+    #
+    # Hoglint replaced tach and import-linter, so this job carries the boundary check alone:
+    # the two steps those tools used are gone from here with them.
+    warehouse-boundaries:
+        needs: changes
+        # Same condition as the suites: a vendor-only diff is the one that needs this, and a
+        # master push already ran it in the merge queue.
+        if: needs.changes.outputs.warehouse_sources == 'true' && github.event_name != 'push'
+        name: Warehouse source boundaries
+        # A pull request that changes only vendors runs this in place of Backend CI, so it takes
+        # the fork fallback the suites job takes: a forked pull request cannot reach Depot.
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
+        timeout-minutes: 15
+        steps:
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+              with:
+                  # hoglint compares the pull request against its first parent, the base.
+                  fetch-depth: 2
+                  persist-credentials: false
+
+            - name: Set up Python
+              uses: ./.github/actions/setup-python-cached
+              with:
+                  python-version: 3.14.10
+
+            - name: Install uv
+              id: setup-uv
+              uses: ./.github/actions/setup-uv
+
+            - name: Install SAML dependencies
+              if: steps.setup-uv.outputs.cache-hit != 'true'
+              run: sudo rm -f /etc/apt/sources.list.d/*twingate* && sudo apt-get update && sudo apt-get install -y libxml2-dev libxmlsec1-dev libxmlsec1-openssl
+
+            - name: Install Python dependencies
+              run: UV_PROJECT_ENVIRONMENT=$pythonLocation uv sync --frozen --dev
+
+            # A vendor-only diff does not start Backend CI, so the boundary check runs here too. The
+            # vendor rules read every import, tests included, and fail a vendor that imports a sibling
+            # vendor or anything but the SDK. A finding on a line the pull request adds or edits
+            # becomes a warning annotation, an advisory row on such a line becomes a notice, and the
+            # step summary lists the rest. Hoglint's exit decides the step.
+            #
+            # Hoglint keeps a fact per file in a SQLite database and extracts again every file it
+            # has no fact for. `hoglint compare` reads the base tree and the head tree, so a cold
+            # run extracts both; that extraction is most of this step. Backend CI's repo-checks
+            # already installs the database master publishes and reads facts instead. This job ran
+            # the same command cold. A pull request only: the merge queue and the scheduled run
+            # stay cold. The artifact is untrusted, so `hoglint_fact_cache.py` checks every member
+            # and each database before Hoglint's root sees it, and any failure starts cold.
+            - name: Install the Hoglint fact database
+              id: hoglint-facts
+              if: github.event_name == 'pull_request' && !startsWith(github.head_ref, 'trunk-merge/')
+              timeout-minutes: 4
+              continue-on-error: true
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  python .github/scripts/hoglint_fact_cache.py download "$RUNNER_TEMP/hoglint-facts.zip"
+                  python .github/scripts/hoglint_fact_cache.py install "$RUNNER_TEMP/hoglint-facts.zip" "$RUNNER_TEMP/hoglint-facts"
+
+            - name: Check boundaries (hoglint)
+              run: |
+                  output="$RUNNER_TEMP/hoglint.json"
+                  errors="$RUNNER_TEMP/hoglint-stderr.txt"
+                  status=0
+                  if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+                      timeout --kill-after=10s 5m hoglint compare --base HEAD^1 --json > "$output" 2> "$errors" || status=$?
+                      python .github/scripts/hoglint_ci_report.py "$output" --stderr "$errors" --status "$status" --base HEAD^1 || true
+                  else
+                      timeout --kill-after=10s 5m hoglint check --json > "$output" 2> "$errors" || status=$?
+                      python .github/scripts/hoglint_ci_report.py "$output" --stderr "$errors" --status "$status" || true
+                  fi
+                  exit "$status"
+
+    # The vendor suites. Their selection below narrows a vendor-only diff to the changed
+    # vendors, so this job is the one that knows which vendors the pull request touches.
     warehouse-sources:
         needs: changes
         # Skipped on master push: the merge queue already ran this for every landed commit,
@@ -902,44 +986,6 @@ jobs:
                   else
                       git diff --name-only HEAD^1 HEAD | python tools/warehouse_sources_vendor_selection.py
                   fi | tee -a "$GITHUB_OUTPUT"
-
-            # A vendor-only diff does not start Backend CI, so the boundary check runs here too. The
-            # vendor rules read every import, tests included, and fail a vendor that imports a sibling
-            # vendor or anything but the SDK. A finding on a line the pull request adds or edits
-            # becomes a warning annotation, an advisory row on such a line becomes a notice, and the
-            # step summary lists the rest. Hoglint's exit decides the step.
-            #
-            # Hoglint keeps a fact per file in a SQLite database and extracts again every file it
-            # has no fact for. `hoglint compare` reads the base tree and the head tree, so a cold
-            # run extracts both; that extraction is most of this step. Backend CI's repo-checks
-            # already installs the database master publishes and reads facts instead. This job ran
-            # the same command cold. A pull request only: the merge queue and the scheduled run
-            # stay cold. The artifact is untrusted, so `hoglint_fact_cache.py` checks every member
-            # and each database before Hoglint's root sees it, and any failure starts cold.
-            - name: Install the Hoglint fact database
-              id: hoglint-facts
-              if: github.event_name == 'pull_request' && !startsWith(github.head_ref, 'trunk-merge/')
-              timeout-minutes: 4
-              continue-on-error: true
-              env:
-                  GH_TOKEN: ${{ github.token }}
-              run: |
-                  python .github/scripts/hoglint_fact_cache.py download "$RUNNER_TEMP/hoglint-facts.zip"
-                  python .github/scripts/hoglint_fact_cache.py install "$RUNNER_TEMP/hoglint-facts.zip" "$RUNNER_TEMP/hoglint-facts"
-
-            - name: Check boundaries (hoglint)
-              run: |
-                  output="$RUNNER_TEMP/hoglint.json"
-                  errors="$RUNNER_TEMP/hoglint-stderr.txt"
-                  status=0
-                  if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
-                      timeout --kill-after=10s 5m hoglint compare --base HEAD^1 --json > "$output" 2> "$errors" || status=$?
-                      python .github/scripts/hoglint_ci_report.py "$output" --stderr "$errors" --status "$status" --base HEAD^1 || true
-                  else
-                      timeout --kill-after=10s 5m hoglint check --json > "$output" 2> "$errors" || status=$?
-                      python .github/scripts/hoglint_ci_report.py "$output" --stderr "$errors" --status "$status" || true
-                  fi
-                  exit "$status"
 
             # The Django matrix runs every repo invariant, but it does not start for a vendor-only
             # diff. So this job runs the ones that walk the vendor tree. The full run takes all
@@ -1036,7 +1082,7 @@ jobs:
     # The code-quality job skips when no Python changes, but this job always
     # runs and reports success, allowing PRs to merge.
     python_tests:
-        needs: [changes, code-quality, mypy, api-ratchet, warehouse-sources]
+        needs: [changes, code-quality, mypy, api-ratchet, warehouse-sources, warehouse-boundaries]
         name: Python code quality checks
         runs-on: ${{ (github.repository_owner == 'PostHog' && github.repository != 'PostHog/posthog') && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 5
@@ -1061,6 +1107,12 @@ jobs:
                   # has its own filter, and a vendor change with no Python file still runs it.
                   if [[ "${{ needs.warehouse-sources.result }}" != "success" && "${{ needs.warehouse-sources.result }}" != "skipped" ]]; then
                     echo "Warehouse sources checks and tests did not succeed (result: ${{ needs.warehouse-sources.result }})."
+                    exit 1
+                  fi
+
+                  # Same vendor filter as the suites above, so it skips and runs with them.
+                  if [[ "${{ needs.warehouse-boundaries.result }}" != "success" && "${{ needs.warehouse-boundaries.result }}" != "skipped" ]]; then
+                    echo "Warehouse source boundaries did not succeed (result: ${{ needs.warehouse-boundaries.result }})."
                     exit 1
                   fi
 
