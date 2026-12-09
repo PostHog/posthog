@@ -30,6 +30,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql.predicates import (
     ColumnTypeCategory,
+    PartitionedRowFilters,
     RowFilter,
     RowFilterColumn,
     RowFilterValidationError,
@@ -37,6 +38,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql
     classify_column_type,
     is_multi_value_operator,
     normalize_operator,
+    partition_row_filters,
     render_named_conditions,
     render_positional_conditions,
     validate_and_coerce_row_filters,
@@ -77,6 +79,7 @@ __all__ = [
     "IncrementalFieldFilter",
     "InvalidIdentifierError",
     "ParamStyle",
+    "PartitionedRowFilters",
     "RowFilter",
     "RowFilterColumn",
     "RowFilterValidationError",
@@ -99,6 +102,7 @@ __all__ = [
     "initial_value_for_incremental_type",
     "is_multi_value_operator",
     "normalize_operator",
+    "partition_row_filters",
     "project_arrow_columns",
     "prune_enabled_columns",
     "render_named_conditions",

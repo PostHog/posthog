@@ -76,6 +76,10 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.res
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.resumable import ResumableSourceManager
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.safe_point import shutdown_signal
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql.predicates import (
+    ColumnTypeCategory,
+    ValidatedRowFilter,
+)
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.typings import (
     OutputLane,
     ReplaceScope,
@@ -3712,3 +3716,301 @@ class TestSourcePreemption:
         staged, resume_value = events[0][1], events[-1][1]
         next_attempt = [row["n"] for row in rows if row["n"] > resume_value]
         assert sorted(set(staged) | set(next_attempt)) == [row["n"] for row in rows]
+
+
+class TestPipelineRowFilters:
+    @pytest.mark.asyncio
+    async def test_filters_before_column_projection_and_masking_and_bills_kept_rows(self) -> None:
+        pipeline = _make_pipeline()
+        pipeline._uses_delta_write_column_selection = True
+        pipeline._observes_schema_columns = True
+        pipeline._resource = SourceResponse(name="orders", items=lambda: [], primary_keys=["id"])
+        cast(MagicMock, pipeline._schema).configure_mock(
+            incremental_field=None,
+            should_use_incremental_field=False,
+            enabled_columns=["id", "email"],
+            masked_columns=["email"],
+            team_id=1,
+            partitioning_keys_override=None,
+            partitioning_keys=None,
+        )
+        pipeline._pipeline_row_filters = (
+            ValidatedRowFilter(column="status", operator="=", value="paid", category=ColumnTypeCategory.STRING),
+        )
+        pipeline._last_incremental_field_value = None
+        pipeline._earliest_incremental_field_value = None
+
+        table = pa.table(
+            {
+                "id": [1, 2, 3],
+                "status": ["paid", "draft", "paid"],
+                "email": ["alice@example.com", "alice@example.com", "bob@example.com"],
+            }
+        )
+        stage_batch = AsyncMock(side_effect=lambda t, _idx, _rc: t.num_rows)
+        track_rows = AsyncMock()
+        with (
+            patch.object(pipeline, "_stage_batch", stage_batch),
+            patch.object(pipeline, "_advance_handoff_checkpoint", AsyncMock()),
+            patch(
+                f"{_PIPELINE}.update_incremental_field_values",
+                AsyncMock(return_value=MagicMock(last_value=None, earliest_value=None)),
+            ),
+            patch(f"{_PIPELINE}.update_row_tracking_after_batch", track_rows),
+        ):
+            staged_rows = await pipeline._process_batch(pa_table=table, batch_index=0, row_count=3)
+
+        assert staged_rows == 2
+        staged_table, batch_index, cumulative_rows = stage_batch.call_args.args
+        assert batch_index == 0
+        assert cumulative_rows == 2
+        assert staged_table["id"].to_pylist() == [1, 3]
+        assert "status" not in staged_table.column_names
+        assert staged_table["email"].to_pylist() == [
+            mask_value(1, "alice@example.com"),
+            mask_value(1, "bob@example.com"),
+        ]
+        assert "status" in pipeline._observed_columns
+        assert track_rows.call_args.args[3] == 2
+
+    @pytest.mark.asyncio
+    async def test_filtered_to_empty_batch_advances_watermark_and_skips_staging(self) -> None:
+        pipeline = _make_pipeline()
+        pipeline._observes_schema_columns = True
+        pipeline._resource = SourceResponse(name="orders", items=lambda: [], primary_keys=["id"], sort_mode="asc")
+        cast(MagicMock, pipeline._schema).configure_mock(
+            incremental_field="updated_at",
+            incremental_field_type=IncrementalFieldType.Integer,
+            should_use_incremental_field=True,
+            enabled_columns=None,
+            masked_columns=None,
+            sync_type_config={"incremental_field": "updated_at"},
+        )
+        pipeline._pipeline_row_filters = (
+            ValidatedRowFilter(column="status", operator="=", value="paid", category=ColumnTypeCategory.STRING),
+        )
+        pipeline._handoff_checkpoint = IncrementalHandoffCheckpoint()
+        pipeline._batch_range_reader = IncrementalBatchRangeReader(pipeline._schema)
+        pipeline._pg_producer = MagicMock(has_held_batch=False)
+        pipeline._last_incremental_field_value = None
+        pipeline._earliest_incremental_field_value = None
+
+        table = pa.table({"id": [1, 2], "updated_at": [100, 200], "status": ["draft", "void"]})
+        stage_batch = AsyncMock()
+        track_rows = AsyncMock()
+        stage_handoff = AsyncMock()
+
+        with (
+            patch.object(pipeline, "_stage_batch", stage_batch),
+            patch.object(pipeline, "_stage_handoff_resume_value", stage_handoff),
+            patch(
+                f"{_PIPELINE}.update_incremental_field_values",
+                AsyncMock(return_value=MagicMock(last_value=200, earliest_value=None)),
+            ) as update_inc,
+            patch(f"{_PIPELINE}.update_row_tracking_after_batch", track_rows),
+        ):
+            staged_rows = await pipeline._process_batch(pa_table=table, batch_index=0, row_count=2)
+
+        assert staged_rows == 0
+        stage_batch.assert_not_awaited()
+        track_rows.assert_not_awaited()
+        cast(AsyncMock, pipeline._sinks.stage_chunk).assert_not_awaited()
+        assert update_inc.call_args.args[1]["updated_at"].to_pylist() == [100, 200]
+        assert pipeline._last_incremental_field_value == 200
+        assert pipeline._incremental_last_value_advanced is True
+        assert pipeline._handoff_checkpoint.resume_value == 100
+        stage_handoff.assert_awaited_once()
+        assert set(pipeline._observed_columns) == {"id", "updated_at", "status"}
+
+    @pytest.mark.asyncio
+    async def test_finalize_zero_batches_persists_moved_watermark_directly(self) -> None:
+        pipeline = _make_pipeline()
+        pipeline._batch_results = []
+        pipeline._continues_incremental_handoff = False
+        pipeline._last_incremental_field_value = 250
+        pipeline._earliest_incremental_field_value = 100
+        pipeline._incremental_last_value_advanced = True
+        pipeline._incremental_earliest_value_advanced = True
+        pipeline._observed_columns = {"id": {"name": "id", "data_type": "int64", "is_nullable": False}}
+        advance_watermarks = MagicMock(return_value=True)
+        cast(MagicMock, pipeline._schema).incremental_field = "id"
+        cast(MagicMock, pipeline._schema).advance_incremental_field_values = advance_watermarks
+
+        with (
+            patch.object(pipeline, "_stamp_full_run", AsyncMock()) as stamp_full_run,
+            patch(f"{_PIPELINE}.commit_source_cursor", AsyncMock()) as commit_cursor,
+            patch(f"{_PIPELINE}.update_sync_type_config_keys") as update_config,
+        ):
+            await pipeline._finalize(row_count=0)
+
+        stamp_full_run.assert_awaited_once()
+        commit_cursor.assert_awaited_once()
+        assert commit_cursor.call_args.kwargs["staging_run_uuid"] is None
+        update_config.assert_called_once()
+        advance_watermarks.assert_called_once_with(last_value=250, earliest_value=100, expected_incremental_field="id")
+
+    @pytest.mark.asyncio
+    async def test_all_null_later_batch_preserves_previously_observed_column_type(self) -> None:
+        from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.arrow_utils import (
+            merge_observed_columns_into_schema_metadata,
+        )
+
+        pipeline = _make_pipeline()
+        pipeline._observes_schema_columns = True
+        pipeline._uses_delta_write_column_selection = False
+        pipeline._resource = SourceResponse(name="orders", items=lambda: [], primary_keys=["id"])
+        cast(MagicMock, pipeline._schema).configure_mock(
+            incremental_field=None,
+            should_use_incremental_field=False,
+            enabled_columns=None,
+            masked_columns=None,
+        )
+        pipeline._pipeline_row_filters = (
+            ValidatedRowFilter(column="status", operator="=", value="paid", category=ColumnTypeCategory.STRING),
+        )
+        pipeline._last_incremental_field_value = None
+        pipeline._earliest_incremental_field_value = None
+
+        first_batch = pa.table({"id": [1], "status": pa.array(["draft"], type=pa.string())})
+        all_null_batch = pa.table({"id": [2], "status": pa.array([None], type=pa.null())})
+
+        with patch(
+            f"{_PIPELINE}.update_incremental_field_values",
+            AsyncMock(return_value=MagicMock(last_value=None, earliest_value=None)),
+        ):
+            await pipeline._process_batch(pa_table=first_batch, batch_index=0, row_count=1)
+            await pipeline._process_batch(pa_table=all_null_batch, batch_index=0, row_count=1)
+
+        assert pipeline._observed_columns["status"]["data_type"] == "string"
+        assert pipeline._observed_columns["status"]["is_nullable"] is True
+
+        config: dict[str, Any] = {
+            "schema_metadata": {"columns": [{"name": "status", "data_type": "string", "is_nullable": False}]}
+        }
+        merge_observed_columns_into_schema_metadata(
+            config, [{"name": "status", "data_type": "null", "is_nullable": True}]
+        )
+        assert config["schema_metadata"]["columns"] == [{"name": "status", "data_type": "string", "is_nullable": True}]
+
+    @pytest.mark.asyncio
+    async def test_finalize_zero_batches_deletes_consumed_webhook_files(self) -> None:
+        pipeline = _make_pipeline()
+        pipeline._batch_results = []
+        pipeline._continues_incremental_handoff = False
+        pipeline._attempt = 2
+        cast(MagicMock, pipeline._schema).is_webhook = True
+
+        with (
+            patch.object(pipeline, "_stamp_full_run", AsyncMock()),
+            patch(f"{_PIPELINE}.commit_source_cursor", AsyncMock()),
+            patch(f"{_PIPELINE}.delete_consumed_webhook_files", AsyncMock(return_value=3)) as delete_files,
+        ):
+            await pipeline._finalize(row_count=0)
+
+        delete_files.assert_awaited_once_with(pipeline._job.team_id, str(pipeline._schema.id), str(pipeline._job.id), 2)
+
+    @pytest.mark.asyncio
+    async def test_batchless_handoff_records_empty_owner_and_finalizes_without_queue_row(self) -> None:
+        pipeline = _make_pipeline()
+        pipeline._handoff_checkpoint = IncrementalHandoffCheckpoint()
+        cast(IncrementalHandoffCheckpoint, pipeline._handoff_checkpoint)._resume_value = 100
+        pipeline._queued_own_batch = False
+        pipeline._resumed_incremental_run_uuid = None
+        stage_mock = MagicMock()
+        cast(MagicMock, pipeline._schema).stage_handoff_resume_value = stage_mock
+
+        await pipeline._stage_handoff_resume_value()
+
+        assert stage_mock.call_args.args == (pipeline._s3_batch_writer.get_run_uuid(), 100, "")
+
+        # A continuation of that batchless attempt receives owner="", value=100; if it also
+        # keeps 0 rows, `_finalize` must commit the watermark directly without touching the queue.
+        continuation = _make_pipeline()
+        continuation._batch_results = []
+        continuation._continues_incremental_handoff = True
+        continuation._is_batchless_handoff = True
+        continuation._resumed_incremental_run_uuid = ""
+        continuation._resumed_incremental_value = 100
+        continuation._incremental_last_value_advanced = False
+        advance_watermarks = MagicMock(return_value=True)
+        cast(MagicMock, continuation._schema).incremental_field = "id"
+        cast(MagicMock, continuation._schema).advance_incremental_field_values = advance_watermarks
+
+        with (
+            patch.object(continuation, "_stamp_full_run", AsyncMock()) as stamp_full_run,
+            patch(f"{_PIPELINE}.commit_source_cursor", AsyncMock()),
+        ):
+            await continuation._finalize(row_count=0)
+
+        cast(MagicMock, continuation._pg_producer.send_final_batch_for_resumed_run).assert_not_called()
+        assert continuation._sent_resumed_run_finalization is False
+        stamp_full_run.assert_awaited_once()
+        advance_watermarks.assert_called_once_with(last_value=100, earliest_value=None, expected_incremental_field="id")
+
+    @pytest.mark.asyncio
+    async def test_process_batch_rejects_row_filter_on_colliding_normalized_columns(self) -> None:
+        pipeline = _make_pipeline()
+        cast(MagicMock, pipeline._schema).should_use_incremental_field = False
+        cast(MagicMock, pipeline._resource).preserve_column_names = False
+        pipeline._pipeline_row_filters = (
+            ValidatedRowFilter(column="is_public", operator="=", value=True, category=ColumnTypeCategory.BOOLEAN),
+        )
+        colliding_batch = pa.table({"id": [1, 2], "isPublic": [False, False], "is_public": [True, True]})
+
+        with patch.object(pipeline, "_stage_batch", AsyncMock()) as stage_batch:
+            with pytest.raises(NonRetryableException, match="is_public"):
+                await pipeline._process_batch(pa_table=colliding_batch, batch_index=0, row_count=2)
+
+        stage_batch.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_pipeline_row_filters_omit_excluded_cursor_value_from_sync_logs(self) -> None:
+        pipeline = _make_pipeline()
+        cast(MagicMock, pipeline._schema).should_use_incremental_field = True
+        cast(MagicMock, pipeline._schema).incremental_field = "id"
+        cast(MagicMock, pipeline._schema).incremental_field_type = IncrementalFieldType.Integer
+        cast(MagicMock, pipeline._schema).sync_type_config = {
+            "incremental_field": "id",
+            "incremental_field_type": IncrementalFieldType.Integer,
+        }
+        cast(MagicMock, pipeline._resource).preserve_column_names = False
+        cast(MagicMock, pipeline._resource).sort_mode = "asc"
+        pipeline._pipeline_row_filters = (
+            ValidatedRowFilter(column="status", operator="=", value="public", category=ColumnTypeCategory.STRING),
+        )
+        pipeline._last_incremental_field_value = None
+        pipeline._earliest_incremental_field_value = None
+
+        secret_cursor = 987654321
+        excluded_batch = pa.table({"id": [secret_cursor], "status": ["private"]})
+
+        with patch(
+            "products.warehouse_sources.backend.temporal.data_imports.pipelines.common.extract.database_sync_to_async_pool",
+            side_effect=lambda fn: AsyncMock(side_effect=fn),
+        ):
+            kept = await pipeline._process_batch(pa_table=excluded_batch, batch_index=0, row_count=1)
+
+        assert kept == 0
+        assert pipeline._last_incremental_field_value == secret_cursor
+        debug_messages = [str(call.args[0]) for call in cast(AsyncMock, pipeline._logger.adebug).call_args_list]
+        assert any("Updating incremental_field_last_value" in msg for msg in debug_messages)
+        assert all(str(secret_cursor) not in msg for msg in debug_messages)
+
+    @pytest.mark.asyncio
+    async def test_process_batch_rejects_row_filter_on_masked_column(self) -> None:
+        pipeline = _make_pipeline()
+        cast(MagicMock, pipeline._schema).should_use_incremental_field = False
+        cast(MagicMock, pipeline._schema).masked_columns = ["Email"]
+        cast(MagicMock, pipeline._resource).preserve_column_names = False
+        pipeline._pipeline_row_filters = (
+            ValidatedRowFilter(
+                column="email", operator="=", value="alice@example.com", category=ColumnTypeCategory.STRING
+            ),
+        )
+        batch = pa.table({"id": [1], "email": ["alice@example.com"]})
+
+        with patch.object(pipeline, "_stage_batch", AsyncMock()) as stage_batch:
+            with pytest.raises(NonRetryableException, match="Cannot filter on masked columns"):
+                await pipeline._process_batch(pa_table=batch, batch_index=0, row_count=1)
+
+        stage_batch.assert_not_awaited()

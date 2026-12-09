@@ -63,9 +63,15 @@ export function SchemaScene({ sourceId, schemaId }: SchemaSceneProps): JSX.Eleme
 }
 
 function SchemaSceneContent({ sourceId, schemaId }: SchemaSceneProps): JSX.Element {
-    const { currentTab, currentSection, schema, source, schemaDataLoading, supportsColumnSelection } = useValues(
-        schemaSceneLogic({ sourceId, schemaId })
-    )
+    const {
+        currentTab,
+        currentSection,
+        schema,
+        source,
+        schemaDataLoading,
+        supportsColumnSelection,
+        supportsRowFilters,
+    } = useValues(schemaSceneLogic({ sourceId, schemaId }))
     const { setCurrentTab, setCurrentSection } = useActions(schemaSceneLogic({ sourceId, schemaId }))
     const { featureFlags } = useValues(featureFlagLogic)
 
@@ -74,7 +80,9 @@ function SchemaSceneContent({ sourceId, schemaId }: SchemaSceneProps): JSX.Eleme
     const showMetrics = shouldShowManagedSourceMetricsTab(source, !!featureFlags[FEATURE_FLAGS.DWH_SOURCE_METRICS])
     // The warehouse table only exists once the schema has synced, and checks hang off that table.
     const showDataQuality = !!schema?.table?.id
-    const showColumnsSection = supportsColumnSelection
+    const showRowFiltersSection =
+        supportsRowFilters && source?.access_method !== 'direct' && schema?.sync_type !== 'cdc'
+    const showColumnsSection = supportsColumnSelection || showRowFiltersSection
     // Same gate as the source's Destinations tab. Without it a table offers a destination set that
     // the sync ignores, because a run only snapshots destinations when the flag is on.
     const showDestinations = !!featureFlags[FEATURE_FLAGS.WAREHOUSE_MULTI_DESTINATION]
@@ -110,10 +118,10 @@ function SchemaSceneContent({ sourceId, schemaId }: SchemaSceneProps): JSX.Eleme
     }, [schema, showDataQuality, currentTab, setCurrentTab])
 
     useEffect(() => {
-        if (!showColumnsSection && currentSection === 'columns') {
+        if (source && !showColumnsSection && currentSection === 'columns') {
             setCurrentSection('details')
         }
-    }, [showColumnsSection, currentSection, setCurrentSection])
+    }, [source, showColumnsSection, currentSection, setCurrentSection])
 
     useEffect(() => {
         if (isFileUpload && FILE_UPLOAD_HIDDEN_SECTIONS.includes(currentSection)) {

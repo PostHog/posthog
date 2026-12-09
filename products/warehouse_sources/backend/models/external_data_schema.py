@@ -1238,7 +1238,8 @@ class ExternalDataSchema(  # nosemgrep: semgrep.rules.security.prefer-uuid7-djan
 
         `owner_run_uuid` is the run whose queue rows the value describes, for finalizing a later
         zero-batch continuation. It defaults to `run_uuid`, the common case of an attempt that just
-        queued the batch the value describes.
+        queued the batch the value describes. An empty string (`""`) marks a batchless checkpoint
+        from an attempt that filtered out every row before queuing any batch.
         """
         self._stage_cursor_values(
             run_uuid,
@@ -1366,6 +1367,44 @@ class ExternalDataSchema(  # nosemgrep: semgrep.rules.security.prefer-uuid7-djan
     def serialize_incremental_value(self, value: Any) -> Any:
         """Encode a cursor value the way the staged and the promoted watermark values store it."""
         return self._serialize_incremental_value(value)
+
+    def advance_incremental_field_values(
+        self,
+        *,
+        last_value: Any = None,
+        earliest_value: Any = None,
+        expected_incremental_field: str | None = None,
+    ) -> bool:
+        """Atomically merge watermark keys under the schema row lock unless a reset is pending."""
+        last_json = self._serialize_incremental_value(last_value) if last_value is not None else None
+        earliest_json = self._serialize_incremental_value(earliest_value) if earliest_value is not None else None
+        if last_json is None and earliest_json is None:
+            return False
+
+        advanced = False
+
+        def mutate(config: dict[str, Any]) -> None:
+            nonlocal advanced
+            if config.get("reset_pipeline") is True:
+                return
+            if expected_incremental_field is not None and config.get("incremental_field") != expected_incremental_field:
+                return
+            field_type = config.get("incremental_field_type")
+            watermark_without_earliest = (
+                config.get("incremental_field_last_value") is not None
+                and config.get("incremental_field_earliest_value") is None
+            )
+            if last_json is not None:
+                _advance_promoted_cursor(config, "incremental_field_last_value", last_json, "last", field_type)
+                advanced = True
+            if earliest_json is not None and not watermark_without_earliest:
+                _advance_promoted_cursor(
+                    config, "incremental_field_earliest_value", earliest_json, "earliest", field_type
+                )
+                advanced = True
+
+        self.sync_type_config = update_sync_type_config_keys(self.id, self.team_id, mutate=mutate)
+        return advanced
 
     def _serialize_incremental_value(self, value: Any) -> Any:
         incremental_field_type = self.sync_type_config.get("incremental_field_type")
@@ -1716,7 +1755,8 @@ def staged_handoff_resume_point(config: dict[str, Any], workflow_run_id: str | N
     staged the entry: an attempt that only inherited the value, without queuing a batch of its own
     yet, stages it under its own `run_uuid` for parking purposes but records the earlier run as the
     owner. A caller that finalizes a zero-batch continuation needs the owner, since that is the run
-    whose queue rows still need the final marker.
+    whose queue rows still need the final marker. When the checkpoint came from a batchless attempt
+    that filtered every row before queuing any batch, the returned owner is `""`.
     """
     if not workflow_run_id:
         return None
@@ -1727,7 +1767,8 @@ def staged_handoff_resume_point(config: dict[str, Any], workflow_run_id: str | N
             newest, newest_attempt = staged, attempt
     if newest is None:
         return None
-    owner_run_uuid = newest.get(STAGED_RESUME_OWNER_KEY) or newest["run_uuid"]
+    raw_owner = newest.get(STAGED_RESUME_OWNER_KEY)
+    owner_run_uuid = "" if raw_owner == "" else (raw_owner or newest["run_uuid"])
     return owner_run_uuid, newest.get(STAGED_RESUME_VALUE_KEY)
 
 

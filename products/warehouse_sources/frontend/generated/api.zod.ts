@@ -323,7 +323,7 @@ export const ExternalDataSchemasUpdateBody = /* @__PURE__ */ zod
             )
             .nullish()
             .describe(
-                "Predicates ANDed onto the source query so only matching rows sync. Each is `{column, operator, value}`; `null`\/empty (default) syncs all rows. The operator must be one of `> >= < <= = != IN \"NOT IN\"` and the value must match the column's type (for `IN`\/`NOT IN`, a comma-separated list like `1, 2, 3` or `'a','b'`). Applied on the next sync — not retroactive to already-synced rows."
+                "Predicates ANDed together so only matching rows sync. Each is `{column, operator, value}`; `null`\/empty (default) syncs all rows. The operator must be one of `> >= < <= = != IN \"NOT IN\"` and the value must match the column's type (for `IN`\/`NOT IN`, a comma-separated list like `1, 2, 3` or `'a','b'`). Matching source-supported filters push down to the source query or API; other filters run in the sync pipeline after extraction. Applied on the next sync, not retroactive to already-synced rows."
             ),
         drop_history_table: zod
             .boolean()
@@ -464,7 +464,7 @@ export const ExternalDataSchemasPartialUpdateBody = /* @__PURE__ */ zod
             )
             .nullish()
             .describe(
-                "Predicates ANDed onto the source query so only matching rows sync. Each is `{column, operator, value}`; `null`\/empty (default) syncs all rows. The operator must be one of `> >= < <= = != IN \"NOT IN\"` and the value must match the column's type (for `IN`\/`NOT IN`, a comma-separated list like `1, 2, 3` or `'a','b'`). Applied on the next sync — not retroactive to already-synced rows."
+                "Predicates ANDed together so only matching rows sync. Each is `{column, operator, value}`; `null`\/empty (default) syncs all rows. The operator must be one of `> >= < <= = != IN \"NOT IN\"` and the value must match the column's type (for `IN`\/`NOT IN`, a comma-separated list like `1, 2, 3` or `'a','b'`). Matching source-supported filters push down to the source query or API; other filters run in the sync pipeline after extraction. Applied on the next sync, not retroactive to already-synced rows."
             ),
         drop_history_table: zod
             .boolean()

@@ -28,6 +28,8 @@ def source_capabilities(source_type: ExternalDataSourceType) -> SourceCapabiliti
         unreleased=bool(config.unreleasedSource),
         # Apply can only exclude columns that discovery lists, and only these sources list them.
         supports_column_selection=source.supports_column_selection and not source.has_managed_hogql_schema,
+        # Migrations attach filters at source creation before the first sync, so only sources that
+        # push filters down (SQL discovery or declared pushdown columns) can accept them then.
         supports_row_filters=source.supports_row_filters,
         fixed_columns=source.has_managed_hogql_schema,
         row_filter_columns=row_filter_columns,
