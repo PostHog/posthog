@@ -13463,7 +13463,7 @@ Re-audited 2026-11-19 against: <https://raw.githubusercontent.com/shipstation/mc
 
 Note (2026-11-19): Parsed the v2 OpenAPI spec and diffed all GET collection routes against the v2 tables. Excluded webhooks, rates, downloads, single-record gets, batch errors and carrier options (small static lists). Inventory endpoints use limit paging.
 
-Built 2026-12-09: all four tables use full refresh. `products` uses `page` and `page_size` paging. For the inventory lists, the GitHub spec above names only `limit`, but the official reference (<https://docs.shipstation.com/openapi/inventory>) names `page_size`. Neither names a `page` param, so the inventory tables send `page_size` and follow `links.next.href`. The inventory table requests `group_by=location` and uses the key (`sku`, `inventory_location_id`).
+Built 2026-12-09: all four tables use full refresh. `products` uses `page` and `page_size` paging. For the inventory lists, the GitHub spec above names only `limit`, but the official reference (<https://docs.shipstation.com/apis/openapi/inventory>) names `page_size`. Neither names a `page` param, so the inventory tables send `page_size` and follow `links.next.href`. The inventory table requests `group_by=location` and uses the key (`sku`, `inventory_location_id`).
 
 ## ShopWired — **thin**
 

@@ -112,7 +112,8 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
     },
     "products": {
         "description": "A product in the ShipStation catalog, used on order line items.",
-        "docs_url": "https://www.shipstation.com/docs/api/products/list/",
+        # New connections use v2, so the public catalog links the v2 reference.
+        "docs_url": "https://docs.shipstation.com/apis/openapi/products/listproducts",
         "columns": {
             "productId": "Unique identifier for the product.",
             "sku": "Stock keeping unit identifying the product.",
@@ -131,7 +132,7 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
     },
     "inventory": {
         "description": "Stock levels of a SKU at one inventory location (API v2).",
-        "docs_url": "https://docs.shipstation.com/openapi/inventory/getinventorylevels",
+        "docs_url": "https://docs.shipstation.com/apis/openapi/inventory/getinventorylevels",
         "columns": {
             "sku": "Stock keeping unit of the inventory.",
             "on_hand": "Quantity of the SKU on hand at the location.",
@@ -144,7 +145,7 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
     },
     "inventory_warehouses": {
         "description": "A warehouse that holds inventory (API v2). It is separate from the ship-from warehouses.",
-        "docs_url": "https://docs.shipstation.com/openapi/inventory/getinventorywarehouses",
+        "docs_url": "https://docs.shipstation.com/apis/openapi/inventory/getinventorywarehouses",
         "columns": {
             "inventory_warehouse_id": "Unique identifier for the inventory warehouse.",
             "name": "Name of the inventory warehouse.",
@@ -154,7 +155,7 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
     },
     "inventory_locations": {
         "description": "A bin or shelf location inside an inventory warehouse (API v2).",
-        "docs_url": "https://docs.shipstation.com/openapi/inventory/listinventorylocations",
+        "docs_url": "https://docs.shipstation.com/apis/openapi/inventory/listinventorylocations",
         "columns": {
             "inventory_location_id": "Unique identifier for the inventory location.",
             "name": "Name of the inventory location.",
