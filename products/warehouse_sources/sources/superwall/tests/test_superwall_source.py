@@ -16,6 +16,7 @@ from products.warehouse_sources.sources.superwall.source import SuperwallSource
         (403, "products", False, "products:read"),
         (404, "webhook_events", False, "project and application IDs"),
         (403, "entitlement_grants", False, "entitlements:read"),
+        (403, "chart_annotations", False, "charts:read"),
     ],
 )
 def test_credentials_distinguish_invalid_key_from_missing_scope(
@@ -40,6 +41,7 @@ def test_credentials_distinguish_invalid_key_from_missing_scope(
         "products": "/v2/products",
         "webhook_events": "/v2/projects/project_test/events",
         "entitlement_grants": "/v2/entitlements",
+        "chart_annotations": "/v2/applications/application_test/chart_annotations",
     }.get(schema_name or "", "/v2/projects")
     if schema_name == "products":
         assert request.param("project_id") == "project_test"

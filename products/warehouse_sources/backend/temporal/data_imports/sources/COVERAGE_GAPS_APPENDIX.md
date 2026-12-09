@@ -14514,11 +14514,11 @@ Diffed against: <https://api.superwall.com/openapi.json>
 - [x] `Projects (GET /v2/projects)` — the project list, the parent that products, entitlements and events are scoped to and that our other tables carry IDs for (high) → `projects` (full refresh, every project in the organization)
 - [ ] `Users (POST /v2/users/query)` — list-style query of app users, to join to events and subscriptions (high) — skipped 2026-11-27: the query takes no cursor, offset or limit and returns one capped page with dynamic attribute columns, so it cannot list every user
 - [x] `Entitlement grants (GET /v2/entitlements/{id}/grants)` — which users hold each entitlement we already sync; fan-out per entitlement (medium) → `entitlement_grants` (full refresh, fan-out over `entitlements`, includes expired and revoked grants)
-- [ ] `Store products (GET /v2/products/store-products)` — App Store and Play products behind the products table, with store product IDs (medium)
-- [ ] `Store product prices (GET /v2/products/store-product-prices)` — price points per store product (medium)
+- [ ] `Store products (GET /v2/products/store-products)` — App Store and Play products behind the products table, with store product IDs (medium) Skipped: a live proxy of the connected Stripe or Google Play catalog for product import, with no App Store; each call needs a store and environment choice the source does not have.
+- [ ] `Store product prices (GET /v2/products/store-product-prices)` — price points per store product (medium) Skipped: the same live Stripe or Google Play proxy as store products, fanned out per provider product ID.
 - [x] `Audit logs (GET /v2/audit-logs)` — change history of paywalls, campaigns and settings (medium) → `audit_logs` (incremental on `timestamp` via `start_time`, mutations only, organization from the configured project)
-- [ ] `Paywall templates (GET /v2/paywalls/templates)` — template lookup for paywalls (low)
-- [ ] `Chart annotations (GET /v2/applications/{application_id}/chart_annotations)` — notes users pin to metric charts, for release and campaign context (low)
+- [x] `Paywall templates (GET /v2/paywalls/templates)` — template lookup for paywalls (low) → `paywall_templates` (full refresh, public gallery, cursor pagination)
+- [x] `Chart annotations (GET /v2/applications/{application_id}/chart_annotations)` — notes users pin to metric charts, for release and campaign context (low) → `chart_annotations` (full refresh, one page per application)
 - [ ] `Retention messages (GET /v2/retention-messages)` — App Store retention message definitions (low)
 - [ ] `Recent transactions (GET /v2/projects/{id}/applications/{application_id}/recent-transactions)` — recent purchase transactions per app; only a recent window, so check depth first (low)
 

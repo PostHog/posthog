@@ -135,7 +135,8 @@ class SuperwallSource(ResumableSource[SuperwallSourceConfig, SuperwallResumeConf
                 "Create an organization API key in Superwall under Access Controls. "
                 "Grant read scopes for the tables you select: `paywalls:read`, `campaigns:read`, "
                 "`products:read`, `entitlements:read`, `surveys:read`, `webhooks:read`, `projects:read`, "
-                "and `audit_logs:read` (audit logs also need `projects:read`). "
+                "`charts:read`, and `audit_logs:read` (audit logs also need `projects:read`). "
+                "Paywall templates are public and need no scope. "
                 "Webhook events include only the history retained by Superwall."
             ),
             docsUrl="https://posthog.com/docs/cdp/sources/superwall",

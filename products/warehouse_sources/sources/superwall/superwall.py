@@ -99,11 +99,13 @@ def get_resource(
     incremental: IncrementalConfig | None = None,
 ) -> EndpointResource:
     settings = schema_for_resource(ENDPOINTS, name)
-    path = settings.path.replace("{project_id}", quote(config.project_id, safe=""))
+    path = settings.path.replace("{project_id}", quote(config.project_id, safe="")).replace(
+        "{application_id}", quote(config.application_id, safe="")
+    )
     params: dict[str, Any] = dict(settings.params)
     if settings.scope_param == "organization_id":
         params["organization_id"] = organization_id
-    elif settings.scope_param is not None and "{project_id}" not in settings.path:
+    elif settings.scope_param is not None and f"{{{settings.scope_param}}}" not in settings.path:
         params[settings.scope_param] = getattr(config, settings.scope_param)
     endpoint: Endpoint = {
         "path": f"/{api_version}/{path}",

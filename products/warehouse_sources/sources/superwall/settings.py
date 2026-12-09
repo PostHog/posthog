@@ -8,7 +8,8 @@ BASE_URL = "https://api.superwall.com"
 @frozen
 class SuperwallEndpoint:
     path: str
-    scope: str
+    # None for a public endpoint that needs no scope.
+    scope: str | None
     partition_key: str = "created_at"
     scope_param: Literal["application_id", "project_id", "organization_id"] | None = "application_id"
     pagination: Literal["stripe", "iterator", "single_page"] = "stripe"
@@ -36,6 +37,12 @@ ENDPOINTS: dict[str, SuperwallEndpoint] = {
         params=(("with_content", "true"),),
     ),
     "projects": SuperwallEndpoint(path="projects", scope="projects:read", scope_param=None),
+    "paywall_templates": SuperwallEndpoint(path="paywalls/templates", scope=None, scope_param=None),
+    "chart_annotations": SuperwallEndpoint(
+        path="applications/{application_id}/chart_annotations",
+        scope="charts:read",
+        pagination="single_page",
+    ),
     "entitlement_grants": SuperwallEndpoint(
         path="entitlements/{id}/grants",
         scope="entitlements:read",

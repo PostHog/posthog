@@ -30,6 +30,7 @@ def driver() -> SourceDriver:
         ("products", "/v2/products", "project_id", "project_test", {}),
         ("entitlements", "/v2/entitlements", "project_id", "project_test", {}),
         ("projects", "/v2/projects", None, None, {}),
+        ("paywall_templates", "/v2/paywalls/templates", None, None, {}),
     ],
 )
 def test_configuration_walk_uses_last_id_and_stops_on_has_more(
@@ -91,12 +92,41 @@ def test_configuration_resume_continues_from_saved_id() -> None:
     assert result.params("starting_after") == ["saved_id"]
 
 
-@pytest.mark.parametrize("rows", [[], [{"id": "survey_test", "options": ["Reason one"], "message": None}]])
-def test_surveys_do_not_send_unsupported_pagination(rows: list[dict[str, Any]]) -> None:
-    result = driver().run("surveys", [ScriptedResponse(json={"object": "list", "data": rows})])
+@pytest.mark.parametrize(
+    ("name", "path", "query", "rows"),
+    [
+        ("surveys", "/v2/surveys", {"application_id": ("application_test",)}, []),
+        (
+            "surveys",
+            "/v2/surveys",
+            {"application_id": ("application_test",)},
+            [{"id": "survey_test", "options": ["Reason one"], "message": None}],
+        ),
+        ("chart_annotations", "/v2/applications/application_test/chart_annotations", {}, []),
+        (
+            "chart_annotations",
+            "/v2/applications/application_test/chart_annotations",
+            {},
+            [
+                {"id": "note_point", "label": "Release 2.0", "start_at": "2026-02-01T00:00:00.000Z", "end_at": None},
+                {
+                    "id": "note_span",
+                    "label": "Spring sale",
+                    "start_at": "2026-03-01T00:00:00.000Z",
+                    "end_at": "2026-03-08T00:00:00.000Z",
+                },
+            ],
+        ),
+    ],
+)
+def test_single_page_lists_do_not_send_unsupported_pagination(
+    name: str, path: str, query: dict[str, tuple[str, ...]], rows: list[dict[str, Any]]
+) -> None:
+    result = driver().run(name, [ScriptedResponse(json={"object": "list", "data": rows})])
     assert result.raised is None
     assert result.rows == rows
-    assert result.queries == [{"application_id": ("application_test",)}]
+    assert result.paths == [path]
+    assert result.queries == [query]
     assert result.saved_states == []
 
 
