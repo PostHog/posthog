@@ -144,6 +144,14 @@ class WorkloadTrustPolicy(ModelActivityMixin, TeamScopedRootMixin, UUIDModel):
             ),
             models.CheckConstraint(condition=~models.Q(provider=""), name="posthog_workload_policy_provider_set"),
         ]
+        indexes = [
+            # The custom issuer refresh looks policies up by issuer across every project.
+            models.Index(
+                fields=["issuer", "team", "created_by"],
+                name="posthog_wtp_custom_issuer_idx",
+                condition=models.Q(provider="custom_oidc", enabled=True),
+            ),
+        ]
 
     def save(self, *args: Any, **kwargs: Any) -> None:
         super().save(*args, **kwargs)

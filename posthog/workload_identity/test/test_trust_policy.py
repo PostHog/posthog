@@ -1187,6 +1187,27 @@ class TestCustomIssuerPolicyAPI(APIBaseTest):
         assert re_enabled.status_code == status.HTTP_400_BAD_REQUEST, re_enabled.json()
         assert re_enabled.json()["attr"] == "subject"
 
+    def test_the_refresh_checks_the_rollout_once_per_author_however_many_policies_they_made(self) -> None:
+        for number in range(5):
+            WorkloadTrustPolicy.objects.for_team(self.team.id).create(
+                team=self.team,
+                name=f"Service {number}",
+                provider="custom_oidc",
+                issuer=_CUSTOM_ISSUER,
+                subject=f"app:service-{number}",
+                subject_name=f"app:service-{number}",
+                conditions={"https://acme.example.com/env": "production"},
+                scopes=["annotation:write"],
+                created_by=self.user,
+            )
+
+        with patch(
+            "posthog.workload_identity.custom_issuer.posthog_feature_flag_enabled", return_value=False
+        ) as rollout:
+            listed = trusted_custom_issuers()
+
+        assert (listed, rollout.call_count) == ([], 1)
+
     @parameterized.expand([("plan_removed", {"plan": []}), ("rollout_off", {"flag": False})])
     def test_the_refresh_skips_issuers_of_organizations_that_lost_access(self, _name: str, change: dict) -> None:
         self.client.post(self.url, _custom_payload(), format="json")

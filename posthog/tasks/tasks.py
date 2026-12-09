@@ -2000,7 +2000,8 @@ def star_default_products_for_new_team(team_id: int) -> None:
 
 
 # PushGatewayTask pushes the time of the last successful run, which an alert can watch to see that the refresh stopped.
-@shared_task(bind=True, base=PushGatewayTask, ignore_result=True)
+# The limits end a run before the next one starts, every REFRESH_INTERVAL_SECONDS (300 seconds), so runs never overlap.
+@shared_task(bind=True, base=PushGatewayTask, ignore_result=True, soft_time_limit=240, time_limit=270)
 def refresh_workload_custom_issuers(self: PushGatewayTask) -> None:
     from posthog.workload_identity.custom_issuer import REFRESH_INTERVAL_SECONDS, trusted_custom_issuers
 

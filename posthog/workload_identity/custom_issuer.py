@@ -253,22 +253,43 @@ def custom_issuer_policy_live(team: Team, author: User | None) -> bool:
     ) and custom_issuer_rollout_reaches_author(team, author)
 
 
+class _PolicyOwnerLiveness:
+    """`custom_issuer_policy_live` for a project and a policy author, checked once per pair. The refresh reads the
+    distinct (issuer, project, author) rows instead of every policy, so an organization that makes many policies,
+    or loses the plan feature or the rollout while it has them, adds no work per policy."""
+
+    def __init__(self) -> None:
+        self._answers: dict[tuple[int, int | None], bool] = {}
+
+    def __call__(self, team_id: int, author_id: int | None) -> bool:
+        key = (team_id, author_id)
+        if key not in self._answers:
+            team = (
+                Team.objects.select_related("organization")
+                .only("id", "organization__id", "organization__available_product_features")
+                .get(pk=team_id)
+            )
+            author = User.objects.only("id", "distinct_id", "email").filter(pk=author_id).first() if author_id else None
+            self._answers[key] = custom_issuer_policy_live(team, author)
+        return self._answers[key]
+
+
 def _issuer_is_trusted(issuer: str) -> bool:
     """Whether a live, enabled policy still trusts the issuer, checked before a queued refresh fetches it."""
-    policies = _trusted_policies().filter(issuer=issuer).select_related("team__organization", "created_by")
-    return any(custom_issuer_policy_live(policy.team, policy.created_by) for policy in policies.iterator())
+    live = _PolicyOwnerLiveness()
+    owners = _trusted_policies().filter(issuer=issuer).order_by().values_list("team_id", "created_by_id").distinct()
+    return any(live(team_id, author_id) for team_id, author_id in owners.iterator())
 
 
 def trusted_custom_issuers() -> list[str]:
     """Every issuer an enabled policy trusts whose organization still has the plan feature and the rollout,
     which the refresh reads. An organization that lost either makes PostHog fetch nothing more."""
+    live = _PolicyOwnerLiveness()
     issuers: set[str] = set()
-    # Streamed, because many policies can share an issuer and only the first eligible one per issuer matters.
-    for policy in (
-        _trusted_policies().select_related("team__organization", "created_by").order_by().iterator(chunk_size=500)
-    ):
-        if policy.issuer not in issuers and custom_issuer_policy_live(policy.team, policy.created_by):
-            issuers.add(policy.issuer)
+    owners = _trusted_policies().order_by().values_list("issuer", "team_id", "created_by_id").distinct()
+    for issuer, team_id, author_id in owners.iterator(chunk_size=500):
+        if issuer not in issuers and live(team_id, author_id):
+            issuers.add(issuer)
     return sorted(issuers)
 
 
