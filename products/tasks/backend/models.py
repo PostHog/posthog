@@ -290,13 +290,14 @@ def _repository_access(task: "Task", state: dict) -> tuple:
     )
 
 
-def _connected_after(access: tuple, moment: datetime) -> bool:
+def _connected_after(team_id: int, access: tuple, moment: datetime) -> bool:
     from posthog.models.user_integration import UserIntegration
 
     team_connection, personal_connection, repository_connection, _repositories, _authorship = access
-    team_connections = [connection for connection in (team_connection, repository_connection) if connection is not None]
+    connection_ids = [connection for connection in (team_connection, repository_connection) if connection is not None]
+    team_connections = IntegrationManager.any.get_many(team_id, connection_ids) if connection_ids else {}
     return (
-        Integration.objects.filter(id__in=team_connections, created_at__gt=moment).exists()
+        any(connection.created_at > moment for connection in team_connections.values())
         or UserIntegration.objects.filter(id=personal_connection, created_at__gt=moment).exists()
     )
 
@@ -3075,7 +3076,9 @@ class TaskRun(models.Model):
             if state.get(key) is not None and str(state[key]) != own_state.get(key):
                 return False
         access = _repository_access(task, state)
-        return access == _repository_access(self.task, own_state) and not _connected_after(access, self.created_at)
+        return access == _repository_access(self.task, own_state) and not _connected_after(
+            self.team_id, access, self.created_at
+        )
 
     def has_limited_github_access(self) -> bool:
         state = self.state or {}
