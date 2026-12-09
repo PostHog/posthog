@@ -230,7 +230,7 @@ export interface savedDashboardLogicMeta {
             board: Board | null,
             conflict: BoardConflict | null
         ) => string | null
-        disabledReasonFor: (editDisabledReason: any) => (action: DashboardAction) => string | null
+        disabledReasonFor: (editDisabledReason: string | null) => (action: DashboardAction) => string | null
     }
 }
 
