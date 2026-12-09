@@ -918,6 +918,24 @@ const dashboardsGetAll = (): ToolBase<
     },
 })
 
+const DashboardsV2BoardsDeleteSchema = () => {
+    const DashboardV2BoardsDestroyParams = orvalSchemas.DashboardV2BoardsDestroyParams()
+    return DashboardV2BoardsDestroyParams.omit({ project_id: true })
+}
+
+const dashboardsV2BoardsDelete = (): ToolBase<ReturnType<typeof DashboardsV2BoardsDeleteSchema>, unknown> => ({
+    name: 'dashboards-v2-boards-delete',
+    schema: DashboardsV2BoardsDeleteSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof DashboardsV2BoardsDeleteSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<unknown>({
+            method: 'DELETE',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/dashboard_v2/boards/${encodeURIComponent(String(params.uid))}/`,
+        })
+        return result
+    },
+})
+
 const DashboardsV2BoardsListSchema = () => {
     const DashboardV2BoardsListQueryParams = orvalSchemas.DashboardV2BoardsListQueryParams()
     return DashboardV2BoardsListQueryParams.extend({
@@ -988,5 +1006,6 @@ export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'dashboard-widgets-run': dashboardWidgetsRun,
     'dashboards-bulk-delete': dashboardsBulkDelete,
     'dashboards-get-all': dashboardsGetAll,
+    'dashboards-v2-boards-delete': dashboardsV2BoardsDelete,
     'dashboards-v2-boards-list': dashboardsV2BoardsList,
 }

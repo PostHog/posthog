@@ -1,0 +1,11 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "uid": {
+            "description": "The `uid` of the board.",
+            "type": "string"
+        }
+    },
+    "required": ["uid"],
+    "type": "object"
+}

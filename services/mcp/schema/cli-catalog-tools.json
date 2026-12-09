@@ -16582,6 +16582,38 @@
             "validators": []
         }
     },
+    "dashboards-v2-boards-delete": {
+        "name": "dashboards-v2-boards-delete",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "DELETE",
+            "path": "/api/projects/{project_id}/dashboard_v2/boards/{uid}/",
+            "pathParams": ["uid"],
+            "fallbacks": [],
+            "query": null,
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
     "dashboards-v2-boards-list": {
         "name": "dashboards-v2-boards-list",
         "kind": "http",

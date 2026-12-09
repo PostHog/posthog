@@ -684,6 +684,15 @@ tools:
         disabled_reason:
             Browser-only experimental SSE refresh transport. MCP consumers use dashboard-insights-run for a bounded
             JSON response instead of holding an interactive dashboard refresh stream.
+    dashboards-v2-boards-delete:
+        operation: dashboard_v2_boards_destroy
+        enabled: true
+        title: Delete dashboards v2 board
+        description: >
+            Delete one dashboards v2 board by its uid, which dashboards-v2-boards-list returns. The board and its
+            version history are kept and can be brought back through the REST API: POST
+            /api/projects/{project_id}/dashboard_v2/boards/{uid}/undelete/. Confirm with the user before deleting.
+        feature_flag: dashboard-v2-users
     dashboards-v2-boards-list:
         operation: dashboard_v2_boards_list
         enabled: true

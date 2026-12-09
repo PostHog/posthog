@@ -5446,6 +5446,22 @@
             "readOnlyHint": true
         }
     },
+    "dashboards-v2-boards-delete": {
+        "description": "Delete one dashboards v2 board by its uid, which dashboards-v2-boards-list returns. The board and its version history are kept and can be brought back through the REST API: POST /api/projects/{project_id}/dashboard_v2/boards/{uid}/undelete/. Confirm with the user before deleting.",
+        "category": "Dashboards",
+        "feature": "dashboards",
+        "summary": "Delete dashboards v2 board",
+        "title": "Delete dashboards v2 board",
+        "required_scopes": ["dashboard:write"],
+        "api_operations": ["DELETE /api/projects/{project_id}/dashboard_v2/boards/{uid}/"],
+        "annotations": {
+            "destructiveHint": true,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        },
+        "feature_flag": "dashboard-v2-users"
+    },
     "dashboards-v2-boards-list": {
         "description": "List the project's dashboards v2 boards, one page at a time (at most 100 per page). Filter with `search` (title contains the text, case-insensitive) and `created_by` (comma-separated user UUIDs), and sort with `order`. Returns each board's uid, title, folder, tags, owner and when it was last saved and last viewed by the requesting user. The board document itself is not included.",
         "category": "Dashboards",
