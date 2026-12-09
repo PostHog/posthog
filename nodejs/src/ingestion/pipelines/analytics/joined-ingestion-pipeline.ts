@@ -2,7 +2,14 @@ import { Message } from 'node-rdkafka'
 
 import { GroupTypeManager } from '~/common/groups/group-type-manager'
 import { HogTransformer } from '~/common/hog-transformations/hog-transformer.interface'
-import { AppMetricsOutput, DlqOutput, GroupsOutput, IngestionWarningsOutput, OverflowOutput } from '~/common/outputs'
+import {
+    AppMetricsOutput,
+    DlqOutput,
+    GroupsOutput,
+    HeatmapsIngestionOutput,
+    IngestionWarningsOutput,
+    OverflowOutput,
+} from '~/common/outputs'
 import { IngestionOutputs } from '~/common/outputs/ingestion-outputs'
 import { UsageRecordBatch } from '~/common/usage-ingestion/usage-record-batch'
 import { EventIngestionRestrictionManager } from '~/common/utils/event-ingestion-restrictions'
@@ -40,6 +47,7 @@ import {
 } from '~/ingestion/common/steps/usage-records-steps'
 import { IngestionOverflowMode } from '~/ingestion/config'
 import { TopHogRegistry, createTopHogWrapper } from '~/ingestion/framework/extensions/tophog'
+import { ok } from '~/ingestion/framework/results'
 
 import { EventSubpipelineConfig, EventSubpipelineInput, createEventSubpipeline } from './event-subpipeline'
 import { EventOutput, FlagEvaluationsOutput, RealtimeOnlyEventsOutput } from './outputs'
@@ -47,6 +55,7 @@ import {
     PostTeamPreprocessingSubpipelineConfig,
     createPostTeamPreprocessingSubpipeline,
 } from './post-team-preprocessing-subpipeline'
+import { createRedirectHeatmapDataStep } from './steps/redirect-heatmap-data-step'
 
 export interface JoinedIngestionPipelineConfig {
     eventSchemaEnforcementEnabled: boolean
@@ -57,6 +66,7 @@ export interface JoinedIngestionPipelineConfig {
     teamsPrefetchEnabled: boolean
     eventSchemasPrefetchEnabled: boolean
     hogFunctionsPrefetchEnabled: boolean
+    heatmapRedirectEnabled: boolean
     outputs: IngestionOutputs<
         | EventOutput
         | FlagEvaluationsOutput
@@ -66,6 +76,7 @@ export interface JoinedIngestionPipelineConfig {
         | OverflowOutput
         | GroupsOutput
         | AppMetricsOutput
+        | HeatmapsIngestionOutput
     >
     perDistinctIdOptions: EventPipelineRunnerOptions
     /**
@@ -124,6 +135,7 @@ export function createJoinedIngestionPipeline<
         teamsPrefetchEnabled,
         eventSchemasPrefetchEnabled,
         hogFunctionsPrefetchEnabled,
+        heatmapRedirectEnabled,
         outputs,
         perDistinctIdOptions,
         concurrentBatches,
@@ -219,6 +231,11 @@ export function createJoinedIngestionPipeline<
             // onto the in-flight load instead of paying a serial load per token.
             .pipeChunk(prefetchTeamsStep(teamManager, teamsPrefetchEnabled))
             .parseMessage()
+            // Splits heatmap data where capture splits it for legacy events: before any step that can
+            // drop the event or rewrite its distinct id, so the heatmaps pipeline sees the same input.
+            .pipe(
+                heatmapRedirectEnabled ? createRedirectHeatmapDataStep(outputs) : (input) => Promise.resolve(ok(input))
+            )
             .resolveTeam()
             .pipe(createEnrichSurveyPersonPropertiesStep())
             .compose((b) => createPostTeamPreprocessingSubpipeline(b, postTeamConfig))

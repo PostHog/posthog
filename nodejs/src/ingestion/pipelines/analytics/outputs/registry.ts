@@ -4,6 +4,7 @@ import {
     APP_METRICS_OUTPUT,
     DLQ_OUTPUT,
     GROUPS_OUTPUT,
+    HEATMAPS_INGESTION_OUTPUT,
     INGESTION_WARNINGS_OUTPUT,
     LOG_ENTRIES_OUTPUT,
     OVERFLOW_OUTPUT,
@@ -37,6 +38,10 @@ export function createOutputsRegistry() {
         .register(OVERFLOW_OUTPUT, {
             topicKey: 'INGESTION_OUTPUT_OVERFLOW_TOPIC',
             producerKey: 'INGESTION_OUTPUT_OVERFLOW_PRODUCER',
+        })
+        .register(HEATMAPS_INGESTION_OUTPUT, {
+            topicKey: 'INGESTION_OUTPUT_HEATMAPS_INGESTION_TOPIC',
+            producerKey: 'INGESTION_OUTPUT_HEATMAPS_INGESTION_PRODUCER',
         })
         .register(GROUPS_OUTPUT, {
             topicKey: 'INGESTION_OUTPUT_GROUPS_TOPIC',

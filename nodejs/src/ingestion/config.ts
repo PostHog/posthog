@@ -475,6 +475,9 @@ export type IngestionOutputsConfig = {
     INGESTION_OUTPUT_OVERFLOW_TOPIC: string
     INGESTION_OUTPUT_OVERFLOW_PRODUCER: ProducerName
 
+    INGESTION_OUTPUT_HEATMAPS_INGESTION_TOPIC: string
+    INGESTION_OUTPUT_HEATMAPS_INGESTION_PRODUCER: ProducerName
+
     INGESTION_OUTPUT_GROUPS_TOPIC: string
     INGESTION_OUTPUT_GROUPS_PRODUCER: ProducerName
 
@@ -520,6 +523,12 @@ export function getDefaultIngestionOutputsConfig(): IngestionOutputsConfig {
         INGESTION_OUTPUT_DLQ_PRODUCER: INGESTION_UPSTREAM_PRODUCER,
         INGESTION_OUTPUT_OVERFLOW_TOPIC: KAFKA_EVENTS_PLUGIN_INGESTION_OVERFLOW,
         INGESTION_OUTPUT_OVERFLOW_PRODUCER: INGESTION_UPSTREAM_PRODUCER,
+        // The heatmaps pipeline's input topic: the analytics lane sends `$$heatmap` events split from
+        // capture v1 events there. Its name depends on the partition count, so each env sets it. An
+        // empty topic skips the startup topic-existence check and turns the split off, so this
+        // deploys dark until the topic is set.
+        INGESTION_OUTPUT_HEATMAPS_INGESTION_TOPIC: '',
+        INGESTION_OUTPUT_HEATMAPS_INGESTION_PRODUCER: INGESTION_UPSTREAM_PRODUCER,
         INGESTION_OUTPUT_GROUPS_TOPIC: KAFKA_GROUPS,
         INGESTION_OUTPUT_GROUPS_PRODUCER: INGESTION_DOWNSTREAM_PRODUCER,
         INGESTION_OUTPUT_APP_METRICS_TOPIC: KAFKA_APP_METRICS_2,

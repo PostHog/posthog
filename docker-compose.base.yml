@@ -901,6 +901,8 @@ services:
             INGESTION_PIPELINE: 'analytics'
             PERSONHOG_ADDR: 'personhog-router-leader:50054'
             PERSONHOG_IDENTITY_ADDR: 'personhog-router-leader:50054'
+            # Split heatmap data out of capture v1 events into the heatmaps pipeline's input topic.
+            INGESTION_OUTPUT_HEATMAPS_INGESTION_TOPIC: 'heatmaps_ingestion'
 
     ingestion-heatmaps-processor:
         <<: *ingestion-processor

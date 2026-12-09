@@ -44,11 +44,11 @@ use common_ingestion_warnings::{
 
 /// Maps event name to its Kafka destination, mirroring legacy DataType assignment.
 ///
-/// Unlike legacy capture, v1 does NOT split heatmap/scroll-depth properties out of
-/// non-$$heatmap events (e.g. $pageview) into a synthetic redirect. We keep properties
-/// as opaque RawValue to avoid deserialization. The Node.js events subpipeline
-/// (extractHeatmapDataStep) handles extraction when `skip_heatmap_processing` is unset
-/// in Kafka headers — removing that fallback would break scroll-depth heatmaps for v1.
+/// Unlike legacy capture, v1 does not split heatmap and scroll depth properties out of
+/// non-`$$heatmap` events (e.g. `$pageview`) into a `$$heatmap` event, because v1 never
+/// reads `properties`. It publishes the event once, without the `skip_heatmap_processing`
+/// header, and Node ingestion's analytics lane does the split for any event without that
+/// header (`redirect-heatmap-data-step.ts`). Setting the header here would lose v1 heatmaps.
 ///
 /// AI events (per [`is_ai_event`]) are diverted to `Destination::AiMain` on
 /// every deployment.

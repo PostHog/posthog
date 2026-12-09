@@ -195,3 +195,44 @@ async fn v1_http_gateway_provenance_ships_as_options_with_properties_untouched()
     topic.assert_empty();
     Ok(())
 }
+
+// ---------------------------------------------------------------------------
+// Heatmap data: published unsplit, for Node ingestion to split
+// ---------------------------------------------------------------------------
+
+/// Legacy capture splits heatmap data into a `$$heatmap` event and marks the original with the
+/// `skip_heatmap_processing` header. Capture v1 does neither: Node ingestion's analytics lane splits
+/// any event without the header (`redirect-heatmap-data-step.ts`), so v1 must publish the event once,
+/// with its properties untouched and no such header.
+#[tokio::test]
+async fn v1_http_heatmap_data_published_unsplit_without_skip_header() -> Result<()> {
+    setup_tracing();
+    let topic = EphemeralTopic::new().await;
+    // Every output, the heatmaps topic included, points at this topic, so a split would show here.
+    let server = ServerHandle::for_v1_topic(&topic).await;
+
+    let properties = r#"{"$current_url":"https://example.com/b","$prev_pageview_pathname":"/a","$prev_pageview_max_scroll":1200,"$viewport_height":800,"$viewport_width":1280,"$heatmap_data":{"https://example.com/b":[{"x":10,"y":20,"target_fixed":false,"type":"click"}]}}"#;
+    let mut ev = pageview("heatmap-user");
+    ev.properties = raw_obj(properties);
+    let payload = batch_payload(std::slice::from_ref(&ev));
+
+    let res = server.capture_v1(TOKEN, payload).await;
+    assert_eq!(res.status(), reqwest::StatusCode::OK);
+
+    let (event_json, headers) = topic.next_message_with_headers()?;
+    let captured: CapturedEvent = serde_json::from_value(event_json)?;
+    assert_eq!(captured.event, "$pageview");
+    let data: serde_json::Value = serde_json::from_str(&captured.data)?;
+    assert_eq!(
+        data["properties"],
+        serde_json::from_str::<serde_json::Value>(properties)?,
+        "capture must not touch the properties"
+    );
+    assert!(
+        !headers.contains_key("skip_heatmap_processing"),
+        "the header tells Node ingestion the event is already split: {headers:?}"
+    );
+
+    topic.assert_empty();
+    Ok(())
+}

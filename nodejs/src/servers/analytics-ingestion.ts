@@ -255,6 +255,7 @@ export async function startAnalyticsIngestion(
         teamsPrefetchEnabled: config.TEAMS_PREFETCH_ENABLED,
         eventSchemasPrefetchEnabled: config.EVENT_SCHEMAS_PREFETCH_ENABLED,
         hogFunctionsPrefetchEnabled: config.HOG_FUNCTIONS_PREFETCH_ENABLED,
+        heatmapRedirectEnabled: config.INGESTION_OUTPUT_HEATMAPS_INGESTION_TOPIC !== '',
         outputs: ingestionOutputs,
         perDistinctIdOptions: {
             SKIP_UPDATE_EVENT_AND_PROPERTIES_STEP: config.SKIP_UPDATE_EVENT_AND_PROPERTIES_STEP,

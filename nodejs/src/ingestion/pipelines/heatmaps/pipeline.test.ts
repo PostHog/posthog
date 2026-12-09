@@ -14,6 +14,9 @@ import { EventFilterManager } from '~/ingestion/common/event-filters'
 import { BatchBudget } from '~/ingestion/framework/batch-budget'
 import { createOkContext } from '~/ingestion/framework/helpers'
 import { PipelineResult, drop, isTimeoutResult, ok } from '~/ingestion/framework/results'
+import { buildHeatmapRedirect } from '~/ingestion/pipelines/analytics/steps/redirect-heatmap-data-step'
+import { createTestEventHeaders } from '~/tests/helpers/event-headers'
+import { createTestPipelineEvent } from '~/tests/helpers/pipeline-event'
 import { createTestTeam } from '~/tests/helpers/team'
 import { createNoopTopHog } from '~/tests/helpers/tophog'
 
@@ -172,6 +175,38 @@ describe('HeatmapsPipeline', () => {
         expect(heatmaps).toHaveLength(1)
         expect(heatmaps[0].type).toBe('click')
         expect(heatmaps[0].session_id).toBe('session-1')
+        expect(dlqProducedFor()).toHaveLength(0)
+    })
+
+    it('extracts the same rows from the analytics lane’s redirect of a capture v1 event as from capture’s', async () => {
+        const scrollDepth = { $prev_pageview_pathname: '/previous', $prev_pageview_max_scroll: 900 }
+        await runPipeline([createMessage('$$heatmap', { ...heatmapProperties, ...scrollDepth })])
+        const fromCapture = heatmapsProducedFor()
+        mockKafkaProducer.queueMessages.mockClear()
+
+        const redirect = buildHeatmapRedirect(
+            createTestPipelineEvent({
+                distinct_id: 'user-1',
+                timestamp: '2024-01-01T00:00:00Z',
+                properties: { ...heatmapProperties, ...scrollDepth, $browser: 'Chrome' },
+            }),
+            createTestEventHeaders({ token: team.api_token })
+        )!
+        await runPipeline([
+            {
+                value: redirect.value,
+                headers: Object.entries(redirect.headers!).map(([key, value]) => ({ [key]: Buffer.from(value) })),
+                topic: 'heatmaps_ingestion',
+                partition: 0,
+                offset: 0,
+                size: 0,
+                key: Buffer.from(redirect.key),
+            } as Message,
+        ])
+
+        // A click and the previous page's scroll depth.
+        expect(fromCapture).toHaveLength(2)
+        expect(heatmapsProducedFor()).toEqual(fromCapture)
         expect(dlqProducedFor()).toHaveLength(0)
     })
 
