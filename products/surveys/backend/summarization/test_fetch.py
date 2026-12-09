@@ -45,7 +45,7 @@ class TestFetchResponses(ClickhouseTestMixin, APIBaseTest):
         responses = fetch_responses(
             survey_id=survey_id,
             question_index=0,
-            question_id=None,
+            question_id=str(uuid.uuid4()),
             start_date=datetime.now() - timedelta(days=1),
             end_date=datetime.now(),
             team=self.team,
@@ -86,7 +86,7 @@ class TestFetchResponses(ClickhouseTestMixin, APIBaseTest):
         responses = fetch_responses(
             survey_id=survey_id,
             question_index=0,
-            question_id=None,
+            question_id=str(uuid.uuid4()),
             start_date=datetime.now() - timedelta(days=1),
             end_date=datetime.now(),
             team=self.team,
@@ -157,7 +157,7 @@ class TestFetchResponses(ClickhouseTestMixin, APIBaseTest):
         responses = fetch_responses(
             survey_id=survey_id,
             question_index=0,
-            question_id=None,
+            question_id=str(uuid.uuid4()),
             start_date=datetime.now() - timedelta(days=1),
             end_date=datetime.now(),
             team=self.team,
@@ -211,7 +211,7 @@ class TestFetchResponses(ClickhouseTestMixin, APIBaseTest):
         responses = fetch_responses(
             survey_id=survey_id,
             question_index=0,
-            question_id=None,
+            question_id=str(uuid.uuid4()),
             start_date=datetime.now() - timedelta(days=1),
             end_date=datetime.now(),
             team=self.team,
