@@ -98,7 +98,7 @@ def is_valid_mail_from_subdomain(value: str) -> bool:
 
 
 def _validate_mail_from_subdomain(value: str, domain: str) -> None:
-    if not is_valid_mail_from_subdomain(value) or len(f"{value}.{domain}") > 253:
+    if len(f"{value}.{domain}") > 253 or not is_valid_mail_from_subdomain(value):
         raise ValidationError(
             {"mail_from_subdomain": "Use a subdomain made of letters, digits, hyphens and dots, such as feedback."}
         )
