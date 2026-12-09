@@ -72,3 +72,48 @@ export function getTableCellPositionFromElement(element: HTMLElement): TableCell
 
     return { section, rowIndex, columnIndex }
 }
+
+function moveArrayItem<T>(items: T[], fromIndex: number, toIndex: number): T[] {
+    const nextItems = [...items]
+    const [item] = nextItems.splice(fromIndex, 1)
+    nextItems.splice(toIndex, 0, item)
+    return nextItems
+}
+
+export function moveTableRow(
+    node: NotebookTableBlockNode,
+    rowIndex: number,
+    targetIndex: number
+): NotebookTableBlockNode {
+    if (rowIndex < 0 || rowIndex >= node.rows.length || targetIndex < 0 || targetIndex >= node.rows.length) {
+        return node
+    }
+
+    const columnCount = getTableColumnCount(node)
+    const rows = node.rows.map((row) => normalizeTableRow(row, columnCount))
+    return { ...node, rows: moveArrayItem(rows, rowIndex, targetIndex) }
+}
+
+export function moveTableColumn(
+    node: NotebookTableBlockNode,
+    columnIndex: number,
+    targetIndex: number
+): NotebookTableBlockNode {
+    const columnCount = getTableColumnCount(node)
+    if (columnIndex < 0 || columnIndex >= columnCount || targetIndex < 0 || targetIndex >= columnCount) {
+        return node
+    }
+
+    return {
+        ...node,
+        headers: moveArrayItem(normalizeTableRow(node.headers, columnCount), columnIndex, targetIndex),
+        rows: node.rows.map((row) => moveArrayItem(normalizeTableRow(row, columnCount), columnIndex, targetIndex)),
+        alignments: node.alignments
+            ? moveArrayItem(
+                  Array.from({ length: columnCount }, (_, index) => node.alignments?.[index]),
+                  columnIndex,
+                  targetIndex
+              )
+            : undefined,
+    }
+}

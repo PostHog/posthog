@@ -16,14 +16,26 @@ import {
 import { IconMinus, IconPlus, IconTrash } from '@posthog/icons'
 import { LemonButton } from '@posthog/lemon-ui'
 
+import { copyToClipboard } from 'lib/utils/copyToClipboard'
+
 import { shouldUseMarkdownPaste } from './documentModel'
 import { getInlineLinkPasteResult, getSelectionRange, restoreSelection } from './domSelection'
 import { RestoreSelectionRequest, TableCellPosition, TextSelectionPointerStartEvent } from './editorTypes'
 import { splitInlineNodesAt } from './inlineContent'
-import { htmlElementToInlineNodes, inlineNodesToHtml, parseMarkdownNotebook } from './markdown'
-import { getTableColumnCount, makeEmptyTableRow, normalizeTableRow } from './tableModel'
+import { htmlElementToInlineNodes, inlineNodesToHtml, parseMarkdownNotebook, serializeInlineNodes } from './markdown'
+import { TableCellContextMenu, TableCellMenuAction } from './TableCellContextMenu'
+import {
+    getTableCellAtPosition,
+    getTableColumnCount,
+    makeEmptyTableRow,
+    moveTableColumn,
+    moveTableRow,
+    normalizeTableRow,
+} from './tableModel'
 import { NotebookBlockNode, NotebookInlineNode, NotebookMode, NotebookTableBlockNode, NotebookTableCell } from './types'
 import { getInlineText, normalizeInlineNodes } from './utils'
+
+type TableStructureChangeSource = 'keyboard' | 'pointer' | 'context_menu'
 
 export type TableStructureControlLayout = {
     tableLeft: number
@@ -245,7 +257,7 @@ export function EditableTableBlock({
         })
     }
 
-    const addTableRowAfter = (rowIndex: number, columnIndex: number, source: 'keyboard' | 'pointer'): void => {
+    const addTableRowAfter = (rowIndex: number, columnIndex: number, source: TableStructureChangeSource): void => {
         posthog.capture('notebook table structure changed', { action: 'add', dimension: 'row', source })
         const insertIndex = Math.max(0, Math.min(rowIndex + 1, rows.length))
         updateNode(node.id, (currentNode) => {
@@ -301,7 +313,7 @@ export function EditableTableBlock({
               }
     }
 
-    const addTableColumnAfter = (columnIndex: number, source: 'keyboard' | 'pointer'): void => {
+    const addTableColumnAfter = (columnIndex: number, source: TableStructureChangeSource): void => {
         posthog.capture('notebook table structure changed', { action: 'add', dimension: 'column', source })
         const insertIndex = Math.max(0, Math.min(columnIndex + 1, columnCount))
         updateNode(node.id, (currentNode) => {
@@ -374,6 +386,84 @@ export function EditableTableBlock({
             tableCell: { section: 'header', rowIndex: 0, columnIndex: nextColumnIndex },
             start: 0,
             end: 0,
+        }
+    }
+
+    const handleCellMenuAction = (position: TableCellPosition, action: TableCellMenuAction): void => {
+        const { section, rowIndex, columnIndex } = position
+        const bodyRowIndex = section === 'header' ? -1 : rowIndex
+        const moveCaretTo = (tableCell: TableCellPosition): void => {
+            restoreSelectionRef.current = { nodeId: node.id, tableCell, start: 0, end: 0 }
+        }
+
+        switch (action) {
+            case 'copy': {
+                const cell = getTableCellAtPosition(node, position)
+                void copyToClipboard(serializeInlineNodes(cell?.children ?? []), 'cell')
+                posthog.capture('notebook table cell menu action', { action })
+                return
+            }
+            case 'clear':
+                updateTableCell(position, [])
+                moveCaretTo(position)
+                posthog.capture('notebook table cell menu action', { action })
+                return
+            case 'add_row_above':
+                addTableRowAfter(bodyRowIndex - 1, columnIndex, 'context_menu')
+                return
+            case 'add_row_below':
+                addTableRowAfter(bodyRowIndex, columnIndex, 'context_menu')
+                return
+            case 'add_column_before':
+                addTableColumnAfter(columnIndex - 1, 'context_menu')
+                return
+            case 'add_column_after':
+                addTableColumnAfter(columnIndex, 'context_menu')
+                return
+            case 'move_row_up':
+            case 'move_row_down': {
+                const targetIndex = bodyRowIndex + (action === 'move_row_up' ? -1 : 1)
+                updateNode(node.id, (currentNode) =>
+                    currentNode.type === 'table' ? moveTableRow(currentNode, bodyRowIndex, targetIndex) : currentNode
+                )
+                moveCaretTo({ section: 'body', rowIndex: targetIndex, columnIndex })
+                posthog.capture('notebook table structure changed', {
+                    action: 'move',
+                    dimension: 'row',
+                    source: 'context_menu',
+                })
+                return
+            }
+            case 'move_column_left':
+            case 'move_column_right': {
+                const targetIndex = columnIndex + (action === 'move_column_left' ? -1 : 1)
+                updateNode(node.id, (currentNode) =>
+                    currentNode.type === 'table' ? moveTableColumn(currentNode, columnIndex, targetIndex) : currentNode
+                )
+                moveCaretTo({ ...position, columnIndex: targetIndex })
+                posthog.capture('notebook table structure changed', {
+                    action: 'move',
+                    dimension: 'column',
+                    source: 'context_menu',
+                })
+                return
+            }
+            case 'remove_row':
+                removeTableRow(bodyRowIndex)
+                posthog.capture('notebook table structure changed', {
+                    action: 'remove',
+                    dimension: 'row',
+                    source: 'context_menu',
+                })
+                return
+            case 'remove_column':
+                removeTableColumn(columnIndex)
+                posthog.capture('notebook table structure changed', {
+                    action: 'remove',
+                    dimension: 'column',
+                    source: 'context_menu',
+                })
+                return
         }
     }
 
@@ -496,31 +586,19 @@ export function EditableTableBlock({
                         <thead>
                             <tr>
                                 {headers.map((cell, columnIndex) => (
-                                    <th key={columnIndex}>
-                                        <EditableTableCellContent
-                                            node={node}
-                                            cell={cell}
-                                            position={{ section: 'header', rowIndex: 0, columnIndex }}
-                                            mode={mode}
-                                            setTableCellRef={setTableCellRef}
-                                            updateTableCell={updateTableCell}
-                                            handleSelectionChange={handleSelectionChange}
-                                            startTextSelectionPointer={startTextSelectionPointer}
-                                            restoreSelectionRef={restoreSelectionRef}
-                                        />
-                                    </th>
-                                ))}
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {rows.map((row, rowIndex) => (
-                                <tr key={rowIndex}>
-                                    {row.map((cell, columnIndex) => (
-                                        <td key={columnIndex}>
+                                    <TableCellContextMenu
+                                        key={columnIndex}
+                                        position={{ section: 'header', rowIndex: 0, columnIndex }}
+                                        rowCount={rows.length}
+                                        columnCount={columnCount}
+                                        disabled={mode !== 'edit'}
+                                        onAction={handleCellMenuAction}
+                                    >
+                                        <th>
                                             <EditableTableCellContent
                                                 node={node}
                                                 cell={cell}
-                                                position={{ section: 'body', rowIndex, columnIndex }}
+                                                position={{ section: 'header', rowIndex: 0, columnIndex }}
                                                 mode={mode}
                                                 setTableCellRef={setTableCellRef}
                                                 updateTableCell={updateTableCell}
@@ -528,7 +606,37 @@ export function EditableTableBlock({
                                                 startTextSelectionPointer={startTextSelectionPointer}
                                                 restoreSelectionRef={restoreSelectionRef}
                                             />
-                                        </td>
+                                        </th>
+                                    </TableCellContextMenu>
+                                ))}
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {rows.map((row, rowIndex) => (
+                                <tr key={rowIndex}>
+                                    {row.map((cell, columnIndex) => (
+                                        <TableCellContextMenu
+                                            key={columnIndex}
+                                            position={{ section: 'body', rowIndex, columnIndex }}
+                                            rowCount={rows.length}
+                                            columnCount={columnCount}
+                                            disabled={mode !== 'edit'}
+                                            onAction={handleCellMenuAction}
+                                        >
+                                            <td>
+                                                <EditableTableCellContent
+                                                    node={node}
+                                                    cell={cell}
+                                                    position={{ section: 'body', rowIndex, columnIndex }}
+                                                    mode={mode}
+                                                    setTableCellRef={setTableCellRef}
+                                                    updateTableCell={updateTableCell}
+                                                    handleSelectionChange={handleSelectionChange}
+                                                    startTextSelectionPointer={startTextSelectionPointer}
+                                                    restoreSelectionRef={restoreSelectionRef}
+                                                />
+                                            </td>
+                                        </TableCellContextMenu>
                                     ))}
                                 </tr>
                             ))}
