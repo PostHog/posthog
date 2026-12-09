@@ -143,14 +143,15 @@ def _person_rows(slack_workspace_id: str, slack_user_id: str) -> QuerySet[SlackD
 
 class DailyFocusAccess(StrEnum):
     READY = "ready"
-    # The person has no working Slack MCP, and linking again would connect it.
+    # The run cannot read the person's Slack, and linking again would let it.
     RELINK = "relink"
     NONE = "none"
 
 
 def daily_focus_access(integration: WorkspaceIntegration, slack_user_id: str) -> DailyFocusAccess:
-    """Ready when the flag is on for the person and the agent can read their Slack through their Slack MCP. The Home
-    tab controls and the runs need both."""
+    """Ready when the flag is on for the person and the run can read their Slack: through their Slack MCP, or with
+    the token of their account link behind `slack-daily-focus-agent-light`. The Home tab controls and the runs need
+    both."""
     # Deferred, because the agent module builds on this one.
     from products.slack_app.backend.logic.onboarding.daily_focus_agent import agent_access  # noqa: PLC0415
 

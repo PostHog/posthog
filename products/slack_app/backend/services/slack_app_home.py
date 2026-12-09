@@ -2712,7 +2712,7 @@ def _resolve_account_state(integration: WorkspaceIntegration, slack_user_id: str
     linked_user = linked_posthog_user(integration, slack_user_id)
     if linked_user is not None:
         token = linked_user_token(slack_user_id=slack_user_id, slack_team_id=slack_team_id)
-        needs_relink = token is not None and "search:read.public" not in token.scopes
+        needs_relink = token is not None and not token.can_search
         relink_url = _invite_url(integration, slack_user_id) if needs_relink else None
         return AccountState(enabled=True, linked_email=linked_user.email, relink_url=relink_url)
     return AccountState(enabled=True, linked_email=None, link_url=_invite_url(integration, slack_user_id))

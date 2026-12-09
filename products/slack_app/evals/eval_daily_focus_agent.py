@@ -1,10 +1,11 @@
 """Does the daily focus agent tell a person only what is new to them, and offer only work nobody took?
 
-The agent version of the daily work focus reads Slack through the person's Slack MCP and answers once
-with JSON, which `to_work_focus` checks before the DM renders. This suite sends the production
-prompt and model one day of the invented `slack_workspace`, with the threads in the prompt in place
-of the Slack tools, and grades what `to_work_focus` keeps, so a case fails only when the person
-would see the mistake.
+The agent version of the daily work focus reads Slack through the person's Slack MCP, or gets the
+threads in its prompt when the server read Slack before the run. It answers once with JSON, which
+`to_work_focus` checks before the DM renders. This suite sends the production prompt and model one
+day of the invented `slack_workspace`, with the threads in the prompt as that second run shows
+them, and grades what `to_work_focus` keeps, so a case fails only when the person would see the
+mistake.
 
 - `agent_covers` and `agent_sections`: the DM shows what asks or mentions the person under
   "For you", and the team's news under "In your channels".
@@ -13,8 +14,8 @@ would see the mistake.
 - `agent_offer_recall` and `no_reacted_offer`: the DM offers the request nobody reacted to, and
   never work someone replied to, took or handed to an agent.
 
-The sandbox, the Slack MCP and the tool calls are not graded here, only what the prompt makes of
-the threads.
+The sandbox, the Slack MCP, the Slack searches and the tool calls are not graded here, only what
+the prompt makes of the threads.
 
 To run:
     hogli evals eval_daily_focus_agent
@@ -35,6 +36,7 @@ from products.posthog_ai.eval_harness.harness.context import EvalContext
 from products.posthog_ai.eval_harness.harness.requirements import SuiteKind
 from products.posthog_ai.eval_harness.one_shot import OneShotEval
 from products.slack_app.backend.logic.onboarding import daily_focus_agent
+from products.slack_app.backend.logic.onboarding.daily_focus_threads import SlackThread, ThreadMessage, threads_text
 from products.slack_app.evals import slack_workspace
 from products.slack_app.evals.offline_config import offline_suite
 from products.slack_app.evals.scorers import (
@@ -146,17 +148,23 @@ CASES = [
 ]
 
 
-def _thread_block(thread: slack_workspace.Thread) -> str:
-    """The thread as the Slack MCP shows it: app posts included, because an agent's reply is how the person sees
-    that the work was taken."""
-    lines = [
-        f"Thread in #{slack_workspace.CHANNELS[thread.channel_id]} (channel {thread.channel_id}): "
-        f"{slack_workspace.permalink(thread)}"
-    ]
-    for message in thread.messages:
-        at = (slack_workspace.DAY_START + timedelta(minutes=message.minutes)).astimezone(ZONE)
-        lines.append(f"[{at:%H:%M}] <@{message.user}>: {message.text}")
-    return "\n".join(lines)
+def _slack_thread(thread: slack_workspace.Thread) -> SlackThread:
+    """The thread as the run reads it from Slack: app posts included, because an agent's reply is how the person
+    sees that the work was taken."""
+    return SlackThread(
+        channel_id=thread.channel_id,
+        channel_name=slack_workspace.CHANNELS[thread.channel_id],
+        permalink=slack_workspace.permalink(thread),
+        messages=tuple(
+            ThreadMessage(
+                at=slack_workspace.DAY_START + timedelta(minutes=message.minutes),
+                user_id=message.user,
+                text=message.text,
+                is_app=message.user in slack_workspace.BOT_IDS,
+            )
+            for message in thread.messages
+        ),
+    )
 
 
 def _ask(team_id: int, case: BaseEvalCase) -> dict:
@@ -165,7 +173,7 @@ def _ask(team_id: int, case: BaseEvalCase) -> dict:
         PERSON.user_id,
         since=SINCE,
         zone=ZONE,
-        threads="\n\n".join(_thread_block(thread) for thread in threads),
+        threads=threads_text([_slack_thread(thread) for thread in threads], ZONE),
     )
     client = build_anthropic_client(ai_product="slack_app", team_id=team_id, distinct_id=team_distinct_id(team_id))
     response = client.messages.create(
