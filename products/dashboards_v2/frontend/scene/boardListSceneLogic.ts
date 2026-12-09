@@ -104,8 +104,8 @@ export interface boardListSceneLogicActions {
     clearFilters: () => {
         value: true
     }
-    commitDeleteBoard: (board: BoardListItemApi) => {
-        board: BoardListItemApi
+    commitDeleteBoard: (board: DeletableBoard) => {
+        board: DeletableBoard
     }
     createBoard: () => {
         value: true
@@ -113,8 +113,8 @@ export interface boardListSceneLogicActions {
     createBoardDone: () => {
         value: true
     }
-    deleteBoard: (board: BoardListItemApi) => {
-        board: BoardListItemApi
+    deleteBoard: (board: DeletableBoard) => {
+        board: DeletableBoard
     }
     loadBoards: (_: null) => null
     loadBoardsFailure: (
@@ -170,8 +170,8 @@ export interface boardListSceneLogicActions {
     setSort: (sort: BoardListSort) => {
         sort: '-last_modified_at' | '-last_viewed_at' | '-title' | 'last_modified_at' | 'last_viewed_at' | 'title'
     }
-    undoDeleteBoard: (board: BoardListItemApi) => {
-        board: BoardListItemApi
+    undoDeleteBoard: (board: DeletableBoard) => {
+        board: DeletableBoard
     }
 }
 
@@ -204,12 +204,15 @@ function listParams(
     }
 }
 
+/** A delete only needs these, so the saved board's detail can start one as well as a list row. */
+type DeletableBoard = Pick<BoardListItemApi, 'uid' | 'title'>
+
 export const boardListSceneLogic = kea<boardListSceneLogicType>([
     path(['products', 'dashboardsV2', 'scene', 'boardListSceneLogic']),
     actions({
-        deleteBoard: (board: BoardListItemApi) => ({ board }),
-        undoDeleteBoard: (board: BoardListItemApi) => ({ board }),
-        commitDeleteBoard: (board: BoardListItemApi) => ({ board }),
+        deleteBoard: (board: DeletableBoard) => ({ board }),
+        undoDeleteBoard: (board: DeletableBoard) => ({ board }),
+        commitDeleteBoard: (board: DeletableBoard) => ({ board }),
         createBoard: true,
         createBoardDone: true,
         setSearch: (search: string) => ({ search }),
@@ -359,6 +362,9 @@ export const boardListSceneLogic = kea<boardListSceneLogicType>([
             actions.createBoardDone()
         },
         deleteBoard: ({ board }) => {
+            if (cache.pendingDeletes?.has(board.uid)) {
+                return
+            }
             // TODO(2027-03-01): Delete right away and restore on undo once the API soft-deletes boards.
             // The API deletes for good today, so the request waits until the undo window has passed.
             cache.pendingDeletes ??= new Map<string, ReturnType<typeof setTimeout>>()
