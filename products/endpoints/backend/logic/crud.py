@@ -438,6 +438,7 @@ class EndpointCrudService:
         Returns a materialization error message when enabling failed after a new
         version was already committed (the update itself still succeeds).
         """
+        target_version.refresh_from_db(from_queryset=EndpointVersion.objects.select_for_update(no_key=True))
         requested_freshness = (
             (data.data_freshness_seconds if data.data_freshness_seconds is not None else DEFAULT_DATA_FRESHNESS_SECONDS)
             if "data_freshness_seconds" in raw_data

@@ -1769,6 +1769,36 @@ class TestMaterializationPreview(ClickhouseTestMixin, APIBaseTest):
         version = EndpointVersion.objects.get(endpoint__name="kept-bucket", endpoint__team=self.team, version=1)
         assert version.bucket_overrides == {"timestamp": "hour"}
 
+    def test_metadata_update_keeps_a_bucket_change_committed_while_it_was_in_flight(self):
+        from unittest import mock
+
+        from products.endpoints.backend.logic.crud import EndpointCrudService
+        from products.endpoints.backend.models import EndpointVersion
+
+        self._create_endpoint_with_variables("raced-bucket")
+        url = f"/api/environments/{self.team.id}/endpoints/raced-bucket/"
+        enabled = self.client.patch(
+            url, {"is_materialized": True, "bucket_overrides": {"timestamp": "hour"}}, format="json"
+        )
+        assert enabled.status_code == status.HTTP_200_OK, enabled.json()
+        versions = EndpointVersion.objects.filter(endpoint__name="raced-bucket", endpoint__team=self.team, version=1)
+        check_before_writes = EndpointCrudService._check_disable_breaks_no_reader
+
+        def commit_concurrent_bucket_change(*args, **kwargs):
+            versions.update(bucket_overrides={"timestamp": "day"})
+            return check_before_writes(*args, **kwargs)
+
+        with mock.patch.object(
+            EndpointCrudService,
+            "_check_disable_breaks_no_reader",
+            autospec=True,
+            side_effect=commit_concurrent_bucket_change,
+        ):
+            response = self.client.patch(url, {"description": "renamed"}, format="json")
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert versions.get().bucket_overrides == {"timestamp": "day"}
+
     def test_bucket_overrides_preserved_on_query_change_version_migration(self):
         from products.endpoints.backend.models import EndpointVersion
 
