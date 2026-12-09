@@ -217,3 +217,95 @@ def test_table_creation_calls_send_the_wire_shapes_and_read_the_receipt() -> Non
     )
     assert (published.state, published.snapshot_id, published.table_uuid) == ("committed", 12, table_uuid)
     assert (aborted.state, aborted.reason) == ("rejected", "client_abort")
+
+
+def test_token_exchange_reads_projected_actor_token_file(tmp_path):
+    actor_file = tmp_path / "actor-token"
+    actor_file.write_text("oidc-jwt-token\n", encoding="utf-8")
+    config = GigahogConfig(
+        url="https://api.example.test",
+        catalog="imports-dev",
+        data_path="s3://test-bucket/imports/",
+        token_url="https://auth.example.test/oauth/token",
+        actor_token_file=str(actor_file),
+        lease_id="11111111-1111-1111-1111-111111111111",
+    )
+    with requests_mock.Mocker() as mocker, patch.dict(client_module._team_credentials, clear=True):
+        mocker.post(
+            config.token_url,
+            json={
+                "access_token": "lease-scoped-token",
+                "expires_in": 900,
+                "storage": {
+                    "access_key_id": "k",
+                    "secret_access_key": "s",
+                    "session_token": "t",
+                    "expiration": (dt.datetime.now(dt.UTC) + dt.timedelta(hours=1)).isoformat(),
+                },
+            },
+        )
+        mocker.get(
+            "https://api.example.test/v1/catalogs/imports-dev/namespaces/team_42",
+            json={"name": "team_42"},
+        )
+        with GigahogClient(config, team_id=42) as client:
+            client.namespace("team_42")
+
+    token_request = mocker.request_history[0]
+    assert token_request.text is not None
+    assert f"grant_type={client_module.GRANT_TYPE_TOKEN_EXCHANGE.replace(':', '%3A')}" in token_request.text
+    assert "subject_token=11111111-1111-1111-1111-111111111111" in token_request.text
+    assert "actor_token=oidc-jwt-token" in token_request.text
+    assert "client_id=" not in token_request.text
+    assert "client_secret=" not in token_request.text
+
+
+def test_token_exchange_missing_actor_token_raises_non_retryable(tmp_path):
+    missing_file = tmp_path / "missing-token"
+    config = GigahogConfig(
+        url="https://api.example.test",
+        catalog="imports-dev",
+        data_path="s3://test-bucket/imports/",
+        token_url="https://auth.example.test/oauth/token",
+        actor_token_file=str(missing_file),
+        lease_id="11111111-1111-1111-1111-111111111111",
+    )
+    with patch.dict(client_module._team_credentials, clear=True):
+        with GigahogClient(config, team_id=42) as client:
+            with pytest.raises(GigahogTokenError) as exc_info:
+                client.storage_session()
+    assert exc_info.value.code == "missing_actor_token"
+    assert exc_info.value.retryable is False
+
+
+def test_lease_expired_token_error_classification():
+    from products.managed_warehouse.backend.temporal.gigahog_register_data_imports import _gigahog_application_error
+
+    expired = GigahogTokenError(400, "invalid_grant", "the import lease has expired")
+    assert expired.is_lease_expired is True
+    assert expired.retryable is True
+    app_err = _gigahog_application_error(expired)
+    assert app_err.type == "GigahogLeaseExpired"
+    assert app_err.non_retryable is True
+
+    revoked = GigahogTokenError(400, "invalid_grant", "the import lease cannot be redeemed")
+    assert revoked.is_lease_expired is False
+    assert revoked.retryable is False
+    revoked_err = _gigahog_application_error(revoked)
+    assert revoked_err.type != "GigahogLeaseExpired"
+    assert revoked_err.non_retryable is True
+
+
+def test_credential_cache_pruning_bounds_entries():
+    with patch.dict(client_module._team_credentials, clear=True):
+        for i in range(client_module._MAX_CACHED_TEAM_CREDENTIALS + 10):
+            client_module._team_credentials[("https://auth", "lease:x", i)] = client_module._TeamCredentials(
+                access_token="t",
+                storage=client_module.GigahogStorageSession(
+                    access_key_id="k", secret_access_key="s", session_token="st", region="us-east-1"
+                ),
+                expires_at_monotonic=float(i),
+                renew_at_monotonic=float(i),
+            )
+        client_module._prune_expired_credentials(now_monotonic=1000.0)
+        assert len(client_module._team_credentials) <= client_module._MAX_CACHED_TEAM_CREDENTIALS

@@ -1957,6 +1957,36 @@ class TestDuckLakeRegistrationTrigger:
         flag.assert_not_called()
         mock_connect.assert_not_called()
 
+    @patch("posthog.models.Team.objects")
+    @patch("posthog.temporal.common.client.async_connect", new_callable=AsyncMock)
+    def test_dual_warehouse_sidecar_starts_gigahog_shadow_run_without_flag(
+        self, mock_connect: AsyncMock, _mock_teams: MagicMock
+    ) -> None:
+        client = MagicMock()
+        client.start_workflow = AsyncMock(return_value=None)
+        mock_connect.return_value = client
+        signal = MagicMock()
+        signal.sync_type = "incremental"
+        signal.cdc_write_mode = None
+        signal.team_id = 1
+        signal.job_id = "job-1"
+        signal.schema_id = str(uuid.uuid4())
+
+        with (
+            patch("products.managed_warehouse.backend.facade.access.data_imports_registration_allowed"),
+            patch(
+                "products.managed_warehouse.backend.facade.access.data_imports_gigahog_shadow_enabled",
+                return_value=False,
+            ),
+            patch(
+                "products.managed_warehouse.backend.facade.access.hoglake_sidecar_ready_for",
+                return_value=True,
+            ),
+        ):
+            trigger_ducklake_register_data_imports(signal, "prepared/folder")
+
+        assert [call.args[1].destination for call in client.start_workflow.call_args_list] == [None, "gigahog"]
+
 
 class TestPostImportTrigger:
     """The V3 hand-off to `data-import-post-import`: without it the load-dependent

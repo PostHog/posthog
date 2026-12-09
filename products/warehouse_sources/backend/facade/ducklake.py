@@ -63,3 +63,23 @@ def query_folder_publishing_job_id(*, team_id: int, schema_id: UUID, queryable_f
     if history is None or history.active != queryable_folder:
         return None
     return history.active_job_id
+
+
+def list_prepared_import_schemas(team_ids: list[int]) -> list[tuple[int, str, str]]:
+    """Return `(team_id, schema_id, queryable_folder)` for active synced schemas with prepared Parquet folders."""
+    if not team_ids:
+        return []
+    rows = (
+        ExternalDataSchema.objects.filter(
+            team_id__in=team_ids,
+            deleted=False,
+            should_sync=True,
+            table__isnull=False,
+        )
+        .exclude(table__deleted=True)
+        .exclude(table__queryable_folder__isnull=True)
+        .exclude(table__queryable_folder="")
+        .order_by("team_id", "id")
+        .values_list("team_id", "id", "table__queryable_folder")
+    )
+    return [(int(team_id), str(schema_id), str(folder)) for team_id, schema_id, folder in rows]

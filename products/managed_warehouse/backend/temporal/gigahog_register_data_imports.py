@@ -120,24 +120,22 @@ def hoglake_import_table_name(name: str) -> str:
     return table
 
 
-def gigahog_config(
+def gigahog_target_config(
     *,
     url: str | None,
     catalog: str | None,
     data_path: str | None,
     token_url: str | None,
-    client_id: str | None,
-    client_secret: str | None,
     api_direct: bool = False,
     oauth_direct: bool = False,
 ) -> GigahogConfig | None:
-    """The writer's configuration, or None when the worker has no Gigahog to write to."""
+    """Control-plane Gigahog target metadata without any OAuth secret or projected actor token."""
     if not url:
         return None
-    if not (catalog and data_path and token_url and client_id and client_secret):
+    if not (catalog and data_path and token_url):
         raise ApplicationError(
             "GIGAHOG_URL is set without every one of GIGAHOG_IMPORTS_CATALOG, GIGAHOG_IMPORTS_DATA_PATH, "
-            "GIGAHOG_IMPORTS_TOKEN_URL, GIGAHOG_IMPORTS_CLIENT_ID and GIGAHOG_IMPORTS_CLIENT_SECRET",
+            "and GIGAHOG_IMPORTS_TOKEN_URL",
             non_retryable=True,
         )
     if not data_path.startswith("s3://"):
@@ -147,11 +145,66 @@ def gigahog_config(
         catalog=catalog,
         data_path=data_path.rstrip("/") + "/",
         token_url=token_url,
-        client_id=client_id,
-        client_secret=client_secret,
         api_direct=api_direct,
         oauth_direct=oauth_direct,
     )
+
+
+def gigahog_config(
+    *,
+    url: str | None,
+    catalog: str | None,
+    data_path: str | None,
+    token_url: str | None,
+    client_id: str | None = None,
+    client_secret: str | None = None,
+    actor_token_file: str | None = None,
+    lease_id: str | None = None,
+    api_direct: bool = False,
+    oauth_direct: bool = False,
+) -> GigahogConfig | None:
+    """The writer's configuration, or None when the worker has no Gigahog to write to."""
+    target = gigahog_target_config(
+        url=url,
+        catalog=catalog,
+        data_path=data_path,
+        token_url=token_url,
+        api_direct=api_direct,
+        oauth_direct=oauth_direct,
+    )
+    if target is None:
+        return None
+    has_lease_auth = bool(lease_id and actor_token_file)
+    has_legacy_auth = bool(client_id and client_secret)
+    if not (has_lease_auth or has_legacy_auth):
+        if lease_id and not actor_token_file:
+            raise ApplicationError(
+                "Gigahog import lease exchange requires GIGAHOG_IMPORTS_ACTOR_TOKEN_FILE",
+                non_retryable=True,
+            )
+        raise ApplicationError(
+            "GIGAHOG_URL requires either GIGAHOG_IMPORTS_ACTOR_TOKEN_FILE (with an import lease) or "
+            "GIGAHOG_IMPORTS_CLIENT_ID and GIGAHOG_IMPORTS_CLIENT_SECRET",
+            non_retryable=True,
+        )
+    return GigahogConfig(
+        url=target.url,
+        catalog=target.catalog,
+        data_path=target.data_path,
+        token_url=target.token_url,
+        client_id=client_id,
+        client_secret=client_secret,
+        actor_token_file=actor_token_file,
+        lease_id=lease_id,
+        api_direct=api_direct,
+        oauth_direct=oauth_direct,
+    )
+
+
+def _gigahog_application_error(error: GigahogError) -> ApplicationError:
+    if isinstance(error, GigahogTokenError) and error.is_lease_expired:
+        return ApplicationError(str(error), type="GigahogLeaseExpired", non_retryable=True)
+    return ApplicationError(str(error), non_retryable=not error.retryable)
 
 
 def gigahog_team_filesystem(client: GigahogClient, *, fresh: bool = False) -> s3fs.S3FileSystem:
@@ -162,7 +215,7 @@ def gigahog_team_filesystem(client: GigahogClient, *, fresh: bool = False) -> s3
     try:
         storage = client.storage_session(fresh=fresh)
     except GigahogError as error:
-        raise ApplicationError(str(error), non_retryable=not error.retryable) from error
+        raise _gigahog_application_error(error) from error
     return s3fs.S3FileSystem(
         key=storage.access_key_id,
         secret=storage.secret_access_key,
@@ -304,7 +357,7 @@ def require_gigahog_namespace(client: GigahogClient, *, organization_id: str, te
         containment = client.namespace(namespace).containment
     except GigahogError as error:
         if error.status_code != 404 or isinstance(error, GigahogTokenError):
-            raise ApplicationError(str(error), non_retryable=not error.retryable) from error
+            raise _gigahog_application_error(error) from error
         raise ApplicationError(
             f"Gigahog has no namespace {namespace} for organization {expected_org} yet. hogtower's provisioner creates "
             "it when the team is enabled for Gigahog imports.",
@@ -614,7 +667,7 @@ def register_prepared_files_in_gigahog(
                     raise
                 LOGGER.warning("Gigahog refused a stale replacement, so the table is read again", table=table_name)
     except GigahogError as error:
-        raise ApplicationError(str(error), non_retryable=not error.retryable) from error
+        raise _gigahog_application_error(error) from error
     finally:
         if owned_client:
             gigahog.close()

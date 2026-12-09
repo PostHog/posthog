@@ -562,7 +562,7 @@
   {
     "temporal_workflow_type": "ducklake-register.data-imports",
     "product": "managed_warehouse",
-    "task_queues": "DUCKLAKE_TASK_QUEUE"
+    "task_queues": "DUCKLAKE_TASK_QUEUE,WAREHOUSE_CONTROL_TASK_QUEUE"
   },
   {
     "temporal_workflow_type": "dwh-cdp-producer-job",
@@ -778,6 +778,11 @@
     "temporal_workflow_type": "generate-scout-rubrics",
     "product": "signals",
     "task_queues": "VIDEO_EXPORT_TASK_QUEUE"
+  },
+  {
+    "temporal_workflow_type": "gigahog-backfill-imports",
+    "product": "managed_warehouse",
+    "task_queues": "DUCKLAKE_TASK_QUEUE,WAREHOUSE_CONTROL_TASK_QUEUE"
   },
   {
     "temporal_workflow_type": "github-job-logs-coordinator",

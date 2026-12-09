@@ -20,6 +20,10 @@ if os.environ.get("DJANGO_SETTINGS_MODULE") == "posthog.settings.connector_gatew
     from posthog.settings.connector_gateway_env import set_environment_defaults
 
     set_environment_defaults()
+elif os.environ.get("DJANGO_SETTINGS_MODULE") == "posthog.settings.gigahog_imports_worker":
+    from posthog.settings.gigahog_imports_worker_env import set_environment_defaults
+
+    set_environment_defaults()
 
 # :TRICKY: Imported before anything else to support overloads
 from posthog.settings.overrides import *

@@ -139,8 +139,9 @@ def data_imports_gigahog_shadow_flag(organization_id: str, *, only_evaluate_loca
     )
 
 
-# The monotonic time each cached backend expires at, with the backend.
+# The monotonic time each cached backend / dual-warehouse sidecar readiness expires at.
 _backend_cache: dict[str, tuple[float, TrinoBackend]] = {}
+_sidecar_cache: dict[str, tuple[float, bool]] = {}
 
 
 def cached_trino_backend(organization_id: str) -> TrinoBackend | None:
@@ -149,6 +150,24 @@ def cached_trino_backend(organization_id: str) -> TrinoBackend | None:
     if cached is None or time.monotonic() >= cached[0]:
         return None
     return cached[1]
+
+
+def cached_hoglake_sidecar_ready(organization_id: str) -> bool | None:
+    """Whether an earlier cached lookup found dual-warehouse Hoglake sidecar readiness enabled."""
+    cached = _sidecar_cache.get(organization_id)
+    if cached is None or time.monotonic() >= cached[0]:
+        return None
+    return cached[1]
+
+
+def _sidecar_ready_from_status(body: Any) -> bool:
+    if not isinstance(body, dict):
+        return False
+    return (
+        body.get("enabled") is True
+        and body.get("hoglake_enabled") is True
+        and body.get("hoglake_state") in ("ready", "")
+    )
 
 
 def trino_backend_for(organization_id: str, *, use_cache: bool = False) -> TrinoBackend:
@@ -169,7 +188,9 @@ def trino_backend_for(organization_id: str, *, use_cache: bool = False) -> Trino
     # 404 means the organization has no Trino status. 501 means the control plane is not configured at all, as in a
     # local environment without hogtower.
     if response.status_code in (404, 501):
-        _backend_cache[organization_id] = (time.monotonic() + BACKEND_CACHE_TTL_SECONDS, "ducklake")
+        expires_at = time.monotonic() + BACKEND_CACHE_TTL_SECONDS
+        _backend_cache[organization_id] = (expires_at, "ducklake")
+        _sidecar_cache[organization_id] = (expires_at, False)
         return "ducklake"
     if not 200 <= response.status_code < 300:
         expired = _backend_cache.get(organization_id)
@@ -206,7 +227,17 @@ def trino_backend_for(organization_id: str, *, use_cache: bool = False) -> Trino
     backend: TrinoBackend = "hoglake" if reported == "hoglake" else "ducklake"
     ttl = REPORTED_BACKEND_CACHE_TTL_SECONDS if reported in ("hoglake", "ducklake") else BACKEND_CACHE_TTL_SECONDS
     _backend_cache[organization_id] = (time.monotonic() + ttl, backend)
+    # Dual-warehouse sidecar enablement can toggle on existing warehouses, so keep its cache TTL short.
+    _sidecar_cache[organization_id] = (time.monotonic() + BACKEND_CACHE_TTL_SECONDS, _sidecar_ready_from_status(body))
     return backend
+
+
+def hoglake_sidecar_ready_for(organization_id: str, *, use_cache: bool = False) -> bool:
+    """Whether a DuckLake-backed warehouse has its dual-warehouse Hoglake sidecar enabled and ready."""
+    if use_cache and (cached := cached_hoglake_sidecar_ready(organization_id)) is not None:
+        return cached
+    trino_backend_for(organization_id, use_cache=False)
+    return _sidecar_cache.get(organization_id, (0.0, False))[1]
 
 
 def _timestamp_bound(day: date) -> str:

@@ -1090,3 +1090,69 @@ class TestMyHoglakeCredentials:
         resp = managed_warehouse.list_my_hoglake_credentials(self.org, self.user)
 
         assert resp.status_code == 501
+
+
+class TestGigahogImportLeaseClient:
+    def test_create_gigahog_import_lease_posts_v2_payload(self) -> None:
+        routes = {
+            ("POST", f"/warehouses/{ORG}/gigahog-import-leases"): (
+                201,
+                {"lease_id": "11111111-1111-1111-1111-111111111111"},
+            )
+        }
+        fake = FakeHogtower(routes)
+        with (
+            HOGTOWER,
+            patch(
+                "products.managed_warehouse.backend.presentation.hogtower.internal_requests.request",
+                side_effect=fake,
+            ),
+        ):
+            resp = hogtower.create_gigahog_import_lease(
+                ORG,
+                catalog="imports-dev",
+                team_id=42,
+                table_name="stripe_invoices",
+                source_prefix="team_42/invoices/gen_1",
+                job_id="job-9",
+                ttl_seconds=900,
+            )
+
+        assert resp.status_code == 201
+        assert fake.calls[0]["json"] == {
+            "catalog": "imports-dev",
+            "team_id": 42,
+            "table_name": "stripe_invoices",
+            "source_prefix": "team_42/invoices/gen_1",
+            "job_id": "job-9",
+            "ttl_seconds": 900,
+        }
+
+    def test_trino_status_forwards_hoglake_sidecar_fields(self) -> None:
+        routes = {
+            ("GET", f"/warehouses/{ORG}/trino"): (
+                200,
+                {
+                    "trino": {
+                        "backend": "ducklake",
+                        "enabled": True,
+                        "hoglake_enabled": True,
+                        "hoglake_state": "ready",
+                    },
+                    "live": {"enabled": True, "status": {"org": ORG}},
+                },
+            )
+        }
+        fake = FakeHogtower(routes)
+        with (
+            HOGTOWER,
+            patch(
+                "products.managed_warehouse.backend.presentation.hogtower.internal_requests.request",
+                side_effect=fake,
+            ),
+        ):
+            resp = hogtower.request("GET", ORG, "/trino", timeout=5)
+
+        assert resp.status_code == 200
+        assert resp.json()["hoglake_enabled"] is True
+        assert resp.json()["hoglake_state"] == "ready"

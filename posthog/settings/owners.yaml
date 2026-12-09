@@ -9,3 +9,5 @@ rules:
       owners: clickhouse
     - match: ['/connector_gateway.py', '/connector_gateway_env.py', '/test_connector_gateway.py']
       owners: team-warehouse-sources
+    - match: ['/gigahog_imports_worker.py', '/gigahog_imports_worker_env.py', '/test_gigahog_imports_worker.py']
+      owners: team-managed-warehouse

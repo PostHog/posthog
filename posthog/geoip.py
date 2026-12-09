@@ -14,8 +14,8 @@ logger = structlog.get_logger(__name__)
 
 geoip: Optional[GeoIP2] = None
 try:
-    # The connector gateway worker looks up no locations, so it does not load the database into each process.
-    if not settings.CONNECTOR_GATEWAY_WORKER:
+    # Stateless workers without local state skip loading GeoIP into memory.
+    if not settings.CONNECTOR_GATEWAY_WORKER and not settings.GIGAHOG_IMPORTS_WORKER:
         # Cache setting corresponds to MODE_MEMORY: Load database into memory. Pure Python.
         # Provides faster performance but uses more memory.
         geoip = GeoIP2(cache=8)

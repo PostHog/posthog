@@ -20,6 +20,7 @@ import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import field
 from functools import partial
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlsplit
 
@@ -37,6 +38,11 @@ _TRANSIENT_ATTEMPTS = 4
 _TRANSIENT_BACKOFF_SECONDS = 1.0
 # A copy cannot renew its S3 session, so credentials are renewed while a copy started on them has this long to run.
 _CREDENTIAL_RENEWAL_MARGIN_SECONDS = 300.0
+_MAX_CACHED_TEAM_CREDENTIALS = 256
+
+GRANT_TYPE_TOKEN_EXCHANGE = "urn:ietf:params:oauth:grant-type:token-exchange"
+SUBJECT_TOKEN_TYPE_GIGAHOG_IMPORT_LEASE = "urn:posthog:params:oauth:token-type:gigahog-import-lease"
+ACTOR_TOKEN_TYPE_JWT = "urn:ietf:params:oauth:token-type:jwt"
 
 
 @frozen
@@ -45,8 +51,10 @@ class GigahogConfig:
     catalog: str
     data_path: str
     token_url: str
-    client_id: str
-    client_secret: str = field(repr=False)
+    client_id: str | None = None
+    client_secret: str | None = field(default=None, repr=False)
+    actor_token_file: str | None = None
+    lease_id: str | None = None
     api_direct: bool = False
     oauth_direct: bool = False
 
@@ -63,6 +71,7 @@ class GigahogStorageSession:
 class _TeamCredentials:
     access_token: str = field(repr=False)
     storage: GigahogStorageSession
+    expires_at_monotonic: float
     renew_at_monotonic: float
 
 
@@ -161,6 +170,21 @@ class GigahogTokenError(GigahogError):
     """hogtower refused or failed the token exchange, which says nothing about what Gigahog applied."""
 
     @property
+    def is_lease_expired(self) -> bool:
+        if self.code == "lease_expired":
+            return True
+        return (
+            self.status_code == 400
+            and self.code == "invalid_grant"
+            and self.detail is not None
+            and "expired" in self.detail.lower()
+        )
+
+    @property
+    def retryable(self) -> bool:
+        return self.is_lease_expired or super().retryable
+
+    @property
     def refused(self) -> bool:
         return False
 
@@ -171,31 +195,85 @@ _team_locks: dict[tuple[str, str, int], threading.Lock] = {}
 _team_locks_lock = threading.Lock()
 
 
+def _credential_cache_key(config: GigahogConfig, team_id: int) -> tuple[str, str, int]:
+    identity = f"lease:{config.lease_id}" if config.lease_id else str(config.client_id or "")
+    return (config.token_url, identity, team_id)
+
+
+def _prune_expired_credentials(now_monotonic: float) -> None:
+    if len(_team_credentials) <= _MAX_CACHED_TEAM_CREDENTIALS:
+        return
+    expired = [k for k, v in _team_credentials.items() if now_monotonic >= v.expires_at_monotonic]
+    for k in expired:
+        _team_credentials.pop(k, None)
+    if len(_team_credentials) > _MAX_CACHED_TEAM_CREDENTIALS:
+        oldest = sorted(_team_credentials, key=lambda k: _team_credentials[k].expires_at_monotonic)
+        for k in oldest[: len(_team_credentials) - _MAX_CACHED_TEAM_CREDENTIALS]:
+            _team_credentials.pop(k, None)
+
+
+def _read_actor_token(path: str) -> str:
+    try:
+        token = Path(path).read_text(encoding="utf-8").strip()
+    except OSError as error:
+        raise GigahogTokenError(
+            0, "missing_actor_token", f"Unable to read actor_token_file '{path}': {error}"
+        ) from error
+    if not token:
+        raise GigahogTokenError(0, "missing_actor_token", f"actor_token_file '{path}' is empty")
+    return token
+
+
+def _token_exchange_form(config: GigahogConfig, team_id: int) -> dict[str, str]:
+    if config.lease_id:
+        if not config.actor_token_file:
+            raise GigahogTokenError(
+                0, "missing_actor_token", "GIGAHOG_IMPORTS_ACTOR_TOKEN_FILE is required for lease token exchange"
+            )
+        return {
+            "grant_type": GRANT_TYPE_TOKEN_EXCHANGE,
+            "subject_token": config.lease_id,
+            "subject_token_type": SUBJECT_TOKEN_TYPE_GIGAHOG_IMPORT_LEASE,
+            "actor_token": _read_actor_token(config.actor_token_file),
+            "actor_token_type": ACTOR_TOKEN_TYPE_JWT,
+        }
+    if not (config.client_id and config.client_secret):
+        raise GigahogTokenError(
+            0,
+            "missing_client_credentials",
+            "Either lease credentials or hlw_ client credentials are required for Gigahog token exchange",
+        )
+    return {
+        "grant_type": "client_credentials",
+        "client_id": config.client_id,
+        "client_secret": config.client_secret,
+        "team_id": str(team_id),
+    }
+
+
 def _team_credentials_for(
     config: GigahogConfig, team_id: int, session: requests.Session, *, renew: bool = False
 ) -> _TeamCredentials:
-    key = (config.token_url, config.client_id, team_id)
+    key = _credential_cache_key(config, team_id)
     with _team_locks_lock:
         team_lock = _team_locks.setdefault(key, threading.Lock())
     with team_lock:
+        now_monotonic = time.monotonic()
         cached = _team_credentials.get(key)
-        if renew or cached is None or time.monotonic() >= cached.renew_at_monotonic:
+        if renew or cached is None or now_monotonic >= cached.renew_at_monotonic:
             cached = _exchange_for_team(config, team_id, session)
             _team_credentials[key] = cached
+            _prune_expired_credentials(now_monotonic)
         return cached
 
 
 def _exchange_for_team(config: GigahogConfig, team_id: int, session: requests.Session) -> _TeamCredentials:
+    form_data = _token_exchange_form(config, team_id)
     response, _ = _send_repeating_transient_failures(
         partial(
             session.post,
             config.token_url,
-            data={
-                "grant_type": "client_credentials",
-                "client_id": config.client_id,
-                "client_secret": config.client_secret,
-                "team_id": str(team_id),
-            },
+            data=form_data,
             headers={"User-Agent": _USER_AGENT},
             timeout=_REQUEST_TIMEOUT_SECONDS,
             allow_redirects=not config.oauth_direct,
@@ -213,6 +291,7 @@ def _exchange_for_team(config: GigahogConfig, team_id: int, session: requests.Se
         float(body["expires_in"]),
         (storage_expires_at - dt.datetime.now(dt.UTC)).total_seconds(),
     )
+    now_monotonic = time.monotonic()
     return _TeamCredentials(
         access_token=body["access_token"],
         storage=GigahogStorageSession(
@@ -221,7 +300,8 @@ def _exchange_for_team(config: GigahogConfig, team_id: int, session: requests.Se
             session_token=storage["session_token"],
             region=storage.get("region"),
         ),
-        renew_at_monotonic=time.monotonic() + max(lifetime - _CREDENTIAL_RENEWAL_MARGIN_SECONDS, 0),
+        expires_at_monotonic=now_monotonic + max(lifetime, 0),
+        renew_at_monotonic=now_monotonic + max(lifetime - _CREDENTIAL_RENEWAL_MARGIN_SECONDS, 0),
     )
 
 

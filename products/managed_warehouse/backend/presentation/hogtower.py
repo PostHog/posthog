@@ -341,6 +341,10 @@ def _tenancy_detail(tenancy: dict[str, Any], org_id: str) -> dict[str, Any]:
         detail["hoglake_initialized"] = tenancy["hoglake_initialized"] is True
     if "shared_hoglake_access" in tenancy:
         detail["shared_hoglake_access"] = _shared_hoglake_access(tenancy, org_id)
+    if "hoglake_enabled" in tenancy:
+        detail["hoglake_enabled"] = tenancy["hoglake_enabled"] is True
+    if "hoglake_state" in tenancy:
+        detail["hoglake_state"] = tenancy.get("hoglake_state") or ""
     return detail
 
 
@@ -386,6 +390,8 @@ def _trino(call: _Call) -> TranslatedResponse:
             "backend": tenancy.get("backend", ""),
             "hoglake_initialized": tenancy.get("hoglake_initialized") is True,
             "shared_hoglake_access": _shared_hoglake_access(tenancy, call.org_id),
+            "hoglake_enabled": tenancy.get("hoglake_enabled") is True,
+            "hoglake_state": tenancy.get("hoglake_state") or "",
             "status": trino_status,
         },
     )
@@ -707,4 +713,34 @@ def delete_user(organization_id: object, username: str) -> TranslatedResponse:
         "DELETE",
         f"{_warehouse_path(organization_id)}/users/{quote(username, safe='')}",
         timeout=CONSOLE_TIMEOUT_SECONDS,
+    )
+
+
+GIGAHOG_IMPORT_LEASE_TIMEOUT_SECONDS = 15
+
+
+def create_gigahog_import_lease(
+    organization_id: object,
+    *,
+    catalog: str,
+    team_id: int,
+    table_name: str,
+    source_prefix: str,
+    job_id: str,
+    ttl_seconds: int = 900,
+    timeout: int | float = GIGAHOG_IMPORT_LEASE_TIMEOUT_SECONDS,
+) -> TranslatedResponse:
+    """v2 POST /warehouses/:id/gigahog-import-leases: mint a short-lived per-job import lease."""
+    return _send(
+        "POST",
+        f"{_warehouse_path(organization_id)}/gigahog-import-leases",
+        json_body={
+            "catalog": catalog,
+            "team_id": int(team_id),
+            "table_name": table_name,
+            "source_prefix": source_prefix,
+            "job_id": str(job_id),
+            "ttl_seconds": int(ttl_seconds),
+        },
+        timeout=timeout,
     )

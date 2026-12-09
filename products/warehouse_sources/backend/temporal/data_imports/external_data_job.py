@@ -38,6 +38,7 @@ from products.managed_warehouse.backend.facade.temporal import (
     DuckLakeRegisterDataImportsInputs,
     DuckLakeRegisterDataImportsWorkflow,
     build_register_data_imports_workflow_id,
+    should_trigger_gigahog_shadow_registration_activity,
 )
 from products.warehouse_sources.backend.ad_hoc_sync import resume_schedule_after_ad_hoc_run
 from products.warehouse_sources.backend.billing import billed_usage_for_job
@@ -1620,6 +1621,44 @@ class ExternalDataJobWorkflow(PostHogWorkflow):
                         "DuckLake prepared-file registration already running, skipping",
                         extra={"schema_id": str(inputs.external_data_schema_id), "job_id": job_id},
                     )
+                if workflow.patched("data-imports-gigahog-shadow-registration-v1"):
+                    try:
+                        should_shadow = await workflow.execute_activity(
+                            should_trigger_gigahog_shadow_registration_activity,
+                            inputs.team_id,
+                            task_queue=settings.WAREHOUSE_CONTROL_TASK_QUEUE,
+                            start_to_close_timeout=dt.timedelta(seconds=30),
+                            retry_policy=RetryPolicy(maximum_attempts=2),
+                        )
+                        if should_shadow:
+                            await workflow.start_child_workflow(
+                                DuckLakeRegisterDataImportsWorkflow.run,
+                                DuckLakeRegisterDataImportsInputs(
+                                    team_id=inputs.team_id,
+                                    job_id=job_id,
+                                    schema_id=inputs.external_data_schema_id,
+                                    prepared_queryable_folder=prepared_queryable_folder,
+                                    destination="gigahog",
+                                ),
+                                id=build_register_data_imports_workflow_id(
+                                    team_id=inputs.team_id,
+                                    schema_id=str(inputs.external_data_schema_id),
+                                    destination="gigahog",
+                                ),
+                                task_queue=settings.DUCKLAKE_TASK_QUEUE,
+                                parent_close_policy=workflow.ParentClosePolicy.ABANDON,
+                            )
+                    except WorkflowAlreadyStartedError:
+                        workflow.logger.warning(
+                            "Gigahog shadow registration already running, skipping",
+                            extra={"schema_id": str(inputs.external_data_schema_id), "job_id": job_id},
+                        )
+                    except Exception:
+                        workflow.logger.warning(
+                            "Failed to start Gigahog shadow registration child workflow",
+                            extra={"schema_id": str(inputs.external_data_schema_id), "job_id": job_id},
+                            exc_info=True,
+                        )
 
         except exceptions.ActivityError as e:
             if isinstance(e.cause, exceptions.ApplicationError) and e.cause.type == "WorkerShuttingDownError":

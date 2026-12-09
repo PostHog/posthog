@@ -3012,7 +3012,7 @@ def test_registration_destination_follows_the_backend_and_gates_hoglake_on_the_f
     monkeypatch.setattr(registration_module, "data_imports_gigahog_flag", flag_lookup)
     _configure_gigahog(settings, url=url)
     if not complete:
-        settings.GIGAHOG_IMPORTS_CLIENT_SECRET = None
+        settings.GIGAHOG_IMPORTS_TOKEN_URL = None
 
     if expected in ("refused", "retried"):
         with pytest.raises(ApplicationError) as raised:
@@ -3293,6 +3293,197 @@ def test_gigahog_copy_activity_lands_under_the_attempt_and_deletes_files_no_tabl
             table_name="stripe_invoices",
         )
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db
+async def test_control_plane_gate_and_prepare_succeed_without_writer_client_secrets(
+    ateam, monkeypatch, settings
+) -> None:
+    _configure_gigahog(settings, url="http://gigahog.test")
+    settings.GIGAHOG_IMPORTS_CLIENT_ID = None
+    settings.GIGAHOG_IMPORTS_CLIENT_SECRET = None
+    monkeypatch.setattr(access_logic_module.posthoganalytics, "feature_enabled", lambda *args, **kwargs: True)
+    monkeypatch.setattr(
+        "products.managed_warehouse.backend.logic.access.background_loading_configured", lambda organization_id: False
+    )
+    monkeypatch.setattr(registration_module, "trino_backend_for", lambda organization_id, use_cache=False: "hoglake")
+    monkeypatch.setattr(registration_module, "data_imports_gigahog_flag", lambda organization_id: True)
+
+    gate = await ducklake_register_data_imports_gate_activity(DuckLakeRegisterDataImportsGateInputs(team_id=ateam.id))
+    assert gate is True
+
+    source = await database_sync_to_async(ExternalDataSource.objects.create)(
+        team=ateam, source_id="source", connection_id="connection", source_type="Postgres", status="Running"
+    )
+    folder = "customers__query_1234567890_abcdef12"
+    table = await database_sync_to_async(DataWarehouseTable.objects.create)(
+        team=ateam,
+        name="dev_postgres_customers",
+        format="Delta",
+        url_pattern="s3://bucket/path",
+        external_data_source=source,
+        queryable_folder=folder,
+    )
+    schema = await database_sync_to_async(ExternalDataSchema.objects.create)(
+        team=ateam, name="customers", source=source, table=table
+    )
+    metadata = await prepare_ducklake_data_imports_registration_activity(
+        DuckLakeRegisterDataImportsInputs(
+            team_id=ateam.id,
+            job_id="job-123",
+            schema_id=schema.id,
+            prepared_queryable_folder=folder,
+        )
+    )
+    assert metadata is not None
+    assert metadata.engine == ENGINE_GIGAHOG
+    assert metadata.organization_id == str(ateam.organization_id)
+    assert metadata.source_prefix == f"{schema.folder_path().strip('/')}/{folder}"
+
+
+def test_shadow_decision_registers_dual_warehouse_without_shadow_flag(monkeypatch, settings) -> None:
+    _configure_gigahog(settings, url="http://gigahog.test")
+    settings.GIGAHOG_IMPORTS_CLIENT_ID = None
+    settings.GIGAHOG_IMPORTS_CLIENT_SECRET = None
+    monkeypatch.setattr(registration_module, "trino_backend_for", lambda organization_id, use_cache=False: "ducklake")
+    monkeypatch.setattr(registration_module, "hoglake_sidecar_ready_for", lambda organization_id, use_cache=False: True)
+    monkeypatch.setattr(registration_module, "data_imports_gigahog_shadow_flag", MagicMock(side_effect=AssertionError))
+
+    assert registration_module._gigahog_shadow_decision("org") is registration_module._ShadowDecision.REGISTER
+
+
+def test_mint_gigahog_import_lease_activity_sends_lease_and_respects_staleness(monkeypatch, settings) -> None:
+    _configure_gigahog(settings, url="http://gigahog.test")
+    settings.HOGTOWER_API_URL = "http://hogtower.invalid"
+    base = _activity_inputs()
+    metadata = dataclasses.replace(
+        base.metadata,
+        engine=ENGINE_GIGAHOG,
+        ducklake_schema_name="team_1",
+        ducklake_table_name="stripe_invoices",
+        organization_id="0194d640-5db4-0000-6cde-48d6114c0f99",
+        source_prefix="team_1/customers/customers__query_1234567890_abcdef12",
+    )
+    mint_inputs = registration_module.MintGigahogImportLeaseInputs(team_id=1, job_id="job-1", metadata=metadata)
+    monkeypatch.setattr(registration_module, "_should_publish_prepared_generation", lambda *_: False)
+    _mock_activity_workload_metrics(monkeypatch)
+    assert registration_module.mint_gigahog_import_lease_activity(mint_inputs) is None
+
+    monkeypatch.setattr(registration_module, "_should_publish_prepared_generation", lambda *_: True)
+    mock_resp = MagicMock(ok=True, status_code=201)
+    mock_resp.json.return_value = {"lease_id": "22222222-2222-2222-2222-222222222222"}
+    create_lease = MagicMock(return_value=mock_resp)
+    monkeypatch.setattr(registration_module.hogtower, "create_gigahog_import_lease", create_lease)
+
+    lease_id = registration_module.mint_gigahog_import_lease_activity(mint_inputs)
+    assert lease_id == "22222222-2222-2222-2222-222222222222"
+    create_lease.assert_called_once_with(
+        "0194d640-5db4-0000-6cde-48d6114c0f99",
+        catalog="imports-dev",
+        team_id=1,
+        table_name="stripe_invoices",
+        source_prefix="team_1/customers/customers__query_1234567890_abcdef12",
+        job_id="job-1",
+        ttl_seconds=registration_module._GIGAHOG_LEASE_TTL_SECONDS,
+    )
+
+
+def test_copy_and_register_gigahog_activity_makes_zero_db_calls(monkeypatch, settings, tmp_path) -> None:
+    actor_file = tmp_path / "actor-token"
+    actor_file.write_text("oidc-jwt\n", encoding="utf-8")
+    _configure_gigahog(settings, url="http://gigahog.test")
+    settings.GIGAHOG_IMPORTS_CLIENT_ID = None
+    settings.GIGAHOG_IMPORTS_CLIENT_SECRET = None
+    settings.GIGAHOG_IMPORTS_ACTOR_TOKEN_FILE = str(actor_file)
+
+    monkeypatch.setattr(registration_module, "close_old_connections", MagicMock(side_effect=AssertionError))
+    monkeypatch.setattr(registration_module, "_get_org_id_for_team", MagicMock(side_effect=AssertionError))
+    monkeypatch.setattr(
+        registration_module, "_should_publish_prepared_generation", MagicMock(side_effect=AssertionError)
+    )
+    monkeypatch.setattr(registration_module.Team.objects, "get", MagicMock(side_effect=AssertionError))
+    monkeypatch.setattr(registration_module, "HeartbeaterSync", lambda **kwargs: contextlib.nullcontext())
+    _mock_activity_workload_metrics(monkeypatch)
+
+    base = _activity_inputs()
+    source_prefix = base.metadata.prepared_source_uri.removeprefix("s3://").rstrip("/")
+    fake_s3 = _FakeS3({f"{source_prefix}/a.parquet"})
+    monkeypatch.setattr(registration_module, "require_gigahog_namespace", lambda *args, **kwargs: None)
+    monkeypatch.setattr(registration_module, "gigahog_team_filesystem", lambda *args, **kwargs: fake_s3)
+    monkeypatch.setattr(
+        registration_module,
+        "register_prepared_files_in_gigahog",
+        lambda **kwargs: MagicMock(published=True, row_count=5, replaced_through_write_path=False),
+    )
+
+    inputs = registration_module.GigahogCopyAndRegisterInputs(
+        team_id=1,
+        job_id=base.job_id,
+        metadata=dataclasses.replace(
+            base.metadata,
+            engine=ENGINE_GIGAHOG,
+            landing_uri=f"s3://gigahog-bucket/imports/org_id=0194d640-5db4-0000-6cde-48d6114c0f99/team_id=1/stripe_invoices/schema/{base.job_id}",
+            ducklake_schema_name="team_1",
+            ducklake_table_name="stripe_invoices",
+            organization_id="0194d640-5db4-0000-6cde-48d6114c0f99",
+            source_prefix="team_1/customers/customers__query_1234567890_abcdef12",
+        ),
+        attempt_token="0123456789abcdef0123456789abcdef",
+        lease_id="33333333-3333-3333-3333-333333333333",
+    )
+    assert registration_module.copy_and_register_gigahog_data_imports_activity(inputs) is True
+    assert len(fake_s3.copy_destinations) == 1
+
+
+@pytest.mark.asyncio
+async def test_workflow_splits_gigahog_into_lease_mint_and_stateless_copy_and_retries_expired_lease(
+    monkeypatch, settings
+) -> None:
+    _mock_workflow_metrics(monkeypatch)
+    metadata = dataclasses.replace(
+        _activity_inputs().metadata,
+        engine=ENGINE_GIGAHOG,
+        ducklake_schema_name="team_1",
+        ducklake_table_name="stripe_invoices",
+        organization_id="0194d640-5db4-0000-6cde-48d6114c0f99",
+        source_prefix="team_1/customers/customers__query_1234567890_abcdef12",
+    )
+    execute_activity = AsyncMock(
+        side_effect=[
+            True,  # gate
+            None,  # source job RUNNING
+            metadata,  # prepare
+            "lease-1",  # mint #1
+            ApplicationError("the import lease has expired", type="GigahogLeaseExpired", non_retryable=True),
+            "lease-2",  # mint #2
+            True,  # copy_and_register_gigahog #2
+            None,  # source job COMPLETED
+        ]
+    )
+    monkeypatch.setattr(registration_module.workflow, "execute_activity", execute_activity)
+    monkeypatch.setattr(registration_module.workflow, "patched", MagicMock(return_value=True))
+    monkeypatch.setattr(registration_module.workflow, "uuid4", MagicMock(return_value=uuid.UUID(int=4)))
+    monkeypatch.setattr(registration_module.workflow, "now", MagicMock(return_value=MINTED_AT))
+
+    await DuckLakeRegisterDataImportsWorkflow().run(_workflow_inputs())
+
+    activities = [call.args[0] for call in execute_activity.await_args_list]
+    assert registration_module.cleanup_ducklake_registration_tables_activity not in activities
+    assert activities == [
+        ducklake_register_data_imports_gate_activity,
+        registration_module.record_managed_warehouse_source_job_activity,
+        prepare_ducklake_data_imports_registration_activity,
+        registration_module.mint_gigahog_import_lease_activity,
+        registration_module.copy_and_register_gigahog_data_imports_activity,
+        registration_module.mint_gigahog_import_lease_activity,
+        registration_module.copy_and_register_gigahog_data_imports_activity,
+        registration_module.record_managed_warehouse_source_job_activity,
+    ]
+    assert execute_activity.await_args_list[3].kwargs["task_queue"] == settings.WAREHOUSE_CONTROL_TASK_QUEUE
+    assert execute_activity.await_args_list[4].kwargs["task_queue"] == settings.GIGAHOG_IMPORTS_TASK_QUEUE
+    assert execute_activity.await_args_list[4].args[1].lease_id == "lease-1"
+    assert execute_activity.await_args_list[6].args[1].lease_id == "lease-2"
 
 
 def _configure_gigahog(settings, *, url: str | None) -> None:

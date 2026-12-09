@@ -24,8 +24,15 @@ from products.managed_warehouse.backend.temporal.ducklake_register_data_imports_
     DuckLakeRegisterDataImportsWorkflow,
     cleanup_ducklake_registration_tables_activity,
     copy_and_register_ducklake_data_imports_activity,
+    copy_and_register_gigahog_data_imports_activity,
     ducklake_register_data_imports_gate_activity,
+    mint_gigahog_import_lease_activity,
     prepare_ducklake_data_imports_registration_activity,
+    should_trigger_gigahog_shadow_registration_activity,
+)
+from products.managed_warehouse.backend.temporal.gigahog_backfill import (
+    BackfillGigahogImportsWorkflow,
+    list_gigahog_backfill_candidates_activity,
 )
 from products.managed_warehouse.backend.temporal.model_alias_workflow import (
     ReconcileModelAliasesWorkflow,
@@ -44,6 +51,7 @@ if TYPE_CHECKING:
     from posthog.temporal.common.registration import ActivityDefinition
 
 WORKFLOWS = [
+    BackfillGigahogImportsWorkflow,
     ReconcileModelAliasesWorkflow,
     DucklakeCompactionWorkflow,
     DuckLakeCopyDataImportsWorkflow,
@@ -59,18 +67,37 @@ ACTIVITIES: list[ActivityDefinition] = [
     copy_data_imports_to_ducklake_activity,
     copy_data_modeling_model_to_ducklake_activity,
     copy_and_register_ducklake_data_imports_activity,
+    copy_and_register_gigahog_data_imports_activity,
     ducklake_copy_data_imports_gate_activity,
     ducklake_copy_workflow_gate_activity,
     ducklake_register_data_imports_gate_activity,
+    list_gigahog_backfill_candidates_activity,
+    mint_gigahog_import_lease_activity,
     prepare_data_imports_ducklake_metadata_activity,
     prepare_data_modeling_ducklake_metadata_activity,
     prepare_ducklake_data_imports_registration_activity,
     prepare_managed_warehouse_view_translation_activity,
     record_managed_warehouse_source_job_activity,
     run_ducklake_compaction,
+    should_trigger_gigahog_shadow_registration_activity,
     compile_managed_warehouse_team_views_activity,
     fail_managed_warehouse_view_translation_activity,
     finalize_managed_warehouse_view_translation_activity,
     verify_data_imports_ducklake_copy_activity,
     verify_ducklake_copy_activity,
+]
+WAREHOUSE_CONTROL_WORKFLOWS = [
+    DuckLakeRegisterDataImportsWorkflow,
+    BackfillGigahogImportsWorkflow,
+]
+WAREHOUSE_CONTROL_ACTIVITIES: list[ActivityDefinition] = [
+    ducklake_register_data_imports_gate_activity,
+    prepare_ducklake_data_imports_registration_activity,
+    mint_gigahog_import_lease_activity,
+    record_managed_warehouse_source_job_activity,
+    should_trigger_gigahog_shadow_registration_activity,
+    list_gigahog_backfill_candidates_activity,
+]
+GIGAHOG_IMPORTS_ACTIVITIES: list[ActivityDefinition] = [
+    copy_and_register_gigahog_data_imports_activity,
 ]

@@ -22,7 +22,7 @@ from psycopg import sql as psql
 from structlog.contextvars import bind_contextvars
 from temporalio import activity, workflow
 from temporalio.common import RetryPolicy
-from temporalio.exceptions import ApplicationError
+from temporalio.exceptions import ActivityError, ApplicationError
 
 from posthog.dataclasses import frozen
 from posthog.exceptions_capture import capture_exception
@@ -40,6 +40,7 @@ from products.managed_warehouse.backend.backfill_trino import (
     data_imports_through_trino,
     data_imports_trino_flag,
     hoglake_schema,
+    hoglake_sidecar_ready_for,
     trino_backend_for,
 )
 from products.managed_warehouse.backend.client import make_duckgres_conninfo
@@ -64,6 +65,7 @@ from products.managed_warehouse.backend.facade.contracts import (
     ManagedWarehouseSourceJobWorkflow,
 )
 from products.managed_warehouse.backend.models import ManagedWarehouseSourceJob
+from products.managed_warehouse.backend.presentation import hogtower
 from products.managed_warehouse.backend.storage import connect_to_duckgres, setup_duckgres_session
 from products.managed_warehouse.backend.temporal.ducklake_declared_columns import (
     DeclaredColumn,
@@ -77,12 +79,13 @@ from products.managed_warehouse.backend.temporal.ducklake_register_data_imports_
     staging_table_minted_at,
     staging_table_name,
 )
-from products.managed_warehouse.backend.temporal.gigahog_client import GigahogClient, GigahogConfig
+from products.managed_warehouse.backend.temporal.gigahog_client import GigahogClient, GigahogConfig, GigahogTokenError
 from products.managed_warehouse.backend.temporal.gigahog_register_data_imports import (
     REPLACEMENT_MAX_FILES,
     gigahog_commit_refused,
     gigahog_config,
     gigahog_landing_uri,
+    gigahog_target_config,
     gigahog_team_filesystem,
     hoglake_import_table_name,
     register_prepared_files_in_gigahog,
@@ -135,6 +138,9 @@ _DUCKGRES_REGISTER_WORKER_OPTIONS = "-c duckgres.worker_cpu=4 -c duckgres.worker
 _REGISTER_COPY_START_TO_CLOSE = dt.timedelta(hours=4)
 _SOURCE_JOB_STATE_PATCH_ID = "ducklake-register-source-job-state-2026-08"
 _CLEANUP_FINALIZER_PATCH_ID = "ducklake-register-cleanup-finalizer-2026-08"
+_GIGAHOG_IMPORT_LEASE_PATCH_ID = "gigahog-import-lease-split-2026-12"
+_MAX_GIGAHOG_LEASE_ATTEMPTS = 3
+_GIGAHOG_LEASE_TTL_SECONDS = 900
 ENGINE_DUCKGRES = "duckgres"
 ENGINE_TRINO = "trino"
 ENGINE_HOGLAKE = "hoglake"
@@ -189,7 +195,14 @@ async def _record_register_source_job_state(
     started_at: dt.datetime,
     finished_at: dt.datetime | None = None,
     latest_error: str | None = None,
+    split_gigahog_lease: bool = False,
 ) -> None:
+    activity_kwargs: dict[str, typing.Any] = {
+        "start_to_close_timeout": dt.timedelta(seconds=30),
+        "retry_policy": RetryPolicy(maximum_attempts=3),
+    }
+    if split_gigahog_lease:
+        activity_kwargs["task_queue"] = settings.WAREHOUSE_CONTROL_TASK_QUEUE
     await workflow.execute_activity(
         record_managed_warehouse_source_job_activity,
         _register_source_job_update(
@@ -199,8 +212,7 @@ async def _record_register_source_job_state(
             finished_at=finished_at,
             latest_error=latest_error,
         ),
-        start_to_close_timeout=dt.timedelta(seconds=30),
-        retry_policy=RetryPolicy(maximum_attempts=3),
+        **activity_kwargs,
     )
 
 
@@ -210,6 +222,7 @@ async def _record_register_terminal_source_job_state(
     status: ManagedWarehouseSourceJobStatus,
     started_at: dt.datetime,
     finished_at: dt.datetime,
+    split_gigahog_lease: bool = False,
 ) -> None:
     try:
         await _record_register_source_job_state(
@@ -217,6 +230,7 @@ async def _record_register_terminal_source_job_state(
             status=status,
             started_at=started_at,
             finished_at=finished_at,
+            split_gigahog_lease=split_gigahog_lease,
         )
     except Exception:
         await _record_register_source_job_state(
@@ -224,6 +238,7 @@ async def _record_register_terminal_source_job_state(
             status=status,
             started_at=started_at,
             finished_at=finished_at,
+            split_gigahog_lease=split_gigahog_lease,
         )
 
 
@@ -298,6 +313,8 @@ class DuckLakeRegisterDataImportsMetadata:
     # columns only.
     declared_columns: list[DeclaredColumn] = dataclasses.field(default_factory=list)
     destination: typing.Literal["gigahog"] | None = None
+    organization_id: str | None = None
+    source_prefix: str | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -308,6 +325,22 @@ class DuckLakeRegisterDataImportsActivityInputs:
     # None only for histories recorded before the workflow minted the names;
     # those fall back to activity-local names (which the workflow cannot clean up).
     registration_table_names: RegistrationTableNames | None = None
+
+
+@dataclasses.dataclass(frozen=True)
+class MintGigahogImportLeaseInputs:
+    team_id: int
+    job_id: str
+    metadata: DuckLakeRegisterDataImportsMetadata
+
+
+@dataclasses.dataclass(frozen=True)
+class GigahogCopyAndRegisterInputs:
+    team_id: int
+    job_id: str
+    metadata: DuckLakeRegisterDataImportsMetadata
+    attempt_token: str
+    lease_id: str
 
 
 @dataclasses.dataclass(frozen=True)
@@ -421,6 +454,42 @@ async def _trino_target_ready(team_id: int, organization_id: str, logger: typing
     return True
 
 
+@activity.defn
+async def should_trigger_gigahog_shadow_registration_activity(team_id: int) -> bool:
+    """Evaluate whether a team's organization requires a Gigahog shadow registration run."""
+    try:
+        organization_id = await database_sync_to_async(_get_org_id_for_team)(team_id)
+    except Team.DoesNotExist:
+        return False
+    from products.managed_warehouse.backend.facade.access import gigahog_shadow_registration_needed  # noqa: PLC0415
+
+    return await asyncio.to_thread(gigahog_shadow_registration_needed, str(organization_id))
+
+
+def _gigahog_target_config() -> GigahogConfig | None:
+    return gigahog_target_config(
+        url=settings.GIGAHOG_URL,
+        catalog=settings.GIGAHOG_IMPORTS_CATALOG,
+        data_path=settings.GIGAHOG_IMPORTS_DATA_PATH,
+        token_url=settings.GIGAHOG_IMPORTS_TOKEN_URL,
+        api_direct=settings.GIGAHOG_API_DIRECT,
+        oauth_direct=settings.GIGAHOG_OAUTH_DIRECT,
+    )
+
+
+def _gigahog_lease_config(lease_id: str | None) -> GigahogConfig | None:
+    return gigahog_config(
+        url=settings.GIGAHOG_URL,
+        catalog=settings.GIGAHOG_IMPORTS_CATALOG,
+        data_path=settings.GIGAHOG_IMPORTS_DATA_PATH,
+        token_url=settings.GIGAHOG_IMPORTS_TOKEN_URL,
+        actor_token_file=getattr(settings, "GIGAHOG_IMPORTS_ACTOR_TOKEN_FILE", None),
+        lease_id=lease_id,
+        api_direct=settings.GIGAHOG_API_DIRECT,
+        oauth_direct=settings.GIGAHOG_OAUTH_DIRECT,
+    )
+
+
 def _gigahog_config() -> GigahogConfig | None:
     return gigahog_config(
         url=settings.GIGAHOG_URL,
@@ -463,9 +532,9 @@ def _registration_destination(organization_id: str) -> _Destination:
             raise ApplicationError(
                 "The organization's data imports go to Gigahog, and this worker has no GIGAHOG_URL", non_retryable=True
             )
-        # Only flagged organizations need the rest of the settings, so an incomplete rollout of them does not stop
+        # Only flagged organizations need the target settings, so an incomplete rollout of them does not stop
         # the imports of organizations that do not use Gigahog.
-        _gigahog_config()
+        _gigahog_target_config()
         return _Destination.GIGAHOG
     if flag is None and configured:
         raise ApplicationError(
@@ -486,7 +555,8 @@ def _gigahog_shadow_decision(organization_id: str) -> _ShadowDecision:
     """Whether a shadow run writes the organization's data import to Gigahog next to its DuckLake registration.
 
     The gate and the prepare activity both call this, so they cannot disagree. A worker without Gigahog settings
-    skips, because it cannot write there. A flag lookup without an answer is retried, because reading it as off
+    skips, because it cannot write there. Dual-warehouse organizations with an active Hoglake sidecar register even
+    without the explicit shadow rollout flag. A flag lookup without an answer is retried, because reading it as off
     would leave the Gigahog table stale.
     """
     try:
@@ -497,6 +567,13 @@ def _gigahog_shadow_decision(organization_id: str) -> _ShadowDecision:
         return _ShadowDecision.SKIP_HOGLAKE
     if not settings.GIGAHOG_URL:
         return _ShadowDecision.SKIP_NOT_CONFIGURED
+    try:
+        sidecar_ready = hoglake_sidecar_ready_for(organization_id, use_cache=True)
+    except CPUnavailableError as error:
+        raise ApplicationError(str(error), non_retryable=False) from error
+    if sidecar_ready:
+        _gigahog_target_config()
+        return _ShadowDecision.REGISTER
     flag = data_imports_gigahog_shadow_flag(organization_id)
     if flag is None:
         raise ApplicationError(
@@ -505,7 +582,7 @@ def _gigahog_shadow_decision(organization_id: str) -> _ShadowDecision:
         )
     if not flag:
         return _ShadowDecision.SKIP_FLAG_OFF
-    _gigahog_config()
+    _gigahog_target_config()
     return _ShadowDecision.REGISTER
 
 
@@ -634,8 +711,9 @@ async def _prepare_gigahog_registration(
             "this import is not written there until it has a name of its own",
             non_retryable=True,
         )
-    config = _gigahog_config()
+    config = _gigahog_target_config()
     assert config is not None
+    source_prefix = f"{schema.folder_path().strip('/')}/{inputs.prepared_queryable_folder}"
     await LOGGER.ainfo("Writing the data import to the team's Gigahog namespace", table=table_name)
     return DuckLakeRegisterDataImportsMetadata(
         source_schema_id=str(schema.id),
@@ -654,6 +732,8 @@ async def _prepare_gigahog_registration(
         ducklake_table_name=table_name,
         engine=ENGINE_GIGAHOG,
         destination=inputs.destination,
+        organization_id=organization_id,
+        source_prefix=source_prefix,
     )
 
 
@@ -828,7 +908,7 @@ def _trino_landing_uri(
 
 
 def _finish_prepared_registration(
-    inputs: DuckLakeRegisterDataImportsActivityInputs,
+    inputs: DuckLakeRegisterDataImportsActivityInputs | GigahogCopyAndRegisterInputs,
     *,
     published: bool,
     row_count: int,
@@ -866,6 +946,97 @@ def _finish_prepared_registration(
     return True
 
 
+def _source_prefix_from_prepared_uri(prepared_source_uri: str) -> str | None:
+    if "/dlt/" not in prepared_source_uri:
+        return None
+    return prepared_source_uri.split("/dlt/", 1)[1].strip("/")
+
+
+@activity.defn
+def mint_gigahog_import_lease_activity(inputs: MintGigahogImportLeaseInputs) -> str | None:
+    """Control-plane activity: verify generation freshness and mint a short-lived Gigahog import lease in Hogtower."""
+    schema_id = inputs.metadata.source_schema_id
+    _bind_registration_activity_context(team_id=inputs.team_id, schema_id=schema_id, job_id=inputs.job_id)
+    logger = LOGGER.bind(schema_id=schema_id, job_id=inputs.job_id)
+    if not settings.TEST:
+        close_old_connections()
+
+    publish_check_inputs = DuckLakeRegisterDataImportsActivityInputs(
+        team_id=inputs.team_id,
+        job_id=inputs.job_id,
+        metadata=inputs.metadata,
+    )
+    if not _should_publish_prepared_generation(publish_check_inputs):
+        _record_stale_generation_skip(
+            team_id=inputs.team_id, schema_id=schema_id, logger=logger, destination=inputs.metadata.destination
+        )
+        return None
+
+    config = _gigahog_target_config()
+    if config is None:
+        raise ApplicationError("This worker has no GIGAHOG_URL to mint an import lease for", non_retryable=True)
+    if not hogtower.is_configured():
+        raise ApplicationError("HOGTOWER_API_URL is required to mint Gigahog import leases", non_retryable=True)
+
+    organization_id = inputs.metadata.organization_id or str(_get_org_id_for_team(inputs.team_id))
+    source_prefix = inputs.metadata.source_prefix or _source_prefix_from_prepared_uri(
+        inputs.metadata.prepared_source_uri
+    )
+    if not source_prefix:
+        raise ApplicationError(
+            f"Unable to derive source_prefix from '{inputs.metadata.prepared_source_uri}'", non_retryable=True
+        )
+
+    response = hogtower.create_gigahog_import_lease(
+        organization_id,
+        catalog=config.catalog,
+        team_id=inputs.team_id,
+        table_name=inputs.metadata.ducklake_table_name,
+        source_prefix=source_prefix,
+        job_id=inputs.job_id,
+        ttl_seconds=_GIGAHOG_LEASE_TTL_SECONDS,
+    )
+    if not response.ok:
+        retryable = response.status_code == 429 or response.status_code >= 500
+        raise ApplicationError(
+            f"Hogtower refused Gigahog import lease (HTTP {response.status_code}): {response.text}",
+            non_retryable=not retryable,
+        )
+    body = response.json()
+    lease_id = body.get("lease_id") if isinstance(body, dict) else None
+    if not lease_id:
+        raise ApplicationError("Hogtower returned no lease_id in gigahog-import-leases response", non_retryable=False)
+    return str(lease_id)
+
+
+@activity.defn
+def copy_and_register_gigahog_data_imports_activity(inputs: GigahogCopyAndRegisterInputs) -> bool:
+    """Stateless data-plane activity: exchange an import lease + projected OIDC token, copy Parquet, and commit."""
+    schema_id = inputs.metadata.source_schema_id
+    _bind_registration_activity_context(team_id=inputs.team_id, schema_id=schema_id, job_id=inputs.job_id)
+    logger = LOGGER.bind(schema_id=schema_id, job_id=inputs.job_id)
+    config = _gigahog_lease_config(inputs.lease_id)
+    if config is None:
+        raise ApplicationError("This worker has no GIGAHOG_URL to write the data import to", non_retryable=True)
+    organization_id = inputs.metadata.organization_id
+    if not organization_id:
+        raise ApplicationError("Missing organization_id in Gigahog import metadata", non_retryable=True)
+    heartbeater = HeartbeaterSync(
+        details=("gigahog_register_data_imports", schema_id),
+        logger=logger,
+    )
+    return _run_gigahog_copy_and_register(
+        inputs,
+        config=config,
+        organization_id=organization_id,
+        attempt_token=inputs.attempt_token,
+        should_publish=lambda: True,
+        heartbeater=heartbeater,
+        logger=logger,
+        schema_id=schema_id,
+    )
+
+
 def _copy_and_register_in_gigahog(
     inputs: DuckLakeRegisterDataImportsActivityInputs,
     *,
@@ -873,7 +1044,6 @@ def _copy_and_register_in_gigahog(
     logger: typing.Any,
     schema_id: str,
 ) -> bool:
-    metadata = inputs.metadata
     config = _gigahog_config()
     if config is None:
         raise ApplicationError("This worker has no GIGAHOG_URL to write the data import to", non_retryable=True)
@@ -881,13 +1051,37 @@ def _copy_and_register_in_gigahog(
     # The workflow mints the names and records them in its history, so the token, which keys the commit's
     # idempotency, stays the same for this registration.
     attempt_token = registration_names.shadow_name.removeprefix(_SHADOW_TABLE_PREFIX)
+    organization_id = inputs.metadata.organization_id or str(_get_org_id_for_team(inputs.team_id))
+    return _run_gigahog_copy_and_register(
+        inputs,
+        config=config,
+        organization_id=organization_id,
+        attempt_token=attempt_token,
+        should_publish=lambda: _should_publish_prepared_generation(inputs),
+        heartbeater=heartbeater,
+        logger=logger,
+        schema_id=schema_id,
+    )
+
+
+def _run_gigahog_copy_and_register(
+    inputs: DuckLakeRegisterDataImportsActivityInputs | GigahogCopyAndRegisterInputs,
+    *,
+    config: GigahogConfig,
+    organization_id: str,
+    attempt_token: str,
+    should_publish: Callable[[], bool],
+    heartbeater: HeartbeaterSync,
+    logger: typing.Any,
+    schema_id: str,
+) -> bool:
+    metadata = inputs.metadata
     generation_uri = _generation_scoped_landing_uri(
         metadata.landing_uri,
         job_id=inputs.job_id,
         prepared_queryable_folder=metadata.prepared_queryable_folder,
     )
     landing_uri = f"{generation_uri}/{attempt_token}/{uuid.uuid4().hex[:16]}"
-    organization_id = str(_get_org_id_for_team(inputs.team_id))
 
     commit_started = False
 
@@ -927,7 +1121,7 @@ def _copy_and_register_in_gigahog(
                     hive_partition_columns=_hive_partition_columns(landing_uri, landing_paths),
                     filesystem=gigahog_team_filesystem(client),
                     object_store=_GigahogTeamObjectStore(client),
-                    should_publish=lambda: _should_publish_prepared_generation(inputs),
+                    should_publish=should_publish,
                     before_commit=mark_commit_started,
                     client=client,
                 )
@@ -1781,6 +1975,18 @@ def _hive_partition_columns(landing_uri: str, landing_paths: list[str]) -> list[
     return columns
 
 
+def _is_gigahog_lease_expired_error(error: BaseException) -> bool:
+    cause = error.cause if isinstance(error, ActivityError) and error.cause is not None else error
+    if isinstance(cause, GigahogTokenError):
+        return cause.is_lease_expired or cause.retryable
+    if isinstance(cause, ApplicationError):
+        if cause.type == "GigahogLeaseExpired":
+            return True
+        if "lease_expired" in str(cause).lower():
+            return True
+    return False
+
+
 @workflow.defn(name="ducklake-register.data-imports")
 class DuckLakeRegisterDataImportsWorkflow(PostHogWorkflow):
     @staticmethod
@@ -1805,6 +2011,11 @@ class DuckLakeRegisterDataImportsWorkflow(PostHogWorkflow):
         workflow_started_at = workflow.now()
         logger.info("Starting DuckLakeRegisterDataImportsWorkflow")
 
+        split_gigahog_lease = workflow.patched(_GIGAHOG_IMPORT_LEASE_PATCH_ID)
+        control_queue_kwargs: dict[str, typing.Any] = (
+            {"task_queue": settings.WAREHOUSE_CONTROL_TASK_QUEUE} if split_gigahog_lease else {}
+        )
+
         should_register = await workflow.execute_activity(
             ducklake_register_data_imports_gate_activity,
             DuckLakeRegisterDataImportsGateInputs(
@@ -1816,6 +2027,7 @@ class DuckLakeRegisterDataImportsWorkflow(PostHogWorkflow):
             retry_policy=RetryPolicy(
                 maximum_attempts=3, initial_interval=dt.timedelta(seconds=10), backoff_coefficient=2.0
             ),
+            **control_queue_kwargs,
         )
         if not should_register:
             logger.info(
@@ -1835,12 +2047,14 @@ class DuckLakeRegisterDataImportsWorkflow(PostHogWorkflow):
                     inputs=inputs,
                     status=ManagedWarehouseSourceJobStatus.RUNNING,
                     started_at=workflow_started_at,
+                    split_gigahog_lease=split_gigahog_lease,
                 )
             metadata = await workflow.execute_activity(
                 prepare_ducklake_data_imports_registration_activity,
                 inputs,
                 start_to_close_timeout=dt.timedelta(minutes=5),
                 retry_policy=RetryPolicy(maximum_attempts=3),
+                **control_queue_kwargs,
             )
             if metadata is None:
                 status = "stale"
@@ -1850,6 +2064,7 @@ class DuckLakeRegisterDataImportsWorkflow(PostHogWorkflow):
                         status=ManagedWarehouseSourceJobStatus.STALE,
                         started_at=workflow_started_at,
                         finished_at=workflow.now(),
+                        split_gigahog_lease=split_gigahog_lease,
                     )
                 logger.info("Prepared Parquet generation is stale; nothing to register")
                 return
@@ -1866,51 +2081,98 @@ class DuckLakeRegisterDataImportsWorkflow(PostHogWorkflow):
                 else:
                     registration_table_names = registration_table_names_from_token(workflow.uuid4().hex)
 
-            activity_inputs = DuckLakeRegisterDataImportsActivityInputs(
-                team_id=inputs.team_id,
-                job_id=inputs.job_id,
-                metadata=metadata,
-                registration_table_names=registration_table_names,
-            )
-            try:
-                copy_applied = await workflow.execute_activity(
-                    copy_and_register_ducklake_data_imports_activity,
-                    activity_inputs,
-                    start_to_close_timeout=_REGISTER_COPY_START_TO_CLOSE,
-                    heartbeat_timeout=dt.timedelta(minutes=2),
-                    retry_policy=RetryPolicy(maximum_attempts=1),
+            if split_gigahog_lease and metadata.engine == ENGINE_GIGAHOG:
+                attempt_token = (
+                    registration_table_names.shadow_name.removeprefix(_SHADOW_TABLE_PREFIX)
+                    if registration_table_names is not None
+                    else workflow.uuid4().hex
                 )
-            finally:
-                if registration_table_names is not None:
+                copy_applied = False
+                for lease_attempt in range(1, _MAX_GIGAHOG_LEASE_ATTEMPTS + 1):
+                    lease_id = await workflow.execute_activity(
+                        mint_gigahog_import_lease_activity,
+                        MintGigahogImportLeaseInputs(
+                            team_id=inputs.team_id,
+                            job_id=inputs.job_id,
+                            metadata=metadata,
+                        ),
+                        task_queue=settings.WAREHOUSE_CONTROL_TASK_QUEUE,
+                        start_to_close_timeout=dt.timedelta(minutes=1),
+                        retry_policy=RetryPolicy(maximum_attempts=3),
+                    )
+                    if lease_id is None:
+                        copy_applied = False
+                        break
                     try:
-                        await workflow.execute_activity(
-                            cleanup_ducklake_registration_tables_activity,
-                            DuckLakeRegisterCleanupInputs(
+                        copy_applied = await workflow.execute_activity(
+                            copy_and_register_gigahog_data_imports_activity,
+                            GigahogCopyAndRegisterInputs(
                                 team_id=inputs.team_id,
-                                schema_name=metadata.ducklake_schema_name,
-                                table_names=[
-                                    registration_table_names.shadow_name,
-                                    registration_table_names.previous_name,
-                                ],
-                                engine=metadata.engine,
-                                trino_canary=metadata.trino_canary,
-                                table_name=metadata.ducklake_table_name,
+                                job_id=inputs.job_id,
+                                metadata=metadata,
+                                attempt_token=attempt_token,
+                                lease_id=lease_id,
                             ),
-                            start_to_close_timeout=dt.timedelta(minutes=2),
-                            # Patient on purpose: the drops are idempotent and a leaked
-                            # table is permanent, so ~25 minutes of retries rides out a
-                            # duckgres outage (the correlated cause of cleanup failing).
-                            retry_policy=RetryPolicy(
-                                maximum_attempts=10,
-                                initial_interval=dt.timedelta(seconds=5),
-                                backoff_coefficient=2.0,
-                                maximum_interval=dt.timedelta(minutes=5),
-                            ),
+                            task_queue=settings.GIGAHOG_IMPORTS_TASK_QUEUE,
+                            start_to_close_timeout=_REGISTER_COPY_START_TO_CLOSE,
+                            heartbeat_timeout=dt.timedelta(minutes=2),
+                            retry_policy=RetryPolicy(maximum_attempts=1),
                         )
-                    except Exception:
-                        # Cleanup failure must not mask the register outcome; leftover
-                        # tables are visible via the __ph_register_/__ph_previous_ naming.
-                        logger.exception("DuckLake registration table cleanup failed after retries")
+                        break
+                    except (ActivityError, ApplicationError, GigahogTokenError) as lease_error:
+                        if _is_gigahog_lease_expired_error(lease_error) and lease_attempt < _MAX_GIGAHOG_LEASE_ATTEMPTS:
+                            logger.warning(
+                                "Gigahog import lease expired before registration completed; minting a fresh lease",
+                                lease_attempt=lease_attempt,
+                            )
+                            continue
+                        raise
+            else:
+                activity_inputs = DuckLakeRegisterDataImportsActivityInputs(
+                    team_id=inputs.team_id,
+                    job_id=inputs.job_id,
+                    metadata=metadata,
+                    registration_table_names=registration_table_names,
+                )
+                try:
+                    copy_applied = await workflow.execute_activity(
+                        copy_and_register_ducklake_data_imports_activity,
+                        activity_inputs,
+                        start_to_close_timeout=_REGISTER_COPY_START_TO_CLOSE,
+                        heartbeat_timeout=dt.timedelta(minutes=2),
+                        retry_policy=RetryPolicy(maximum_attempts=1),
+                    )
+                finally:
+                    if registration_table_names is not None:
+                        try:
+                            await workflow.execute_activity(
+                                cleanup_ducklake_registration_tables_activity,
+                                DuckLakeRegisterCleanupInputs(
+                                    team_id=inputs.team_id,
+                                    schema_name=metadata.ducklake_schema_name,
+                                    table_names=[
+                                        registration_table_names.shadow_name,
+                                        registration_table_names.previous_name,
+                                    ],
+                                    engine=metadata.engine,
+                                    trino_canary=metadata.trino_canary,
+                                    table_name=metadata.ducklake_table_name,
+                                ),
+                                start_to_close_timeout=dt.timedelta(minutes=2),
+                                # Patient on purpose: the drops are idempotent and a leaked
+                                # table is permanent, so ~25 minutes of retries rides out a
+                                # duckgres outage (the correlated cause of cleanup failing).
+                                retry_policy=RetryPolicy(
+                                    maximum_attempts=10,
+                                    initial_interval=dt.timedelta(seconds=5),
+                                    backoff_coefficient=2.0,
+                                    maximum_interval=dt.timedelta(minutes=5),
+                                ),
+                            )
+                        except Exception:
+                            # Cleanup failure must not mask the register outcome; leftover
+                            # tables are visible via the __ph_register_/__ph_previous_ naming.
+                            logger.exception("DuckLake registration table cleanup failed after retries")
             if not copy_applied:
                 status = "stale"
                 if track_source_job_state:
@@ -1919,6 +2181,7 @@ class DuckLakeRegisterDataImportsWorkflow(PostHogWorkflow):
                         status=ManagedWarehouseSourceJobStatus.STALE,
                         started_at=workflow_started_at,
                         finished_at=workflow.now(),
+                        split_gigahog_lease=split_gigahog_lease,
                     )
                 logger.info("Prepared Parquet generation became stale; registration skipped")
                 return
@@ -1930,6 +2193,7 @@ class DuckLakeRegisterDataImportsWorkflow(PostHogWorkflow):
                     status=ManagedWarehouseSourceJobStatus.COMPLETED,
                     started_at=workflow_started_at,
                     finished_at=workflow.now(),
+                    split_gigahog_lease=split_gigahog_lease,
                 )
         except Exception as error:
             if track_source_job_state and status == "failed":
@@ -1939,6 +2203,7 @@ class DuckLakeRegisterDataImportsWorkflow(PostHogWorkflow):
                     started_at=workflow_started_at,
                     finished_at=workflow.now(),
                     latest_error=str(error),
+                    split_gigahog_lease=split_gigahog_lease,
                 )
             raise
         finally:

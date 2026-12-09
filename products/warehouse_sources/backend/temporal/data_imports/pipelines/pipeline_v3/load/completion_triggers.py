@@ -147,17 +147,12 @@ def _start_register_workflow(
 
 
 def _gigahog_shadow_enabled(organization_id: str | None) -> bool:
-    """Whether the flag answers that the organization has the Gigahog shadow registration. A missing answer counts as off.
-
-    The read uses the local flag definitions only, so the loader never waits on a flags request. A process without
-    definitions starts no shadow runs. A skipped run is not lost, because the next sync registers the current
-    generation, and starting a run on a missing answer would double the workflow starts of every import.
-    """
+    """Whether the organization should run a Gigahog shadow registration (feature flag or dual-warehouse sidecar)."""
     if organization_id is None:
         return False
-    from products.managed_warehouse.backend.facade.access import data_imports_gigahog_shadow_enabled
+    from products.managed_warehouse.backend.facade.access import gigahog_shadow_registration_needed
 
-    return data_imports_gigahog_shadow_enabled(organization_id) is True
+    return gigahog_shadow_registration_needed(organization_id) is True
 
 
 def _trigger_gigahog_shadow_registration(

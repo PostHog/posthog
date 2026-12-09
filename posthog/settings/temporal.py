@@ -434,6 +434,12 @@ EXPERIMENTS_SCHEDULED_RECALCULATION_TASK_QUEUE = _set_temporal_task_queue(
 )
 HEALTH_CHECK_TASK_QUEUE = _set_temporal_task_queue("health-check-task-queue")
 DUCKLAKE_TASK_QUEUE = _set_temporal_task_queue("ducklake-task-queue")
+# Dedicated control-plane and stateless Gigahog data-plane queues. Both default to ducklake-task-queue
+# until the new worker deployments poll them and dispatching services set the queue env overrides.
+WAREHOUSE_CONTROL_TASK_QUEUE = _set_temporal_task_queue(
+    os.getenv("WAREHOUSE_CONTROL_TASK_QUEUE", "ducklake-task-queue")
+)
+GIGAHOG_IMPORTS_TASK_QUEUE = _set_temporal_task_queue(os.getenv("GIGAHOG_IMPORTS_TASK_QUEUE", "ducklake-task-queue"))
 TASKS_TASK_QUEUE = _set_temporal_task_queue("tasks-task-queue")
 # Defaults to the general-purpose fleet so dispatch always has a live worker. Routing Wizard runs
 # to a dedicated, separately-scalable worker takes two steps in order: deploy a worker fleet

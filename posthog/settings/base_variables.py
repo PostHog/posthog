@@ -33,8 +33,10 @@ ORGANIZATION_ACCESS_CACHE_ENABLED: bool = get_from_env(
 # Process-wide once applied in ready(), so keep it disable-able via env without a code revert.
 JSONFIELD_ORJSON_DECODE: bool = get_from_env("JSONFIELD_ORJSON_DECODE", True, type_cast=str_to_bool)
 STATIC_COLLECTION = get_from_env("STATIC_COLLECTION", False, type_cast=str_to_bool)
-# Only posthog.settings.connector_gateway turns this on. The worker has no database, Redis or GeoIP database.
+# Only posthog.settings.connector_gateway or posthog.settings.gigahog_imports_worker turns these on.
+# Neither worker has database, Redis, or GeoIP access.
 CONNECTOR_GATEWAY_WORKER = False
+GIGAHOG_IMPORTS_WORKER = False
 DEMO: bool = get_from_env("DEMO", False, type_cast=str_to_bool)  # Whether this is a managed demo environment
 CLOUD_DEPLOYMENT: str | None = get_from_env(
     "CLOUD_DEPLOYMENT",
@@ -107,6 +109,7 @@ GIGAHOG_IMPORTS_DATA_PATH: str | None = get_from_env("GIGAHOG_IMPORTS_DATA_PATH"
 GIGAHOG_IMPORTS_TOKEN_URL: str | None = get_from_env("GIGAHOG_IMPORTS_TOKEN_URL", optional=True)
 GIGAHOG_IMPORTS_CLIENT_ID: str | None = get_from_env("GIGAHOG_IMPORTS_CLIENT_ID", optional=True)
 GIGAHOG_IMPORTS_CLIENT_SECRET: str | None = get_from_env("GIGAHOG_IMPORTS_CLIENT_SECRET", optional=True)
+GIGAHOG_IMPORTS_ACTOR_TOKEN_FILE: str | None = get_from_env("GIGAHOG_IMPORTS_ACTOR_TOKEN_FILE", optional=True)
 # Push each member's visible projects, with their warehouse access level, to hogtower, which
 # mints team-scoped hoglake tokens from its copy. Needs HOGTOWER_API_URL.
 HOGTOWER_MEMBER_TEAMS_PUSH_ENABLED: bool = get_from_env(
