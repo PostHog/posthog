@@ -97,6 +97,29 @@ const TARGET_WALL_SECONDS = 12 * 60
 // bucket. The first product's share is in PRODUCT_JOB_BASE_OVERHEAD_SECONDS.
 // Fitted Nov 2026 from step logs of full PR runs (20-23s per later leg).
 const PRODUCT_PER_PRODUCT_OVERHEAD_SECONDS = 20
+// Session setup a product pays on every job that its recorded work does not
+// hold. A duration records one test's call, so a suite whose fixtures build
+// ClickHouse tables and query runners before each test records a minute and
+// still costs the bucket several. Fitted Dec 2026 over 515 product-test jobs of
+// full PR runs: a bucket holding one of these products ran 100-230 s past a
+// bucket of the same size without it, and the slowest bucket of a run, at
+// 700-840 s against a 470 s floor, held three or more of them.
+//
+// Charged per product, not per bucket, so two of them cannot share one: the
+// surcharge alone fills the packed budget. That keeps a run's slowest job off
+// the bucket that happens to collect the most of them, which is where the
+// 700-840 s jobs came from. Re-fit by comparing job walls of buckets holding a
+// product against buckets of the same size that do not; a product enters this
+// set at +100 s or more.
+const PRODUCT_SESSION_SETUP_SECONDS = 260
+const PRODUCT_SESSION_SETUP_PRODUCTS = new Set([
+    'data-modeling',
+    'customer-analytics',
+    'cohorts',
+    'managed-warehouse',
+    'canvas',
+    'business-knowledge',
+])
 // Headroom on a packed bucket, covering error in the recorded durations alone.
 // A bucket runs its products sequentially, so its wall is the sum of its parts
 // and it needs no allowance for an uneven split. That allowance belongs to the
@@ -1115,7 +1138,8 @@ function resolveProductSizing(product, durations, productsScaled = false) {
 
 function productEffectiveCost(product, durations, productsScaled = false) {
     const { work } = resolveProductSizing(product, durations, productsScaled)
-    return work * PRODUCT_BUCKET_SAFETY_FACTOR + PRODUCT_PER_PRODUCT_OVERHEAD_SECONDS
+    const setup = PRODUCT_SESSION_SETUP_PRODUCTS.has(product) ? PRODUCT_SESSION_SETUP_SECONDS : 0
+    return work * PRODUCT_BUCKET_SAFETY_FACTOR + PRODUCT_PER_PRODUCT_OVERHEAD_SECONDS + setup
 }
 
 // First-fit-decreasing bin packing into TARGET-sized jobs. Sorts products by
@@ -1983,6 +2007,10 @@ module.exports = {
     getProductShape,
     PRODUCTS_SCALED_MARKER,
     TARGET_WALL_SECONDS,
+    PRODUCT_JOB_BASE_OVERHEAD_SECONDS,
+    PRODUCT_SESSION_SETUP_SECONDS,
+    PRODUCT_SESSION_SETUP_PRODUCTS,
+    productEffectiveCost,
     DJANGO_OVERHEAD_SECONDS_BY_SEGMENT,
     DJANGO_FALLBACK_SHARDS,
     narrowedJsonTargetsShards,
