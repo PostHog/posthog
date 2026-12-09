@@ -17,6 +17,14 @@ differently:
 - `no_output` — the scout surfaced nothing at all and has no report evidence to judge. This
   only ever warns: the badge asks a human to look, but silence alone never pauses a scout.
 
+On a team with `inactivity_backoff` on (`team_limits.TEAM_CONFIG_INACTIVITY_BACKOFF`), the
+`ignored` verdict slows the scout down instead of warning and pausing it. Each sweep that finds
+the scout still ignored, after one run at its slowed pace, raises
+`SignalScoutConfig.inactivity_backoff_level` by one, up to the configured cap, and the coordinator
+multiplies the interval the person set by `factor` per level. Consumption, a person editing the
+config, or a re-route to Slack or messages returns the level to 0. A slowed scout never pauses.
+Cron scouts keep the warn-then-pause path, because a cron has no single interval to multiply.
+
 A scout counts as **consumed** when a person acted on any report it wrote or edited inside the
 `TOUCHED_REPORT_LOOKBACK`: they left a log artefact on it (a note, a dismissal, a code
 reference…) inside the window, left a `SignalReportAction` row on it (opened its detail view,
@@ -57,6 +65,7 @@ resume.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from uuid import UUID
@@ -79,6 +88,7 @@ from products.signals.backend.models import (
 from products.signals.backend.scout_harness.limits import SCOUT_TRIAL_METADATA_KEY
 from products.signals.backend.scout_harness.message_routes import get_message_routes, scout_send_message_enabled
 from products.signals.backend.scout_harness.slack_delivery import get_scout_slack_destination
+from products.signals.backend.scout_harness.team_limits import BackgroundBackoff, inactivity_backoff_resolver
 
 logger = structlog.get_logger(__name__)
 
@@ -156,6 +166,8 @@ class SweepOutcome:
     # Whether each warned/paused config had output inside the window, keyed by config pk. Rides
     # the analytics events so the read-back can split noisy-but-unconsumed from silent.
     had_output: dict[UUID, bool] = field(default_factory=dict)
+    slowed: list[SignalScoutConfig] = field(default_factory=list)
+    restored: list[SignalScoutConfig] = field(default_factory=list)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -172,16 +184,23 @@ class TeamAssessment:
     judged_on_reports: set[str]
 
 
-def sweep_inactive_scouts(now: datetime | None = None) -> SweepOutcome:
-    """Warn or pause every enabled scout whose output nobody consumes.
+def sweep_inactive_scouts(
+    now: datetime | None = None,
+    *,
+    backoff_for_team: Callable[[int], BackgroundBackoff | None] | None = None,
+) -> SweepOutcome:
+    """Warn or pause every enabled scout whose output nobody consumes, or slow it down on a team
+    with `inactivity_backoff` on.
 
     Idempotent: re-running the same day re-derives the same verdict from the runs and reports
     themselves, a warning already in place is only advanced once `WARNING_GRACE` has actually
-    elapsed, and every transition goes through `transition_status_by_system`, which no-ops
-    repeats and refuses to touch state the sweep doesn't own.
+    elapsed, a slowdown only moves again once the slowed interval has elapsed, and every
+    transition goes through `transition_status_by_system`, which no-ops repeats and refuses to
+    touch state the sweep doesn't own.
     """
     now = now or timezone.now()
     outcome = SweepOutcome()
+    backoff_for_team = backoff_for_team or inactivity_backoff_resolver()
 
     # A fleet-wide sweep is genuinely cross-team, so it reads through the unscoped manager; every
     # per-team query below is then keyed on the `team_id` carried by the config rows themselves.
@@ -207,19 +226,35 @@ def sweep_inactive_scouts(now: datetime | None = None) -> SweepOutcome:
 
     for team_id, configs in by_team.items():
         outcome.considered += len(configs)
+        backoff = backoff_for_team(team_id)
         try:
-            assessment = _assess_team(team_id, [c.skill_name for c in configs], now)
+            assessment = _assess_team(
+                team_id,
+                [c.skill_name for c in configs],
+                now,
+                # A slowed scout runs too rarely to clear `MIN_RUNS_IN_WINDOW`, but it was judged at
+                # full speed before it slowed, so it stays judgeable and can keep slowing down.
+                slowed={c.skill_name for c in configs if c.inactivity_backoff_level} if backoff else set(),
+            )
         except Exception:
             # One team's data problem must not cost the rest of the fleet its sweep.
             logger.exception("signals_scout inactivity sweep: team assessment failed", team_id=team_id)
             continue
         for config in configs:
-            _apply_verdict(config, assessment, outcome, now)
+            config_backoff = backoff if not config.run_cron_schedule else None
+            _apply_verdict(config, assessment, outcome, now, backoff=config_backoff)
 
     return outcome
 
 
-def _apply_verdict(config: SignalScoutConfig, assessment: TeamAssessment, outcome: SweepOutcome, now: datetime) -> None:
+def _apply_verdict(
+    config: SignalScoutConfig,
+    assessment: TeamAssessment,
+    outcome: SweepOutcome,
+    now: datetime,
+    *,
+    backoff: BackgroundBackoff | None = None,
+) -> None:
     name = config.skill_name
     sweep_warned = config.status == SignalScoutConfig.Status.PENDING_PAUSE and config.pause_reason in SWEEP_REASONS
 
@@ -228,6 +263,8 @@ def _apply_verdict(config: SignalScoutConfig, assessment: TeamAssessment, outcom
         # never one quiet week away from a pause it already worked off.
         if sweep_warned and _transition(config, SignalScoutConfig.Status.ACTIVE, config.pause_reason, evaluated_at=now):
             outcome.recovered += 1
+        if config.inactivity_backoff_level and _set_backoff_level(config, 0, now):
+            outcome.restored.append(config)
         return
     if name not in assessment.judgeable:
         return
@@ -241,7 +278,14 @@ def _apply_verdict(config: SignalScoutConfig, assessment: TeamAssessment, outcom
         or _consumed_through_messages(config)
     )
     if name in assessment.judged_on_reports and not consumed_outside_inbox:
-        _apply_ignored_verdict(config, outcome, now, had_output=name in assessment.emitted, sweep_warned=sweep_warned)
+        if backoff is not None:
+            _apply_ignored_backoff(
+                config, backoff, outcome, now, had_output=name in assessment.emitted, sweep_warned=sweep_warned
+            )
+        else:
+            _apply_ignored_verdict(
+                config, outcome, now, had_output=name in assessment.emitted, sweep_warned=sweep_warned
+            )
         return
 
     if name in assessment.emitted:
@@ -250,6 +294,14 @@ def _apply_verdict(config: SignalScoutConfig, assessment: TeamAssessment, outcom
         # picked up earlier under different evidence gets cleared.
         if sweep_warned and _transition(config, SignalScoutConfig.Status.ACTIVE, config.pause_reason, evaluated_at=now):
             outcome.recovered += 1
+        # A scout re-routed to Slack or to messages since it slowed is read where no evidence flows
+        # back, so the slowdown no longer stands on anything. Fresh reports alone keep it slowed.
+        if consumed_outside_inbox and config.inactivity_backoff_level and _set_backoff_level(config, 0, now):
+            outcome.restored.append(config)
+        return
+
+    if backoff is not None and config.inactivity_backoff_level and not sweep_warned:
+        # Too rare now for silence to mean anything: keep the level, skip the `no_output` warning.
         return
 
     # Silent, with no report evidence either way. Warn so a human looks at it, but never pause:
@@ -333,6 +385,66 @@ def _apply_ignored_verdict(
             )
 
 
+def _apply_ignored_backoff(
+    config: SignalScoutConfig,
+    backoff: BackgroundBackoff,
+    outcome: SweepOutcome,
+    now: datetime,
+    *,
+    had_output: bool,
+    sweep_warned: bool,
+) -> None:
+    """Slow down a scout whose established reports show no consumption, instead of pausing it.
+
+    One level per slowed interval: the scout gets one run at its new pace for someone to pick up
+    before it slows again, so the slowdown follows the scout's own cadence rather than the sweep's.
+    """
+    if sweep_warned:
+        _transition(config, SignalScoutConfig.Status.ACTIVE, config.pause_reason, evaluated_at=now)
+    level = config.inactivity_backoff_level or 0
+    if level and config.inactivity_backoff_changed_at is not None:
+        slowed_interval = timedelta(minutes=backoff.effective_interval_minutes(config.run_interval_minutes, level))
+        if now - config.inactivity_backoff_changed_at < slowed_interval:
+            return
+    next_level = backoff.next_level(config.run_interval_minutes, level)
+    if next_level == level:
+        return
+    # Shares the warning cap so the backlog when the key turns on spreads over several sweeps.
+    if not level and len(outcome.warned) + len(outcome.slowed) >= MAX_WARNS_PER_SWEEP:
+        outcome.deferred += 1
+        return
+    if _set_backoff_level(config, next_level, now):
+        outcome.slowed.append(config)
+        outcome.had_output[config.pk] = had_output
+        logger.info(
+            "signals_scout inactivity sweep: slowed",
+            team_id=config.team_id,
+            skill_name=config.skill_name,
+            level=next_level,
+        )
+
+
+def _set_backoff_level(config: SignalScoutConfig, level: int, now: datetime) -> bool:
+    """Store the level unless it moved since the sweep read the config.
+
+    A person's edit resets the level and stamps `inactivity_backoff_changed_at` in the config
+    serializer, so the compare-and-set lets that edit win over a verdict made on stale reads.
+    `.update()` keeps the write out of the activity log.
+    """
+    stored = SignalScoutConfig.all_teams.filter(
+        pk=config.pk,
+        inactivity_backoff_level=config.inactivity_backoff_level,
+        inactivity_backoff_changed_at=config.inactivity_backoff_changed_at,
+    ).update(
+        inactivity_backoff_level=level or None,
+        inactivity_backoff_changed_at=now,
+    )
+    if stored:
+        config.inactivity_backoff_level = level or None
+        config.inactivity_backoff_changed_at = now
+    return bool(stored)
+
+
 def _transition(
     config: SignalScoutConfig,
     new_status: SignalScoutConfig.Status,
@@ -360,7 +472,9 @@ def _transition(
         )
 
 
-def _assess_team(team_id: int, skill_names: list[str], now: datetime) -> TeamAssessment:
+def _assess_team(
+    team_id: int, skill_names: list[str], now: datetime, *, slowed: set[str] | None = None
+) -> TeamAssessment:
     window_start = now - INACTIVITY_WINDOW
     runs = (
         SignalScoutRun.objects.for_team(team_id)
@@ -384,7 +498,7 @@ def _assess_team(team_id: int, skill_names: list[str], now: datetime) -> TeamAss
         if reports:
             touched.setdefault(skill_name, set()).update(reports)
 
-    judgeable = {name for name, count in runs_in_window.items() if count >= MIN_RUNS_IN_WINDOW}
+    judgeable = {name for name, count in runs_in_window.items() if count >= MIN_RUNS_IN_WINDOW} | (slowed or set())
     relevant = {name: reports for name, reports in touched.items() if name in judgeable}
     all_touched: set[str] = set().union(*relevant.values()) if relevant else set()
     engaged_ids = _engaged_report_ids(team_id, all_touched, window_start)

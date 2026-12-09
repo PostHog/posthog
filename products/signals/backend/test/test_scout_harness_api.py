@@ -4427,6 +4427,7 @@ class TestScoutHarnessConfigAPI(APIBaseTest):
             skill_name="signals-scout-foo",
             status=SignalScoutConfig.Status.PENDING_PAUSE,
             pause_reason=SignalScoutConfig.PauseReason.NO_OUTPUT,
+            inactivity_backoff_level=3,
         )
 
         response = self.client.patch(self._detail_url(str(config.id)), data={"run_interval_minutes": 60}, format="json")
@@ -4435,6 +4436,7 @@ class TestScoutHarnessConfigAPI(APIBaseTest):
         config.refresh_from_db()
         assert config.status == SignalScoutConfig.Status.ACTIVE
         assert config.pause_reason is None
+        assert config.inactivity_backoff_level is None
 
     def test_partial_update_resets_the_failure_streak_but_not_a_breaker_pause(self) -> None:
         # An unrelated edit resets the breaker's evidence, but must not resume the pause —

@@ -3369,6 +3369,8 @@ class SignalScoutConfig(ModelActivityMixin, TeamScopedRootMixin, UUIDModel):
     # interval by `background.backoff.factor` once per level, so `run_interval_minutes` keeps the
     # nominal cadence. `None` means level 0. Read only while the row is `managed_by=background`.
     background_backoff_level = models.PositiveSmallIntegerField(null=True, blank=True)
+    inactivity_backoff_level = models.PositiveSmallIntegerField(null=True, blank=True)
+    inactivity_backoff_changed_at = models.DateTimeField(null=True, blank=True)
     # Set only alongside `pending_pause` / `paused_by_system`; see `PauseReason`.
     pause_reason = models.CharField(
         max_length=20,

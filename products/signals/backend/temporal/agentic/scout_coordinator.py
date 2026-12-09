@@ -94,6 +94,7 @@ from products.signals.backend.scout_harness.team_limits import (
     _team_configs,
     background_sample_bucket,
     parse_background_lanes,
+    resolve_inactivity_backoff,
     resolve_max_enabled_scouts,
     withheld_release_arms,
 )
@@ -451,9 +452,10 @@ def _stamp_dispatched_runs(
     - A disabled config, which here is a lane the failure breaker paused and the coordinator is
       probing. Its `last_run_at` is the probe cooldown clock rather than a schedule anchor, so
       backdating it would shorten the cooldown the breaker is counting.
-    - A background config at a backoff level above 0. Its period changes with every level, and a
-      slot on a new period can sit up to that whole period back, which would dispatch it early and
-      undo the backoff. The tick start is already on the grid, so nothing drifts.
+    - A background config at a backoff level above 0, or a team config the inactivity sweep slowed
+      down. Its period changes with every level, and a slot on a new period can sit up to that
+      whole period back, which would dispatch it early and undo the backoff. The tick start is
+      already on the grid, so nothing drifts.
 
     `backoffs` maps a lane skill to its backoff. This also moves the backoff level of each dispatched
     background config whose lane has one (see `_next_backoff_levels`).
@@ -476,6 +478,7 @@ def _stamp_dispatched_runs(
             "background_backoff_level",
             "last_run_at",
             "skill_name",
+            "inactivity_backoff_level",
         )
     )
     levels = _next_backoff_levels(rows, backoffs, now) if backoffs else {}
@@ -497,8 +500,8 @@ def _stamp_dispatched_runs(
             return
 
         pks_by_anchor: dict[datetime, list[UUID]] = {}
-        for pk, _team_id, enabled, cron_schedule, interval_minutes, *_ in rows:
-            slotted = enabled and not cron_schedule and not levels.get(pk)
+        for pk, _team_id, enabled, cron_schedule, interval_minutes, *_, inactivity_level in rows:
+            slotted = enabled and not cron_schedule and not levels.get(pk) and not inactivity_level
             anchor = _slot_anchor(str(pk), interval_minutes, now) if slotted else now
             pks_by_anchor.setdefault(anchor, []).append(pk)
         if not pks_by_anchor:
@@ -524,7 +527,7 @@ def _next_backoff_levels(
     """
     previous_runs: dict[UUID, tuple[int, int, int | None, datetime, BackgroundBackoff]] = {
         pk: (team_id, interval_minutes, level, last_run_at, backoffs[skill_name])
-        for pk, team_id, enabled, cron_schedule, interval_minutes, managed_by, level, last_run_at, skill_name in rows
+        for pk, team_id, enabled, cron_schedule, interval_minutes, managed_by, level, last_run_at, skill_name, *_ in rows
         if enabled
         and not cron_schedule
         and managed_by == SignalScoutConfig.ManagedBy.BACKGROUND
@@ -754,11 +757,14 @@ def _collect_planned_runs(
         # latest version: dispatching them would spawn a child workflow that fails fast in
         # load_skill_for_run on every tick.
         enabled_skills: set[str] = set()
+        inactivity_backoff = resolve_inactivity_backoff(team.id, team_configs, default_team_config)
         for config in SignalScoutConfig.all_teams.filter(
             team_id=team.id, enabled=True, skill_name__in=live_skills
         ).exclude(managed_by=SignalScoutConfig.ManagedBy.BACKGROUND):
             enabled_skills.add(config.skill_name)
-            overdue_s = _overdue_seconds(config, now, team.timezone_info)
+            overdue_s = _overdue_seconds(
+                config, now, team.timezone_info, interval_minutes=_inactivity_interval(config, inactivity_backoff)
+            )
             if overdue_s is None:
                 continue
             if has_spend_limit(config):
@@ -1712,6 +1718,17 @@ def _collect_background_runs(
                 )
             )
     return due, spend_limited
+
+
+def _inactivity_interval(config: SignalScoutConfig, backoff: BackgroundBackoff | None) -> int | None:
+    """The slowed interval of a team scout the inactivity sweep backed off, or None to use its own.
+
+    Turning `inactivity_backoff` off for the team restores every scout's own interval at once,
+    without touching the stored levels.
+    """
+    if backoff is None or config.run_cron_schedule or not config.inactivity_backoff_level:
+        return None
+    return backoff.effective_interval_minutes(config.run_interval_minutes, config.inactivity_backoff_level)
 
 
 def _overdue_seconds(

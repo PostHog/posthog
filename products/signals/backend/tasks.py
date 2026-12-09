@@ -1629,12 +1629,14 @@ def pause_inactive_signal_scouts() -> None:
         paused=len(outcome.paused),
         recovered=outcome.recovered,
         deferred=outcome.deferred,
+        slowed=len(outcome.slowed),
+        restored=len(outcome.restored),
     )
-    if not outcome.warned and not outcome.paused:
+    touched = outcome.warned + outcome.paused + outcome.slowed + outcome.restored
+    if not touched:
         return
     # The fleet's spend was measured from analytics in the first place, so report the sweep the same
     # way — it's how we'll tell whether the pauses are landing on the scouts we meant.
-    touched = outcome.warned + outcome.paused
     organizations = {
         team.id: team.organization
         for team in Team.objects.filter(id__in={config.team_id for config in touched}).select_related("organization")
@@ -1643,6 +1645,8 @@ def pause_inactive_signal_scouts() -> None:
         for event, configs in (
             ("signals_scout_auto_pause_warned", outcome.warned),
             ("signals_scout_auto_paused", outcome.paused),
+            ("signals_scout_inactivity_slowed", outcome.slowed),
+            ("signals_scout_inactivity_restored", outcome.restored),
         ):
             for config in configs:
                 organization = organizations.get(config.team_id)
@@ -1657,6 +1661,7 @@ def pause_inactive_signal_scouts() -> None:
                         "skill_name": config.skill_name,
                         "run_interval_minutes": config.run_interval_minutes,
                         "pause_reason": config.pause_reason,
+                        "inactivity_backoff_level": config.inactivity_backoff_level or 0,
                         # Splits noisy-but-unconsumed from silent in the read-back; the two
                         # cohorts need different fixes (retune vs refocus).
                         "had_output": outcome.had_output.get(config.pk),

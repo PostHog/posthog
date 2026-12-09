@@ -1784,6 +1784,35 @@ async def test_overdue_config_is_planned_without_stamping(ateam):
 
 @pytest.mark.asyncio
 @pytest.mark.django_db
+@pytest.mark.parametrize(
+    "inactivity_backoff,expected_planned",
+    [
+        ({"enabled": True}, []),
+        ({"enabled": False}, ["signals-scout-foo"]),
+    ],
+)
+async def test_a_scout_the_inactivity_sweep_slowed_is_due_at_its_slowed_interval(
+    ateam, inactivity_backoff, expected_planned
+):
+    await database_sync_to_async(_create_skill)(ateam, "signals-scout-foo")
+    await database_sync_to_async(_create_config)(
+        ateam,
+        "signals-scout-foo",
+        enabled=True,
+        run_interval_minutes=1440,
+        last_run_at=timezone.now() - timedelta(days=2, hours=1),
+        inactivity_backoff_level=2,
+    )
+    payload = {**_allowlist_payload(), "default_team_config": {"inactivity_backoff": inactivity_backoff}}
+
+    with patch(_PAYLOAD_PATH, side_effect=lambda *a, **k: payload):
+        planned = await _run_activity()
+
+    assert [p.skill_name for p in planned] == expected_planned
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db
 async def test_stamp_activity_advances_dispatched_configs_to_their_slot_anchor(ateam):
     # The stamp must advance the schedule, and must land on the config's slot rather than the wall
     # clock: stamping `now()` let fan-out latency accumulate on `last_run_at` until whole cohorts
@@ -1818,6 +1847,7 @@ async def test_stamp_activity_advances_dispatched_configs_to_their_slot_anchor(a
         # A disabled config here is a lane the failure breaker paused and the coordinator is
         # probing; its `last_run_at` is the probe cooldown clock, which backdating would shorten.
         {"enabled": False},
+        {"enabled": True, "inactivity_backoff_level": 2},
     ],
 )
 async def test_stamp_activity_keeps_the_wall_clock_for_cron_and_probed_configs(ateam, config_kwargs):

@@ -29,9 +29,12 @@ from products.signals.backend.scout_harness.inactivity import (
     WARNING_GRACE,
     sweep_inactive_scouts,
 )
+from products.signals.backend.scout_harness.team_limits import BackgroundBackoff
 from products.skills.backend.models.skills import LLMSkill
 
 SKILL = "signals-scout-quiet"
+
+_BACKOFF = BackgroundBackoff(factor=2, max_interval_minutes=4 * 24 * 60)
 
 
 # Routes with no report destination: every report is written, and only messages reach Slack.
@@ -139,6 +142,58 @@ class TestScoutInactivitySweep(BaseTest):
         assert paused.enabled is False
         assert paused.status == SignalScoutConfig.Status.PAUSED_BY_SYSTEM
         assert paused.pause_reason == SignalScoutConfig.PauseReason.IGNORED
+
+    def _sweep_with_backoff(self, now: Any) -> Any:
+        return sweep_inactive_scouts(now=now, backoff_for_team=lambda _team_id: _BACKOFF)
+
+    def test_with_backoff_an_ignored_scout_slows_down_and_speeds_back_up_instead_of_pausing(self) -> None:
+        report = self._report()
+        self._emitting_runs(report)
+
+        outcome = self._sweep_with_backoff(self.now)
+        slowed = self._reload()
+        assert outcome.warned == []
+        assert [c.pk for c in outcome.slowed] == [self.config.pk]
+        assert slowed.status == SignalScoutConfig.Status.ACTIVE
+        assert slowed.inactivity_backoff_level == 1
+
+        assert self._sweep_with_backoff(self.now + timedelta(days=1)).slowed == []
+        self._sweep_with_backoff(self.now + timedelta(days=2, hours=1))
+        assert self._reload().inactivity_backoff_level == 2
+
+        outcome = self._sweep_with_backoff(self.now + timedelta(days=8))
+        capped = self._reload()
+        assert outcome.slowed == []
+        assert outcome.paused == []
+        assert capped.enabled is True
+        assert capped.inactivity_backoff_level == 2
+
+        SignalReportAction.record(
+            team_id=self.team.pk,
+            report_id=str(report.pk),
+            user_id=self.user.pk,
+            action_type=SignalReportAction.ActionType.VIEW,
+        )
+        outcome = self._sweep_with_backoff(self.now + timedelta(days=8))
+        assert [c.pk for c in outcome.restored] == [self.config.pk]
+        assert self._reload().inactivity_backoff_level is None
+
+    def test_with_backoff_an_ignored_warning_is_lifted_and_the_scout_slowed_instead(self) -> None:
+        SignalScoutConfig.all_teams.filter(pk=self.config.pk).update(
+            status=SignalScoutConfig.Status.PENDING_PAUSE,
+            pause_reason=SignalScoutConfig.PauseReason.IGNORED,
+            status_changed_at=self.now - WARNING_GRACE - timedelta(days=1),
+        )
+        self.config.refresh_from_db()
+        self._emitting_runs(self._report())
+
+        outcome = self._sweep_with_backoff(self._pause_time)
+
+        lifted = self._reload()
+        assert outcome.paused == []
+        assert lifted.status == SignalScoutConfig.Status.ACTIVE
+        assert lifted.enabled is True
+        assert lifted.inactivity_backoff_level == 1
 
     def test_a_silent_scout_is_flagged_but_never_paused(self) -> None:
         # A watch scout that only speaks when something is wrong looks exactly like this, so
