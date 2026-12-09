@@ -167,10 +167,6 @@ export const aiObservabilityToolsLogic = kea<aiObservabilityToolsLogicType>([
                     columns: [
                         'tool',
                         'total_calls',
-                        'failure_pct',
-                        'failures',
-                        'results',
-                        'undefined_calls',
                         'traces',
                         'users',
                         'sessions',
