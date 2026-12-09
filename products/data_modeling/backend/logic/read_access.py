@@ -46,6 +46,7 @@ INFORMATION_SCHEMA_REFUSAL = (
 JOIN_DEPENDENT_DENIED = "A scheduled view that reads this join would read data you don't have access to."
 EXPRESSION_DEPENDENT_DENIED = "A scheduled view that reads this expression would read data you don't have access to."
 FIELD_DENIED = "You don't have access to a field this query reads."
+JOIN_PROBE_SOURCE_ALIAS = "join_probe_source"
 
 
 class ReadCheckUnavailable(exceptions.APIException):
@@ -242,9 +243,9 @@ def _join_probe_sql(source_table_name: str, field_name: str, joining_table_key: 
     if joined_field is None:
         raise exceptions.ValidationError(f"Join key {joining_table_key} must be a table field")
     return parse_select(
-        "SELECT {joined} FROM {source_table}",
+        f"SELECT {{joined}} FROM {{source_table}} AS {JOIN_PROBE_SOURCE_ALIAS}",
         placeholders={
-            "joined": ast.Field(chain=[field_name, *joined_field]),
+            "joined": ast.Field(chain=[JOIN_PROBE_SOURCE_ALIAS, field_name, *joined_field]),
             "source_table": parse_expr(source_table_name),
         },
     ).to_hogql()

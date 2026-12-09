@@ -996,6 +996,17 @@ class TestMaterializationRequiresUnderlyingAccess(WarehouseAccessControlTestMixi
                 status.HTTP_400_BAD_REQUEST,
             ),
             (
+                "create_named_after_its_source_table_on_the_denied_property",
+                None,
+                {
+                    "source_table_key": SECRET_KEY,
+                    "joining_table_name": "events",
+                    "joining_table_key": "uuid",
+                    "field_name": "events",
+                },
+                status.HTTP_403_FORBIDDEN,
+            ),
+            (
                 "point_the_asof_timestamp_at_the_denied_property",
                 {"joining_table_name": "events", "joining_table_key": "distinct_id", "source_table_key": "distinct_id"},
                 {"configuration": {"experiments_optimized": True, "experiments_timestamp_key": "secret_timestamp"}},
