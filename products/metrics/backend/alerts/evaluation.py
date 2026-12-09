@@ -183,10 +183,12 @@ class _Observed:
     duration_ms: int
 
 
-def evaluate_metrics_alert_batch(team_id: int, slot: str, cutoff: datetime) -> SourceBatchEvaluation:
+def evaluate_metrics_alert_batch(
+    team_id: int, slot: str, cutoff: datetime, *, chunk: int = 0, chunks: int = 1
+) -> SourceBatchEvaluation:
     """Evaluates one batch key of metrics alerts against the tick's cutoff."""
     started_at = time.monotonic()
-    checks = due_checks(team_id, SOURCE.value, slot, cutoff)
+    checks = due_checks(team_id, SOURCE.value, slot, cutoff, chunk=chunk, chunks=chunks)
     if not checks:
         return SourceBatchEvaluation(outcomes=(), deliveries=())
     team = Team.objects.filter(id=team_id).first()

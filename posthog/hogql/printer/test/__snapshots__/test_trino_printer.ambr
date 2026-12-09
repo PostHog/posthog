@@ -128,7 +128,6 @@
 # name: test_tracks_every_registered_function_without_a_trino_mapping
   dict({
     'aggregate': list([
-      'anyLastIf',
       'argMaxMerge',
       'argMaxState',
       'argMinMerge',

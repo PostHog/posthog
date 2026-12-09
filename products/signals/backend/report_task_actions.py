@@ -420,7 +420,7 @@ def implement_action(
 
     `repository` is the one a caller picks for this run. It stands in for the report's own selection.
     """
-    from products.signals.backend.scout_harness.tools.report import (  # noqa: PLC0415 — keeps the scout harness off this module's import path
+    from products.signals.backend.scout_harness.prompt import (  # noqa: PLC0415 — keeps the scout harness off this module's import path
         is_self_improvement_title,
     )
 

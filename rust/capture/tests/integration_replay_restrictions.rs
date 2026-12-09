@@ -134,7 +134,6 @@ async fn setup_recordings_router_with_restriction(
         None,             // replay_overflow_limiter
         8,                // capture_v1_scatter_gather_min_batch
         None,             // ai_gateway_signing_secret
-        false,            // capture_v1_gateway_provenance_in_options
         None,             // ingestion_warning_emitter
     );
 
@@ -506,7 +505,6 @@ async fn setup_recordings_router_with_redirect_to_topic(
         None,             // replay_overflow_limiter
         8,                // capture_v1_scatter_gather_min_batch
         None,             // ai_gateway_signing_secret
-        false,            // capture_v1_gateway_provenance_in_options
         None,             // ingestion_warning_emitter
     );
 

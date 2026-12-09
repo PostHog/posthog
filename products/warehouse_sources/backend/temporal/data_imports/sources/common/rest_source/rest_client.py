@@ -107,6 +107,9 @@ _ERROR_LINK_KEYS = ("more_info", "documentation_url", "doc_url", "type")
 _ERROR_WRAPPER_KEYS = ("error", "errors", "meta")
 # An identifier: digits, a slug, a dotted or namespaced token. Anything with a space is prose.
 _ERROR_CODE_PATTERN = re.compile(r"^[A-Za-z0-9_.:/-]{1,64}$")
+# A docs anchor: one slug, such as "400-request-validation-errors". No separators that could carry a
+# key=value pair, and no spaces, so prose cannot hide in it.
+_ERROR_LINK_FRAGMENT_PATTERN = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 _ERROR_LINK_LIMIT = 200
 
 
@@ -125,8 +128,11 @@ def _error_link_value(value: Any) -> Optional[str]:
         return None
     parts = urlsplit(value)
     # A docs link is a bare https URL. A query string or userinfo would be carrying state, which is
-    # exactly what must not reach the error message.
-    if parts.scheme != "https" or parts.query or parts.fragment or "@" in parts.netloc:
+    # exactly what must not reach the error message. A slug anchor is allowed: RFC 7807 APIs such
+    # as Orb name the error class only in the anchor of their `type` link.
+    if parts.scheme != "https" or parts.query or "@" in parts.netloc:
+        return None
+    if parts.fragment and not _ERROR_LINK_FRAGMENT_PATTERN.match(parts.fragment):
         return None
     return value
 
@@ -290,6 +296,7 @@ class RESTClient:
         retry_backoff_max_seconds: float = DEFAULT_RETRY_BACKOFF_MAX_SECONDS,
         allowed_hosts: Optional[list[str]] = None,
         allow_redirects: bool = True,
+        follow_redirects_within_allowed_hosts: bool = False,
         presigned_redirect_host_pattern: Optional[str] = None,
         request_timeout: Optional[RequestTimeout] = None,
         capture: bool = True,
@@ -313,7 +320,12 @@ class RESTClient:
         # ``default_request_timeout()``. Sources talking to a customer-controlled host should set
         # a tighter value. ``NO_REQUEST_TIMEOUT`` is the only way to send a request with no deadline.
         self._request_timeout = request_timeout
-        self._allow_redirects = allow_redirects
+        # Follow redirects one hop at a time, and only to a target that passes the allowed host
+        # check. The client follows them itself, so the session never follows one unchecked.
+        if follow_redirects_within_allowed_hosts and allowed_hosts is None:
+            raise ValueError("follow_redirects_within_allowed_hosts requires allowed_hosts")
+        self._follow_redirects_within_allowed_hosts = follow_redirects_within_allowed_hosts
+        self._allow_redirects = allow_redirects and not follow_redirects_within_allowed_hosts
         self._presigned_redirect_host = (
             re.compile(presigned_redirect_host_pattern, re.IGNORECASE) if presigned_redirect_host_pattern else None
         )
@@ -330,8 +342,20 @@ class RESTClient:
         # scheme/port check skipped — when the base URL carries no scheme to pin against.
         self._base_scheme: Optional[str] = None
         self._base_port: Optional[int] = None
+        # An entry written as an origin (``https://host:port``) allows that exact scheme, host and
+        # port, for an API whose declared URLs sit on a port or scheme other than the base URL's.
+        self._allowed_origins: set[tuple[str, str, Optional[int]]] = set()
         if allowed_hosts is not None:
-            hosts = {host.lower() for host in allowed_hosts if host}
+            hosts: set[str] = set()
+            for entry in allowed_hosts:
+                if "://" in entry:
+                    origin = urlsplit(entry)
+                    if origin.hostname:
+                        scheme = origin.scheme.lower()
+                        port = _effective_port(scheme, origin.port)
+                        self._allowed_origins.add((scheme, origin.hostname.lower(), port))
+                elif entry:
+                    hosts.add(entry.lower())
             base_split = urlsplit(self.base_url)
             base_host = base_split.hostname
             if base_host:
@@ -373,10 +397,13 @@ class RESTClient:
             return
         split = urlsplit(url)
         host = split.hostname
+        scheme = split.scheme.lower()
+        if host is not None and (scheme, host.lower(), _effective_port(scheme, split.port)) in self._allowed_origins:
+            return
         if host is None or host.lower() not in self._allowed_hosts:
             raise ValueError(
                 self._redact(
-                    f"Refusing to send request to disallowed host {host!r} (url {url!r}); "
+                    f"Refusing to send request to disallowed host {host!r} (url {_safe_url(url)!r}); "
                     f"allowed hosts: {sorted(self._allowed_hosts)}. A pagination or resume URL "
                     "pointing off the expected API host is rejected to prevent credential exfiltration."
                 )
@@ -385,11 +412,10 @@ class RESTClient:
         # an https base downgraded to http:// would send the credential in plaintext, and a different
         # port retargets the credentialed request. Reject either before the request (and its auth) goes out.
         if self._base_scheme is not None:
-            scheme = split.scheme.lower()
             if scheme != self._base_scheme:
                 raise ValueError(
                     self._redact(
-                        f"Refusing to send request with scheme {scheme!r} (url {url!r}); the API base "
+                        f"Refusing to send request with scheme {scheme!r} (url {_safe_url(url)!r}); the API base "
                         f"origin uses {self._base_scheme!r}. A scheme downgrade (e.g. https->http) is "
                         "rejected to prevent sending credentials over an unexpected transport."
                     )
@@ -397,11 +423,21 @@ class RESTClient:
             if _effective_port(scheme, split.port) != self._base_port:
                 raise ValueError(
                     self._redact(
-                        f"Refusing to send request to port {split.port!r} (url {url!r}); the API base "
+                        f"Refusing to send request to port {split.port!r} (url {_safe_url(url)!r}); the API base "
                         f"origin uses port {self._base_port!r}. A pagination or resume URL on a different "
                         "port is rejected to prevent credential exfiltration."
                     )
                 )
+
+    def _follow_allowed_redirects(self, response: Response, prepared: PreparedRequest) -> Response:
+        for _ in range(self.session.max_redirects):
+            if not response.is_redirect:
+                return response
+            # `requests` builds the next hop (method, headers, auth stripping) without sending it.
+            prepared = next(self.session.resolve_redirects(response, prepared, yield_requests=True))
+            self._check_allowed_host(prepared.url)
+            response = self._send(prepared)
+        raise TooManyRedirects(f"Exceeded {self.session.max_redirects} redirects.", response=response)
 
     def _presigned_redirect_url(self, response: Response) -> Optional[str]:
         if self._presigned_redirect_host is None or response.status_code not in (302, 303):
@@ -621,6 +657,8 @@ class RESTClient:
                 # retryable-error type so it propagates immediately rather than being retried.
                 self._check_allowed_host(prepared.url)
                 response = self._send(prepared)
+                if self._follow_redirects_within_allowed_hosts:
+                    response = self._follow_allowed_redirects(response, prepared)
                 presigned_url = self._presigned_redirect_url(response)
                 if presigned_url is not None:
                     response = self._fetch_presigned_redirect(presigned_url)
@@ -664,7 +702,7 @@ class RESTClient:
             raise ValueError(
                 self._redact(
                     f"Unexpected redirect ({response.status_code}) to "
-                    f"{_safe_url(response.headers.get('Location') or '')!r} from {prepared.url}; refusing to follow."
+                    f"{_safe_url(response.headers.get('Location') or '')!r} from {_safe_url(prepared.url or '')}; refusing to follow."
                 )
             )
 

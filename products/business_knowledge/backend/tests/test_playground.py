@@ -1,6 +1,9 @@
+from collections.abc import Callable
+
 from posthog.test.base import APIBaseTest
 from unittest.mock import patch
 
+from django.db import connection
 from django.test import SimpleTestCase
 from django.utils.timezone import now
 
@@ -145,6 +148,54 @@ class TestPlaygroundChatAPI(APIBaseTest):
         assert legacy.json()["turns"][0]["run"]["reply"] == "Yes, within 30 days."
         blocked = self.client.post(f"{self.url}{chat['id']}/ask/", {"question": "Another question"}, format="json")
         assert blocked.status_code == status.HTTP_403_FORBIDDEN
+
+    @parameterized.expand([("cap",), ("scope",)])
+    def test_follow_up_refuses_unsupported_history(self, _workflow, reason: str) -> None:
+        chat = self._create_chat()
+        url = f"{self.url}{chat['id']}/ask/"
+        started = self.client.post(url, {"question": "Where is the policy?"}, format="json")
+        assert started.status_code == status.HTTP_201_CREATED
+        task_id = started.json()["turns"][0]["task_id"]
+        TaskRun.objects.filter(task_id=task_id).update(
+            status=TaskRun.Status.COMPLETED,
+            github_api_read_access={"repositories": []} if reason == "scope" else None,
+        )
+        with patch("products.tasks.backend.github_api_resume.MAX_RESUME_HISTORY_RUNS", 1 if reason == "cap" else 4096):
+            response = self.client.post(url, {"question": "Who maintains it?"}, format="json")
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert "cannot be resumed" in response.json()["error"]
+        assert TaskRun.objects.filter(task_id=task_id).count() == 1
+        assert PlaygroundTurn.objects.unscoped().filter(chat_id=chat["id"]).count() == 1
+
+    def test_follow_up_retries_a_history_timeout(self, _workflow) -> None:
+        chat = self._create_chat()
+        url = f"{self.url}{chat['id']}/ask/"
+        started = self.client.post(url, {"question": "Where is the policy?"}, format="json")
+        assert started.status_code == status.HTTP_201_CREATED
+        task_id = started.json()["turns"][0]["task_id"]
+        TaskRun.objects.filter(task_id=task_id).update(status=TaskRun.Status.COMPLETED)
+
+        def delayed_query(
+            execute: Callable[..., object], sql: str, params: object, many: bool, context: dict[str, object]
+        ) -> object:
+            if sql.lstrip().startswith("WITH RECURSIVE"):
+                return execute("SELECT pg_sleep(%s)", [0.1], many, context)
+            return execute(sql, params, many, context)
+
+        with (
+            connection.execute_wrapper(delayed_query),
+            patch("products.tasks.backend.github_api_resume.RESUME_HISTORY_TIMEOUT_MS", 10),
+        ):
+            response = self.client.post(url, {"question": "Who maintains it?"}, format="json")
+        assert response.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
+        assert response.json() == {"error": "Couldn't check run history. Try again."}
+        assert response["Retry-After"] == "1"
+        assert TaskRun.objects.filter(task_id=task_id).count() == 1
+        assert PlaygroundTurn.objects.unscoped().filter(chat_id=chat["id"]).count() == 1
+        retry = self.client.post(url, {"question": "Who maintains it?"}, format="json")
+        assert retry.status_code == status.HTTP_201_CREATED
+        assert TaskRun.objects.filter(task_id=task_id).count() == 2
+        assert PlaygroundTurn.objects.unscoped().filter(chat_id=chat["id"]).count() == 2
 
     def test_list_pages_by_most_recently_updated(self, _workflow) -> None:
         chats = [self._create_chat() for _ in range(3)]

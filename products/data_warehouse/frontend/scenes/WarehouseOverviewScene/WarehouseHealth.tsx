@@ -105,7 +105,7 @@ export function WarehouseHealth(): JSX.Element {
     } else if (warehouseIssues.length === 0) {
         content = (
             <Text size="sm" variant="muted" className="px-3">
-                Everything is healthy
+                Nothing needs attention right now
             </Text>
         )
     } else {
@@ -144,6 +144,7 @@ export function WarehouseHealth(): JSX.Element {
     return (
         <WarehouseSection
             title="Needs attention"
+            description="Sources and views with a problem right now"
             flush={!!warehouseIssues?.length}
             data-attr="warehouse-overview-health"
         >

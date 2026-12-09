@@ -7,10 +7,10 @@ import { Spinner } from '@posthog/lemon-ui'
 import { ProductEmptyState } from 'lib/components/ProductEmptyState/ProductEmptyState'
 import { productSetupStatusLogic } from 'lib/components/ProductEmptyState/productSetupStatusLogic'
 import { FEATURE_FLAGS } from 'lib/constants'
-import { onboardingLogic } from 'scenes/onboarding/onboardingLogic'
-import { OnboardingStep } from 'scenes/onboarding/OnboardingStep'
-import { availableOnboardingProducts } from 'scenes/onboarding/shared/utils'
-import { type ProductOnboardingProvider } from 'scenes/onboarding/types'
+import { availableOnboardingProducts } from 'lib/onboarding/utils'
+import { onboardingLogic } from 'scenes/onboarding/flows/control/onboardingLogic'
+import { OnboardingStep } from 'scenes/onboarding/flows/control/OnboardingStep'
+import { type ProductOnboardingProvider } from 'scenes/onboarding/flows/control/types'
 import { urls } from 'scenes/urls'
 
 import { ProductKey } from '~/queries/schema/schema-general'
@@ -24,6 +24,7 @@ import { MCPAnalyticsInstallHero } from './MCPAnalyticsInstall'
 
 function MCPAnalyticsInstallStep(): JSX.Element {
     const { onboardingState } = useValues(mcpAnalyticsOnboardingLogic)
+    const { hasNextStep } = useValues(onboardingLogic)
     const { completeOnboarding } = useActions(onboardingLogic)
 
     // The moment tool calls start flowing the setup worked — whisk them to their data
@@ -38,7 +39,7 @@ function MCPAnalyticsInstallStep(): JSX.Element {
         <OnboardingStep
             title={`Install ${availableOnboardingProducts[ProductKey.MCP_ANALYTICS].name}`}
             stepKey={OnboardingStepKey.INSTALL}
-            continueText="Go to dashboard"
+            continueText={hasNextStep ? undefined : 'Go to dashboard'}
         >
             <div className="mt-6">
                 <MCPAnalyticsInstallHero />
@@ -52,7 +53,7 @@ function MCPAnalyticsSetupDoorStep(): JSX.Element {
     const { onboardingState } = useValues(mcpAnalyticsOnboardingLogic)
     const { status } = useValues(productSetupStatusLogic({ productKey: ProductKey.MCP_ANALYTICS }))
     const { searchParams } = useValues(router)
-    const { onCompleteOnboardingRedirectUrlOverride } = useValues(onboardingLogic)
+    const { onCompleteOnboardingRedirectUrlOverride, hasNextStep } = useValues(onboardingLogic)
     const { completeOnboarding, setOnCompleteOnboardingRedirectUrl } = useActions(onboardingLogic)
     // A destination picked before onboarding started (a `next` link) wins over the scene.
     const [chosenDestination] = useState(onCompleteOnboardingRedirectUrlOverride)
@@ -81,13 +82,13 @@ function MCPAnalyticsSetupDoorStep(): JSX.Element {
         <OnboardingStep
             title={`Install ${availableOnboardingProducts[ProductKey.MCP_ANALYTICS].name}`}
             stepKey={OnboardingStepKey.INSTALL}
-            continueText="Go to dashboard"
+            continueText={hasNextStep ? undefined : 'Go to dashboard'}
             hideTitle
-            fullWidth
         >
             {status !== 'loading' && status !== 'has-data' ? (
                 <ProductEmptyState
                     config={{ ...mcpAnalyticsEmptyState.config, skippable: false }}
+                    embedded
                     // A failed detection still gets the install screen, rather than a spinner that never ends.
                     mode={status === 'waiting-for-data' ? 'waiting-for-data' : 'needs-setup'}
                 />
@@ -112,6 +113,7 @@ export const mcpAnalyticsOnboarding: ProductOnboardingProvider = {
             productKey: ProductKey.MCP_ANALYTICS,
             stepKey: OnboardingStepKey.INSTALL,
             role: ctx.role,
+            wide: !!ctx.featureFlags[FEATURE_FLAGS.MCP_ANALYTICS_SETUP_MODE],
             render: () =>
                 ctx.featureFlags[FEATURE_FLAGS.MCP_ANALYTICS_SETUP_MODE] ? (
                     <MCPAnalyticsSetupDoorStep />

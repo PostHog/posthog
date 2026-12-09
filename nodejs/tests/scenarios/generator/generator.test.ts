@@ -3,12 +3,15 @@ import http from 'http'
 import { AddressInfo } from 'net'
 import path from 'path'
 
+import { closeHub, createHub } from '~/common/utils/db/hub'
+import { PostgresUse } from '~/common/utils/db/postgres'
 import { parseJSON } from '~/common/utils/json-parse'
+import { Hub } from '~/types'
 
 import { LoadedCard, load } from '../cards'
 import type { JournalEntry } from '../judge/judge'
 import { type LiveRamp, watchRamp } from '../judge/ramp'
-import { SeedState, StepGate, drive } from './generator'
+import { SeedState, StepGate, drive, seed } from './generator'
 import { OfferContext, kafkaEmit } from './traffic'
 
 const SMOKE = load(path.join(__dirname, '..', 'cards', 'smoke.yaml'))
@@ -1077,5 +1080,49 @@ describe('drive', () => {
             )
         }
         expect([offeredIn(0), offeredIn(1000)]).toEqual(expected)
+    })
+})
+
+describe('seed', () => {
+    let hub: Hub
+
+    beforeAll(async () => {
+        hub = await createHub()
+    })
+
+    afterAll(async () => {
+        await closeHub(hub)
+    })
+
+    it('seeds each team the heavy workflows its setup asks for, active, of the asked size, and on no event the drive sends', async () => {
+        const loaded = {
+            ...SMOKE,
+            card: { ...SMOKE.card, setup: { teams: 2, hogflows: { count: 3, actionsBytes: 20_000 } } },
+        } satisfies LoadedCard
+
+        const { teamIds, flowIds } = await seed(loaded, hub.postgres, AbortSignal.timeout(30_000))
+
+        const driven = Object.values(flowIds).flatMap((byTeam) => Object.values(byTeam))
+        const { rows } = await hub.postgres.query<{
+            id: string
+            status: string
+            bytes: number
+            events: string[]
+        }>(
+            PostgresUse.COMMON_READ,
+            `SELECT id, status, octet_length(actions::text) AS bytes,
+                ARRAY(SELECT jsonb_array_elements(trigger->'filters'->'events')->>'id') AS events
+             FROM posthog_hogflow WHERE team_id = ANY($1)`,
+            [teamIds],
+            'seededFlows'
+        )
+        const heavy = rows.filter(({ id }) => !driven.includes(id))
+        const drivenEvents = new Set(rows.filter(({ id }) => driven.includes(id)).flatMap(({ events }) => events))
+        expect({
+            heavy: heavy.length,
+            active: heavy.every(({ status }) => status === 'active'),
+            sized: heavy.every(({ bytes }) => bytes >= 20_000 && bytes <= 21_000),
+            onDrivenEvents: heavy.some(({ events }) => events.some((event) => drivenEvents.has(event))),
+        }).toEqual({ heavy: 6, active: true, sized: true, onDrivenEvents: false })
     })
 })

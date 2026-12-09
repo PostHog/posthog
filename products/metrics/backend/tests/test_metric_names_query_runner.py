@@ -10,11 +10,12 @@ from django.utils import timezone
 from parameterized import parameterized
 from rest_framework import status
 
+from posthog.hogql.database.database import Database
 from posthog.hogql.query import execute_hogql_query
 
 from posthog.clickhouse.client import sync_execute
 
-from products.metrics.backend.facade.api import list_metric_picker_names
+from products.metrics.backend.facade.api import list_metric_names, list_metric_picker_names
 from products.metrics.backend.facade.contracts import MAX_SPARKLINE_BATCH_SIZE
 from products.metrics.backend.metric_names_query_runner import (
     MAX_PICKER_SERVICES,
@@ -337,6 +338,13 @@ class TestMetricNamesQueryRunner(ClickhouseTestMixin, APIBaseTest):
             rows = MetricNamesQueryRunner(team=self.team, include_sparklines=False).run()
         self.assertNotIn("first_seen", rows[0])
         self.assertEqual(execute.call_count, 1)
+
+    def test_names_request_builds_the_database_once(self):
+        self._seed_names(["queue.depth"])
+        with patch.object(Database, "_build_for", wraps=Database._build_for) as build:
+            rows = list_metric_names(team=self.team, include_first_seen=True, include_series_stats=True)
+        self.assertEqual([row["name"] for row in rows], ["queue.depth"])
+        self.assertEqual(build.call_count, 1)
 
     def test_skipping_sparklines_runs_one_query(self):
         self._seed_names(["queue.depth"])

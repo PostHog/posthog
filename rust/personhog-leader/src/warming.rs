@@ -173,11 +173,22 @@ pub(crate) fn make_consumer(
 pub(crate) fn make_follow_consumer(
     kafka: &KafkaConfig,
     group_id: &str,
+    fetch_min_bytes: u32,
 ) -> Result<StreamConsumer, rdkafka::error::KafkaError> {
-    consumer_config(kafka, group_id)
-        // A broker holds an empty fetch this long, so a committed record is read this late at most.
-        .set("fetch.wait.max.ms", "100")
-        .create()
+    follow_consumer_config(kafka, group_id, fetch_min_bytes).create()
+}
+
+fn follow_consumer_config(
+    kafka: &KafkaConfig,
+    group_id: &str,
+    fetch_min_bytes: u32,
+) -> ClientConfig {
+    let mut cfg = consumer_config(kafka, group_id);
+    // A broker holds a fetch this long for `fetch.min.bytes`, so a committed record is read
+    // this late at most.
+    cfg.set("fetch.wait.max.ms", "100")
+        .set("fetch.min.bytes", fetch_min_bytes.to_string());
+    cfg
 }
 
 fn consumer_config(kafka: &KafkaConfig, group_id: &str) -> ClientConfig {
@@ -1160,7 +1171,18 @@ pub async fn run_fill(
 mod tests {
     use std::sync::Arc;
 
+    use envconfig::Envconfig;
+
     use super::*;
+
+    #[test]
+    fn the_follow_client_asks_brokers_for_the_configured_minimum() {
+        let kafka = KafkaConfig::init_from_hashmap(&HashMap::new()).expect("kafka config");
+
+        let cfg = follow_consumer_config(&kafka, "followers", 4096);
+
+        assert_eq!(cfg.get("fetch.min.bytes"), Some("4096"));
+    }
 
     #[tokio::test(start_paused = true)]
     async fn fills_sharing_a_pace_take_turns_to_read() {

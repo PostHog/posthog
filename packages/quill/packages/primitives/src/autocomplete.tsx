@@ -199,6 +199,24 @@ const AutocompleteItem = React.forwardRef<
     )
 })
 
+/**
+ * One row of a grid list, such as an emoji picker. Set `grid` on `Autocomplete` so the arrow keys move
+ * across a row and between rows. Items in a row size to their content instead of filling the width.
+ */
+const AutocompleteRow = React.forwardRef<
+    React.ComponentRef<typeof AutocompletePrimitive.Row>,
+    AutocompletePrimitive.Row.Props
+>(function AutocompleteRow({ className, ...props }, ref) {
+    return (
+        <AutocompletePrimitive.Row
+            ref={ref}
+            data-slot="autocomplete-row"
+            className={cn('quill-autocomplete__row flex', className)}
+            {...props}
+        />
+    )
+})
+
 const AutocompleteGroup = React.forwardRef<
     React.ComponentRef<typeof AutocompletePrimitive.Group>,
     AutocompletePrimitive.Group.Props
@@ -354,6 +372,7 @@ export {
     AutocompleteItem,
     AutocompleteLabel,
     AutocompleteList,
+    AutocompleteRow,
     AutocompleteSeparator,
     AutocompleteStatus,
     AutocompleteTrigger,

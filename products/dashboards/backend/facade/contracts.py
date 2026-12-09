@@ -20,6 +20,7 @@ from posthog.dataclasses import frozen
 
 from products.access_control.backend.facade.contracts import ObjectAccessRef
 from products.dashboards.backend.facade.enums import (
+    BoardListOrder,
     BoardManagedBy,
     CachedTileStatus,
     DashboardCreationMode,
@@ -656,17 +657,12 @@ class DashboardCustomizationRejected(ValueError):
         self.field = field
 
 
-# A board document is stored as the client sends it. Only its size and schema version are checked, so a malformed
-# tile still saves and the scene shows it as an error tile.
-MAX_BOARD_SPEC_BYTES = 1_000_000
-
-
 class BoardNotFound(Exception):
     """No live board in this team has the uid."""
 
 
-class BoardSpecInvalid(Exception):
-    """The board document is not one this code can read, or is over the size cap. The message says why."""
+class BoardUidTaken(Exception):
+    """A live board already holds the uid of the deleted board being brought back."""
 
 
 class BoardReadOnly(Exception):
@@ -682,6 +678,15 @@ class BoardVersionConflict(Exception):
         self.base_version = base_version
 
 
+class BoardPanelAccessDenied(Exception):
+    """The save adds or changes a tile whose product the user has no access to, such as session recordings."""
+
+    def __init__(self, product: str, message: str) -> None:
+        super().__init__(message)
+        self.product = product
+        self.message = message
+
+
 class BoardVersionNotFound(Exception):
     """The board has no saved version with this number."""
 
@@ -694,6 +699,20 @@ class BoardVersionSummary:
     message: str
     created_at: datetime
     created_by_id: int | None
+
+
+BOARD_VIEW_TYPE = "dashboard_v2"
+"""The file system view log type a board view is recorded under."""
+
+
+@dataclass(frozen=True)
+class BoardListQuery:
+    """What a list of boards shows and in what order. Last viewed orders by `viewer_id`'s views."""
+
+    viewer_id: int | None = None
+    search: str = ""
+    created_by_uuids: tuple[UUID, ...] = ()
+    order: BoardListOrder = BoardListOrder.LAST_MODIFIED_DESC
 
 
 @dataclass(frozen=True)

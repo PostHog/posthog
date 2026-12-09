@@ -456,27 +456,38 @@ def get_js_url(request: HttpRequest) -> str:
     return settings.JS_URL
 
 
+@frozen
+class EntryAssets:
+    """Asset URLs for the <head> preload tags, relative to JS_URL."""
+
+    css_url: str
+    js_preload_urls: tuple[str, ...]
+    font_url: str
+
+
+NO_ENTRY_ASSETS = EntryAssets(css_url="", js_preload_urls=(), font_url="")
+
+
 @lru_cache(maxsize=2)
-def _resolve_entry_assets(include_authenticated_shell: bool) -> tuple[str, tuple[str, ...], str]:
+def _resolve_entry_assets(is_authenticated: bool) -> EntryAssets:
     """
-    Return (css_url, js_preload_urls, font_url) for <head> preload tags, relative to JS_URL.
-    Preloading lets the browser fetch the boot chain (entry -> App -> AuthenticatedShell chunks,
-    the CSS bundle, and the Inter font, which is otherwise discovered only once the CSS is parsed)
-    in parallel instead of as a waterfall.
+    Preloading lets the browser fetch the boot chain (entry -> App -> AuthenticatedShell chunks, or the
+    login scene chunks for a logged-out page, the CSS bundle, and the Inter font, which is otherwise
+    discovered only once the CSS is parsed) in parallel instead of as a waterfall.
 
     Reads the esbuild preload manifest (see writePreloadManifest in frontend/build.mjs). Returns
     empty values in debug/test mode and when no manifest exists (e.g. a Vite build, which isn't
     wired for production serving). Cached per process: manifests are immutable within a deploy.
     """
     if settings.DEBUG or settings.TEST:
-        return ("", (), "")
+        return NO_ENTRY_ASSETS
     return _read_preload_manifest(
         os.path.join(settings.BASE_DIR, "frontend", "dist", "preload-manifest.json"),
-        include_authenticated_shell,
+        is_authenticated,
     )
 
 
-def _read_preload_manifest(manifest_path: str, include_authenticated_shell: bool) -> tuple[str, tuple[str, ...], str]:
+def _read_preload_manifest(manifest_path: str, is_authenticated: bool) -> EntryAssets:
     """
     Parse preload-manifest.json defensively: hints are an optimization, so any failure must
     degrade to "no hints" rather than break page rendering — but loudly, because the caller
@@ -485,31 +496,28 @@ def _read_preload_manifest(manifest_path: str, include_authenticated_shell: bool
     """
     try:
         if not os.path.isfile(manifest_path):
-            return ("", (), "")
+            return NO_ENTRY_ASSETS
         with open(manifest_path) as f:
             manifest = json.load(f)
         css = manifest.get("css", "")
         font = manifest.get("font", "")
         js = manifest.get("js", [])
-        authenticated_js = manifest.get("authenticatedJs", []) if include_authenticated_shell else []
+        session_js = manifest.get("authenticatedJs" if is_authenticated else "loggedOutJs", [])
         if not (
-            isinstance(css, str)
-            and isinstance(font, str)
-            and isinstance(js, list)
-            and isinstance(authenticated_js, list)
+            isinstance(css, str) and isinstance(font, str) and isinstance(js, list) and isinstance(session_js, list)
         ):
             raise ValueError("preload manifest fields have unexpected types")
         js_urls: list[str] = []
-        for url in [*js, *authenticated_js]:
+        for url in [*js, *session_js]:
             if not isinstance(url, str):
                 raise ValueError("preload manifest fields have unexpected types")
             if url not in js_urls:
                 js_urls.append(url)
-        return (css, tuple(js_urls), font)
+        return EntryAssets(css_url=css, js_preload_urls=tuple(js_urls), font_url=font)
     except Exception as e:
         logger.warning("preload_manifest_unreadable", manifest_path=manifest_path, error=str(e))
         capture_exception(e)
-        return ("", (), "")
+        return NO_ENTRY_ASSETS
 
 
 APP_EVALUATION_CONTEXT = "posthog-web-app"
@@ -782,6 +790,7 @@ def _build_template_context(
         "oauth_scope_resolution",
         "oauth_ema_issuer_consent",
         "oauth_reauthentication_required",
+        "oauth_connect_setup_step",
         "toolbar_oauth_error",
     ):
         if caller_key in context:
@@ -802,9 +811,10 @@ def _build_template_context(
         if not is_authenticated and (reason := signed_out_session_reason(request)):
             # Never log the path or the cookie: both can carry a credential.
             logger.info("signed_out_page_with_session_cookie", reason=reason)
-        context["preload_css_url"], context["preload_js_urls"], context["preload_font_url"] = _resolve_entry_assets(
-            is_authenticated
-        )
+        entry_assets = _resolve_entry_assets(is_authenticated)
+        context["preload_css_url"] = entry_assets.css_url
+        context["preload_js_urls"] = entry_assets.js_preload_urls
+        context["preload_font_url"] = entry_assets.font_url
         stable_chunks = stable_chunks_for_request(request)
         if stable_chunks:
             context["stable_chunks"] = True
@@ -2089,6 +2099,49 @@ def _with_saved_metric_variables(request_filters: dict, dashboard_filters: dict)
     return {**request_filters, "metricVariables": metric_variables}
 
 
+# Breakdown types whose value is parsed as a HogQL expression.
+_EXPRESSION_BREAKDOWN_TYPES = frozenset({"hogql", "event_metadata", "data_warehouse", "data_warehouse_person_property"})
+
+
+def override_carries_hogql(value: Any) -> bool:
+    """Whether a client-supplied override holds anything compiled as HogQL, at any depth."""
+    from posthog.models.property.property import QUERY_SCOPED_PROPERTY_TYPES
+
+    if isinstance(value, list):
+        return any(override_carries_hogql(item) for item in value)
+    if not isinstance(value, dict):
+        return False
+    # A value tagged this way is turned into AST when it fills a placeholder.
+    if "__hx_tag" in value or "__hx_ast" in value:
+        return True
+    kind, breakdown_type = value.get("type"), value.get("breakdown_type")
+    # A user-named key such as a variable called `type` can hold a dict, which isn't hashable.
+    kind = kind if isinstance(kind, str) else None
+    if kind in QUERY_SCOPED_PROPERTY_TYPES or (
+        isinstance(breakdown_type, str) and breakdown_type in _EXPRESSION_BREAKDOWN_TYPES
+    ):
+        return True
+    # A client-supplied metric variable definition carries an options query and text spliced into queries.
+    if "name" in value and "source" in value:
+        return True
+    # An item of `breakdowns` names its type in `type`, next to `property`.
+    if "property" in value and kind in _EXPRESSION_BREAKDOWN_TYPES:
+        return True
+    return any(override_carries_hogql(item) for item in value.values())
+
+
+def require_query_scope_for_hogql_override(request: Request, override: Any, param: str) -> None:
+    from posthog.permissions import scopes_caller_lacks
+
+    if not override_carries_hogql(override):
+        return
+    missing = scopes_caller_lacks(request, ["query:read"])
+    if missing:
+        from posthog.exceptions import InsufficientScope
+
+        raise InsufficientScope(missing, detail=f"HogQL in {param} also needs: query:read.")
+
+
 def filters_override_requested_by_client(
     request: Request, dashboard: Optional["AppliedDashboard"], is_shared: bool = False
 ) -> dict:
@@ -2115,6 +2168,8 @@ def filters_override_requested_by_client(
     except Exception:
         raise serializers.ValidationError({"filters_override": "Invalid JSON passed in filters_override parameter"})
 
+    # Scan before saved definitions are merged in, so selecting a value on a saved variable stays allowed.
+    require_query_scope_for_hogql_override(request, request_filters, "filters_override")
     if isinstance(request_filters, dict):
         request_filters = _with_saved_metric_variables(request_filters, dashboard_filters or {})
     validate_filters_override(request_filters)
@@ -2187,6 +2242,8 @@ def variables_override_requested_by_client(
         request_variables = json.loads(raw_override)
     except Exception:
         raise serializers.ValidationError({"variables_override": "Invalid JSON passed in variables_override parameter"})
+    if request:
+        require_query_scope_for_hogql_override(request, request_variables, "variables_override")
 
     return map_stale_to_latest({**dashboard_variables, **request_variables}, variables)
 
@@ -2218,6 +2275,7 @@ def tile_filters_override_requested_by_client(
         raise serializers.ValidationError(
             {"tile_filters_override": "Invalid JSON passed in tile_filters_override parameter"}
         )
+    require_query_scope_for_hogql_override(request, request_filters, "tile_filters_override")
 
     return {**tile_filters, **request_filters}
 

@@ -277,7 +277,8 @@ ADMIN_TOKEN_INVALID_ERROR = (
 ADMIN_TOKEN_FORBIDDEN_ERROR = (
     "Your Notion organization bot token is missing a scope that this table needs. "
     "permission_groups and permission_group_members need permission-group:read, user_credit_usage needs user:read, "
-    "and agent_credit_usage needs workflows:read. Only eligible Notion Enterprise organizations can give these scopes."
+    "agent_credit_usage needs workflows:read, and credit_access_policies and credit_access_policy_assignments need "
+    "credit-limit-policy:read. Only eligible Notion Enterprise organizations can give these scopes."
 )
 
 
@@ -499,10 +500,10 @@ def _iter_admin_list_ids(
         resumable_source_manager.safe_point()
 
 
-def _iter_group_members(
+def _iter_admin_child_list(
     admin_session: requests.Session,
-    groups_path: str,
-    group_id: str,
+    path: str,
+    parent_id: str,
     logger: FilteringBoundLogger,
     throttle: Optional["_RateLimiter"] = None,
 ) -> Iterator[dict[str, Any]]:
@@ -512,18 +513,28 @@ def _iter_group_members(
         if cursor:
             params["start_cursor"] = cursor
         try:
-            data = _request(
-                admin_session, "GET", f"{groups_path}/{group_id}/members", logger, params=params, throttle=throttle
-            )
+            data = _request(admin_session, "GET", path, logger, params=params, throttle=throttle)
         except NotionNotFoundError:
-            logger.warning("Notion: skipping members of a permission group that was deleted", group_id=group_id)
+            logger.warning("Notion: skipping the children of an Admin API parent that was deleted", parent_id=parent_id)
             return
-        for membership in data.get("results", []):
-            # The member's user id is nested, and it is half of the primary key.
-            yield {"group_id": group_id, **membership, "user_id": (membership.get("member") or {}).get("user_id")}
+        yield from data.get("results", [])
         if not data.get("has_more") or not data.get("next_cursor"):
             return
         cursor = data["next_cursor"]
+
+
+def _iter_group_members(
+    admin_session: requests.Session,
+    groups_path: str,
+    group_id: str,
+    logger: FilteringBoundLogger,
+    throttle: Optional["_RateLimiter"] = None,
+) -> Iterator[dict[str, Any]]:
+    for membership in _iter_admin_child_list(
+        admin_session, f"{groups_path}/{group_id}/members", group_id, logger, throttle
+    ):
+        # The member's user id is nested, and it is half of the primary key.
+        yield {"group_id": group_id, **membership, "user_id": (membership.get("member") or {}).get("user_id")}
 
 
 def _complete_agent_periods(
@@ -591,6 +602,19 @@ def _admin_stream(
             throttle,
             parent_ids=lambda: _iter_admin_list_ids(admin_session, path, logger, resumable_source_manager, throttle),
         )
+    elif config.stream_type == "credit_access_policy_assignments":
+
+        def assignments_for_policy(policy_id: str) -> Iterator[dict[str, Any]]:
+            return _iter_admin_child_list(admin_session, f"{path}/{policy_id}/assignments", policy_id, logger, throttle)
+
+        yield from _page_fan_out(
+            admin_session,
+            logger,
+            resumable_source_manager,
+            assignments_for_policy,
+            throttle,
+            parent_ids=lambda: _iter_admin_list_ids(admin_session, path, logger, resumable_source_manager, throttle),
+        )
     elif config.stream_type == "agent_credit_usage":
         agents_path = f"{NOTION_ADMIN_BASE_PATH}/v1/spaces/{workspace_id}/agents"
 
@@ -612,37 +636,65 @@ def _admin_stream(
         yield from _cursor_list_stream(admin_session, path, config.name, logger, resumable_source_manager, throttle)
 
 
+def _iter_search_results(
+    session: requests.Session,
+    object_filter: str,
+    logger: FilteringBoundLogger,
+    throttle: Optional["_RateLimiter"] = None,
+    resumable_source_manager: ResumableSourceManager[NotionResumeConfig] | None = None,
+) -> Iterator[dict[str, Any]]:
+    cursor: str | None = None
+    while True:
+        try:
+            data = _request(
+                session, "POST", "/v1/search", logger, json_body=_search_body(object_filter, cursor), throttle=throttle
+            )
+        except NotionBadRequestError as e:
+            if cursor is None or not _is_invalid_start_cursor(e):
+                raise
+            # A cursor can expire mid-enumeration on a large workspace; restart from the beginning
+            # rather than failing the fan-out. Parents already yielded get re-yielded, which the
+            # callers tolerate (their rows dedup on primary key at merge).
+            logger.warning(
+                f"Notion: {object_filter} search cursor rejected as invalid; restarting enumeration from the start"
+            )
+            cursor = None
+            continue
+        yield from data.get("results", [])
+        if not data.get("has_more") or not data.get("next_cursor"):
+            break
+        cursor = data["next_cursor"]
+        if resumable_source_manager is not None:
+            # The enumeration buffers parent ids, not rows, and stages no state, so a resume restarts it.
+            resumable_source_manager.safe_point()
+
+
 def _iter_page_ids(
     session: requests.Session,
     logger: FilteringBoundLogger,
     throttle: Optional["_RateLimiter"] = None,
     resumable_source_manager: ResumableSourceManager[NotionResumeConfig] | None = None,
 ) -> Iterator[str]:
-    cursor: str | None = None
-    while True:
-        try:
-            data = _request(
-                session, "POST", "/v1/search", logger, json_body=_search_body("page", cursor), throttle=throttle
-            )
-        except NotionBadRequestError as e:
-            if cursor is None or not _is_invalid_start_cursor(e):
-                raise
-            # A cursor can expire mid-enumeration on a large workspace; restart from the beginning
-            # rather than failing the blocks/comments fan-out. Page ids already yielded get re-yielded,
-            # which the callers tolerate (blocks/comments dedup on primary key at merge).
-            logger.warning("Notion: page-id search cursor rejected as invalid; restarting enumeration from the start")
-            cursor = None
-            continue
-        for item in data.get("results", []):
-            # "id" is the primary key driving the blocks/comments fan-out; access it directly so a
-            # malformed response missing it surfaces loudly instead of silently dropping the page.
-            yield item["id"]
-        if not data.get("has_more") or not data.get("next_cursor"):
-            break
-        cursor = data["next_cursor"]
-        if resumable_source_manager is not None:
-            # The enumeration buffers page ids, not rows, and stages no state, so a resume restarts it.
-            resumable_source_manager.safe_point()
+    for item in _iter_search_results(session, "page", logger, throttle, resumable_source_manager):
+        # "id" is the primary key driving the blocks/comments fan-out; access it directly so a
+        # malformed response missing it surfaces loudly instead of silently dropping the page.
+        yield item["id"]
+
+
+def _iter_database_ids(
+    session: requests.Session,
+    logger: FilteringBoundLogger,
+    throttle: Optional["_RateLimiter"] = None,
+    resumable_source_manager: ResumableSourceManager[NotionResumeConfig] | None = None,
+) -> Iterator[str]:
+    # Views belong to the database container, which is the parent of each data source that search
+    # returns. One database can hold several data sources, so each database id is yielded once.
+    seen: set[str] = set()
+    for item in _iter_search_results(session, "data_source", logger, throttle, resumable_source_manager):
+        database_id = (item.get("parent") or {}).get("database_id")
+        if database_id and database_id not in seen:
+            seen.add(database_id)
+            yield database_id
 
 
 def _iter_block_children(
@@ -839,6 +891,63 @@ def _comments_stream(
     yield from _page_fan_out(session, logger, resumable_source_manager, comments_for_page, throttle)
 
 
+def _iter_database_views(
+    session: requests.Session,
+    database_id: str,
+    logger: FilteringBoundLogger,
+    throttle: Optional["_RateLimiter"] = None,
+) -> Iterator[dict[str, Any]]:
+    cursor: str | None = None
+    pages_fetched = 0
+    while True:
+        params: dict[str, Any] = {"database_id": database_id, "page_size": NOTION_PAGE_SIZE}
+        if cursor:
+            params["start_cursor"] = cursor
+
+        try:
+            data = _request(session, "GET", "/v1/views", logger, params=params, throttle=throttle)
+        except NotionNotFoundError:
+            logger.warning("Notion: skipping views of missing or unshared database", database_id=database_id)
+            return
+        # The list returns only view references, so each view definition is a separate request.
+        for reference in data.get("results", []):
+            try:
+                yield _request(session, "GET", f"/v1/views/{reference['id']}", logger, throttle=throttle)
+            except NotionNotFoundError:
+                logger.warning("Notion: skipping view deleted while it was read", view_id=reference["id"])
+
+        pages_fetched += 1
+        if not data.get("has_more") or not data.get("next_cursor"):
+            return
+        if pages_fetched >= MAX_CHILD_PAGES_PER_PARENT:
+            logger.warning(
+                "Notion: reached views page cap for database",
+                database_id=database_id,
+                cap=MAX_CHILD_PAGES_PER_PARENT,
+            )
+            return
+        cursor = data["next_cursor"]
+
+
+def _views_stream(
+    session: requests.Session,
+    logger: FilteringBoundLogger,
+    resumable_source_manager: ResumableSourceManager[NotionResumeConfig],
+    throttle: Optional["_RateLimiter"] = None,
+) -> Iterator[Any]:
+    def views_for_database(database_id: str) -> Iterator[dict[str, Any]]:
+        return _iter_database_views(session, database_id, logger, throttle)
+
+    yield from _page_fan_out(
+        session,
+        logger,
+        resumable_source_manager,
+        views_for_database,
+        throttle,
+        parent_ids=lambda: _iter_database_ids(session, logger, throttle, resumable_source_manager),
+    )
+
+
 def get_rows(
     token: str,
     endpoint: str,
@@ -866,6 +975,8 @@ def get_rows(
         yield from _blocks_stream(session, logger, resumable_source_manager, throttle)
     elif config.stream_type == "comments":
         yield from _comments_stream(session, logger, resumable_source_manager, throttle)
+    elif config.stream_type == "views":
+        yield from _views_stream(session, logger, resumable_source_manager, throttle)
     else:
         raise ValueError(f"Unknown Notion stream type: {config.stream_type}")
 

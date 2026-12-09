@@ -321,7 +321,7 @@ def _sizing(
     baseline = response.baseline
     if baseline is None or baseline.number_of_samples < 2:
         return None
-    variant_results = [_as_stats(variant) for variant in response.variant_results or []]
+    variant_results = [as_stats_base(variant) for variant in response.variant_results or []]
     shares = _traffic_shares(split, baseline.key, [variant.key for variant in variant_results])
     if shares is None:
         return None
@@ -458,5 +458,5 @@ def _analyzed_metric(definition: dict) -> ExperimentMetric | None:
         return None
 
 
-def _as_stats(variant: VariantResult) -> ExperimentStatsBaseValidated:
+def as_stats_base(variant: VariantResult) -> ExperimentStatsBaseValidated:
     return ExperimentStatsBaseValidated.model_validate(variant.model_dump(include=_STATS_FIELDS))

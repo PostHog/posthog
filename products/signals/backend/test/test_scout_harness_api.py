@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
+from urllib.parse import urlencode
 from uuid import UUID, uuid4
 
 import time_machine
@@ -2049,11 +2050,25 @@ class TestScoutHarnessConfigWriteScopesAPI(APIBaseTest):
         assert config.allowed_mcp_tools is None
         assert response.json()["attr"] == "allowed_mcp_tools"
 
+    def test_tool_list_in_a_form_body_is_refused_without_the_flag(self) -> None:
+        config = self._config()
+        with patch("posthoganalytics.feature_enabled", return_value=False):
+            response = self.client.patch(
+                self._detail_url(str(config.id)),
+                data=urlencode({"allowed_mcp_tools[0]": "insight-get"}),
+                content_type="application/x-www-form-urlencoded",
+            )
+        assert response.status_code == status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, response.content
+        config.refresh_from_db()
+        assert config.allowed_mcp_tools is None
+
     @parameterized.expand(
         [
             ({"allowed_mcp_tools": []},),
             ({"tool_preset": "read_only"},),
             ({"custom_image_id": "8f6d2c1e-4b7a-4e0f-9a3d-5c2b1e7f6a90"},),
+            # A scout must not raise or remove its own spend limit.
+            ({"spend_limit_usd": "100.00", "spend_limit_window": "month"},),
         ]
     )
     def test_sandbox_token_cannot_select_tools(self, payload: dict) -> None:
@@ -2067,6 +2082,7 @@ class TestScoutHarnessConfigWriteScopesAPI(APIBaseTest):
         config.refresh_from_db()
         assert config.allowed_mcp_tools is None
         assert config.custom_image_id is None
+        assert config.spend_limit_usd is None
 
     def test_preset_is_snapshotted_and_reordered_list_does_not_log(self) -> None:
         config = self._config()
@@ -2183,6 +2199,8 @@ class TestScoutHarnessConfigLifecycleLockAPI(APIBaseTest):
         [
             ("pause", {"enabled": False}),
             ("stop_emitting", {"emit": False}),
+            # A low spend limit stops every run, so it is a pause by another name.
+            ("spend_limit", {"spend_limit_usd": "0.01", "spend_limit_window": "month"}),
         ]
     )
     def test_a_locked_scout_refuses_a_lifecycle_write_from_another_member(self, _name: str, body: dict) -> None:
@@ -2192,12 +2210,14 @@ class TestScoutHarnessConfigLifecycleLockAPI(APIBaseTest):
         config = self._config(lifecycle_locked=True)
         self._authored_by(self._other_member())
 
-        response = self.client.patch(self._detail_url(str(config.id)), data=body, format="json")
+        with patch("products.signals.backend.scout_harness.serializers.scout_spend_limit_enabled", return_value=True):
+            response = self.client.patch(self._detail_url(str(config.id)), data=body, format="json")
 
         assert response.status_code == status.HTTP_403_FORBIDDEN
         config.refresh_from_db()
         assert config.enabled is True
         assert config.emit is True
+        assert config.spend_limit_usd is None
 
     @parameterized.expand(
         [
@@ -2375,6 +2395,20 @@ class TestScoutHarnessConfigLifecycleLockAPI(APIBaseTest):
         assert SignalScoutConfig.objects.filter(skill_name="signals-scout-hygiene").exists() is (
             expected == status.HTTP_201_CREATED
         )
+
+    def test_a_form_body_upsert_on_a_locked_scout_is_refused(self) -> None:
+        config = self._config(lifecycle_locked=True)
+        self._authored_by(self._other_member())
+
+        response = self.client.post(
+            self._list_url(),
+            data=urlencode({"skill_name": "signals-scout-hygiene"}),
+            content_type="application/x-www-form-urlencoded",
+        )
+
+        assert response.status_code == status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, response.content
+        config.refresh_from_db()
+        assert (config.enabled, config.emit, config.lifecycle_locked) == (True, True, True)
 
     @parameterized.expand(
         [
@@ -6035,6 +6069,8 @@ class TestScoutHarnessConfigRunAPI(APIBaseTest):
             response = self.client.post(self._run_url(str(config.id)))
 
         assert response.status_code == expected_status
+        if not dispatches:
+            assert response.json()["code"] == "quota_limited"
         assert start.called is dispatches
         # Without this the pause leaves no event trail: a rejected trigger never reaches the
         # activity that would otherwise report it.
@@ -6051,6 +6087,7 @@ class TestScoutHarnessConfigRunAPI(APIBaseTest):
             response = self.client.post(self._run_url(str(config.id)))
 
         assert response.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+        assert response.json()["code"] == "daily_report_limit"
         start.assert_not_called()
 
     def test_run_with_in_flight_run_returns_409_without_dispatching(self) -> None:
@@ -6151,6 +6188,7 @@ class TestScoutHarnessConfigRunAPI(APIBaseTest):
             response = self.client.post(self._run_url(str(config.id)))
 
         assert response.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+        assert response.json()["code"] == "daily_run_budget"
         start.assert_not_called()
 
 

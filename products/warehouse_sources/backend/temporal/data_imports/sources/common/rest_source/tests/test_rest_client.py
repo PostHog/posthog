@@ -593,7 +593,7 @@ class TestRESTClient:
 
         ok = _make_response({"results": [{"id": 1}]})
         mock_session.send.side_effect = [
-            ProxyError("Cannot connect to proxy."),
+            ProxyError("Unable to connect to proxy"),
             ok,
         ]
 
@@ -612,7 +612,7 @@ class TestRESTClient:
         mock_session.headers = {}
         mock_session.prepare_request.return_value = MagicMock(url="https://api.example.com/items")
 
-        mock_session.send.side_effect = ProxyError("Cannot connect to proxy.")
+        mock_session.send.side_effect = ProxyError("Unable to connect to proxy")
 
         client = RESTClient(base_url="https://api.example.com")
         with pytest.raises(RESTClientRetryableError):
@@ -645,7 +645,7 @@ class TestRESTClient:
         "make_error",
         [
             pytest.param(lambda: ReadTimeout("Read timed out."), id="read_timeout"),
-            pytest.param(lambda: ProxyError("Cannot connect to proxy."), id="connection_error"),
+            pytest.param(lambda: ProxyError("Unable to connect to proxy"), id="connection_error"),
         ],
     )
     @patch("tenacity.nap.time.sleep")

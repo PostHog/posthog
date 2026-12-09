@@ -23,7 +23,7 @@ import {
 import { URL } from 'url'
 
 import { getExternalRequestConfig } from '~/common/config'
-import { buildIntegerMatcherWithPercentage } from '~/common/config/matchers'
+import { buildIntegerMatcher, buildIntegerMatcherWithPercentage } from '~/common/config/matchers'
 
 import { ColdStartGate } from './cold-start-gate'
 import { installedConnectionRateLimiter } from './connection-rate-limiter'
@@ -233,35 +233,36 @@ function validateHostnameIPLiteral(hostname: string, allowUnsafe: boolean): void
     }
 
     // Strip brackets from IPv6 literals — URL.hostname includes them for IPv6
-    const bare = hostname.startsWith('[') && hostname.endsWith(']') ? hostname.slice(1, -1) : hostname
-
-    let parsed: ipaddr.IPv4 | ipaddr.IPv6
-    try {
-        parsed = ipaddr.parse(bare)
-    } catch {
-        // Not an IP literal (it's a regular hostname) — DNS lookup will handle validation
-        return
-    }
-
-    let ipv4: ipaddr.IPv4 | null = null
-    if (isIPv4(parsed)) {
-        ipv4 = parsed
-    } else if (parsed.isIPv4MappedAddress()) {
-        ipv4 = parsed.toIPv4Address()
-    } else {
-        if (!isGlobalIPv6(parsed)) {
-            unsafeRequestCounter.inc({ reason: 'internal_ip_literal' })
-            logBlockedUrlValidation(hostname, [bare])
-            throw new SecureRequestError('Hostname is not allowed')
-        }
-        return
-    }
-
-    if (!isGlobalIPv4(ipv4)) {
+    const bracketed = hostname.startsWith('[') && hostname.endsWith(']')
+    const bare = bracketed ? hostname.slice(1, -1) : hostname
+    // Any other hostname is a name, and the DNS lookup validates what it resolves to.
+    const isLiteral = bracketed || net.isIP(bare) !== 0 || ipaddr.isValid(bare)
+    if (isLiteral && !isGlobalIPAddress(bare)) {
         unsafeRequestCounter.inc({ reason: 'internal_ip_literal' })
         logBlockedUrlValidation(hostname, [bare])
         throw new SecureRequestError('Hostname is not allowed')
     }
+}
+
+// False for any address the guard cannot prove public, including text that ipaddr.js cannot parse.
+function isGlobalIPAddress(raw: string): boolean {
+    let parsed: ipaddr.IPv4 | ipaddr.IPv6
+    try {
+        parsed = ipaddr.parse(raw)
+    } catch {
+        return false
+    }
+    if (isIPv4(parsed)) {
+        return isGlobalIPv4(parsed)
+    }
+    if (parsed.zoneId !== undefined) {
+        return false
+    }
+    // ipaddr.js reads the IPv4-compatible `::a.b.c.d` as `::ffff:a.b.c.d`. Only the ffff hextet marks a mapped address.
+    if (parsed.isIPv4MappedAddress() && /:ffff:/i.test(raw)) {
+        return isGlobalIPv4(parsed.toIPv4Address())
+    }
+    return isGlobalIPv6(parsed)
 }
 
 function isGlobalIPv4(ip: ipaddr.IPv4): boolean {
@@ -284,10 +285,15 @@ function isGlobalIPv4(ip: ipaddr.IPv4): boolean {
     return true
 }
 
+const IPV6_GLOBAL_UNICAST_SPACE = ipaddr.IPv6.parseCIDR('2000::/3')
+const IPV6_DOCUMENTATION_RANGE_UNKNOWN_TO_IPADDR = ipaddr.IPv6.parseCIDR('3fff::/20')
+
 function isGlobalIPv6(ip: ipaddr.IPv6): boolean {
-    const range = ip.range()
-    // Only allow globally routable unicast IPv6 addresses
-    return range === 'unicast'
+    return (
+        ip.range() === 'unicast' &&
+        ip.match(IPV6_GLOBAL_UNICAST_SPACE) &&
+        !ip.match(IPV6_DOCUMENTATION_RANGE_UNKNOWN_TO_IPADDR)
+    )
 }
 
 function isIPv4(addr: ipaddr.IPv4 | ipaddr.IPv6): addr is ipaddr.IPv4 {
@@ -319,32 +325,10 @@ async function staticLookupAsync(hostname: string): Promise<LookupAddress[]> {
     // A lookup that started before another one cached the failure can still succeed. The hostname resolves now.
     dnsNegativeCache.delete(cacheKey)
     const resolvedIps = addrinfo.map((a) => a.address)
+    // TRICKY: We need this for tests and local dev
+    const allowUnsafe = !isProdEnv()
     for (const addrInfo of addrinfo) {
-        const parsed = ipaddr.parse(addrInfo.address)
-
-        let ipv4: ipaddr.IPv4 | null = null
-        if (isIPv4(parsed)) {
-            ipv4 = parsed
-        } else if (parsed.isIPv4MappedAddress()) {
-            // IPv6-mapped IPv4 (e.g. ::ffff:169.254.169.254) must be unwrapped and validated
-            ipv4 = parsed.toIPv4Address()
-        } else {
-            // Pure IPv6 — validate directly
-            const allowUnsafe = !isProdEnv()
-            if (!allowUnsafe && !isGlobalIPv6(parsed)) {
-                unsafeRequestCounter.inc({ reason: 'internal_hostname' })
-                logBlockedUrlValidation(hostname, resolvedIps)
-                throw new SecureRequestError('Hostname is not allowed')
-            }
-            validAddrinfo.push(addrInfo)
-            continue
-        }
-
-        // TRICKY: We need this for tests and local dev
-        const allowUnsafe = !isProdEnv()
-
-        // Check if the IPv4 address is global
-        if (!allowUnsafe && !isGlobalIPv4(ipv4)) {
+        if (!allowUnsafe && !isGlobalIPAddress(addrInfo.address)) {
             unsafeRequestCounter.inc({ reason: 'internal_hostname' })
             logBlockedUrlValidation(hostname, resolvedIps)
             throw new SecureRequestError('Hostname is not allowed')
@@ -380,6 +364,8 @@ function natAddress({ address, family }: LookupAddress): string | null {
     return parsed.isIPv4MappedAddress() ? parsed.toIPv4Address().toString() : null
 }
 
+const exemptTeamMatcher = buildIntegerMatcher(requestConfig.EXTERNAL_REQUEST_NEW_CONNECTIONS_EXEMPT_TEAMS, false)
+
 // Only a new connection resolves its hostname, so kept-alive requests never take a token. The socket may dial every
 // address it gets, so each IPv4 address takes one.
 async function admitNewConnection(
@@ -388,7 +374,8 @@ async function admitNewConnection(
     needsEvery = false
 ): Promise<LookupAddress[]> {
     const connectionRateLimiter = installedConnectionRateLimiter()
-    if (!connectionRateLimiter) {
+    const teamId = fetchAttribution.getStore()?.teamId
+    if (!connectionRateLimiter || (typeof teamId === 'number' && exemptTeamMatcher(teamId))) {
         return addresses
     }
     // The socket dials every entry, so a repeated address would open one connection per copy for one token.
@@ -407,7 +394,6 @@ async function admitNewConnection(
         return unique
     }
     // Each team has its own budget per address, so one team cannot use up the connections of another.
-    const teamId = fetchAttribution.getStore()?.teamId
     const keys = limited.map((address) => (teamId === undefined ? address : `${teamId}:${address}`))
     const hasToken = await connectionRateLimiter.tryTake(keys)
     const admitted = new Set(limited.filter((_, index) => hasToken[index] !== false))
@@ -523,8 +509,9 @@ type SecureRoute = 'proxy' | 'direct'
 
 const routeOf = (useProxy: boolean): SecureRoute => (useProxy ? 'proxy' : 'direct')
 
-// A proxied request goes through a CONNECT tunnel. The proxy handles SSRF blocking (private IP rejection) at the
-// network level, so we skip httpStaticLookup and look up the name only to key the connection limit. NOTE: undici's
+// A proxied request goes through a CONNECT tunnel, and the proxy dials the address. With the connection limiter
+// installed, the tunnel looks up the name before the CONNECT: it refuses a denied address and keys the connection
+// limit. Without the limiter, the tunnel does no lookup and only the proxy checks the address. NOTE: undici's
 // ProxyAgent does not read NO_PROXY, so a carve-out set in the environment does not apply here.
 function makeSecureDispatcher({
     useProxy,
@@ -647,7 +634,14 @@ function admittingTunnel(connect: buildConnector.connector): buildConnector.conn
                     }
                     return true
                 },
-                () => true
+                (error) => {
+                    // A refused address stops the tunnel as it stops a direct connection.
+                    // Other lookup errors leave the name to the proxy.
+                    if (error instanceof SecureRequestError) {
+                        throw error
+                    }
+                    return true
+                }
             )
         Promise.race([admitted, deadline])
             .finally(() => clearTimeout(timer))

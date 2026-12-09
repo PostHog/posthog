@@ -8,7 +8,6 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from django.db import transaction
 from django.db.models import QuerySet
 
 import posthoganalytics
@@ -49,6 +48,8 @@ from ..logic.sentry_migration import (
 from ..logic.team_purge import delete_stack_frames_and_symbol_sets_for_team as _delete_frames_and_symbol_sets
 from ..models import (
     ErrorTrackingIssue,
+    ErrorTrackingIssueTagRule,
+    ErrorTrackingSettings,
     override_error_tracking_issue_fingerprint as override_error_tracking_issue_fingerprint,
     resolve_fingerprints_for_issues,
     sync_issues_to_clickhouse as sync_issues_to_clickhouse,
@@ -67,7 +68,11 @@ ReleaseHashInUseError = logic.ErrorTrackingReleaseHashInUseError
 InvalidBytecodeError = rules.ErrorTrackingInvalidBytecodeError
 SeverityRuleLimitError = rules.ErrorTrackingSeverityRuleLimitError
 IssueTagRuleFiltersError = issue_tag_rules.IssueTagRuleFiltersError
+IssueTagRuleQuestionError = issue_tag_rules.IssueTagRuleQuestionError
 IssueTagRuleLimitError = issue_tag_rules.IssueTagRuleLimitError
+DecisionModelRulesUnavailableError = issue_tag_rules.DecisionModelRulesUnavailableError
+AIDataProcessingNotApprovedError = issue_tag_rules.AIDataProcessingNotApprovedError
+MAX_ISSUE_TAG_RULE_QUESTION_LENGTH = issue_tag_rules.MAX_ISSUE_TAG_RULE_QUESTION_LENGTH
 UNCHANGED = issue_tag_rules.UNCHANGED
 IssueTagsDisabledError = issue_tag_gate.IssueTagsDisabledError
 UnknownBuiltInFilterError = built_in_filters.UnknownBuiltInFilterError
@@ -309,7 +314,7 @@ def resolve_fingerprints(team_id: int, issue_ids: list[str]) -> list[str]:
     return resolve_fingerprints_for_issues(team_id=team_id, issue_ids=issue_ids)
 
 
-def _to_settings(settings, ingestion_enabled: bool) -> contracts.ErrorTrackingSettings:
+def _to_settings(settings: ErrorTrackingSettings, ingestion_enabled: bool) -> contracts.ErrorTrackingSettings:
     return contracts.ErrorTrackingSettings(
         adaptive_ingestion_enabled=settings.adaptive_ingestion_enabled,
         project_rate_limit_value=settings.project_rate_limit_value,
@@ -318,6 +323,7 @@ def _to_settings(settings, ingestion_enabled: bool) -> contracts.ErrorTrackingSe
         per_issue_rate_limit_bucket_size_minutes=settings.per_issue_rate_limit_bucket_size_minutes,
         ai_issue_summaries_enabled=settings.ai_issue_summaries_enabled,
         ingestion_enabled=ingestion_enabled,
+        auto_resolve_after_days=settings.auto_resolve_after_days,
     )
 
 
@@ -341,12 +347,12 @@ def available_ai_features(team_id: int) -> list[contracts.ErrorTrackingAIFeature
     ]
 
 
+def auto_resolve_available(team_id: int) -> bool:
+    return team_flags.team_flag_enabled(team_flags.AUTO_RESOLVE_FLAG, team_id)
+
+
 def update_settings(team_id: int, fields: dict[str, int | bool | None]) -> contracts.ErrorTrackingSettings:
-    ingestion_enabled = fields.get("ingestion_enabled")
-    with transaction.atomic():
-        if isinstance(ingestion_enabled, bool):
-            logic.set_exception_ingestion_enabled(team_id, ingestion_enabled)
-        settings = logic.update_settings(team_id=team_id, fields=fields)
+    settings = logic.update_settings(team_id=team_id, fields=fields)
     return _to_settings(settings, logic.is_exception_ingestion_enabled(team_id))
 
 
@@ -611,14 +617,18 @@ def reorder_severity_rules(team_id: int, orders: dict[str, int]) -> None:
     rules.reorder_severity_rules(team_id, orders)
 
 
-def _to_issue_tag_rule(rule) -> contracts.ErrorTrackingIssueTagRule:
+def _to_issue_tag_rule(rule: ErrorTrackingIssueTagRule) -> contracts.ErrorTrackingIssueTagRule:
     return contracts.ErrorTrackingIssueTagRule(
         id=rule.id,
         key=rule.key,
         label=rule.label,
         description=rule.description,
         color=contracts.IssueTagColor(rule.color) if rule.color else None,
-        filters=rule.filters,
+        kind=contracts.IssueTagRuleKind(rule.kind),
+        question=rule.question,
+        # A decision model rule stores filters that only a release without rule kinds reads, and none of them is
+        # the rule's own.
+        filters=rule.filters if rule.kind == ErrorTrackingIssueTagRule.Kind.PROPERTY else {"type": "AND", "values": []},
         version=rule.version,
         order_key=rule.order_key,
         disabled_data=rule.disabled_data,
@@ -627,8 +637,14 @@ def _to_issue_tag_rule(rule) -> contracts.ErrorTrackingIssueTagRule:
     )
 
 
-def list_issue_tag_rules(team_id: int, user: User) -> list[contracts.ErrorTrackingIssueTagRule]:
-    return [_to_issue_tag_rule(rule) for rule in issue_tag_rules.list_issue_tag_rules(team_id, user)]
+def list_issue_tag_rules(team_id: int, user: User) -> contracts.ErrorTrackingIssueTagRuleList:
+    # The rules read raises while issue tags are off, so the availability check runs only for a team with tags.
+    rules = issue_tag_rules.list_issue_tag_rules(team_id, user)
+    availability = issue_tag_rules.decision_model_rule_availability(team_id)
+    return contracts.ErrorTrackingIssueTagRuleList(
+        results=[_to_issue_tag_rule(rule) for rule in rules],
+        decision_model_rule_availability=contracts.DecisionModelRuleAvailability(availability),
+    )
 
 
 def get_issue_tag_rule(team_id: int, rule_id: str, user: User) -> contracts.ErrorTrackingIssueTagRule | None:
@@ -642,12 +658,22 @@ def create_issue_tag_rule(
     *,
     label: str,
     description: str,
-    filters: dict,
+    kind: contracts.IssueTagRuleKind,
+    filters: dict | None = None,
+    question: str | None = None,
     order_key: int = 0,
     color: contracts.IssueTagColor | None = None,
 ) -> contracts.ErrorTrackingIssueTagRule:
     rule = issue_tag_rules.create_issue_tag_rule(
-        team_id, user, label=label, description=description, filters=filters, order_key=order_key, color=color
+        team_id,
+        user,
+        label=label,
+        description=description,
+        kind=ErrorTrackingIssueTagRule.Kind(kind),
+        filters=filters,
+        question=question,
+        order_key=order_key,
+        color=color,
     )
     return _to_issue_tag_rule(rule)
 
@@ -660,16 +686,19 @@ def update_issue_tag_rule(
     label: str | None = None,
     description: str | None = None,
     filters: dict | None = None,
+    question: str | None = None,
     color: contracts.IssueTagColor | None | issue_tag_rules.Unchanged = UNCHANGED,
 ) -> contracts.ErrorTrackingIssueTagRule | None:
     rule = issue_tag_rules.update_issue_tag_rule(
-        team_id, rule_id, user, label=label, description=description, filters=filters, color=color
+        team_id, rule_id, user, label=label, description=description, filters=filters, question=question, color=color
     )
     return _to_issue_tag_rule(rule) if rule is not None else None
 
 
-def delete_issue_tag_rule(team_id: int, rule_id: str, user: User) -> bool:
-    return issue_tag_rules.delete_issue_tag_rule(team_id, rule_id, user)
+def delete_issue_tag_rule(team_id: int, rule_id: str, user: User) -> contracts.IssueTagRuleKind | None:
+    """Delete the rule. Return its kind, or None when the team has no such rule that `user` can see."""
+    kind = issue_tag_rules.delete_issue_tag_rule(team_id, rule_id, user)
+    return contracts.IssueTagRuleKind(kind) if kind is not None else None
 
 
 def reorder_issue_tag_rules(team_id: int, orders: dict[str, int], user: User) -> None:

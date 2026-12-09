@@ -359,6 +359,16 @@ describe('catalogTablesLogic', () => {
             qualityLogic.unmount()
         })
 
+        it('the data quality section opens on Failing when a link asks for failing checks', async () => {
+            router.actions.push(urls.dataCatalog(), { tab: 'data-quality', status: 'failing' })
+            const qualityLogic = catalogDataQualityLogic()
+            qualityLogic.mount()
+            await waitFor(() => expect(qualityLogic.values.checkedRows).toHaveLength(2))
+
+            expect(qualityLogic.values.shownRows.map((row) => row.name)).toEqual(['mrr'])
+            qualityLogic.unmount()
+        })
+
         it('the data quality section ignores search and Failing while a link shows one table', async () => {
             router.actions.push(urls.dataCatalog(), { tab: 'data-quality' })
             const qualityLogic = catalogDataQualityLogic()

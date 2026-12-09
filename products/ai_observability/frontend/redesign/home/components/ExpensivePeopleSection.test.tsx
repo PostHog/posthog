@@ -64,6 +64,7 @@ describe('ExpensivePeopleSection', () => {
         const { container } = renderSection({ loading: true })
 
         expect(container.querySelectorAll('[data-attr="home-expensive-person"]')).toHaveLength(0)
+        expect(container.querySelectorAll('[data-attr="home-expensive-person-bar"]')).toHaveLength(0)
         expect(container.querySelector('.LemonSkeleton')).not.toBeNull()
     })
 
@@ -79,6 +80,7 @@ describe('ExpensivePeopleSection', () => {
         const { container } = renderSection({ people: null })
 
         expect(container.querySelectorAll('[data-attr="home-expensive-person"]')).toHaveLength(0)
+        expect(container.querySelectorAll('[data-attr="home-expensive-person-bar"]')).toHaveLength(0)
         expect(container.querySelector('.LemonSkeleton')).not.toBeNull()
     })
 
@@ -91,13 +93,16 @@ describe('ExpensivePeopleSection', () => {
         expect(onRetry).toHaveBeenCalledTimes(1)
     })
 
-    it('links to the docs when every person is anonymous', () => {
+    it('pitches identifying users with a docs link when every person is anonymous, over example rows', () => {
         const { container } = renderSection({ people: [], needsIdentification: true })
 
-        expect(container.textContent).toContain('Not set up')
-        expect(container.querySelector('[data-attr="home-expensive-people-not-set-up"]')?.getAttribute('href')).toBe(
-            'https://example.com/docs'
-        )
+        expect(container.textContent).toContain('See which users cost the most')
+        const setUp = container.querySelector('[data-attr="home-expensive-people-not-set-up"]')
+        expect(setUp?.textContent).toBe('Identify your users')
+        expect(setUp?.getAttribute('href')).toBe('https://example.com/docs')
+        expect(setUp?.getAttribute('target')).toBe('_blank')
+        expect(container.querySelectorAll('[data-attr="home-expensive-person"]')).toHaveLength(0)
+        expect(container.querySelectorAll('[data-attr="home-expensive-person-bar"]')).toHaveLength(0)
     })
 
     it('says so when the range holds no people', () => {

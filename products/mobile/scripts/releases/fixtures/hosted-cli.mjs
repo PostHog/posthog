@@ -6,6 +6,9 @@ import { basename } from 'node:path'
 const [command, ...args] = process.argv.slice(2)
 const state = JSON.parse(readFileSync(process.env.MOBILE_FAKE_STATE, 'utf8'))
 const tool = basename(process.argv[1])
+if (process.env.MOBILE_RELEASE_CLAIM_TOKEN) {
+    throw new Error('The release claim credential must not be inherited by child processes')
+}
 state.commands.push({ tool, command, args })
 function done(value = '') {
     writeFileSync(process.env.MOBILE_FAKE_STATE, JSON.stringify(state))
@@ -67,6 +70,10 @@ if (tool === 'eas') {
         if (!verify('sha256', manifest, certificate.publicKey, sign('sha256', manifest, key))) {
             throw new Error('The OTA signature does not match the binary certificate')
         }
+        if (command === 'update' && process.env.MOBILE_FAKE_FAIL === 'move-release-tag') {
+            const tag = basename(flag('--branch')).replace('mobile-staging-', 'mobile-release/')
+            state.releaseTags[tag] = { sha: 'd'.repeat(40), type: 'commit' }
+        }
         done(
             ['ios', 'android'].map((platform) => ({
                 id: 'a'.repeat(36),
@@ -116,6 +123,11 @@ if (tool === 'eas') {
     const path = args[0].replace('repos/PostHog/posthog/', '')
     const method = flag('--method')
     const data = args.includes('--input') ? JSON.parse(readFileSync(0, 'utf8')) : null
+    const claimWrite =
+        method === 'POST' && (path === 'releases' || data?.ref?.startsWith('refs/tags/mobile-release/') === true)
+    if (claimWrite !== (process.env.GH_TOKEN === 'example-claim-token')) {
+        throw new Error('The Releaser App claim token must be used only for creating the release tag and draft')
+    }
     if (method === 'GET') {
         let value
         if (path.startsWith('releases/tags/')) {
@@ -130,6 +142,9 @@ if (tool === 'eas') {
                 .slice((page - 1) * perPage, page * perPage)
         } else if (path.startsWith('releases/')) {
             value = releases().find(({ id }) => id === Number(path.split('/')[1]))
+        } else if (path.startsWith('git/ref/tags/mobile-release/')) {
+            const tag = state.releaseTags[path.slice('git/ref/tags/'.length)]
+            value = tag && { object: tag }
         } else if (path.startsWith('git/ref/')) {
             value = state.pointer ? { object: { type: 'tag', sha: state.pointer } } : null
         } else if (path.startsWith('git/tags/')) {
@@ -146,6 +161,9 @@ if (tool === 'eas') {
         }
         done(value)
     } else if (path === 'releases' && method === 'POST') {
+        if (!state.releaseTags[data.tag_name]) {
+            throw new Error('Release tag must exist before creating the draft')
+        }
         done(createRelease(data))
     } else if (path.startsWith('releases/') && method === 'PATCH') {
         if (data.draft === false && process.env.MOBILE_FAKE_FAIL === 'receipt-publish') {
@@ -172,7 +190,13 @@ if (tool === 'eas') {
         const sha = String(Object.keys(state.tags).length + 1).repeat(40)
         state.tags[sha] = { message: data.message, object: { sha: data.object } }
         done({ sha })
+    } else if (claimWrite) {
+        state.releaseTags[data.ref.slice('refs/tags/'.length)] = { sha: data.sha, type: 'commit' }
+        done({})
     } else if (path.startsWith('git/refs')) {
+        if (process.env.MOBILE_FAKE_REQUIRE_POINTER_TOKEN && process.env.GH_TOKEN !== 'example-pointer-token') {
+            throw new Error('The production pointer requires a fresh Releaser App token')
+        }
         state.pointer = data.sha
         done({})
     } else {

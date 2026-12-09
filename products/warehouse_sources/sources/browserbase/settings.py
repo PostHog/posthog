@@ -112,6 +112,7 @@ BROWSERBASE_ENDPOINTS: dict[str, BrowserbaseEndpointConfig] = {
             # name keeps the primary key intact even for a row that omits it.
             include_from_parent=["id"],
             parent_field_renames={"id": "sessionId"},
+            child_response_actions=[{"status_code": 410, "action": "ignore"}],
         ),
     ),
     "agent_run_messages": BrowserbaseEndpointConfig(
@@ -176,6 +177,60 @@ BROWSERBASE_ENDPOINTS: dict[str, BrowserbaseEndpointConfig] = {
             resolve_field="id",
             include_from_parent=["id"],
             parent_field_renames={"id": "sessionId"},
+            child_response_actions=[{"status_code": 410, "action": "ignore"}],
+        ),
+    ),
+    "session_replay_pages": BrowserbaseEndpointConfig(
+        name="session_replay_pages",
+        path="/sessions/{session_id}/replays",
+        # Page ids are only tab positions within one session's replay, and the start and end times
+        # are milliseconds from session start, so there is nothing to partition on.
+        primary_keys=["sessionId", "pageId"],
+        data_selector="pages",
+        # One request per session, over a session list the API returns unpaginated.
+        should_sync_default=False,
+        fanout=DependentEndpointConfig(
+            parent_name="sessions",
+            resolve_param="session_id",
+            resolve_field="id",
+            include_from_parent=["id"],
+            parent_field_renames={"id": "sessionId"},
+            # A session created with `recordSession: false`, or past the 30-day recording retention,
+            # answers 404 "Replay not found". That must skip the session, not fail the sync.
+            child_response_actions=[
+                {"status_code": 404, "action": "ignore"},
+                {"status_code": 410, "action": "ignore"},
+            ],
+        ),
+    ),
+    "function_builds": BrowserbaseEndpointConfig(
+        name="function_builds",
+        path="/functions/builds",
+        partition_key="createdAt",
+        primary_keys=["id"],
+        data_selector="data",
+        pagination="offset",
+    ),
+    "function_build_logs": BrowserbaseEndpointConfig(
+        name="function_build_logs",
+        path="/functions/builds/{build_id}/logs",
+        # Build log lines carry no id of their own. `timestamp` is a number rather than a
+        # datetime, so it cannot serve as a partition key.
+        primary_keys=["buildId", "timestamp", "message"],
+        data_selector="logs",
+        # One request per build.
+        should_sync_default=False,
+        fanout=DependentEndpointConfig(
+            parent_name="function_builds",
+            resolve_param="build_id",
+            resolve_field="id",
+            include_from_parent=["id"],
+            parent_field_renames={"id": "buildId"},
+            # Builds carry an `expiresAt`, so an old build listed by the parent can have no logs left.
+            child_response_actions=[
+                {"status_code": 404, "action": "ignore"},
+                {"status_code": 410, "action": "ignore"},
+            ],
         ),
     ),
 }

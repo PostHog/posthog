@@ -28,16 +28,16 @@ jobs:
         steps:
             - name: Checkout repository
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/checkout@v6.0.2
+              uses: actions/checkout@v6.1.0
               with:
                   sparse-checkout: livestream
                   sparse-checkout-cone-mode: false
 
             - name: Set up Go
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/setup-go@v6.4.0
+              uses: actions/setup-go@v6.5.0
               with:
-                  go-version: '1.26.10'
+                  go-version: '1.26.11'
                   cache-dependency-path: livestream/go.sum
 
             - name: Build production binaries

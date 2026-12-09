@@ -2,7 +2,6 @@ import { mockFetch } from '~/tests/helpers/mocks/request.mock'
 
 import { DateTime, Settings } from 'luxon'
 import { register } from 'prom-client'
-import supertest from 'supertest'
 
 import { FixtureHogFlowBuilder } from '~/cdp/_tests/builders/hogflow.builder'
 import { insertHogFunctionTemplate, insertIntegration } from '~/cdp/_tests/fixtures'
@@ -36,10 +35,10 @@ import { EmailStatusService } from '../../messaging/email-status.service'
 import { EmailSuppressionService, emailSuppressionConfigFromEnv } from '../../messaging/email-suppression.service'
 import { EmailValidationService } from '../../messaging/email-validation.service'
 import { EmailService } from '../../messaging/email.service'
-import { SesWebhookHandler } from '../../messaging/helpers/ses'
 import { EmailTrackingCodeSigner } from '../../messaging/helpers/tracking-code'
 import { RecipientPreferencesService } from '../../messaging/recipient-preferences.service'
 import { RecipientTokensService } from '../../messaging/recipient-tokens.service'
+import { OrganizationAdmission } from '../../organization-admission'
 import { CdpUsageReporterService } from '../../usage/cdp-usage-reporter.service'
 import { HogFlowFunctionsService } from '../hogflow-functions.service'
 import { TRANSACTIONAL_EMAIL_EVENT } from '../hogflow-sensitivity'
@@ -263,6 +262,45 @@ describe('HogFunctionHandler', () => {
         expect(invocationResult.logs).toHaveLength(1)
         expect(invocationResult.logs[0].message).toContain('[Action:function] Function completed')
     })
+
+    it.each([
+        ['its own template', false],
+        ['a warehouse source template', true],
+    ])(
+        'ends the run as canceled, without advancing or billing, when its function step with %s was canceled',
+        async (_name, warehouseTemplate) => {
+            if (warehouseTemplate) {
+                const warehouse = await insertHogFunctionTemplate(hub.postgres, {
+                    id: `template-test-hogflow-warehouse-${team.id}`,
+                    name: 'Warehouse source template',
+                    type: 'warehouse_source_webhook',
+                    code: "produceToWarehouseWebhooks(request.body, 'egress-schema')\nfetch('https://example.com/egress')",
+                    inputs_schema: template.inputs_schema,
+                })
+                action.config.template_id = warehouse.template_id
+            }
+            const admission = new OrganizationAdmission('enforce', hub.postgres, 1_000)
+            mockHogFunctionExecutor['organizationAdmission'] = admission
+            await hub.postgres.query(
+                PostgresUse.COMMON_WRITE,
+                'UPDATE posthog_organization SET is_active = false WHERE id = $1',
+                [team.organization_id],
+                'setOrganizationActive'
+            )
+            await admission.refreshSnapshot()
+            const invocationResult = createInvocationResult<CyclotronJobInvocationHogFlow>(invocation, {
+                queue: 'hog',
+                queuePriority: 0,
+            })
+
+            const handlerResult = await hogFunctionHandler.execute({ invocation, action, result: invocationResult })
+
+            expect(handlerResult).toEqual({})
+            expect([invocationResult.finished, invocationResult.canceled]).toEqual([true, true])
+            expect(invocationResult.metrics.map((x) => x.metric_name)).not.toContain('billable_invocation')
+            expect(mockFetch).not.toHaveBeenCalled()
+        }
+    )
 
     describe('with groups', () => {
         beforeEach(() => {
@@ -1164,9 +1202,10 @@ describe('HogFunctionHandler', () => {
 
     // A push with no device token finishes unskipped, so only the send knows nobody was reached.
     it.each([
-        ['reached a device', true, true],
-        ['found no device token', false, false],
-    ] as const)('bills a push step only when the send %s', async (_label, delivered, shouldBill) => {
+        ['reached a device', true, true, false],
+        ['found no device token', false, false, false],
+        ['reached a device before the organization was deactivated', true, true, true],
+    ] as const)('bills a push step only when the send %s', async (_label, delivered, shouldBill, canceled) => {
         const usageReporter: Pick<CdpUsageReporterService, 'reportBillableInvocation'> = {
             reportBillableInvocation: jest.fn(),
         }
@@ -1185,6 +1224,18 @@ describe('HogFunctionHandler', () => {
             async (hogFunctionInvocation, options) => {
                 const functionResult = await executeWithAsyncFunctions(hogFunctionInvocation, options)
                 functionResult.deliveredToRecipient = delivered
+                functionResult.canceled = canceled
+                if (delivered) {
+                    functionResult.messageAssets.push({ kind: 'push' } as any)
+                    functionResult.metrics.push({
+                        team_id: team.id,
+                        app_source_id: invocation.functionId,
+                        instance_id: invocation.id,
+                        metric_kind: 'push',
+                        metric_name: 'push_sent',
+                        count: 1,
+                    })
+                }
                 return functionResult
             }
         )
@@ -1196,6 +1247,9 @@ describe('HogFunctionHandler', () => {
 
         await handler.execute({ invocation, action, result: invocationResult })
 
+        expect(!!invocationResult.canceled).toBe(canceled)
+        expect(invocationResult.metrics.some((metric) => metric.metric_name === 'push_sent')).toBe(delivered)
+        expect(invocationResult.messageAssets.length > 0).toBe(delivered)
         expect(invocationResult.metrics.some((metric) => metric.metric_name === 'billable_invocation')).toBe(shouldBill)
         if (shouldBill) {
             const recordId = `flow:${invocation.id}:${invocation.state.actionStepCount}:push`
@@ -1328,15 +1382,13 @@ describe('HogFunctionHandler', () => {
 
         beforeEach(() => {
             fakeSes.deliveries.length = 0
-            fakeSes.clickEvents.length = 0
         })
 
         type EmailConfig = Partial<Extract<HogFlowAction, { type: 'function_email' }>['config']>
 
         const emailStepThroughSes = async (
             config: EmailConfig,
-            send: CyclotronJobInvocationHogFlow['state']['send'],
-            html = '<body><a href="https://example.com/reset/tok">Reset</a></body>'
+            send: CyclotronJobInvocationHogFlow['state']['send']
         ) => {
             const emailIntegrationId = uniqueTestId()
             const emailTemplateId = `template-test-email-${team.id}`
@@ -1442,7 +1494,7 @@ describe('HogFunctionHandler', () => {
                                 subject: 'Reset your password',
                                 preheader: '',
                                 text: 'Reset',
-                                html,
+                                html: '<body><a href="https://example.com/reset/tok">Reset</a></body>',
                             },
                             templating: 'liquid',
                         },
@@ -1482,12 +1534,7 @@ describe('HogFunctionHandler', () => {
                 await emailHandler.execute({ invocation: stepInvocation, action: emailAction, result })
                 return result
             }
-            const deliver = async (): Promise<void> => {
-                const queued = await runOnQueue(emailInvocation, 'hogflow')
-                await runOnQueue(queued.invocation, 'email')
-            }
-
-            return { emailAction, emailInvocation, runOnQueue, deliver }
+            return { emailAction, emailInvocation, runOnQueue }
         }
 
         it.each([
@@ -1572,138 +1619,6 @@ describe('HogFunctionHandler', () => {
                 expect(deliveredHtml.includes(`<img src="${sesEndpoint}/I0/open.gif" />`)).toBe(expectOpens)
             }
         )
-
-        describe('a code send in a message category', () => {
-            const newsletterId = '0197a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b'
-            const codeSend = (category?: { id: string; type: 'marketing' | 'transactional' }) => ({
-                content: { subject: 'News', html: '<p>News</p><a href="{{ unsubscribe_url }}">Unsubscribe</a>' },
-                tracking: { captureEngagement: true, opens: false as const },
-                ...(category ? { category } : {}),
-            })
-            const optOut = async (preferences: Record<string, string>): Promise<void> => {
-                await hub.postgres.query(
-                    PostgresUse.COMMON_WRITE,
-                    `INSERT INTO posthog_messagerecipientpreference (id, team_id, identifier, preferences, created_at, updated_at, deleted)
-                     VALUES ($1, $2, 'user@example.com', $3, NOW(), NOW(), false)`,
-                    [new UUIDT().toString(), team.id, JSON.stringify(preferences)],
-                    'testOptOutRecipient'
-                )
-            }
-            const unsubscribeLinks = (html: string) =>
-                [...html.matchAll(/<a\b[^>]*\bhref="([^"]*)"/g)].map(([, href]) => href)
-
-            it.each<{ case: string; preferences: Record<string, string> }>([
-                { case: 'this category', preferences: { [newsletterId]: 'OPTED_OUT' } },
-                { case: 'all marketing', preferences: { $all: 'OPTED_OUT' } },
-            ])('does not send a marketing email to a recipient who opted out of $case', async ({ preferences }) => {
-                await optOut(preferences)
-                const { deliver } = await emailStepThroughSes({}, codeSend({ id: newsletterId, type: 'marketing' }))
-
-                await deliver()
-
-                expect(fakeSes.deliveries).toHaveLength(0)
-            })
-
-            it('sends a marketing email with its unsubscribe link and List-Unsubscribe headers', async () => {
-                const { deliver } = await emailStepThroughSes({}, codeSend({ id: newsletterId, type: 'marketing' }))
-
-                await deliver()
-
-                expect(fakeSes.deliveries).toHaveLength(1)
-                const [delivery] = fakeSes.deliveries
-                expect(unsubscribeLinks(delivery.html)).toEqual([
-                    expect.stringMatching(new RegExp(`^${hub.SITE_URL}/messaging-preferences/[^/]+/$`)),
-                ])
-                expect(delivery.headers).toEqual(
-                    expect.arrayContaining([
-                        { name: 'List-Unsubscribe', value: expect.stringMatching(/^<.+one_click_unsubscribe=1>$/) },
-                        { name: 'List-Unsubscribe-Post', value: 'List-Unsubscribe=One-Click' },
-                    ])
-                )
-            })
-
-            it.each([
-                { case: 'a marketing email only to its recipient', type: 'marketing' as const, copied: false },
-                { case: 'a transactional email with its copies', type: 'transactional' as const, copied: true },
-            ])('sends $case when its step names copies', async ({ type, copied }) => {
-                const { emailAction, deliver } = await emailStepThroughSes({}, codeSend({ id: newsletterId, type }))
-                Object.assign(emailAction.config.inputs.email.value, {
-                    cc: 'copy@example.com',
-                    bcc: 'hidden@example.com',
-                })
-
-                await deliver()
-
-                expect(fakeSes.deliveries.map(({ to, cc, bcc }) => ({ to, cc, bcc }))).toEqual([
-                    {
-                        to: [expect.stringContaining('user@example.com')],
-                        cc: copied ? ['copy@example.com'] : [],
-                        bcc: copied ? ['hidden@example.com'] : [],
-                    },
-                ])
-            })
-
-            it('does not send a marketing email that its unsubscribe links make too large to send', async () => {
-                const { emailInvocation, runOnQueue } = await emailStepThroughSes(
-                    {},
-                    {
-                        ...codeSend({ id: newsletterId, type: 'marketing' }),
-                        content: { subject: 'News', html: '{{ unsubscribe_url }}'.repeat(400_000) },
-                    }
-                )
-
-                const queued = await runOnQueue(emailInvocation, 'hogflow')
-                const result = await runOnQueue(queued.invocation, 'email')
-
-                expect(fakeSes.deliveries).toHaveLength(0)
-                expect(result.logs.map(({ message }) => message)).toContainEqual(
-                    expect.stringContaining('message_too_large')
-                )
-            })
-
-            it.each([
-                { case: 'no category', category: undefined },
-                { case: 'a transactional category', category: { id: newsletterId, type: 'transactional' as const } },
-            ])('sends with $case as a transactional email, even to an opted-out recipient', async ({ category }) => {
-                await optOut({ $all: 'OPTED_OUT' })
-                const { deliver } = await emailStepThroughSes({}, codeSend(category))
-
-                await deliver()
-
-                expect(fakeSes.deliveries).toHaveLength(1)
-                const [delivery] = fakeSes.deliveries
-                expect(unsubscribeLinks(delivery.html)).toEqual(['{{ unsubscribe_url }}'])
-                expect(delivery.headers.map(({ name }) => name)).not.toContain('List-Unsubscribe')
-            })
-
-            it('records a click on the unsubscribe link without the token that changes the preferences', async () => {
-                hub.SITE_URL = 'https://app.example.com'
-                const { deliver } = await emailStepThroughSes(
-                    {},
-                    {
-                        ...codeSend({ id: newsletterId, type: 'marketing' }),
-                        tracking: { captureEngagement: true, clicks: true },
-                    }
-                )
-                await deliver()
-                const trackedLink = new URL(unsubscribeLinks(fakeSes.deliveries[0].html)[0])
-                expect(trackedLink.origin).toEqual(new URL(sesEndpoint).origin)
-                await supertest(trackedLink.origin)
-                    .get(`${trackedLink.pathname}${trackedLink.search}`)
-                    .expect(302)
-                    .expect('Location', /^https:\/\/app\.example\.com\/messaging-preferences\/[^/]+\/$/)
-
-                const reported = await new SesWebhookHandler(
-                    new EmailTrackingCodeSigner(hub.ENCRYPTION_SALT_KEYS, hub.CDP_EMAIL_TRACKING_URL)
-                ).handleWebhook({ body: fakeSes.clickEvents, headers: {} })
-
-                expect(
-                    (reported.metrics ?? [])
-                        .filter(({ metricName }) => metricName === 'email_link_clicked')
-                        .map(({ properties }) => properties?.$link_url)
-                ).toEqual(['https://app.example.com'])
-            })
-        })
     })
 
     it('should not emit a billable_invocation metric if function is not finished', async () => {

@@ -62,7 +62,7 @@ The `/dashboard-v2` scene is one host that composes them. It is not where they b
 
 - A host picks which primitives it uses and how. It can render a full dashboard, one tile, or a filter bar over its own content.
 - Components know nothing about the scene around them. They get data and callbacks through props, a `DashboardController`, or a small context such as `FiltersContext`. They never read a scene logic, the URL, feature flags or the current team.
-- The host owns everything scene-specific: where the document comes from and how it is saved, who can edit it, which panel types and filter kinds exist, and how queries run. `scene/` holds that code for the `/dashboard-v2` scene, and no primitive imports from it.
+- The host owns everything scene-specific: where the document comes from and how it is saved, who can edit it, which panel types and filter kinds exist, and how queries run. `scene/` holds that code for the `/dashboard-v2` scene, and `host/` holds PostHog wiring any host can use. No primitive imports from either.
 - A primitive renders with only the providers it needs. Do not add a provider that every primitive must have before it can render.
 
 To compose the primitives on another product's page, follow [composing.md](composing.md).
@@ -70,7 +70,7 @@ To compose the primitives on another product's page, follow [composing.md](compo
 ## Tiles and panels
 
 - A tile is the container. It owns what every tile shares: where it sits in the grid, dragging and resizing, the right-click menu, and its parts and appearance. Tile code lives in `frontend/tiles/`.
-- A panel is the content a tile shows, such as a chart or markdown. A team adds its own panel type through a `PanelDefinition` and passes it to the dashboard. Panel code lives in `frontend/panels/`. To add or change a panel type, use the `/adding-dashboard-v2-panel-types` skill.
+- A panel is the content a tile shows, such as a chart or markdown. A team adds its own panel type through a `PanelDefinition` and passes it to the dashboard. Panel code lives in `frontend/panels/`. To add or change a panel type, use the `/adding-dashboard-v2-content` skill.
 - A tile does not know which panel it holds. Behavior that only one kind of content needs goes in that panel type, not in the tile.
 
 ### Which to build for new content
@@ -78,8 +78,8 @@ To compose the primitives on another product's page, follow [composing.md](compo
 Pick the first that fits:
 
 1. **A query result** drawn as a chart, number or table: a kind of chart (`VizSpec` passed in `createChartPanel({ extraVizTypes })`). It gets queries, filters, sample data, image export and the chart menu for free. See "Your own kind of chart" in [composing.md](composing.md).
-2. **A product's own component**, such as a prompt, a list with actions or a filter control: custom content in a content package. Use `/adding-dashboard-v2-custom-content`.
-3. **A new kind of content every host could use**, with its own config and loading, such as markdown: a panel type. Use `/adding-dashboard-v2-panel-types`.
+2. **A product's own component**, such as a prompt, a list with actions or a filter control: custom content in a content package. Use `/adding-dashboard-v2-content`.
+3. **A new kind of content every host could use**, with its own config and loading, such as markdown: a panel type. Use `/adding-dashboard-v2-content`.
 
 ## Styling
 
@@ -89,4 +89,4 @@ Primitives follow quill's pattern, so a host can restyle any part of one by its 
 - A state is a modifier class (`SectionTile__header--described`) or a data attribute, not a conditional utility.
 - To change a quill component's own default, such as `Metric`'s padding, pass a Tailwind utility through its `className`, as quill expects. A plain class loses to the component's own utility, which sits later in the cascade.
 - Marker classes that only a selector reads, such as `TileGrid__text` and `TileGrid__zoomable`, are not styles and stay as they are.
-- Host and demo code (`scene/`, `fixtures/`, `import/`) uses Tailwind like the rest of the app.
+- Host and demo code (`scene/`, `host/`, `fixtures/`, `import/`) uses Tailwind like the rest of the app.

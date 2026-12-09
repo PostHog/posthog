@@ -3,6 +3,7 @@ from posthog.api.routing import RouterRegistry
 from products.conversations.backend.api import (
     AIContextAccountPropertiesViewSet,
     AIReplyPlaybookViewSet,
+    EmailChannelViewSet,
     IntercomImportViewSet,
     PylonImportViewSet,
     SigningSecretViewSet,
@@ -67,5 +68,11 @@ def register_routes(routers: RouterRegistry) -> None:
         r"conversations/signing_secret",
         SigningSecretViewSet,
         "project_conversations_signing_secret",
+        ["team_id"],
+    )
+    routers.projects.register(
+        r"conversations/email",
+        EmailChannelViewSet,
+        "project_conversations_email",
         ["team_id"],
     )

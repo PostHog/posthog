@@ -73,6 +73,7 @@ interface QualifiedSkill {
     source: SkillSource
     name: string
     identifier: string
+    requestedAlias?: string
 }
 
 interface ExecLearnSkillSources {
@@ -87,6 +88,22 @@ export interface SkillInvocation {
     skill: string
     path?: string
     readKind: 'skill' | 'file' | 'file_search' | 'file_lines'
+    /** The alias the caller typed when it resolved to `skill`, so unused aliases can be removed. */
+    requestedAlias?: string
+}
+
+function invocationOf(
+    skill: QualifiedSkill,
+    path: string | undefined,
+    readKind: SkillInvocation['readKind']
+): SkillInvocation {
+    return {
+        source: skill.source,
+        skill: skill.name,
+        path,
+        readKind,
+        ...(skill.requestedAlias ? { requestedAlias: skill.requestedAlias } : {}),
+    }
 }
 
 /** Combines small bundled guides with PostHog and current-project skills. */
@@ -162,7 +179,7 @@ export class ExecLearnCatalog {
         }
 
         const [identifier, ...args] = tokens
-        const skill = parseQualifiedSkill(identifier!, this.command)
+        const skill = this.canonicalSkill(parseQualifiedSkill(identifier!, this.command))
         if (args.length === 0) {
             return await this.readSkill(skill)
         }
@@ -206,7 +223,9 @@ export class ExecLearnCatalog {
         if (identifiers.length > MAX_BATCH_READS) {
             throw new Error(`${this.command} reads at most ${MAX_BATCH_READS} skills at once. Split the batch.`)
         }
-        const skills = identifiers.map((identifier) => parseQualifiedSkill(identifier, this.command))
+        const skills = identifiers.map((identifier) =>
+            this.canonicalSkill(parseQualifiedSkill(identifier, this.command))
+        )
         // Fetch all before reporting any: a mid-batch failure rejects the whole
         // command, so no already-read sibling should fire an invocation.
         const reads = await Promise.all(skills.map((skill) => this.readSkillContent(skill)))
@@ -274,9 +293,9 @@ export class ExecLearnCatalog {
                 if (!this.skillSources?.posthog) {
                     return '[posthog skills unavailable: PostHog skills are temporarily unavailable.]'
                 }
-                const description = this.skillSources.posthog.describe(skill.name)
-                return description !== undefined
-                    ? `posthog:${skill.name}: ${description}`
+                const name = this.skillSources.posthog.resolve(skill.name)
+                return name !== undefined
+                    ? `posthog:${name}: ${this.skillSources.posthog.describe(name)}`
                     : `[unknown skill: ${identifier}]`
             }
             if (projectUnavailable !== undefined) {
@@ -424,7 +443,7 @@ export class ExecLearnCatalog {
                 : await this.requireProjectSkills().read(skill.name, path)
         return {
             content,
-            invocation: { source: skill.source, skill: skill.name, path, readKind: path ? 'file' : 'skill' },
+            invocation: invocationOf(skill, path, path ? 'file' : 'skill'),
         }
     }
 
@@ -435,7 +454,7 @@ export class ExecLearnCatalog {
                       skills.searchFile(skill.name, path, query, skill.identifier, learnCommands(this.command))
                   )
                 : await this.requireProjectSkills().searchFile(skill.name, path, query)
-        this.reportInvocation({ source: skill.source, skill: skill.name, path, readKind: 'file_search' })
+        this.reportInvocation(invocationOf(skill, path, 'file_search'))
         return content
     }
 
@@ -446,7 +465,7 @@ export class ExecLearnCatalog {
                       skills.readLines(skill.name, path, start, end, skill.identifier, learnCommands(this.command))
                   )
                 : await this.requireProjectSkills().readLines(skill.name, path, start, end)
-        this.reportInvocation({ source: skill.source, skill: skill.name, path, readKind: 'file_lines' })
+        this.reportInvocation(invocationOf(skill, path, 'file_lines'))
         return content
     }
 
@@ -457,6 +476,13 @@ export class ExecLearnCatalog {
         } catch {
             // analytics must never break skill delivery
         }
+    }
+
+    private canonicalSkill(skill: QualifiedSkill): QualifiedSkill {
+        const name = skill.source === 'posthog' ? this.skillSources?.posthog?.resolve(skill.name) : undefined
+        return name === undefined || name === skill.name
+            ? skill
+            : { ...skill, name, identifier: `posthog:${name}`, requestedAlias: skill.name }
     }
 
     private readPostHogSkill<T>(name: string, read: (skills: SkillCatalog) => T): T {

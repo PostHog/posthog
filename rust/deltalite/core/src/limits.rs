@@ -426,12 +426,26 @@ impl SourceFootprint {
 
 /// Per-`HashSet`-entry overhead: `Vec<u8>` header (24) + hash-table slot bookkeeping.
 const PK_ENTRY_OVERHEAD: usize = 48;
+/// The 64-bit hash `PkSet` keeps per key beside the set (`key_hashes`).
+const PK_HASH_BYTES: usize = 8;
+/// The `u32` ordinal `PkSet` keeps per key as the set's value.
+const PK_ORDINAL_BYTES: usize = 4;
 
 /// Estimate the PK-set size from the source's PK columns: encoded key width is
 /// approximated by the columns' in-memory bytes per row, which upper-bounds the
 /// row-encoding for fixed-width types and tracks it closely for strings.
 pub fn estimate_pk_set_bytes(pk_bytes: usize, rows: usize) -> usize {
-    pk_bytes.saturating_add(rows.saturating_mul(PK_ENTRY_OVERHEAD))
+    pk_bytes
+        .saturating_add(rows.saturating_mul(PK_ENTRY_OVERHEAD + PK_HASH_BYTES + PK_ORDINAL_BYTES))
+}
+
+/// Bytes of `copies` more 64-bit hash vectors over `rows` source keys: the sorted
+/// per-partition hashes of PK index planning, or the sorted global copy and match bitset of
+/// a cross-partition upsert. Both live for the whole upsert next to the PK set.
+pub fn estimate_hash_copy_bytes(rows: usize, copies: usize) -> usize {
+    rows.saturating_mul(PK_HASH_BYTES)
+        .saturating_add(rows / 8 + 1)
+        .saturating_mul(copies)
 }
 
 /// Resolve the guard ceiling: explicit argument > `DELTALITE_MAX_SOURCE_BYTES` env >
@@ -512,8 +526,17 @@ mod tests {
 
     #[test]
     fn pk_estimate_includes_per_entry_overhead() {
-        assert_eq!(estimate_pk_set_bytes(1000, 10), 1000 + 480);
+        // Entry overhead, plus the hash and the ordinal `PkSet` keeps per key.
+        assert_eq!(estimate_pk_set_bytes(1000, 10), 1000 + 10 * (48 + 8 + 4));
+        assert_eq!(estimate_pk_set_bytes(0, 3), 3 * 60);
         assert_eq!(estimate_pk_set_bytes(0, 0), 0);
+    }
+
+    #[test]
+    fn hash_copies_add_a_hash_and_a_bit_per_key_each() {
+        assert_eq!(estimate_hash_copy_bytes(800, 0), 0);
+        assert_eq!(estimate_hash_copy_bytes(800, 1), 800 * 8 + 101);
+        assert_eq!(estimate_hash_copy_bytes(800, 2), 2 * (800 * 8 + 101));
     }
 
     #[tokio::test]

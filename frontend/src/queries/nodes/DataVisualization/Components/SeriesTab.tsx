@@ -24,6 +24,7 @@ import { PART_OF_WHOLE_DISPLAY_TYPES } from 'lib/constants'
 import { INSIGHT_UNIT_OPTIONS_SHORT } from 'lib/insights/aggregationAxisFormat'
 import { LemonField } from 'lib/lemon-ui/LemonField'
 
+import { NodeKind } from '~/queries/schema/schema-general'
 import { ChartDisplayType } from '~/types'
 
 import { AxisSeries, Column, dataVisualizationLogic } from '../dataVisualizationLogic'
@@ -45,12 +46,14 @@ export const SeriesTab = (): JSX.Element => {
         showTableSettings,
         sourceTabularColumns,
         isTransposed,
+        isTextWrapped,
         selectedXAxis,
         selectedYAxis,
         dataVisualizationProps,
         effectiveVisualizationType,
+        query,
     } = useValues(dataVisualizationLogic)
-    const { updateXSeries, addYSeries, updateSeriesIndex, deleteYSeries, setTransposeResults } =
+    const { updateXSeries, addYSeries, updateSeriesIndex, deleteYSeries, setTransposeResults, setTextWrapped } =
         useActions(dataVisualizationLogic)
     const breakdownLogic = seriesBreakdownLogic({ key: dataVisualizationProps.key })
     const { selectedSeriesBreakdownColumn, showSeriesBreakdown, seriesBreakdownData } = useValues(breakdownLogic)
@@ -86,13 +89,24 @@ export const SeriesTab = (): JSX.Element => {
         return (
             <div className="flex flex-col w-full p-3 gap-4">
                 {effectiveVisualizationType === ChartDisplayType.ActionsTable && (
-                    <LemonSwitch
-                        className="flex-1 w-full"
-                        label="Transpose results"
-                        checked={isTransposed}
-                        onChange={setTransposeResults}
-                        tooltip="Rotate the table so rows become columns and columns become rows."
-                    />
+                    <>
+                        <LemonSwitch
+                            className="flex-1 w-full"
+                            label="Transpose results"
+                            checked={isTransposed}
+                            onChange={setTransposeResults}
+                            tooltip="Rotate the table so rows become columns and columns become rows."
+                        />
+                        {query.kind !== NodeKind.BIVisualizationNode && (
+                            <LemonSwitch
+                                className="flex-1 w-full"
+                                label="Wrap text"
+                                checked={isTextWrapped}
+                                onChange={setTextWrapped}
+                                tooltip="Wrap long text onto several lines. This setting isn't saved."
+                            />
+                        )}
+                    </>
                 )}
                 <div>
                     <LemonLabel>Columns</LemonLabel>

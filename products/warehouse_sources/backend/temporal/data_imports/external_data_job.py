@@ -420,7 +420,6 @@ Transient_Error_Messages: dict[str, str] = {
     "(EAUTHQUERY)": TRANSIENT_POOLER_MESSAGE,
     # PostHog's own egress proxy refusing the CONNECT. Nothing on the customer's side is wrong, so
     # this message asks nothing of them.
-    "Cannot connect to proxy": TRANSIENT_EGRESS_MESSAGE,
     **dict.fromkeys(TRANSIENT_EGRESS_PROXY_ERRORS, TRANSIENT_EGRESS_MESSAGE),
     # A vendor API that was down or overloaded, in the wording `requests.raise_for_status()` builds:
     # "<status> Server Error: <reason> for url: <url>". REST sources retry these in their transport
@@ -803,14 +802,20 @@ async def _update_job_status(inputs: UpdateExternalDataJobStatusInputs, logger: 
         and (inputs.latest_error not in (WORKER_RESTART_ERROR_MESSAGE, CANCELLED_RUN_MESSAGE))
     )
 
-    await database_sync_to_async_pool(update_external_job_status)(
-        job_id=job_id,
-        status=ExternalDataJob.Status(inputs.status),
-        latest_error=inputs.latest_error,
-        logger=logger,
-        team_id=inputs.team_id,
-        counts_as_source_failure=counts_as_source_failure,
-    )
+    try:
+        await database_sync_to_async_pool(update_external_job_status)(
+            job_id=job_id,
+            status=ExternalDataJob.Status(inputs.status),
+            latest_error=inputs.latest_error,
+            logger=logger,
+            team_id=inputs.team_id,
+            counts_as_source_failure=counts_as_source_failure,
+        )
+    except ExternalDataJob.DoesNotExist:
+        # Jobs cascade-delete with their source and schema, so deleting either mid-sync removes
+        # the row this run would finalize. There is nothing left to record or bill.
+        logger.warning("Job deleted before finalization", job_id=job_id, workflow_run_id=inputs.workflow_run_id)
+        return
 
     if inputs.internal_error and source is not None:
         # This activity runs once the workflow has given up, so every error reaching here has

@@ -158,6 +158,7 @@ class QueryBatchPropertyType(LabeledStrEnum):
 
     EVENT = "event", "Event"
     PERSON = "person", "Person"
+    COHORT = "cohort", "Cohort"
 
 
 class CachedTileStatus(LabeledStrEnum):
@@ -212,3 +213,14 @@ class BoardManagedBy(LabeledStrEnum):
     NATIVE = "native", "Native"
     BUILTIN = "builtin", "Built-in"
     IAC = "iac", "Infrastructure as code"
+
+
+class BoardListOrder(LabeledStrEnum):
+    """How a list of dashboards v2 boards is ordered. A leading `-` puts the latest or last first."""
+
+    LAST_MODIFIED_DESC = "-last_modified_at", "Last saved, newest first"
+    LAST_MODIFIED_ASC = "last_modified_at", "Last saved, oldest first"
+    LAST_VIEWED_DESC = "-last_viewed_at", "Last viewed by me, newest first"
+    LAST_VIEWED_ASC = "last_viewed_at", "Last viewed by me, oldest first"
+    TITLE_ASC = "title", "Name, A to Z"
+    TITLE_DESC = "-title", "Name, Z to A"

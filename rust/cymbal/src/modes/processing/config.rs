@@ -70,6 +70,9 @@ pub struct ProcessingConfig {
     #[envconfig(default = "error_tracking_ingestion_notifications")]
     pub ingestion_notifications_topic: String,
 
+    #[envconfig(from = "CYMBAL_ISSUE_RECEIPTS_ENABLED", default = "false")]
+    pub issue_receipts_enabled: bool,
+
     #[envconfig(default = "600")]
     pub issue_cache_ttl_seconds: u64,
 

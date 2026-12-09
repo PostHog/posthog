@@ -563,14 +563,19 @@ class TestWebAnalyticsQueryExecutedEvent(ClickhouseTestMixin, APIBaseTest):
 class TestSessionRestrictionPays(SimpleTestCase):
     @parameterized.expand(
         [
-            ("sessions_mostly_without_web_events", 5_000_000, 77_000_000, True),
-            ("selective_filter", 100_000, 4_000_000, True),
-            ("events_match_most_sessions", 1_000_000, 1_600_000, False),
-            ("too_few_sessions_to_save_work", 50_000, 1_500_000, False),
-            ("id_set_too_large_to_ship", 12_000_000, 100_000_000, False),
-            ("empty_range", 0, 0, False),
-            ("failed_count", None, 10_000_000, False),
+            ("sessions_mostly_without_web_events", 5_000_000, 77_000_000, False, True),
+            ("selective_filter", 100_000, 4_000_000, False, True),
+            ("events_match_most_sessions", 1_000_000, 1_600_000, False, False),
+            ("too_few_sessions_to_save_work", 50_000, 1_500_000, False, False),
+            ("id_set_too_large_to_ship", 12_000_000, 100_000_000, False, False),
+            ("fresh_count_just_under_the_cap", 9_900_000, 100_000_000, False, True),
+            ("cached_count_just_under_the_cap", 9_900_000, 100_000_000, True, False),
+            ("cached_count_well_under_the_cap", 5_000_000, 77_000_000, True, True),
+            ("empty_range", 0, 0, False, False),
+            ("failed_count", None, 10_000_000, False, False),
         ]
     )
-    def test_decision(self, _name: str, matching: Optional[int], in_range: Optional[int], expected: bool) -> None:
-        assert session_restriction_pays(matching, in_range) is expected
+    def test_decision(
+        self, _name: str, matching: Optional[int], in_range: Optional[int], cached: bool, expected: bool
+    ) -> None:
+        assert session_restriction_pays(matching, in_range, cached=cached) is expected

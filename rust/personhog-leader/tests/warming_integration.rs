@@ -200,6 +200,7 @@ async fn warmed_over_applied_history(
 const FOLLOW: FollowConfig = FollowConfig {
     staleness_threshold: Duration::from_millis(300),
     end_check_interval: Duration::from_millis(20),
+    fetch_min_bytes: 1,
 };
 
 struct Following {
@@ -786,6 +787,7 @@ async fn a_new_partition_is_confirmed_without_waiting_for_the_next_end_check() {
     let rare_end_checks = FollowConfig {
         staleness_threshold: Duration::from_secs(30),
         end_check_interval: Duration::from_secs(30),
+        fetch_min_bytes: 1,
     };
     let f = following("prompt", &cluster, rare_end_checks);
 

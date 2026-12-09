@@ -2,7 +2,7 @@
 //! settles: a verdict warns here when it is final under retry and decided
 //! by this service alone. Unsettled conflicts, the move-limit skip, and
 //! call failures stay with the caller, which alone knows its retry budget
-//! and merge-mode policy.
+//! and what becomes of the event.
 
 use std::sync::Arc;
 use std::time::Duration;

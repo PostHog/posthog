@@ -1,6 +1,5 @@
 """API for historical backfills: estimate, create, monitor, cancel, resume."""
 
-import uuid
 import datetime as dt
 from datetime import datetime
 from typing import Any, cast
@@ -14,7 +13,7 @@ from asgiref.sync import async_to_sync
 from drf_spectacular.utils import extend_schema
 from rest_framework import mixins, serializers, status, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import APIException, NotFound, ValidationError
+from rest_framework.exceptions import APIException, ValidationError
 from rest_framework.request import Request
 from rest_framework.response import Response
 
@@ -24,7 +23,7 @@ from posthog.models.scoping.manager import resolve_effective_team_id
 from posthog.permissions import is_scout_sandbox_request
 from posthog.rate_limit import PersonalApiKeyOrUserRateThrottle
 
-from products.replay_vision.backend.api.access import require_recording_access
+from products.replay_vision.backend.api.access import scanner_for_recording_derived_read
 from products.replay_vision.backend.api.cloud_only import ReplayVisionCloudOnly
 from products.replay_vision.backend.billing import observation_credits_for_model
 from products.replay_vision.backend.consent import require_ai_consent
@@ -42,7 +41,6 @@ from products.replay_vision.backend.queries.scanner_candidate_query import (
 )
 from products.replay_vision.backend.queries.variant_sampling import variant_sampling_plan_for_scope
 from products.replay_vision.backend.quota import quota_state
-from products.replay_vision.backend.scanner_access import can_read_targeted_experiment
 from products.replay_vision.backend.scope.load import experiment_id_of, scope_for
 from products.replay_vision.backend.scout_writes import refuse_scout_scanner_scan
 from products.replay_vision.backend.temporal.snapshots import BackfillScannerSnapshot
@@ -213,25 +211,12 @@ class ReplayScannerBackfillViewSet(
         cached = getattr(self, "_scanner_for_url_cache", None)
         if cached is not None:
             return cached
-        try:
-            scanner_id = uuid.UUID(self.kwargs["parent_lookup_scanner_id"])
-        except (KeyError, ValueError):
-            raise NotFound()
-        # `objects` is configured-only: an inline scan is a throwaway keyed to one question, so it has
-        # no schedule to backfill and must not be addressable here (unlike the observation read paths,
-        # which opt into `all_origins` to show inline results).
-        scanner = ReplayScanner.objects.filter(team_id=self.team_id, pk=scanner_id).first()
-        if scanner is None:
-            raise NotFound()
-        # Backfills expose and dispatch recording-derived scans, so they inherit the scanner's RBAC
-        # and also require session_recording read (mirrors scanner_for_recording_derived_read).
-        self.check_object_permissions(self.request, scanner)
-        require_recording_access(self, "Running a Replay Vision backfill")
-        # Before any window handling: the window clamp reads the experiment's end date, so a denied
-        # caller who reached it could binary-search that date from which error comes back.
-        # Not-found, not 403, matching the observations endpoint.
-        if not can_read_targeted_experiment(self.user_access_control, self.team_id, scanner):
-            raise NotFound()
+        # Configured-only: an inline scan is a throwaway keyed on one question, so with no schedule a backfill must not
+        # be addressable here. The experiment check runs before window handling, because the window clamp reads the
+        # experiment's end date and a denied caller could otherwise binary-search it from the date error.
+        scanner = scanner_for_recording_derived_read(
+            self, configured_only=True, activity="Running a Replay Vision backfill"
+        )
         self._scanner_for_url_cache = scanner
         return scanner
 

@@ -15,10 +15,15 @@ from products.warehouse_sources.sources.checkly.settings import (
     RESULT_FIELDS,
     RESULT_HISTORY_SECONDS,
     SUPPORTED_API_VERSIONS,
+    USAGE_GROUP_BY,
+    USAGE_INCLUDE,
+    USAGE_PAGE_SIZE,
+    USAGE_RUN_FIELDS,
 )
 from products.warehouse_sources.sources.sdk import (
     BearerTokenAuth,
     EndpointResource,
+    JSONResponseCursorPaginator,
     JSONResponseCursorPaginatorConfig,
     PageNumberPaginator,
     PaginatorConfig,
@@ -28,6 +33,8 @@ from products.warehouse_sources.sources.sdk import (
     SinglePagePaginator,
     SourceInputs,
     SourceResponse,
+    coerce_date,
+    format_datetime,
     frozen,
     parse_datetime_value,
     rename_parent_fields,
@@ -126,8 +133,19 @@ _SAFE_FIELDS_BY_RESOURCE = {
         {"id", "type", "status", "timestamp", "checkType", "checkId", "checkAlertId", "alertChannelId"}
         | {"checkResultId"}
     ),
+    # The repository URL can carry a token from the local git remote.
+    "test_sessions": frozenset(
+        {"id", "accountId", "projectId", "name", "provider", "status", "region", "privateLocationId", "environment"}
+        | {"errorGroupIds", "running", "passed", "failed", "cancelled", "invoker"}
+        | {"commitId", "commitOwner", "commitMessage", "branchName"}
+        | {"startedAt", "stoppedAt", "created_at", "updated_at"}
+    ),
 }
-_TIMESTAMP_FIELDS = {"check_alerts": ("created_at", "startedAt"), "alert_notifications": ("timestamp",)}
+_TIMESTAMP_FIELDS = {
+    "check_alerts": ("created_at", "startedAt"),
+    "alert_notifications": ("timestamp",),
+    "test_sessions": ("startedAt", "stoppedAt", "created_at", "updated_at"),
+}
 
 
 def _project_safe_fields(name: str, row: dict[str, Any]) -> dict[str, Any]:
@@ -135,7 +153,7 @@ def _project_safe_fields(name: str, row: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in row.items() if key in allowed}
 
 
-def list_resource(name: str, api_version: str) -> EndpointResource:
+def list_resource(name: str, api_version: str, params: dict[str, Any] | None = None) -> EndpointResource:
     endpoint = ENDPOINTS[name]
     paginator: PaginatorConfig
     if endpoint.cursor_paginated:
@@ -148,12 +166,14 @@ def list_resource(name: str, api_version: str) -> EndpointResource:
         "name": name,
         "endpoint": {
             "path": endpoint_path(name, api_version),
-            "params": {"limit": PAGE_SIZE} if endpoint.paginated else {},
+            "params": {**({"limit": PAGE_SIZE} if endpoint.paginated else {}), **(params or {})},
             "data_selector": "$[?(@.checkId)]" if name == "check_statuses" else data_selector,
             "paginator": paginator,
         },
     }
-    if name in _SAFE_FIELDS_BY_RESOURCE:
+    if name in _TIMESTAMP_FIELDS:
+        resource["data_map"] = lambda row: _shape_event(name, row)
+    elif name in _SAFE_FIELDS_BY_RESOURCE:
         resource["data_map"] = lambda row: _project_safe_fields(name, row)
     return resource
 
@@ -281,6 +301,75 @@ def _iter_check_reports(config: ChecklySourceConfig, inputs: SourceInputs) -> It
         client.session.close()
 
 
+def _incremental_start_timestamp(inputs: SourceInputs) -> int | None:
+    if not inputs.should_use_incremental_field or inputs.db_incremental_field_last_value is None:
+        return None
+    start = resolve_incremental_start(True, inputs.db_incremental_field_last_value, default=timedelta(0))
+    return int(start.timestamp())
+
+
+def _shape_usage_row(row: dict[str, Any], unit: str | None) -> dict[str, Any]:
+    dimensions = row.get("dimensions") or {}
+    runs = row.get("runs") or {}
+    return {
+        "periodStart": coerce_date(row.get("periodStart")),
+        "periodEnd": coerce_date(row.get("periodEnd")),
+        "accountId": dimensions.get("accountId"),
+        "usageTermsId": dimensions.get("usageTermsId"),
+        "pricingRuleKey": dimensions.get("pricingRuleKey"),
+        "checkType": dimensions.get("checkType"),
+        "unit": unit,
+        "unitsUsed": row.get("unitsUsed"),
+        "monitorDays": row.get("monitorDays"),
+        **{field: runs.get(field) for field in USAGE_RUN_FIELDS},
+    }
+
+
+def _iter_usage_series(
+    config: ChecklySourceConfig,
+    manager: ResumableSourceManager[ChecklyResumeConfig],
+    inputs: SourceInputs,
+) -> Iterator[list[dict[str, Any]]]:
+    saved = manager.load_state() if manager.can_resume() else None
+    if saved is not None and saved.to_timestamp is not None:
+        start, until = saved.from_timestamp, saved.to_timestamp
+        page_state: dict[str, Any] | None = saved.paginator_state or None
+    else:
+        # Without a start date Checkly reads from the start of the current usage terms.
+        start, until = _incremental_start_timestamp(inputs), int(datetime.now(UTC).timestamp())
+        page_state = None
+
+    def stage(state: dict[str, Any] | None, has_next_page: bool) -> None:
+        if has_next_page and state is not None:
+            manager.save_state(ChecklyResumeConfig(paginator_state=state, from_timestamp=start, to_timestamp=until))
+
+    client = _client(config)
+    try:
+        for page in client.paginate(
+            ENDPOINTS["usage_series"].path,
+            params={
+                "from": format_datetime(start, "date") if start is not None else None,
+                "to": format_datetime(until, "date"),
+                "interval": "day",
+                "groupBy": list(USAGE_GROUP_BY),
+                "include": list(USAGE_INCLUDE),
+                "limit": USAGE_PAGE_SIZE,
+            },
+            paginator=JSONResponseCursorPaginator(cursor_path="nextId", cursor_param="nextId"),
+            data_selector="$",
+            page_state_hook=stage,
+            initial_paginator_state=page_state,
+        ):
+            # Each amount is in the response's unit, so every row carries it.
+            rows = [_shape_usage_row(row, body.get("unit")) for body in page for row in body.get("data") or []]
+            if rows:
+                yield rows
+            else:
+                manager.safe_point()
+    finally:
+        client.session.close()
+
+
 def _status_page_resources(name: str, api_version: str) -> list[str | EndpointResource]:
     resources: list[str | EndpointResource] = [
         list_resource("status_pages", api_version),
@@ -340,6 +429,16 @@ def checkly_source(
             partition_format="day" if name == "check_alerts" else None,
             on_complete=manager.clear_state,
         )
+    if name == "usage_series":
+        return SourceResponse(
+            name=name,
+            items=lambda: _iter_usage_series(config, manager, inputs),
+            primary_keys=list(endpoint.primary_keys),
+            partition_keys=["periodStart"],
+            partition_mode="datetime",
+            partition_format="month",
+            on_complete=manager.clear_state,
+        )
     if name == "check_reports":
         return SourceResponse(
             name=name,
@@ -387,6 +486,14 @@ def checkly_source(
                 },
             },
         ]
+    elif name == "test_sessions":
+        from_timestamp = _incremental_start_timestamp(inputs)
+        to_timestamp = int(datetime.now(UTC).timestamp())
+        if saved is not None:
+            from_timestamp = saved.from_timestamp
+            to_timestamp = saved.to_timestamp
+        time_params = {"from": from_timestamp, "to": to_timestamp}
+        resources = [list_resource(name, api_version, {k: v for k, v in time_params.items() if v is not None})]
     elif name in ("status_page_incidents", "status_page_incident_updates"):
         resources = _status_page_resources(name, api_version)
     else:
@@ -429,9 +536,10 @@ def checkly_source(
         items=items,
         primary_keys=list(ENDPOINTS[name].primary_keys),
         column_hints=resource.column_hints,
-        partition_keys=["created_at"] if name == "check_results" else None,
-        partition_mode="datetime" if name == "check_results" else None,
-        partition_format="day" if name == "check_results" else None,
-        sort_mode="desc",
+        partition_keys=["created_at"] if name in ("check_results", "test_sessions") else None,
+        partition_mode="datetime" if name in ("check_results", "test_sessions") else None,
+        partition_format="day" if name == "check_results" else "month" if name == "test_sessions" else None,
+        # Checkly does not document the order of test sessions.
+        sort_mode=None if name == "test_sessions" else "desc",
         on_complete=manager.clear_state,
     )

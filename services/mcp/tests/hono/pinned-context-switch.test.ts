@@ -6,12 +6,15 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 import { createApp } from '@/hono/app'
 import { RedisCache, type RedisLike } from '@/hono/cache/RedisCache'
+import { MCP_GET_STARTED_FLAG } from '@/hono/get-started'
 import { MCP_INTENT_PROMPT_FLAG } from '@/hono/intent-prompt'
 import { MCP_INTERVIEW_RECRUITMENT_FLAG } from '@/hono/interview-recruitment'
 import { RequestStateResolver } from '@/hono/request-state-resolver'
 import * as constants from '@/lib/constants'
 import { hash } from '@/lib/utils'
 import type { SessionScopedState, State } from '@/tools/types'
+import { firstEventCheckCall, type GetStartedCardData } from '@/ui-apps/apps/get-started-card'
+import { APP_DATA_META_KEY } from '@/ui-apps/types'
 
 import { contextMillHandler, handlers } from '../workers/fixtures/handlers'
 import { makeRedisRateLimitStubs } from './helpers/redis-rate-limit-stubs'
@@ -169,6 +172,7 @@ type CallOptions = {
     mode?: 'tools' | 'cli'
     userAgent?: string
     meta?: Record<string, unknown>
+    flags?: Record<string, boolean | string>
 }
 
 function requestHeaders({
@@ -176,13 +180,14 @@ function requestHeaders({
     sessionId,
     mode = 'tools',
     userAgent,
+    flags,
 }: CallOptions): Record<string, string> {
     return {
         Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json',
         Accept: 'application/json, text/event-stream',
         'x-posthog-mcp-mode': mode,
-        'x-posthog-flag-overrides': JSON.stringify({ 'organization-billing-api': true }),
+        'x-posthog-flag-overrides': JSON.stringify({ 'organization-billing-api': true, ...flags }),
         ...(sessionId ? { 'mcp-session-id': sessionId } : {}),
         ...(userAgent ? { 'User-Agent': userAgent } : {}),
     }
@@ -212,7 +217,7 @@ async function initialize(options: CallOptions): Promise<string> {
 
 type ToolCallResponse = {
     status: number
-    result?: { isError?: boolean; content?: Array<{ text?: string }> }
+    result?: { isError?: boolean; content?: Array<{ text?: string }>; _meta?: Record<string, unknown> }
     error?: { code?: number; message?: string; data?: { reason?: string } }
 }
 
@@ -748,6 +753,41 @@ describe('pinned project with switch-project (Hono)', () => {
         // The agent echoes a handle on only some calls, so the client's id keys the selection.
         expect(await targets(claude('chat-1', CONVERSATION_A))).toEqual({ project: OTHER_PROJECT, org: OTHER_ORG })
         expect(await targets(claude('chat-2'))).toEqual({ project: PINNED_PROJECT, org: PINNED_ORG })
+    })
+
+    it('checks for the first event on the project that a conversation switched to before the card was shown', async () => {
+        mswServer.use(
+            http.get('*/api/projects/:projectId/', ({ params }) =>
+                HttpResponse.json({
+                    id: Number(params.projectId),
+                    name: `Project ${String(params.projectId)}`,
+                    organization: params.projectId === OTHER_PROJECT ? OTHER_ORG : PINNED_ORG,
+                    api_token: 'phc_test',
+                    api_host: 'https://us.i.posthog.com',
+                    ingested_event: false,
+                })
+            ),
+            http.get('*/api/organizations/:orgId/teams/data_freshness/', () => HttpResponse.json({ results: [] }))
+        )
+        const claude: CallOptions = {
+            token: 'phx_get_started_card',
+            query: '',
+            userAgent: 'Claude-User',
+            flags: { [MCP_GET_STARTED_FLAG]: 'card' },
+        }
+        const card = (response: ToolCallResponse): GetStartedCardData =>
+            response.result?._meta?.[APP_DATA_META_KEY] as GetStartedCardData
+        await callTool(
+            'switch-project',
+            { projectId: Number(OTHER_PROJECT) },
+            { ...claude, conversationId: CONVERSATION_A }
+        )
+
+        const shown = card(await postToolCall('get-started', {}, { ...claude, conversationId: CONVERSATION_A }))
+        const check = firstEventCheckCall(shown.conversation_id)
+        const checked = card(await postToolCall(check.name, check.arguments, claude))
+
+        expect([shown.project_id, checked.project_id]).toEqual([Number(OTHER_PROJECT), Number(OTHER_PROJECT)])
     })
 
     it.each([undefined, CONVERSATION_A])(

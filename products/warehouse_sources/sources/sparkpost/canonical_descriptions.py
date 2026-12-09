@@ -115,6 +115,54 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "template_id": "Stored template the messages were generated from. Joins to the templates table.",
         },
     },
+    "deliverability_by_domain": {
+        "description": "Daily deliverability totals per recipient domain, one row per UTC day and domain.",
+        "docs_url": "https://developers.sparkpost.com/api/metrics/",
+        "columns": {
+            "date": "UTC day (YYYY-MM-DD) the totals cover.",
+            "domain": "Domain part of the recipient address, such as gmail.com.",
+        },
+    },
+    "deliverability_by_sending_domain": {
+        "description": "Daily deliverability totals per sending domain, one row per UTC day and sending domain.",
+        "docs_url": "https://developers.sparkpost.com/api/metrics/",
+        "columns": {
+            "date": "UTC day (YYYY-MM-DD) the totals cover.",
+            "sending_domain": "Domain the messages were sent from. Joins to the sending_domains table on domain.",
+        },
+    },
+    "deliverability_by_campaign": {
+        "description": "Daily deliverability totals per campaign, one row per UTC day and campaign.",
+        "docs_url": "https://developers.sparkpost.com/api/metrics/",
+        "columns": {
+            "date": "UTC day (YYYY-MM-DD) the totals cover.",
+            "campaign_id": "Campaign name the messages were sent with.",
+        },
+    },
+    "deliverability_by_subaccount": {
+        "description": "Daily deliverability totals per subaccount, one row per UTC day and subaccount.",
+        "docs_url": "https://developers.sparkpost.com/api/metrics/",
+        "columns": {
+            "date": "UTC day (YYYY-MM-DD) the totals cover.",
+            "subaccount_id": "Subaccount that sent the messages; 0 is the primary account. Joins to the subaccounts table on id.",
+        },
+    },
+    "deliverability_by_mailbox_provider": {
+        "description": "Daily deliverability totals per mailbox provider, one row per UTC day and provider.",
+        "docs_url": "https://developers.sparkpost.com/api/metrics/",
+        "columns": {
+            "date": "UTC day (YYYY-MM-DD) the totals cover.",
+            "mailbox_provider": "Mailbox provider that hosts the recipient addresses, such as Gmail or Hotmail / Outlook.",
+        },
+    },
+    "deliverability_by_mailbox_provider_region": {
+        "description": "Daily deliverability totals per mailbox provider region, one row per UTC day and region.",
+        "docs_url": "https://developers.sparkpost.com/api/metrics/",
+        "columns": {
+            "date": "UTC day (YYYY-MM-DD) the totals cover.",
+            "mailbox_provider_region": "Region of the recipient mailbox providers, such as Global or Europe - Sweden.",
+        },
+    },
     "bounce_reasons": {
         "description": "Daily bounce totals grouped by bounce reason, one row per UTC day and group.",
         "docs_url": "https://developers.sparkpost.com/api/metrics/",

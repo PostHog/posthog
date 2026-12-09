@@ -312,6 +312,7 @@ export function EditSubscription({
         onDelete()
     }
 
+    // oxlint-disable-next-line react-doctor/js-hoist-intl
     const formatter = new Intl.DateTimeFormat('en-US', { timeZoneName: 'shortGeneric' })
     const parts = formatter.formatToParts(new Date())
     const currentTimezone = parts?.find((part) => part.type === 'timeZoneName')?.value

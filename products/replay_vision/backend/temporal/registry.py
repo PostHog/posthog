@@ -2,7 +2,7 @@
 
 from typing import TYPE_CHECKING
 
-from posthog.temporal.session_replay.rasterize_recording.activities.stuck_counter import bump_stuck_counter_activity
+from django.conf import settings
 
 from products.replay_vision.backend.temporal.activities.advance_scanner_watermark import (
     advance_scanner_watermark_activity,
@@ -22,7 +22,13 @@ from products.replay_vision.backend.temporal.activities.benchmark import (
     snapshot_benchmark_labels_activity,
     write_benchmark_manifest_activity,
 )
-from products.replay_vision.backend.temporal.activities.call_scanner_provider import call_scanner_provider_activity
+from products.replay_vision.backend.temporal.activities.bump_stuck_counter import (
+    bump_stuck_counter_activity,
+    legacy_bump_stuck_counter_activity,
+)
+from products.replay_vision.backend.temporal.activities.call_scanner_provider.provider_activity import (
+    call_scanner_provider_activity,
+)
 from products.replay_vision.backend.temporal.activities.cleanup_gemini_file import cleanup_gemini_file_activity
 from products.replay_vision.backend.temporal.activities.complete_observation_requests import (
     complete_observation_requests_activity,
@@ -55,6 +61,7 @@ from products.replay_vision.backend.temporal.activities.reconciler_activities im
     delete_scanner_schedule_activity,
     list_enabled_scanners_activity,
     list_scanner_schedules_activity,
+    plan_scanner_schedule_ops_activity,
     upsert_scanner_schedule_activity,
 )
 from products.replay_vision.backend.temporal.activities.refresh_learned_rules import (
@@ -109,6 +116,12 @@ WORKFLOWS = [
 ACTIVITIES: list[ActivityDefinition] = [
     # ApplyScannerWorkflow bumps the rasterizer's stuck counter on this queue when a render times out.
     bump_stuck_counter_activity,
+    # On a shared queue (DEBUG, single-queue mode) session_replay already serves this name for old histories.
+    *(
+        [legacy_bump_stuck_counter_activity]
+        if settings.REPLAY_VISION_TASK_QUEUE != settings.SESSION_REPLAY_TASK_QUEUE
+        else []
+    ),
     discover_due_vision_alerts_activity,
     evaluate_vision_alert_batch_activity,
     drain_vision_alert_matches_activity,
@@ -133,6 +146,7 @@ ACTIVITIES: list[ActivityDefinition] = [
     reap_backfill_schedules_activity,
     list_enabled_scanners_activity,
     list_scanner_schedules_activity,
+    plan_scanner_schedule_ops_activity,
     upsert_scanner_schedule_activity,
     delete_scanner_schedule_activity,
     list_stale_scanner_estimates_activity,

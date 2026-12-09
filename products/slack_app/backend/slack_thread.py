@@ -81,6 +81,14 @@ UPSTREAM_PROVIDER_FAILURE_MESSAGE = (
 )
 UPSTREAM_PROVIDER_ERROR_STATUS_PATTERN = re.compile(r"\bapi error:\s*(?:429|5\d\d)\b", re.IGNORECASE)
 SANDBOX_TASK_SPEND_LIMIT_MARKER = "this agent run reached its spend limit"
+# The agent server stores a failure as "<error_type>: <message>", and the card shows only the message.
+_ERROR_TYPE_PREFIX_PATTERN = re.compile(r"^[a-z]+(?:_[a-z]+)+:\s+")
+# A thread reply starts the next run, so the card drops "start the task again" and keeps any settings link after it.
+_START_TASK_AGAIN_PATTERN = re.compile(
+    r"(?:,\s*then|\.\s*then|\.)\s*start the task again\.?(?:\s+(?P<url>https?://\S+))?$", re.IGNORECASE
+)
+_SENTENCE_BREAK_PATTERN = re.compile(r"(?<=\.)\s+")
+_ERROR_TEXT_LIMIT = 200
 DEFAULT_FAILURE_RECOVERY_HINT = (
     "Reply in this thread with `retry` to try again from the latest checkpoint, "
     "or add the missing details and I'll re-plan before continuing."
@@ -185,7 +193,7 @@ def _status_chunks(task_updates: list[dict[str, Any]] | None, markdown_text: str
 
 
 def _format_task_error(error: str) -> str:
-    error = error.strip()
+    error = _ERROR_TYPE_PREFIX_PATTERN.sub("", error.strip(), count=1)
     if not error:
         return "Unknown error"
 
@@ -196,6 +204,18 @@ def _format_task_error(error: str) -> str:
         return UPSTREAM_PROVIDER_FAILURE_MESSAGE
 
     return error
+
+
+def _split_fix_steps(error: str) -> tuple[str, str | None]:
+    start_again = _START_TASK_AGAIN_PATTERN.search(error)
+    if start_again is None:
+        return error, None
+    sentences = _SENTENCE_BREAK_PATTERN.split(error[: start_again.start()], maxsplit=1)
+    summary = sentences[0].rstrip(".") + "."
+    fix_steps = [sentences[1].rstrip(".") + "."] if len(sentences) > 1 else []
+    if start_again["url"]:
+        fix_steps.append(start_again["url"])
+    return summary, " ".join(fix_steps) or None
 
 
 @dataclass(frozen=False)
@@ -1064,13 +1084,17 @@ class SlackThreadHandler:
     ) -> None:
         """Post the error message. The session link is in the footer."""
         header = "*The hedgehog hit a snag* :hedgehog: :boom:"
-        error = _format_task_error(error)
-        truncated_error = error[:200] if len(error) > 200 else error
+        summary, fix_steps = _split_fix_steps(_format_task_error(error))
+        truncated_error = summary[:_ERROR_TEXT_LIMIT]
 
         blocks: list[dict[str, Any]] = [
             {"type": "section", "text": {"type": "mrkdwn", "text": header}},
             {"type": "section", "text": {"type": "mrkdwn", "text": truncated_error}},
         ]
+        if fix_steps:
+            blocks.append(
+                {"type": "section", "text": {"type": "mrkdwn", "text": f"*To fix it:* {fix_steps[:_ERROR_TEXT_LIMIT]}"}}
+            )
         if recovery_hint:
             blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": recovery_hint}})
 

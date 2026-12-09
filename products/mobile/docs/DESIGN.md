@@ -137,11 +137,14 @@ The native build supports rotation; iOS builds use Xcode 27.1 for the full Duo d
   Navigation pin toasts and Undo live above the native tab host so tab visibility changes preserve them.
   The iOS navigator stays mounted across these transitions. Android retains its existing custom navigation.
   Page titles, the logomark, and header backgrounds keep the app's original styling in every pose.
+  The tab header is visible through the native toolbar when its controls appear across the top. Tabs start with the
+  available safe-area width and animate later width changes, following the system's Reduce Motion setting.
+  Native tabs measure the safe content width and read fold positions inside the tab viewport.
   Regenerate native glyph images from their SVG components with `node scripts/make-navigation-icons.mjs` (`rsvg-convert` required).
   The generator centers the narrow Back chevron on the square toolbar image at its original scale.
 - Active division regions determine the inbox and report boundary, including a horizontal fold. If the panes are too small for a pair, the report stays inside the detail pane. Each pane must have enough
   reading space; a narrow window keeps one report instance. A flat display uses the normal width-based split.
-  Measure regions above navigator transitions and translate them into the scene's safe content coordinates; a provider inside an animating screen can retain a translated fold frame.
+  Pushed screens translate window-level regions into safe content coordinates to keep the fold stable during navigation transitions.
 - Paired reports keep their heading in the detail pane, leaving the inbox heading clear.
 - Reports keep their contextual Chat action; their navigation bar does not add a second compose button.
   The report action bar stays in the page layout when the keyboard opens or the window rotates.
@@ -261,7 +264,7 @@ In Live filters, dragging down from an editor returns to the filter list with th
   and an origin label, a status dot and the time under the title. A row opens the chat sheet on that
   task: the agent's thread, its PR card, and a pending decision above the composer. The nav pill
   shows Chats selected. Loading, error, empty and "No matches" are separate screens.
-- **Nav menu** (More in the tabs header): project name (opens the Project card), then on Home a section with
+- **Nav menu** (More in the tabs header): project and organization names (opens Switch project), then on Home a section with
   Open on web and on Views a section with Edit pins, then Settings and Sign out.
 - **Report**: top chrome, headline, the byline with the Owner and Priority chips (`ReportMeta`), lede,
   "Read the full report" (only when there is a summary or a signal), evidence (trace, quotes, replay), facts,
@@ -285,27 +288,28 @@ In Live filters, dragging down from an editor returns to the filter list with th
   passing, failing, pending, no checks and unavailable, with the local fetch time. A dot beside the
   check label is green for passing, red for failing, amber for pending or unavailable, blue while
   checking, and gray when no checks are reported. The label stays visible alongside the color.
-  Task status opens the
-  implementation chat. The Reassign / Resolve / Dismiss pill and the round ink Chat button to its right
-  show in every state; Chat starts report discussion.
-  Its compose icon matches the tabs' Chat button.
+  The footer promotes one suggested action and groups the remaining suggestions and report controls in
+  a menu with the project switcher's up/down chevron. The first prompt uses a neutral fill when hand-off is
+  available. Otherwise the suggested action uses the primary accent. The round Chat button on the right
+  opens report discussion and uses the same compose icon as the tabs' Chat button.
   Resolve and Dismiss open a sheet with the web
   inbox's reasons and an optional note, and after a confirmed verdict the screen goes back to the inbox.
   A 409 from the server (the report's status cannot take that verdict) stays in the sheet as an error. Undo is a separate action while an answer is in flight. Transient tool text
   clears when a turn is idle or terminal and stays on one truncated line while active.
 - **Assignee card**: loads the latest complete reviewer assignment, including when it is older than the first page of activity. On the report screen, opening it shows loading until that assignment is known, or an error with a retry action if the read fails. Search and unsaved selections stay in place while the report refreshes. Closing and reopening starts from the current assignment.
 - **Overlays**: hand-off sheet, Resolve and Dismiss sheets (`VerdictSheet`), Assignee card, Priority sheet (P0 to P4),
-  Project card (search field, projects grouped by organization, check on the current one),
+  Switch project card (recent projects, search by project or organization, and an organization browser),
   chat sheet with @-mention popover, the Model and Mode chips, and the session thread. The chat sheet shares the sheets' grabber
   and drag-down dismissal (`useSheetDrag`), on its header only, so a drag never competes with the thread's scroll.
-- **Sign-in**: the logo, form and account link are vertically centered above the legal footer. Privacy policy and Terms sit at the bottom safe area. The page scrolls when the form needs more room, including with the keyboard open.
+- **Sign-in**: the logo, form and account link are vertically centered in the safe area when there is room.
+  On shorter displays, they sit as close to the middle as the Privacy policy and Terms links allow.
+  The legal links sit at the bottom safe area, and the page scrolls when it needs more room, including with the keyboard open.
 - **Settings**: minimal, built from the same tokens. The large title scrolls with the content.
   A centered title fades into the navigation row as the large title scrolls out, using the shared page-title pattern.
   Groups run Start page, Project, Notifications, Appearance, Demo (dev builds), App, Account, Environment (internal builds), Legal, then Sign out.
-  Start page, Project and Appearance use the same radio rows (`SettingsRadioRow`).
-  The project list puts the current project and its organization first, with the other projects alphabetical
-  within each organization. It initially shows five projects in total. See more expands the full list,
-  and See less collapses it again. Organization labels stay visible for accounts with multiple organizations.
+  Start page and Appearance use the same radio rows (`SettingsRadioRow`).
+  The Project row shows the active project and organization and opens the same picker as More.
+  The picker lists up to four recently opened projects, with a check on the active one.
   Appearance is Match system, Light or Dark, saved on the device; screens wait for it to load so they never paint in the wrong scheme.
   Start page picks the tab the app opens on (Home, Inbox, Chats or Views) and is saved on the device (`defaultPageStore`).
   Sign in also lands there, and so do Back on Settings or a view and closing the chat when there is no screen to go back to.
@@ -370,3 +374,49 @@ In Live filters, dragging down from an editor returns to the filter list with th
   find this recording" (expired or deleted) and "Couldn't load this session" are separate states.
   With `mobile-replay-video` on, the pill's icon is a play glyph labeled Watch replay, and More starts with Open in PostHog.
   Watch replay opens `ReplayVideoPlayer`, a full-screen modal: "Session replay" and a close button, then "Preparing video" with a spinner and the time waited, the video on black with native controls, or "Couldn't play this recording" with Try again and Open in PostHog.
+- **Experiments list** (`features/experiments/ExperimentsListScreen.tsx`): one body in two chromes, like the Errors list.
+  The pushed screen opens from the Experiments row in Views › Browse (flask icon). It has Back, More, a 28 pt title and a status line.
+  Its tab stays registered without a visible slot while navigation pins are retired.
+  The status line gives the age of the oldest result on screen (Running), "Final results" (Done) or "Not launched yet" (Drafts).
+  Below it are the search field, when a segment has rows, and the Running, Done and Drafts pill.
+  A row (`ExperimentListRow.tsx`) is one tap target with three lines: the name with a badge, the result and the meta.
+  A blue dot and a bold name mark a changed result.
+  The badges are New, Paused, Frozen, Ready to ship (green) and Losing (red).
+  A result that is still loading is a gray bar. A draft row has a Launch pill.
+  A page holds 20 rows, with a Load more footer.
+  Loading, the error, sign-in, the empty state of each segment and "no matches" with Clear search are separate screens.
+  More (pushed screen only) holds Open on web. Pin and Unpin stay hidden while navigation pins are retired.
+- **Experiment** (`features/experiments/ExperimentScreen.tsx`): floating Back and More, and the name as the scroll title.
+  The header has a status chip, the name, a clock byline and a flag byline with the method.
+  The chip colors are green (Running), orange (Paused), blue (Exposure frozen), gray (Draft) and purple (Complete).
+  The cards follow in this order:
+  - The hypothesis card, clamped to two lines with More.
+  - The results status card: one line, with a dot whose color gives the age of the results, and the recalculation progress.
+  - Progress toward the sample target.
+  - The primary metric cards, then Secondary metrics, collapsed.
+  - Exposures, then Health (only with findings), then the feature flag row and Open on the web.
+
+  A metric card has Value, Change and Chance to win (or p-value) columns, a baseline block, and one block per variant.
+  The Change cell has an interval bar (`IntervalBar.tsx`) on one axis per card.
+  A significant variant shows a green check or a red arrow.
+  Each cell and column label opens "About this number" (`AboutNumberSheet.tsx`).
+  The sheet shows the number as a title, one plain sentence, the interval with labeled ends, the exact values and a note.
+  A launch less than 2 hours old adds the blue Watching card. A complete experiment adds the conclusion card at the top.
+  A draft shows what it measures, the variants, the audience and the flag.
+  Loading is `ExperimentSkeleton.tsx`. The load error, a missing experiment and sign-in are separate screens.
+
+- **Experiment action bar** (`ExperimentActionBar.tsx`): the issue's layout, a pill of one-word verbs and the round ink Chat button.
+  Running or frozen shows Ship and End. Paused shows Resume and End. Draft shows Launch.
+  Complete shows no verbs, and the bar states the outcome. A rule-linked experiment hides Ship, Pause and Resume.
+  Each verb opens a sheet. More adds Pause or Resume, Edit conclusion and Archive (`experimentMenu.ts`).
+  After a 409, the detail shows the blue "Waiting for approval." card (`PendingApprovalBanner`) under the hypothesis.
+  A tap on the card finishes the ship with the saved choices.
+- **Finish sheet** (`FinishSheet.tsx`): "Ship a variant" or "End experiment", and one line that says what happens.
+  Full-width radio cards, with a 2 pt ink border when picked, hold the variant, the release and the conclusion.
+  A variant card shows its result and a green "Leading" tag. A conclusion card can show a "Suggested by the results" tag.
+  Then come the comment, the cleanup PR checkbox with its repository, info banners and the flag line.
+  The footer does not scroll. It holds the disabled reason, Cancel and the primary button.
+  The primary button is orange for Ship and ink for End, with a spinner while the request runs.
+  After a 409, the sheet shows "Needs approval" and Finish shipping, which resends the saved request after approval on the web.
+- **Launch, Pause, Resume, Archive and Edit conclusion sheets** (`LaunchSheet.tsx`, `PauseResumeSheet.tsx`, `EditConclusionSheet.tsx`) use the web's modals and words.
+  Launch says what goes live. Pause is disabled when no flag is linked. Save in Edit conclusion waits for a conclusion.

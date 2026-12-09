@@ -7,7 +7,8 @@ import { LemonSegmentedButton, Link } from '@posthog/lemon-ui'
 import { CodeSnippet, Language } from 'lib/components/CodeSnippet'
 import { apiHostOrigin } from 'lib/utils/apiHost'
 import { teamLogic } from 'scenes/teamLogic'
-import { urls } from 'scenes/urls'
+
+import { transactionalEmailKeyUrl } from '../Transactional/sendFromCode/useSendFromCodeTarget'
 
 type SnippetLanguage = 'api' | 'node' | 'python'
 
@@ -116,8 +117,7 @@ print(result.id)`,
             </p>
             <ul className="list-disc pl-6 mb-0 flex flex-col gap-1">
                 <li>
-                    Authenticate with a{' '}
-                    <Link to={urls.settings('environment-secret-api-keys')}>project secret API key</Link> that has the{' '}
+                    Authenticate with a <Link to={transactionalEmailKeyUrl}>project secret API key</Link> that has the{' '}
                     <code>transactional_email:write</code> scope. Keep it on your server in{' '}
                     <code>POSTHOG_PROJECT_SECRET_API_KEY</code>.
                 </li>

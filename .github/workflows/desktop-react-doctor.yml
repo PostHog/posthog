@@ -27,14 +27,14 @@ concurrency:
 
 jobs:
     react-doctor:
-        runs-on: depot-ubuntu-24.04
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 15
         # Skipped on trunk-merge/** heads: merge-queue PRs are ephemeral and every
         # constituent PR already ran this in full.
         if: ${{ !startsWith(github.head_ref, 'trunk-merge/') }}
         steps:
             # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-            - uses: actions/checkout@v6.0.2
+            - uses: actions/checkout@v6.1.0
               with:
                   fetch-depth: 2
                   persist-credentials: false
@@ -46,7 +46,7 @@ jobs:
                   sparse-checkout-cone-mode: false
 
             # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-            - uses: actions/create-github-app-token@v3.1.1
+            - uses: actions/create-github-app-token@v3.4.0
               id: app-token
               if: github.repository == 'PostHog/posthog' && github.event.pull_request.head.repo.full_name == github.repository
               with:
@@ -55,38 +55,33 @@ jobs:
                   permission-pull-requests: read
 
             # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-            - uses: actions/setup-node@v6.4.0
+            - uses: actions/setup-node@v6.5.0
               with:
                   node-version-file: products/desktop/.node-version
                   package-manager-cache: false
 
-            - id: scan
-              name: Run react-doctor on changed desktop files
+            - name: Prepare the scan inputs
               shell: bash
               working-directory: products/desktop
               env:
-                  NO_COLOR: '1'
                   GH_TOKEN: ${{ steps.app-token.outputs.token || github.token }}
+                  FETCH_TOKEN: ${{ github.token }}
                   GITHUB_REPOSITORY: ${{ github.repository }}
                   PR_NUMBER: ${{ github.event.pull_request.number }}
                   TOTAL_CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
               run: |
-                  # -e omitted: exit codes are captured and inspected explicitly.
-                  set -uo pipefail
-                  REACT_DOCTOR_BASE_SHA=$(git rev-parse HEAD^) || exit 1
-                  export REACT_DOCTOR_BASE_SHA
+                  set -euo pipefail
                   CHANGED="${RUNNER_TEMP}/react-doctor-changed-files.txt"
                   DESKTOP_FILES="${RUNNER_TEMP}/react-doctor-desktop-files.json"
                   # The pull-request files API returns at most 3000 files; scan the full tree at that limit.
                   if [ "$TOTAL_CHANGED_FILES" -ge 3000 ]; then
-                    git ls-files -z -- . | jq -Rsc 'split("\u0000")[:-1] | map("products/desktop/" + .)' > "$DESKTOP_FILES" || exit 1
+                    git ls-files -z -- . | jq -Rsc 'split("\u0000")[:-1] | map("products/desktop/" + .)' > "$DESKTOP_FILES"
                   else
                     gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files?per_page=100" | jq '[.[][] |
                       select(.status == "added" or .status == "modified" or .status == "copied" or .status == "renamed") |
                       .filename | select(startswith("products/desktop/"))
-                    ]' > "$DESKTOP_FILES" || exit 1
+                    ]' > "$DESKTOP_FILES"
                   fi
-                  unset GH_TOKEN
                   # react-doctor expects one path per line, relative to products/desktop.
                   if ! jq -ej '
                     if type == "array" and all(.[];
@@ -98,18 +93,32 @@ jobs:
                     end
                   ' "$DESKTOP_FILES" > "$CHANGED"; then
                     echo "Could not prepare changed desktop files; failing rather than skipping the scan." >&2
-                    echo "exit-code=1" >> "$GITHUB_OUTPUT"
                     exit 1
                   fi
+                  BASELINE_BLOBS="${RUNNER_TEMP}/react-doctor-baseline-blobs.txt"
+                  git rev-list --objects --missing=print "HEAD^:products/desktop" | sed -n 's/^?//p' | sort -u > "$BASELINE_BLOBS"
+                  if [ -s "$CHANGED" ] && [ -s "$BASELINE_BLOBS" ]; then
+                    auth=$(printf 'x-access-token:%s' "$FETCH_TOKEN" | base64 -w0)
+                    echo "::add-mask::${auth}"
+                    GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${auth}" \
+                      git fetch --no-tags --no-write-fetch-head --stdin origin < "$BASELINE_BLOBS"
+                  fi
+
+            - id: scan
+              name: Run react-doctor on changed desktop files
+              shell: bash
+              working-directory: products/desktop
+              env:
+                  NO_COLOR: '1'
+              run: |
+                  # -e omitted: exit codes are captured and inspected explicitly.
+                  set -uo pipefail
+                  REACT_DOCTOR_BASE_SHA=$(git rev-parse HEAD^) || exit 1
+                  export REACT_DOCTOR_BASE_SHA
+                  CHANGED="${RUNNER_TEMP}/react-doctor-changed-files.txt"
                   if [ ! -s "$CHANGED" ]; then
                     echo "No changed files; nothing for react-doctor to scan."
-                    echo "exit-code=0" >> "$GITHUB_OUTPUT"
                     exit 0
-                  fi
-                  BASELINE_BLOBS="${RUNNER_TEMP}/react-doctor-baseline-blobs.txt"
-                  git rev-list --objects --missing=print "$REACT_DOCTOR_BASE_SHA:products/desktop" | sed -n 's/^?//p' | sort -u > "$BASELINE_BLOBS" || exit 1
-                  if [ -s "$BASELINE_BLOBS" ]; then
-                    git fetch --no-tags --no-write-fetch-head --stdin origin < "$BASELINE_BLOBS" || exit 1
                   fi
                   REPORT="${RUNNER_TEMP}/react-doctor-report.json"
                   status=0

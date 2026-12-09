@@ -2,7 +2,7 @@ import './TimeRangePicker.css'
 
 import { useState } from 'react'
 
-import { IconCalendar } from '@posthog/icons'
+import { IconCalendar, IconX } from '@posthog/icons'
 import { Button, DateTimePicker, Popover, PopoverContent, PopoverTrigger } from '@posthog/quill'
 
 import {
@@ -23,6 +23,12 @@ export type TimeRangePickerProps = {
     presets?: TimeRangePreset[]
     /** The project's timezone, which a saved time without an offset is in. Left out, it is the browser's. */
     timezone?: string
+    /** What the button says with no range picked. */
+    emptyLabel?: string
+    /** Given, a button next to the picker clears a picked range. */
+    onClear?: () => void
+    /** Shows the range without letting it change, for someone who can't edit. */
+    disabled?: boolean
 }
 
 export function TimeRangePicker({
@@ -31,13 +37,18 @@ export function TimeRangePicker({
     defaultOpen = false,
     presets = DEFAULT_TIME_RANGE_PRESETS,
     timezone,
+    emptyLabel = 'No date range override',
+    onClear,
+    disabled = false,
 }: TimeRangePickerProps): JSX.Element {
     const [open, setOpen] = useState(defaultOpen)
-    return (
+    const picker = (
         <Popover open={open} onOpenChange={setOpen}>
-            <PopoverTrigger render={<Button size="sm" variant="outline" data-attr="dashboard-v2-time-range" />}>
+            <PopoverTrigger
+                render={<Button size="sm" variant="outline" disabled={disabled} data-attr="dashboard-v2-time-range" />}
+            >
                 <IconCalendar />
-                <span>{value ? describeTimeRange(value, presets, timezone) : 'No date range override'}</span>
+                <span>{value ? describeTimeRange(value, presets, timezone) : emptyLabel}</span>
             </PopoverTrigger>
             <PopoverContent align="start" className="TimeRangePicker__popover">
                 <DateTimePicker
@@ -51,5 +62,21 @@ export function TimeRangePicker({
                 />
             </PopoverContent>
         </Popover>
+    )
+    if (!onClear || !value || disabled) {
+        return picker
+    }
+    return (
+        <span className="TimeRangePicker__cleared">
+            {picker}
+            <Button
+                size="icon-sm"
+                aria-label="Clear date range"
+                onClick={onClear}
+                data-attr="dashboard-v2-time-range-clear"
+            >
+                <IconX />
+            </Button>
+        </span>
     )
 }

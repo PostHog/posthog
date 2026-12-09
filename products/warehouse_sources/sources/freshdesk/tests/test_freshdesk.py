@@ -7,6 +7,7 @@ import requests
 
 from products.warehouse_sources.sources.freshdesk._config import FreshdeskSourceConfig
 from products.warehouse_sources.sources.freshdesk.freshdesk import (
+    FreshdeskPageCapError,
     FreshdeskResumeConfig,
     _format_updated_since,
     validate_credentials,
@@ -34,17 +35,35 @@ class TestFormatUpdatedSince:
 
 
 class TestRequestParams:
-    def test_contacts_incremental_uses_underscore_param(self) -> None:
+    @pytest.mark.parametrize(
+        "endpoint, should_use_incremental_field, last_value, param, expected",
+        [
+            ("contacts", True, datetime(2026, 3, 4, tzinfo=UTC), "_updated_since", "2026-03-04T00:00:00Z"),
+            ("contacts", False, None, "_updated_since", None),
+            ("tickets", True, datetime(2026, 3, 4, tzinfo=UTC), "updated_since", "2026-03-04T00:00:00Z"),
+            # Without `updated_since` Freshdesk lists only the tickets created in the last 30 days.
+            ("tickets", True, None, "updated_since", "2000-01-01T00:00:00Z"),
+            ("tickets", False, None, "updated_since", "2000-01-01T00:00:00Z"),
+        ],
+    )
+    def test_updated_since_param(
+        self,
+        endpoint: str,
+        should_use_incremental_field: bool,
+        last_value: datetime | None,
+        param: str,
+        expected: str | None,
+    ) -> None:
         result = _driver().run(
-            "contacts",
+            endpoint,
             [ScriptedResponse(json=[{"id": 1}])],
-            should_use_incremental_field=True,
-            db_incremental_field_last_value=datetime(2026, 3, 4, tzinfo=UTC),
+            should_use_incremental_field=should_use_incremental_field,
+            db_incremental_field_last_value=last_value,
         )
 
         assert result.raised is None
         assert [row["id"] for row in result.rows] == [1]
-        assert result.requests[0].param("_updated_since") == "2026-03-04T00:00:00Z"
+        assert result.requests[0].param(param) == expected
 
     @pytest.mark.parametrize(
         "endpoint, response",
@@ -120,6 +139,63 @@ class TestPagination:
         assert result.paths == ["/api/v2/tickets"]
 
 
+def _tickets_url(page: int, updated_since: str) -> str:
+    return (
+        "https://acme.freshdesk.com/api/v2/tickets?per_page=100&order_by=updated_at&order_type=asc"
+        f"&updated_since={updated_since}&page={page}"
+    )
+
+
+class TestTicketsPageCap:
+    def test_starts_a_new_window_past_the_page_cap(self) -> None:
+        resume_url = _tickets_url(300, "2000-01-01T00:00:00Z")
+        script = [
+            ScriptedResponse(
+                json=[{"id": 1, "updated_at": "2026-11-08T04:21:23Z"}, {"id": 2, "updated_at": "2026-11-08T04:21:24Z"}],
+                headers={"Link": f'<{_tickets_url(301, "2000-01-01T00:00:00Z")}>; rel="next"'},
+            ),
+            ScriptedResponse(
+                json=[{"id": 2, "updated_at": "2026-11-08T04:21:24Z"}, {"id": 3, "updated_at": "2026-11-09T00:00:00Z"}],
+                headers={"Link": f'<{_tickets_url(2, "2026-11-08T04:21:24Z")}>; rel="next"'},
+            ),
+            ScriptedResponse(json=[{"id": 4, "updated_at": "2026-11-10T00:00:00Z"}]),
+        ]
+
+        result = _driver().run("tickets", script, resume_state=FreshdeskResumeConfig(next_url=resume_url))
+
+        assert result.raised is None
+        assert [row["id"] for row in result.rows] == [1, 2, 2, 3, 4]
+        assert result.requests[1].param("page") is None
+        assert result.requests[1].param("updated_since") == "2026-11-08T04:21:24Z"
+        assert result.requests[1].param("order_type") == "asc"
+        assert result.requests[2].param("page") == "2"
+        # The new window is saved, so a resumed run does not go back to page 301.
+        assert result.saved_states[0] == FreshdeskResumeConfig(
+            next_url="https://acme.freshdesk.com/api/v2/tickets?per_page=100&order_by=updated_at&order_type=asc"
+            "&updated_since=2026-11-08T04%3A21%3A24Z"
+        )
+
+    @pytest.mark.parametrize(
+        "last_row",
+        [
+            {"id": 2, "updated_at": "2026-11-08T04:21:24Z"},
+            {"id": 2, "updated_at": None},
+        ],
+    )
+    def test_raises_when_the_window_cannot_move(self, last_row: dict[str, Any]) -> None:
+        window_start = "2026-11-08T04:21:24Z"
+        script = [
+            ScriptedResponse(json=[last_row], headers={"Link": f'<{_tickets_url(301, window_start)}>; rel="next"'})
+        ]
+
+        result = _driver().run(
+            "tickets", script, resume_state=FreshdeskResumeConfig(next_url=_tickets_url(300, window_start))
+        )
+
+        assert isinstance(result.raised, FreshdeskPageCapError)
+        assert len(result.requests) == 1
+
+
 class TestValidateCredentials:
     def test_connection_error_returns_none(self) -> None:
         with scripted_network(always(requests.ConnectionError("nope"))) as network:
@@ -129,18 +205,28 @@ class TestValidateCredentials:
 
 
 class TestFanout:
-    def test_conversations_incremental_windows_the_parent_walk(self) -> None:
+    @pytest.mark.parametrize(
+        "last_value, expected",
+        [
+            (datetime(2026, 3, 4, tzinfo=UTC), "2026-03-04T00:00:00Z"),
+            # A first sync must walk every ticket, not only those created in the last 30 days.
+            (None, "2000-01-01T00:00:00Z"),
+        ],
+    )
+    def test_conversations_incremental_windows_the_parent_walk(
+        self, last_value: datetime | None, expected: str
+    ) -> None:
         # The child endpoint takes no timestamp filter, so the watermark has to reach the
         # tickets request instead -- otherwise every sync re-walks every ticket.
         result = _driver().run(
             "conversations",
             [ScriptedResponse(json=[{"id": 10}]), ScriptedResponse(json=[{"id": 100}])],
             should_use_incremental_field=True,
-            db_incremental_field_last_value=datetime(2026, 3, 4, tzinfo=UTC),
+            db_incremental_field_last_value=last_value,
         )
 
         assert result.raised is None
-        assert result.requests[0].param("updated_since") == "2026-03-04T00:00:00Z"
+        assert result.requests[0].param("updated_since") == expected
         assert result.requests[0].param("order_type") == "asc"
         # The child request carries no watermark param of its own.
         assert result.requests[1].param("updated_since") is None

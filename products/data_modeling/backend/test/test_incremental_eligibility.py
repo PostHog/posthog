@@ -10,6 +10,7 @@ from posthog.hogql.database.models import DateTimeDatabaseField, IntegerDatabase
 from products.data_modeling.backend.facade.contracts import IncrementalConfig
 from products.data_modeling.backend.logic.incremental_eligibility import (
     check_incremental_eligibility,
+    key_filter_reaches_source,
     propose_incremental_config,
 )
 
@@ -297,6 +298,54 @@ class TestIncrementalEligibility(SimpleTestCase):
 
         assert not result.eligible
         assert len(result.blockers) == 1, result.blockers
+
+
+class TestKeyFilterReachesSource(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("row_level", "SELECT toStartOfDay(timestamp) AS day FROM events", True),
+            ("grouped_at_the_top", GROUPED, True),
+            (
+                "behind_an_aggregating_cte",
+                "WITH daily AS (SELECT toStartOfDay(timestamp) AS day, count() AS c FROM events GROUP BY day) "
+                "SELECT day, c FROM daily",
+                False,
+            ),
+            (
+                "renamed_from_an_aggregate",
+                "SELECT first_seen AS day FROM (SELECT person_id, min(timestamp) AS first_seen FROM events GROUP BY person_id)",
+                False,
+            ),
+            (
+                "renamed_through_two_levels",
+                "SELECT first_seen AS day FROM (SELECT first_seen FROM "
+                "(SELECT person_id, min(timestamp) AS first_seen FROM events GROUP BY person_id))",
+                False,
+            ),
+            (
+                "computed_from_an_aggregate",
+                "SELECT toStartOfDay(first_seen) AS day, person_id FROM "
+                "(SELECT person_id, min(timestamp) AS first_seen FROM events GROUP BY person_id)",
+                False,
+            ),
+            (
+                "renamed_through_a_cte_of_an_enclosing_query",
+                "WITH firsts AS (SELECT person_id, min(timestamp) AS first_seen FROM events GROUP BY person_id), "
+                "renamed AS (SELECT first_seen AS day, person_id FROM firsts) SELECT day, person_id FROM renamed",
+                False,
+            ),
+            (
+                "computed_from_a_row_level_subquery",
+                "SELECT toStartOfDay(timestamp) AS day FROM (SELECT timestamp FROM events)",
+                True,
+            ),
+            ("unresolvable", "SELECT day FROM no_such_table", False),
+        ]
+    )
+    def test_windows_only_build_where_the_key_filter_prunes_the_source(
+        self, _name: str, query: str, reaches: bool
+    ) -> None:
+        assert key_filter_reaches_source(query, "day", database=Database()) is reaches
 
 
 class TestStarExpansion:

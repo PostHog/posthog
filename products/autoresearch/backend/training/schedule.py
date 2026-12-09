@@ -9,6 +9,11 @@ Repeated failed research runs back the schedule off. From the second failed run 
 doubles the gap to the next scheduled run, up to ``FAILED_RUN_BACKOFF_MAX_DAYS``. A completed run of any
 kind ends the backoff. Manual runs never wait for it.
 
+The pipeline's stored research mode comes before both phases. ``refresh`` starts a one-iteration
+refresh run every ``research_interval_days``, or every ``verdict_next_run_in_days`` of the verdict that
+set it when that is longer, capped at ``REFRESH_MAX_INTERVAL_DAYS``. ``waiting_for_outcomes`` and
+``needs_attention`` start no scheduled run. See ``research_mode.py`` for how the mode changes.
+
 A ``bootstrapping`` pipeline whose first champion rolled back follows the same schedule
 (``awaiting_first_champion()``).
 
@@ -32,6 +37,13 @@ EXPLORE_RUN_LIMIT = 5
 # The longest gap the backoff after failed research runs sets. It never shortens a longer research interval.
 FAILED_RUN_BACKOFF_MAX_DAYS = 28
 
+# The longest gap a verdict's verdict_next_run_in_days sets between refresh runs. It never shortens a
+# longer research interval.
+REFRESH_MAX_INTERVAL_DAYS = 28
+
+# The run summary key where completion records whether it applied the run's verdict (research_mode.py).
+VERDICT_APPLIED_SUMMARY_KEY = "verdict_applied"
+
 TrainingPhase = Literal["explore", "maintain"]
 
 # The order in which a project's due pipelines take its free training runs, first to last.
@@ -50,11 +62,16 @@ class ScheduleRun:
     status: str
     champion_promoted: bool | None
     created_at: datetime
+    verdict: str | None = None
+    verdict_next_run_in_days: int | None = None
+    verdict_applied: bool = False
 
 
 @frozen
 class ResearchSchedule:
     phase: TrainingPhase
+    # The stored research mode the schedule followed.
+    mode: str
     # The start of the UTC day from which the sweep may start the next scheduled run.
     # None when the pipeline has no scheduled research.
     next_research_at: datetime | None
@@ -90,8 +107,28 @@ def trailing_failed_research_runs(runs: Iterable[ScheduleRun]) -> int:
     return failed
 
 
+def refresh_interval_days(*, research_interval_days: int, runs: Iterable[ScheduleRun]) -> int:
+    """The gap between refresh runs: the research interval, or the newest applied ``refresh_only``
+    verdict's ``verdict_next_run_in_days`` when that is longer, capped at ``REFRESH_MAX_INTERVAL_DAYS``."""
+    applied = [
+        run
+        for run in runs
+        if run.verdict == AutoresearchTrainingRun.Verdict.REFRESH_ONLY
+        and run.verdict_applied
+        and run.verdict_next_run_in_days is not None
+    ]
+    if not applied:
+        return research_interval_days
+    suggested = max(applied, key=lambda run: run.created_at).verdict_next_run_in_days or 0
+    return max(research_interval_days, min(suggested, REFRESH_MAX_INTERVAL_DAYS))
+
+
 def research_schedule(
-    *, research_interval_days: int | None, pipeline_created_at: datetime, runs: Iterable[ScheduleRun]
+    *,
+    research_interval_days: int | None,
+    pipeline_created_at: datetime,
+    runs: Iterable[ScheduleRun],
+    research_mode: str = AutoresearchPipeline.ResearchMode.SEARCH,
 ) -> ResearchSchedule:
     runs = list(runs)
     research_runs = [
@@ -102,20 +139,28 @@ def research_schedule(
     ]
     exploring = len(research_runs) < EXPLORE_RUN_LIMIT and not any(_ends_explore(run) for run in research_runs)
     phase: TrainingPhase = "explore" if exploring else "maintain"
-    if research_interval_days is None:
-        return ResearchSchedule(phase=phase, next_research_at=None)
+    if research_interval_days is None or research_mode in (
+        AutoresearchPipeline.ResearchMode.WAITING_FOR_OUTCOMES,
+        AutoresearchPipeline.ResearchMode.NEEDS_ATTENTION,
+    ):
+        return ResearchSchedule(phase=phase, mode=research_mode, next_research_at=None)
+    refreshing = research_mode == AutoresearchPipeline.ResearchMode.REFRESH
     latest = max((run.created_at for run in runs), default=None)
     if latest is None:
-        return ResearchSchedule(phase=phase, next_research_at=_start_of_day(pipeline_created_at))
+        return ResearchSchedule(phase=phase, mode=research_mode, next_research_at=_start_of_day(pipeline_created_at))
     # By calendar day, like the scoring cadence: a run starts some time after the daily tick, and an
     # elapsed-time comparison would push each run one sweep later than the interval.
-    base_days = 1 if exploring else research_interval_days
+    if refreshing:
+        base_days = refresh_interval_days(research_interval_days=research_interval_days, runs=runs)
+    else:
+        base_days = 1 if exploring else research_interval_days
     gap_days = base_days
     failed = trailing_failed_research_runs(runs)
     if failed >= 2:
         gap_days = max(base_days, min(base_days * 2 ** (failed - 1), FAILED_RUN_BACKOFF_MAX_DAYS))
     return ResearchSchedule(
         phase=phase,
+        mode=research_mode,
         next_research_at=_start_of_day(latest) + timedelta(days=gap_days),
         backoff_failed_runs=failed if gap_days > base_days else None,
     )
@@ -125,6 +170,8 @@ def scheduled_kickoff_reason(schedule: ResearchSchedule, now: datetime) -> Autor
     """Why the sweep starts a research run now, or None when none is due."""
     if schedule.next_research_at is None:
         return None
+    if schedule.mode == AutoresearchPipeline.ResearchMode.REFRESH:
+        return AutoresearchTrainingRun.KickoffReason.REFRESH if schedule.is_due(now) else None
     # Explore starts a run on each sweep, unless failed runs have backed it off.
     if schedule.phase == "explore" and (schedule.backoff_failed_runs is None or schedule.is_due(now)):
         return AutoresearchTrainingRun.KickoffReason.EXPLORE
@@ -148,15 +195,36 @@ def schedule_runs_for(pipeline_ids: Iterable[UUID], team_id: int) -> dict[UUID, 
     rows = (
         AutoresearchTrainingRun.objects.for_team(team_id)
         .filter(pipeline_id__in=list(pipeline_ids))
-        .values_list("pipeline_id", "kickoff_reason", "status", "summary__champion_promoted", "created_at")
+        .values_list(
+            "pipeline_id",
+            "kickoff_reason",
+            "status",
+            "summary__champion_promoted",
+            "created_at",
+            "verdict",
+            "verdict_next_run_in_days",
+            f"summary__{VERDICT_APPLIED_SUMMARY_KEY}",
+        )
     )
-    for pipeline_id, kickoff_reason, status, champion_promoted, created_at in rows:
+    for (
+        pipeline_id,
+        kickoff_reason,
+        status,
+        champion_promoted,
+        created_at,
+        verdict,
+        verdict_next_run_in_days,
+        verdict_applied,
+    ) in rows:
         runs.setdefault(pipeline_id, []).append(
             ScheduleRun(
                 kickoff_reason=kickoff_reason,
                 status=status,
                 champion_promoted=champion_promoted if isinstance(champion_promoted, bool) else None,
                 created_at=created_at,
+                verdict=verdict,
+                verdict_next_run_in_days=verdict_next_run_in_days,
+                verdict_applied=verdict_applied is True,
             )
         )
     return runs

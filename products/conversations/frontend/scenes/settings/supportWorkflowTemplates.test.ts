@@ -1,7 +1,9 @@
 import fs from 'fs'
 import path from 'path'
 
-import { SUPPORT_WORKFLOW_TEMPLATE_GROUPS } from './supportWorkflowTemplates'
+import { FEATURE_FLAGS } from 'lib/constants'
+
+import { SUPPORT_WORKFLOW_TEMPLATE_GROUPS, visibleSupportWorkflowTemplateGroups } from './supportWorkflowTemplates'
 
 const TEMPLATES_DIR = path.resolve(__dirname, '../../../../workflows/backend/templates')
 
@@ -21,5 +23,14 @@ describe('supportWorkflowTemplates', () => {
         )
 
         expect([...listedIds].sort()).toEqual(supportTemplateIds().sort())
+    })
+
+    it.each([true, false])('shows the spam template only with the classify step, flag %s', (flagEnabled) => {
+        const titles = visibleSupportWorkflowTemplateGroups({ [FEATURE_FLAGS.WORKFLOW_CLASSIFY_ACTION]: flagEnabled })
+            .flatMap((group) => group.templates)
+            .map((template) => template.title)
+
+        expect(titles.includes('New ticket → tag spam')).toBe(flagEnabled)
+        expect(titles).toContain('New ticket → acknowledge')
     })
 })

@@ -340,7 +340,7 @@ export const BoardManagedByEnumApi = {
     Iac: 'iac',
 } as const
 
-export interface BoardSummaryApi {
+export interface BoardListItemApi {
     /** The board's row id. Object access rules on the `dashboard` resource use it. */
     id: string
     /** Identifier of the board in URLs. Unique among the project's live boards. */
@@ -383,15 +383,27 @@ export interface BoardSummaryApi {
      * @nullable
      */
     last_modified_by_id: number | null
+    /**
+     * The effective access level the user has for this object
+     * @nullable
+     */
+    readonly user_access_level: string | null
+    /** The user who created the board, or null. */
+    readonly created_by: UserBasicApi | null
+    /**
+     * When the requesting user last opened the board, or null if never.
+     * @nullable
+     */
+    readonly last_viewed_at: string | null
 }
 
-export interface PaginatedBoardSummaryListApi {
+export interface PaginatedBoardListItemListApi {
     count: number
     /** @nullable */
     next?: string | null
     /** @nullable */
     previous?: string | null
-    results: BoardSummaryApi[]
+    results: BoardListItemApi[]
 }
 
 /**
@@ -452,6 +464,11 @@ export interface BoardDetailApi {
      * @nullable
      */
     last_modified_by_id: number | null
+    /**
+     * The effective access level the user has for this object
+     * @nullable
+     */
+    readonly user_access_level: string | null
     /** The whole board document, upgraded to the current schema version. */
     spec: BoardDetailApiSpec
 }
@@ -606,6 +623,7 @@ export interface QueryBatchTimeApi {
 /**
  * * `event` - Event
  * * `person` - Person
+ * * `cohort` - Cohort
  */
 export type QueryBatchPropertyTypeEnumApi =
     (typeof QueryBatchPropertyTypeEnumApi)[keyof typeof QueryBatchPropertyTypeEnumApi]
@@ -613,18 +631,20 @@ export type QueryBatchPropertyTypeEnumApi =
 export const QueryBatchPropertyTypeEnumApi = {
     Event: 'event',
     Person: 'person',
+    Cohort: 'cohort',
 } as const
 
 export interface QueryBatchPropertyApi {
     /**
-     * The property's name, such as `$browser`.
+     * The property's name, such as `$browser`. For a cohort, the cohort's ID.
      * @maxLength 400
      */
     key: string
-    /** Whether `key` is an event or a person property.
+    /** Whether `key` is an event property, a person property, or a cohort the person is in.
      *
      * * `event` - Event
-     * * `person` - Person */
+     * * `person` - Person
+     * * `cohort` - Cohort */
     type: QueryBatchPropertyTypeEnumApi
     /**
      * A PostHog property operator, such as `exact`, `is_not` or `icontains`.
@@ -972,6 +992,8 @@ export interface DashboardApi {
     use_dashboard?: number | null
     /** When deleting, also delete insights that are only on this dashboard. */
     delete_insights?: boolean
+    /** IDs of insights this delete or restore left unchanged because you can't edit them. Empty otherwise. */
+    readonly skipped_insights: readonly number[]
     _create_in_folder?: string
 }
 
@@ -2900,8 +2922,12 @@ export interface HogQLQueryModifiersApi {
     /** If these are provided, the query will fail if these skip indexes are not used */
     forceClickhouseDataSkippingIndexes?: string[] | null
     formatCsvAllowDoubleQuotes?: boolean | null
+    /** On a query that filters on a bot classification (`$virt_is_bot`, `$virt_traffic_type` and the related fields and functions), set `ignore_data_skipping_indices` to the minmax indexes of the materialized event columns that the query never reads. ClickHouse otherwise builds a condition from the whole filter for each of them. The rows returned do not change. */
+    ignoreUnreadColumnSkipIndexes?: boolean | null
     inCohortVia?: InCohortViaApi | null
     inlineCohortCalculation?: InlineCohortCalculationApi | null
+    /** Print the other filters of an events read as an explicit `PREWHERE` when its WHERE filters on a bot classification (`$virt_is_bot`, `$virt_traffic_type` and the related fields and functions), so ClickHouse evaluates the classification after them and does not prepare it again for every part it reads. The rows returned do not change. A read that keeps only bots reads the columns it selects for every row the other filters keep. */
+    keepBotClassificationOutOfPrewhere?: boolean | null
     materializationMode?: MaterializationModeApi | null
     /** Reuse eligible bounded event aggregates within one query execution. When unset, the server may enable it via the cloud feature flag. */
     materializeRepeatedCTEs?: boolean | null
@@ -3489,6 +3515,14 @@ export const AnnotationScopeApi = {
     Organization: 'organization',
 } as const
 
+export type AnnotationsStyleApi = (typeof AnnotationsStyleApi)[keyof typeof AnnotationsStyleApi]
+
+export const AnnotationsStyleApi = {
+    Markers: 'markers',
+    Lines: 'lines',
+    Hover: 'hover',
+} as const
+
 export type CurveApi = (typeof CurveApi)[keyof typeof CurveApi]
 
 export const CurveApi = {
@@ -3687,6 +3721,8 @@ export interface TrendsFilterApi {
     aggregationAxisPrefix?: string | null
     /** Render only annotations with this scope. Unset renders every scope. */
     annotationsScope?: AnnotationScopeApi | null
+    /** How annotations are drawn: badges on the x-axis only, badges with a dashed line through the plot, or a line only for the badge being hovered. */
+    annotationsStyle?: AnnotationsStyleApi | null
     breakdown_histogram_bin_count?: number | null
     /** Chart rendering style overrides (line shape). */
     chartStyle?: ChartStyleApi | null
@@ -6202,6 +6238,7 @@ export const IntegrationKindApi = {
     S3Compatible: 's3-compatible',
     Snowflake: 'snowflake',
     Motherduck: 'motherduck',
+    Notion: 'notion',
     YoutubeAnalytics: 'youtube-analytics',
     TwitterAds: 'twitter-ads',
 } as const
@@ -10174,6 +10211,8 @@ export interface ChartSettingsApi {
     scatter?: ScatterChartSettingsApi | null
     seriesBreakdownColumn?: string | null
     showAnnotations?: boolean | null
+    /** Dashes each line and area series into its last point, for a last row whose period is still in progress. */
+    showLastPointAsIncomplete?: boolean | null
     showLegend?: boolean | null
     showMovingAverage?: boolean | null
     showNullsAsZero?: boolean | null
@@ -10433,6 +10472,13 @@ export interface BIPaneSettingsApi {
     referenceLines?: ReferenceLinesApi | null
 }
 
+export type PivotInitialStateApi = (typeof PivotInitialStateApi)[keyof typeof PivotInitialStateApi]
+
+export const PivotInitialStateApi = {
+    Expanded: 'expanded',
+    Collapsed: 'collapsed',
+} as const
+
 export type Operator1Api = (typeof Operator1Api)[keyof typeof Operator1Api]
 
 export const Operator1Api = {
@@ -10576,6 +10622,8 @@ export interface BIConfigApi {
     missingDates?: MissingDatesApi | null
     /** Split the returned groups into charts using these ordered dimension IDs. */
     panes?: BIPaneSettingsApi | null
+    /** Initial state of row and column groups, including on dashboard tiles. Unset means expanded. */
+    pivotInitialState?: PivotInitialStateApi | null
     /** Executable catalog query snapshot. Dates and grouping belong to the definition, not the shelves. */
     querySnapshot?: HogQLQueryApi | null
     resultFilterGroup?: BIConditionGroupApi | null
@@ -11677,6 +11725,8 @@ export interface DashboardBulkDeleteResponseApi {
     deleted: number[]
     /** Dashboards that were not deleted. */
     skipped: DashboardBulkDeleteSkippedApi[]
+    /** IDs of insights kept despite `delete_insights` because you can't edit them. */
+    skipped_insights: number[]
 }
 
 /**
@@ -12143,20 +12193,42 @@ export const DashboardTemplatesListScope = {
 
 export type DashboardV2BoardsListParams = {
     /**
+     * Only boards created by these users: comma-separated user UUIDs.
+     * @maxLength 4000
+     */
+    created_by?: string
+    /**
      * Number of results to return per page.
-     * @maximum 1000
+     * @maximum 100
      */
     limit?: number
     /**
      * The initial index from which to return the results.
      */
     offset?: number
+    /**
+     * How to order the boards. A leading `-` puts the latest first.
+     *
+     * * `-last_modified_at` - Last saved, newest first
+     * * `last_modified_at` - Last saved, oldest first
+     * * `-last_viewed_at` - Last viewed by me, newest first
+     * * `last_viewed_at` - Last viewed by me, oldest first
+     * * `title` - Name, A to Z
+     * * `-title` - Name, Z to A
+     * @minLength 1
+     */
+    order?: string
+    /**
+     * Only boards whose title contains this text.
+     * @maxLength 400
+     */
+    search?: string
 }
 
 export type DashboardV2BoardsVersionsListParams = {
     /**
      * Number of results to return per page.
-     * @maximum 1000
+     * @maximum 100
      */
     limit?: number
     /**

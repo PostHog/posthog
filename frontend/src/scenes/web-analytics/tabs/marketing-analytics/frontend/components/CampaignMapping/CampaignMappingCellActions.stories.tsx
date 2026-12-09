@@ -1,7 +1,6 @@
 import { Meta, StoryObj } from '@storybook/react'
 import { useValues } from 'kea'
 
-import { FEATURE_FLAGS } from 'lib/constants'
 import { LemonMenuItem, LemonMenuItems, LemonMenuOverlay, LemonMenuOverlayProps } from 'lib/lemon-ui/LemonMenu'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 
@@ -90,7 +89,6 @@ const meta: Meta<LemonMenuOverlayProps> = {
         }),
     ],
     parameters: {
-        featureFlags: [FEATURE_FLAGS.MARKETING_ANALYTICS_APPLE_ADS, FEATURE_FLAGS.MARKETING_ANALYTICS_OPENAI_ADS],
         docs: {
             description: {
                 component: `
@@ -187,11 +185,6 @@ export const SourceCellAction_Unmapped: Story = {
             },
         },
     },
-}
-
-export const SourceCellAction_IntegrationDisabled: Story = {
-    ...SourceCellAction_Unmapped,
-    parameters: { featureFlags: [] },
 }
 
 export const SourceCellAction_CustomMapped: Story = {

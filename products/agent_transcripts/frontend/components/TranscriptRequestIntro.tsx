@@ -1,6 +1,6 @@
 import { Highlight, Text } from '@posthog/quill'
 
-import { AnimatedWizardHog } from 'scenes/onboarding/shared/AnimatedWizardHog'
+import { AnimatedWizardHog } from 'lib/onboarding/AnimatedWizardHog'
 
 import type { AgentTranscriptRequestVariant } from '../logics/agentTranscriptVariant'
 import { TranscriptHero } from './TranscriptHero'

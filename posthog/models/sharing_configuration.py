@@ -5,6 +5,8 @@ from typing import TYPE_CHECKING, Any, cast
 if TYPE_CHECKING:
     from posthog.models.share_password import SharePassword
 
+    from products.access_control.backend.facade.contracts import ObjectAccessRef
+
 from django.conf import settings
 from django.db import models, transaction
 from django.utils import timezone
@@ -28,8 +30,8 @@ class SharingConfiguration(models.Model):
     dashboard = models.ForeignKey("dashboards.Dashboard", on_delete=models.CASCADE, null=True)
     insight = models.ForeignKey("product_analytics.Insight", on_delete=models.CASCADE, null=True)
     recording = models.ForeignKey(
-        "SessionRecording",
-        related_name="sharing_configurations",
+        "replay.SessionRecording",
+        related_name="+",
         on_delete=models.CASCADE,
         to_field="session_id",
         null=True,
@@ -284,6 +286,15 @@ class SharingConfiguration(models.Model):
             audience=PosthogJwtAudience.SHARING_PASSWORD_PROTECTED,
         )
 
+    def can_access_ref(self, ref: "ObjectAccessRef") -> bool:
+        """Whether the share covers a record a view read through a facade, named by its access reference.
+
+        Only a shared recording is read that way, so any other resource is refused.
+        """
+        if ref.team_id != self.team_id or ref.resource != "session_recording" or self.recording is None:
+            return False
+        return str(self.recording.pk) == ref.id
+
     def can_access_object(self, obj: models.Model):
         if obj.team_id != self.team_id:  # type: ignore
             return False
@@ -306,7 +317,11 @@ class SharingConfiguration(models.Model):
             if self.dashboard.deleted:
                 return []
             # Check whether this sharing configuration's dashboard contains this insight
-            return list(self.dashboard.tiles.exclude(insight__deleted=True).values_list("insight__id", flat=True))
+            return list(
+                self.dashboard.tiles.filter(insight__isnull=False)
+                .exclude(insight__deleted=True)
+                .values_list("insight__id", flat=True)
+            )
         elif self.notebook:
             # Recompute on every call so that edits to the notebook automatically grant/revoke access
             # to the insights it embeds. Mirrors dashboard semantics.

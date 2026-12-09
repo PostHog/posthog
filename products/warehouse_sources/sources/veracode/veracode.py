@@ -240,6 +240,12 @@ def _iter_parent_ids(
             break
 
 
+def _drop_fields(row: dict[str, Any], fields: tuple[str, ...]) -> dict[str, Any]:
+    if not fields:
+        return row
+    return {key: value for key, value in row.items() if key not in fields}
+
+
 def _iter_top_level_rows(
     session: requests.Session,
     region: str | None,
@@ -254,7 +260,9 @@ def _iter_top_level_rows(
     while True:
         url = _build_url(region, config.path, {**params, "page": page})
         data = _fetch_page(session, url, logger)
-        rows = data.get("_embedded", {}).get(config.embedded_key, [])
+        rows = [
+            _drop_fields(row, config.excluded_fields) for row in data.get("_embedded", {}).get(config.embedded_key, [])
+        ]
 
         page += 1
         has_more = page < _total_pages(data)

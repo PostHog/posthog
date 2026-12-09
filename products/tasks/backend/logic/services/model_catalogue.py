@@ -1,24 +1,36 @@
 """Which models a task run may use, and how to name them.
 
-The catalogue is the static model catalog, narrowed to the models a gateway product's
-token pin admits. It is read without a network call, so a picker render never waits on
-the LLM gateway and a gateway outage never empties a picker.
+The catalogue is the live LLM-gateway model list for a gateway product, intersected
+with the runtime adapters this product knows how to drive. Anything the gateway serves
+under a provider we can't route — bedrock, vertex — is dropped rather than offered.
 
 Every surface that offers a model picker derives from here: the task composer in the
-web app and PostHog Code (`posthog_code`), the Slack App Home picker and the
-model-override classifier (`slack_app`). None of them may hardcode a model list, and
-none of them owns the display labels.
+web app (`posthog_code`), the Slack App Home picker and the model-override classifier
+(`slack_app`). None of them may hardcode a model list, and none of them owns the
+display labels — a new model ships by appearing on the gateway, not by a PR per
+surface.
+
+The gateway is fetched through Django's shared cache so a picker render never blocks on
+a round-trip; the timeout is capped at 3s because Slack's interactivity path expires
+`trigger_id` after ~3s, and failures are negatively cached for 30s so a broken gateway
+can't make every interaction wait the full timeout.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
-from functools import lru_cache
 from typing import TYPE_CHECKING
 
 from products.tasks.backend import model_catalog
-from products.tasks.backend.logic.services.gateway_model_pin import model_allowed_by_product_pin
-from products.tasks.backend.model_catalog import COST_BASELINE_MODEL, display_name_for_model  # noqa: F401 — re-exported
+from products.tasks.backend.logic.services.gateway_model_pin import (
+    admitted_listing,
+    agent_models,
+    model_allowed_by_product_pin,
+    offered_listing,
+)
+from products.tasks.backend.logic.services.gateway_models import GatewayModel, known_gateway_models, list_gateway_models
+from products.tasks.backend.model_catalog import COST_BASELINE_MODEL
 
 if TYPE_CHECKING:
     from posthog.llm.gateway_client import Product
@@ -100,74 +112,138 @@ def find_model_choice(model: str | None, choices: tuple[ModelChoice, ...]) -> Mo
     return next((c for c in choices if model_catalog.normalize_model_id(c.model) == normalized), None)
 
 
+_ALIAS_NAME_SUFFIX = " (latest)"
+
+_RUNTIME_ADAPTER_BY_PROVIDER: dict[str, str] = {
+    provider: adapter for adapter, provider in model_catalog.PROVIDER_BY_RUNTIME_ADAPTER.items()
+}
+
+
+def _listing() -> tuple[GatewayModel, ...]:
+    return known_gateway_models(TASK_RUN_GATEWAY_PRODUCT)
+
+
+def listed_model(model: str | None) -> GatewayModel | None:
+    if not model:
+        return None
+    listed_id = model_catalog.gateway_model_id(model)
+    return next((listed for listed in _listing() if listed.id == listed_id), None)
+
+
+def _runtime_adapter(listed: GatewayModel) -> str | None:
+    if listed.api_shapes:
+        return model_catalog.runtime_adapter_for_api_shapes(listed.api_shapes)
+    return _RUNTIME_ADAPTER_BY_PROVIDER.get(listed.owned_by)
+
+
+def _name_from_id(model: str) -> str:
+    return model_catalog.format_model_id(model.rsplit("/", 1)[-1])
+
+
+def _display_name(listed: GatewayModel) -> str:
+    return listed.name.removesuffix(_ALIAS_NAME_SUFFIX) or _name_from_id(listed.id)
+
+
+def _efforts(listed: GatewayModel) -> tuple[str, ...]:
+    return model_catalog.reasoning_efforts_from_provider(listed.id, listed.reasoning_efforts or ())
+
+
+def _cost(listed: GatewayModel | None) -> model_catalog.ModelCost | None:
+    if listed is None or not listed.input_per_mtok or not listed.output_per_mtok:
+        return None
+    return model_catalog.ModelCost(listed.input_per_mtok, listed.output_per_mtok)
+
+
+def _choices(rows: Iterable[GatewayModel], listing: tuple[GatewayModel, ...]) -> tuple[ModelChoice, ...]:
+    baseline = _cost(next((listed for listed in listing if listed.id == COST_BASELINE_MODEL), None))
+    choices = []
+    for listed in rows:
+        runtime_adapter = _runtime_adapter(listed)
+        if runtime_adapter is None:
+            continue
+        cost = _cost(listed)
+        choices.append(
+            ModelChoice(
+                runtime_adapter=runtime_adapter,
+                model=listed.id,
+                label=_display_name(listed),
+                supported_efforts=_efforts(listed),
+                cost_multiplier=model_catalog.cost_multiplier_label_for_cost(cost, baseline)
+                if cost and baseline
+                else None,
+                context_window=listed.context_window,
+            )
+        )
+    return tuple(choices)
+
+
 def available_model_choices(product: Product) -> tuple[ModelChoice, ...]:
-    """Every model a picker may offer a run on the given gateway product."""
-    return tuple(choice for choice in offered_model_choices() if model_allowed_by_product_pin(product, choice.model))
+    """Every model a run on the given gateway product may use.
 
-
-def runnable_model_choices(product: Product) -> tuple[ModelChoice, ...]:
-    """Every model a run on the given gateway product may call, retired ones included."""
-    return tuple(choice for choice in catalog_model_choices() if model_allowed_by_product_pin(product, choice.model))
+    Empty when the gateway is unreachable — callers must treat that as "no choice to
+    offer" rather than falling back to a hardcoded list, so a gateway outage can't route
+    a run to a model the gateway would reject anyway.
+    """
+    listing = list_gateway_models(product)
+    return _choices(offered_listing(product, listing), listing)
 
 
 def plan_model_choices(product: Product, plan_pin: str) -> tuple[ModelChoice, ...]:
-    """The product's choices, each marked with whether the caller's plan pin admits it."""
     return tuple(
         replace(choice, allowed=model_allowed_by_product_pin(plan_pin, choice.model))
         for choice in available_model_choices(product)
     )
 
 
-@lru_cache(maxsize=1)
-def catalog_model_choices() -> tuple[ModelChoice, ...]:
-    """Every model the catalog serves, without asking the gateway.
-
-    The gateway answers one question the catalog cannot — which models it is serving
-    right now — and a caller that only needs to recognise a model and read what it
-    supports is asking the catalog's questions, not that one. Those callers take this
-    and stay off the network.
-    """
-    return tuple(
-        ModelChoice(
-            runtime_adapter=entry.runtime_adapter,
-            model=entry.id,
-            label=model_catalog.display_name_for_model(entry.id),
-            supported_efforts=entry.reasoning_efforts,
-            cost_multiplier=model_catalog.cost_multiplier_label(entry.id),
-            context_window=entry.context_window,
-        )
-        for entry in model_catalog.MODELS
-    )
+def supported_efforts(runtime_adapter: str, model: str) -> tuple[str, ...]:
+    listed = listed_model(model)
+    if listed is None or _runtime_adapter(listed) != runtime_adapter:
+        return ()
+    return _efforts(listed)
 
 
-@lru_cache(maxsize=1)
+def _undescribed_efforts(runtime_adapter: str, model: str) -> tuple[str, ...]:
+    efforts = model_catalog.reasoning_efforts_from_provider(model, model_catalog.REASONING_EFFORTS)
+    if runtime_adapter == model_catalog.CLAUDE:
+        return efforts
+    return tuple(effort for effort in efforts if effort != model_catalog.ULTRACODE)
+
+
+def takes_reasoning_effort(runtime_adapter: str, model: str, effort: str) -> bool:
+    listed = listed_model(model)
+    # A gateway outage leaves every model unlisted, and refusing efforts then would fail each run that names one.
+    if listed is None:
+        return effort in _undescribed_efforts(runtime_adapter, model)
+    if _runtime_adapter(listed) != runtime_adapter:
+        return False
+    # The gateway omits reasoning for some models that take efforts, and shipped clients send those efforts.
+    if listed.reasoning_efforts is None:
+        return effort in _undescribed_efforts(runtime_adapter, model)
+    return effort in _efforts(listed)
+
+
+def display_name_for_model(model: str) -> str:
+    listed = listed_model(model)
+    return _display_name(listed) if listed else _name_from_id(model)
+
+
+def product_model_choices(product: str, *, offered_only: bool) -> tuple[ModelChoice, ...]:
+    listing = _listing()
+    rows = offered_listing(product, listing) if offered_only else admitted_listing(product, listing)
+    return _choices(rows, listing)
+
+
 def offered_model_choices() -> tuple[ModelChoice, ...]:
-    """The models a picker may offer: every catalog model except the retired ones.
+    return product_model_choices(TASK_RUN_GATEWAY_PRODUCT, offered_only=True)
 
-    A caller that recognises a model a person named, rather than asking them to choose one,
-    wants ``catalog_model_choices`` instead. A retired model still runs and still reads its
-    name and cost from the catalog.
-    """
-    return tuple(choice for choice in catalog_model_choices() if model_catalog.is_offered_model(choice.model))
+
+def models_for_runtime_adapter(runtime_adapter: str) -> tuple[str, ...]:
+    return tuple(listed.id for listed in agent_models(_listing()) if _runtime_adapter(listed) == runtime_adapter)
 
 
 def runtime_adapter_for(model: str | None) -> str | None:
-    """Which runtime drives this model, per the static run-config map.
-
-    The adapter is a property of the model rather than an independent choice, so
-    deriving it is what keeps a `(runtime_adapter, model)` pair from ever disagreeing.
-    `None` for a model this product has no runtime for.
-    """
-    # Deferred because `temporal.process_task.utils` pulls the tasks ORM, mcp_store, and
-    # sandbox config at import time; keeping that off the import path of every catalogue
-    # consumer is the reason, and the App Home tests' `sys.modules` swap depends on it
-    # staying that way.
-    from products.tasks.backend.temporal.process_task.utils import (  # noqa: PLC0415 — see above
-        get_runtime_adapter_for_model,
-    )
-
-    adapter = get_runtime_adapter_for_model(model)
-    return adapter.value if adapter else None
+    listed = listed_model(model)
+    return _runtime_adapter(listed) if listed else None
 
 
 def filter_unsupported_effort(runtime_adapter: str | None, model: str | None, effort: str | None) -> str | None:
@@ -177,11 +253,9 @@ def filter_unsupported_effort(runtime_adapter: str | None, model: str | None, ef
     The single answer to "is this effort legal for this pair" — every stored-preference
     resolver routes through it.
     """
-    # A missing adapter or model supports nothing: an unknown model must not inherit the
-    # adapter's fallback ladder and quietly keep an effort the run would be rejected for.
     if not effort or not runtime_adapter or not model:
         return None
-    return effort if effort in model_catalog.reasoning_efforts_for(runtime_adapter, model) else None
+    return effort if takes_reasoning_effort(runtime_adapter, model, effort) else None
 
 
 def label_for(value: str | None, mapping: dict[str, str]) -> str:
@@ -195,17 +269,22 @@ __all__ = [
     "REASONING_EFFORT_DISPLAY_NAMES",
     "RUNTIME_ADAPTER_DISPLAY_NAMES",
     "TASK_RUN_GATEWAY_PRODUCT",
+    "GatewayModel",
     "ModelChoice",
     "RuntimeGroup",
     "available_model_choices",
-    "catalog_model_choices",
+    "models_for_runtime_adapter",
     "offered_model_choices",
     "plan_model_choices",
-    "runnable_model_choices",
+    "product_model_choices",
     "display_name_for_model",
     "filter_unsupported_effort",
     "find_model_choice",
     "group_by_runtime",
     "label_for",
+    "list_gateway_models",
+    "listed_model",
     "runtime_adapter_for",
+    "supported_efforts",
+    "takes_reasoning_effort",
 ]

@@ -28,6 +28,7 @@ class AgentRunPolicy:
     expects_system_prompt: bool
     thread_link: bool
     default_client_provenance: str | None
+    tool_only: bool
 
 
 def agent_policy_for_origin(origin_product: str | None) -> AgentPolicy:
@@ -47,6 +48,7 @@ def resolve_agent_run_policy(policy: AgentPolicy, run_state: dict[str, Any] | No
         expects_system_prompt=policy.expects_system_prompt,
         thread_link=policy.pr_thread_link,
         default_client_provenance=WEB_CLIENT_PROVENANCE if policy.web_client_by_default else None,
+        tool_only=policy.tool_only,
     )
 
 

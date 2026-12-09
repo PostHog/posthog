@@ -36,7 +36,7 @@ import { CYCLOTRON_QUEUE_ROLES, CyclotronJobInvocation } from '~/cdp/types'
 import { convertToHogFunctionFilterGlobal } from '~/cdp/utils/hog-function-filtering'
 import { KAFKA_EMAIL_STATUS } from '~/common/config/kafka-topics'
 import { closeHub, createHub } from '~/common/utils/db/hub'
-import { PostgresRouter } from '~/common/utils/db/postgres'
+import { PostgresRouter, PostgresUse } from '~/common/utils/db/postgres'
 import { parseJSON } from '~/common/utils/json-parse'
 import { UUIDT } from '~/common/utils/utils'
 import { createCdpConsumerDeps } from '~/tests/helpers/cdp'
@@ -258,10 +258,12 @@ describe('CdpCyclotronWorkerEmail on Cyclotron Postgres', () => {
     async function startWorker(
         limits: InFlightLimits | null,
         sesTransport: SesTransport = sesTransportFor(ses),
-        postgres: PostgresRouter = hub.postgres
+        postgres: PostgresRouter = hub.postgres,
+        deactivatedOrganizationsMode = hub.CDP_DEACTIVATED_ORGANIZATIONS_MODE
     ): Promise<CdpCyclotronWorkerEmail> {
         const config = {
             ...hub,
+            CDP_DEACTIVATED_ORGANIZATIONS_MODE: deactivatedOrganizationsMode,
             CYCLOTRON_NODE_DATABASE_URL: cyclotron.url,
             CDP_CYCLOTRON_BATCH_DELAY_MS: POLL_DELAY_MS,
             CDP_CYCLOTRON_HEARTBEAT_INTERVAL_MS: 50,
@@ -879,6 +881,15 @@ describe('CdpCyclotronWorkerEmail on Cyclotron Postgres', () => {
             status: 'canceled',
             emailStatus: { status: 'failed', reason: 'canceled', sendingDomain: '' },
         })),
+        {
+            send: 'a send with files of a deactivated organization while the room is taken',
+            room: 0,
+            overrides: () => ({}),
+            cancel: false,
+            deactivated: true,
+            status: 'canceled',
+            emailStatus: { status: 'failed', reason: 'canceled', sendingDomain: '' },
+        },
     ] as {
         send: string
         room: number | null
@@ -886,11 +897,12 @@ describe('CdpCyclotronWorkerEmail on Cyclotron Postgres', () => {
         cancel: boolean
         lookupsFail?: boolean
         workflowStatus?: HogFlow['status']
+        deactivated?: boolean
         status: string
         emailStatus: EmailStatus
     }[])(
         'ends $send, instead of deferring it',
-        async ({ room, overrides, cancel, lookupsFail, workflowStatus, status, emailStatus }) => {
+        async ({ room, overrides, cancel, lookupsFail, workflowStatus, deactivated, status, emailStatus }) => {
             if (workflowStatus) {
                 hogFlow = await insertHogFlow(hub.postgres, { ...emailFlow(), status: workflowStatus })
             }
@@ -907,10 +919,19 @@ describe('CdpCyclotronWorkerEmail on Cyclotron Postgres', () => {
                 await manager.cancelJobs({ teamId: team.id, functionId: hogFlow.id, jobIds: [id] })
                 await manager.disconnect()
             }
+            if (deactivated) {
+                await hub.postgres.query(
+                    PostgresUse.COMMON_WRITE,
+                    'UPDATE posthog_organization SET is_active = false WHERE id = $1',
+                    [team.organization_id],
+                    'deactivateOrganization'
+                )
+            }
             await startWorker(
                 room === null ? null : roomFor(room),
                 sesTransportFor(ses),
-                lookupsFail ? postgresThatStopsWaitingOnLocks() : hub.postgres
+                lookupsFail ? postgresThatStopsWaitingOnLocks() : hub.postgres,
+                deactivated ? 'enforce' : undefined
             )
 
             expect(await ended(id)).toBe(status)

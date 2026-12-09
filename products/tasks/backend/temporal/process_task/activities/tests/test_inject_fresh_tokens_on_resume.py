@@ -1,3 +1,4 @@
+import dataclasses
 from collections.abc import Iterator
 
 import pytest
@@ -7,11 +8,12 @@ from asgiref.sync import async_to_sync
 
 from posthog.models import OrganizationMembership, User
 
-from products.tasks.backend.exceptions import ResumeSnapshotCredentialScrubError
+from products.tasks.backend.exceptions import ResumeSnapshotCredentialScrubError, TaskInvalidStateError
 from products.tasks.backend.logic.services.agentsh import GITHUB_ENV_FILE, OAUTH_ENV_FILE
 from products.tasks.backend.logic.services.connection_token import reset_sandbox_jwt_key_cache
 from products.tasks.backend.logic.services.sandbox import ExecutionResult
 from products.tasks.backend.models import SandboxEnvironment
+from products.tasks.backend.state_accessors import TASK_OWNERSHIP_VERSION_STATE_KEY
 from products.tasks.backend.temporal.process_task.activities.get_task_processing_context import TaskProcessingContext
 from products.tasks.backend.temporal.process_task.activities.provision_sandbox import (
     InjectFreshTokensOnResumeInput,
@@ -83,6 +85,33 @@ class TestInjectFreshTokensOnResumeActivity:
             f"chmod 600 {GITHUB_ENV_FILE}",
             f"chmod 600 {OAUTH_ENV_FILE}",
         ]
+
+    @pytest.mark.parametrize(
+        "task_state,run_state",
+        [
+            pytest.param({TASK_OWNERSHIP_VERSION_STATE_KEY: "new-owner"}, None, id="run_from_before_the_handoff"),
+            pytest.param({}, {TASK_OWNERSHIP_VERSION_STATE_KEY: 7}, id="run_with_a_malformed_version"),
+        ],
+    )
+    def test_refuses_a_run_of_another_owner(self, activity_environment, task_context, test_task, task_state, run_state):
+        test_task.state = task_state
+        test_task.save(update_fields=["state", "updated_at"])
+        context = dataclasses.replace(task_context, state=run_state)
+
+        with (
+            patch(
+                "products.tasks.backend.temporal.process_task.activities.provision_sandbox.get_sandbox_class_for_sandbox_id"
+            ) as get_sandbox,
+            pytest.raises(TaskInvalidStateError),
+        ):
+            async_to_sync(activity_environment.run)(
+                inject_fresh_tokens_on_resume,
+                InjectFreshTokensOnResumeInput(
+                    context=context, sandbox_id="sandbox-abc", repository=context.repository
+                ),
+            )
+
+        get_sandbox.assert_not_called()
 
     def test_read_only_run_resumes_on_a_read_only_token(self, activity_environment, test_task, sandbox):
         # A resume re-resolves credentials from scratch, so without this the read-only downscope
@@ -353,8 +382,9 @@ class TestInjectFreshTokensOnResumeActivity:
         assert prepared.environment_variables["GH_TOKEN"] == "ghs_team"
         assert prepared.environment_variables["POSTHOG_PERSONAL_API_KEY"] == "oauth_new"
 
-    def test_build_environment_variables_ignores_other_users_private_sandbox_environment(
-        self, task_context, test_task, test_task_run, sandbox_ai_gateway
+    @pytest.mark.parametrize("case", ["other_users_private_environment", "workflow_picked_shared_environment"])
+    def test_build_environment_variables_ignores_sandbox_environment_secrets_the_run_may_not_use(
+        self, task_context, test_task, test_task_run, settings, sandbox_ai_gateway, case
     ):
         other_user = User.objects.create_user(
             email="victim@example.com",
@@ -369,9 +399,13 @@ class TestInjectFreshTokensOnResumeActivity:
             team=test_task.team,
             created_by=other_user,
             name="Victim's private env",
-            private=True,
+            private=case == "other_users_private_environment",
             environment_variables={"SECRET_KEY": "secret_value"},
         )
+        if case == "workflow_picked_shared_environment":
+            settings.SANDBOX_AI_GATEWAY_PRODUCTS = "workflows"
+            test_task.profile = "workflow"
+            test_task.save(update_fields=["profile"])
         state = {"sandbox_environment_id": str(sandbox_environment.id)}
         test_task_run.state = state
         test_task_run.save(update_fields=["state"])

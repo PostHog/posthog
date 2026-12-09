@@ -155,7 +155,24 @@ On the Django side, `per_request_logging_context_middleware` reads both headers 
 
 The headers are caller-asserted — anyone can spoof them on a request — so backend consumers should treat them as correlation hints, not authoritative identifiers.
 
-This is **attribute-based correlation, not distributed-trace span linkage** — the Worker emits no OTLP itself and forwards no `traceparent`, so the Django-rooted span is not a child of any Worker-side span. Tracing backends can correlate after the fact by querying on the attribute, but won't render a cross-service trace tree until Worker-side OTLP export ships.
+These attributes correlate every request, including the ones that tracing does not sample.
+
+#### Distributed tracing
+
+The Hono runtime exports OpenTelemetry traces when `OTEL_EXPORTER_OTLP_ENDPOINT` is set (`src/hono/tracing.ts`). `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` takes precedence when both are set.
+Without that variable, or with `OTEL_SDK_DISABLED=true`, it creates no spans and sends no trace headers.
+
+- `tracingMiddleware` starts one `SERVER` span for each request and continues the trace of a caller that sends `traceparent`. It reads no other trace header, so `tracestate` and `baggage` from the public internet are neither parsed nor sent to the API. Health and metrics routes get no span.
+- Outbound `fetch` calls made inside a request get a `CLIENT` span and carry `traceparent`, so the Django span for an API call is a child of the request span. Only calls to the PostHog API get the span and the header. Calls to any other origin, such as a release download, get neither.
+- Spans carry no path, query string, user agent, exception event or error message, because these can hold tokens, customer-defined names or caller-supplied text. A redacting span processor exports only a fixed list of attributes: the method, route, status code, server address and port, and for a `CLIENT` span the origin of its URL.
+- The request span ends when the handler returns the response. A body that streams after that point is not covered.
+- `OTEL_TRACES_SAMPLER_ARG` sets the share of requests that are traced, from `0` to `1`. The default is `0`. The ratio decides for every request. A caller's sampled flag and trace id neither raise nor suppress that share, because any client can choose them.
+- A request the Hono runtime samples sends `traceparent` to the PostHog API, and the API exports its span as a child. A request the runtime does not sample sends no `traceparent`, so the API keeps its own sampling decision for that call. The sample ratio here therefore never lowers the number of API spans for MCP traffic.
+- `OTEL_SERVICE_NAME` sets the service name on the spans. The default is `posthog-mcp`.
+
+The Cloudflare Worker emits no spans and passes request headers through, so a caller's `traceparent` reaches the Hono runtime unchanged.
+The server is one esbuild bundle, so instrumentations that patch modules when they load do not work here.
+Add spans through the OpenTelemetry API, or through an instrumentation that reads diagnostics channels, as the undici one does.
 
 ## OAuth Flow
 

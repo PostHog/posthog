@@ -60,15 +60,15 @@ jobs:
         steps:
             # Depth 1: the change set and the merge base come from the GitHub API
             # below, not from local history.
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
-            - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+            - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
               with:
                   node-version-file: .nvmrc
                   token: ${{ github.token }}
 
             # The target script runs .github/scripts/hoglint_run.py under `uv run
-            # --no-project` for `hoglint watched --map`: a changed product's importers,
+            # --no-project` for `hoglint watched`: a changed product's importers,
             # whether it is isolated and its watched files. The script pins Hoglint and
             # Django, so no Python project sync is needed. A missing uv widens those
             # products to every backend lane rather than failing the job.
@@ -151,6 +151,7 @@ jobs:
               env:
                   RESOLVED: ${{ steps.changes.outputs.resolved }}
                   LANE_TELEMETRY_FILE: ${{ runner.temp }}/lane-telemetry.json
+                  LANE_CLAIMS_FILE: ${{ runner.temp }}/lane-claims.json
                   # Empty when the determinator was skipped or failed, which the
                   # script reads as every crate. Its own rebuild-all verdict
                   # needs no special case: it fills `crates` with the whole
@@ -192,6 +193,23 @@ jobs:
                       properties="$(node .github/scripts/trunk-lane-telemetry.js < "$RUNNER_TEMP/changed-files.txt")"
                   fi
                   printf 'properties=%s\n' "$properties" >> "$GITHUB_OUTPUT"
+
+            # Every target the PR claimed and the files behind each claim. The event keeps
+            # only 20 targets, so lane contention and a narrower rule are measured from these
+            # files. PR-controlled code writes them, so a reader treats them as data only.
+            - name: Upload lane claims
+              if: ${{ !cancelled() }}
+              continue-on-error: true
+              uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+              with:
+                  name: lane-claims
+                  path: ${{ runner.temp }}/lane-claims.json
+                  # A re-run uploads under the same name. Without this the upload fails with 409,
+                  # and the artifact keeps the first attempt's claims.
+                  overwrite: true
+                  # Unrebased PRs and runs that never reached the script write no file.
+                  if-no-files-found: ignore
+                  retention-days: 90
 
     upload:
         name: Upload impacted targets to Trunk
@@ -406,7 +424,7 @@ jobs:
             contents: read
             pull-requests: write
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   # Run only trusted base-branch code with the token that can edit PR comments.
                   ref: ${{ github.event.pull_request.base.sha }}
@@ -416,7 +434,7 @@ jobs:
                       .nvmrc
                   sparse-checkout-cone-mode: false
 
-            - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+            - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
               with:
                   node-version-file: .nvmrc
                   token: ${{ github.token }}

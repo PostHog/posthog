@@ -7,6 +7,7 @@ import {
     IconFolder,
     IconFolderPlus,
     IconList,
+    IconPencil,
     IconPerson,
     IconPlus,
     IconSearch,
@@ -30,6 +31,7 @@ import {
 } from '@posthog/quill'
 
 import { NotFound } from 'lib/components/NotFound'
+import { QuillDataTableSkeleton } from 'lib/components/QuillDataTableSkeleton/QuillDataTableSkeleton'
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
 import { cn } from 'lib/utils/css-classes'
@@ -43,16 +45,18 @@ import { FileSystemEntry } from '~/queries/schema/schema-general'
 
 import { todayAnalyticsLogic } from 'products/today/frontend/analytics/todayAnalyticsLogic'
 import { TodayAnalyticsNewFolderDialog } from 'products/today/frontend/analytics/TodayAnalyticsNewFolderDialog'
+import { TodayAnalyticsRenameFolderDialog } from 'products/today/frontend/analytics/TodayAnalyticsRenameFolderDialog'
 
+import { AnalyticsBulkTagsDialog } from './AnalyticsBulkTagsDialog'
 import { AnalyticsCreateModals } from './AnalyticsCreateModals'
 import { AnalyticsDeleteDialog } from './AnalyticsDeleteDialog'
 import { analyticsOrderByOfColumn, parseAnalyticsOrderBy } from './analyticsFeed'
 import { AnalyticsFolderBreadcrumbs } from './AnalyticsFolderBreadcrumbs'
-import { AnalyticsListRow, analyticsListColumns } from './AnalyticsListColumns'
+import { AnalyticsListRow, analyticsListColumns, analyticsListRowId } from './AnalyticsListColumns'
 import { AnalyticsListFilters } from './AnalyticsListFilters'
 import { analyticsListLogic, analyticsListUrlParams } from './analyticsListLogic'
-import { AnalyticsListSkeleton } from './AnalyticsListSkeleton'
 import { AnalyticsPinMenuItem } from './AnalyticsPinMenuItem'
+import { analyticsSelectionLogic } from './analyticsSelectionLogic'
 import { AnalyticsSpaceGlyph } from './AnalyticsSpaceGlyph'
 import { AnalyticsTagsDialog } from './AnalyticsTagsDialog'
 import { ANALYTICS_DRAG_SCOPE, ANALYTICS_TYPE_INFO, USERS_FOLDER, analyticsSpaceOfPath } from './analyticsUtils'
@@ -61,6 +65,11 @@ import { ShareToSpaceDialog } from './ShareToSpaceDialog'
 
 const SCROLL_PREFETCH_MARGIN = '1200px 0px'
 const EMPTY_COLLECTION: ReactNode = <Text size="sm">Nothing in this collection.</Text>
+// Only items can be picked. A folder is not a thing the bulk bar can act on.
+const rowSelectionDisabledReason = (row: AnalyticsListRow): string | null =>
+    row.kind === 'item' ? null : 'Folders can’t be selected'
+const rowSelectionLabel = (row: AnalyticsListRow): string =>
+    `Select ${row.kind === 'item' ? row.item.name : row.folder.name}`
 
 export const scene: SceneExport = {
     component: AnalyticsList,
@@ -92,7 +101,10 @@ function AnalyticsListContent(): JSX.Element {
         feedQuery,
     } = useValues(analyticsListLogic)
     const { clearFilters, loadList, loadMore, setFilters } = useActions(analyticsListLogic)
-    const { setNewFolderDialogOpen } = useActions(todayAnalyticsLogic)
+    const { rowSelection } = useValues(analyticsSelectionLogic)
+    const { setRowSelection } = useActions(analyticsSelectionLogic)
+    const { renamingFolder } = useValues(todayAnalyticsLogic)
+    const { setNewFolderDialogOpen, openRenameFolder, renameFolder } = useActions(todayAnalyticsLogic)
     const { deleteItem } = useActions(projectTreeDataLogic)
     const [tableViewport, setTableViewport] = useState<HTMLDivElement | null>(null)
     const { ref: tableEndRef, inView: tableEndInView } = useInView({
@@ -124,6 +136,7 @@ function AnalyticsListContent(): JSX.Element {
     // Only the collection itself is deleted from Manage; a folder inside it is deleted from its row.
     const topLevelSpace = mode === 'folder' && filters.folder ? analyticsSpaceOfPath(filters.folder) : null
     const isSpaceRoot = !!topLevelSpace && topLevelSpace !== USERS_FOLDER && folderBreadcrumbs.length === 1
+    const canRename = !!topLevelSpace && topLevelSpace !== USERS_FOLDER
 
     useEffect(() => {
         if (nearEnd && hasMore) {
@@ -163,7 +176,7 @@ function AnalyticsListContent(): JSX.Element {
         if (listState === 'loading') {
             return (
                 <Card size="sm" flush className="pt-0">
-                    <AnalyticsListSkeleton columns={columns} />
+                    <QuillDataTableSkeleton columns={columns} label="Loading analytics" />
                 </Card>
             )
         }
@@ -232,7 +245,7 @@ function AnalyticsListContent(): JSX.Element {
         }
         return (
             <div
-                className={cn('flex min-h-0 flex-col transition-opacity', feedStale && 'opacity-60')}
+                className={cn('flex min-h-0 flex-col gap-3 transition-opacity', feedStale && 'opacity-60')}
                 aria-busy={feedStale || hasMore}
             >
                 {rows.length > 0 && (
@@ -255,6 +268,12 @@ function AnalyticsListContent(): JSX.Element {
                                     setFilters({ orderBy })
                                 }
                             }}
+                            selectable
+                            rowSelection={rowSelection}
+                            onRowSelectionChange={setRowSelection}
+                            rowSelectionDisabledReason={rowSelectionDisabledReason}
+                            rowSelectionLabel={rowSelectionLabel}
+                            getRowId={analyticsListRowId}
                             className="flex min-h-0 flex-col [--quill-table-sticky-bg:var(--card)]"
                             empty={EMPTY_COLLECTION}
                             rowClassName={rowHoverGroup}
@@ -268,7 +287,17 @@ function AnalyticsListContent(): JSX.Element {
     return (
         <SceneContent className="min-h-0 flex-1 pb-4">
             <SceneTitleSection
-                name={spaceName ?? (scope === 'mine' ? 'My work' : 'View all')}
+                name={
+                    renamingFolder && renamingFolder.path === filters.folder
+                        ? renamingFolder.name
+                        : (spaceName ?? (scope === 'mine' ? 'My work' : 'View all'))
+                }
+                canEdit={canRename && !renamingFolder}
+                onNameChange={
+                    canRename && !renamingFolder ? (name) => renameFolder(filters.folder!, name, 'title') : undefined
+                }
+                renameDebounceMs={0}
+                saveOnBlur
                 description={
                     mode === 'folder'
                         ? null
@@ -317,6 +346,13 @@ function AnalyticsListContent(): JSX.Element {
                                         dataAttr="analytics-space-pin-manage"
                                     />
                                     <DropdownMenuItem
+                                        onClick={() => openRenameFolder(filters.folder!)}
+                                        data-attr="analytics-space-rename"
+                                    >
+                                        <IconPencil />
+                                        Rename collection…
+                                    </DropdownMenuItem>
+                                    <DropdownMenuItem
                                         variant="destructive"
                                         onClick={() =>
                                             deleteItem(
@@ -342,6 +378,7 @@ function AnalyticsListContent(): JSX.Element {
                 {listState === 'ready' && failedTypes.length > 0 && (
                     <div className="flex flex-wrap items-center gap-2" role="alert">
                         <Text size="sm" variant="destructive">
+                            {/* oxlint-disable-next-line react-doctor/js-hoist-intl */}
                             {`${new Intl.ListFormat('en', { type: 'conjunction' }).format(
                                 failedTypes.map((type) => ANALYTICS_TYPE_INFO[type].pluralLabel)
                             )} didn’t load, so this list may be incomplete.`}
@@ -361,9 +398,11 @@ function AnalyticsListContent(): JSX.Element {
             </div>
             <AnalyticsCreateModals />
             <ShareToSpaceDialog />
+            <AnalyticsBulkTagsDialog />
             <AnalyticsTagsDialog />
             <AnalyticsDeleteDialog />
             <TodayAnalyticsNewFolderDialog />
+            <TodayAnalyticsRenameFolderDialog />
         </SceneContent>
     )
 }

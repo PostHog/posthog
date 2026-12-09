@@ -1,10 +1,11 @@
 import { useActions, useValues } from 'kea'
 
+import { AnalyticsBulkBar } from './AnalyticsBulkBar'
 import { AnalyticsFilterMenu } from './AnalyticsFilterMenu'
 import { analyticsListLogic } from './analyticsListLogic'
 import { AnalyticsSearchInput } from './AnalyticsSearchInput'
 
-/** Search, and beside it the one menu of the list's controls. */
+/** Search, the one menu of the list's controls, and the actions for whatever rows are picked. */
 export function AnalyticsListFilters(): JSX.Element {
     const { searchInput } = useValues(analyticsListLogic)
     const { setSearchInput } = useActions(analyticsListLogic)
@@ -19,6 +20,7 @@ export function AnalyticsListFilters(): JSX.Element {
                 dataAttr="analytics-list-search"
             />
             <AnalyticsFilterMenu />
+            <AnalyticsBulkBar />
         </div>
     )
 }

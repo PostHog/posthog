@@ -30,14 +30,14 @@ jobs:
             - name: Get app token
               id: app-token
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/create-github-app-token@v3.1.1
+              uses: actions/create-github-app-token@v3.4.0
               with:
                   client-id: ${{ secrets.GH_APP_POSTHOG_ASSIGN_REVIEWERS_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_ASSIGN_REVIEWERS_PRIVATE_KEY }}
 
             - name: Checkout master branch
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/checkout@v6.0.2
+              uses: actions/checkout@v6.1.0
               with:
                   token: ${{ steps.app-token.outputs.token }}
                   # this value MUST be set to `master` to avoid executing untrusted code.
@@ -46,7 +46,7 @@ jobs:
 
             - name: Setup Node.js
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/setup-node@v6.2.0
+              uses: actions/setup-node@v6.5.0
               with:
                   node-version-file: .nvmrc
                   # Resolve the node-versions manifest on the app token, not the shared per-repo GITHUB_TOKEN bucket
@@ -58,7 +58,7 @@ jobs:
             # project sync in this node-first workflow.
             - name: Setup Python
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/setup-python@v6.2.0
+              uses: actions/setup-python@v6.3.0
               with:
                   python-version: '3.14'
                   # Same reasoning as the node manifest lookup above

@@ -2,7 +2,7 @@
 
 Drains ``KAFKA_WAREHOUSE_PERSON_PROPERTY_UPDATES`` and sends each as a ``$set`` or ``$unset`` through
 capture-internal, at a global rate (a constance setting ops can retune live). The rate is enforced
-by the shared, Redis-backed outbound egress limiter, so the budget holds across every replica at
+by a shared, Redis-backed rate budget (``posthog/rate_budgets/``), so the budget holds across every replica at
 once — the consumer can run many pods without multiplying the send rate. Kafka lag is the
 backpressure: when the budget is spent the send blocks (the message stays on the topic) until a
 slot frees. Offsets commit only after a successful send; permanently-rejected (poison) messages go
@@ -25,8 +25,6 @@ from django.db import close_old_connections
 import structlog
 from prometheus_client import Counter
 
-from posthog.egress.limiter.outbound import OutboundRateLimiter
-from posthog.egress.limiter.policies import RatePolicy, register_policy
 from posthog.kafka_client import helper
 from posthog.kafka_client.client import _KafkaSecurityProtocol
 from posthog.kafka_client.routing import get_producer, get_profile_settings
@@ -36,6 +34,8 @@ from posthog.kafka_client.topics import (
 )
 from posthog.models.instance_setting import get_instance_setting
 from posthog.models.team import Team
+from posthog.rate_budgets.limiter import RateBudgetLimiter
+from posthog.rate_budgets.policies import BudgetPolicy, register_policy
 from posthog.settings import CONSTANCE_CONFIG
 
 logger = structlog.get_logger(__name__)
@@ -69,6 +69,11 @@ DLQ_FAILED_TOTAL = Counter(
 RETRY_TOTAL = Counter("warehouse_person_property_retry_total", "person-property update messages left for redelivery")
 THROTTLED_TOTAL = Counter(
     "warehouse_person_property_throttled_total", "person-property sends that had to wait on the rate limiter"
+)
+ADMISSION_ATTEMPTS_TOTAL = Counter(
+    "warehouse_person_property_admission_attempts_total",
+    "person-property rate budget checks, one per poll, by whether the budget admitted the send",
+    labelnames=["granted"],
 )
 
 # Fall back to the configured default (and never below this floor) when the live rate setting is
@@ -112,11 +117,10 @@ def _current_rate() -> float:
     return max(_MIN_RATE_PER_SEC, rate)
 
 
-def _rate_policy(_key: str) -> RatePolicy:
+def _rate_policy(_key: str) -> BudgetPolicy:
     """Resolve the live global budget. Registered as a provider so a constance change to the rate
     takes effect without a restart (read on each acquire, not frozen at import)."""
-    # Flat: this consumer is the budget's only caller, so no higher lane needs reserved headroom.
-    return RatePolicy(limits=((max(1, int(_current_rate())), 1.0),), in_memory_divider=_IN_MEMORY_DIVIDER, reserve={})
+    return BudgetPolicy(limits=((max(1, int(_current_rate())), 1.0),), in_memory_divider=_IN_MEMORY_DIVIDER)
 
 
 register_policy(_RATE_DOMAIN, _rate_policy)
@@ -271,8 +275,8 @@ class PersonPropertyUpdateConsumer:
         # The distributed limiter's non-blocking check: True if this send fits the shared budget.
         # Built per process (lazy Redis backend), reused for every message.
         if grant_fn is None:
-            limiter = OutboundRateLimiter()
-            grant_fn = lambda: limiter.consume_sync(_RATE_KEY, source=EVENT_SOURCE)  # noqa: E731
+            limiter = RateBudgetLimiter()
+            grant_fn = lambda: limiter.consume_sync(_RATE_KEY)  # noqa: E731
         self._grant = grant_fn
         self._dlq_producer = dlq_producer
         self._sleep = sleep
@@ -336,6 +340,7 @@ class PersonPropertyUpdateConsumer:
                 self._health_reporter()
                 self._sleep(_RETRY_BACKOFF_SECONDS)
                 continue
+            ADMISSION_ATTEMPTS_TOTAL.labels(granted=str(granted).lower()).inc()
             if granted:
                 return True
             if not throttled:

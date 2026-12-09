@@ -1,11 +1,13 @@
 import { useActions, useValues } from 'kea'
 import { Form } from 'kea-forms'
-import { useMemo } from 'react'
+import { Suspense, useMemo } from 'react'
 
 import { IconCheckCircle, IconLock, IconPlus, IconWarning } from '@posthog/icons'
+import { PostHogErrorBoundary } from '@posthog/react'
 
 import { OAuthScopeList } from 'lib/components/ScopeAccessRow/OAuthScopeList'
 import { upgradeModalLogic } from 'lib/components/UpgradeModal/upgradeModalLogic'
+import { useOnMountEffect } from 'lib/hooks/useOnMountEffect'
 import { LemonBanner } from 'lib/lemon-ui/LemonBanner'
 import { LemonButton } from 'lib/lemon-ui/LemonButton'
 import { LemonCollapse } from 'lib/lemon-ui/LemonCollapse'
@@ -28,6 +30,7 @@ import { OAuthAuthorizeEmaIssuer } from './OAuthAuthorizeEmaIssuer'
 import { OAuthAuthorizeLayout } from './OAuthAuthorizeLayout'
 import { oauthAuthorizeLogic } from './oauthAuthorizeLogic'
 import { OAuthAuthorizeReauthentication } from './OAuthAuthorizeReauthentication'
+import { LazyOAuthConnectSetupStep } from './setupStep/LazyOAuthConnectSetupStep'
 
 export const OAuthAuthorizeError = ({
     title,
@@ -85,6 +88,22 @@ export const OAuthAuthorizeRedirecting = ({
     )
 }
 
+function SetupStepLoadFailed({ appName }: { appName: string }): JSX.Element {
+    const { leaveSetupStep } = useActions(oauthAuthorizeLogic)
+
+    useOnMountEffect(() => {
+        leaveSetupStep('skip')
+    })
+
+    return (
+        <OAuthAuthorizeError
+            title="The setup options didn't load"
+            description={`Continuing to ${appName}.`}
+            action={<Spinner />}
+        />
+    )
+}
+
 export const OAuthAuthorize = (): JSX.Element => {
     const {
         scopeGroups,
@@ -112,6 +131,7 @@ export const OAuthAuthorize = (): JSX.Element => {
         selectedOrganization,
         emaIssuerConsent,
         reauthenticationRequired,
+        setupStepVisible,
         user,
     } = useValues(oauthAuthorizeLogic)
     const {
@@ -222,6 +242,26 @@ export const OAuthAuthorize = (): JSX.Element => {
         return (
             <OAuthAuthorizeLayout>
                 <OAuthAuthorizeRedirecting appName={appName} redirectUrl={redirectUrl} />
+            </OAuthAuthorizeLayout>
+        )
+    }
+
+    if (setupStepVisible) {
+        return (
+            <OAuthAuthorizeLayout>
+                {/* Not ChunkLoadErrorBoundary: its page reload would drop the person back on the consent form,
+                    and a chunk that keeps failing would then never let them finish connecting. */}
+                <PostHogErrorBoundary fallback={<SetupStepLoadFailed appName={appName} />}>
+                    <Suspense
+                        fallback={
+                            <div className="flex items-center justify-center py-12">
+                                <Spinner />
+                            </div>
+                        }
+                    >
+                        <LazyOAuthConnectSetupStep.Component />
+                    </Suspense>
+                </PostHogErrorBoundary>
             </OAuthAuthorizeLayout>
         )
     }

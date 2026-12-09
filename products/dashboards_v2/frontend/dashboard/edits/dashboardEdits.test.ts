@@ -114,6 +114,23 @@ describe('dashboardEdits', () => {
         expect(findTile(board, 'below')?.panel).not.toHaveProperty('parts')
     })
 
+    it('sets the color theme and drops the key when it goes back to the default', () => {
+        const themed = applyEdit(dashboard([]), { edit: 'setColorTheme', themeId: 'ocean' }, sizeOf)
+        const cleared = applyEdit(themed, { edit: 'setColorTheme', themeId: null }, sizeOf)
+
+        expect(themed.colorTheme).toBe('ocean')
+        expect(cleared).not.toHaveProperty('colorTheme')
+    })
+
+    it('merges annotation settings and drops the key once the last one is cleared', () => {
+        const styled = applyEdit(dashboard([]), { edit: 'setAnnotations', annotations: { style: 'lines' } }, sizeOf)
+        const scoped = applyEdit(styled, { edit: 'setAnnotations', annotations: { scope: 'project' } }, sizeOf)
+        const cleared = applyEdit(scoped, { edit: 'setAnnotations', annotations: { style: null, scope: null } }, sizeOf)
+
+        expect(scoped.annotations).toEqual({ style: 'lines', scope: 'project' })
+        expect(cleared).not.toHaveProperty('annotations')
+    })
+
     it('previews a section moved into a narrower grid with the height and children it is saved with', () => {
         const board = dashboard([
             section('wide', 0, 0, 24, [text('left', 0, 0, 12, 8), text('right', 12, 0, 12, 8)]),

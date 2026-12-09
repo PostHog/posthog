@@ -26,7 +26,7 @@ export const clustersEmptyState: SceneProductEmptyState = {
         text: {
             'needs-setup': {
                 headline: 'Find the patterns in how people use your AI',
-                lead: 'Group similar traces, generations, and evaluations to see what people ask for and where things go wrong.',
+                lead: 'Group similar traces and generations to see what people ask for and where things go wrong.',
             },
         },
         WaitingForData: ClustersWaitingForData,

@@ -22,6 +22,7 @@ from posthog.slack.formatting import escape_slack_mrkdwn
 
 from products.slack_app.backend.analytics import capture_slack_event
 from products.slack_app.backend.logic.daily_focus import (
+    claim_daily_focus_rerun,
     daily_focus_footer_block,
     mark_daily_focus_sending,
     person_zone,
@@ -140,6 +141,27 @@ def find_and_send_daily_focus(
     reschedule_daily_focus(integration, slack_user_id, zone)
     # The agent runs in its own workflow, because it takes minutes and this activity has two.
     start_daily_focus_agent(integration, slack_user_id, since=since, run_at=run_at)
+    return AGENT_STARTED
+
+
+def rerun_daily_focus(integration: WorkspaceIntegration, slack_user_id: str) -> str:
+    """Starts the agent for a daily work focus now, outside the schedule, with the checks of a scheduled run. The new
+    run supersedes a scheduled run that has not sent yet."""
+    from products.slack_app.backend.logic.onboarding.daily_focus_agent import (  # noqa: PLC0415
+        agent_owner_id,
+        start_daily_focus_agent,
+    )
+
+    if agent_owner_id(integration, slack_user_id) is None:
+        return "agent_unavailable"
+    if SlackIntegration(integration).missing_scopes(frozenset({"im:history"})):
+        return "missing_bot_scope"
+    if blocked := blocked_reason(integration, slack_user_id):
+        return blocked
+    claimed = claim_daily_focus_rerun(integration, slack_user_id, person_zone(integration, slack_user_id))
+    if claimed is None:
+        return "turned_off"
+    start_daily_focus_agent(integration, slack_user_id, since=claimed.since, run_at=claimed.run_at)
     return AGENT_STARTED
 
 

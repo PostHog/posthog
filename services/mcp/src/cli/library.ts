@@ -16,7 +16,7 @@ import {
 import { TOOL_MAP } from '@/tools'
 import { createExecTool, formatInputValidationError, repairArgumentNesting } from '@/tools/exec'
 import { GENERATED_TOOL_MAP } from '@/tools/generated'
-import { getToolDefinition, type ToolDefinition } from '@/tools/toolDefinitions'
+import { getRequiredFeatureFlags, getToolDefinition, type ToolDefinition } from '@/tools/toolDefinitions'
 import type { Context, Tool, ZodObjectAny } from '@/tools/types'
 
 import { catalogTool } from './catalog/executor'
@@ -210,10 +210,14 @@ function catalogFrom(catalog: unknown): { status: ApiCatalogStatus; tools: Catal
     }
 }
 
-export function createApiToolLibrary(options: ApiToolLibraryOptions = {}): ApiToolLibrary {
+export async function createApiToolLibrary(options: ApiToolLibraryOptions = {}): Promise<ApiToolLibrary> {
     const { status, tools: catalog } = catalogFrom(options.catalog)
     const definitionOf = (name: string): ToolDefinition => catalog?.definitions[name] ?? getToolDefinition(name)
-    const tools = getCliTools({ aiConsentGiven: true, ...(catalog ? { catalog } : {}) })
+    const tools = getCliTools({
+        aiConsentGiven: true,
+        featureFlags: await options.featureFlags?.(getRequiredFeatureFlags(catalog?.definitions)),
+        ...(catalog ? { catalog } : {}),
+    })
     const toolsWithoutAiConsent = tools.filter((tool) => definitionOf(tool.name).requires_ai_consent !== true)
     const byName = new Map(tools.map((tool) => [tool.name, tool]))
     const exec = staticExec(tools)

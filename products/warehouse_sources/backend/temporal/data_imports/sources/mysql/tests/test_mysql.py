@@ -38,6 +38,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.generated_
 from products.warehouse_sources.backend.temporal.data_imports.sources.mysql.mysql import (
     _MAX_CONNECT_ATTEMPTS,
     _MYSQL_SAFE_CONVERSIONS,
+    _PROXY_BACKEND_CONNECTION_REFUSED_ERROR,
     _SSH_HANDSHAKE_EOF_ERROR,
     CONNECT_TIMEOUT_SECONDS,
     HANDSHAKE_READ_TIMEOUT_SECONDS,
@@ -78,6 +79,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.mysql.mysq
     _TLSRequiredConnection,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.mysql.source import (
+    _CONNECTION_CLOSED_DURING_CONNECT_ERROR,
     _INVALID_CREDENTIALS_ERROR,
     _SSH_FORWARD_FAILED_ERROR,
     _SSH_FORWARD_FAILED_MESSAGE,
@@ -1389,6 +1391,15 @@ class TestIsTransientConnectDrop:
             )
         )
 
+    def test_does_not_match_proxy_backend_connection_refused(self):
+        # A proxy (e.g. ProxySQL) relays its own ECONNREFUSED reaching its backend as a genuine
+        # 2013 error packet. It's a deterministic config error (the backend is down or
+        # misconfigured), not a self-healing mid-handshake drop, so retrying it in-process just
+        # delays the friendly non-retryable message.
+        assert not _is_transient_connect_drop(
+            pymysql.err.OperationalError(2013, _PROXY_BACKEND_CONNECTION_REFUSED_ERROR)
+        )
+
     @pytest.mark.parametrize(
         "message",
         [
@@ -2171,15 +2182,20 @@ class TestIsTransientNoAvailableTidbInstances:
 
 
 class TestIsTransientMetadataQueryReset:
-    def test_matches_connection_reset_mid_query(self):
-        # A peer reset landing on an already-open connection while a metadata query (e.g.
-        # `get_table_metadata`'s information_schema lookup) was in flight — an overloaded
-        # server or a proxy/load-balancer cycling its backend, not a bad query plan.
-        assert _is_transient_metadata_query_reset(
-            pymysql.err.OperationalError(
-                2013, "Lost connection to MySQL server during query ([Errno 104] Connection reset by peer)"
-            )
-        )
+    @pytest.mark.parametrize(
+        "message",
+        [
+            # A peer reset landing on an already-open connection while a metadata query (e.g.
+            # `get_table_metadata`'s information_schema lookup) was in flight — an overloaded
+            # server or a proxy/load-balancer cycling its backend, not a bad query plan.
+            "Lost connection to MySQL server during query ([Errno 104] Connection reset by peer)",
+            # A proxy whose backend timed out relays that handshake failure.
+            "Lost connection to server at 'handshake: reading initial communication packet', system error: 110",
+        ],
+        ids=["connection_reset", "proxy_backend_handshake_timeout"],
+    )
+    def test_matches_transient_mid_query_drop(self, message):
+        assert _is_transient_metadata_query_reset(pymysql.err.OperationalError(2013, message))
 
     @pytest.mark.parametrize(
         "code,message",
@@ -2188,6 +2204,8 @@ class TestIsTransientMetadataQueryReset:
             # symptom `_is_bad_plan_error` handles instead — must not be absorbed here.
             (2013, "Lost connection to MySQL server during query"),
             (1045, "Access denied for user"),
+            # A proxy whose backend refused the connection is non-retryable, so no in-process retry.
+            (2013, _PROXY_BACKEND_CONNECTION_REFUSED_ERROR),
         ],
     )
     def test_does_not_match_other_errors(self, code, message):
@@ -2238,12 +2256,17 @@ class TestRetryOnTransientTabletUnavailable:
 
         assert operation.call_count == 2
 
-    def test_retries_metadata_query_connection_reset_then_succeeds(self, mocker):
+    @pytest.mark.parametrize(
+        "message",
+        [
+            "Lost connection to MySQL server during query ([Errno 104] Connection reset by peer)",
+            "Lost connection to server at 'handshake: reading initial communication packet', system error: 110",
+        ],
+        ids=["connection_reset", "proxy_backend_handshake_timeout"],
+    )
+    def test_retries_metadata_query_connection_drop_then_succeeds(self, mocker, message):
         mocker.patch("products.warehouse_sources.backend.temporal.data_imports.sources.mysql.mysql.time.sleep")
-        reset = pymysql.err.OperationalError(
-            2013, "Lost connection to MySQL server during query ([Errno 104] Connection reset by peer)"
-        )
-        operation = MagicMock(side_effect=[reset, "ok"])
+        operation = MagicMock(side_effect=[pymysql.err.OperationalError(2013, message), "ok"])
 
         assert _retry_on_transient_tablet_unavailable(operation, MagicMock()) == "ok"
 
@@ -2484,6 +2507,19 @@ class TestMySQLSourceNonRetryableErrors:
         assert friendly is not None, f"Connect failure should surface a friendly message: {error_msg}"
         assert "SSH tunnel" in friendly
         assert "example.com" not in friendly
+
+    def test_proxy_backend_connection_refused_is_non_retryable(self, source):
+        # A proxy (e.g. ProxySQL) can relay its own ECONNREFUSED reaching its backend as a 2013
+        # error, distinct from the 2003 "Can't connect" shape the cases above match — without its
+        # own entry this surfaces as uncaught error-tracking noise instead of stopping the sync.
+        error_msg = f'(2013, "{_PROXY_BACKEND_CONNECTION_REFUSED_ERROR}")'
+        non_retryable = source.get_non_retryable_errors()
+        friendly = next(
+            (message for pattern, message in non_retryable.items() if pattern in error_msg),
+            None,
+        )
+        assert friendly is not None, f"Proxy-relayed connection-refused error should be non-retryable: {error_msg}"
+        assert "connection refused" in friendly.lower()
 
     def test_tidb_cloud_access_denied_surfaces_actionable_message(self, source):
         # TiDB Cloud's ER_ACCESS_DENIED_ERROR wording doesn't contain the standard MySQL
@@ -2933,6 +2969,9 @@ class TestMySQLSourceNonRetryableErrors:
             # A genuine transient connection drop (no SSL signature) must stay retryable.
             "OperationalError: (2013, 'Lost connection to MySQL server during query')",
             "Lost connection to MySQL server during query",
+            # A proxy relays its own failed backend handshake (ETIMEDOUT) as a 2013.
+            "OperationalError: (2013, \"Lost connection to server at 'handshake: reading initial "
+            "communication packet', system error: 110\")",
         ],
     )
     def test_transient_lost_connection_stays_retryable(self, source, error_msg):
@@ -2945,6 +2984,9 @@ class TestMySQLSourceNonRetryableErrors:
         [
             "OperationalError: (2013, 'Lost connection to MySQL server during query')",
             "Lost connection to MySQL server during query",
+            # A proxy relays its own failed backend handshake (ETIMEDOUT) as a 2013.
+            "OperationalError: (2013, \"Lost connection to server at 'handshake: reading initial "
+            "communication packet', system error: 110\")",
         ],
     )
     def test_transient_lost_connection_is_classified_retryable(self, source, error_msg):
@@ -3157,6 +3199,20 @@ class TestMySQLSourceValidateCredentials:
             (
                 pymysql.err.OperationalError(1045, "Access denied for user 'u'@'1.2.3.4' (using password: YES)"),
                 _INVALID_CREDENTIALS_ERROR,
+            ),
+            # Transient connect failures that outlast the in-process connect retry. None of them
+            # match a non-retryable pattern, because a sync retries them.
+            (
+                pymysql.err.OperationalError(2013, "Lost connection to MySQL server during query"),
+                _CONNECTION_CLOSED_DURING_CONNECT_ERROR,
+            ),
+            (
+                pymysql.err.InternalError("Packet sequence number wrong - got 1 expected 2"),
+                _CONNECTION_CLOSED_DURING_CONNECT_ERROR,
+            ),
+            (
+                pymysql.err.OperationalError(1040, "Too many connections"),
+                "Could not connect to MySQL. Please check all connection details are valid.",
             ),
         ],
     )

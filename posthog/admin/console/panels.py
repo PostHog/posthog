@@ -100,10 +100,12 @@ class Gate:
     from_owner: bool = False
 
     @staticmethod
-    def group(name: str) -> "Gate":
+    def group(name: str, *other_names: str) -> "Gate":
+        names = (name, *other_names)
+        name = " or ".join(names)
         return Gate(
             label=f"members of the {name} group",
-            check=lambda request: request.user.groups.filter(name=name).exists(),
+            check=lambda request: request.user.groups.filter(name__in=names).exists(),
         )
 
     @staticmethod

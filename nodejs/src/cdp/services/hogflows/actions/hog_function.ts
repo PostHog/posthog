@@ -37,7 +37,7 @@ import { loadMissingPersonProperties, personPropertiesInTemplates } from '../hog
 import { isClickTrackingEnabled, isSensitiveMessage } from '../hogflow-sensitivity'
 import { actionIdForLogging, aiTaskLogToken, findContinueAction } from '../hogflow-utils'
 import { observeMissingVariableReferences } from '../hogflow-variable-usage'
-import { QueuedSend, withSendCategory } from '../transactional-email'
+import { QueuedSend } from '../transactional-email'
 import { ActionHandler, ActionHandlerOptions, ActionHandlerResult } from './action.interface'
 
 const restoreSavedEmailGuards = (
@@ -227,12 +227,11 @@ export class HogFunctionHandler implements ActionHandler {
 
     async execute({
         invocation,
-        action: step,
+        action,
         result,
         hogExecutorOptions,
         emailSentEarlierInDequeue,
     }: ActionHandlerOptions<Action>): Promise<ActionHandlerResult> {
-        const action = withSendCategory(step, invocation.state.send)
         const awaitedStepsEnabled = this.options.awaitedStepsEnabled ?? false
         const awaiting = invocation.state.currentAction?.awaitingResume
         // Resume before anything else: the dispatch already ran and was billed.
@@ -299,6 +298,17 @@ export class HogFunctionHandler implements ActionHandler {
                 message: `${actionIdForLogging(action)} ${log.message}`,
             })
         })
+
+        if (functionResult.canceled) {
+            result.finished = true
+            result.canceled = true
+            if (functionResult.deliveredToRecipient) {
+                result.metrics = [...result.metrics, ...functionResult.metrics]
+                result.messageAssets = [...result.messageAssets, ...functionResult.messageAssets]
+                this.recordBillableInvocation(invocation, result, functionResult, hogExecutorOptions)
+            }
+            return {}
+        }
 
         // Collect captured PostHog events and metrics from the function execution
         result.capturedPostHogEvents = [...result.capturedPostHogEvents, ...functionResult.capturedPostHogEvents]
@@ -381,21 +391,7 @@ export class HogFunctionHandler implements ActionHandler {
         // Add billable_invocation metric only if the function actually executed (not skipped)
         if (!functionResult.skipped) {
             if (this.isBillable(functionResult)) {
-                trackHogFlowBillableInvocation(result, {
-                    invocation: functionResult.invocation,
-                    billingMetricType: this.hogFlowActionBillingType,
-                })
-
-                if (!hogExecutorOptions?.isTest || !hogExecutorOptions.functions) {
-                    // actionStepCount holds across a retry of this step but changes on a loop revisit.
-                    for (const usageKey of WORKFLOW_USAGE_KEYS[this.hogFlowActionBillingType]) {
-                        this.usageReporter?.reportBillableInvocation({
-                            teamId: invocation.teamId,
-                            usageKey,
-                            recordId: `flow:${invocation.id}:${invocation.state.actionStepCount}:${this.hogFlowActionBillingType}`,
-                        })
-                    }
-                }
+                this.recordBillableInvocation(invocation, result, functionResult, hogExecutorOptions)
             }
 
             // Re-pin the attribution version to the one that actually sent. Live edits reach runs
@@ -455,6 +451,29 @@ export class HogFunctionHandler implements ActionHandler {
             nextAction: findContinueAction(invocation),
             result: functionResult.error ? undefined : functionResult.execResult,
             error: functionResult.error,
+        }
+    }
+
+    private recordBillableInvocation(
+        invocation: CyclotronJobInvocationHogFlow,
+        result: CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow>,
+        functionResult: CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>,
+        hogExecutorOptions?: HogExecutorExecuteAsyncOptions
+    ): void {
+        trackHogFlowBillableInvocation(result, {
+            invocation: functionResult.invocation,
+            billingMetricType: this.hogFlowActionBillingType,
+        })
+
+        if (!hogExecutorOptions?.isTest || !hogExecutorOptions.functions) {
+            // actionStepCount holds across a retry of this step but changes on a loop revisit.
+            for (const usageKey of WORKFLOW_USAGE_KEYS[this.hogFlowActionBillingType]) {
+                this.usageReporter?.reportBillableInvocation({
+                    teamId: invocation.teamId,
+                    usageKey,
+                    recordId: `flow:${invocation.id}:${invocation.state.actionStepCount}:${this.hogFlowActionBillingType}`,
+                })
+            }
         }
     }
 

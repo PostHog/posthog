@@ -13,6 +13,7 @@ import { urls } from 'scenes/urls'
 import {
     addLibrarySources,
     createFileSource,
+    createNotionSource,
     createTextSource,
     createUrlSource,
     deleteSource,
@@ -24,13 +25,16 @@ import {
 import type { CreateUrlSourcePayload, KnowledgeLibrary, RefreshIntervalOption } from '../../api'
 import type { KnowledgeLibraryApi, KnowledgeSourceApi } from '../../generated/api.schemas'
 import {
+    DEFAULT_NOTION_SOURCE_FORM,
     DEFAULT_URL_SOURCE_FORM,
     fileNameWithoutExtension,
     type CrawlMode,
     type KnowledgeSource,
+    type NotionSourceFormValues,
     type TextSourceFormValues,
     type UrlSourceFormValues,
     splitGlobs,
+    validateNotion,
     validateText,
     validateUrl,
 } from '../../sourceFormUtils'
@@ -72,7 +76,7 @@ export interface FileSourceFormValues {
     always_include: boolean
 }
 
-export type CreateTab = 'text' | 'url' | 'file'
+export type CreateTab = 'text' | 'url' | 'file' | 'notion'
 
 export const REFRESH_INTERVAL_OPTIONS: RefreshIntervalOption[] = [
     { value: 'manual', label: 'Manual only' },
@@ -100,6 +104,8 @@ export interface businessKnowledgeLogicValues {
     isCreateModalOpen: boolean
     isFileSourceSubmitting: boolean
     isFileSourceValid: boolean
+    isNotionSourceSubmitting: boolean
+    isNotionSourceValid: boolean
     isTextSourceSubmitting: boolean
     isTextSourceValid: boolean
     isUrlSourceSubmitting: boolean
@@ -108,11 +114,21 @@ export interface businessKnowledgeLogicValues {
     librariesLoading: boolean
     libraryNamesById: Record<string, string>
     libraryScope: string
+    notionSource: NotionSourceFormValues
+    notionSourceAllErrors: Record<string, any>
+    notionSourceChanged: boolean
+    notionSourceErrors: DeepPartialMap<NotionSourceFormValues, ValidationErrorType>
+    notionSourceHasErrors: boolean
+    notionSourceManualErrors: Record<string, any>
+    notionSourceTouched: boolean
+    notionSourceTouches: Record<string, boolean>
+    notionSourceValidationErrors: DeepPartialMap<NotionSourceFormValues, ValidationErrorType>
     readyCount: number
     refreshingIds: string[]
     searchTerm: string
     selectedLibrary: KnowledgeLibrary | null
     showFileSourceErrors: boolean
+    showNotionSourceErrors: boolean
     showTextSourceErrors: boolean
     showUrlSourceErrors: boolean
     sourceTypeFilter: SourceTypeFilter
@@ -243,6 +259,9 @@ export interface businessKnowledgeLogicActions {
     resetFileSource: (values?: FileSourceFormValues) => {
         values?: FileSourceFormValues
     }
+    resetNotionSource: (values?: NotionSourceFormValues) => {
+        values?: NotionSourceFormValues
+    }
     resetTextSource: (values?: TextSourceFormValues) => {
         values?: TextSourceFormValues
     }
@@ -273,6 +292,19 @@ export interface businessKnowledgeLogicActions {
     }
     setLibraryScope: (libraryScope: string) => {
         libraryScope: string
+    }
+    setNotionSourceManualErrors: (errors: Record<string, any>) => {
+        errors: Record<string, any>
+    }
+    setNotionSourceValue: (
+        key: FieldName,
+        value: any
+    ) => {
+        name: FieldName
+        value: any
+    }
+    setNotionSourceValues: (values: DeepPartial<NotionSourceFormValues>) => {
+        values: DeepPartial<NotionSourceFormValues>
     }
     setSearchTerm: (searchTerm: string) => {
         searchTerm: string
@@ -325,6 +357,22 @@ export interface businessKnowledgeLogicActions {
     submitFileSourceSuccess: (fileSource: FileSourceFormValues) => {
         fileSource: FileSourceFormValues
     }
+    submitNotionSource: () => {
+        value: boolean
+    }
+    submitNotionSourceFailure: (
+        error: Error,
+        errors: Record<string, any>
+    ) => {
+        error: Error
+        errors: Record<string, any>
+    }
+    submitNotionSourceRequest: (notionSource: NotionSourceFormValues) => {
+        notionSource: NotionSourceFormValues
+    }
+    submitNotionSourceSuccess: (notionSource: NotionSourceFormValues) => {
+        notionSource: NotionSourceFormValues
+    }
     submitTextSource: () => {
         value: boolean
     }
@@ -358,6 +406,9 @@ export interface businessKnowledgeLogicActions {
         urlSource: UrlSourceFormValues
     }
     touchFileSourceField: (key: string) => {
+        key: string
+    }
+    touchNotionSourceField: (key: string) => {
         key: string
     }
     touchTextSourceField: (key: string) => {
@@ -575,6 +626,36 @@ export const businessKnowledgeLogic = kea<businessKnowledgeLogicType>([
                 }
             },
         },
+        notionSource: {
+            defaults: DEFAULT_NOTION_SOURCE_FORM,
+            errors: validateNotion,
+            submit: async (formValues: NotionSourceFormValues) => {
+                const libraryIds = values.createLibraryIds
+                try {
+                    const created = await createNotionSource({
+                        name: formValues.name,
+                        notion_token: formValues.notion_token,
+                        max_pages: formValues.max_pages,
+                        refresh_interval: formValues.refresh_interval,
+                        always_include: formValues.always_include,
+                    })
+                    await fileCreatedSource(created.id, libraryIds)
+                    lemonToast.success(
+                        `"${created.name}" added. PostHog is indexing your Notion pages in the background.`
+                    )
+                    actions.closeCreateModal()
+                    actions.resetNotionSource()
+                    router.actions.push(urls.businessKnowledgeSource(created.id))
+                } catch (error: any) {
+                    lemonToast.error(
+                        error?.detail ||
+                            error?.data?.detail ||
+                            'Could not add the Notion source. Check the token and try again.'
+                    )
+                    throw error
+                }
+            },
+        },
         fileSource: {
             defaults: { name: '', file: null, always_include: false } as FileSourceFormValues,
             errors: ({ name, file }: FileSourceFormValues) => ({
@@ -632,6 +713,11 @@ export const businessKnowledgeLogic = kea<businessKnowledgeLogicType>([
         },
         submitUrlSourceSuccess: () => {
             posthog.capture('business knowledge source created', { source_type: 'url' })
+            actions.loadLibraries()
+        },
+        submitNotionSourceSuccess: () => {
+            // pinned: analytics event name and properties. Renaming them breaks dashboards.
+            posthog.capture('business knowledge source created', { source_type: 'url', crawl_mode: 'notion' })
             actions.loadLibraries()
         },
         submitFileSourceSuccess: () => {

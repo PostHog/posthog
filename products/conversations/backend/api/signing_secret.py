@@ -20,7 +20,7 @@ from posthog.helpers.impersonation import is_impersonated
 from posthog.models.activity_logging.activity_log import Change
 from posthog.models.user import User
 from posthog.models.utils import generate_random_token, mask_key_value
-from posthog.permissions import TeamMemberStrictManagementPermission, TimeSensitiveActionPermission
+from posthog.permissions import TeamMemberAdminManagementPermission, TimeSensitiveActionPermission
 
 from products.conversations.backend.models import SigningSecret
 from products.conversations.backend.services.signing_secrets import log_signing_secret_change
@@ -74,7 +74,8 @@ class SigningSecretViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     scope_object = "INTERNAL"
     pagination_class = None
     serializer_class = SigningSecretSerializer
-    permission_classes = [_SessionOnlyPermission, TimeSensitiveActionPermission, TeamMemberStrictManagementPermission]
+    # Reads need project admin too, because the raw secret lets its holder act as any customer in the widget.
+    permission_classes = [_SessionOnlyPermission, TimeSensitiveActionPermission, TeamMemberAdminManagementPermission]
 
     @extend_schema(
         responses=SigningSecretSerializer,

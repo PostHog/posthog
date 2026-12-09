@@ -13,6 +13,7 @@ import {
 
 import { commentsLogic } from 'lib/components/Comments/commentsLogic'
 import { scopeSyncsToSlack } from 'lib/components/Comments/commentUtils'
+import { confirmUnlinkSlackThread } from 'lib/components/Comments/LinkSlackThreadModal'
 import { sendCommentToSlackLogic } from 'lib/components/Comments/sendCommentToSlackLogic'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { IconSlack } from 'lib/lemon-ui/icons'
@@ -25,7 +26,8 @@ import { QuillEmojiPickerPopover } from './QuillEmojiPickerPopover'
 /** The comment's hover toolbar: react, reply, and a menu for the rest. */
 export function QuillCommentActions({ comment }: { comment: CommentType }): JSX.Element {
     const { disabledReasonFor, sendToSlackDisabledReasonFor } = useValues(commentsLogic)
-    const { deleteComment, setEditingComment, sendEmojiReaction, setReplyingComment } = useActions(commentsLogic)
+    const { deleteComment, setEditingComment, sendEmojiReaction, setReplyingComment, unlinkSlackThread } =
+        useActions(commentsLogic)
     const { featureFlags } = useValues(featureFlagLogic)
     const { openModal } = useActions(sendCommentToSlackLogic)
 
@@ -36,13 +38,11 @@ export function QuillCommentActions({ comment }: { comment: CommentType }): JSX.
         !comment.source_comment &&
         !comment.item_context?.from_slack &&
         !comment.slack_thread
+    // The server says who can: whoever linked the thread, or an organization admin.
+    const canUnlink = !!featureFlags[FEATURE_FLAGS.DISCUSSIONS_SLACK_SYNC] && !!comment.slack_thread?.can_unlink
 
     return (
-        // The toolbar shows on hover, so it stays shown while one of its menus is open.
-        <ThreadItemActions
-            aria-label="Comment actions"
-            className="has-[[data-popup-open]]:pointer-events-auto has-[[data-popup-open]]:opacity-100"
-        >
+        <ThreadItemActions aria-label="Comment actions">
             <QuillEmojiPickerPopover
                 onSelect={(emoji) => sendEmojiReaction(emoji, comment.id)}
                 trigger={<ThreadItemAction label="Add reaction" data-attr="comment-react-button" />}
@@ -69,6 +69,15 @@ export function QuillCommentActions({ comment }: { comment: CommentType }): JSX.
                         >
                             <IconSlack />
                             Send to Slack
+                        </DropdownMenuItem>
+                    )}
+                    {canUnlink && (
+                        <DropdownMenuItem
+                            onClick={() => confirmUnlinkSlackThread(() => unlinkSlackThread(comment))}
+                            data-attr="comment-unlink-slack-thread"
+                        >
+                            <IconSlack />
+                            Unlink Slack thread
                         </DropdownMenuItem>
                     )}
                     <DropdownMenuItem onClick={() => setEditingComment(comment)} data-attr="comment-edit">

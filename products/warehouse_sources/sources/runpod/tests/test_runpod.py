@@ -78,13 +78,14 @@ class TestBillingWindows:
         result, calls = _collect(responses, "billing_pods")
         rows = result.rows
 
-        # 2022-01-01 + 90 days = 2022-04-01; the second window reaches past "now" so endTime is
-        # omitted to include the open bucket, and the walk terminates.
+        # 2022-01-01 + 90 days = 2022-04-01; the second window reaches past "now" so it is capped to
+        # "now" instead of the 90-day boundary, and the walk terminates. RunPod's API 400s on a
+        # request that carries startTime with no endTime, so the open window must still send one.
         assert len(calls) == 2
         assert calls[0]["startTime"] == ["2022-01-01T00:00:00Z"]
         assert calls[0]["endTime"] == ["2022-04-01T00:00:00Z"]
         assert calls[1]["startTime"] == ["2022-04-01T00:00:00Z"]
-        assert "endTime" not in calls[1]
+        assert calls[1]["endTime"] == ["2022-05-15T12:00:00Z"]
         assert calls[0]["bucketSize"] == ["day"]
 
         # Rows within a window are sorted ascending on the bucket start (sort_mode="asc" contract).

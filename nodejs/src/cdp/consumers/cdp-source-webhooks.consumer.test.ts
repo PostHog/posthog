@@ -20,10 +20,10 @@ import { setupExpressApp } from '~/common/api/router'
 import { KAFKA_CDP_INTAKE_WORKFLOW_WEBHOOK, KAFKA_HOG_INVOCATION_RESULTS } from '~/common/config/kafka-topics'
 import { closeHub, createHub } from '~/common/utils/db/hub'
 import { PostgresUse } from '~/common/utils/db/postgres'
-import { parseJSON } from '~/common/utils/json-parse'
 import * as posthogUtils from '~/common/utils/posthog'
 import { UUIDT } from '~/common/utils/utils'
 import { createCdpConsumerDeps } from '~/tests/helpers/cdp'
+import { sentInternalEvent } from '~/tests/helpers/internal-capture'
 import { setTeamQuotaLimited } from '~/tests/helpers/quota-limits'
 import { createTestTeamFixture } from '~/tests/helpers/sql'
 import { Hub, Team } from '~/types'
@@ -37,6 +37,7 @@ import {
 } from '../consumers/cdp-source-webhooks.consumer'
 import { CyclotronJobQueuePostgresV2 } from '../services/job-queue/job-queue-postgres-v2'
 import { HogWatcherState } from '../services/monitoring/hog-watcher.service'
+import { OrganizationAdmission } from '../services/organization-admission'
 import { compileHog } from '../templates/compiler'
 import { compileInputs } from '../templates/test/test-helpers'
 import { PosthogJwtAudience } from '../utils/jwt-utils'
@@ -227,6 +228,29 @@ describe('SourceWebhooksConsumer', () => {
             const res = mockProducerObserver.getProducedKafkaMessagesForTopic('log_entries_test')
             return res.map((x) => x.value.message) as string[]
         }
+        const enforceAdmission = (): OrganizationAdmission => {
+            const consumer = api['cdpSourceWebhooksConsumer']
+            const admission = new OrganizationAdmission('enforce', hub.postgres, 1_000)
+            consumer['organizationAdmission'] = admission
+            consumer['hogExecutorAsync'].organizationAdmission = admission
+            return admission
+        }
+        const deactivate = async (admission: OrganizationAdmission): Promise<void> => {
+            await hub.postgres.query(
+                PostgresUse.COMMON_WRITE,
+                'UPDATE posthog_organization SET is_active = false WHERE id = $1',
+                [team.organization_id],
+                'setOrganizationActive'
+            )
+            await admission.refreshSnapshot()
+        }
+        const deactivateInEnforceMode = async (): Promise<jest.SpyInstance> => {
+            await deactivate(enforceAdmission())
+            return jest.spyOn(
+                api['cdpSourceWebhooksConsumer']['hogExecutorAsync'].hogExecutor,
+                'buildInputsWithGlobals'
+            )
+        }
         const getMetrics = (): any[] => {
             const res = mockProducerObserver.getProducedKafkaMessagesForTopic('clickhouse_app_metrics2_test')
             return res.map((x) => x.value) as any[]
@@ -322,8 +346,8 @@ describe('SourceWebhooksConsumer', () => {
                 expect(mockInternalFetch).toHaveBeenCalledTimes(1)
                 const internalEvents = mockInternalFetch.mock.calls[0][1]
 
-                expect(parseJSON(internalEvents.body)).toMatchObject({
-                    api_key: team.api_token,
+                expect(sentInternalEvent(internalEvents)).toMatchObject({
+                    token: team.api_token,
                     event: 'my-event',
                     distinct_id: 'test-distinct-id',
                     properties: {
@@ -333,8 +357,20 @@ describe('SourceWebhooksConsumer', () => {
                         capture_internal: true,
                     },
                 })
-                expect(internalEvents.headers).toEqual({ 'Content-Type': 'application/json' })
+                expect(internalEvents.headers).toMatchObject({ 'Content-Type': 'application/json' })
                 expect(internalEvents.method).toBe('POST')
+            })
+
+            it('does not run the webhook of a deactivated organization in enforce mode, nor build its inputs', async () => {
+                const buildInputs = await deactivateInEnforceMode()
+
+                const res = await doPostRequest({ body: { event: 'my-event', distinct_id: 'test-distinct-id' } })
+                await waitForBackgroundTasks()
+
+                expect([res.status, res.body]).toEqual([200, { status: 'skipped' }])
+                expect(buildInputs).not.toHaveBeenCalled()
+                expect(mockInternalFetch).not.toHaveBeenCalled()
+                expect(getLogs()).toEqual(['Run canceled: the organization is deactivated'])
             })
 
             it('should log custom errors', async () => {
@@ -589,6 +625,68 @@ describe('SourceWebhooksConsumer', () => {
                 ])
                 // The worker counts the run once it runs it, because a retry can produce it again before the claim.
                 expect(producedRuns()[0].job.state.state.triggerMetricPending).toBe(true)
+            })
+
+            it('starts no run for a deactivated organization in enforce mode, nor builds its inputs', async () => {
+                const buildInputs = await deactivateInEnforceMode()
+
+                const res = await doPostRequest({
+                    webhookId: hogFlow.id,
+                    body: { event: 'my-event', distinct_id: 'test-distinct-id' },
+                })
+                await waitForBackgroundTasks()
+
+                expect([res.status, res.body]).toEqual([200, { status: 'skipped' }])
+                expect(buildInputs).not.toHaveBeenCalled()
+                expect(producedRuns()).toEqual([])
+                expect(getMetrics()).toEqual([])
+                expect(getLogs()).toEqual(['[Action:trigger] Run canceled: the organization is deactivated'])
+            })
+
+            const insertWarehouseTemplateFlow = async (): Promise<HogFlow> => {
+                const template = await insertHogFunctionTemplate(hub.postgres, {
+                    ...incomingWebhookTemplate,
+                    id: `${incomingWebhookTemplateId}-warehouse`,
+                    type: 'warehouse_source_webhook',
+                })
+                return insertHogFlow(hub.postgres, {
+                    ...hogFlow,
+                    id: new UUIDT().toString(),
+                    trigger: { ...hogFlow.trigger, template_id: template.template_id } as HogFlow['trigger'],
+                })
+            }
+
+            it('starts no run for a deactivated organization whose trigger uses a warehouse source template', async () => {
+                const warehouseHogFlow = await insertWarehouseTemplateFlow()
+                await deactivateInEnforceMode()
+
+                const res = await doPostRequest({
+                    webhookId: warehouseHogFlow.id,
+                    body: { event: 'my-event', distinct_id: 'test-distinct-id' },
+                })
+
+                expect([res.status, res.body]).toEqual([200, { status: 'skipped' }])
+                expect(producedRuns()).toEqual([])
+            })
+
+            it('starts no run when the organization of a warehouse template trigger is deactivated while its inputs build', async () => {
+                const warehouseHogFlow = await insertWarehouseTemplateFlow()
+                const admission = enforceAdmission()
+                await admission.refreshSnapshot()
+                const hogExecutor = api['cdpSourceWebhooksConsumer']['hogExecutorAsync'].hogExecutor
+                const buildInputs = hogExecutor.buildInputsWithGlobals.bind(hogExecutor)
+                jest.spyOn(hogExecutor, 'buildInputsWithGlobals').mockImplementationOnce(async (...args) => {
+                    await deactivate(admission)
+                    return buildInputs(...args)
+                })
+
+                const res = await doPostRequest({
+                    webhookId: warehouseHogFlow.id,
+                    body: { event: 'my-event', distinct_id: 'test-distinct-id' },
+                })
+
+                expect([res.status, res.body]).toEqual([200, { status: 'skipped' }])
+                expect(producedRuns()).toEqual([])
             })
 
             it('should add logs and metrics', async () => {

@@ -46,14 +46,42 @@ read `diagnosing-ci-and-merge-bottlenecks`. Both are product skills under
 
 ## Rule out a platform outage first
 
-GitHub Actions goes down often enough that it belongs before any log reading, and
-a platform incident makes every other signal a symptom. It costs two page loads:
-<https://www.githubstatus.com/> for GitHub, <https://status.depot.dev/> for the
-runners. Check them whenever failures are broad — several workflows at once, a
-burst of runs failing together, jobs dying before `Checkout`, or anything red
-across unrelated PRs.
+A GitHub or Depot incident turns every other signal into a symptom, and GitHub Actions has incidents often enough that this check comes before any log reading.
+Run it when failures are broad, such as several workflows failing at once or jobs dying before `Checkout`.
+Run it also when a runner shut down or lost its connection, because a single failed job can be the first sign of an outage.
 
-Report an outage as an outage, name the component, and stop recommending reruns.
+Both status pages publish their incidents as JSON.
+Set `since` to the failing run's creation time, so the output keeps every incident that was open during or after the run:
+
+```bash
+for page in https://www.githubstatus.com https://status.depot.dev; do
+  curl -fsS -m 10 "$page/api/v2/incidents.json" |
+    jq --arg since "<failing-run-created-at>" '[.incidents[] | select(.resolved_at == null or .resolved_at >= $since) | {name, created_at, resolved_at, components: [.components[]?.name], shortlink}]'
+done
+```
+
+- A provider posts an incident after its impact starts, so an incident created up to about an hour after the run can still explain it.
+- An incident explains the failure when one of its components matches it, such as `Actions` for a runner that shut down.
+- A failed fetch leaves the status unknown. Say that in the reply instead of ruling out an outage.
+
+Report an outage with its component, its `shortlink` or the status page, and when it opened relative to the run.
+A re-run during an open incident usually fails the same way, so recommend one only after the incident resolves.
+
+## Check whether merges are held
+
+While nothing new lands on master, a red push lane cannot go green without a person, so this check changes the next action.
+Merges are often held while the private mirror is paused.
+The mirror workflow, `private-sync.yml`, runs about every 15 minutes, and every run ends as `skipped` while it is paused:
+
+```bash
+gh run list --repo PostHog/posthog --workflow private-sync.yml --limit 20 --json conclusion,createdAt
+gh api repos/PostHog/posthog/commits/master --jq .commit.committer.date
+```
+
+Merges look held when the newest mirror run is `skipped` and master's newest commit is older than the first skipped run of that streak.
+Say so in the reply, so that readers stop waiting for a new push and stop looking for a broken queue.
+The next action still follows the verdict.
+A person re-runs the failed job for an infrastructure or flaky failure, and a regression still needs its fix.
 
 ## Safety rules
 

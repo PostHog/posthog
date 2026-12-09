@@ -239,6 +239,7 @@ class GatewayAgentPrincipal:
 
     account: MCPServiceAccount
     credential_owner_id: int | None
+    may_run_write_tools: bool
 
 
 def credential_owner_eligible(credential_owner_id: int, team_id: int) -> bool:
@@ -272,8 +273,10 @@ def eligible_credential_owners(owner_ids: Iterable[int], team_id: int) -> set[in
     return {owner_id for owner_id, owner_allowed in zip(active_owner_ids, allowed) if owner_allowed}
 
 
-def create_gateway_agent_token(account: MCPServiceAccount, *, credential_owner_id: int | None) -> str:
-    payload: dict[str, str | int] = {
+def create_gateway_agent_token(
+    account: MCPServiceAccount, *, credential_owner_id: int | None, may_run_write_tools: bool
+) -> str:
+    payload: dict[str, str | int | bool] = {
         "service_account_id": str(account.id),
         "team_id": account.team_id,
     }
@@ -281,6 +284,9 @@ def create_gateway_agent_token(account: MCPServiceAccount, *, credential_owner_i
     # run has an owner", which is what the resolver keys off.
     if credential_owner_id is not None:
         payload["user_id"] = credential_owner_id
+    # Present only for runs whose scopes allow writes, so a token without it runs read-only tools alone.
+    if may_run_write_tools:
+        payload["write_tools"] = True
     return GATEWAY_AGENT_TOKEN_PREFIX + signing.dumps(payload, salt=GATEWAY_AGENT_TOKEN_SALT)
 
 
@@ -323,4 +329,8 @@ def resolve_gateway_agent_token(token: str) -> GatewayAgentPrincipal | None:
     # A personless token names nobody, so there is no owner to re-check.
     if credential_owner_id is not None and not credential_owner_eligible(credential_owner_id, team_id):
         return None
-    return GatewayAgentPrincipal(account=account, credential_owner_id=credential_owner_id)
+    return GatewayAgentPrincipal(
+        account=account,
+        credential_owner_id=credential_owner_id,
+        may_run_write_tools=payload.get("write_tools") is True,
+    )

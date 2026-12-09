@@ -11,8 +11,9 @@ class DixaFanoutConfig:
     parent: str
     # Field on the parent row that fills the child path placeholder.
     parent_id_field: str
-    # Column the parent id is injected as on every child row.
-    child_key: str
+    # Column the parent id is injected as on every child row. None when the child row already
+    # carries the parent id.
+    child_key: Optional[str] = None
     # Parent field carried onto each child row to act as the child's incremental cursor.
     parent_cursor_field: Optional[str] = None
     child_cursor_key: Optional[str] = None
@@ -31,12 +32,17 @@ class DixaEndpointConfig:
     # Stable creation-time field used for datetime partitioning (Unix ms).
     partition_key: Optional[str] = None
     fanout: Optional[DixaFanoutConfig] = None
+    channels: tuple[str, ...] = ()
     # Main-surface query param carrying the incremental watermark, when the
     # endpoint has a server-side time filter of its own.
     incremental_param: Optional[str] = None
     # Fields Dixa serialises as `2021-12-01T12:46:36.581Z[GMT]` — the trailing
     # zone id is stripped so the column lands as a real timestamp.
     datetime_fields: tuple[str, ...] = ()
+    # Keys from the response body to the rows. Empty when the body is the row list itself.
+    data_selector: tuple[str, ...] = ("data",)
+    # Fields that fill a missing `id`, in order, for rows that the API returns without one.
+    id_source_fields: tuple[str, ...] = ()
 
 
 CONVERSATION_FANOUT = DixaFanoutConfig(
@@ -58,6 +64,19 @@ CONVERSATION_FANOUT_INCREMENTAL_FIELDS: list[IncrementalField] = [
         "field_type": IncrementalFieldType.Integer,
     },
 ]
+
+# Dixa defaults to PstnPhone when the request omits the channel.
+DIXA_FLOW_CHANNELS = (
+    "WhatsApp",
+    "Voicemail",
+    "WidgetChat",
+    "FacebookMessenger",
+    "Email",
+    "ContactForm",
+    "Callback",
+    "PstnPhone",
+    "Messenger",
+)
 
 
 DIXA_ENDPOINTS: dict[str, DixaEndpointConfig] = {
@@ -94,6 +113,21 @@ DIXA_ENDPOINTS: dict[str, DixaEndpointConfig] = {
         fanout=CONVERSATION_FANOUT,
         incremental_fields=CONVERSATION_FANOUT_INCREMENTAL_FIELDS,
     ),
+    "conversation_notes": DixaEndpointConfig(
+        name="conversation_notes",
+        path="/conversations/{}/notes",
+        surface="main",
+        primary_key=["conversation_id", "id"],
+        # Dixa does not specify whether adding a note changes the conversation's update time.
+        fanout=DixaFanoutConfig(parent="conversations", parent_id_field="id", child_key="conversation_id"),
+        datetime_fields=("createdAt",),
+    ),
+    "conversation_flows": DixaEndpointConfig(
+        name="conversation_flows",
+        path="/conversations/flows",
+        surface="main",
+        channels=DIXA_FLOW_CHANNELS,
+    ),
     "conversation_activity_log": DixaEndpointConfig(
         name="conversation_activity_log",
         path="/conversations/activitylog",
@@ -129,6 +163,12 @@ DIXA_ENDPOINTS: dict[str, DixaEndpointConfig] = {
         path="/tags",
         surface="main",
     ),
+    "custom_attributes": DixaEndpointConfig(
+        name="custom_attributes",
+        path="/custom-attributes",
+        surface="main",
+        datetime_fields=("createdAt", "updatedAt"),
+    ),
     "teams": DixaEndpointConfig(
         name="teams",
         path="/teams",
@@ -140,6 +180,45 @@ DIXA_ENDPOINTS: dict[str, DixaEndpointConfig] = {
         surface="main",
         primary_key=["team_id", "id"],
         fanout=DixaFanoutConfig(parent="teams", parent_id_field="id", child_key="team_id"),
+    ),
+    "queue_members": DixaEndpointConfig(
+        name="queue_members",
+        path="/queues/{}/members",
+        surface="main",
+        primary_key=["queue_id", "agentId"],
+        fanout=DixaFanoutConfig(parent="queues", parent_id_field="id", child_key="queue_id"),
+    ),
+    "contact_endpoints": DixaEndpointConfig(
+        name="contact_endpoints",
+        path="/contact-endpoints",
+        surface="main",
+        # Dixa identifies a contact endpoint by its email address or phone number.
+        id_source_fields=("address", "number"),
+    ),
+    "agent_presence": DixaEndpointConfig(
+        name="agent_presence",
+        path="/agents/presence",
+        surface="main",
+        primary_key=["userId"],
+        data_selector=(),
+    ),
+    "business_hours_schedules": DixaEndpointConfig(
+        name="business_hours_schedules",
+        # The schedule listing returns only ids and names, so each schedule's definition is read.
+        path="/business-hours/schedules/{}/definition",
+        surface="main",
+        fanout=DixaFanoutConfig(parent="business_hours_schedule_list", parent_id_field="id"),
+        data_selector=("data", "schedule"),
+    ),
+}
+
+# Listings that only feed a fan-out. They are not synced as tables of their own.
+DIXA_PARENT_ONLY_ENDPOINTS: dict[str, DixaEndpointConfig] = {
+    "business_hours_schedule_list": DixaEndpointConfig(
+        name="business_hours_schedule_list",
+        path="/business-hours/schedules",
+        surface="main",
+        data_selector=("data", "schedules"),
     ),
 }
 

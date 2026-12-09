@@ -33,6 +33,8 @@ use tokio_util::sync::CancellationToken;
 use crate::service::{Attached, FollowerReads};
 
 const EPOCH_POLL_INTERVAL: Duration = Duration::from_millis(100);
+/// The most the Kafka client accepts for `fetch.min.bytes`.
+const MAX_FETCH_MIN_BYTES: u32 = 100_000_000;
 /// How long a warm may go without progress, and how long it may take to be confirmed current.
 const STALL_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a follower that stopped waits before it tries to follow again.
@@ -74,6 +76,11 @@ pub struct FollowerSettings {
     #[envconfig(from = "FOLLOWER_END_CHECK_INTERVAL_MS", default = "1000")]
     pub end_check_interval_ms: u64,
 
+    /// A broker holds each changelog fetch until it has this many bytes, or for the fetch
+    /// wait. Above the bytes that arrive in one wait, the follower asks once per wait.
+    #[envconfig(from = "FOLLOWER_FETCH_MIN_BYTES", default = "1")]
+    pub fetch_min_bytes: u32,
+
     #[envconfig(from = "FOLLOWER_LEASE_TTL_SECS", default = "10")]
     pub lease_ttl_secs: i64,
 
@@ -91,8 +98,14 @@ pub struct FollowerSettings {
 }
 
 impl FollowerSettings {
-    /// The timing settings only work in these relations to each other.
+    /// The fetch minimum must be one the Kafka client accepts, and the timing settings only
+    /// work in these relations to each other.
     pub fn validate(&self) -> Result<(), String> {
+        if !(1..=MAX_FETCH_MIN_BYTES).contains(&self.fetch_min_bytes) {
+            return Err(format!(
+                "FOLLOWER_FETCH_MIN_BYTES must be from 1 to {MAX_FETCH_MIN_BYTES}"
+            ));
+        }
         if self.end_check_interval_ms == 0 {
             return Err("FOLLOWER_END_CHECK_INTERVAL_MS must be above zero".to_string());
         }
@@ -270,6 +283,7 @@ fn attached(settings: &FollowerSettings, loaded: &ChangelogConfig) -> Attached {
         FollowConfig {
             staleness_threshold: Duration::from_millis(settings.staleness_threshold_ms),
             end_check_interval: Duration::from_millis(settings.end_check_interval_ms),
+            fetch_min_bytes: settings.fetch_min_bytes,
         },
         warming,
         pools,
@@ -306,11 +320,14 @@ mod tests {
     #[rstest]
     #[case::defaults(&[], true)]
     #[case::no_end_check_interval(&[("FOLLOWER_END_CHECK_INTERVAL_MS", "0")], false)]
+    #[case::fetches_held_for_bytes(&[("FOLLOWER_FETCH_MIN_BYTES", "1048576")], true)]
+    #[case::no_fetch_minimum(&[("FOLLOWER_FETCH_MIN_BYTES", "0")], false)]
+    #[case::a_fetch_minimum_the_client_rejects(&[("FOLLOWER_FETCH_MIN_BYTES", "100000001")], false)]
     #[case::end_checks_no_faster_than_the_threshold(
         &[("FOLLOWER_END_CHECK_INTERVAL_MS", "5000")],
         false
     )]
-    fn timing_settings_must_work_together(#[case] env: &[(&str, &str)], #[case] valid: bool) {
+    fn settings_must_work_together(#[case] env: &[(&str, &str)], #[case] valid: bool) {
         let env: HashMap<String, String> = env
             .iter()
             .map(|(name, value)| (name.to_string(), value.to_string()))

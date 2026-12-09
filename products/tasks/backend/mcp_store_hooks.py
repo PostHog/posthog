@@ -5,7 +5,7 @@ from typing import Any
 from uuid import UUID
 
 from products.mcp_store.backend.facade.run_scope_hooks import register_run_installation_allowlist
-from products.tasks.backend.models import TaskRun
+from products.tasks.backend.models import Task, TaskRun
 
 
 def mcp_installation_allowlist_for_token(task_id: UUID | str, token_id: str) -> list[str] | None:
@@ -13,8 +13,13 @@ def mcp_installation_allowlist_for_token(task_id: UUID | str, token_id: str) -> 
     snapshot. Each run records the ids of the tokens minted for it, so the token resolves to exactly one run.
 
     A snapshot that is present but malformed allows nothing. So does a token bound to no run of a task whose runs
-    carry snapshots, because the run it came from cannot be told apart.
+    carry snapshots, because the run it came from cannot be told apart, and a token of a task whose profile turns off
+    Store servers.
     """
+    task = Task.objects.filter(id=task_id).only("profile").first()
+    profile = task.stored_profile if task is not None else None
+    if profile is not None and not profile.mcp_store_servers:
+        return []
     snapshots = list(
         TaskRun.objects.filter(task_id=task_id, state__sandbox_oauth_token_ids__contains=[token_id]).values_list(
             "state__config_snapshot", flat=True

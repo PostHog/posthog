@@ -124,7 +124,8 @@ class MoEngageSource(ResumableSource[MoEngageSourceConfig, MoEngageResumeConfig]
         message = (
             "MoEngage authentication failed. Check that the Workspace ID and the Campaign report API key "
             "(Settings > Account > APIs in your MoEngage dashboard) are correct and match your data center, "
-            "and that the key has access to Segmentation APIs if you sync segments. Then reconnect the source."
+            "and that the key has access to Segmentation APIs if you sync segments. To sync coupon lists, Coupon "
+            "Management must be turned on for your workspace. Then reconnect the source."
         )
         return {
             "401 Client Error: Unauthorized for url": message,
@@ -218,7 +219,7 @@ class MoEngageSource(ResumableSource[MoEngageSourceConfig, MoEngageResumeConfig]
             category=DataWarehouseSourceCategory.MARKETING___EMAIL,
             label="MoEngage",
             releaseStatus=ReleaseStatus.BETA,
-            caption="""Sync your MoEngage campaigns, flows, segments, subscription categories, and campaign performance reports into the PostHog Data warehouse.
+            caption="""Sync your MoEngage campaigns, flows, segments, subscription categories, coupon lists, and campaign performance reports into the PostHog Data warehouse.
 
 Find your Workspace ID and the **Campaign report** API key in your MoEngage dashboard under **Settings** > **Account** > **APIs**. Pick the data center your dashboard URL shows (for example, `dashboard-01.moengage.com` is DC-01). To sync the `segments` table, give the key access to **Segmentation APIs** too.
 

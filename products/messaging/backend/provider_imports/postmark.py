@@ -112,7 +112,6 @@ class PostmarkImportProvider(ImportProvider):
     label = ImportProviderKey.POSTMARK.label
     retains_credentials = False
     resumes_after_failure = True
-    feature_flag = "workflows-postmark-import"
     api_key_label = "Postmark server or account token"
     api_key_help = (
         "Postmark has no read-only tokens. PostHog only reads from your account, deletes the token as soon as the "

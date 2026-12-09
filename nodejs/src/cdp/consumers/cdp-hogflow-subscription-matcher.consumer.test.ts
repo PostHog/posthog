@@ -20,6 +20,7 @@ import { counterParseError } from './metrics'
 jest.mock('./cdp-base.consumer', () => {
     return {
         CdpConsumerBase: class {
+            organizationAdmission = { deactivatedTeams: (): Set<number> => new Set() }
             constructor() {}
             async start(): Promise<void> {}
         },
@@ -251,6 +252,8 @@ class MatcherUnderTest extends CdpHogflowSubscriptionMatcherConsumer {
         ;(this as any).hogFlowManager = {
             getHogFlowsForTeams: jest.fn().mockResolvedValue({}),
             getHogFlowsForTeam: jest.fn().mockResolvedValue([]),
+            getHogFlowsWithWaitOrConversionForTeams: jest.fn().mockResolvedValue({}),
+            getHogFlowIdsWithWaitOrConversionForTeams: jest.fn().mockResolvedValue({}),
         }
         // CdpConsumerBase is mocked out in these tests, so the monitoring service it normally
         // provides is absent. Stub it so the matcher can queue/flush the `conversion` app metric.
@@ -284,6 +287,24 @@ class MatcherUnderTest extends CdpHogflowSubscriptionMatcherConsumer {
         ;(this as any).hogFlowManager.getHogFlowsForTeams.mockResolvedValue(byTeam)
         ;(this as any).hogFlowManager.getHogFlowsForTeam.mockImplementation((teamId: number) =>
             Promise.resolve(byTeam[teamId] ?? [])
+        )
+        const needed = (flow: HogFlow): boolean =>
+            flow.actions.some((a) => a.type === 'wait_until_condition') ||
+            !!flow.conversion?.filters?.length ||
+            !!flow.conversion?.events?.length
+        const neededByTeam = Object.fromEntries(
+            Object.entries(byTeam).map(([teamId, flows]) => [teamId, flows.filter(needed)])
+        )
+        ;(this as any).hogFlowManager.getHogFlowsWithWaitOrConversionForTeams.mockImplementation((teamIds: number[]) =>
+            Promise.resolve(Object.fromEntries(teamIds.map((teamId) => [teamId, neededByTeam[teamId] ?? []])))
+        )
+        ;(this as any).hogFlowManager.getHogFlowIdsWithWaitOrConversionForTeams.mockImplementation(
+            (teamIds: number[]) =>
+                Promise.resolve(
+                    Object.fromEntries(
+                        teamIds.map((teamId) => [teamId, (neededByTeam[teamId] ?? []).map((flow) => flow.id)])
+                    )
+                )
         )
     }
 
@@ -545,6 +566,16 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
     })
 
     describe('wakeMatchingWorkflows', () => {
+        it('looks up and evaluates nothing for a team of a deactivated organization', async () => {
+            matcher.setHogFlows({ 'flow-1': makeHogFlow({ id: 'flow-1' }) })
+            matcher.watcherRows = [{ id: 'watcher-1', team_id: 1, function_id: 'flow-1' } as any]
+            jest.spyOn(matcher.organizationAdmission, 'deactivatedTeams').mockReturnValue(new Set([1]))
+
+            await matcher.runWake([makeGlobals({})])
+
+            expect(matcher.calls).toEqual([])
+        })
+
         it('is a no-op when no events have person_id', async () => {
             await matcher.runWake([
                 makeGlobals({ person: undefined as any, event: { ...makeGlobals({}).event, distinct_id: '' } }),
@@ -1491,26 +1522,32 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
             }
         )
 
-        it('skips events whose team has no actionable flow before paying for getTeam + conversion', async () => {
-            // Team 2 has no wait_until_condition step and no event conversion goal, so its events
-            // must be dropped via the in-memory cache without ever calling getTeam or converting.
-            const getTeam = (matcher as any).deps.teamManager.getTeam
-            const noActionableFlowBefore = await skipCount('no_actionable_flow')
+        it.each([false, true])(
+            'skips events whose team has no actionable flow before paying for getTeam + conversion (load only needed: %s)',
+            async (loadOnlyNeeded) => {
+                ;(matcher as any).config.CDP_SUBSCRIPTION_MATCHER_LOAD_ONLY_NEEDED = loadOnlyNeeded
+                matcher.setHogFlows({
+                    'flow-1': makeHogFlow({ id: 'flow-1', team_id: 1 }),
+                    'flow-2': makeHogFlow({ id: 'flow-2', team_id: 2, waitUntil: false }),
+                })
+                // Team 2 has no wait_until_condition step and no event conversion goal, so its events
+                // must be dropped via the in-memory cache without ever calling getTeam or converting.
+                const getTeam = (matcher as any).deps.teamManager.getTeam
+                const noActionableFlowBefore = await skipCount('no_actionable_flow')
 
-            const result = await (matcher as any)._parseKafkaBatch([
-                rawEvent({ team_id: 2, distinct_id: 'user-2' }),
-                rawEvent({ team_id: 1, distinct_id: 'user-1' }),
-                rawEvent({ team_id: 2, distinct_id: 'user-3' }),
-                rawEvent({ team_id: 1, distinct_id: 'user-4' }),
-            ])
+                const result = await (matcher as any)._parseKafkaBatch([
+                    rawEvent({ team_id: 2, distinct_id: 'user-2' }),
+                    rawEvent({ team_id: 1, distinct_id: 'user-1' }),
+                    rawEvent({ team_id: 2, distinct_id: 'user-3' }),
+                    rawEvent({ team_id: 1, distinct_id: 'user-4' }),
+                ])
 
-            expect(result.map((g: HogFunctionInvocationGlobals) => g.project.id)).toEqual([1, 1])
-            // getTeam is reached once for the actionable team, never for team 2.
-            expect(getTeam).toHaveBeenCalledTimes(1)
-            expect(getTeam).toHaveBeenCalledWith(1)
-            // Each skipped message still counts, though the team was checked once.
-            expect(await skipCount('no_actionable_flow')).toBe(noActionableFlowBefore + 2)
-        })
+                expect(result.map((g: HogFunctionInvocationGlobals) => g.project.id)).toEqual([1, 1])
+                expect(getTeam).toHaveBeenCalledTimes(1)
+                expect(getTeam).toHaveBeenCalledWith(1)
+                expect(await skipCount('no_actionable_flow')).toBe(noActionableFlowBefore + 2)
+            }
+        )
 
         it.each(teamIdSources)(
             'drops a captured $cohort_membership_changed event, so a client cannot fake a cohort join (team id from $source)',

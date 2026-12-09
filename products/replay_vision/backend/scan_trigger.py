@@ -29,6 +29,7 @@ from products.replay_vision.backend.core.constants import (
 from products.replay_vision.backend.core.metrics import record_scanner_limit_reached
 from products.replay_vision.backend.enqueue_claims import release_enqueue_claim, try_claim_enqueue_slot
 from products.replay_vision.backend.models.replay_observation import (
+    IN_FLIGHT_STATUSES,
     TERMINAL_STATUSES,
     ObservationTrigger,
     ReplayObservation,
@@ -167,8 +168,8 @@ def start_apply_scanner_workflow(
     # burn a run only to lose the INSERT in create_observation and hand back the row we can already
     # see. Checked here rather than in each caller so a new one gets it by default; batch callers pass
     # `finished_sessions` to answer it for the whole batch in one query, the same way they pass row
-    # counts. Skipped when the caller pre-claimed a slot: that is retry, which deleted the settled row
-    # to free this slot and means to scan again. Returning before the claim also keeps this exit from
+    # counts. Skipped when the caller pre-claimed a slot: that is retry, whose create step retakes the
+    # settled row in place to scan it again. Returning before the claim also keeps this exit from
     # having a claim to leak.
     if not slot_already_claimed and _is_already_scanned(scanner, session_id, finished_sessions):
         return build_apply_scanner_workflow_id(scanner.id, session_id), WorkflowStartOutcome.ALREADY_SCANNED
@@ -215,9 +216,11 @@ def start_apply_scanner_workflow(
             release_enqueue_claim(team_id=scanner.team_id, scanner_id=scanner.id, workflow_id=workflow_id)
             return workflow_id, WorkflowStartOutcome.FAILED
         logger.info("replay_vision.observe.workflow_already_started", workflow_id=workflow_id)
-        # A persisted row already counts this run, so our claim is a resurrected duplicate — drop
-        # it. Without a row the running workflow is still in the enqueue gap: keep the claim.
-        if ReplayObservation.objects.filter(scanner_id=scanner.id, session_id=session_id).exists():
+        # An in-flight row already counts this run, which makes our claim a resurrected duplicate to drop. A
+        # finished row counts nothing: the running workflow (a racing retry) has not retaken it yet.
+        if ReplayObservation.objects.filter(
+            scanner_id=scanner.id, session_id=session_id, status__in=IN_FLIGHT_STATUSES
+        ).exists():
             release_enqueue_claim(
                 team_id=scanner.team_id, scanner_id=scanner.id, workflow_id=workflow_id, immediately=True
             )

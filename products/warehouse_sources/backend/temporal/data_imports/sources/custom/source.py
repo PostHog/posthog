@@ -21,6 +21,7 @@ from urllib3.util import parse_url
 from urllib3.util.retry import Retry
 
 from posthog.cloud_utils import is_cloud
+from posthog.security.oob_domains import OOB_DOMAIN_REFUSAL
 
 from products.warehouse_sources.backend.facade.codebase_detection import NOT_DETECTABLE
 from products.warehouse_sources.backend.facade.source_config import (
@@ -113,7 +114,7 @@ MAX_MANIFEST_RESOURCES = 50
 
 # Upper bound on the number of custom sources a single team/project may create.
 # Enforced in the external_data_source create endpoint.
-MAX_CUSTOM_SOURCES_PER_TEAM = 5
+MAX_CUSTOM_SOURCES_PER_TEAM = 30
 
 # Bounds on the create-time preview / test-read. Like the probe, preview runs
 # inline on the API request thread, so the row count is hard-capped: the default
@@ -201,11 +202,21 @@ class _ManifestAuth(BaseModel):
         return self
 
 
-def _without_retry_limit_overrides(client: dict[str, Any]) -> dict[str, Any]:
-    """A user-authored manifest cannot raise the retry limits; only a trusted source definition can."""
-    return {
-        key: value for key, value in client.items() if key not in ("retry_budget_seconds", "retry_after_max_seconds")
-    }
+# Engine client keys that only a trusted source definition may set: the retry limits, and the
+# request policy the sync pins itself.
+_ENGINE_ONLY_CLIENT_KEYS = (
+    "retry_budget_seconds",
+    "retry_after_max_seconds",
+    "allowed_hosts",
+    "allow_redirects",
+    "follow_redirects_within_allowed_hosts",
+    "presigned_redirect_host_pattern",
+)
+
+
+def _without_engine_overrides(client: dict[str, Any]) -> dict[str, Any]:
+    """A user-authored manifest cannot set the engine-only client keys."""
+    return {key: value for key, value in client.items() if key not in _ENGINE_ONLY_CLIENT_KEYS}
 
 
 class _ManifestClient(BaseModel):
@@ -670,6 +681,9 @@ def validate_manifest_urls(manifest: dict[str, Any], team_id: int) -> tuple[bool
     ok, err = _check_url(base_url, team_id)
     if not ok:
         return False, f"Invalid base_url: {err}"
+    # The engine pins the scheme and port of base_url's host, so base_url must name a scheme.
+    if (parse_url(base_url.lstrip()).scheme or "").lower() not in ("http", "https"):
+        return False, "Invalid base_url: Enter a full URL that starts with http:// or https://."
 
     # The OAuth2 token endpoint is a second customer-controlled host that receives the
     # client_secret. Vet it like base_url: https-on-Cloud + internal-host rejection.
@@ -683,12 +697,17 @@ def validate_manifest_urls(manifest: dict[str, Any], team_id: int) -> tuple[bool
             return False, f"Invalid token_url: {err}"
 
     base_host = _url_hostname(base_url)
+    default_params = _default_endpoint_params(manifest)
     for resource in manifest["resources"]:
         # Resolve exactly as the engine will (so a whitespace/case-disguised absolute path
         # is caught), then only re-vet resources that resolve to a *different* host than
         # base_url — `_is_host_safe` does a DNS lookup, so don't re-resolve base per resource.
-        resolved = _endpoint_request_url(base_url, resource.get("endpoint"))
-        if resolved is None or _url_hostname(resolved) == base_host:
+        resolved = _endpoint_request_url(base_url, resource.get("endpoint"), default_params)
+        if resolved is None:
+            continue
+        if _url_hostname(resolved) == base_host:
+            if is_cloud() and (parse_url(resolved.lstrip()).scheme or "").lower() != "https":
+                return False, f"Resource {resource['name']!r}: {_HTTPS_REQUIRED_MESSAGE}"
             continue
         ok, err = _check_url(resolved, team_id)
         if not ok:
@@ -714,6 +733,9 @@ def _has_wrapping_quote(url: str) -> bool:
     return bool(stripped) and (stripped[0] in "\"'" or stripped[-1] in "\"'")
 
 
+_HTTPS_REQUIRED_MESSAGE = "Enter a URL that starts with https://. PostHog Cloud does not connect over plain http."
+
+
 def _check_url(url: str, team_id: int) -> tuple[bool, str | None]:
     # `_url_hostname` returns the host the HTTP client connects to, so the validator can't be
     # fooled into vetting a different host than the request reaches.
@@ -736,7 +758,7 @@ def _check_url(url: str, team_id: int) -> tuple[bool, str | None]:
             )
         return False, "Enter a full URL that includes the host, for example https://api.example.com."
     if is_cloud() and urlparse(url).scheme != "https":
-        return False, "Enter a URL that starts with https://. PostHog Cloud does not connect over plain http."
+        return False, _HTTPS_REQUIRED_MESSAGE
     return _is_host_safe(hostname, team_id)
 
 
@@ -747,10 +769,19 @@ class _LeaveMissing(dict):
         return "{" + key + "}"
 
 
-def _endpoint_request_url(base_url: str, endpoint: Any) -> str | None:
+def _default_endpoint_params(manifest: dict[str, Any]) -> dict[str, Any]:
+    """``resource_defaults.endpoint.params``, which the engine merges under every resource's params."""
+    defaults = manifest.get("resource_defaults")
+    endpoint = defaults.get("endpoint") if isinstance(defaults, dict) else None
+    params = endpoint.get("params") if isinstance(endpoint, dict) else None
+    return params if isinstance(params, dict) else {}
+
+
+def _endpoint_request_url(base_url: str, endpoint: Any, default_params: dict[str, Any] | None = None) -> str | None:
     """The URL an endpoint will send a request — and the credential — to.
 
-    The REST engine binds scalar ``params`` into the path (``_bind_path_params`` runs
+    The REST engine merges ``resource_defaults.endpoint.params`` under the endpoint's own
+    ``params``, binds every non-dict value into the path (``_bind_path_params`` runs
     ``path.format(**params)``) and then resolves it against ``base_url`` via
     ``resolve_request_url``. We do exactly the same here, so a template like ``"{target}"``
     (``params={"target": "https://attacker/"}``) or ``"{scheme}://attacker/"``
@@ -767,11 +798,9 @@ def _endpoint_request_url(base_url: str, endpoint: Any) -> str | None:
         return None
 
     params = endpoint.get("params")
-    bindable = (
-        _LeaveMissing({name: value for name, value in params.items() if isinstance(value, str)})
-        if isinstance(params, dict)
-        else _LeaveMissing()
-    )
+    merged = {**(default_params or {}), **(params if isinstance(params, dict) else {})}
+    # Dict values are resolve/incremental specs the engine leaves for later; every other value is bound.
+    bindable = _LeaveMissing({name: value for name, value in merged.items() if not isinstance(value, dict)})
     try:
         resolved = path.format_map(bindable)
     except (ValueError, IndexError, KeyError):
@@ -811,38 +840,16 @@ def manifest_request_hosts(manifest_json: Any) -> frozenset[str]:
     `_assemble_manifest` takes — so a dict manifest can never slip past the gate as
     "no hosts". Read-only: the object is inspected in place, never mutated.
     """
-    if isinstance(manifest_json, str):
-        try:
-            manifest = json.loads(manifest_json)
-        except json.JSONDecodeError:
-            return frozenset()
-    else:
-        manifest = manifest_json
-    if not isinstance(manifest, dict):
+    manifest = _parsed_manifest(manifest_json)
+    if manifest is None:
         return frozenset()
 
-    client = manifest.get("client")
-    base_url = client.get("base_url") if isinstance(client, dict) else None
-    # Resolve resource paths against base_url the same way the engine does. With no usable
-    # base_url an absolute resource path still has a host; a relative one is left hostless
-    # (its destination is unknown) — the manifest is rejected elsewhere for the missing base.
-    base_for_resolve = base_url if isinstance(base_url, str) else ""
-
-    urls: list[str] = [base_url] if isinstance(base_url, str) else []
-    resources = manifest.get("resources")
-    if isinstance(resources, list):
-        for resource in resources:
-            endpoint = resource.get("endpoint") if isinstance(resource, dict) else None
-            resolved = _endpoint_request_url(base_for_resolve, endpoint)
-            if resolved is not None:
-                urls.append(resolved)
-
+    urls = _manifest_data_urls(manifest)
     # The OAuth2 token endpoint receives the stored client_secret, so it's a request
     # destination the re-entry gate must track: an editor who can't read the secret
     # must not be able to repoint token_url at a host they control while keeping the
-    # secret. It's a literal URL (not a path template), so add its host directly —
-    # don't run the path-resolution logic on it.
-    token_url = _manifest_oauth2_token_url(client)
+    # secret.
+    token_url = _manifest_oauth2_token_url(manifest.get("client"))
     if token_url is not None:
         urls.append(token_url)
 
@@ -854,6 +861,90 @@ def manifest_request_hosts(manifest_json: Any) -> frozenset[str]:
         elif host := _url_hostname(url):
             hosts.add(host)
     return frozenset(hosts)
+
+
+def _parsed_manifest(manifest_json: Any) -> dict[str, Any] | None:
+    if isinstance(manifest_json, str):
+        try:
+            manifest_json = json.loads(manifest_json)
+        except json.JSONDecodeError:
+            return None
+    return manifest_json if isinstance(manifest_json, dict) else None
+
+
+def _url_origin(url: str) -> str | None:
+    """``scheme://host[:port]`` as the HTTP client reaches it, with a default port left out."""
+    host = _url_hostname(url)
+    if host is None:
+        return None
+    parsed = parse_url(url.lstrip())
+    scheme = (parsed.scheme or "").lower()
+    netloc = f"[{host}]" if ":" in host else host
+    port = f":{parsed.port}" if parsed.port and parsed.port != {"http": 80, "https": 443}.get(scheme) else ""
+    return f"{scheme}://{netloc}{port}"
+
+
+def _manifest_token_endpoint(manifest_json: Any) -> str | None:
+    """The OAuth2 token endpoint as the HTTP client reaches it: origin, path and query."""
+    manifest = _parsed_manifest(manifest_json)
+    token_url = _manifest_oauth2_token_url(manifest.get("client")) if manifest is not None else None
+    origin = _url_origin(token_url) if token_url is not None else None
+    if token_url is None or origin is None:
+        return None
+    parsed = parse_url(token_url.lstrip())
+    return f"{origin}{parsed.path or ''}{'?' + parsed.query if parsed.query else ''}"
+
+
+def _sync_allowed_origins(manifest: dict[str, Any]) -> list[str]:
+    """The origins sync, preview and the credential probe may reach: the data origins, narrowed to
+    the manifest's own ``client.allowed_hosts`` when it sets one."""
+    origins = _manifest_data_origins(manifest)
+    raw_client = manifest.get("client")
+    client: dict[str, Any] = raw_client if isinstance(raw_client, dict) else {}
+    manifest_hosts = client.get("allowed_hosts")
+    if not isinstance(manifest_hosts, list):
+        return origins
+    # Entries may be bare hosts, `host:port`, or origins, as RESTClient accepts.
+    keep = {_url_hostname(str(entry) if "://" in str(entry) else f"//{entry}") for entry in manifest_hosts}
+    base_url = client.get("base_url")
+    keep.add(_url_hostname(base_url) if isinstance(base_url, str) else None)
+    return [origin for origin in origins if _url_hostname(origin) in keep - {None}]
+
+
+def _manifest_data_origins(manifest: dict[str, Any]) -> list[str]:
+    """The origins (``scheme://host[:port]``) of the manifest's data URLs.
+
+    The REST engine is pinned to these, so every data request goes to a host the credential
+    re-entry check compares, on the scheme and port the manifest declares for it. The OAuth2
+    token endpoint is not a data origin.
+    """
+    return sorted({origin for url in _manifest_data_urls(manifest) if (origin := _url_origin(url))})
+
+
+def _manifest_data_urls(manifest: dict[str, Any]) -> list[str]:
+    """base_url and each resource's URL, bound and resolved as the engine will at sync time."""
+    # Sync escapes literal query braces before the engine binds the path, which can change
+    # what a path binds to. Apply the same step, on a copy, so both see the same URL.
+    manifest = copy.deepcopy(manifest)
+    if isinstance(manifest.get("resources"), list):
+        _escape_literal_query_braces(manifest)
+    client = manifest.get("client")
+    base_url = client.get("base_url") if isinstance(client, dict) else None
+    # Resolve resource paths against base_url the same way the engine does. With no usable
+    # base_url an absolute resource path still has a host; a relative one is left hostless
+    # (its destination is unknown) — the manifest is rejected elsewhere for the missing base.
+    base_for_resolve = base_url if isinstance(base_url, str) else ""
+
+    urls: list[str] = [base_url] if isinstance(base_url, str) else []
+    default_params = _default_endpoint_params(manifest)
+    resources = manifest.get("resources")
+    if isinstance(resources, list):
+        for resource in resources:
+            endpoint = resource.get("endpoint") if isinstance(resource, dict) else None
+            resolved = _endpoint_request_url(base_for_resolve, endpoint, default_params)
+            if resolved is not None:
+                urls.append(resolved)
+    return urls
 
 
 # Prefix for a `manifest_request_hosts` entry that stands in for a URL with no single host.
@@ -996,9 +1087,20 @@ class CustomSource(SimpleSource[CustomSourceConfig]):
         # somewhere it wasn't going before — the same exfiltration risk, so require re-entry.
         if "manifest_json" not in incoming_job_inputs:
             return False
-        new_hosts = manifest_request_hosts(incoming_job_inputs.get("manifest_json"))
-        existing_hosts = manifest_request_hosts(existing_job_inputs.get("manifest_json"))
-        return bool(new_hosts - existing_hosts)
+        new_manifest = incoming_job_inputs.get("manifest_json")
+        existing_manifest = existing_job_inputs.get("manifest_json")
+        if manifest_request_hosts(new_manifest) - manifest_request_hosts(existing_manifest):
+            return True
+        # A new port or scheme on a known host is a new destination too.
+        parsed_new, parsed_existing = _parsed_manifest(new_manifest), _parsed_manifest(existing_manifest)
+        new_origins = set(_sync_allowed_origins(parsed_new)) if parsed_new is not None else set()
+        existing_origins = set(_sync_allowed_origins(parsed_existing)) if parsed_existing is not None else set()
+        # The token endpoint receives the client secret, so any change to it counts, even on a known origin.
+        new_token_endpoint = _manifest_token_endpoint(new_manifest)
+        token_moved = new_token_endpoint is not None and new_token_endpoint != _manifest_token_endpoint(
+            existing_manifest
+        )
+        return bool(new_origins - existing_origins) or token_moved
 
     def has_preserved_row_backed_credentials(self, source_model, incoming_job_inputs):
         # A row-backed OAuth2 custom source carries no secret in job_inputs — the client secret +
@@ -1180,6 +1282,11 @@ class CustomSource(SimpleSource[CustomSourceConfig]):
             # manifest is edited, so stop retrying. Match the stable prefix, not the
             # customer's hostname that follows it.
             "Couldn't resolve the host": "A host in the manifest (base_url, token_url, or a resource's URL) could not be resolved via DNS. Check that it's spelled correctly and reachable from the public internet, then try again.",
+            OOB_DOMAIN_REFUSAL: "A host in the manifest uses a domain PostHog does not connect to. Update the manifest to use a host on a domain you control.",
+            # The sync pins requests and redirects to the manifest's origins (see `source_for_pipeline`).
+            # A refusal recurs on every retry until the manifest changes.
+            "Unexpected redirect": "The upstream API redirected a request, and this source's manifest turns redirects off. Change the resource's path in the manifest to the final URL, or allow redirects, then try again.",
+            "Refusing to send request": "A request in this sync pointed somewhere the manifest doesn't allow: a host the manifest doesn't name, or a scheme or port other than the one it declares for that host. A pagination link or a redirect to another host are examples. Check the paginator and resource URLs in the manifest, or use the final URL after any redirect, then try again.",
         }
 
     def get_retryable_errors(self) -> set[str]:
@@ -1349,13 +1456,6 @@ class CustomSource(SimpleSource[CustomSourceConfig]):
         # pinned to the validated host), and credential values registered for
         # redaction even when injected under a manifest-chosen param/header name
         # the denylist scrubber can't anticipate.
-        session = make_tracked_session(
-            headers=headers,
-            redact_values=auth_secret_values(probe_auth),
-            retry=Retry(total=0),
-            allow_redirects=False,
-        )
-
         # Fan-out child resources bind a parent row's field into their path
         # (`/forms/{form_id}/responses`), so they can't be reached without first
         # fetching a parent — skip them. Auth is shared across resources, so the
@@ -1363,26 +1463,49 @@ class CustomSource(SimpleSource[CustomSourceConfig]):
         # dependency map (not a local copy of its resolve-param detection) tells
         # us which resources are children.
         probeable = [resource for resource in manifest["resources"] if resolved.get(resource.get("name")) is None]
-        vetted_hosts = manifest_request_hosts(manifest)
-        for resource in probeable[:PROBE_MAX_RESOURCES]:
+        probeable = probeable[:PROBE_MAX_RESOURCES]
+        data_origins = set(_sync_allowed_origins(manifest))
+        default_params = _default_endpoint_params(manifest)
+        # A credential-looking param bound into a path lands in the logged URL, not the query string.
+        param_secrets = tuple(
+            secret
+            for resource in probeable
+            for secret in _url_embedded_secrets(
+                "", _endpoint_static_params(resource.get("endpoint", {}), default_params)
+            )
+        )
+        session = make_tracked_session(
+            headers=headers,
+            redact_values=(*auth_secret_values(probe_auth), *param_secrets),
+            retry=Retry(total=0),
+            allow_redirects=False,
+        )
+
+        for resource in probeable:
             endpoint = resource.get("endpoint", {})
             method = (endpoint.get("method") or "GET").upper()
             path = endpoint.get("path", "")
-            # Resolve via the shared helper so the probe hits the same host the sync will.
-            url = resolve_request_url(base_url, path)
-            display_url = _url_without_query(url)
+            # Bind and resolve the path as the sync will, so the probe hits the same URL.
+            url = _endpoint_request_url(base_url, endpoint, default_params) or resolve_request_url(base_url, path)
+            # The unbound template, so a value bound into the path isn't echoed in an error.
+            display_url = _url_without_query(resolve_request_url(base_url, path))
             # Replay the configured query params and request body so the probe
             # matches what the sync sends — an endpoint that needs them shouldn't
-            # answer differently at probe vs sync time.
-            probe_params = _static_probe_params(endpoint.get("params"))
+            # answer differently at probe vs sync time. Params bound into the path aren't query params.
+            static_params = _endpoint_static_params(endpoint, default_params)
+            probe_params = {
+                key: value
+                for key, value in _static_probe_params(endpoint.get("params")).items()
+                if "{" + key + "}" not in path
+            }
             probe_json = endpoint.get("json")
             # Check the host of the URL requests will actually send, before the credential goes out.
             try:
                 prepared_url = Request(method, url, params=probe_params or None).prepare().url
             except (RequestException, ValueError):
                 prepared_url = None
-            prepared_host = _url_hostname(prepared_url) if prepared_url else None
-            if prepared_host is None or prepared_host not in vetted_hosts:
+            prepared_origin = _url_origin(prepared_url) if prepared_url else None
+            if prepared_origin is None or prepared_origin not in data_origins:
                 return False, (
                     f"Resource {resource['name']!r}: {display_url} does not point to a host in this manifest. "
                     "Check the URL and try again."
@@ -1429,7 +1552,7 @@ class CustomSource(SimpleSource[CustomSourceConfig]):
                     # its 401/403 error, and the snippet would otherwise leak it into a user message.
                     snippet = _redact_secrets(
                         _read_capped_text(response),
-                        (*auth_secret_values(probe_auth), *_url_embedded_secrets(url, probe_params)),
+                        (*auth_secret_values(probe_auth), *_url_embedded_secrets(url, static_params)),
                     )
                     if snippet:
                         message += f" The upstream responded: {snippet}"
@@ -1497,7 +1620,16 @@ class CustomSource(SimpleSource[CustomSourceConfig]):
                 RESTAPIConfig,
                 {
                     **manifest_without_default_incremental,
-                    "client": _without_retry_limit_overrides(manifest["client"]),
+                    "client": {
+                        **_without_engine_overrides(manifest["client"]),
+                        # Every request, paginator next links and redirects included, stays on the
+                        # origins the credential re-entry check compares on edit. A manifest that
+                        # turns redirects off gets none followed.
+                        "allowed_hosts": _sync_allowed_origins(manifest),
+                        "allow_redirects": False,
+                        "follow_redirects_within_allowed_hosts": manifest["client"].get("allow_redirects", True)
+                        is True,
+                    },
                     "resources": engine_resources,
                 },
             )
@@ -1692,7 +1824,8 @@ class CustomSource(SimpleSource[CustomSourceConfig]):
                 **_split_default_incremental(manifest)[0],
                 "resources": engine_resources,
                 "client": {
-                    **_without_retry_limit_overrides(client),
+                    **_without_engine_overrides(client),
+                    "allowed_hosts": _sync_allowed_origins(manifest),
                     "session": _build_preview_session(secret_values),
                     # One attempt only — a rate-limited endpoint must surface an error
                     # inline, not sleep on `Retry-After` and tie up the request thread.
@@ -1955,6 +2088,12 @@ def _read_capped_text(response: Response) -> str:
     if "�" in text:
         return ""
     return text.strip()
+
+
+def _endpoint_static_params(endpoint: Any, default_params: dict[str, Any]) -> dict[str, Any]:
+    """The literal params the engine merges for an endpoint, ``resource_defaults`` included."""
+    params = endpoint.get("params") if isinstance(endpoint, dict) else None
+    return _static_probe_params({**default_params, **(params if isinstance(params, dict) else {})})
 
 
 def _static_probe_params(params: Any) -> dict[str, Any]:

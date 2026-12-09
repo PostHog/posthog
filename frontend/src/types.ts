@@ -94,6 +94,7 @@ import type {
 } from '~/queries/schema/schema-general'
 import { QueryContext } from '~/queries/types'
 
+import type { AccessControlMemberUserApi } from 'products/access_control/frontend/generated/api.schemas'
 import type { ScopeObjectEnumApi } from 'products/access_control/frontend/generated/api.schemas'
 import { AlertType } from 'products/alerts/frontend/types'
 import type { BatchExportApi } from 'products/batch_exports/frontend/generated/api.schemas'
@@ -360,7 +361,6 @@ export enum AccessControlResourceType {
     Endpoint = 'endpoint',
     Workflow = 'hog_flow',
     EarlyAccessFeature = 'early_access_feature',
-    ProductTour = 'product_tour',
     Experiment = 'experiment',
     ExperimentHoldout = 'experiment_holdout',
     ExperimentSavedMetric = 'experiment_saved_metric',
@@ -531,6 +531,7 @@ export interface NotificationSettings {
     organization_member_join_email_disabled?: Record<string, boolean>
     realtime_notifications_disabled?: Record<string, Record<string, boolean>>
     pipeline_notifications_disabled?: Record<string, boolean>
+    messaging_failures_disabled?: Record<string, boolean>
     task_comments_slack_dm?: boolean
 }
 
@@ -792,7 +793,7 @@ export interface TeamSurveyConfigType {
 
 export type SessionRecordingMaskingLevel = 'normal' | 'total-privacy' | 'free-love'
 
-export type SessionRecordingRetentionPeriod = 'legacy' | '30d' | '90d' | '1y' | '5y'
+export type SessionRecordingRetentionPeriod = 'legacy' | '30d' | '90d' | '6m' | '1y' | '5y'
 
 export interface SessionRecordingMaskingConfig {
     maskAllInputs?: boolean
@@ -1749,6 +1750,7 @@ export interface PersonListParams {
 
 export type SearchableEntity =
     | 'action'
+    | 'canvas'
     | 'cohort'
     | 'data_warehouse_view'
     | 'insight'
@@ -3923,6 +3925,7 @@ export interface Survey extends WithAccessControl {
             introScreenButtonText?: string
             submitButtonText?: string
             backButtonText?: string
+            skipButtonText?: string
         }
     > | null
 }
@@ -4006,6 +4009,7 @@ export interface SurveyAppearance {
     surveyPopupDelaySeconds?: number
     allowGoBack?: boolean
     backButtonText?: string
+    skipButtonText?: string
     // widget only
     widgetType?: SurveyWidgetType
     widgetSelector?: string
@@ -5103,6 +5107,8 @@ export interface AppContext {
     oauth_ema_issuer_consent?: OAuthEmaIssuerConsent
     /** Set when `/authorize` would issue a code without consent but the sign-in is too old: the page asks for a re-auth, then reloads. */
     oauth_reauthentication_required?: boolean
+    /** Set when the consent page shows the setup step: the server found the person eligible (`posthog/api/oauth/connect_setup_step.py`) and their organization is in the `test` arm of `oauth-connect-setup-step`. */
+    oauth_connect_setup_step?: boolean
     /** Set on `/toolbar_oauth/error` after the server refuses a toolbar sign-in request. */
     toolbar_oauth_error?: ToolbarOAuthErrorContext
     /** The user's configured homepage for the current team, bootstrapped so navigation can honor it on first paint. */
@@ -5494,6 +5500,7 @@ export const INTEGRATION_KINDS = [
     's3-compatible',
     'snowflake',
     'motherduck',
+    'notion',
     'youtube-analytics',
     'twitter-ads',
 ] as const
@@ -5893,7 +5900,8 @@ export interface AccessControlMembersResponse {
     can_edit: boolean
     results: {
         organization_membership_id: OrganizationMemberType['id']
-        user: { uuid: string; first_name: string; email: string }
+        user: Pick<AccessControlMemberUserApi, 'uuid' | 'first_name' | 'email'> &
+            Partial<Pick<AccessControlMemberUserApi, 'type' | 'last_name'>>
         organization_level: number
         project: EffectiveAccessControlEntry
         resources: Record<string, EffectiveAccessControlEntry>
@@ -6019,6 +6027,7 @@ export enum ActivityScope {
     RECOMMENDATION_RESOLUTION = 'RecommendationResolution',
     SANDBOX_ENVIRONMENT = 'SandboxEnvironment',
     SANDBOX_CUSTOM_IMAGE = 'SandboxCustomImage',
+    AUTORESEARCH_PROJECT_SETTINGS = 'AutoresearchProjectSettings',
 }
 
 export type CommentType = {
@@ -6435,6 +6444,10 @@ export type SchemaIncrementalFieldsResponse = {
     xmin_available?: boolean
     /** Whether the organization can keep a history table for an incremental table. */
     incremental_history_available?: boolean
+    /** Why this table's destinations can't take a history table, or null when they can. */
+    incremental_history_unavailable_reason?: string | null
+    /** Why this table's destinations can't take a history table on its own, or null when they can. */
+    history_only_unavailable_reason?: string | null
 }
 
 // numeric is snowflake specific and objectid is mongodb specific
@@ -6471,6 +6484,8 @@ export interface ExternalDataSourceSyncSchema {
     cdc_available?: boolean | null
     xmin_available?: boolean
     incremental_history_available?: boolean
+    incremental_history_unavailable_reason?: string | null
+    history_only_unavailable_reason?: string | null
     cdc_table_mode?: 'consolidated' | 'cdc_only' | 'both'
     supports_webhooks: boolean
     /** True when the resource has no API list endpoint and can only be populated via webhooks
@@ -6568,6 +6583,7 @@ export interface ExternalDataSourceSchema extends SimpleExternalDataSourceSchema
     row_filters?: RowFilter[] | null
     /** Columns a row filter may use; null means any column in `available_columns`. */
     row_filter_columns?: readonly RowFilterColumnApi[] | null
+    resync_history_limit_days?: ExternalDataSchemaApi['resync_history_limit_days']
     /** User-managed vendor API version override; null syncs on the source's pinned version */
     api_version?: string | null
     /** Set when this schema's version override is deprecated by the vendor */
@@ -7223,6 +7239,7 @@ export type CyclotronJobInputSchemaType = {
         | 'task_model'
         | 'task_repository'
         | 'task_mcp_installations'
+        | 'task_sandbox_environment'
         | 'signals_scout'
         | 'posthog_survey'
         | 'replay_vision_scan'

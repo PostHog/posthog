@@ -49,7 +49,7 @@ from posthog.api.scoped_related_fields import TeamScopedPrimaryKeyRelatedField
 from posthog.api.shared import SearchMatchTypeSerializerMixin, UserBasicSerializer
 from posthog.dataclasses import frozen
 from posthog.email import is_email_available
-from posthog.event_usage import get_request_analytics_properties
+from posthog.event_usage import get_event_source, get_request_analytics_properties
 from posthog.exceptions import InsufficientScope, as_drf_validation_error
 from posthog.exceptions_capture import capture_exception
 from posthog.helpers.impersonation import is_impersonated
@@ -64,7 +64,7 @@ from posthog.models import User
 from posthog.models.activity_logging.model_activity import get_was_impersonated
 from posthog.models.tag import tagify
 from posthog.models.tagged_item import TaggedItem
-from posthog.permissions import get_authenticator_scopes
+from posthog.permissions import get_authenticator_scopes, scopes_missing_after_legacy_fallback
 from posthog.query_creator_access import (
     CreatorLeftOrganizationError,
     assert_creator_can_run,
@@ -120,7 +120,6 @@ from products.alerts.backend.facade.contracts import (
     MovedAlertCheck,
     MovedAlertCheckPage,
     MovedAlertHistoryUnavailable,
-    NewAlertThreshold,
     PlatformCannotOwn,
 )
 from products.alerts.backend.facade.destinations import (
@@ -146,10 +145,8 @@ from products.alerts.backend.facade.evaluation import DelayedEvaluationUnavailab
 from products.alerts.backend.facade.platform import (
     close_moved_alert_firings,
     create_native_alert,
-    creates_native_alert,
     delete_alert_destinations_and_copy,
     delete_native_insight_alert,
-    hand_over_new_alert,
     moved_alert_check_page,
     moved_alert_fired_checks,
     moved_alert_settings,
@@ -188,6 +185,7 @@ from products.alerts_platform.backend.facade.api import (
     list_source_destinations,
     lock_source_configuration,
     owned_copies_by_legacy_id,
+    record_managed_request,
     record_source_destination,
     redact_destination_data as redact_platform_destination_data,
     standalone_destination_counts,
@@ -196,6 +194,8 @@ from products.alerts_platform.backend.facade.api import (
 from products.alerts_platform.backend.facade.contracts import (
     DEFAULT_PAGERDUTY_REGION,
     DEFAULT_PAGERDUTY_SEVERITY,
+    MANAGED_READ_HEADER,
+    MANAGED_VIA_HELP,
     SOURCE_CONDITION_KEY,
     AlertDestinationConfig,
     AlertDestinationData,
@@ -215,9 +215,15 @@ from products.alerts_platform.backend.facade.delivery import (
     has_legacy_webhook_body,
     keeps_legacy_webhook_body,
 )
-from products.alerts_platform.backend.facade.enums import PlatformAlertOwner
+from products.alerts_platform.backend.facade.enums import ManagedClient, PlatformAlertOwner
 from products.alerts_platform.backend.facade.scheduling import validate_and_normalize_schedule_start_time
 from products.alerts_platform.backend.presentation.views.schedule_restriction import ScheduleRestrictionField
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource as AuthorizationResource
+from products.authorization.backend.facade.enums import (
+    Action as AuthorizationAction,
+    ResourceType,
+)
 from products.product_analytics.backend.facade.api import lock_insight_for_evaluation
 from products.product_analytics.backend.facade.models import Insight, resolve_insight_by_id_or_short_id
 
@@ -256,6 +262,9 @@ class ThresholdConfigurationField(serializers.JSONField):
 @extend_schema_field(AlertCondition)  # type: ignore[arg-type]
 class AlertConditionField(serializers.JSONField):
     pass
+
+
+_MANAGED_CLIENT_SOURCES: Final = frozenset(client.value for client in ManagedClient)
 
 
 class LLMDetectorUnavailable(APIException):
@@ -742,6 +751,7 @@ class RelativeDateTimeField(serializers.DateTimeField):
 
 
 class AlertSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializer):
+    managed_via = serializers.SerializerMethodField(help_text=MANAGED_VIA_HELP)
     evaluation_delay_intervals = serializers.IntegerField(
         min_value=0,
         max_value=100,
@@ -953,6 +963,7 @@ class AlertSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerialize
             "investigation_gates_notifications",
             "investigation_inconclusive_action",
             "search_match_type",
+            "managed_via",
         ]
         read_only_fields = [
             "id",
@@ -963,6 +974,12 @@ class AlertSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerialize
             "next_check_at",
             "pagerduty_available",
         ]
+
+    @extend_schema_field(serializers.DictField(child=serializers.DateTimeField()))
+    def get_managed_via(self, instance: AlertConfiguration) -> dict[str, str]:
+        # `_show_platform_status` sets it on an alert the platform owns.
+        stamps: dict[str, datetime] = getattr(instance, "managed_via", {})
+        return {client: self.fields["created_at"].to_representation(at) for client, at in stamps.items()}
 
     def to_representation(self, instance):
         # Deferred: the insight API serializer drags the product-analytics query-runner chain;
@@ -979,16 +996,13 @@ class AlertSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerialize
             data.pop("checks_total", None)
         return data
 
-    def _new_threshold(self, threshold_data, validated_data) -> Threshold:
-        return Threshold(
+    def add_threshold(self, threshold_data: dict[str, Any], validated_data: dict[str, Any]) -> Threshold:
+        threshold_instance = Threshold(
             **threshold_data,
             team_id=self.context["team_id"],
             created_by=self.context["request"].user,
             insight_id=validated_data["insight"].id,
         )
-
-    def add_threshold(self, threshold_data, validated_data):
-        threshold_instance = self._new_threshold(threshold_data, validated_data)
         threshold_instance.save()
         return threshold_instance
 
@@ -997,8 +1011,6 @@ class AlertSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerialize
         validated_data["team_id"] = self.context["team_id"]
         validated_data["created_by"] = self.context["request"].user
         team = self.context["get_team"]()
-        # Before the locks below, so the flag read never runs while they are held.
-        native = creates_native_alert(team.id)
         if DetectorType.LLM.value in _detector_types(validated_data.get("detector_config")):
             insight = validated_data["insight"]
             if not lock_insight_for_evaluation(team_id=team.id, insight_id=insight.id):
@@ -1034,62 +1046,13 @@ class AlertSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerialize
                 enabled=validated_data.get("enabled", True) is True,
             ):
                 raise ValidationError({refusal.field: [refusal.message]})
-            if native:
-                return self._create_native(validated_data, subscribed_users, threshold_data)
-            new_threshold = (
-                NewAlertThreshold(
-                    configuration=threshold_data.get("configuration"),
-                    name=threshold_data.get("name", ""),
-                    created_by_id=self.context["request"].user.id,
-                )
-                if threshold_data
-                else None
-            )
-
-            instance: AlertConfiguration = super().create(validated_data)
-            if instance.schedule_start_time is not None:
-                instance.next_check_at = next_check_at_after_schedule_restriction_change(instance)
-                instance.save(update_fields=["next_check_at"])
-            if hand_over_new_alert(
-                team_id=instance.team_id, alert_id=instance.id, at=timezone.now(), threshold=new_threshold
-            ):
-                instance.refresh_from_db(fields=["owner", "owner_changed_at"])
-                if threshold_data:
-                    threshold = self._new_threshold(threshold_data, validated_data)
-                    threshold.id = instance.id
-                    threshold.created_at = instance.created_at
-                    instance.threshold = threshold
-            elif threshold_data:
-                instance.refresh_from_db(fields=["threshold"])
-
-        if instance.platform_owned:
-            # The hand-over above copied the alert before it had subscribers.
-            set_moved_alert_subscribers(
-                team_id=instance.team_id,
-                alert_id=instance.id,
-                user_ids=[user.id for user in subscribed_users],
-                actor_id=self.context["request"].user.id,
-                was_impersonated=is_impersonated(self.context["request"]),
-            )
-            _show_platform_subscribers([instance])
-        else:
-            for user in subscribed_users:
-                AlertSubscription.objects.create(
-                    user=user, alert_configuration=instance, created_by=self.context["request"].user
-                )
-            sync_alert_subscriber_destinations(team_id=instance.team_id, alert_id=instance.id)
-
-        instance.report_created(
-            self.context["request"].user,
-            analytics_props=get_request_analytics_properties(self.context["request"]),
-        )
-        return instance
+            return self._create_native(validated_data, subscribed_users, threshold_data)
 
     def _create_native(
         self, validated_data: dict, subscribed_users: list[User], threshold_data: dict | None
     ) -> AlertConfiguration:
-        """`create` for a team whose new alerts get no insight row, after the same checks. The platform
-        keeps the alert and its subscribers, and the response carries the platform's id."""
+        """The rest of `create`, after its checks. The new alert gets no insight row: the platform keeps
+        the alert and its subscribers, and the response carries the platform's id."""
         fields = dict(validated_data)
         _, fields["snoozed_until"] = _popped_snooze(fields)
         team_id = fields.pop("team_id")
@@ -2123,6 +2086,7 @@ def _show_platform_status(alerts: list[AlertConfiguration], *, now: datetime) ->
             apply_platform_state(alert, moved_status.runtime.state)
             alert.next_check_at = moved_status.runtime.next_check_at
             alert.last_notified_at = moved_status.runtime.last_notified_at
+            alert.managed_via = moved_status.runtime.managed_via  # type: ignore[attr-defined]
         if moved_status.last_check is not None:
             alert.last_checked_at = moved_status.last_check.checked_at
             # Annotated from the alert's own checks, which stop once the shadow ends.
@@ -2250,6 +2214,50 @@ class AlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         .order_by("-created_at")
     )
     serializer_class = AlertSerializer
+
+    def finalize_response(self, request: Request, response: Response, *args: Any, **kwargs: Any) -> Response:
+        response = super().finalize_response(request, response, *args, **kwargs)
+        # A failed request may have no team to resolve, such as an anonymous `@current` request.
+        if not status.is_success(response.status_code):
+            return response
+        alert_id = str(response.data["id"]) if isinstance(response.data, dict) and "id" in response.data else None
+        event_source = get_event_source(request).value
+        token_can_write = False
+        # Only a read uses it. The response already succeeded, so a failed lookup drops the stamp
+        # rather than failing a create or edit that Terraform would then retry.
+        if alert_id is not None and event_source in _MANAGED_CLIENT_SOURCES and request.method in ("GET", "HEAD"):
+            try:
+                token_can_write = self._token_can_write(request, alert_id)
+            except Exception as error:
+                capture_exception(error, additional_properties={"team_id": self.team_id, "action": self.action})
+        record_managed_request(
+            team_id=self.team_id,
+            action=self.action,
+            status_code=response.status_code,
+            alert_id=alert_id,
+            event_source=event_source,
+            method=request.method,
+            managed_read_header=request.headers.get(MANAGED_READ_HEADER),
+            token_can_write=token_can_write,
+        )
+        return response
+
+    def _token_can_write(self, request: Request, alert_id: str) -> bool:
+        # Session auth carries no scopes. A declarative client such as Terraform always sends a token.
+        scopes = get_authenticator_scopes(request.successful_authenticator)
+        if scopes is None:
+            return False
+        if "*" not in scopes and scopes_missing_after_legacy_fallback(
+            request, self, scopes, [f"{self.scope_object}:write"]
+        ):
+            return False
+        # A token's scopes do not limit what its user may do, and a user restricted to viewer can still
+        # create a key with write scopes. Access control refuses that user's writes, so require edit
+        # access to this alert, which an editor grant on the alert itself also gives.
+        return authorization.check(
+            resource=AuthorizationResource(type=ResourceType(self.scope_object), id=alert_id, project_id=self.team_id),
+            action=AuthorizationAction.EDIT,
+        )
 
     def check_throttles(self, request) -> None:
         # DRF checks permissions first. Reject an unscoped charged request before it

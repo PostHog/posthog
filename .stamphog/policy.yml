@@ -46,6 +46,7 @@ deny:
                 # A PR that edits any of them changes what a proof checks.
                 - '^\.github/workflows/dependency-proof'
                 - '^\.github/workflows/revert-proof'
+                - '^\.github/workflows/timing-manifest-proof'
                 - '^tools/change-prover/'
                 - '^\.github/actions/setup-uv/'
                 - 'packages/owners-yaml/'
@@ -239,9 +240,37 @@ attestations:
       paths:
           - '.*'
       issuer: tools/change-prover/issuer.yml
+    - name: timing_manifest_proof
+      # The Timing manifest proof workflow's publish job posts this check and signs it the same way.
+      # It confirms that the Storybook timing refresh bot opened and pushed the PR, that the PR changes
+      # only the manifest, and that the manifest has the shape the refresh workflow writes. It does not
+      # recompute the timings, because the JUnit artifacts they come from expire after one day. A wrong
+      # timing only unbalances the Storybook shards, because every story file still runs.
+      # The manifest matches no deny category, so the proof lifts nothing. It exists so that the bot's
+      # PR passes `every_file_attested`.
+      check: 'Timing manifest proof'
+      workflow: .github/workflows/timing-manifest-proof.yml
+      job: 'Publish the Timing manifest proof check'
+      events: [workflow_run]
+      lifts: []
+      paths:
+          - '^common/storybook/storybook-timings\.json$'
+      issuer: tools/change-prover/issuer.yml
 # Stamphog reviews PRs from these bots. It approves one only when an attestation that pins its
 # publisher, through `issuer` or `publisher_files`, proved every file the PR changes.
+# The reviewer then judges only what no proof sees, so adding an attestation to a bot's
+# `attestations` list decides that its proof alone approves the content of those paths.
 bot_authors:
     - name: renovate
       login: 'renovate[bot]'
       id: 29139614
+      # Renovate PRs only change dependencies. A revert proof covers any path, so it stays out.
+      attestations: [dependency_proof]
+    - name: tests-posthog
+      # ci-storybook-update-test-timing.yml opens the Storybook timing manifest PRs as this App.
+      # Workflows that run on pull requests can also mint a token for it, so its PRs count only the
+      # timing proof. Any other proof, a revert proof included, would vouch for whatever such a
+      # token opens.
+      login: 'tests-posthog[bot]'
+      id: 250237707
+      attestations: [timing_manifest_proof]

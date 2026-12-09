@@ -7,8 +7,8 @@ import { RestrictionScope, useRestrictedArea } from 'lib/components/RestrictedAr
 import { type FeatureFlagKey, TeamMembershipLevel } from 'lib/constants'
 import { LemonButton } from 'lib/lemon-ui/LemonButton'
 import { type FeatureFlagsSet, featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { useWizardCommand } from 'lib/onboarding/useWizardCommand'
 import { cn } from 'lib/utils/css-classes'
-import { useWizardCommand } from 'scenes/onboarding/shared/useWizardCommand'
 import { isAuthenticatedTeam, teamLogic } from 'scenes/teamLogic'
 
 import { ProductEmptyStateFooter } from './ProductEmptyStateFooter'
@@ -27,9 +27,21 @@ export interface ProductEmptyStateProps {
     config: ProductEmptyStateConfig
     mode: ProductEmptyStateMode
     preview?: boolean
+    /** Inside another surface, such as onboarding, so it sizes to its content instead of filling the scene. */
+    embedded?: boolean
 }
 
 const ACCENT_TEXT = 'text-[var(--empty-state-accent)] dark:text-[var(--empty-state-accent-dark)]'
+
+/** A scene fills the viewport and stacks a narrow preview; an embedded surface has no room for either. */
+function layoutClasses(embedded: boolean): { grid: string; preview: string } {
+    return embedded
+        ? { grid: '', preview: 'hidden @min-[64rem]/product-empty-state:flex' }
+        : {
+              grid: 'min-h-[calc(100vh-var(--breadcrumbs-height-full,0px)-var(--scene-padding,1rem)-4rem)]',
+              preview: 'flex',
+          }
+}
 
 /** A single action covers every mode; a mode-keyed one applies only to the modes it names. */
 function resolvePrimaryAction(
@@ -89,7 +101,12 @@ function resolveConfig(config: ProductEmptyStateConfig, featureFlags: FeatureFla
  * a product has been set up — gate it with `ProductEmptyStateGate` (or declare
  * `emptyState` on the scene's `SceneExport` and the app shell gates for you).
  */
-export function ProductEmptyState({ config: baseConfig, mode, preview = false }: ProductEmptyStateProps): JSX.Element {
+export function ProductEmptyState({
+    config: baseConfig,
+    mode,
+    preview = false,
+    embedded = false,
+}: ProductEmptyStateProps): JSX.Element {
     const { featureFlags } = useValues(featureFlagLogic)
     const config = resolveConfig(baseConfig, featureFlags)
     const wizard = resolveWizard(config.wizard, mode)
@@ -123,6 +140,7 @@ export function ProductEmptyState({ config: baseConfig, mode, preview = false }:
     const Preview = config.Preview
     const hedgehogBeside = config.hedgehogPlacement === 'beside'
 
+    const layout = layoutClasses(embedded)
     const primaryAction = resolvePrimaryAction(config.primaryAction, mode)
     // Safe to call unconditionally: it answers with a loading reason until the team lands, and
     // the widest scope is a no-op for actions that declare no restriction.
@@ -226,7 +244,10 @@ export function ProductEmptyState({ config: baseConfig, mode, preview = false }:
                 // Side by side needs 64rem for both halves to hold their content; below that the
                 // preview stacks under the copy, so a narrow scene keeps the pitch and the
                 // preview rather than squeezing both into columns too narrow to read.
-                className="grid w-full flex-1 grid-cols-1 items-stretch gap-10 @min-[64rem]/product-empty-state:grid-cols-[minmax(0,1fr)_40%] min-h-[calc(100vh-var(--breadcrumbs-height-full,0px)-var(--scene-padding,1rem)-4rem)]"
+                className={cn(
+                    'grid w-full flex-1 grid-cols-1 items-stretch gap-10 @min-[64rem]/product-empty-state:grid-cols-[minmax(0,1fr)_40%]',
+                    layout.grid
+                )}
             >
                 <div
                     className={cn(
@@ -310,7 +331,8 @@ export function ProductEmptyState({ config: baseConfig, mode, preview = false }:
                     // token here rather than asking every preview to branch on the theme itself.
                     // Tighter padding while stacked, where the width goes to the preview itself.
                     className={cn(
-                        'flex min-w-0 flex-col justify-center gap-3 p-6 @min-[64rem]/product-empty-state:p-10 rounded-md border border-primary dark:[--empty-state-accent:var(--empty-state-accent-dark)]',
+                        'min-w-0 flex-col justify-center gap-3 p-6 @min-[64rem]/product-empty-state:p-10 rounded-md border border-primary dark:[--empty-state-accent:var(--empty-state-accent-dark)]',
+                        layout.preview,
                         config.previewClassName
                     )}
                     style={{

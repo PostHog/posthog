@@ -1,11 +1,10 @@
 import { pluralize } from 'lib/utils/strings'
 
-import type { SurfaceSourceApi } from './generated/api.schemas'
-import type { ProposedRow } from './proposedRows'
+import type { SuggestedMetricApi, SurfaceSourceApi } from './generated/api.schemas'
 
 type ProposedUsage = Pick<
-    ProposedRow,
-    'people' | 'built' | 'viewed' | 'charts' | 'other_charts' | 'surfaces' | 'agents'
+    SuggestedMetricApi,
+    'people' | 'built' | 'views' | 'charts' | 'other_charts' | 'surfaces' | 'agents'
 >
 
 const SURFACE_NAMES: Record<string, string> = {
@@ -67,5 +66,5 @@ export function proposedUsageSummary(usage: ProposedUsage): string {
 }
 
 export function proposedUsageTotals(usage: ProposedUsage): string {
-    return `Built ${pluralize(usage.built, 'time')} by ${pluralize(usage.people, 'person', 'people')}. Viewed ${pluralize(usage.viewed, 'time')}.`
+    return `Built ${pluralize(usage.built, 'time')} by ${pluralize(usage.people, 'person', 'people')}. Viewed ${pluralize(usage.views, 'time')}.`
 }

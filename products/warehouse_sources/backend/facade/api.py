@@ -30,6 +30,10 @@ from django.utils import timezone
 
 from posthog.uuidt import UUIDT
 
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import CheckRequest, Parent, Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
+
 # Source-agnostic storage contract for user-uploaded files — shared with the upload endpoint.
 from products.warehouse_sources.backend.file_uploads import (
     FILE_FORMAT_READ_HINTS,
@@ -114,6 +118,7 @@ __all__ = [
     "publish_backing_table",
     "record_table_row_count",
     "allowed_table_ids",
+    "allowed_table_ids_for",
     "live_table_exists",
     "table_level_descriptions",
     "write_table_level_description",
@@ -653,6 +658,40 @@ def allowed_table_ids(
             lambda: _resolve_allowed_table_ids(team_id, user_access_control, required_level, None),
         )
     return _resolve_allowed_table_ids(team_id, user_access_control, required_level, ids)
+
+
+def allowed_table_ids_for(
+    team_id: int, subject: Subject | None, *, action: Action = Action.VIEW, ids: Collection[UUID] | None = None
+) -> frozenset[UUID]:
+    """The queryable tables ``subject`` may take ``action`` on, checked through the authorization SDK.
+
+    ``ids`` narrows the tables checked. ``None`` checks every table; an empty collection checks none.
+    """
+    if ids is not None and not ids:
+        return frozenset()
+    candidates = _DataWarehouseTable.raw_objects.queryable().filter(team_id=team_id)
+    if ids is not None:
+        candidates = candidates.filter(id__in=ids)
+    rows = list(candidates.values_list("id", "created_by_id", "external_data_source_id"))
+    allowed = authorization.check(
+        [
+            CheckRequest(
+                resource=Resource(
+                    type=ResourceType.WAREHOUSE_TABLE,
+                    id=str(table_id),
+                    project_id=team_id,
+                    created_by_id=created_by_id,
+                    parent=Parent(
+                        type=ResourceType.EXTERNAL_DATA_SOURCE, id=str(source_id) if source_id is not None else None
+                    ),
+                ),
+                action=action,
+                subject=subject,
+            )
+            for table_id, created_by_id, source_id in rows
+        ]
+    )
+    return frozenset(row[0] for row, ok in zip(rows, allowed, strict=True) if ok)
 
 
 def _resolve_allowed_table_ids(

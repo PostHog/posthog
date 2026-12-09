@@ -350,9 +350,8 @@ class PersonBulkDeleteResponseSerializer(serializers.Serializer):
         help_text="Persons whose deletion did not fully complete in this request. Each entry contains 'person_uuid' "
         "and 'step', the deletion step that failed for that person. Failures are reported here rather than as an "
         "error status, so a 202 with entries means those persons were not deleted and the request should be "
-        "retried for them. Two steps are exceptions, and retrying won't find these persons. For 'log_activity', "
-        "the person was deleted, but the activity log entry was not written. For 'publish_clickhouse_tombstone', "
-        "the person was deleted, but it can still show in analytics until a weekly cleanup job removes it. "
+        "retried for them. The exception is 'log_activity': the person was deleted, but the activity log entry was "
+        "not written, and retrying won't find the person. "
         "Always empty when the deletion was queued (see persons_queued_for_deletion). "
         "Contact support if this persists.",
     )
@@ -1929,7 +1928,7 @@ class PersonViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
             if not self._reads_workflows():
                 return rows
             access = get_workflow_view_access(
-                team_id=self.team_id, user_access_control=self.user_access_control, workflow_ids=set(sends.values())
+                team_id=self.team_id, subject=request_subject(self.request), workflow_ids=set(sends.values())
             )
             with hold_query_slots(self.team):
                 kept = transactional_emails_in_log(

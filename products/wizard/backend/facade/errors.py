@@ -67,3 +67,11 @@ class WizardRunHourlyLimitError(Exception):
 
 class WizardRunDailyLimitError(Exception):
     pass
+
+
+class WizardAppSelectionNotPendingError(Exception):
+    pass
+
+
+class WizardAppNotPickableError(Exception):
+    pass

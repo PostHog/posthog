@@ -206,7 +206,7 @@ impl Reader {
         end_check_timeout: Duration,
         cache: Arc<PartitionedCache>,
     ) -> CoordResult<Self> {
-        let consumer = make_follow_consumer(kafka, group_id)
+        let consumer = make_follow_consumer(kafka, group_id, cfg.fetch_min_bytes)
             .map_err(|e| CoordError::invalid_state(format!("create the follow client: {e}")))?;
         let shared = Arc::new(Shared {
             consumer,

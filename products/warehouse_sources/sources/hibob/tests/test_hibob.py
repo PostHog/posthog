@@ -46,6 +46,7 @@ class TestEmployeeHistoryTables:
         [
             ("employee_lifecycle", "/v1/bulk/people/lifecycle"),
             ("employee_employment", "/v1/bulk/people/employment"),
+            ("employee_work", "/v1/bulk/people/work"),
             ("employee_salaries", "/v1/bulk/people/salaries"),
             ("employee_deductions", "/v1/bulk/people/deduction"),
             ("employee_entitlements", "/v1/bulk/people/entitlement"),
@@ -122,6 +123,9 @@ class TestSearchEndpoints:
         [
             ("candidates", "/v1/hiring/candidates/search", "/candidate", "/candidate/modificationDate"),
             ("applications", "/v1/hiring/applications/search", "/application", "/application/modificationDate"),
+            ("job_openings", "/v1/hiring/job-openings/search", "/jobOpening", "/jobOpening/modificationDate"),
+            ("interviews", "/v1/hiring/interviews/search", "/interview", "/interview/applicationId"),
+            ("offers", "/v1/hiring/offers/search", "/offer", "/offer/salary"),
             ("employers", "/v1/employers/search", "/employer", "/employer/legalName"),
             # The default skill field set leaves proficiency levels out.
             ("skills", "/v1/skills/search", "/skill", "/skill/proficiencyLevels"),

@@ -101,11 +101,11 @@ Run the application:
 - `posthog-app start <service>...` also starts the named services. `posthog-app start --all` starts all of them. `posthog-app status` shows what runs. The services are:
   - `capture`: the Rust capture service at `http://localhost:3000` (for example `POST /i/v0/e/`).
   - `flags`: the Rust feature flags service at `http://localhost:3001` (for example `POST /flags?v=2`).
-  - `ingestion`: the Node ingestion consumer. It moves events from Kafka to ClickHouse.
+  - `ingestion`: the Rust ingestion consumers and the Node ingestion processors they feed. It moves events from Kafka to ClickHouse.
   - `plugins`: the Node server with the CDP API at `http://localhost:6738`.
   - `worker`: the Celery worker and scheduler.
-  - `kafka`: a Redpanda broker at `localhost:9092`. `capture`, `ingestion` and `plugins` start it.
-  - `personhog`: the PersonHog replica and router (gRPC at `localhost:50052`). It always starts with the web server.
+  - `kafka`: a Redpanda broker at `localhost:9092`. It always starts, because the PersonHog leader writes to it.
+  - `personhog`: the PersonHog replica and router (gRPC at `localhost:50052`), and the services that persons are written and deleted through (leader, identity, writer, publisher and changelog relay, with etcd; gRPC at `localhost:50054`). It always starts with the web server.
 - All services together use about 7 GB of the 8 GB of memory. Start only the services that a reproducer needs.
 - The Rust services are debug builds in `/src/rust/target/debug`. After an edit, run `cd /src/rust && cargo build --offline --bin <name>`. The Node services run from `/src/nodejs/dist`. After an edit, run `cd /src/nodejs && pnpm build`.
 - `posthog-app run <command>` runs a command with the application settings, for example `posthog-app run python manage.py shell`. `posthog-app stop` stops the application.

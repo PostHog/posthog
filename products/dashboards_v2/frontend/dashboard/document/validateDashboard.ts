@@ -8,6 +8,7 @@ import {
     documentContentPanelSchema,
     gridTabSchema,
     linkTabSchema,
+    MAX_TILE_ROWS,
     ONE_GRID_TAB,
     sectionPanelSchema,
     tileSchema,
@@ -17,6 +18,8 @@ import { type DashboardDocument, type SavedFilter, GRID } from './dashboardTypes
 
 // Deeper than anyone builds by hand, and shallow enough that walking a hostile document cannot overflow the stack.
 export const MAX_SECTION_DEPTH = 10
+
+const TOO_TALL = `A tile is at most ${MAX_TILE_ROWS} rows tall`
 
 export type DashboardProblem = {
     /** Where the problem is, such as `tabs[0].tiles[2].panel.config.query`. */
@@ -202,6 +205,9 @@ export function validateDashboard(
                 message: `This ${panel.type} tile is at least ${size.minW} columns wide and ${size.minH} rows tall`,
             })
         }
+        if (tile.place.h > MAX_TILE_ROWS) {
+            problems.push({ path: `${tilePath}.place`, message: TOO_TALL })
+        }
     }
 
     const checkGrid = (tiles: TileHead[], cols: number, path: string, depth: number): void => {
@@ -244,6 +250,9 @@ export function validateDashboard(
                 if (!section.success) {
                     problems.push(...issuesAt(`${tilePath}.panel`, section.error))
                     return
+                }
+                if ((section.data.minRows ?? 0) > MAX_TILE_ROWS) {
+                    problems.push({ path: `${tilePath}.panel.minRows`, message: TOO_TALL })
                 }
                 checkGrid(section.data.tiles, tile.place.w, `${tilePath}.panel.tiles`, depth + 1)
                 return

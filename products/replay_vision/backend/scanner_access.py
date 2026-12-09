@@ -7,7 +7,7 @@ appears once instead of at every reading call site."""
 
 import uuid
 from collections.abc import Iterable
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Literal
 
 from django.db.models import Q
 
@@ -265,33 +265,6 @@ def readable_scanner_ids(user: "User", team: Team, scanner_ids: list[str]) -> li
         ReplayScanner.objects.filter(team_id=team.id, id__in=valid_ids)
     )
     return [str(scanner_id) for scanner_id in readable.values_list("id", flat=True)]
-
-
-def scanner_for_recording_derived_read(
-    viewset: Any, scanner_id_kwarg: str = "parent_lookup_scanner_id"
-) -> ReplayScanner:
-    """The scanner named in a nested route's URL, once the caller may read what it produced.
-
-    Observations and the scout reports written from them are both recording-derived, so both inherit
-    the scanner's own RBAC *and* require session_recording read. Shared so that bar has one
-    definition: a viewset that gates on only half of it leaks recording content.
-    """
-    try:
-        scanner_id = uuid.UUID(viewset.kwargs[scanner_id_kwarg])
-    except (KeyError, ValueError):
-        raise NotFound()
-    scanner = scanner_for_reading_observations(viewset.team_id, scanner_id)
-    if scanner is None:
-        raise NotFound()
-    viewset.check_object_permissions(viewset.request, scanner)
-    if not viewset.user_access_control.check_access_level_for_resource("session_recording", required_level="viewer"):
-        raise PermissionDenied("Reading replay observations requires session_recording read access.")
-    # An experiment scanner's output is that experiment's exposed sessions, so reading it needs
-    # experiment access too. Not-found, not 403: a denied experiment scanner reads as if it doesn't
-    # exist, matching the serializer's targeting redaction.
-    if not can_read_targeted_experiment(viewset.user_access_control, viewset.team_id, scanner):
-        raise NotFound()
-    return scanner
 
 
 def readable_scanner_ids_in_scope(access: UserAccessControl, team_id: int, scanner_id: uuid.UUID | None) -> list[str]:
