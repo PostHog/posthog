@@ -277,6 +277,11 @@ export type CommonConfig = BaseServerConfig & {
     // executeSync on the JS thread.
     CDP_HOG_RUST_VM_BATCH_EXECUTION_ENABLED: boolean
 
+    // Share of filter evaluations the Rust HogVM also runs for comparison. Node's result is always used.
+    CDP_HOG_FILTER_RUST_SHADOW_SAMPLE_RATE: number
+    // Wall-clock time the Rust shadow may take for one event, across all its filters. Filters past it are not compared.
+    CDP_HOG_FILTER_RUST_SHADOW_EVENT_BUDGET_MS: number
+
     // Timeout for the internal audience-resolution calls a batch workflow makes while paging its
     // target audience. These run ClickHouse queries that routinely take longer than the 3s
     // EXTERNAL_REQUEST_TIMEOUT_MS inter-service budget, so they get a larger one of their own —
@@ -548,6 +553,8 @@ export function getDefaultCommonConfig(): CommonConfig {
         // Shared between ingestion and CDP
         CDP_HOG_RUST_VM_EXECUTION_ENABLED: false,
         CDP_HOG_RUST_VM_BATCH_EXECUTION_ENABLED: false,
+        CDP_HOG_FILTER_RUST_SHADOW_SAMPLE_RATE: 0,
+        CDP_HOG_FILTER_RUST_SHADOW_EVENT_BUDGET_MS: 50,
         CDP_HOG_FLOW_BATCH_AUDIENCE_FETCH_TIMEOUT_MS: 185_000,
         TRANSFORMATIONS_HOG_TIMEOUT_MS: 300,
 

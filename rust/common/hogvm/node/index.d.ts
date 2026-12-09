@@ -85,3 +85,26 @@ export function executeRegisteredBatch(
     events: unknown[],
     options?: ExecuteBatchOptions
 ): Promise<HogExecResult[]>
+
+export interface FilterResult {
+    matched: boolean
+    /** The type of the returned value and its length when it has one, such as `String(5)`. Never the value. */
+    resultType?: string | null
+    error?: string | null
+    durationUs: number
+}
+
+export interface ExecuteFiltersOptions {
+    /** Wall-clock budget for each program. Defaults to the TypeScript VM's 5 seconds. */
+    timeoutMs?: number
+    /** Wall-clock budget for the whole call, finite and not negative. The program it stops errors with `Event budget of N ms exceeded`, and the programs after it with `... spent`. */
+    budgetMs?: number
+}
+
+/**
+ * Evaluate filter programs registered with `registerProgram` against one event's globals, which
+ * cross the napi boundary once. Returns one result per handle, in order. Each program runs under the
+ * TypeScript VM's timeout and memory limit, with the STL only. Throws when the globals cannot be
+ * converted, such as a NaN number.
+ */
+export function executeFilters(handles: number[], globals: unknown, options?: ExecuteFiltersOptions): FilterResult[]

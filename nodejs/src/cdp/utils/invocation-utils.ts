@@ -28,6 +28,7 @@ import {
     sanitizeLogMessage,
 } from '../utils'
 import { currentRuntimeContractHash } from './filter-runtime'
+import { FilterRustShadow } from './filter-rust-shadow'
 import { bytecodeContractOf, classifyHogError } from './hog-error-classification'
 import { convertToHogFunctionFilterGlobal, filterFunctionInstrumented } from './hog-function-filtering'
 import { rebuildableInputsSource } from './rebuildable-inputs'
@@ -90,6 +91,7 @@ export async function buildHogFunctionInvocations(
 
     // TRICKY: The frontend generates filters matching the Clickhouse event type so we are converting back
     const filterGlobals = convertToHogFunctionFilterGlobal(triggerGlobals)
+    const rustShadow = FilterRustShadow.forEvent(filterGlobals, 'build_hog_function_invocations')
 
     const _filterHogFunction = async (
         hogFunction: HogFunctionType,
@@ -101,6 +103,7 @@ export async function buildHogFunctionInvocations(
             fn: hogFunction,
             filters,
             filterGlobals,
+            rustShadow,
         })
 
         // Add any generated metrics and logs to our collections
@@ -232,6 +235,7 @@ export async function buildHogFunctionInvocations(
             )
         })
     )
+    rustShadow.flush()
 
     return {
         invocations,

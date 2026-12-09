@@ -1,6 +1,9 @@
 import { DateTime } from 'luxon'
 import { register } from 'prom-client'
 
+import { DEFAULT_TIMEOUT_MS } from '@posthog/hogvm'
+
+import { defaultConfig } from '~/common/config/config'
 import { DependencyUnavailableError } from '~/common/utils/db/error'
 
 import { HOG_EXAMPLES, HOG_FILTERS_EXAMPLES, HOG_INPUTS_EXAMPLES } from '../_tests/examples'
@@ -133,6 +136,62 @@ describe('Invocation utils', () => {
                 expect(matched.metrics).toHaveLength(0)
             }
         )
+
+        it('compares all sampled filters of one event in one Rust call', async () => {
+            const sampleRate = defaultConfig.CDP_HOG_FILTER_RUST_SHADOW_SAMPLE_RATE
+            const eventBudgetMs = defaultConfig.CDP_HOG_FILTER_RUST_SHADOW_EVENT_BUDGET_MS
+            defaultConfig.CDP_HOG_FILTER_RUST_SHADOW_SAMPLE_RATE = 1
+            defaultConfig.CDP_HOG_FILTER_RUST_SHADOW_EVENT_BUDGET_MS = DEFAULT_TIMEOUT_MS
+            const functionFilterTotals = async (metricName: string): Promise<Record<string, number>> => {
+                const totals: Record<string, number> = {}
+                for (const value of (await register.getSingleMetric(metricName)?.get())?.values ?? []) {
+                    if (value.labels.call_site !== 'function_filter') {
+                        continue
+                    }
+                    const key =
+                        'metricName' in value
+                            ? String(value.metricName)
+                            : `${value.labels.outcome}/${value.labels.error_class}`
+                    totals[key] = (totals[key] ?? 0) + value.value
+                }
+                return totals
+            }
+            const delta = (before: Record<string, number>, after: Record<string, number>) =>
+                Object.fromEntries(
+                    Object.entries(after)
+                        .map(([key, value]) => [key, value - (before[key] ?? 0)])
+                        .filter(([, value]) => value !== 0)
+                )
+            const outcomesBefore = await functionFilterTotals('cdp_hog_filter_rust_shadow_total')
+            const perEventBefore = await functionFilterTotals('cdp_hog_filter_rust_shadow_filters_per_event')
+
+            let invocations: unknown[]
+            try {
+                const fns = [
+                    HOG_FILTERS_EXAMPLES.test_account_filter,
+                    HOG_FILTERS_EXAMPLES.broken_filters,
+                    HOG_FILTERS_EXAMPLES.filters_bad_regex,
+                ].map((filters) => createHogFunction({ ...HOG_EXAMPLES.simple_fetch, ...filters }))
+                invocations = (await buildHogFunctionInvocations(hogInputsService, fns, pageviewGlobals())).invocations
+            } finally {
+                defaultConfig.CDP_HOG_FILTER_RUST_SHADOW_SAMPLE_RATE = sampleRate
+                defaultConfig.CDP_HOG_FILTER_RUST_SHADOW_EVENT_BUDGET_MS = eventBudgetMs
+            }
+
+            expect(invocations).toHaveLength(0)
+            expect(delta(outcomesBefore, await functionFilterTotals('cdp_hog_filter_rust_shadow_total'))).toEqual({
+                'agree/none': 2,
+                'excluded/node_error': 1,
+            })
+            const perEvent = delta(
+                perEventBefore,
+                await functionFilterTotals('cdp_hog_filter_rust_shadow_filters_per_event')
+            )
+            expect([
+                perEvent.cdp_hog_filter_rust_shadow_filters_per_event_count,
+                perEvent.cdp_hog_filter_rust_shadow_filters_per_event_sum,
+            ]).toEqual([1, 2])
+        })
 
         describe('mappings', () => {
             const mappingFunction = () =>

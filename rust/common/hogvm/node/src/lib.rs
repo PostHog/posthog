@@ -23,6 +23,7 @@ static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 mod exec;
 mod ext_fns;
+mod filters;
 mod geoip;
 mod logs;
 mod user_agent;
@@ -308,6 +309,74 @@ pub fn execute_registered_batch(
     })
 }
 
+#[napi(object)]
+pub struct ExecuteFiltersOptions {
+    pub timeout_ms: Option<f64>,
+    pub budget_ms: Option<f64>,
+}
+
+#[cfg(not(feature = "noop"))]
+#[napi]
+pub fn execute_filters(
+    env: Env,
+    handles: Vec<u32>,
+    globals: JsUnknown,
+    options: Option<ExecuteFiltersOptions>,
+) -> NapiResult<Vec<filters::FilterResult>> {
+    run_registered_filters(
+        handles,
+        options,
+        || {
+            // The same strict conversion as a `Value` argument, run once the event budget started so its cost counts.
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+            unsafe { Value::from_napi_value(env.raw(), globals.raw()) }
+        },
+        || discard_exception_left_by_a_getter(env),
+    )
+}
+
+/// A getter that threw during conversion leaves its exception pending, and Node throws it in place of the results.
+#[cfg(not(feature = "noop"))]
+fn discard_exception_left_by_a_getter(env: Env) {
+    let mut exception = std::ptr::null_mut();
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    unsafe { napi::sys::napi_get_and_clear_last_exception(env.raw(), &mut exception) };
+}
+
+pub fn run_registered_filters(
+    handles: Vec<u32>,
+    options: Option<ExecuteFiltersOptions>,
+    globals: impl FnOnce() -> NapiResult<Value>,
+    discard_conversion_error: impl FnOnce(),
+) -> NapiResult<Vec<filters::FilterResult>> {
+    let (timeout_ms, budget_ms) = match options {
+        Some(o) => (o.timeout_ms, o.budget_ms),
+        None => (None, None),
+    };
+    let timeout_ms = timeout_ms.unwrap_or(filters::DEFAULT_FILTER_TIMEOUT_MS);
+    if let Some(budget_ms) = budget_ms.filter(|ms| !ms.is_finite() || *ms < 0.0) {
+        return Err(napi::Error::from_reason(format!(
+            "budgetMs must be a finite number of milliseconds, not {budget_ms}"
+        )));
+    }
+    let budget = budget_ms.and_then(filters::EventBudget::start);
+    // napi's conversion panics on a BigInt, and a panic must not unwind into Node.
+    let converted = catching_panics(globals).and_then(|converted| converted);
+    let globals = match (converted, budget.filter(filters::EventBudget::is_spent)) {
+        (Ok(globals), _) => globals,
+        // A conversion that fails after it spent the budget counts as the budget, so the shadow excludes it.
+        (Err(_), Some(spent)) => {
+            discard_conversion_error();
+            return Ok(handles.iter().map(|_| spent.spent()).collect());
+        }
+        (Err(error), None) => return Err(error),
+    };
+    catching_panics(|| {
+        let programs = handles.into_iter().map(get_registered).collect();
+        filters::run_filters(programs, globals, timeout_ms, budget)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -334,6 +403,236 @@ mod tests {
         let error = catching_panics::<()>(|| panic!("boom {}", 1)).unwrap_err();
         assert_eq!(error.reason, "rust panic: boom 1");
         assert_eq!(catching_panics(|| 7).expect("no panic"), 7);
+    }
+
+    fn run_filters(
+        programs: Vec<Value>,
+        globals: Value,
+        timeout_ms: f64,
+    ) -> Vec<filters::FilterResult> {
+        let handles: Vec<u32> = programs.into_iter().map(register_program).collect();
+        let options = ExecuteFiltersOptions {
+            timeout_ms: Some(timeout_ms),
+            budget_ms: None,
+        };
+        let results = run_registered_filters(handles.clone(), Some(options), || Ok(globals), || {})
+            .expect("no panic");
+        handles.into_iter().for_each(release_program);
+        results
+    }
+
+    fn name_equals(value: &str) -> Value {
+        json!(["_H", 1, 32, value, 32, "name", 1, 1, 11, 38])
+    }
+
+    #[test]
+    fn execute_filters_returns_one_result_per_handle_in_order() {
+        let _guard = registry_guard();
+        let one = register_program(program(1));
+        let released = register_program(program(2));
+        let three = register_program(json!(["_H", 1, 32, "abc", 38]));
+        release_program(released);
+
+        let results =
+            run_registered_filters(vec![three, released, one], None, || Ok(json!({})), || {})
+                .expect("no panic");
+
+        assert_eq!(results[0].result_type.as_deref(), Some("String(3)"));
+        assert!(results[1]
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("unknown program handle"));
+        assert_eq!(results[2].result_type.as_deref(), Some("Number"));
+        release_program(one);
+        release_program(three);
+    }
+
+    #[test]
+    fn a_filter_matches_only_when_it_returns_true_and_its_value_stays_in_rust() {
+        let _guard = registry_guard();
+        let results = run_filters(
+            vec![
+                name_equals("a"),
+                json!(["not bytecode"]),
+                name_equals("b"),
+                json!(["_H", 1, 32, "name", 1, 1, 38]),
+            ],
+            json!({ "name": "abc" }),
+            filters::DEFAULT_FILTER_TIMEOUT_MS,
+        );
+
+        assert!(!results[0].matched);
+        assert!(results[1]
+            .error
+            .as_deref()
+            .unwrap()
+            .starts_with("invalid program"));
+        assert!(!results[2].matched);
+        assert!(!results[3].matched);
+        assert_eq!(results[3].result_type.as_deref(), Some("String(3)"));
+
+        let matching = run_filters(
+            vec![name_equals("a")],
+            json!({ "name": "a" }),
+            filters::DEFAULT_FILTER_TIMEOUT_MS,
+        );
+        assert!(matching[0].matched);
+    }
+
+    #[test]
+    fn a_program_past_its_deadline_errors_and_the_next_program_still_runs() {
+        let _guard = registry_guard();
+        let forever = json!(["_H", 1, 39, -2]);
+
+        let results = run_filters(
+            vec![forever, name_equals("a")],
+            json!({ "name": "a" }),
+            20.0,
+        );
+
+        let error = results[0].error.as_deref().unwrap();
+        assert!(
+            error.starts_with("Execution timed out after 0.02 seconds."),
+            "{error}"
+        );
+        assert!(results[1].matched);
+    }
+
+    #[test]
+    fn filters_past_the_event_budget_stop_and_the_rest_do_not_run() {
+        let _guard = registry_guard();
+        let forever = register_program(json!(["_H", 1, 39, -2]));
+        let next = register_program(program(1));
+        let options = ExecuteFiltersOptions {
+            timeout_ms: Some(10_000.0),
+            budget_ms: Some(20.0),
+        };
+
+        let results =
+            run_registered_filters(vec![forever, next], Some(options), || Ok(json!({})), || {})
+                .expect("no panic");
+
+        let errors: Vec<&str> = results
+            .iter()
+            .map(|r| r.error.as_deref().unwrap_or_default())
+            .collect();
+        assert_eq!(
+            errors,
+            vec![
+                "Event budget of 20 ms exceeded",
+                "Event budget of 20 ms spent"
+            ]
+        );
+        release_program(forever);
+        release_program(next);
+    }
+
+    #[test]
+    fn an_event_budget_that_is_not_a_finite_duration_is_refused() {
+        for budget_ms in [f64::INFINITY, f64::NAN, -1.0] {
+            let options = ExecuteFiltersOptions {
+                timeout_ms: None,
+                budget_ms: Some(budget_ms),
+            };
+
+            assert!(
+                run_registered_filters(vec![], Some(options), || Ok(json!({})), || {}).is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn converting_the_globals_counts_against_the_event_budget() {
+        let _guard = registry_guard();
+        let one = register_program(program(1));
+        let options = ExecuteFiltersOptions {
+            timeout_ms: None,
+            budget_ms: Some(1.0),
+        };
+
+        let results = run_registered_filters(
+            vec![one],
+            Some(options),
+            || {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                Ok(json!({}))
+            },
+            || {},
+        )
+        .expect("no panic");
+
+        let unconvertible =
+            run_registered_filters(vec![one], None, || panic!("todo: BigInt"), || {});
+        assert!(
+            unconvertible.is_err(),
+            "a conversion panic is an error, not an abort"
+        );
+
+        let discarded = std::cell::Cell::new(false);
+        let failed_after_the_budget = run_registered_filters(
+            vec![one],
+            Some(ExecuteFiltersOptions {
+                timeout_ms: None,
+                budget_ms: Some(1.0),
+            }),
+            || {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                Err(napi::Error::from_reason("unconvertible"))
+            },
+            || discarded.set(true),
+        )
+        .expect("a spent budget, not the conversion error");
+        assert!(
+            discarded.get(),
+            "the pending conversion error was left for Node to throw"
+        );
+
+        for result in [&results[0], &failed_after_the_budget[0]] {
+            assert_eq!(result.error.as_deref(), Some("Event budget of 1 ms spent"));
+        }
+        release_program(one);
+    }
+
+    #[test]
+    fn a_program_that_finishes_or_fails_past_its_deadline_is_a_timeout() {
+        let _guard = registry_guard();
+        let equals_on_an_empty_stack = json!(["_H", 1, 11]);
+
+        let results = run_filters(vec![program(1), equals_on_an_empty_stack], json!({}), 0.0);
+
+        for result in results {
+            let error = result.error.as_deref().unwrap();
+            assert!(error.starts_with("Execution timed out"), "{error}");
+        }
+    }
+
+    #[test]
+    fn strings_on_the_stack_count_against_the_memory_limit() {
+        let _guard = registry_guard();
+        // loop { push globals.big }: every copy sits on the stack, none on the heap.
+        let pushing = json!(["_H", 1, 32, "big", 1, 1, 39, -6]);
+        let big = "x".repeat(1024 * 1024);
+
+        let results = run_filters(vec![pushing], json!({ "big": big }), 60_000.0);
+
+        let error = results[0].error.as_deref().unwrap();
+        assert!(error.starts_with("Memory limit of"), "{error}");
+    }
+
+    #[test]
+    fn print_returns_null_and_the_filter_continues() {
+        let _guard = registry_guard();
+        let printing = json!(["_H", 1, 31, 32, "hello", 2, "print", 1, 11, 38]);
+
+        let results = run_filters(
+            vec![printing],
+            json!({}),
+            filters::DEFAULT_FILTER_TIMEOUT_MS,
+        );
+
+        assert_eq!(results[0].error, None);
+        assert!(results[0].matched);
     }
 
     #[test]
