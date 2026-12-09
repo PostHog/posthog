@@ -132,6 +132,11 @@ def hidden_board_ids(team_id: int, access: BoardListAccess) -> list[str]:
     return [str(board_id) for board_id in boards.exclude(id__in=visible).values_list("id", flat=True)]
 
 
+def visible_board_ids(team_id: int, access: BoardListAccess | None) -> list[str]:
+    boards = _visible(DashboardV2Board.objects.for_team(team_id), access)
+    return [str(board_id) for board_id in boards.values_list("id", flat=True)]
+
+
 def get_board(team_id: int, uid: str) -> BoardDetail:
     board = _live(team_id).filter(uid=uid).first()
     if board is None:

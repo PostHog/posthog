@@ -308,6 +308,9 @@ class TestDashboardV2Boards(APIBaseTest):
         assert classic.status_code == status.HTTP_200_OK, classic.json()
         activity = self.client.get(f"/api/projects/{self.team.id}/activity_log/?scope=Dashboard").json()["results"]
         assert {row["detail"]["name"] for row in activity} == {"Shown"}
+        rules = self.client.get(f"/api/projects/{self.team.id}/access_control_default_objects")
+        assert rules.status_code == status.HTTP_200_OK, rules.json()
+        assert rules.json()["results"] == []
 
         admin = User.objects.create_and_join(self.organization, "admin@posthog.com", "password")
         OrganizationMembership.objects.filter(user=admin).update(level=OrganizationMembership.Level.ADMIN)

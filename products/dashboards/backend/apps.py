@@ -27,3 +27,36 @@ class DashboardsConfig(AppConfig):
         register_model("DashboardTile", DashboardTile)
         register_model("DashboardWidget", DashboardWidget)
         register_model("Text", Text)
+
+        from products.access_control.backend.facade.object_names import (  # noqa: PLC0415
+            register_object_visibility_filter,
+        )
+
+        # A board title is as private as the board, so access settings and rule audit entries must not name one
+        # for a member who cannot open it.
+        def _access_rule_target_ids(team_id: int, user_id: int | None, sandboxed: bool) -> list[str]:
+            from posthog.models import Team, User  # noqa: PLC0415
+
+            from products.access_control.backend.facade.user_access_control import UserAccessControl  # noqa: PLC0415
+            from products.dashboards.backend.facade.contracts import BoardListAccess  # noqa: PLC0415
+            from products.dashboards.backend.v2.boards import visible_board_ids  # noqa: PLC0415
+
+            if user_id is None:
+                return []
+            user_access_control = UserAccessControl(
+                user=User.objects.get(pk=user_id), team=Team.objects.get(pk=team_id)
+            )
+            access = user_access_control.list_access_filter("dashboard_v2_board", include_all_if_admin=True)
+            return visible_board_ids(
+                team_id,
+                None
+                if access is None
+                else BoardListAccess(
+                    viewer_id=user_id,
+                    only_allowed=access.only_allowed,
+                    allowed_ids=access.allowed_ids,
+                    blocked_ids=access.blocked_ids,
+                ),
+            )
+
+        register_object_visibility_filter("dashboard_v2_board", _access_rule_target_ids)
