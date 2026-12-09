@@ -37,7 +37,7 @@ export function DashboardActions(): JSX.Element {
                     </Button>
                 </>
             )}
-            {!isBlank && <DashboardMenu />}
+            <DashboardMenu />
         </div>
     )
 }

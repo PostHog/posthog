@@ -22,6 +22,7 @@ import { DashboardActions } from '../dashboard/actions/DashboardActions'
 import { DashboardUnavailable } from '../dashboard/core/DashboardUnavailable'
 import { DashboardView } from '../dashboard/core/DashboardView'
 import type { Dashboard } from '../dashboard/document/dashboardTypes'
+import type { Board } from '../dashboard/saved/boardApi'
 import { SaveConflictDialog } from '../dashboard/saved/SaveConflictDialog'
 import { savedDashboardLogic } from '../dashboard/saved/savedDashboardLogic'
 import { SaveStatus } from '../dashboard/saved/SaveStatus'
@@ -37,6 +38,7 @@ import { createChartPanel } from '../panels/chart/createChartPanel'
 import { ACCENT_COLORS } from '../panels/core/accentColors'
 import { markdownPanel } from '../panels/markdown/markdownSpec'
 import { createQueryBatchRunner } from '../query/queryBatchRunner'
+import { boardListSceneLogic, UNDO_WINDOW_MS } from './boardListSceneLogic'
 import {
     type DashboardSceneLogicProps,
     KITCHEN_SINK_CUSTOM_PANEL,
@@ -152,6 +154,15 @@ function useTileLinks(
     )
 }
 
+function deleteBoard(board: Board): void {
+    // Held past the list's undo window, so the delete is sent even if the list closes first. Leaving this scene
+    // sends any unsaved edit right away, well before the delete.
+    const unmount = boardListSceneLogic.mount()
+    boardListSceneLogic.actions.deleteBoard(board)
+    router.actions.push(urls.dashboardsV2())
+    setTimeout(unmount, UNDO_WINDOW_MS + 5000)
+}
+
 function DashboardV2(): JSX.Element {
     const { board, dashboard, canUndo, canRedo, unavailable, invalidProblems } = useValues(savedDashboardLogic)
     // TODO(2026-12-04): Sync boards into the project file system (tree, search, Recents) as canvases do.
@@ -221,8 +232,20 @@ function DashboardV2(): JSX.Element {
                 group: 'import',
             },
             ...actions,
+            ...(board
+                ? [
+                      {
+                          key: 'delete',
+                          label: 'Delete dashboard',
+                          dataAttr: 'dashboard-v2-delete',
+                          destructive: true,
+                          disabledReason: disabledReasonFor('setColorTheme'),
+                          onSelect: () => deleteBoard(board),
+                      },
+                  ]
+                : []),
         ],
-        [disabledReasonFor, runsRealQueries]
+        [disabledReasonFor, runsRealQueries, board]
     )
     const tileActions = useTileLinks(shownTabId, !!dashboard)
     if (!dashboard) {

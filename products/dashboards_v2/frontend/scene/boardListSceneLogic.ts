@@ -23,7 +23,7 @@ const PAGE_SIZE = 50
 // The API refuses a longer search, and no title is longer anyway.
 const MAX_SEARCH_LENGTH = 400
 
-const UNDO_WINDOW_MS = 5000
+export const UNDO_WINDOW_MS = 5000
 
 // Mirrors the API's `order` choices, which the generated types widen to `string`.
 export const BOARD_LIST_SORT_LABELS = {

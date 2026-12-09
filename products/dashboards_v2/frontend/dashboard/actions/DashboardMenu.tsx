@@ -33,6 +33,7 @@ function useDashboardActions(): MenuAction[] {
         filters,
         showSlideshow,
         showLockFilters,
+        isBlank,
     } = useDashboard()
     const colorThemes = useAppearance().themes
     const hasAnnotations = useAnnotationsContext() !== null
@@ -45,6 +46,10 @@ function useDashboardActions(): MenuAction[] {
     const copyLabel = severalTabs ? 'Copy tab as' : 'Copy as'
     const firstSlide = contentTilesInOrder(activeTab.tiles)[0]?.id
     return useMemo(() => {
+        if (isBlank) {
+            // Exports and display settings do nothing on a board with no tiles, so only the host's actions show.
+            return dashboardActions ? dashboardActions([]) : []
+        }
         const actions: MenuAction[] = []
         if (firstSlide) {
             actions.push({
@@ -174,6 +179,7 @@ function useDashboardActions(): MenuAction[] {
         colorThemes,
         dashboard.colorTheme,
         hasAnnotations,
+        isBlank,
     ])
 }
 
