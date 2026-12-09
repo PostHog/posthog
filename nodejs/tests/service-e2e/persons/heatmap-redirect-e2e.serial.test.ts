@@ -1,6 +1,4 @@
-// Pins the analytics lane's heatmap redirect from config to Kafka: the topic setting turns the
-// step on, the output registration resolves it, and the stored event loses only `$heatmap_data`.
-// The step's unit tests and the heatmaps pipeline's parity test cover the message itself.
+// Wiring guard: the topic setting turns the heatmap split on end to end.
 import { defaultConfig } from '~/common/config/config'
 import { KAFKA_HEATMAPS_INGESTION } from '~/common/config/kafka-topics'
 import { parseJSON } from '~/common/utils/json-parse'

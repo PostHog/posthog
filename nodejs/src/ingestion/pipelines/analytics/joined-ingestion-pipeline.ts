@@ -231,8 +231,7 @@ export function createJoinedIngestionPipeline<
             // onto the in-flight load instead of paying a serial load per token.
             .pipeChunk(prefetchTeamsStep(teamManager, teamsPrefetchEnabled))
             .parseMessage()
-            // Splits heatmap data where capture splits it for legacy events: before any step that can
-            // drop the event or rewrite its distinct id, so the heatmaps pipeline sees the same input.
+            // Must run before any step that drops the event or rewrites its distinct id, as in capture.
             .pipe(
                 heatmapRedirectEnabled ? createRedirectHeatmapDataStep(outputs) : (input) => Promise.resolve(ok(input))
             )

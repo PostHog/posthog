@@ -11,10 +11,7 @@ import { EventHeaders, IncomingEvent, PipelineEvent } from '~/types'
 
 const HEATMAP_EVENT = '$$heatmap'
 
-// Kept in sync with HEATMAP_PROPERTY_KEYS and the `$cookieless_mode` copy in
-// `create_heatmap_redirect` (rust/capture/src/events/analytics.rs), which builds the same
-// `$$heatmap` event for the legacy endpoints. The heatmaps pipeline reads the heatmap keys, and its
-// cookieless step needs the identity keys to hash the distinct id.
+// Keep in sync with `create_heatmap_redirect` in rust/capture/src/events/analytics.rs.
 const REDIRECTED_PROPERTY_KEYS = [
     '$heatmap_data',
     '$viewport_height',
@@ -33,11 +30,11 @@ const REDIRECTED_PROPERTY_KEYS = [
 
 export const heatmapRedirectsTotal = new Counter({
     name: 'ingestion_heatmap_redirects_total',
-    help: 'Events without the skip_heatmap_processing header that carried heatmap data, by what the analytics lane did with it',
+    help: 'Unsplit events carrying heatmap data, by outcome of the heatmap split',
     labelNames: ['outcome'],
 })
 
-/** Same test as `has_heatmap_data` in capture: an explicit payload, or the scroll depth of the previous pageview. */
+/** Same test as capture's `has_heatmap_data`. */
 export function hasHeatmapData(properties: Properties | undefined): boolean {
     if (!properties) {
         return false
@@ -66,7 +63,7 @@ export function buildHeatmapRedirect(
     }
 
     const timestampMs = event.timestamp ? Date.parse(event.timestamp) : NaN
-    // Capture floors a pre-epoch timestamp to the epoch rather than wrapping the UUID's time field.
+    // Floors a pre-epoch timestamp, as capture does.
     const uuid = new UUID7(Number.isFinite(timestampMs) ? Math.max(0, timestampMs) : undefined).toString()
     const isCookieless = source.$cookieless_mode === true
 
@@ -111,11 +108,8 @@ export function buildHeatmapRedirect(
 }
 
 /**
- * Splits heatmap data out of an event the way legacy capture does, for events capture did not
- * split. Capture v1 never reads `properties`, so its events arrive without the
- * `skip_heatmap_processing` header that marks a legacy event as already split. The step sends a
- * `$$heatmap` event to the heatmaps pipeline and removes `$heatmap_data` from the event. It keeps
- * the scroll depth properties, because web analytics queries read them from the event.
+ * Splits heatmap data into a `$$heatmap` event, as legacy capture does, for events without the
+ * `skip_heatmap_processing` header (capture v1). Keeps scroll depth: web analytics reads it.
  */
 export function createRedirectHeatmapDataStep<T extends { headers: EventHeaders; event: IncomingEvent }>(
     outputs: IngestionOutputs<HeatmapsIngestionOutput>
@@ -130,7 +124,7 @@ export function createRedirectHeatmapDataStep<T extends { headers: EventHeaders;
 
         const redirect = buildHeatmapRedirect(event, headers)
         if (!redirect) {
-            // Capture builds no redirect for an event without a distinct id and leaves it unchanged.
+            // Capture skips the redirect without a distinct id.
             heatmapRedirectsTotal.labels({ outcome: 'not_redirected' }).inc()
             return Promise.resolve(ok(input))
         }

@@ -343,9 +343,8 @@ async fn process_events_inner(
     // pipeline skips re-extracting; other heatmap-related properties
     // (`$prev_pageview_pathname`, `$current_url`) stay on it because web
     // analytics queries depend on them. If the redirect fails to construct,
-    // we fall back to processing the original unchanged and unflagged, so
-    // Node ingestion's analytics lane splits it instead
-    // (`redirect-heatmap-data-step.ts`), as it does for capture v1 events.
+    // the original goes out unchanged and unflagged, and Node ingestion
+    // splits it instead (`redirect-heatmap-data-step.ts`).
     let raw_events = events;
     let mut events: Vec<ProcessedEvent> = Vec::with_capacity(raw_events.len());
     for mut raw in raw_events {

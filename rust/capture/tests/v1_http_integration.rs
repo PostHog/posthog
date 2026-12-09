@@ -200,15 +200,13 @@ async fn v1_http_gateway_provenance_ships_as_options_with_properties_untouched()
 // Heatmap data: published unsplit, for Node ingestion to split
 // ---------------------------------------------------------------------------
 
-/// Legacy capture splits heatmap data into a `$$heatmap` event and marks the original with the
-/// `skip_heatmap_processing` header. Capture v1 does neither: Node ingestion's analytics lane splits
-/// any event without the header (`redirect-heatmap-data-step.ts`), so v1 must publish the event once,
-/// with its properties untouched and no such header.
+/// Node ingestion splits heatmap data out of any event without the `skip_heatmap_processing`
+/// header (`redirect-heatmap-data-step.ts`), so v1 must publish it once, untouched, unflagged.
 #[tokio::test]
 async fn v1_http_heatmap_data_published_unsplit_without_skip_header() -> Result<()> {
     setup_tracing();
     let topic = EphemeralTopic::new().await;
-    // Every output, the heatmaps topic included, points at this topic, so a split would show here.
+    // All outputs, heatmaps included, point here, so a split would show up.
     let server = ServerHandle::for_v1_topic(&topic).await;
 
     let properties = r#"{"$current_url":"https://example.com/b","$prev_pageview_pathname":"/a","$prev_pageview_max_scroll":1200,"$viewport_height":800,"$viewport_width":1280,"$heatmap_data":{"https://example.com/b":[{"x":10,"y":20,"target_fixed":false,"type":"click"}]}}"#;
