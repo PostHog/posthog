@@ -420,14 +420,14 @@ async function refreshInsightTile(
     const queryId = uuid()
     const enqueuedAt = performance.now()
     let queryStartTime = enqueuedAt
-    let requested = false
+    let cancelRequest = (): void => {}
     let requestTiming: ApiRequestTiming | undefined
     const { signal, finish } = tileLoads.start([tile.id], refreshSignal, { forceRefresh, settings })
 
     try {
         const refreshedInsight = await queue.run(() => {
             queryStartTime = performance.now()
-            requested = true
+            cancelRequest = () => cancelTileQuery(queryId, currentTeamId)
             actions.setRefreshStatus(insight.short_id, true, true)
             return getInsightWithRetry(
                 currentTeamId,
@@ -479,11 +479,7 @@ async function refreshInsightTile(
     } catch (e: any) {
         if (shouldCancelQuery(e)) {
             console.warn(`Insight refresh cancelled for ${insight.short_id} due to abort signal:`, e)
-            if (requested && currentTeamId !== null) {
-                insightsCancelCreate(String(currentTeamId), { client_query_id: queryId } as never).catch((error) =>
-                    console.warn('Failed cancelling query', error)
-                )
-            }
+            cancelRequest()
             const deferred = signal.aborted && !refreshSignal.aborted
             actions.abortQuery({ queryId, queryStartTime, shortId: insight.short_id, deferred })
             return refreshSignal.aborted ? 'aborted' : 'deferred'
@@ -493,6 +489,15 @@ async function refreshInsightTile(
     } finally {
         finish()
     }
+}
+
+function cancelTileQuery(queryId: string, teamId: number | null): void {
+    if (teamId === null) {
+        return
+    }
+    insightsCancelCreate(String(teamId), { client_query_id: queryId } as never).catch((error) =>
+        console.warn('Failed cancelling query', error)
+    )
 }
 
 function abortWidgetLoads(cache: Record<string, any>): void {
