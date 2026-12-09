@@ -42,6 +42,7 @@ import type {
     HogFlowRunRequestApi,
     HogFlowRunResponseApi,
     HogFlowScheduleApi,
+    HogFlowTakeTaskOwnershipRequestApi,
     HogFlowTemplateApi,
     HogFlowTemplatesListParams,
     HogFlowTemplatesLogsRetrieveParams,
@@ -1299,6 +1300,30 @@ export const hogFlowsSchedulesDestroy = async (
     return apiMutator<void>(getHogFlowsSchedulesDestroyUrl(projectId, id, scheduleId), {
         ...options,
         method: 'DELETE',
+    })
+}
+
+export const getHogFlowsTakeTaskOwnershipCreateUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/hog_flows/${id}/take_task_ownership/`
+}
+
+/**
+ * Run this workflow's Create AI task steps as you from now on.
+ *
+ * Only that user can then change the workflow. Send the `updated_at` and `draft_updated_at` you
+ * reviewed, so a change made since then fails with 409 instead of running as you.
+ */
+export const hogFlowsTakeTaskOwnershipCreate = async (
+    projectId: string,
+    id: string,
+    hogFlowTakeTaskOwnershipRequestApi: HogFlowTakeTaskOwnershipRequestApi,
+    options?: RequestInit
+): Promise<HogFlowApi> => {
+    return apiMutator<HogFlowApi>(getHogFlowsTakeTaskOwnershipCreateUrl(projectId, id), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(hogFlowTakeTaskOwnershipRequestApi),
     })
 }
 

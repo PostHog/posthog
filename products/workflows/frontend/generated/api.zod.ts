@@ -2004,6 +2004,14 @@ export const hogFlowsInvocationsCreateBodyConfigurationOneCreatedByOneLastNameMa
 
 export const hogFlowsInvocationsCreateBodyConfigurationOneCreatedByOneEmailMax = 254
 
+export const hogFlowsInvocationsCreateBodyConfigurationOneTaskRunAsUserOneDistinctIdMax = 200
+
+export const hogFlowsInvocationsCreateBodyConfigurationOneTaskRunAsUserOneFirstNameMax = 150
+
+export const hogFlowsInvocationsCreateBodyConfigurationOneTaskRunAsUserOneLastNameMax = 150
+
+export const hogFlowsInvocationsCreateBodyConfigurationOneTaskRunAsUserOneEmailMax = 254
+
 export const hogFlowsInvocationsCreateBodyConfigurationOneTriggerMaskingOneTtlMin = 60
 export const hogFlowsInvocationsCreateBodyConfigurationOneTriggerMaskingOneTtlMax = 94608000
 
@@ -2130,6 +2138,57 @@ export const HogFlowsInvocationsCreateBody = /* @__PURE__ */ zod.object({
                     ])
                     .optional(),
             }),
+            task_run_as_user: zod
+                .union([
+                    zod.object({
+                        id: zod.number(),
+                        uuid: zod.uuid(),
+                        distinct_id: zod
+                            .string()
+                            .max(hogFlowsInvocationsCreateBodyConfigurationOneTaskRunAsUserOneDistinctIdMax)
+                            .nullish(),
+                        type: zod
+                            .enum(['human', 'service_account'])
+                            .describe('\* `human` - Human\n\* `service_account` - Service account')
+                            .describe(
+                                'Whether this user is a human or a service account.\n\n\* `human` - Human\n\* `service_account` - Service account'
+                            ),
+                        first_name: zod
+                            .string()
+                            .max(hogFlowsInvocationsCreateBodyConfigurationOneTaskRunAsUserOneFirstNameMax)
+                            .optional(),
+                        last_name: zod
+                            .string()
+                            .max(hogFlowsInvocationsCreateBodyConfigurationOneTaskRunAsUserOneLastNameMax)
+                            .optional(),
+                        email: zod.email().max(hogFlowsInvocationsCreateBodyConfigurationOneTaskRunAsUserOneEmailMax),
+                        is_email_verified: zod.boolean().nullish(),
+                        hedgehog_config: zod.record(zod.string(), zod.unknown()).nullable(),
+                        role_at_organization: zod
+                            .union([
+                                zod
+                                    .enum([
+                                        'engineering',
+                                        'data',
+                                        'product',
+                                        'founder',
+                                        'leadership',
+                                        'marketing',
+                                        'sales',
+                                        'student',
+                                        'other',
+                                    ])
+                                    .describe(
+                                        '\* `engineering` - Engineering\n\* `data` - Data\n\* `product` - Product Management\n\* `founder` - Founder\n\* `leadership` - Leadership\n\* `marketing` - Marketing\n\* `sales` - Sales \/ Success\n\* `student` - Student\n\* `other` - Other'
+                                    ),
+                                zod.enum(['']),
+                                zod.null(),
+                            ])
+                            .optional(),
+                    }),
+                    zod.null(),
+                ])
+                .describe('Who the Create AI task steps run as, after someone took ownership. Null means the creator.'),
             updated_at: zod.iso.datetime({ offset: true }),
             trigger: zod.unknown(),
             trigger_masking: zod
@@ -2937,6 +2996,24 @@ export const HogFlowsSchedulesPartialUpdateBody = /* @__PURE__ */ zod.object({
         .unknown()
         .optional()
         .describe('Variable value overrides merged with the workflow defaults on each run.'),
+})
+
+/**
+ * Run this workflow's Create AI task steps as you from now on.
+ *
+ * Only that user can then change the workflow. Send the `updated_at` and `draft_updated_at` you
+ * reviewed, so a change made since then fails with 409 instead of running as you.
+ */
+export const HogFlowsTakeTaskOwnershipCreateBody = /* @__PURE__ */ zod.object({
+    base_updated_at: zod.iso
+        .datetime({ offset: true })
+        .describe("The workflow's `updated_at` you reviewed. Returns 409 when the workflow changed since."),
+    base_draft_updated_at: zod.iso
+        .datetime({ offset: true })
+        .nullish()
+        .describe(
+            "The staged draft's `draft_updated_at` you reviewed. Required when the workflow has a staged draft, and null when it has none. Returns 409 when the draft changed since."
+        ),
 })
 
 export const hogFlowsApplyUtmDefaultsCreateBodyDryRunDefault = true

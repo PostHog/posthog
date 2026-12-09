@@ -139,9 +139,12 @@ def search_workflows(
 
 def get_workflow_owner_id(*, team_id: int, workflow_id: UUID) -> int | None:
     try:
-        return HogFlow.objects.values_list("created_by_id", flat=True).get(team_id=team_id, id=workflow_id)
+        task_run_as_user_id, created_by_id = HogFlow.objects.values_list("task_run_as_user_id", "created_by_id").get(
+            team_id=team_id, id=workflow_id
+        )
     except HogFlow.DoesNotExist:
         raise WorkflowNotFound() from None
+    return task_run_as_user_id if task_run_as_user_id is not None else created_by_id
 
 
 def get_workflow_static_cohort_ids(*, team_id: int, workflow_id: UUID) -> set[int]:

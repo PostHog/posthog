@@ -13,10 +13,12 @@ from posthog.models.tag import tagify
 from products.messaging.backend.facade.templates import get_transactional_template_tracking
 from products.workflows.backend.facade.contracts import (
     BroadcastLocked,
+    TaskCaller,
     TeamUtmDefaults,
     UtmDefaultsWriteResult,
     WorkflowEditState,
     WorkflowHasNoDraft,
+    WorkflowHasNoTaskStep,
     WorkflowStale,
     WorkflowWriteResult,
 )
@@ -41,7 +43,11 @@ from products.workflows.backend.services.email_utm_defaults import (
     is_apply_eligible,
     plan_flow_update,
 )
-from products.workflows.backend.services.hog_flow_content import DRAFT_CONTENT_FIELDS, snapshot_flow_content
+from products.workflows.backend.services.hog_flow_content import (
+    DRAFT_CONTENT_FIELDS,
+    snapshot_flow_content,
+    without_bytecode_contracts,
+)
 from products.workflows.backend.services.hog_flow_reads import to_edit_state
 from products.workflows.backend.services.hog_flow_secrets import (
     TemplateCache,
@@ -50,6 +56,12 @@ from products.workflows.backend.services.hog_flow_secrets import (
     strip_secrets_from_content,
 )
 from products.workflows.backend.services.sandbox_email.validation import require_sandbox_runtime
+from products.workflows.backend.services.task_ownership import (
+    settle_task_ownership,
+    task_caller_denial,
+    task_owner_id,
+    workflow_task_steps,
+)
 from products.workflows.backend.services.timing_reschedule import (
     get_all_timing_action_ids,
     get_timing_reschedule_action_ids,
@@ -71,6 +83,7 @@ def create_workflow(
     user_id: Optional[int],
     validated_data: dict,
     before_write: Optional[Callable[[], None]] = None,
+    task_caller: Optional[TaskCaller] = None,
 ) -> WorkflowWriteResult:
     with transaction.atomic():
         if before_write is not None:
@@ -99,6 +112,7 @@ def create_workflow(
                 edges=instance.edges,
             )
         instance.save(force_insert=True)
+        settle_task_ownership(None, instance, task_caller)
         if instance.status == HogFlow.State.ACTIVE:
             record_conversion_goals(instance.team_id, instance.pk, [instance.conversion])
         if tags:
@@ -156,24 +170,6 @@ def publish_moves_to_sandbox_sender(*, status: str, live_actions: Any, draft: An
         }
 
     return bool(sandbox_ids(draft.get("actions")) - sandbox_ids(live_actions))
-
-
-def _without_bytecode_contracts(node: Any) -> Any:
-    # Every recompile writes the current runtime's stamp beside each filter and input bytecode. A flow
-    # stored before stamping, or under an older runtime, gets a new stamp on its next save even when
-    # nobody changed it, so the revision comparison must not count the stamp as content. A stamp only
-    # ever sits next to a `bytecode` key, so a same-named key inside a person's own JSON value stays
-    # content and still versions the flow.
-    if isinstance(node, dict):
-        derived = "bytecode" in node
-        return {
-            key: _without_bytecode_contracts(value)
-            for key, value in node.items()
-            if not (derived and key == "bytecode_contract")
-        }
-    if isinstance(node, list):
-        return [_without_bytecode_contracts(item) for item in node]
-    return node
 
 
 def _parse_stamp(raw: Optional[str]) -> Optional[datetime]:
@@ -397,8 +393,8 @@ def _changes_content(before: HogFlow, validated_data: dict, template_cache: Opti
     # stripped snapshot; without this a secret-bearing flow would bump on every actions-carrying save.
     if template_cache is None:
         template_cache = {}
-    old_content = _without_bytecode_contracts(strip_content_secrets(raw_old, template_cache))
-    new_content = _without_bytecode_contracts(strip_content_secrets(raw_new, template_cache))
+    old_content = without_bytecode_contracts(strip_content_secrets(raw_old, template_cache))
+    new_content = without_bytecode_contracts(strip_content_secrets(raw_new, template_cache))
     return new_content != old_content
 
 
@@ -576,6 +572,7 @@ def update_workflow(
     requested_exit_condition: Optional[str] = None,
     before_write: Optional[Callable[[], None]] = None,
     sandbox_sender_warned: Optional[bool] = None,
+    task_caller: Optional[TaskCaller] = None,
 ) -> WorkflowWriteResult:
     # Optimistic concurrency: a client may send the `updated_at` it last loaded as `base_updated_at`.
     # If the stored row is strictly newer, another channel (a second UI tab, MCP, or the API) wrote in
@@ -694,6 +691,7 @@ def update_workflow(
 
         if tags_changed:
             replace_tags_on_object(tags, instance)
+        settle_task_ownership(before_update, instance, task_caller)
 
     paused = 0
     if not route_to_draft:
@@ -713,6 +711,7 @@ def edit_workflow_content(
     base_updated_at: Optional[str],
     edit: Callable[[WorkflowEditState, list[dict], list[dict]], dict],
     changes_graph: bool,
+    task_caller: Optional[TaskCaller] = None,
 ) -> WorkflowWriteResult:
     """Apply a surgical edit under the row lock. `edit` receives the locked workflow, and the actions and
     edges it builds on (the staged draft's when the edit stages), and returns the validated fields to write."""
@@ -759,6 +758,7 @@ def edit_workflow_content(
                 _append_revisions(team_id, user_id, locked, before_update)
             if changes_graph:
                 _delete_schedules_on_unscheduled_trigger(before_update, locked)
+        settle_task_ownership(before_update, locked, task_caller)
 
     paused = 0
     if changes_graph and not route_to_draft:
@@ -781,6 +781,7 @@ def apply_email_utm_defaults(
     enable_where_off: bool,
     validate_live: Callable[[WorkflowEditState, list[dict]], dict],
     template_cache: TemplateCache,
+    task_caller: Optional[TaskCaller] = None,
 ) -> Optional[UtmDefaultsWriteResult]:
     """Rewrite the UTM keys that still follow the team defaults, in the live steps and the staged draft.
     Returns None when nothing changes or the workflow is gone, archived or already sent. Pass one
@@ -806,6 +807,7 @@ def apply_email_utm_defaults(
             _save_live(locked, validated_data, template_cache, user_id=user_id)
             if bump:
                 _append_revisions(team_id, user_id, locked, before_update, template_cache)
+        settle_task_ownership(before_update, locked, task_caller)
 
     return UtmDefaultsWriteResult(
         write=WorkflowWriteResult(previous=field_values(before_update), current=field_values(locked)), plan=plan
@@ -820,6 +822,7 @@ def publish_draft(
     previewed_value: str,
     validate: Callable[[WorkflowEditState, dict], dict],
     sandbox_sender_warned: Optional[bool] = None,
+    task_caller: Optional[TaskCaller] = None,
 ) -> WorkflowWriteResult:
     """Promote the staged draft to the live config. `validate` receives the locked workflow and the draft
     content, and returns the validated fields to write. `sandbox_sender_warned` is False when the caller
@@ -857,6 +860,7 @@ def publish_draft(
         locked.save(update_fields=["draft", "draft_updated_at", "draft_encrypted_inputs"])
         apply_approved_proposals_for_flow(locked)
         _delete_schedules_on_unscheduled_trigger(before_update, locked)
+        settle_task_ownership(before_update, locked, task_caller)
 
     _reschedule_timing_edits(team_id, before_update, locked)
     paused = _pause_schedules_on_audience_change(before_update, locked)
@@ -865,7 +869,7 @@ def publish_draft(
     )
 
 
-def discard_draft(*, team_id: int, hog_flow_id: UUID) -> WorkflowWriteResult:
+def discard_draft(*, team_id: int, hog_flow_id: UUID, task_caller: Optional[TaskCaller] = None) -> WorkflowWriteResult:
     """Throw away the staged draft. Idempotent: discarding when nothing is staged is a no-op."""
     with transaction.atomic():
         locked = HogFlow.objects.select_for_update().get(pk=hog_flow_id, team_id=team_id)
@@ -880,4 +884,36 @@ def discard_draft(*, team_id: int, hog_flow_id: UUID) -> WorkflowWriteResult:
         # gone) and silently resurrect the discarded draft.
         locked.save(update_fields=["draft", "draft_updated_at", "draft_encrypted_inputs", "updated_at"])
         unstage_workflow_proposals(team_id=locked.team_id, hog_flow_id=locked.pk)
+        settle_task_ownership(before_update, locked, task_caller)
     return WorkflowWriteResult(previous=field_values(before_update), current=field_values(locked))
+
+
+def take_task_ownership(
+    *,
+    team_id: int,
+    hog_flow_id: UUID,
+    caller: TaskCaller,
+    base_updated_at: datetime,
+    base_draft_updated_at: datetime | None,
+) -> WorkflowWriteResult:
+    """Run the workflow's task steps as the caller from now on. The caller confirms against the live and
+    draft stamps they reviewed, so a change made since then fails rather than running as them."""
+    with transaction.atomic():
+        locked = HogFlow.objects.select_for_update().get(pk=hog_flow_id, team_id=team_id)
+        if locked.updated_at != base_updated_at:
+            raise WorkflowStale()
+        if (locked.draft is not None or base_draft_updated_at is not None) and (
+            locked.draft is None or locked.draft_updated_at != base_draft_updated_at
+        ):
+            raise WorkflowStale()
+        steps = workflow_task_steps(locked.actions, locked.draft)
+        if not steps:
+            raise WorkflowHasNoTaskStep()
+        denial = task_caller_denial(caller, owner_id=None, steps=steps, require_owner=False)
+        if denial is not None:
+            raise denial
+        previous = {**field_values(locked), "task_run_as_user_id": task_owner_id(locked)}
+        if locked.task_run_as_user_id != caller.user_id:
+            locked.task_run_as_user_id = caller.user_id
+            locked.save(update_fields=["task_run_as_user", "updated_at"])
+    return WorkflowWriteResult(previous=previous, current=field_values(locked))

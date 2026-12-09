@@ -1,6 +1,6 @@
 import json
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Final, Literal, NotRequired, Protocol, TypedDict
@@ -882,6 +882,8 @@ class Workflow:
     # Read on the list only. A single-workflow read leaves both None and ``schedules`` filled.
     pending_suggestions: int | None = None
     suggestions_enabled: bool | None = None
+    # Who the Create AI task steps run as when someone took ownership. None means the creator.
+    task_run_as_user: "User | None" = None
 
 
 @frozen
@@ -1089,6 +1091,42 @@ class WorkflowEditState:
     draft_updated_at: datetime | None
     encrypted_inputs: dict[str, Any] | None = field(default=None, repr=False)
     draft_encrypted_inputs: dict[str, Any] | None = field(default=None, repr=False)
+    task_run_as_user_id: int | None = None
+
+    @property
+    def task_owner_id(self) -> int | None:
+        """Who the Create AI task steps run as."""
+        if self.task_run_as_user_id is not None:
+            return self.task_run_as_user_id
+        return self.created_by.id if self.created_by is not None else None
+
+
+@frozen
+class TaskCaller:
+    """Who asks to change or run a workflow, as the Create AI task ownership check reads them.
+
+    ``lacking_scopes`` holds the task scopes the caller's key does not cover. ``enforced`` answers
+    whether a refusal blocks the request or is only logged, and is asked only when a check fails.
+    """
+
+    user_id: int | None
+    is_real_user: bool
+    lacking_scopes: frozenset[str]
+    surface: str
+    enforced: Callable[[], bool]
+
+
+class TaskOwnershipDenied(Exception):
+    """The caller may not change or run a workflow's Create AI task steps."""
+
+    def __init__(self, code: Literal["task_owner_required", "task_scope_required"], missing_scope: str | None) -> None:
+        super().__init__(code)
+        self.code = code
+        self.missing_scope = missing_scope
+
+
+class WorkflowHasNoTaskStep(Exception):
+    """The workflow has no Create AI task step to take ownership of."""
 
 
 @frozen

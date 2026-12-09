@@ -16,7 +16,7 @@ from django_filters import BooleanFilter, CharFilter, FilterSet
 
 from posthog.api.tagged_item import current_tag_names
 from posthog.helpers.full_text_search import build_rank
-from posthog.models import TaggedItem, Team
+from posthog.models import TaggedItem, Team, User
 from posthog.paging import Page, PageRequest
 from posthog.permissions import REQUIRED_LEVEL_ACTIONS
 from posthog.queryset_paging import select_page
@@ -113,7 +113,7 @@ def get_team_workflow_edit_state(
     """The team's workflow for an edit made outside a request, read once for the archived and access checks.
     An archived workflow raises WorkflowArchived before the access check, so every caller gets the same answer."""
     try:
-        flow = HogFlow.objects.select_related("created_by").get(team_id=team_id, pk=workflow_id)
+        flow = HogFlow.objects.select_related("created_by", "task_run_as_user").get(team_id=team_id, pk=workflow_id)
     except (HogFlow.DoesNotExist, ValidationError, ValueError):
         raise WorkflowNotFound()
     if flow.status == HogFlow.State.ARCHIVED:
@@ -151,6 +151,7 @@ def to_edit_state(flow: HogFlow) -> WorkflowEditState:
         draft_updated_at=flow.draft_updated_at,
         encrypted_inputs=flow.encrypted_inputs,
         draft_encrypted_inputs=flow.draft_encrypted_inputs,
+        task_run_as_user_id=flow.task_run_as_user_id,
     )
 
 
@@ -193,7 +194,7 @@ def _checked_flow(
     *,
     created_by: bool,
 ) -> HogFlow:
-    queryset = HogFlow.objects.select_related("created_by") if created_by else HogFlow.objects.all()
+    queryset = HogFlow.objects.select_related("created_by", "task_run_as_user") if created_by else HogFlow.objects.all()
     try:
         flow = queryset.get(team_id=team_id, pk=workflow_id)
     except (HogFlow.DoesNotExist, ValidationError, ValueError):
@@ -280,7 +281,7 @@ def _list_queryset(
     queryset: QuerySet = (
         HogFlow.objects.filter(team_id=team_id)
         .exclude(origin_product__in=HIDDEN_ORIGIN_PRODUCTS)
-        .select_related("created_by")
+        .select_related("created_by", "task_run_as_user")
         # _to_workflow reads prefetched_tags, so a page costs one tag query rather than one per row.
         .prefetch_related(
             Prefetch("tagged_items", queryset=TaggedItem.objects.select_related("tag"), to_attr="prefetched_tags")
@@ -459,7 +460,16 @@ def _to_workflow(
         tags=tuple(sorted(current_tag_names(flow))),
         pending_suggestions=getattr(flow, "pending_suggestions", None),
         suggestions_enabled=getattr(flow, "suggestions_enabled", None),
+        task_run_as_user=_task_run_as_user(flow),
     )
+
+
+def _task_run_as_user(flow: HogFlow) -> User | None:
+    # The column has no database constraint, so it can name a user that has since been deleted.
+    try:
+        return flow.task_run_as_user
+    except User.DoesNotExist:
+        return None
 
 
 # A workflow's type is what owns it, else what it does. `loop` and `broadcast` name the surfaces that

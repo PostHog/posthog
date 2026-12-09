@@ -74,6 +74,7 @@ from posthog.permissions import (
     get_authenticator_scoped_team_ids,
     get_authenticator_scopes,
     is_service_auth,
+    scopes_caller_lacks,
 )
 from posthog.ph_client import feature_enabled_or_false
 from posthog.plugins.plugin_server_api import (
@@ -222,6 +223,8 @@ from products.workflows.backend.facade.contracts import (
     EmailDesignRenderFailed,
     EmailDesignRenderingNotConfigured,
     StaffPausedError,
+    TaskCaller,
+    TaskOwnershipDenied,
     TeamUtmDefaults,
     UtmDefaultsWriteResult,
     Workflow,
@@ -233,6 +236,7 @@ from products.workflows.backend.facade.contracts import (
     WorkflowDraftExists,
     WorkflowEditState,
     WorkflowHasNoDraft,
+    WorkflowHasNoTaskStep,
     WorkflowListFiltersInvalid,
     WorkflowListQuery,
     WorkflowNotFound,
@@ -358,6 +362,13 @@ from products.workflows.backend.facade.suggestions_scout import (
     suggestions_scout_status,
     sync_suggestions_scout,
 )
+from products.workflows.backend.facade.task_ownership import (
+    WorkflowActions,
+    has_task_step,
+    require_task_caller,
+    take_task_ownership,
+    task_scopes,
+)
 from products.workflows.backend.facade.tasks import schedule_batch_run_settle
 from products.workflows.backend.facade.templates import get_function_template_schema
 from products.workflows.backend.facade.validation import (
@@ -474,6 +485,36 @@ def _workflows_flag_rolled_out(flag: str, user: Any, organization_id: str) -> bo
 
 def cohort_conditions_rolled_out(user: Any, organization_id: str) -> bool:
     return _workflows_flag_rolled_out(WORKFLOWS_COHORT_CONDITIONS_FLAG, user, organization_id)
+
+
+WORKFLOWS_TASK_OWNER_ENFORCEMENT_FLAG = "workflows-task-owner-enforcement"
+
+
+def task_owner_enforced(user: Any, organization_id: str) -> bool:
+    try:
+        return feature_enabled_or_false(
+            WORKFLOWS_TASK_OWNER_ENFORCEMENT_FLAG,
+            getattr(user, "distinct_id", None) or organization_id,
+            groups={"organization": organization_id},
+            group_properties={"organization": {"id": organization_id}},
+            only_evaluate_locally=False,
+            send_feature_flag_events=False,
+        )
+    except Exception:
+        return False
+
+
+def _task_ownership_error(denial: TaskOwnershipDenied) -> exceptions.ValidationError:
+    if denial.code == "task_scope_required":
+        return exceptions.ValidationError(
+            f"This action on a Create AI task workflow needs a key with the {denial.missing_scope} scope.",
+            code=denial.code,
+        )
+    return exceptions.ValidationError(
+        "Only the user this workflow's Create AI task steps run as can change it. "
+        "Take ownership to run the task steps as you.",
+        code=denial.code,
+    )
 
 
 LISTED_ORIGIN_PRODUCTS: list[str] = [
@@ -3922,6 +3963,11 @@ class HogFlowMinimalSerializer(UserAccessControlSerializerMixin, serializers.Ser
     )
     created_at = serializers.DateTimeField(read_only=True)
     created_by = UserBasicSerializer(read_only=True)
+    task_run_as_user = UserBasicSerializer(
+        read_only=True,
+        allow_null=True,
+        help_text="Who the Create AI task steps run as, after someone took ownership. Null means the creator.",
+    )
     updated_at = serializers.DateTimeField(read_only=True)
     trigger = serializers.JSONField(read_only=True)
     trigger_masking: serializers.Field = serializers.JSONField(read_only=True, allow_null=True)
@@ -3976,6 +4022,7 @@ class HogFlowMinimalSerializer(UserAccessControlSerializerMixin, serializers.Ser
             "channels",
             "created_at",
             "created_by",
+            "task_run_as_user",
             "updated_at",
             "trigger",
             "trigger_masking",
@@ -4343,7 +4390,7 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
         request = self.context.get("request")
         return bool(request is not None and getattr(request, "data", None) and request.data.get("stage_draft"))
 
-    def to_internal_value(self, data):
+    def to_internal_value(self, data: Any) -> dict[str, Any]:
         # When used as a nested field (the `configuration` override on test invocations) DRF never
         # binds `self.instance`, so fall back to the flow passed in via context so recovery still works.
         instance = cast(Optional[WorkflowEditState], self.instance) or self.context.get("instance")
@@ -4351,13 +4398,17 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
         # Who a "Create AI task" step runs as: the existing creator for an update, or the
         # requesting user for a brand-new flow (matches the `created_by` a create() actually
         # writes). None outside a request (internal re-saves), where the skills check is skipped.
-        owner = instance.created_by if instance else None
-        if owner is None:
+        owner_id: int | None = None
+        if isinstance(instance, HogFlow):
+            owner_id = instance.task_run_as_user_id or instance.created_by_id
+        elif instance is not None:
+            owner_id = instance.task_owner_id
+        if owner_id is None:
             request = self.context.get("request")
             user = getattr(request, "user", None)
             if user is not None and getattr(user, "is_authenticated", False):
-                owner = user
-        self.context["workflow_owner_id"] = owner.id if owner else None
+                owner_id = user.id
+        self.context["workflow_owner_id"] = owner_id
 
         # Wait conditions the live flow already carries, so per-action validation can tell a newly
         # introduced clock condition from one we have been storing all along. Seeded here because
@@ -4593,6 +4644,7 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
             "entry_attempt_id",
             "created_at",
             "created_by",
+            "task_run_as_user",
             "updated_at",
             "trigger",
             "trigger_masking",
@@ -4624,6 +4676,7 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
             "tags",
             "created_at",
             "created_by",
+            "task_run_as_user",
             "updated_at",
             "trigger",  # Derived from the trigger action in the actions array
             "abort_action",
@@ -5352,6 +5405,21 @@ class HogFlowInvocationSerializer(serializers.Serializer):
                 code="missing_event",
             )
         return value
+
+
+class HogFlowTakeTaskOwnershipRequestSerializer(serializers.Serializer):
+    base_updated_at = serializers.DateTimeField(
+        help_text="The workflow's `updated_at` you reviewed. Returns 409 when the workflow changed since."
+    )
+    base_draft_updated_at = serializers.DateTimeField(
+        required=False,
+        allow_null=True,
+        default=None,
+        help_text=(
+            "The staged draft's `draft_updated_at` you reviewed. Required when the workflow has a staged draft, "
+            "and null when it has none. Returns 409 when the draft changed since."
+        ),
+    )
 
 
 class HogFlowPublishRequestSerializer(serializers.Serializer):
@@ -6290,6 +6358,7 @@ class HogFlowViewSet(
         "reject_proposal",
         "bulk_update_tags",
         "apply_utm_defaults",
+        "take_task_ownership",
     ]
     queryset = HogFlow.objects.all()
     bulk_update_tags_request_serializer_class = BulkUpdateTagsUUIDRequestSerializer
@@ -6660,7 +6729,9 @@ class HogFlowViewSet(
         hog_flow = self._workflow_ref()
         serializer = HogInvocationRerunRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        self._require_replay_vision_caller_access(request, self._edit_state().actions)
+        edit_state = self._edit_state()
+        self._require_replay_vision_caller_access(request, edit_state.actions)
+        self._require_task_caller(edit_state.task_owner_id, edit_state.actions)
 
         # `serializer.data` runs `to_representation`, which converts the
         # `DateTimeField`s on `filter.window_start` / `filter.window_end` to
@@ -6801,7 +6872,7 @@ class HogFlowViewSet(
         except Exception as e:
             logger.warning("Failed to capture workflow usage event", workflow_event=event, error=str(e))
 
-    def perform_create(self, serializer):
+    def perform_create(self, serializer: BaseSerializer) -> None:
         if self._is_mcp_request(self.request) and serializer.validated_data.get("status") == HogFlowState.ACTIVE:
             raise exceptions.ValidationError(
                 "You can't one-shot active workflows via MCP. "
@@ -6813,6 +6884,7 @@ class HogFlowViewSet(
             user_id=self._actor_id(),
             validated_data=serializer.validated_data,
             before_write=lambda: self._set_up_sandbox_sender_for_save(serializer),
+            task_caller=self._task_caller(),
         )
         serializer.instance = self._written_workflow(result)
         if not serializer.context.get(SANDBOX_SENDER_SET_UP_IN_WRITE):
@@ -6830,11 +6902,12 @@ class HogFlowViewSet(
             },
         )
 
-    def perform_update(self, serializer):
+    def perform_update(self, serializer: BaseSerializer) -> None:
         # Guardrails for MCP/LLM callers (gated on x-posthog-client: mcp; the frontend and raw API are
         # unaffected). We check the raw request payload, not serializer.validated_data — HogFlowSerializer.validate
         # injects derived fields like 'trigger' and 'billable_action_types' which would otherwise make every
         # status-only PATCH look like a mixed edit.
+        assert serializer.instance is not None
         route_to_draft = False
         if self._is_mcp_request(self.request):
             keys = set(self.request.data.keys())
@@ -6888,6 +6961,7 @@ class HogFlowViewSet(
                 validated_disabled_from_active=serializer.instance.disabled_from_active,
                 requested_exit_condition=serializer.initial_data.get("exit_condition"),
                 before_write=lambda: self._set_up_sandbox_sender_for_save(serializer),
+                task_caller=self._task_caller(),
             )
         except WorkflowStale:
             raise StaleWorkflowUpdateError()
@@ -6981,6 +7055,51 @@ class HogFlowViewSet(
 
     def _actor_id(self) -> Optional[int]:
         return self.request.user.id if self.request.user.is_authenticated else None
+
+    def _task_caller(self) -> TaskCaller:
+        user = getattr(self.request, "user", None)
+        user_id = getattr(user, "id", None)
+        is_real_user = (
+            bool(getattr(user, "is_authenticated", False))
+            and not isinstance(user, SyntheticUser)
+            and user_id is not None
+        )
+        return TaskCaller(
+            user_id=user_id if is_real_user else None,
+            is_real_user=is_real_user,
+            lacking_scopes=frozenset(scopes_caller_lacks(self.request, task_scopes())),
+            surface=self.action or "",
+            enforced=lambda: task_owner_enforced(user, str(self.team.organization_id)),
+        )
+
+    def _require_task_caller(
+        self,
+        owner_id: Optional[int],
+        actions: WorkflowActions,
+        *,
+        step_id: Optional[str] = None,
+        require_owner: bool = True,
+    ) -> None:
+        require_task_caller(
+            self._task_caller(),
+            team_id=self.team_id,
+            hog_flow_id=self.kwargs.get("pk"),
+            owner_id=owner_id,
+            actions=actions,
+            step_id=step_id,
+            require_owner=require_owner,
+        )
+
+    def _require_task_caller_for_variables(self, variables: Any) -> None:
+        # Variables a run starts with reach the task step's prompt, so only the owner may set them.
+        if variables:
+            edit_state = self._edit_state()
+            self._require_task_caller(edit_state.task_owner_id, edit_state.actions)
+
+    def handle_exception(self, exc: Exception) -> Response:
+        if isinstance(exc, TaskOwnershipDenied):
+            exc = _task_ownership_error(exc)
+        return super().handle_exception(exc)
 
     def _report_schedules_paused(self, result: WorkflowWriteResult, instance: Workflow) -> None:
         if result.schedules_paused:
@@ -7103,6 +7222,7 @@ class HogFlowViewSet(
                 base_updated_at=request.data.get("base_updated_at"),
                 edit=edit,
                 changes_graph=True,
+                task_caller=self._task_caller(),
             )
         except WorkflowStale:
             raise StaleWorkflowUpdateError()
@@ -7204,6 +7324,7 @@ class HogFlowViewSet(
                 base_updated_at=request.data.get("base_updated_at"),
                 edit=edit,
                 changes_graph=False,
+                task_caller=self._task_caller(),
             )
         except WorkflowStale:
             raise StaleWorkflowUpdateError()
@@ -7395,6 +7516,7 @@ class HogFlowViewSet(
                 previewed_value=previewed_value,
                 validate=validate,
                 sandbox_sender_warned=param_serializer.validated_data.get("sandbox_sender_warned"),
+                task_caller=self._task_caller(),
             )
         except (WorkflowHasNoDraft, WorkflowStale):
             raise StaleWorkflowUpdateError()
@@ -7423,9 +7545,9 @@ class HogFlowViewSet(
 
     @extend_schema(request=None, responses={200: HogFlowSerializer})
     @action(detail=True, methods=["POST"])
-    def discard_draft(self, request: Request, *args, **kwargs):
+    def discard_draft(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         workflow_ref = self._workflow_ref()
-        result = discard_draft(team_id=self.team_id, hog_flow_id=workflow_ref.id)
+        result = discard_draft(team_id=self.team_id, hog_flow_id=workflow_ref.id, task_caller=self._task_caller())
         instance = self._written_workflow(result)
 
         self._log_activity(
@@ -7434,6 +7556,37 @@ class HogFlowViewSet(
         self._emit_resource_edited(instance)
         self._report_workflow_action("hog_flow_draft_discarded", instance)
 
+        return Response(self.get_serializer(instance).data)
+
+    @extend_schema(request=HogFlowTakeTaskOwnershipRequestSerializer, responses={200: HogFlowSerializer})
+    @action(detail=True, methods=["POST"])
+    def take_task_ownership(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        """Run this workflow's Create AI task steps as you from now on.
+
+        Only that user can then change the workflow. Send the `updated_at` and `draft_updated_at` you
+        reviewed, so a change made since then fails with 409 instead of running as you.
+        """
+        param_serializer = HogFlowTakeTaskOwnershipRequestSerializer(data=request.data)
+        param_serializer.is_valid(raise_exception=True)
+        workflow_ref = self._workflow_ref()
+        try:
+            result = take_task_ownership(
+                team_id=self.team_id,
+                hog_flow_id=workflow_ref.id,
+                caller=self._task_caller(),
+                base_updated_at=param_serializer.validated_data["base_updated_at"],
+                base_draft_updated_at=param_serializer.validated_data["base_draft_updated_at"],
+            )
+        except WorkflowStale:
+            raise StaleWorkflowUpdateError()
+        except WorkflowHasNoTaskStep:
+            raise exceptions.ValidationError("This workflow has no Create AI task step.")
+        instance = self._written_workflow(result)
+
+        self._log_activity(
+            instance.id, instance.name, "task_ownership_taken", previous=result.previous, current=result.current
+        )
+        self._emit_resource_edited(instance)
         return Response(self.get_serializer(instance).data)
 
     @extend_schema(responses={200: HogFlowInFlightSerializer})
@@ -7498,6 +7651,7 @@ class HogFlowViewSet(
                 version=restored_version,
                 overwrite=param_serializer.validated_data["overwrite"],
                 expected_draft_updated_at=param_serializer.validated_data.get("expected_draft_updated_at"),
+                task_caller=self._task_caller(),
             )
         except WorkflowRevisionNotFound:
             raise exceptions.NotFound("No such revision for this workflow.")
@@ -7755,6 +7909,7 @@ class HogFlowViewSet(
                 expected_draft_updated_at=param_serializer.validated_data.get("expected_draft_updated_at"),
                 resolved_by_id=request.user.pk if request.user.is_authenticated else None,
                 check_runnable=check_runnable,
+                task_caller=self._task_caller(),
             )
         except WorkflowProposalNotFound:
             raise exceptions.NotFound("No such suggestion for this workflow.")
@@ -8067,6 +8222,28 @@ class HogFlowViewSet(
             if hog_flow is None:
                 self._require_project_wide_editor_access_to_test_unsaved_workflows()
             self._require_replay_vision_caller_access(request, actions)
+            tested_step_id = payload.get("current_action_id")
+            # An unsaved workflow has no owner yet: whoever saves it first becomes one.
+            self._require_task_caller(
+                hog_flow.task_owner_id if hog_flow else None,
+                actions,
+                step_id=tested_step_id,
+                require_owner=hog_flow is not None,
+            )
+            if (
+                hog_flow is not None
+                and "actions" not in configuration
+                and has_task_step(actions, step_id=tested_step_id)
+            ):
+                # Run the version that was just authorized, not whatever the worker has cached.
+                payload["configuration"] = {
+                    "actions": rehydrate_flow_secrets(
+                        cast(list[dict], hog_flow.actions), hog_flow.encrypted_inputs or {}
+                    ),
+                    "edges": hog_flow.edges,
+                    "variables": hog_flow.variables,
+                    **configuration,
+                }
             step_ids = [
                 step_id for step_id in _test_sender_step_ids(actions) if step_id == payload.get("current_action_id")
             ]
@@ -8195,6 +8372,9 @@ class HogFlowViewSet(
         if not dry_run:
             try:
                 applied = self._apply_utm_defaults_to_flow(flow, defaults, enable_where_off, template_cache, edits)
+            except TaskOwnershipDenied:
+                result["workflows_without_access"] += 1
+                return
             except serializers.ValidationError as e:
                 logger.warning("utm_defaults_apply_failed", hog_flow_id=str(flow.id), error=str(e.detail))
                 result["workflows_failed"] += 1
@@ -8248,6 +8428,7 @@ class HogFlowViewSet(
             enable_where_off=enable_where_off,
             validate_live=validate_live,
             template_cache=template_cache,
+            task_caller=self._task_caller(),
         )
         if result is None:
             return None
@@ -8955,6 +9136,7 @@ class HogFlowViewSet(
             if audience_cohort is not None and not audience_cohort.can_finish:
                 raise exceptions.ValidationError(realtime_cohort_cant_finish_error(audience_cohort))
             self._require_replay_vision_caller_access(request, self._edit_state().actions)
+            self._require_task_caller_for_variables(serializer.validated_data.get("variables"))
 
             batch_job_id = UUIDT()
 
@@ -9122,6 +9304,7 @@ class HogFlowViewSet(
             serializer = HogFlowScheduleSerializer(data=request.data, context=self.get_serializer_context())
             serializer.is_valid(raise_exception=True)
             self._require_replay_vision_caller_access(request, self._edit_state().actions)
+            self._require_task_caller_for_variables(serializer.validated_data.get("variables"))
             try:
                 schedule = create_schedule(
                     team_id=self.team_id, hog_flow_id=hog_flow.id, fields=serializer.validated_data
@@ -9170,6 +9353,7 @@ class HogFlowViewSet(
         serializer.is_valid(raise_exception=True)
         if "variables" in serializer.validated_data:
             self._require_replay_vision_caller_access(request, self._edit_state().actions)
+            self._require_task_caller_for_variables(serializer.validated_data["variables"])
         previous = schedule
         try:
             schedule = update_schedule(
@@ -9233,6 +9417,7 @@ class HogFlowViewSet(
         serializer = HogFlowRunRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         self._require_replay_vision_caller_access(request, self._edit_state().actions)
+        self._require_task_caller_for_variables(serializer.validated_data["variables"])
 
         variables = cast(dict[str, object], {var.get("key"): var.get("default") for var in hog_flow.variables or []})
         variables.update(serializer.validated_data["variables"])

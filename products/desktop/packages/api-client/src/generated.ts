@@ -13444,6 +13444,10 @@ export namespace Schemas {
         entry_attempt_id?: (string | null) | undefined;
         created_at: string;
         created_by: UserBasic & unknown;
+        /**
+         * Who the Create AI task steps run as, after someone took ownership. Null means the creator.
+         */
+        task_run_as_user: UserBasic | null;
         updated_at: string;
         trigger: unknown;
         /**
@@ -13551,6 +13555,10 @@ export namespace Schemas {
         channels: Array<MessageChannelEnum>;
         created_at: string;
         created_by: UserBasic & unknown;
+        /**
+         * Who the Create AI task steps run as, after someone took ownership. Null means the creator.
+         */
+        task_run_as_user: UserBasic | null;
         updated_at: string;
         trigger: unknown;
         trigger_masking: unknown;
@@ -13642,6 +13650,10 @@ export namespace Schemas {
         channels: Array<MessageChannelEnum>;
         created_at: string;
         created_by: UserBasic & unknown;
+        /**
+         * Who the Create AI task steps run as, after someone took ownership. Null means the creator.
+         */
+        task_run_as_user: UserBasic | null;
         updated_at: string;
         trigger: unknown;
         /**
@@ -17290,6 +17302,7 @@ export namespace Schemas {
         channels: Array<MessageChannelEnum>;
         created_at: string;
         created_by: UserBasic & unknown;
+        task_run_as_user: UserBasic | null;
         updated_at: string;
         trigger: unknown;
         trigger_masking: HogFlowMasking | null;
