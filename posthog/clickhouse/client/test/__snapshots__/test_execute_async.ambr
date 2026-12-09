@@ -1,7 +1,7 @@
 # serializer version: 1
 # name: ClickhouseClientTestCase.test_async_query_client
   '''
-  SELECT plus(1, 1)
+  SELECT plus(1, 1) AS `plus(1, 1)`
   LIMIT 101
   OFFSET 0 SETTINGS readonly=2,
                     max_execution_time=600,

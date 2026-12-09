@@ -1736,15 +1736,19 @@ class TestPropertyTypes(BaseTest):
     def test_group_boolean_property_types(self):
         printed = self._print_select(
             """select
-            organization.properties.group_boolean = true,
-            organization.properties.group_boolean = false,
-            organization.properties.group_boolean is null
+            organization.properties.group_boolean = true as is_true,
+            organization.properties.group_boolean = false as is_false,
+            organization.properties.group_boolean is null as is_null
             from events"""
         )
         assert printed == self._events_schema_snapshot()
         assert (
-            "SELECT ifNull(equals(accurateCastOrNull(transform(toString(events__group_0.properties___group_boolean), hogvar, hogvar, NULL), hogvar), 1), 0), ifNull(equals(accurateCastOrNull(transform(toString(events__group_0.properties___group_boolean), hogvar, hogvar, NULL), hogvar), 0), 0), isNull(accurateCastOrNull(transform(toString(events__group_0.properties___group_boolean), hogvar, hogvar, NULL), hogvar))"
-            in re.sub(r"%\(hogql_val_\d+\)s", "hogvar", printed)
+            "SELECT ifNull(equals(accurateCastOrNull(transform(toString(events__group_0.properties___group_boolean), hogvar, hogvar, NULL), hogvar), 1), 0) "
+            "AS is_true, "
+            "ifNull(equals(accurateCastOrNull(transform(toString(events__group_0.properties___group_boolean), hogvar, hogvar, NULL), hogvar), 0), 0) "
+            "AS is_false, "
+            "isNull(accurateCastOrNull(transform(toString(events__group_0.properties___group_boolean), hogvar, hogvar, NULL), hogvar)) "
+            "AS is_null" in re.sub(r"%\(hogql_val_\d+\)s", "hogvar", printed)
         )
 
     @pytest.mark.usefixtures("unittest_snapshot")

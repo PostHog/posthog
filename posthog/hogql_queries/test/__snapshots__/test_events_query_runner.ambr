@@ -819,7 +819,7 @@
 # ---
 # name: TestEventsQueryRunner.test_flag_evaluations_person_display_names_resolve_each_rows_person_id
   '''
-  SELECT tuple(flag_evaluations.distinct_id, toString(if(not(empty(flag_evaluations__override.distinct_id)), flag_evaluations__override.person_id, flag_evaluations.person_id)), flag_evaluations.distinct_id)
+  SELECT tuple(flag_evaluations.distinct_id, toString(if(not(empty(flag_evaluations__override.distinct_id)), flag_evaluations__override.person_id, flag_evaluations.person_id)), flag_evaluations.distinct_id) AS `tuple(distinct_id, toString(if(not(empty(override.distinct_id)), override.person_id, flag_evaluation_person_id)), distinct_id)`
   FROM flag_evaluations
   LEFT OUTER JOIN
     (SELECT argMax(person_distinct_id_overrides.person_id, person_distinct_id_overrides.version) AS person_id,

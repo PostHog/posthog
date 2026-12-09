@@ -2574,12 +2574,17 @@ class TestPrinter(BaseTest):
 
     def test_select(self):
         self.assertEqual(self._select("select 1"), f"SELECT 1 LIMIT {MAX_SELECT_RETURNED_ROWS}")
-        self.assertEqual(self._select("select 1 + 2"), f"SELECT plus(1, 2) LIMIT {MAX_SELECT_RETURNED_ROWS}")
-        self.assertEqual(self._select("select 1 + 2, 3"), f"SELECT plus(1, 2), 3 LIMIT {MAX_SELECT_RETURNED_ROWS}")
+        self.assertEqual(
+            self._select("select 1 + 2"), f"SELECT plus(1, 2) AS `plus(1, 2)` LIMIT {MAX_SELECT_RETURNED_ROWS}"
+        )
+        self.assertEqual(
+            self._select("select 1 + 2, 3"),
+            f"SELECT plus(1, 2) AS `plus(1, 2)`, 3 LIMIT {MAX_SELECT_RETURNED_ROWS}",
+        )
         self.assertEqual(
             self._select("select 1 + 2, 3 + 4 from events"),
             self._with_active_events_table(
-                f"SELECT plus(1, 2), plus(3, 4) FROM events WHERE equals(events.team_id, {self.team.pk}) LIMIT {MAX_SELECT_RETURNED_ROWS}"
+                f"SELECT plus(1, 2) AS `plus(1, 2)`, plus(3, 4) AS `plus(3, 4)` FROM events WHERE equals(events.team_id, {self.team.pk}) LIMIT {MAX_SELECT_RETURNED_ROWS}"
             ),
         )
 
@@ -3588,13 +3593,13 @@ class TestPrinter(BaseTest):
         self.assertEqual(
             self._select("SELECT distinct_id, lag(timestamp) OVER (ORDER BY timestamp) FROM events"),
             self._with_active_events_table(
-                f"SELECT events.distinct_id AS distinct_id, lagInFrame(toNullable(toTimeZone(events.timestamp, %(hogql_val_0)s))) OVER (ORDER BY toTimeZone(events.timestamp, %(hogql_val_1)s) ASC ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) FROM events WHERE equals(events.team_id, {self.team.pk}) LIMIT 50000"
+                f"SELECT events.distinct_id AS distinct_id, lagInFrame(toNullable(toTimeZone(events.timestamp, %(hogql_val_0)s))) OVER (ORDER BY toTimeZone(events.timestamp, %(hogql_val_1)s) ASC ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS `lagInFrame(toNullable(toTimeZone(timestamp, 'UTC'))) OVER (ORDER BY toTimeZone(timestamp, 'UTC') ASC ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)` FROM events WHERE equals(events.team_id, {self.team.pk}) LIMIT 50000"
             ),
         )
         self.assertEqual(
             self._select("SELECT distinct_id, lead(timestamp) OVER (ORDER BY timestamp) FROM events"),
             self._with_active_events_table(
-                f"SELECT events.distinct_id AS distinct_id, leadInFrame(toNullable(toTimeZone(events.timestamp, %(hogql_val_0)s))) OVER (ORDER BY toTimeZone(events.timestamp, %(hogql_val_1)s) ASC ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) FROM events WHERE equals(events.team_id, {self.team.pk}) LIMIT 50000"
+                f"SELECT events.distinct_id AS distinct_id, leadInFrame(toNullable(toTimeZone(events.timestamp, %(hogql_val_0)s))) OVER (ORDER BY toTimeZone(events.timestamp, %(hogql_val_1)s) ASC ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS `leadInFrame(toNullable(toTimeZone(timestamp, 'UTC'))) OVER (ORDER BY toTimeZone(timestamp, 'UTC') ASC ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)` FROM events WHERE equals(events.team_id, {self.team.pk}) LIMIT 50000"
             ),
         )
         # Example with ROWS specified
@@ -3603,7 +3608,7 @@ class TestPrinter(BaseTest):
                 "SELECT distinct_id, lag(timestamp) OVER (ORDER BY timestamp ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM events"
             ),
             self._with_active_events_table(
-                f"SELECT events.distinct_id AS distinct_id, lagInFrame(toNullable(toTimeZone(events.timestamp, %(hogql_val_0)s))) OVER (ORDER BY toTimeZone(events.timestamp, %(hogql_val_1)s) ASC ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM events WHERE equals(events.team_id, {self.team.pk}) LIMIT 50000"
+                f"SELECT events.distinct_id AS distinct_id, lagInFrame(toNullable(toTimeZone(events.timestamp, %(hogql_val_0)s))) OVER (ORDER BY toTimeZone(events.timestamp, %(hogql_val_1)s) ASC ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) AS `lagInFrame(toNullable(toTimeZone(timestamp, 'UTC'))) OVER (ORDER BY toTimeZone(timestamp, 'UTC') ASC ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING)` FROM events WHERE equals(events.team_id, {self.team.pk}) LIMIT 50000"
             ),
         )
         self.assertEqual(
@@ -3611,7 +3616,7 @@ class TestPrinter(BaseTest):
                 "SELECT distinct_id, lead(timestamp) OVER (ORDER BY timestamp ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM events"
             ),
             self._with_active_events_table(
-                f"SELECT events.distinct_id AS distinct_id, leadInFrame(toNullable(toTimeZone(events.timestamp, %(hogql_val_0)s))) OVER (ORDER BY toTimeZone(events.timestamp, %(hogql_val_1)s) ASC ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM events WHERE equals(events.team_id, {self.team.pk}) LIMIT 50000"
+                f"SELECT events.distinct_id AS distinct_id, leadInFrame(toNullable(toTimeZone(events.timestamp, %(hogql_val_0)s))) OVER (ORDER BY toTimeZone(events.timestamp, %(hogql_val_1)s) ASC ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) AS `leadInFrame(toNullable(toTimeZone(timestamp, 'UTC'))) OVER (ORDER BY toTimeZone(timestamp, 'UTC') ASC ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING)` FROM events WHERE equals(events.team_id, {self.team.pk}) LIMIT 50000"
             ),
         )
         # Example with named windows
@@ -3639,7 +3644,7 @@ class TestPrinter(BaseTest):
                 "SELECT distinct_id, lag(timestamp) OVER (PARTITION BY distinct_id ORDER BY timestamp) FROM events"
             ),
             self._with_active_events_table(
-                f"SELECT events.distinct_id AS distinct_id, lagInFrame(toNullable(toTimeZone(events.timestamp, %(hogql_val_0)s))) OVER (PARTITION BY events.distinct_id ORDER BY toTimeZone(events.timestamp, %(hogql_val_1)s) ASC ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) FROM events WHERE equals(events.team_id, {self.team.pk}) LIMIT 50000"
+                f"SELECT events.distinct_id AS distinct_id, lagInFrame(toNullable(toTimeZone(events.timestamp, %(hogql_val_0)s))) OVER (PARTITION BY events.distinct_id ORDER BY toTimeZone(events.timestamp, %(hogql_val_1)s) ASC ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS `lagInFrame(toNullable(toTimeZone(timestamp, 'UTC'))) OVER (PARTITION BY distinct_id ORDER BY toTimeZone(timestamp, 'UTC') ASC ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)` FROM events WHERE equals(events.team_id, {self.team.pk}) LIMIT 50000"
             ),
         )
 
@@ -3649,7 +3654,7 @@ class TestPrinter(BaseTest):
                 "SELECT distinct_id, lag(event) OVER (PARTITION BY distinct_id ORDER BY timestamp) FROM events"
             ),
             self._with_active_events_table(
-                f"SELECT events.distinct_id AS distinct_id, lagInFrame(toNullable(events.event)) OVER (PARTITION BY events.distinct_id ORDER BY toTimeZone(events.timestamp, %(hogql_val_0)s) ASC ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) FROM events WHERE equals(events.team_id, {self.team.pk}) LIMIT 50000"
+                f"SELECT events.distinct_id AS distinct_id, lagInFrame(toNullable(events.event)) OVER (PARTITION BY events.distinct_id ORDER BY toTimeZone(events.timestamp, %(hogql_val_0)s) ASC ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS `lagInFrame(toNullable(event)) OVER (PARTITION BY distinct_id ORDER BY toTimeZone(timestamp, 'UTC') ASC ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)` FROM events WHERE equals(events.team_id, {self.team.pk}) LIMIT 50000"
             ),
         )
 
@@ -3905,9 +3910,9 @@ class TestPrinter(BaseTest):
         context = HogQLContext(team_id=self.team.pk, enable_select_queries=True)
         generated_sql_statements1 = self._select(
             "SELECT "
-            "properties.is_boolean = true,"
-            "properties.is_boolean = false, "
-            "properties.is_boolean is null "
+            "properties.is_boolean = true as is_true,"
+            "properties.is_boolean = false as is_false, "
+            "properties.is_boolean is null as is_null "
             "FROM events",
             context=context,
         )
@@ -3918,9 +3923,9 @@ class TestPrinter(BaseTest):
         )
         assert generated_sql_statements1 == self._with_active_events_table(
             f"SELECT "
-            f"ifNull(equals(accurateCastOrNull(transform(toString({property_expr}), %(hogql_val_0)s, %(hogql_val_1)s, NULL), %(hogql_val_2)s), 1), 0), "
-            f"ifNull(equals(accurateCastOrNull(transform(toString({property_expr}), %(hogql_val_3)s, %(hogql_val_4)s, NULL), %(hogql_val_5)s), 0), 0), "
-            f"isNull(accurateCastOrNull(transform(toString({property_expr}), %(hogql_val_6)s, %(hogql_val_7)s, NULL), %(hogql_val_8)s)) "
+            f"ifNull(equals(accurateCastOrNull(transform(toString({property_expr}), %(hogql_val_0)s, %(hogql_val_1)s, NULL), %(hogql_val_2)s), 1), 0) AS is_true, "
+            f"ifNull(equals(accurateCastOrNull(transform(toString({property_expr}), %(hogql_val_3)s, %(hogql_val_4)s, NULL), %(hogql_val_5)s), 0), 0) AS is_false, "
+            f"isNull(accurateCastOrNull(transform(toString({property_expr}), %(hogql_val_6)s, %(hogql_val_7)s, NULL), %(hogql_val_8)s)) AS is_null "
             f"FROM events WHERE equals(events.team_id, {self.team.pk}) LIMIT {MAX_SELECT_RETURNED_ROWS}"
         )
         assert context.values == {
@@ -4754,7 +4759,7 @@ class TestPrinter(BaseTest):
         if shape == "wide":
             query = f"select {', '.join(f'{child} AS c{i}' for i in range(40))} from events"
         elif shape == "unaliased_column_names":
-            query = f"select {', '.join(f'{child} + {i}' for i in range(40))} from events"
+            query = f"select {', '.join([child] * 40)} from events"
         else:
             nested = "event"
             for _ in range(40):
@@ -4793,15 +4798,17 @@ class TestPrinter(BaseTest):
             return ", ".join(self._select_column_names(f"select {', '.join(exprs)} from events"))
 
         nested = self._nested_comparison(2, "x" * 1_000)
+        # Only a repeated column is named from its SQL text, because the first copy takes the generated alias.
+        unit = [nested, nested] if shape == "unaliased_column_names" else [nested]
         context = HogQLContext(team_id=self.team.pk, enable_select_queries=True)
-        small_size = substituted_size(run([nested], context), context.values)
+        small_size = substituted_size(run(unit, context), context.values)
         # The value repeats once per nested comparison, so the inlined SQL is several times its placeholder form.
         assert small_size > 4_000
 
         with patch("posthog.hogql.printer.clickhouse.MAX_SUBSTITUTED_SQL_BYTES", small_size * 3 // 2):
-            run([nested], HogQLContext(team_id=self.team.pk, enable_select_queries=True))
+            run(unit, HogQLContext(team_id=self.team.pk, enable_select_queries=True))
             with self.assertRaises(QueryError) as error:
-                run([nested, nested], HogQLContext(team_id=self.team.pk, enable_select_queries=True))
+                run([*unit, nested], HogQLContext(team_id=self.team.pk, enable_select_queries=True))
 
         assert str(error.exception) == SUBSTITUTED_SQL_TOO_LARGE_ERROR
 
@@ -4822,7 +4829,10 @@ class TestPrinter(BaseTest):
     def test_unaliased_column_name_escapes_only_the_values_it_reads(self):
         context = HogQLContext(team_id=self.team.pk, enable_select_queries=True)
         prepared = prepare_ast_for_printing(
-            parse_select(f"select {self._nested_comparison(1, 'read')} from events where event = 'not read'"),
+            parse_select(
+                f"select {self._nested_comparison(1, 'read')}, {self._nested_comparison(1, 'read')} "
+                "from events where event = 'not read'"
+            ),
             context=context,
             dialect="clickhouse",
         )
@@ -5362,13 +5372,27 @@ class TestPrinter(BaseTest):
         printed, _ = prepare_and_print_ast(query, HogQLContext(team_id=self.team.pk), dialect="hogql")
         assert printed == "avgArray([1, 2, 3])"
 
-    def test_print_percentage_call_alias(self):
-        printed = self._print("SELECT concat('%', 'word', '%') LIMIT 1")
-
-        assert (
-            printed
-            == "SELECT concat(%(hogql_val_0)s, %(hogql_val_1)s, %(hogql_val_2)s) AS `concat('', 'word', '')` LIMIT 1"
-        )
+    @parameterized.expand(
+        [
+            (
+                "call",
+                "SELECT concat('%', 'word', '%') LIMIT 1",
+                "SELECT concat(%(hogql_val_0)s, %(hogql_val_1)s, %(hogql_val_2)s) AS `concat('', 'word', '')` LIMIT 1",
+            ),
+            (
+                "arithmetic",
+                "SELECT 1 / 2 LIMIT 1",
+                "SELECT divide(1, 2) AS `divide(1, 2)` LIMIT 1",
+            ),
+            (
+                "comparison",
+                "SELECT rand() > 1 LIMIT 1",
+                "SELECT ifNull(greater(rand(), 1), 0) AS `greater(rand(), 1)` LIMIT 1",
+            ),
+        ]
+    )
+    def test_print_unaliased_column_alias(self, _name: str, query: str, expected: str):
+        assert self._print(query) == expected
 
     def test_print_hogql_output_format(self):
         printed = self._print(
