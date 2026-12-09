@@ -188,3 +188,17 @@ class TestInsightQueryMatchesTheQueryRun(APIBaseTest):
         assert response.status_code == 200, response.json()
         (run_query,) = run_queries
         assert _validated_source(response.json()["query"]) == run_query
+
+    @parameterized.expand([("filters_override",), ("variables_override",)])
+    def test_malformed_override_is_a_bad_request(self, param: str) -> None:
+        insight = Insight.objects.create(team=self.team, query=_hogql())
+        dashboard = Dashboard.objects.create(team=self.team, filters={"date_from": "-7d"})
+        DashboardTile.objects.create(dashboard=dashboard, insight=insight)
+
+        response = self.client.get(
+            f"/api/environments/{self.team.id}/insights/{insight.pk}/",
+            data={"from_dashboard": str(dashboard.pk), param: "{"},
+        )
+
+        assert response.status_code == 400, response.json()
+        assert response.json()["attr"] == param
