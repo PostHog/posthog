@@ -100,6 +100,7 @@ from products.access_control.backend.presentation.access_control import (
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import Resource, Subject
 from products.authorization.backend.facade.enums import Action, ResourceType
+from products.cdp.backend.facade import api as cdp_facade
 from products.cdp.backend.presentation.hog_functions import (
     COHORT_NOT_READY_CODE,
     DATA_WAREHOUSE_SOURCES,
@@ -6813,6 +6814,7 @@ class HogFlowViewSet(
             user_id=self._actor_id(),
             validated_data=serializer.validated_data,
             before_write=lambda: self._set_up_sandbox_sender_for_save(serializer),
+            typed_inputs_by_action=self._typed_inputs_by_action,
         )
         serializer.instance = self._written_workflow(result)
         if not serializer.context.get(SANDBOX_SENDER_SET_UP_IN_WRITE):
@@ -6888,6 +6890,7 @@ class HogFlowViewSet(
                 validated_disabled_from_active=serializer.instance.disabled_from_active,
                 requested_exit_condition=serializer.initial_data.get("exit_condition"),
                 before_write=lambda: self._set_up_sandbox_sender_for_save(serializer),
+                typed_inputs_by_action=self._typed_inputs_by_action,
             )
         except WorkflowStale:
             raise StaleWorkflowUpdateError()
@@ -6981,6 +6984,22 @@ class HogFlowViewSet(
 
     def _actor_id(self) -> Optional[int]:
         return self.request.user.id if self.request.user.is_authenticated else None
+
+    def initial(self, request: Request, *args: Any, **kwargs: Any) -> None:
+        super().initial(request, *args, **kwargs)
+        self._typed_inputs_by_action = self._submitted_step_inputs(request)
+
+    def _submitted_step_inputs(self, request: Request) -> Optional[dict[str, Any]]:
+        # Copied before validation, which writes recovered secrets into the request's own step dicts.
+        actions = request.data.get("actions") if self.action in ("create", "update", "partial_update") else None
+        if not isinstance(actions, list) or not cdp_facade.binds_secret_origins(self.team):
+            return None
+        # Stripped like the serializer's CharField, which saves the step's secrets under the trimmed id.
+        return {
+            str(action["id"]).strip(): deepcopy((action.get("config") or {}).get("inputs"))
+            for action in actions
+            if isinstance(action, dict) and "id" in action and isinstance(action.get("config"), dict)
+        }
 
     def _report_schedules_paused(self, result: WorkflowWriteResult, instance: Workflow) -> None:
         if result.schedules_paused:

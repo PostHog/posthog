@@ -10,6 +10,7 @@ from django.utils.dateparse import parse_datetime
 from posthog.api.tagged_item import current_tag_names, replace_tags_on_object, set_tags_on_object
 from posthog.models.tag import tagify
 
+from products.cdp.backend.facade import api as cdp_facade
 from products.messaging.backend.facade.templates import get_transactional_template_tracking
 from products.workflows.backend.facade.contracts import (
     BroadcastLocked,
@@ -65,13 +66,29 @@ def field_values(flow: HogFlow) -> dict[str, object]:
     return {field.attname: getattr(flow, field.attname) for field in flow._meta.concrete_fields}
 
 
+def _authorize_typed_secrets(flow: HogFlow, typed_inputs_by_action: dict[str, Any]) -> None:
+    cdp_facade.authorize_typed_secret_inputs(
+        team_id=flow.team_id,
+        kind="hog_flow",
+        object_id=str(flow.id),
+        version=flow.version,
+        inputs=(
+            (typed_inputs_by_action.get(action_id), secrets)
+            for action_id, secrets in (flow.encrypted_inputs or {}).items()
+        ),
+    )
+
+
 def create_workflow(
     *,
     team_id: int,
     user_id: Optional[int],
     validated_data: dict,
     before_write: Optional[Callable[[], None]] = None,
+    typed_inputs_by_action: Optional[dict[str, Any]] = None,
 ) -> WorkflowWriteResult:
+    """`typed_inputs_by_action` holds the step inputs the request submitted, keyed by step id. Pass it to
+    bind the secret values the person typed; None leaves every binding as it is."""
     with transaction.atomic():
         if before_write is not None:
             before_write()
@@ -110,6 +127,8 @@ def create_workflow(
             content=snapshot_flow_content(instance),
             created_by_id=user_id,
         )
+        if typed_inputs_by_action is not None:
+            _authorize_typed_secrets(instance, typed_inputs_by_action)
     return WorkflowWriteResult(previous={}, current=field_values(instance))
 
 
@@ -413,6 +432,18 @@ def _stage_revision_bump(
     return True
 
 
+def _bump_for_secret_change(instance: HogFlow, before: HogFlow, bumped: bool, *, binding: bool = False) -> bool:
+    # Workers learn origins only from the version a binding names, so a secret-only change needs a new version.
+    # `binding` carries the caller's flag read, because a second read could see a refreshed flag.
+    if bumped or not cdp_facade.secret_inputs_changed(before.encrypted_inputs, instance.encrypted_inputs, by_step=True):
+        return bumped
+    if not binding and not cdp_facade.binds_secret_origins(instance.team):
+        return False
+    instance.version = (before.version or 0) + 1
+    HogFlow.objects.filter(pk=instance.pk, team_id=instance.team_id).update(version=instance.version)
+    return True
+
+
 def _refuse_change_to_sent_broadcast(locked: HogFlow, validated_data: dict) -> None:
     # Name, tags and status still change, so a sent broadcast can be renamed, stopped, archived and restored.
     if not broadcast_is_locked(locked):
@@ -576,7 +607,9 @@ def update_workflow(
     requested_exit_condition: Optional[str] = None,
     before_write: Optional[Callable[[], None]] = None,
     sandbox_sender_warned: Optional[bool] = None,
+    typed_inputs_by_action: Optional[dict[str, Any]] = None,
 ) -> WorkflowWriteResult:
+    """`typed_inputs_by_action` is as in `create_workflow`. A write staged in the draft binds nothing."""
     # Optimistic concurrency: a client may send the `updated_at` it last loaded as `base_updated_at`.
     # If the stored row is strictly newer, another channel (a second UI tab, MCP, or the API) wrote in
     # between, so we reject with 409 rather than silently clobbering it. Strictly-newer (not equality)
@@ -688,8 +721,10 @@ def update_workflow(
                 unstage_workflow_proposals(team_id=instance.team_id, hog_flow_id=instance.pk)
             else:
                 _save_live(instance, validated_data, user_id=user_id)
-            if bump:
+            if _bump_for_secret_change(instance, before_update, bump, binding=typed_inputs_by_action is not None):
                 _append_revisions(team_id, user_id, instance, before_update)
+            if typed_inputs_by_action is not None:
+                _authorize_typed_secrets(instance, typed_inputs_by_action)
             _delete_schedules_on_unscheduled_trigger(before_update, instance)
 
         if tags_changed:
@@ -755,7 +790,7 @@ def edit_workflow_content(
                 _refresh_action_redirects(locked, before_update, validated_data.get("actions"))
             bump = _stage_revision_bump(locked, before_update, validated_data)
             _save_live(locked, validated_data, user_id=user_id)
-            if bump:
+            if _bump_for_secret_change(locked, before_update, bump):
                 _append_revisions(team_id, user_id, locked, before_update)
             if changes_graph:
                 _delete_schedules_on_unscheduled_trigger(before_update, locked)
@@ -849,7 +884,7 @@ def publish_draft(
         # the save re-splits them into the live encrypted_inputs column. The draft's own secret
         # column is then cleared alongside the draft.
         _save_live(locked, validated_data, user_id=user_id)
-        if bump:
+        if _bump_for_secret_change(locked, before_update, bump):
             _append_revisions(team_id, user_id, locked, before_update)
         locked.draft = None
         locked.draft_updated_at = None

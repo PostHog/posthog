@@ -685,6 +685,17 @@ CDP_LIQUID_VALIDATE_JWT_SECRETS = get_list(
     get_from_env("CDP_LIQUID_VALIDATE_JWT_SECRET", "local-dev-cdp-liquid-validate-jwt" if DEBUG and not TEST else "")
 )
 
+
+# HMAC keys for SecretOriginBinding fingerprints, newest first; the plugin server holds the same list. Rotate in two
+# deploys (append the new key, then move it first), because a process on the old list cannot find rows under a new key.
+def secret_fingerprint_keys(raw: str) -> list[str]:
+    return [key for key in get_list(raw) if key]
+
+
+CDP_SECRET_FINGERPRINT_KEYS = secret_fingerprint_keys(
+    get_from_env("CDP_SECRET_FINGERPRINT_KEYS", "local-dev-cdp-secret-fingerprint-key" if DEBUG or TEST else "")
+)
+
 # Signs the tokens a workflow's "Create AI task" action calls back with. The dev/test value
 # must match the plugin server's minting default so local workflows work with no setup.
 TASKS_CREATE_JWT_SECRETS = get_list(

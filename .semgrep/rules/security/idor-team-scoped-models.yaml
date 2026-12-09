@@ -450,6 +450,7 @@ rules:
                               |HeatmapScreenshotHistory
                               |HostProxyDaily
                               |ScheduledChange
+                              |SecretOriginBinding
                               |SdkVersionsDaily
                               |SessionGroupSummary
                               |SessionRecording
@@ -1022,6 +1023,7 @@ rules:
                         |HeatmapScreenshotHistory
                         |HostProxyDaily
                         |ScheduledChange
+                        |SecretOriginBinding
                         |SdkVersionsDaily
                         |SessionGroupSummary
                         |SessionRecording

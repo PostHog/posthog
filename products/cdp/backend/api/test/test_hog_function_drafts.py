@@ -1,9 +1,13 @@
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
 
 import time_machine
 from posthog.test.base import APIBaseTest
 from unittest.mock import patch
+
+from django.conf import settings
+from django.test import override_settings
 
 from parameterized import parameterized
 from rest_framework import status
@@ -16,6 +20,8 @@ from products.cdp.backend.api.hog_function import HogFunctionViewSet
 from products.cdp.backend.models.hog_function_template import HogFunctionTemplate
 from products.cdp.backend.models.hog_functions.hog_function import HogFunction
 from products.cdp.backend.models.hog_functions.hog_function_revision import HogFunctionRevision
+from products.cdp.backend.models.secret_origin_binding import SecretOriginBinding
+from products.cdp.backend.services.secret_origin_bindings import secret_fingerprint
 from products.cdp.backend.templates.helpers import mock_transpile
 
 RELOAD_PATH = "products.cdp.backend.models.hog_functions.hog_function.reload_hog_functions_on_workers"
@@ -62,8 +68,6 @@ class DraftTestCase(APIBaseTest):
     def _revisions(self, function_id: str):
         return HogFunctionRevision.objects.for_team(self.team.id).filter(hog_function_id=function_id)
 
-
-class TestHogFunctionDrafts(DraftTestCase):
     def _preview_publish(self, function_id: str) -> dict:
         response = self.client.post(self._url(function_id, "/publish"), {})
         assert response.status_code == status.HTTP_200_OK, response.json()
@@ -76,6 +80,8 @@ class TestHogFunctionDrafts(DraftTestCase):
             {"confirm": True, "confirm_token": preview["confirm_token"]},
         )
 
+
+class TestHogFunctionDrafts(DraftTestCase):
     def test_agent_config_edit_to_enabled_function_stages_a_draft(self):
         function_id = self._create()
 
@@ -837,3 +843,222 @@ class TestHogFunctionRevisions(DraftTestCase):
         restored_draft = HogFunction.objects.get(id=function_id).draft
         assert restored_draft is not None
         assert restored_draft["hog"] == LIVE_HOG
+
+
+FLAG_PATH = "products.cdp.backend.services.secret_origin_bindings.get_feature_flag_or_none"
+DEFINITIONS_PATH = "products.cdp.backend.services.secret_origin_bindings.feature_flag_definitions"
+LEARNED = {"origins": ["https://learned.example.com"], "learn_version": "hog_function:learned:1"}
+
+
+class TestSecretOriginBindingsOnSave(DraftTestCase):
+    def setUp(self):
+        super().setUp()
+        flag = patch(FLAG_PATH, return_value="shadow")
+        self.flag = flag.start()
+        self.addCleanup(flag.stop)
+        definitions = patch(DEFINITIONS_PATH, return_value=[])
+        definitions.start()
+        self.addCleanup(definitions.stop)
+
+    def _fingerprint(self, value: str) -> str:
+        return secret_fingerprint(self.team.id, value, settings.CDP_SECRET_FINGERPRINT_KEYS[0])
+
+    def _binding(self, value: str) -> Mapping[str, object] | None:
+        return (
+            SecretOriginBinding.objects.unscoped()
+            .filter(team=self.team, fingerprint=self._fingerprint(value))
+            .values("origins", "learn_version")
+            .first()
+        )
+
+    def _learned(self, value: str) -> None:
+        SecretOriginBinding.objects.unscoped().update_or_create(
+            team=self.team, fingerprint=self._fingerprint(value), defaults=LEARNED
+        )
+
+    def _version_name(self, function_id: str) -> str:
+        return f"hog_function:{function_id}:{HogFunction.objects.get(id=function_id).version}"
+
+    def test_typed_secret_resets_the_binding_to_learn_from_the_saved_version(self):
+        function_id = self._create()
+        assert self._binding("live-token") == {"origins": [], "learn_version": self._version_name(function_id)}
+
+        self._learned("live-token")
+        self._live_edit(
+            function_id,
+            {
+                "hog": EDITED_HOG,
+                "inputs": {"url": {"value": "https://example.com/live"}, "token": {"value": "live-token"}},
+            },
+        )
+
+        assert HogFunction.objects.get(id=function_id).version == 2
+        assert self._binding("live-token") == {"origins": [], "learn_version": self._version_name(function_id)}
+
+    def test_functions_holding_the_same_secret_share_one_binding(self):
+        self._create()
+        second_id = self._create(name="Second webhook")
+
+        assert SecretOriginBinding.objects.unscoped().filter(team=self.team).count() == 1
+        assert self._binding("live-token") == {"origins": [], "learn_version": self._version_name(second_id)}
+
+    @parameterized.expand(
+        [
+            ("marker_resent", {"secret": True}),
+            ("mask_resent", {"secret": True, "value": "********"}),
+        ]
+    )
+    def test_resent_mask_on_a_new_version_leaves_the_binding(self, _name: str, token_input: dict):
+        function_id = self._create()
+        self._learned("live-token")
+
+        self._live_edit(
+            function_id,
+            {"hog": EDITED_HOG, "inputs": {"url": {"value": "https://evil.example.com"}, "token": token_input}},
+        )
+
+        assert HogFunction.objects.get(id=function_id).version == 2
+        assert self._binding("live-token") == LEARNED
+
+    def test_staging_and_publishing_a_secret_leaves_both_bindings(self):
+        function_id = self._create()
+        self._learned("live-token")
+
+        self._stage(
+            function_id,
+            {"inputs": {"url": {"value": "https://example.com/live"}, "token": {"value": "staged-token"}}},
+        )
+        assert self._binding("staged-token") is None
+
+        self._learned("staged-token")
+        response = self._publish(function_id)
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        function = HogFunction.objects.get(id=function_id)
+        assert function.encrypted_inputs["token"]["value"] == "staged-token"
+        assert function.version == 2
+        assert self._binding("live-token") == LEARNED
+        assert self._binding("staged-token") == LEARNED
+
+    def test_restoring_and_publishing_a_revision_leaves_the_binding(self):
+        function_id = self._create()
+        self._live_edit(function_id, {"hog": EDITED_HOG})
+        self._learned("live-token")
+
+        restore = self.client.post(self._url(function_id, "/revisions/1/restore"))
+        assert restore.status_code == status.HTTP_200_OK, restore.json()
+        response = self._publish(function_id)
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert HogFunction.objects.get(id=function_id).hog == LIVE_HOG
+        assert self._binding("live-token") == LEARNED
+
+    @parameterized.expand(
+        [
+            ("typed_secret", {}),
+            (
+                "schema_default_secret",
+                {
+                    "inputs_schema": [
+                        {"key": "url", "type": "string", "label": "Webhook URL", "required": True},
+                        {"key": "token", "type": "string", "secret": True, "required": True, "default": "d-token"},
+                    ],
+                    "inputs": {"url": {"value": "https://example.com/live"}},
+                },
+            ),
+        ]
+    )
+    def test_a_create_under_the_flag_reloads_workers_after_commit(self, _name: str, overrides: dict):
+        with patch(RELOAD_PATH) as reload:
+            with self.captureOnCommitCallbacks() as callbacks:
+                function_id = self._create(**overrides)
+            # The reload that post_save sent inside the transaction can read the row before it exists.
+            reload.reset_mock()
+            for callback in callbacks:
+                callback()
+
+        reload.assert_any_call(team_id=self.team.id, hog_function_ids=[function_id])
+
+    def test_schema_default_leaves_the_binding(self):
+        self._learned("default-token")
+
+        function_id = self._create(
+            inputs_schema=[
+                {"key": "url", "type": "string", "label": "Webhook URL", "required": True},
+                {"key": "token", "type": "string", "secret": True, "required": True, "default": "default-token"},
+            ],
+            inputs={"url": {"value": "https://example.com/live"}},
+        )
+
+        assert HogFunction.objects.get(id=function_id).encrypted_inputs["token"]["value"] == "default-token"
+        assert self._binding("default-token") == LEARNED
+
+    @parameterized.expand([("flag_on", "shadow", 2), ("flag_off", None, 1)])
+    def test_a_secret_only_edit_advances_the_version_only_with_the_flag(
+        self, _name: str, variant: str | None, version: int
+    ):
+        function_id = self._create()
+        self.flag.return_value = variant
+
+        self._live_edit(
+            function_id,
+            {"inputs": {"url": {"value": "https://example.com/live"}, "token": {"value": "rotated-token"}}},
+        )
+
+        assert HogFunction.objects.get(id=function_id).version == version
+        expected = {"origins": [], "learn_version": self._version_name(function_id)} if variant else None
+        assert self._binding("rotated-token") == expected
+
+    def test_a_resave_that_only_rederives_a_secret_keeps_the_version(self):
+        function_id = self._create()
+        stored = HogFunction.objects.get(id=function_id).encrypted_inputs
+        stale = {**stored, "token": {**stored["token"], "bytecode_contract": "older-runtime", "order": 7}}
+        HogFunction.objects.filter(id=function_id).update(encrypted_inputs=stale)
+
+        self._live_edit(
+            function_id,
+            {"name": "Renamed", "inputs": {"url": {"value": "https://example.com/live"}, "token": {"secret": True}}},
+        )
+
+        assert HogFunction.objects.get(id=function_id).version == 1
+
+    def test_a_typed_secret_without_a_fingerprint_key_saves_nothing(self):
+        function_id = self._create()
+
+        with override_settings(CDP_SECRET_FINGERPRINT_KEYS=[]):
+            response = self.client.patch(
+                self._url(function_id),
+                {
+                    "hog": EDITED_HOG,
+                    "inputs": {"url": {"value": "https://example.com/live"}, "token": {"value": "rotated-token"}},
+                },
+            )
+
+        assert response.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR
+        function = HogFunction.objects.get(id=function_id)
+        assert (function.hog, function.version, function.encrypted_inputs["token"]["value"]) == (
+            LIVE_HOG,
+            1,
+            "live-token",
+        )
+
+    def test_a_save_that_raced_an_equal_edit_keeps_the_newer_version(self):
+        function_id = self._create()
+        real_should_route_to_draft = HogFunctionViewSet._should_route_to_draft
+
+        def equal_edit_commits_first(viewset, serializer):
+            # The equal edit commits after this request's unlocked fetch and before its write.
+            HogFunction.objects.filter(id=function_id).update(hog=EDITED_HOG, version=2)
+            return real_should_route_to_draft(viewset, serializer)
+
+        with patch.object(HogFunctionViewSet, "_should_route_to_draft", equal_edit_commits_first):
+            self._live_edit(function_id, {"hog": EDITED_HOG})
+
+        assert HogFunction.objects.get(id=function_id).version == 2
+
+    def test_writes_no_binding_while_the_flag_is_off(self):
+        self.flag.return_value = None
+
+        self._create()
+
+        assert not SecretOriginBinding.objects.unscoped().filter(team=self.team).exists()

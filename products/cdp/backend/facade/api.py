@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import operator
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from datetime import datetime
 from functools import reduce
 from typing import Any
@@ -34,6 +34,9 @@ _LAZY = {"HogFunctionSerializer": "api.hog_function"}
 
 __all__ = [
     *sorted(_LAZY),
+    "authorize_typed_secret_inputs",
+    "binds_secret_origins",
+    "secret_inputs_changed",
     "HogFunctionActionReference",
     "count_hog_functions_referencing_actions",
     "create_hog_functions",
@@ -135,6 +138,47 @@ def warehouse_tables_with_enabled_hog_functions(
         for table in (filters or {}).get("data_warehouse") or []
         if isinstance(table, dict) and isinstance(table.get("table_name"), str) and table["table_name"] in names
     }
+
+
+def binds_secret_origins(team: Team) -> bool:
+    """Whether this team's saves bind typed secret input values to the origins they may reach."""
+    from products.cdp.backend.services import secret_origin_bindings  # noqa: PLC0415
+
+    return secret_origin_bindings.binds_secret_origins(team)
+
+
+def secret_inputs_changed(
+    before: Mapping[str, Any] | None, after: Mapping[str, Any] | None, *, by_step: bool = False
+) -> bool:
+    """Whether a save changed what a person set in the secret inputs, ignoring what validation derives.
+    `by_step` reads a workflow's map of step input maps."""
+    from products.cdp.backend.services import secret_origin_bindings  # noqa: PLC0415
+
+    return secret_origin_bindings.secret_inputs_changed(before, after, by_step=by_step)
+
+
+def authorize_typed_secret_inputs(
+    *,
+    team_id: int,
+    kind: str,
+    object_id: str,
+    version: int,
+    inputs: Iterable[tuple[Mapping[str, Any] | None, Mapping[str, Any]]],
+) -> None:
+    """Reset the origin binding of each secret value the save typed, so only sends of this saved version
+    learn its origins. Each pair holds the inputs the request submitted and the secret inputs the save
+    stored for one step. Call it in the transaction of the save."""
+    from products.cdp.backend.services import secret_origin_bindings  # noqa: PLC0415
+
+    secret_origin_bindings.authorize_typed_secrets(
+        team_id,
+        (
+            value
+            for submitted, stored in inputs
+            for value in secret_origin_bindings.typed_secret_values(submitted, stored)
+        ),
+        secret_origin_bindings.config_version(kind, object_id, version),
+    )
 
 
 @frozen

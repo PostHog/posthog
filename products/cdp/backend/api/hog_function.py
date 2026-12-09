@@ -72,6 +72,7 @@ from products.cdp.backend.models.hog_functions.hog_function import (
     HogFunction,
     HogFunctionState,
     HogFunctionType,
+    hog_function_saved,
 )
 from products.cdp.backend.models.hog_functions.hog_function_revision import HogFunctionRevision
 from products.cdp.backend.models.hog_functions.utils import humanize_hog_function_type
@@ -88,6 +89,13 @@ from products.cdp.backend.services.destination_test_runs import (
 )
 from products.cdp.backend.services.hog_function_content import comparable_content
 from products.cdp.backend.services.icons import CDPIconsService
+from products.cdp.backend.services.secret_origin_bindings import (
+    authorize_typed_secrets,
+    binds_secret_origins,
+    config_version,
+    secret_inputs_changed,
+    typed_secret_values,
+)
 from products.cdp.backend.site_functions import get_transpiled_function
 from products.cdp.backend.validation import (
     DUPLICATE_INPUT_KEYS_ERROR,
@@ -1379,6 +1387,14 @@ class HogFunctionViewSet(
 
     def initial(self, request: Request, *args: Any, **kwargs: Any) -> None:
         super().initial(request, *args, **kwargs)
+        # One read before any transaction, so binding and versioning agree and no flag lookup holds the row lock.
+        self._binds_secret_origins = self.action in (
+            "create",
+            "update",
+            "partial_update",
+            "publish",
+        ) and binds_secret_origins(self.team)
+        self._typed_secret_inputs = self._submitted_secret_inputs(request)
         for alert_scope in sorted({scope for scopes in self._editable_alert_scopes() for scope in scopes}):
             if not authorization.check(
                 resource=Resource(type=ResourceType(alert_scope), project_id=self.team_id),
@@ -1785,8 +1801,13 @@ class HogFunctionViewSet(
             and self._is_agent_request(self.request)
         ):
             serializer.validated_data["enabled"] = False
-        serializer.save()
-        # No transaction with the save, because its post_save signal tells the workers to reload at once.
+        # The binding must commit with the function it names.
+        if self._binds_typed_secrets():
+            with transaction.atomic():
+                serializer.save()
+                self._authorize_typed_secrets(serializer.instance)
+        else:
+            serializer.save()
         # A config edit that lands first writes revision 1 itself, so this must not fail on a duplicate.
         HogFunctionRevision.objects.get_or_create(
             team_id=self.team_id,
@@ -1807,6 +1828,30 @@ class HogFunctionViewSet(
     @staticmethod
     def _is_agent_request(request: Request) -> bool:
         return get_event_source(request) in AGENT_EVENT_SOURCES
+
+    def _submitted_secret_inputs(self, request: Request) -> Optional[dict]:
+        # Copied before validation, which writes recovered secrets into the request's own input dicts.
+        inputs = request.data.get("inputs") if self.action in ("create", "update", "partial_update") else None
+        if not isinstance(inputs, dict) or not self._binds_secret_origins:
+            return None
+        return deepcopy(inputs)
+
+    def _binds_typed_secrets(self) -> bool:
+        return self._typed_secret_inputs is not None
+
+    def _authorize_typed_secrets(self, instance: HogFunction) -> None:
+        authorize_typed_secrets(
+            instance.team_id,
+            typed_secret_values(self._typed_secret_inputs, instance.encrypted_inputs),
+            config_version("hog_function", instance.id, instance.version),
+        )
+        # post_save reloaded inside the transaction, before the row or its version committed. robust: the save has
+        # committed, so a failed publish must not fail the response.
+        transaction.on_commit(lambda: hog_function_saved(HogFunction, instance, created=False), robust=True)
+
+    def _secrets_change_version(self, before: HogFunction, after: HogFunction) -> bool:
+        # Workers learn origins only from the version a binding names, so a secret-only change needs a new version.
+        return self._binds_secret_origins and secret_inputs_changed(before.encrypted_inputs, after.encrypted_inputs)
 
     def _sent_content_fields(self) -> set[str]:
         # The config fields the caller actually asked to change. `to_internal_value` re-injects
@@ -1874,14 +1919,19 @@ class HogFunctionViewSet(
         stored row, keeps a partial payload from reading as a config change; comparing them without
         derived values keeps a background bytecode recompile from reading as one either."""
         after_content = snapshot_hog_function_content(instance)
-        if comparable_content(after_content) == comparable_content(before_content):
+        changed = comparable_content(after_content) != comparable_content(
+            before_content
+        ) or self._secrets_change_version(before, instance)
+        # From the locked row, because the live save writes the instance it loaded before the lock.
+        version = (before.version or 0) + (1 if changed else 0)
+        if instance.version != version:
+            instance.version = version
+            # queryset.update() rather than instance.save(): the bump must not fire a second worker
+            # reload for a config push that already happened.
+            # nosemgrep: idor-lookup-without-team (ID from already team-scoped instance)
+            HogFunction.objects.filter(pk=instance.pk).update(version=instance.version)
+        if not changed:
             return
-
-        instance.version = (before.version or 0) + 1
-        # queryset.update() rather than instance.save(): the bump must not fire a second worker
-        # reload for a config push that already happened, and workers never read `version`.
-        # nosemgrep: idor-lookup-without-team (ID from already team-scoped instance)
-        HogFunction.objects.filter(pk=instance.pk).update(version=instance.version)
 
         # On the first tracked write, also snapshot the outgoing config so the state before any
         # tracked change is always available to roll back to (there's no backfill).
@@ -1923,6 +1973,7 @@ class HogFunctionViewSet(
         # another channel wrote in between: 409 rather than silently clobbering. Omitting it keeps
         # last-writer-wins. Popped so it never reaches the model save.
         base_updated_at = serializer.validated_data.pop("base_updated_at", None)
+        binds_typed_secrets = not route_to_draft and self._binds_typed_secrets()
 
         with transaction.atomic():
             try:
@@ -1983,6 +2034,8 @@ class HogFunctionViewSet(
                 serializer.save()
                 if locked is not None and before_content is not None:
                     self._record_revision(serializer.instance, locked, before_content)
+                if binds_typed_secrets:
+                    self._authorize_typed_secrets(serializer.instance)
 
         log_activity_from_viewset(
             self,

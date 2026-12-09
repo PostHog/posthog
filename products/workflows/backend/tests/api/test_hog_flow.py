@@ -1,5 +1,5 @@
 import json
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager, nullcontext
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
@@ -41,6 +41,8 @@ from products.cdp.backend.api.test.test_hog_function_templates import MOCK_NODE_
 from products.cdp.backend.filters import RUNTIME_CONTRACT
 from products.cdp.backend.flag_gated_templates import gated_template_enabled
 from products.cdp.backend.models.hog_functions.hog_function import HogFunction
+from products.cdp.backend.models.secret_origin_binding import SecretOriginBinding
+from products.cdp.backend.services.secret_origin_bindings import secret_fingerprint
 from products.cdp.backend.templates.fixtures import template_slack
 from products.cdp.backend.templates.hog_function_template import sync_template_to_db
 from products.cdp.backend.test.liquid_validate_fake import (
@@ -8782,7 +8784,7 @@ class TestHogFlowGlobalStats(ClickhouseTestMixin, APIBaseTest):
         assert {r["workflow_id"] for r in res.json()} == {str(self.flow_a.id)}
 
 
-class TestHogFlowSecretInputs(APIBaseTest):
+class SecretFlowTestCase(APIBaseTest):
     def setUp(self):
         super().setUp()
         sync_template_to_db(_secret_input_template())
@@ -8816,13 +8818,30 @@ class TestHogFlowSecretInputs(APIBaseTest):
             ],
         }
 
-    def _function_inputs(self, flow_json: dict) -> dict:
-        return next(a for a in flow_json["actions"] if a["type"] == "function")["config"]["inputs"]
-
     def _create(self, api_key: str = "SUPER-SECRET") -> str:
         response = self.client.post(f"/api/projects/{self.team.id}/hog_flows", self._flow_payload(api_key))
         assert response.status_code == 201, response.json()
         return response.json()["id"]
+
+    def _publish_confirmed(self, flow_id: str):
+        with patch(
+            "products.workflows.backend.presentation.views.hog_flow.get_hog_flow_in_flight_count",
+            side_effect=Exception("down"),
+        ):
+            token = self.client.post(f"/api/projects/{self.team.id}/hog_flows/{flow_id}/publish", {}).json()[
+                "confirm_token"
+            ]
+        res = self.client.post(
+            f"/api/projects/{self.team.id}/hog_flows/{flow_id}/publish",
+            {"confirm": True, "confirm_token": token},
+        )
+        assert res.status_code == 200, res.json()
+        return res
+
+
+class TestHogFlowSecretInputs(SecretFlowTestCase):
+    def _function_inputs(self, flow_json: dict) -> dict:
+        return next(a for a in flow_json["actions"] if a["type"] == "function")["config"]["inputs"]
 
     @parameterized.expand(
         [
@@ -9032,21 +9051,6 @@ class TestHogFlowSecretInputs(APIBaseTest):
                 if change["field"] in ("encrypted_inputs", "draft_encrypted_inputs"):
                     assert change["before"] in (None, "masked")
                     assert change["after"] in (None, "masked")
-
-    def _publish_confirmed(self, flow_id: str):
-        with patch(
-            "products.workflows.backend.presentation.views.hog_flow.get_hog_flow_in_flight_count",
-            side_effect=Exception("down"),
-        ):
-            token = self.client.post(f"/api/projects/{self.team.id}/hog_flows/{flow_id}/publish", {}).json()[
-                "confirm_token"
-            ]
-        res = self.client.post(
-            f"/api/projects/{self.team.id}/hog_flows/{flow_id}/publish",
-            {"confirm": True, "confirm_token": token},
-        )
-        assert res.status_code == 200, res.json()
-        return res
 
     def test_activation_keeps_secret_stripped_from_live_actions(self):
         # Activating a draft re-validates its actions (recovering secrets); the live actions blob must
@@ -9534,6 +9538,151 @@ def _classify_template() -> dict:
 
 
 _CLASSIFY_INPUTS = {"question": {"value": "Which team?"}, "categories": {"value": {"spam": "x", "support": "help"}}}
+
+
+_BINDING_FLAG_PATH = "products.cdp.backend.services.secret_origin_bindings.get_feature_flag_or_none"
+_BINDING_DEFINITIONS_PATH = "products.cdp.backend.services.secret_origin_bindings.feature_flag_definitions"
+_LEARNED_BINDING = {"origins": ["https://learned.example.com"], "learn_version": "hog_flow:learned:1"}
+
+
+class TestHogFlowSecretOriginBindings(SecretFlowTestCase):
+    def setUp(self):
+        super().setUp()
+        flag = patch(_BINDING_FLAG_PATH, return_value="enforce")
+        self.flag = flag.start()
+        self.addCleanup(flag.stop)
+        definitions = patch(_BINDING_DEFINITIONS_PATH, return_value=[])
+        definitions.start()
+        self.addCleanup(definitions.stop)
+
+    def _fingerprint(self, value: str) -> str:
+        return secret_fingerprint(self.team.id, value, settings.CDP_SECRET_FINGERPRINT_KEYS[0])
+
+    def _binding(self, value: str) -> Optional[Mapping[str, object]]:
+        return (
+            SecretOriginBinding.objects.unscoped()
+            .filter(team=self.team, fingerprint=self._fingerprint(value))
+            .values("origins", "learn_version")
+            .first()
+        )
+
+    def _learned(self, value: str) -> None:
+        SecretOriginBinding.objects.unscoped().update_or_create(
+            team=self.team, fingerprint=self._fingerprint(value), defaults=_LEARNED_BINDING
+        )
+
+    def _version_name(self, flow_id: str) -> str:
+        return f"hog_flow:{flow_id}:{HogFlow.objects.get(id=flow_id).version}"
+
+    def _save_url(self, flow_id: str, api_key_input: dict) -> None:
+        payload = self._flow_payload()
+        inputs = next(a for a in payload["actions"] if a["type"] == "function")["config"]["inputs"]
+        inputs["url"] = {"value": "https://changed.example.com"}
+        inputs["api_key"] = api_key_input
+        response = self.client.patch(f"/api/projects/{self.team.id}/hog_flows/{flow_id}", payload)
+        assert response.status_code == 200, response.json()
+
+    def test_typed_secret_resets_the_binding_to_learn_from_the_saved_version(self):
+        flow_id = self._create()
+        assert self._binding("SUPER-SECRET") == {"origins": [], "learn_version": self._version_name(flow_id)}
+
+        self._learned("SUPER-SECRET")
+        self._save_url(flow_id, {"value": "SUPER-SECRET"})
+
+        assert HogFlow.objects.get(id=flow_id).version == 2
+        assert self._binding("SUPER-SECRET") == {"origins": [], "learn_version": self._version_name(flow_id)}
+
+    @parameterized.expand(
+        [
+            ("marker_resent", {"secret": True}),
+            ("mask_resent", {"secret": True, "value": "********"}),
+        ]
+    )
+    def test_resent_mask_on_a_new_version_leaves_the_binding(self, _name: str, api_key_input: dict):
+        flow_id = self._create()
+        self._learned("SUPER-SECRET")
+
+        self._save_url(flow_id, api_key_input)
+
+        assert HogFlow.objects.get(id=flow_id).version == 2
+        assert self._binding("SUPER-SECRET") == _LEARNED_BINDING
+
+    def test_staging_and_publishing_a_secret_leaves_both_bindings(self):
+        flow_id = self._create()
+        url = f"/api/projects/{self.team.id}/hog_flows/{flow_id}"
+        assert self.client.patch(url, {"status": "active"}).status_code == 200
+        self._learned("SUPER-SECRET")
+
+        stage = self.client.patch(url, {**self._flow_payload(api_key="STAGED-SECRET"), "stage_draft": True})
+        assert stage.status_code == 200, stage.json()
+        assert HogFlow.objects.get(id=flow_id).draft is not None
+        assert self._binding("STAGED-SECRET") is None
+
+        self._learned("STAGED-SECRET")
+        self._publish_confirmed(flow_id)
+
+        flow = HogFlow.objects.get(id=flow_id)
+        assert flow.encrypted_inputs["action_1"]["api_key"]["value"] == "STAGED-SECRET"
+        assert flow.version == 2
+        assert self._binding("SUPER-SECRET") == _LEARNED_BINDING
+        assert self._binding("STAGED-SECRET") == _LEARNED_BINDING
+
+    @parameterized.expand([("flag_on", "enforce", 1), ("flag_off", None, 0)])
+    def test_a_secret_only_edit_advances_the_version_only_with_the_flag(
+        self, _name: str, variant: Optional[str], bump: int
+    ):
+        flow_id = self._create()
+        url = f"/api/projects/{self.team.id}/hog_flows/{flow_id}"
+        # The first resend after a create rewrites normalized content.
+        assert self.client.patch(url, self._flow_payload()).status_code == 200
+        before = HogFlow.objects.get(id=flow_id).version
+        self.flag.return_value = variant
+
+        response = self.client.patch(url, self._flow_payload(api_key="ROTATED-SECRET"))
+
+        assert response.status_code == 200, response.json()
+        assert HogFlow.objects.get(id=flow_id).version == before + bump
+        expected = {"origins": [], "learn_version": self._version_name(flow_id)} if variant else None
+        assert self._binding("ROTATED-SECRET") == expected
+
+    def test_restoring_and_publishing_a_revision_leaves_the_binding(self):
+        flow_id = self._create()
+        self._save_url(flow_id, {"secret": True})
+        self._learned("SUPER-SECRET")
+
+        restore = self.client.post(f"/api/projects/{self.team.id}/hog_flows/{flow_id}/revisions/1/restore", {})
+        assert restore.status_code == 200, restore.json()
+        self._publish_confirmed(flow_id)
+
+        live_inputs = next(a for a in HogFlow.objects.get(id=flow_id).actions if a["id"] == "action_1")["config"]
+        assert live_inputs["inputs"]["url"]["value"] == "https://example.com"
+        assert self._binding("SUPER-SECRET") == _LEARNED_BINDING
+
+    def test_a_resave_that_only_rederives_a_secret_keeps_the_version(self):
+        flow_id = self._create()
+        url = f"/api/projects/{self.team.id}/hog_flows/{flow_id}"
+        assert self.client.patch(url, self._flow_payload()).status_code == 200
+        flow = HogFlow.objects.get(id=flow_id)
+        stored = flow.encrypted_inputs["action_1"]
+        stale = {**stored, "api_key": {**stored["api_key"], "bytecode_contract": "older-runtime", "order": 7}}
+        HogFlow.objects.filter(id=flow_id).update(encrypted_inputs={**flow.encrypted_inputs, "action_1": stale})
+
+        response = self.client.patch(url, self._flow_payload())
+
+        assert response.status_code == 200, response.json()
+        assert HogFlow.objects.get(id=flow_id).version == flow.version
+
+    def test_a_step_id_with_surrounding_spaces_still_binds_its_typed_secret(self):
+        payload = self._flow_payload()
+        next(a for a in payload["actions"] if a["type"] == "function")["id"] = " action_1 "
+
+        response = self.client.post(f"/api/projects/{self.team.id}/hog_flows", payload)
+
+        assert response.status_code == 201, response.json()
+        assert self._binding("SUPER-SECRET") == {
+            "origins": [],
+            "learn_version": self._version_name(response.json()["id"]),
+        }
 
 
 class TestFlagGatedTemplates(APIBaseTest):
