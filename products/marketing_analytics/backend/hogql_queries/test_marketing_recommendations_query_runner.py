@@ -756,6 +756,68 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
             sourceType="GoogleAds", campaignTable=tables["campaign"], campaignStatsTable=tables["campaign_stats"]
         )
 
+    @parameterized.expand(
+        [
+            (
+                "enabled_subscriptions",
+                ["recommendation_subscription_type", "recommendation_subscription_status"],
+                # A type the account turned off stays listed as paused.
+                "USE_BROAD_MATCH_KEYWORD,ENABLED\nCAMPAIGN_BUDGET,ENABLED\nKEYWORD,PAUSED\n",
+                [
+                    "Google Ads applies 2 recommendation types without review: "
+                    "raise your budgets and use broad match keywords"
+                ],
+            ),
+            (
+                "table_without_the_status_column",
+                ["recommendation_subscription_type", "resource_name"],
+                "USE_BROAD_MATCH_KEYWORD,customers/1/recommendationSubscriptions/1\n",
+                [],
+            ),
+        ]
+    )
+    def test_auto_apply_reads_enabled_recommendation_subscriptions(
+        self, _name: str, columns: list[str], rows: str, expected: list[str]
+    ) -> None:
+        campaigns = self._table(
+            "campaign",
+            CAMPAIGN_COLUMNS,
+            ",".join(CAMPAIGN_COLUMNS) + "\n1,Search,SEARCH,100000000,0\n",
+        )
+        stats = self._table(
+            "campaign_stats",
+            {
+                "campaign_id": "Int64",
+                "segments_date": "Date",
+                "metrics_cost_micros": "Int64",
+                "metrics_conversions": "Float64",
+            },
+            "campaign_id,segments_date,metrics_cost_micros,metrics_conversions\n1,2026-01-15,1000000000,10\n",
+        )
+        subscriptions = self._table(
+            "recommendation_subscription",
+            dict.fromkeys(columns, "String"),
+            ",".join(columns) + "\n" + rows,
+        )
+
+        response = MarketingAnalyticsRecommendationsQueryRunner(
+            query=MarketingAnalyticsRecommendationsQuery(
+                dateRange=DateRange(date_from="2026-01-01", date_to="2026-01-30"),
+                sources=[
+                    MarketingAnalyticsRecommendationsSource(
+                        sourceType="GoogleAds",
+                        campaignTable=campaigns,
+                        campaignStatsTable=stats,
+                        recommendationSubscriptionTable=subscriptions,
+                    )
+                ],
+            ),
+            team=self.team,
+            user=self.user,
+        ).calculate()
+
+        assert [rec.reason.split(". ")[0] for rec in response.results if rec.rule == "auto_apply"] == expected
+
     @parameterized.expand([("under_the_row_limit", ROW_LIMIT, 2), ("at_the_row_limit", 1, 1)])
     def test_ad_copy_reads_enabled_search_ad_groups_with_their_ads_and_spend(
         self, _name: str, row_limit: int, ad_groups_read: int
