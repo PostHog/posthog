@@ -44,6 +44,8 @@ rules:
           - '/replay-anonymizer/'
           - '/replay-anonymizer-node/'
       owners: ai-research
+    - match: '/connector-gateway-router/'
+      owners: team-warehouse-sources
     - match:
           - '/deltalite/python/tests/test_*.py'
       owners: team-warehouse-sources

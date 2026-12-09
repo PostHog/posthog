@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 import json
 import time
 import atexit
@@ -20,6 +21,12 @@ from .harness.retries import DEFAULT_INFRA_RETRIES, infrastructure_retry_delay
 logger = logging.getLogger(__name__)
 
 StopCallback = Callable[[], None]
+
+URL_CREDENTIALS = re.compile(r"\b([a-z][a-z0-9+.-]*://)[^/@\s\"']+@", re.IGNORECASE)
+
+
+def redact_url_credentials(text: str) -> str:
+    return URL_CREDENTIALS.sub(r"\1***@", text)
 
 
 class SubprocessStartupError(RuntimeError):
@@ -346,7 +353,7 @@ class LongLivedSubprocessManager:
     def _pipe_output(self, proc: subprocess.Popen, log_prefix: str) -> None:
         def pipe_to_logger(pipe, level: int) -> None:
             for line in iter(pipe.readline, b""):
-                text = line.decode("utf-8", errors="replace").rstrip()
+                text = redact_url_credentials(line.decode("utf-8", errors="replace").rstrip())
                 if text:
                     logger.log(level, "[%s] %s", log_prefix, text)
             pipe.close()
