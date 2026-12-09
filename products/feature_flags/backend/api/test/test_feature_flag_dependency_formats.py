@@ -1,5 +1,7 @@
 import re
+import sys
 from copy import deepcopy
+from itertools import pairwise
 
 from posthog.test.base import APIBaseTest
 from unittest.mock import patch
@@ -20,6 +22,7 @@ from products.feature_flags.backend.api.feature_flag import FeatureFlagSerialize
 from products.feature_flags.backend.api.test.feature_flag_write_test_helpers import TURN_ON_MODES, turn_flag_on
 from products.feature_flags.backend.dependency_formats import DEPENDENCY_BATCH_SIZE, validate_dependency_formats
 from products.feature_flags.backend.facade.api import create_flag, set_flag_active, update_flag
+from products.feature_flags.backend.flags_cache import _omit_unsupported_flags
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 
 
@@ -45,6 +48,21 @@ def dependency_filters(
     if aggregation_group_type_index is not None:
         group["aggregation_group_type_index"] = aggregation_group_type_index
     return {"groups": [group]}
+
+
+# The last item says whether the flags cache keeps an active flag that stores these groups.
+STORED_GROUP_SHAPES: list[tuple[str, JsonValue, bool]] = [
+    ("null_properties", [{"properties": None}], True),
+    ("null_groups", None, True),
+    ("null_group", [None], False),
+    ("null_property", [{"properties": [None]}], False),
+    ("string_groups", "invalid", False),
+    ("number_groups", 5, False),
+    ("object_groups", {"properties": []}, False),
+    ("string_properties", [{"properties": "invalid"}], False),
+    ("object_properties", [{"properties": {"key": "value"}}], False),
+    ("list_property", [{"properties": [[]]}], False),
+]
 
 
 class TestFeatureFlagDependencyFormats(APIBaseTest):
@@ -142,10 +160,17 @@ class TestFeatureFlagDependencyFormats(APIBaseTest):
             "Remove this dependency to continue."
         )
 
-    @parameterized.expand([("group", False, False), ("mixed", True, False), ("malformed", False, True)])
+    @parameterized.expand(
+        [
+            ("group", False, False, "source"),
+            ("mixed", True, False, "source"),
+            ("malformed", False, True, "source"),
+            ("numeric_zero_key", False, False, 0),
+        ]
+    )
     @override_settings(FEATURE_FLAG_FILTERS_ENFORCED_RULES=set())
     def test_aggregation_and_log_only_shapes_cannot_bypass_format_check(
-        self, _name: str, mixed: bool, malformed: bool
+        self, _name: str, mixed: bool, malformed: bool, key: str | int
     ) -> None:
         target = self.make_flag("target", filters={"version": 2})
         filters = dependency_filters(target, aggregation_group_type_index=0)
@@ -163,7 +188,7 @@ class TestFeatureFlagDependencyFormats(APIBaseTest):
             )
         else:
             response = self.client.post(
-                f"/api/projects/{self.team.id}/feature_flags/", {"key": "source", "filters": filters}, format="json"
+                f"/api/projects/{self.team.id}/feature_flags/", {"key": key, "filters": filters}, format="json"
             )
         assert response.status_code == 400, response.json()
         assert response.json()["code"] == "unsupported_dependency_config_version"
@@ -235,26 +260,48 @@ class TestFeatureFlagDependencyFormats(APIBaseTest):
 
     @parameterized.expand(
         [
-            (f"{aggregation_name}_{shape_name}", aggregation, groups)
+            (f"{aggregation_name}_{hops}_{shape_name}", aggregation, hops == "transitive", groups, served)
             for aggregation_name, aggregation in [("person", None), ("group", 0)]
-            for shape_name, groups in [
-                ("null_properties", [{"properties": None}]),
-                ("null_group", [None]),
-                ("null_property", [{"properties": [None]}]),
-                ("null_groups", None),
-                ("string_groups", "invalid"),
-            ]
+            for hops in ["direct", "transitive"]
+            for shape_name, groups, served in STORED_GROUP_SHAPES
         ]
     )
     @override_settings(FEATURE_FLAG_FILTERS_ENFORCED_RULES=set())
-    def test_dependency_on_a_target_with_malformed_stored_groups_saves(
-        self, _name: str, aggregation: int | None, stored_groups: JsonValue
+    def test_dependency_saves_only_on_a_target_the_serving_cache_keeps(
+        self, _name: str, aggregation: int | None, transitive: bool, stored_groups: JsonValue, served: bool
     ) -> None:
-        target = self.make_flag("target", filters={"groups": stored_groups})
+        malformed = self.make_flag("malformed", filters={"groups": stored_groups})
+        target = self.make_flag("target", filters=dependency_filters(malformed)) if transitive else malformed
         filters = dependency_filters(target, aggregation_group_type_index=aggregation)
 
         response = self.client.post(
             f"/api/projects/{self.team.id}/feature_flags/", {"key": "source", "filters": filters}, format="json"
+        )
+
+        assert (malformed in _omit_unsupported_flags(self.team.id, [malformed])) == served
+        if served:
+            assert response.status_code == 201, response.json()
+        else:
+            assert response.status_code == 400, response.json()
+            assert response.json()["detail"] == (
+                f"Flag dependency with ID {malformed.id} has release conditions that can't be read. "
+                "Remove this dependency to continue."
+            )
+            assert not FeatureFlag.objects.filter(key="source").exists()
+
+    @override_settings(FEATURE_FLAG_FILTERS_ENFORCED_RULES=set())
+    def test_group_only_dependency_on_a_chain_deeper_than_the_recursion_limit_saves(self) -> None:
+        chain = FeatureFlag.objects.bulk_create(
+            [FeatureFlag(team=self.team, key=f"link-{index}") for index in range(sys.getrecursionlimit())]
+        )
+        for flag, dependency in pairwise(chain):
+            flag.filters = dependency_filters(dependency)
+        FeatureFlag.objects.bulk_update(chain, ["filters"])
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/feature_flags/",
+            {"key": "source", "filters": dependency_filters(chain[0], aggregation_group_type_index=0)},
+            format="json",
         )
 
         assert response.status_code == 201, response.json()
@@ -445,7 +492,10 @@ class TestFeatureFlagDependencyFormats(APIBaseTest):
         with CaptureQueriesContext(connection) as queries:
             validate_dependency_formats(dependency_filters(*branches), project_id=self.team.project_id)
         assert len(queries) <= query_limit
-        id_list_sizes = [
-            len(ids.split(",")) for query in queries for ids in re.findall(r"IN \(([^)]*)\)", query["sql"])
+        id_lists = [
+            {int(flag_id) for flag_id in ids.split(",")}
+            for query in queries
+            for ids in re.findall(r"IN \(([^)]*)\)", query["sql"])
         ]
-        assert id_list_sizes and max(id_list_sizes) <= DEPENDENCY_BATCH_SIZE
+        assert max(len(ids) for ids in id_lists) <= DEPENDENCY_BATCH_SIZE
+        assert set().union(*id_lists) == {leaf.id, *(branch.id for branch in branches)}

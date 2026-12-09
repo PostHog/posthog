@@ -3761,6 +3761,15 @@ class FeatureFlagSerializer(
             )
 
         self._validate_dependency_formats(flag.filters, flag_id=flag_id)
+        try:
+            references(decode_config(flag.filters))
+        except (AttributeError, TypeError) as exc:
+            # The flags cache reads each active flag's conditions with the same call. It omits a flag that raises
+            # here, and every flag that depends on it, so the dependent would never be evaluated.
+            raise serializers.ValidationError(
+                f"Flag dependency with ID {flag_id} has release conditions that can't be read. "
+                f"Remove this dependency to continue."
+            ) from exc
         return flag.id, flag.key
 
     def _get_properties_from_filters(self, filters: dict, property_type: PropertyFilterType | None = None):
@@ -3815,9 +3824,8 @@ class FeatureFlagSerializer(
     def _check_flag_circular_dependencies(self, filters):
         """Check for circular dependencies in feature flag conditions."""
 
-        current_flag_key = getattr(self.instance, "key", None) if self.instance else self.initial_data.get("key")
-        if not current_flag_key:
-            return
+        # Only a flag that has an id can be its own dependency, so no message names a flag this write creates.
+        current_flag_key = self.instance.key if self.instance is not None else ""
 
         # Only dependencies this write adds must be readable. A hidden stored dependency must not fail the
         # active or format checks, but the cycle walk still refuses a cycle through it.
@@ -3846,9 +3854,25 @@ class FeatureFlagSerializer(
         if current_flag_id in flag_dependencies:
             raise serializers.ValidationError(f"Feature flag '{current_flag_key}' cannot depend on itself")
 
-        # A flag that is hidden, or that is reached only through a hidden flag, skips the active and format
-        # checks because their messages would name it or reveal the hidden flag's dependencies.
-        def has_cycle(flag_id: int, flag_key: str, path: dict[int | None, str], checked: bool) -> None:
+        def edges(checked_deps: dict[int, str], unchecked_deps: dict[int, str]) -> Iterator[tuple[int, str, bool]]:
+            return iter(
+                [
+                    *((dep_id, dep_key, True) for dep_id, dep_key in checked_deps.items()),
+                    *((dep_id, dep_key, False) for dep_id, dep_key in unchecked_deps.items()),
+                ]
+            )
+
+        # The walk keeps its own stack because a dependency chain can be deeper than Python's recursion limit.
+        # Each stack entry iterates the dependencies of the last flag in `path`.
+        path: dict[int | None, str] = {current_flag_id: current_flag_key}
+        stack = [edges(flag_dependencies, hidden_dependencies)]
+        while stack:
+            edge = next(stack[-1], None)
+            if edge is None:
+                stack.pop()
+                path.popitem()
+                continue
+            flag_id, flag_key, checked = edge
             if flag_id in path:
                 if not checked:
                     raise serializers.ValidationError(
@@ -3859,18 +3883,11 @@ class FeatureFlagSerializer(
                 raise serializers.ValidationError(f"Circular dependency detected: {cycle_display}")
 
             flag_filters = project_flags.filter(id=flag_id).values_list("filters", flat=True).first() or {}
+            # A flag that is hidden, or that is reached only through a hidden flag, skips the active and format
+            # checks because their messages would name it or reveal the hidden flag's dependencies.
             checked_deps = self._extract_flag_dependencies(flag_filters) if checked else {}
-            next_path = {**path, flag_id: flag_key}
-            for dep_id, dep_key in checked_deps.items():
-                has_cycle(dep_id, dep_key, next_path, checked=True)
-            for dep_id, dep_key in unchecked_dependencies(flag_filters, checked_deps).items():
-                has_cycle(dep_id, dep_key, next_path, checked=False)
-
-        root: dict[int | None, str] = {current_flag_id: current_flag_key}
-        for dep_id, dep_key in flag_dependencies.items():
-            has_cycle(dep_id, dep_key, root, checked=True)
-        for dep_id, dep_key in hidden_dependencies.items():
-            has_cycle(dep_id, dep_key, root, checked=False)
+            path[flag_id] = flag_key
+            stack.append(edges(checked_deps, unchecked_dependencies(flag_filters, checked_deps)))
 
     def _free_key_held_by_soft_deleted_flags(self, key: str, exclude_pk: int | None = None) -> None:
         # The (team, key) unique constraint spans soft-deleted rows, so we must
