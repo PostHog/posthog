@@ -36,7 +36,7 @@ export function createVariableFilter({
             createElement(VariableFilter, { ...props, loadOptions }),
         Editor: (props: FilterEditorProps<VariableFilterConfig>) =>
             createElement(VariableEditor, { ...props, sources, queryHint }),
-        Picker: ({ filters, onPick, onClose }: FilterPickerProps<VariableFilterConfig>) =>
+        Picker: ({ filters, onPick, onClose }: FilterPickerProps<VariableFilterConfig, VariableFilterValue>) =>
             createElement(VariableEditor, {
                 filter: NEW_VARIABLE,
                 others: filters,

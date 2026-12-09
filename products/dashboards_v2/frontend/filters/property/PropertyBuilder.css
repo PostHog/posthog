@@ -1,0 +1,50 @@
+.PropertyBuilder {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 0.5rem;
+    min-height: 0;
+}
+
+.PropertyBuilder__heading {
+    display: flex;
+    gap: 0.375rem;
+    align-items: center;
+}
+
+.PropertyBuilder__title {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.PropertyBuilder__source {
+    flex-shrink: 0;
+}
+
+.PropertyBuilder__condition {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    min-height: 0;
+}
+
+.PropertyBuilder__footer {
+    display: flex;
+    gap: 0.5rem;
+    align-items: center;
+    margin-top: auto;
+}
+
+.PropertyBuilder__count {
+    font-size: var(--text-xs);
+    line-height: var(--text-xs--line-height);
+    color: var(--muted-foreground);
+}
+
+.PropertyBuilder__add {
+    margin-left: auto;
+}
