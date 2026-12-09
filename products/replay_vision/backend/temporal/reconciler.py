@@ -15,8 +15,6 @@ from posthog.temporal.common.base import PostHogWorkflow
 
 from products.replay_vision.backend.temporal.constants import (
     COMPLETE_OBSERVATION_REQUESTS_TIMEOUT,
-    LIST_ENABLED_SCANNERS_TIMEOUT,
-    LIST_SCANNER_SCHEDULES_TIMEOUT,
     PLAN_SCANNER_SCHEDULE_OPS_SCHEDULE_TO_CLOSE,
     PLAN_SCANNER_SCHEDULE_OPS_TIMEOUT,
     REAP_BACKFILL_SCHEDULES_HEARTBEAT_TIMEOUT,
@@ -26,7 +24,7 @@ from products.replay_vision.backend.temporal.constants import (
     REAPER_MAX_ATTEMPTS,
     REAPER_OP_SCHEDULE_TO_CLOSE,
     REAPER_OP_TIMEOUT,
-    RECONCILE_MAX_SCHEDULE_OPS_PER_TICK,
+    RECONCILE_SCHEDULE_OP_SCHEDULE_TO_CLOSE,
     RECONCILE_SCHEDULE_OP_TIMEOUT,
     RECONCILER_ACTIVITY_PRIORITY,
     RECONCILER_EXECUTION_TIMEOUT,
@@ -59,8 +57,6 @@ with workflow.unsafe.imports_passed_through():
     )
     from products.replay_vision.backend.temporal.activities.reconciler_activities import (
         delete_scanner_schedule_activity,
-        list_enabled_scanners_activity,
-        list_scanner_schedules_activity,
         plan_scanner_schedule_ops_activity,
         upsert_scanner_schedule_activity,
     )
@@ -69,9 +65,8 @@ with workflow.unsafe.imports_passed_through():
     )
 
 
-# Caps and reorders the schedule operations, which changes the activities a tick schedules.
-RECONCILE_CAPPED_OPS_PATCH = "replay-vision-reconcile-capped-ops-2026-11"
 RECONCILE_PLAN_IN_ACTIVITY_PATCH = "replay-vision-reconcile-plan-in-activity-2026-12"
+RECONCILE_CONCURRENT_REAPERS_PATCH = "replay-vision-reconcile-concurrent-reapers-2026-12"
 
 
 @workflow.defn(name=RECONCILER_WORKFLOW_NAME)
@@ -81,81 +76,91 @@ class ReconcileScannerSchedulesWorkflow(PostHogWorkflow):
 
     @workflow.run
     async def run(self, inputs: ReconcileScannerSchedulesInputs) -> ReconcileScannerSchedulesResult:
-        # Schedule sync goes first because it is the only phase a user feels: an enabled scanner
-        # that never gets a sweep schedule silently never scans. The reapers only settle rows that
-        # are already wrong, so a skipped pass costs one tick. The reapers' combined start-to-close
-        # budget is larger than the workflow execution timeout, so running them first lets one slow
-        # reaper starve the sync on every tick.
-        result, systemic_failure = await self._sync_schedules()
-        await self._run_reapers()
+        if workflow.patched(RECONCILE_CONCURRENT_REAPERS_PATCH):
+            # Run back to back, the phases outgrew the execution timeout and cut off whichever reaper ran last.
+            (result, systemic_failure), _ = await asyncio.gather(
+                self._sync_schedules(), self._run_reapers(concurrently=True)
+            )
+        else:
+            result, systemic_failure = await self._sync_schedules()
+            await self._run_reapers(concurrently=False)
         if systemic_failure is not None:
             raise systemic_failure
         return result
 
-    async def _run_reapers(self) -> None:
+    async def _run_reapers(self, *, concurrently: bool) -> None:
         # Each reaper is best-effort and isolated: one failure must not stop the others, and none of
         # them may stop schedule sync.
-        try:
-            await self._run_reaper(
-                reap_orphaned_observations_activity,
-                heartbeat_timeout=REAP_ORPHANED_OBSERVATIONS_HEARTBEAT_TIMEOUT,
-            )
-        except Exception:
-            workflow.logger.exception("replay_vision.reap_orphaned_observations_failed")
+        reapers: list[tuple[str, Callable[[], Awaitable[None]]]] = [
+            (
+                "replay_vision.reap_orphaned_observations_failed",
+                lambda: self._run_reaper(
+                    reap_orphaned_observations_activity,
+                    heartbeat_timeout=REAP_ORPHANED_OBSERVATIONS_HEARTBEAT_TIMEOUT,
+                ),
+            ),
+            (
+                "replay_vision.reap_childless_inline_scanners_failed",
+                lambda: self._run_reaper(reap_childless_inline_scanners_activity),
+            ),
+            (
+                "replay_vision.reap_backfill_schedules_failed",
+                # A full schedule listing outlives the short reaper attempt, so this one keeps a long
+                # attempt and leans on heartbeats to detect a dead worker.
+                lambda: self._run_reaper(
+                    reap_backfill_schedules_activity,
+                    heartbeat_timeout=REAP_BACKFILL_SCHEDULES_HEARTBEAT_TIMEOUT,
+                    start_to_close_timeout=REAP_BACKFILL_SCHEDULES_TIMEOUT,
+                    schedule_to_close_timeout=REAP_BACKFILL_SCHEDULES_SCHEDULE_TO_CLOSE,
+                ),
+            ),
+            (
+                "replay_vision.start_launched_scanners_failed",
+                lambda: self._run_reaper(start_launched_scanners_activity),
+            ),
+            (
+                "replay_vision.complete_observation_requests_failed",
+                lambda: self._run_reaper(
+                    complete_observation_requests_activity,
+                    start_to_close_timeout=COMPLETE_OBSERVATION_REQUESTS_TIMEOUT,
+                ),
+            ),
+        ]
 
-        try:
-            await self._run_reaper(reap_childless_inline_scanners_activity)
-        except Exception:
-            workflow.logger.exception("replay_vision.reap_childless_inline_scanners_failed")
+        async def isolated(failure_event: str, run_reaper: Callable[[], Awaitable[None]]) -> None:
+            try:
+                await run_reaper()
+            except Exception:
+                workflow.logger.exception(failure_event)
 
-        try:
-            # A full schedule listing outlives the short reaper attempt, so this one keeps a long
-            # attempt and leans on heartbeats to detect a dead worker.
-            await self._run_reaper(
-                reap_backfill_schedules_activity,
-                heartbeat_timeout=REAP_BACKFILL_SCHEDULES_HEARTBEAT_TIMEOUT,
-                start_to_close_timeout=REAP_BACKFILL_SCHEDULES_TIMEOUT,
-                schedule_to_close_timeout=REAP_BACKFILL_SCHEDULES_SCHEDULE_TO_CLOSE,
-            )
-        except Exception:
-            workflow.logger.exception("replay_vision.reap_backfill_schedules_failed")
-
-        try:
-            await self._run_reaper(start_launched_scanners_activity)
-        except Exception:
-            workflow.logger.exception("replay_vision.start_launched_scanners_failed")
-
-        try:
-            await self._run_reaper(
-                complete_observation_requests_activity, start_to_close_timeout=COMPLETE_OBSERVATION_REQUESTS_TIMEOUT
-            )
-        except Exception:
-            workflow.logger.exception("replay_vision.complete_observation_requests_failed")
+        if concurrently:
+            await asyncio.gather(*(isolated(event, run_reaper) for event, run_reaper in reapers))
+        else:
+            for event, run_reaper in reapers:
+                await isolated(event, run_reaper)
 
     async def _sync_schedules(self) -> tuple[ReconcileScannerSchedulesResult, ApplicationError | None]:
         """Converge per-scanner schedules with the table. Returns the result plus a systemic failure to
         raise once the rest of the tick is done."""
-        if workflow.patched(RECONCILE_PLAN_IN_ACTIVITY_PATCH):
-            try:
-                plan = await workflow.execute_activity(
-                    plan_scanner_schedule_ops_activity,
-                    start_to_close_timeout=PLAN_SCANNER_SCHEDULE_OPS_TIMEOUT,
-                    schedule_to_close_timeout=PLAN_SCANNER_SCHEDULE_OPS_SCHEDULE_TO_CLOSE,
-                    retry_policy=RetryPolicy(maximum_attempts=3),
-                    priority=RECONCILER_ACTIVITY_PRIORITY,
-                )
-            except ActivityError as err:
-                if is_cancelled_exception(err):
-                    raise
-                # Returned rather than raised, so the reapers still run on a tick that cannot plan.
-                return ReconcileScannerSchedulesResult(), ApplicationError(
-                    f"reconciler: planning failed: {err.cause or err}"
-                )
-            upsert_team_ids = {op.scanner_id: op.team_id for op in plan.upserts}
-            to_delete = plan.deletes
-        else:
-            upsert_team_ids, to_delete = await self._legacy_plan()
+        workflow.deprecate_patch(RECONCILE_PLAN_IN_ACTIVITY_PATCH)
+        try:
+            plan = await workflow.execute_activity(
+                plan_scanner_schedule_ops_activity,
+                start_to_close_timeout=PLAN_SCANNER_SCHEDULE_OPS_TIMEOUT,
+                schedule_to_close_timeout=PLAN_SCANNER_SCHEDULE_OPS_SCHEDULE_TO_CLOSE,
+                retry_policy=RetryPolicy(maximum_attempts=3),
+                priority=RECONCILER_ACTIVITY_PRIORITY,
+            )
+        except ActivityError as err:
+            if is_cancelled_exception(err):
+                raise
+            # Returned rather than raised, so the reapers still run on a tick that cannot plan.
+            return ReconcileScannerSchedulesResult(), ApplicationError(
+                f"reconciler: planning failed: {err.cause or err}"
+            )
+        upsert_team_ids = {op.scanner_id: op.team_id for op in plan.upserts}
         to_upsert = list(upsert_team_ids)
+        to_delete = plan.deletes
 
         upsert_results, delete_results = await asyncio.gather(
             self._fan_out(
@@ -164,6 +169,7 @@ class ReconcileScannerSchedulesWorkflow(PostHogWorkflow):
                     upsert_scanner_schedule_activity,
                     UpsertScannerScheduleActivityInputs(scanner_id=sid, team_id=upsert_team_ids[sid]),
                     start_to_close_timeout=RECONCILE_SCHEDULE_OP_TIMEOUT,
+                    schedule_to_close_timeout=RECONCILE_SCHEDULE_OP_SCHEDULE_TO_CLOSE,
                     retry_policy=RetryPolicy(maximum_attempts=3),
                     priority=RECONCILER_ACTIVITY_PRIORITY,
                 ),
@@ -174,6 +180,7 @@ class ReconcileScannerSchedulesWorkflow(PostHogWorkflow):
                     delete_scanner_schedule_activity,
                     DeleteScannerScheduleActivityInputs(scanner_id=sid),
                     start_to_close_timeout=RECONCILE_SCHEDULE_OP_TIMEOUT,
+                    schedule_to_close_timeout=RECONCILE_SCHEDULE_OP_SCHEDULE_TO_CLOSE,
                     retry_policy=RetryPolicy(maximum_attempts=3),
                     priority=RECONCILER_ACTIVITY_PRIORITY,
                 ),
@@ -199,36 +206,6 @@ class ReconcileScannerSchedulesWorkflow(PostHogWorkflow):
         if attempted > 0 and succeeded == 0:
             return result, ApplicationError(f"reconciler: all {attempted} fan-out activities failed")
         return result, None
-
-    async def _legacy_plan(self) -> tuple[dict[UUID, int], list[UUID]]:
-        """Pre-patch planning, kept so histories without the plan marker replay."""
-        # A scanner toggled between the two listings recovers on the next tick.
-        enabled_entries, existing_entries = await asyncio.gather(
-            workflow.execute_activity(
-                list_enabled_scanners_activity,
-                start_to_close_timeout=LIST_ENABLED_SCANNERS_TIMEOUT,
-                retry_policy=RetryPolicy(maximum_attempts=3),
-                priority=RECONCILER_ACTIVITY_PRIORITY,
-            ),
-            workflow.execute_activity(
-                list_scanner_schedules_activity,
-                start_to_close_timeout=LIST_SCANNER_SCHEDULES_TIMEOUT,
-                retry_policy=RetryPolicy(maximum_attempts=3),
-                priority=RECONCILER_ACTIVITY_PRIORITY,
-            ),
-        )
-        enabled = {entry.scanner_id: entry for entry in enabled_entries}
-        existing = {entry.scanner_id: entry.fingerprint for entry in existing_entries}
-        drifted = {sid for sid in enabled.keys() & existing.keys() if existing[sid] != enabled[sid].fingerprint}
-        if workflow.patched(RECONCILE_CAPPED_OPS_PATCH):
-            to_upsert = [*sorted(enabled.keys() - existing.keys()), *sorted(drifted)][
-                :RECONCILE_MAX_SCHEDULE_OPS_PER_TICK
-            ]
-            to_delete = sorted(existing.keys() - enabled.keys())[:RECONCILE_MAX_SCHEDULE_OPS_PER_TICK]
-        else:
-            to_upsert = sorted((enabled.keys() - existing.keys()) | drifted)
-            to_delete = sorted(existing.keys() - enabled.keys())
-        return {sid: enabled[sid].team_id for sid in to_upsert}, to_delete
 
     async def _run_reaper(
         self,

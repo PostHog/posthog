@@ -59,8 +59,6 @@ from products.replay_vision.backend.temporal.activities.reap_orphaned_observatio
 from products.replay_vision.backend.temporal.activities.rebuild_highlight_feeds import rebuild_highlight_feeds_activity
 from products.replay_vision.backend.temporal.activities.reconciler_activities import (
     delete_scanner_schedule_activity,
-    list_enabled_scanners_activity,
-    list_scanner_schedules_activity,
     plan_scanner_schedule_ops_activity,
     upsert_scanner_schedule_activity,
 )
@@ -144,8 +142,6 @@ ACTIVITIES: list[ActivityDefinition] = [
     pause_backfill_schedule_activity,
     delete_backfill_schedule_activity,
     reap_backfill_schedules_activity,
-    list_enabled_scanners_activity,
-    list_scanner_schedules_activity,
     plan_scanner_schedule_ops_activity,
     upsert_scanner_schedule_activity,
     delete_scanner_schedule_activity,

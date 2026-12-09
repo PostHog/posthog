@@ -125,14 +125,15 @@ RECONCILER_INTERVAL = dt.timedelta(minutes=1)
 RECONCILER_EXECUTION_TIMEOUT = dt.timedelta(minutes=5)
 
 LIST_ENABLED_SCANNERS_TIMEOUT = dt.timedelta(seconds=60)
-LIST_SCANNER_SCHEDULES_TIMEOUT = dt.timedelta(seconds=120)
 PLAN_SCANNER_SCHEDULE_OPS_TIMEOUT = dt.timedelta(seconds=120)
 # Bounds every retry together, so a failing plan still leaves the reapers time inside the execution timeout.
 PLAN_SCANNER_SCHEDULE_OPS_SCHEDULE_TO_CLOSE = dt.timedelta(seconds=150)
 RECONCILE_SCHEDULE_OP_TIMEOUT = dt.timedelta(seconds=60)
-# Caps each of the upsert and delete fan-outs per reconciler tick, so a fleet-wide fingerprint change rolls
-# out over several ticks instead of one workflow scheduling an activity per scanner past the history limit.
-RECONCILE_MAX_SCHEDULE_OPS_PER_TICK = 1000
+# With the plan's budget, keeps a tick whose operations keep failing inside the execution timeout.
+RECONCILE_SCHEDULE_OP_SCHEDULE_TO_CLOSE = dt.timedelta(seconds=120)
+# Together well under Temporal's 2,000 pending activities per workflow, so a fleet-wide change rolls out over ticks.
+RECONCILE_MAX_SCHEDULE_UPSERTS_PER_TICK = 500
+RECONCILE_MAX_SCHEDULE_DELETES_PER_TICK = 500
 
 # Short attempts so one stranded on a dying worker reruns on a live one instead of holding the tick.
 REAPER_OP_TIMEOUT = dt.timedelta(seconds=45)

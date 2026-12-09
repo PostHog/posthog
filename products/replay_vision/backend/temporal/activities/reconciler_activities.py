@@ -1,3 +1,4 @@
+import random
 import asyncio
 from uuid import UUID
 
@@ -10,7 +11,8 @@ from posthog.temporal.common.search_attributes import POSTHOG_SCHEDULE_FINGERPRI
 
 from products.replay_vision.backend.temporal.constants import (
     LIST_ENABLED_SCANNERS_TIMEOUT,
-    RECONCILE_MAX_SCHEDULE_OPS_PER_TICK,
+    RECONCILE_MAX_SCHEDULE_DELETES_PER_TICK,
+    RECONCILE_MAX_SCHEDULE_UPSERTS_PER_TICK,
     SCANNER_SCHEDULE_ID_PREFIX,
     SCANNER_SCHEDULE_TYPE,
     SWEEP_SCANNER_WORKFLOW_NAME,
@@ -39,14 +41,8 @@ def _load_enabled_scanner_schedule_states() -> dict[UUID, ScannerScheduleState]:
         return load_enabled_scanner_schedule_states()
 
 
-@activity.defn
-@track_activity()
-async def list_enabled_scanners_activity() -> list[EnabledScannerEntry]:
-    """Every enabled, unpaused ReplayScanner with its current fingerprint."""
-    return await _list_enabled_scanners()
-
-
 async def _list_enabled_scanners() -> list[EnabledScannerEntry]:
+    """Every enabled, unpaused ReplayScanner with its current fingerprint."""
     states = await database_sync_to_async(_load_enabled_scanner_schedule_states)()
     return [
         EnabledScannerEntry(scanner_id=sid, team_id=state.team_id, fingerprint=state.fingerprint)
@@ -70,14 +66,8 @@ def _schedule_fingerprint(listing: object) -> str | None:
     return None
 
 
-@activity.defn
-@track_activity()
-async def list_scanner_schedules_activity() -> list[ScannerScheduleEntry]:
-    """Existing per-scanner schedules in Temporal; fingerprint is None for legacy schedules."""
-    return await _list_scanner_schedules()
-
-
 async def _list_scanner_schedules() -> list[ScannerScheduleEntry]:
+    """Existing per-scanner schedules in Temporal; fingerprint is None for legacy schedules."""
     client = await async_connect()
     prefix = f"{SCANNER_SCHEDULE_ID_PREFIX}-"
     entries: list[ScannerScheduleEntry] = []
@@ -96,7 +86,9 @@ async def _list_scanner_schedules() -> list[ScannerScheduleEntry]:
 
 
 def plan_scanner_schedule_ops(
-    enabled_entries: list[EnabledScannerEntry], existing: list[ScannerScheduleEntry]
+    enabled_entries: list[EnabledScannerEntry],
+    existing: list[ScannerScheduleEntry],
+    rng: random.Random | None = None,
 ) -> ScannerScheduleOpsPlan:
     enabled = {entry.scanner_id: entry for entry in enabled_entries}
     # Legacy untagged schedules surface as None and naturally drift on first tick.
@@ -106,15 +98,21 @@ def plan_scanner_schedule_ops(
         for sid in enabled.keys() & existing_fingerprints.keys()
         if existing_fingerprints[sid] != enabled[sid].fingerprint
     }
+    rng = rng or random.Random()
+
+    def shuffled(ids: set[UUID]) -> list[UUID]:
+        # Shuffled, so scanners whose operation fails on every tick can't hold the capped slots forever.
+        return rng.sample(sorted(ids), len(ids))
+
     # Missing schedules first, because a scanner without one does not sweep at all.
-    to_upsert = [*sorted(enabled.keys() - existing_fingerprints.keys()), *sorted(drifted)]
-    to_delete = sorted(existing_fingerprints.keys() - enabled.keys())
+    to_upsert = [*shuffled(enabled.keys() - existing_fingerprints.keys()), *shuffled(drifted)]
+    to_delete = shuffled(existing_fingerprints.keys() - enabled.keys())
     return ScannerScheduleOpsPlan(
         upserts=[
             UpsertScannerScheduleActivityInputs(scanner_id=sid, team_id=enabled[sid].team_id)
-            for sid in to_upsert[:RECONCILE_MAX_SCHEDULE_OPS_PER_TICK]
+            for sid in to_upsert[:RECONCILE_MAX_SCHEDULE_UPSERTS_PER_TICK]
         ],
-        deletes=to_delete[:RECONCILE_MAX_SCHEDULE_OPS_PER_TICK],
+        deletes=to_delete[:RECONCILE_MAX_SCHEDULE_DELETES_PER_TICK],
     )
 
 
