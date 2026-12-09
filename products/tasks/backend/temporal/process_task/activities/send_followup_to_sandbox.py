@@ -273,6 +273,23 @@ def _steer_decline_reason(result_data: dict[str, Any] | None) -> str:
     return reason if isinstance(reason, str) and reason else STEER_DECLINE_REASON_UNREPORTED
 
 
+def _refuse_message_from_another_user(task_run: TaskRun, input: SendFollowupToSandboxInput) -> None:
+    if input.actor_user_id is None or not is_slack_interaction_state(task_run.state):
+        return
+    sandbox_user_id = get_sole_sandbox_user_id(task_run.state)
+    if sandbox_user_id is None:
+        sandbox_user_id = (task_run.state or {}).get("slack_actor_user_id", task_run.task.created_by_id)
+    if input.actor_user_id == sandbox_user_id:
+        return
+    logger.warning(
+        "send_followup_refused_for_another_user",
+        run_id=input.run_id,
+        actor_user_id=input.actor_user_id,
+        sandbox_user_id=sandbox_user_id,
+    )
+    raise ApplicationError(SANDBOX_OF_ANOTHER_USER_MESSAGE, non_retryable=True)
+
+
 def _deliver_followup(input: SendFollowupToSandboxInput) -> str | None:
     try:
         task_run = TaskRun.objects.select_related("task__created_by", "task__team").get(id=input.run_id)
@@ -290,18 +307,7 @@ def _deliver_followup(input: SendFollowupToSandboxInput) -> str | None:
     if (task_run.state or {}).get("cancel_requested_at") or task_run.status == TaskRun.Status.CANCELLED:
         raise ApplicationError(RUN_STOPPING_MESSAGE, non_retryable=True)
 
-    if input.actor_user_id is not None and is_slack_interaction_state(task_run.state):
-        sandbox_user_id = get_sole_sandbox_user_id(task_run.state)
-        if sandbox_user_id is None:
-            sandbox_user_id = (task_run.state or {}).get("slack_actor_user_id", task_run.task.created_by_id)
-        if input.actor_user_id != sandbox_user_id:
-            logger.warning(
-                "send_followup_refused_for_another_user",
-                run_id=input.run_id,
-                actor_user_id=input.actor_user_id,
-                sandbox_user_id=sandbox_user_id,
-            )
-            raise ApplicationError(SANDBOX_OF_ANOTHER_USER_MESSAGE, non_retryable=True)
+    _refuse_message_from_another_user(task_run, input)
 
     # Resolve credentials against this message's sender, not the run-state
     # actor a concurrent follow-up may have overwritten since queueing. Local
