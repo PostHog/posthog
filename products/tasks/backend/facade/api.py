@@ -3121,6 +3121,32 @@ def _validate_custom_image_id(team_id: int, user_id: int, custom_image_id: str |
         raise ValueError(f"Invalid custom_image_id: {custom_image_id}")
 
 
+def _requested_sandbox_selection_error(
+    team_id: int,
+    user_id: int | None,
+    *,
+    custom_image_id: str | UUID | None,
+    sandbox_environment_id: str | UUID | None,
+) -> str | None:
+    if (
+        custom_image_id is not None
+        and SandboxCustomImage.get_accessible_for_task(
+            image_id=custom_image_id, team_id=team_id, task_created_by_id=user_id
+        )
+        is None
+    ):
+        return "Invalid custom_image_id"
+    if (
+        sandbox_environment_id is not None
+        and SandboxEnvironment.get_accessible_for_task(
+            environment_id=sandbox_environment_id, team_id=team_id, task_created_by_id=user_id
+        )
+        is None
+    ):
+        return "Invalid sandbox_environment_id"
+    return None
+
+
 def create_sandbox_environment(
     team_id: int,
     user_id: int,
@@ -7330,6 +7356,12 @@ def bootstrap_task_run(
         extra_state.update(credential_source)
 
     custom_image_id = validated_data.get("custom_image_id")
+    if selection_error := _requested_sandbox_selection_error(
+        task.team_id, user_id, custom_image_id=custom_image_id, sandbox_environment_id=sandbox_environment_id
+    ):
+        return contracts.TaskRunCreateResult(
+            error=contracts.TaskRunValidationError(kind="detail", detail=selection_error)
+        )
     if custom_image_id is not None:
         custom_image = SandboxCustomImage.get_accessible_for_task(
             image_id=custom_image_id, team_id=task.team_id, task_created_by_id=task.created_by_id
@@ -10978,6 +11010,13 @@ def run_task(
             default_custom_image_id = implementation_custom_image_id(team_id=team_id)
         elif profile is not None and profile.public:
             default_custom_image_id = _report_discussion_custom_image_id(team_id, task.github_integration_id)
+    if selection_error := _requested_sandbox_selection_error(
+        task.team_id,
+        user_id,
+        custom_image_id=validated_data.get("custom_image_id"),
+        sandbox_environment_id=validated_data.get("sandbox_environment_id"),
+    ):
+        return contracts.TaskRunResult(error=contracts.TaskValidationError(kind="detail", detail=selection_error))
     warm_run = (
         None
         if pipeline_rerun

@@ -5286,40 +5286,54 @@ class TestTaskAPI(BaseTaskAPITest):
 
     @parameterized.expand(
         [
-            ("run_endpoint", "run", {"sandbox_environment_id": "{sandbox_environment_id}"}),
-            (
-                "create_run_endpoint",
-                "runs",
-                {"environment": "cloud", "sandbox_environment_id": "{sandbox_environment_id}"},
-            ),
+            ("run_environment_on_own_task", "run", "sandbox_environment_id", False),
+            ("runs_environment_on_own_task", "runs", "sandbox_environment_id", False),
+            ("run_environment_on_owners_team_task", "run", "sandbox_environment_id", True),
+            ("runs_environment_on_owners_team_task", "runs", "sandbox_environment_id", True),
+            ("run_image_on_owners_team_task", "run", "custom_image_id", True),
+            ("runs_image_on_owners_team_task", "runs", "custom_image_id", True),
         ]
     )
     @patch("products.tasks.backend.temporal.client.execute_task_processing_workflow")
-    def test_run_endpoints_reject_other_users_private_sandbox_environment(
-        self, _name, endpoint, payload_template, mock_workflow
-    ):
-        other_user = self.create_organization_user("victim")
-        task = self.create_task(created_by=self.user)
-        sandbox_environment = SandboxEnvironment.objects.create(
-            team=self.team,
-            created_by=other_user,
-            name="Victim's private env",
-            private=True,
-            environment_variables={"SECRET_KEY": "secret_value"},
+    def test_run_endpoints_reject_other_users_private_sandbox_selection(
+        self, _name: str, endpoint: str, field: str, owner_created_task: bool, mock_workflow: MagicMock
+    ) -> None:
+        owner = self.create_organization_user("owner")
+        task = (
+            Task.objects.create(
+                team=self.team,
+                created_by=owner,
+                title="Support thread",
+                description="Started from a support ticket",
+                origin_product=Task.OriginProduct.HOGDESK,
+            )
+            if owner_created_task
+            else self.create_task(created_by=self.user)
         )
-        payload = {
-            key: str(sandbox_environment.id) if value == "{sandbox_environment_id}" else value
-            for key, value in payload_template.items()
-        }
+        selection: SandboxEnvironment | SandboxCustomImage
+        if field == "sandbox_environment_id":
+            selection = SandboxEnvironment.objects.create(
+                team=self.team,
+                created_by=owner,
+                name="Owner's private env",
+                private=True,
+                environment_variables={"SECRET_KEY": "secret_value"},
+            )
+        else:
+            selection = _make_custom_image(
+                team=self.team,
+                user=owner,
+                name="owners-private-image",
+                private=True,
+                status=SandboxCustomImage.Status.READY,
+                modal_image_name="posthog-sandbox-custom-private:latest",
+            )
+        payload = {field: str(selection.id), **({"environment": "cloud"} if endpoint == "runs" else {})}
 
-        response = self.client.post(
-            f"/api/projects/@current/tasks/{task.id}/{endpoint}/",
-            payload,
-            format="json",
-        )
+        response = self.client.post(f"/api/projects/@current/tasks/{task.id}/{endpoint}/", payload, format="json")
 
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertEqual(response.json()["detail"], "Invalid sandbox_environment_id")
+        self.assertEqual(response.json()["detail"], f"Invalid {field}")
         self.assertFalse(TaskRun.objects.filter(task=task).exists())
         mock_workflow.assert_not_called()
 

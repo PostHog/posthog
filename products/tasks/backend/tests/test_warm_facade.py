@@ -2391,13 +2391,20 @@ class TestRunTaskWarmActivation(APIBaseTest):
         super().setUp()
         self.integration = Integration.objects.create(team=self.team, kind="github", config={})
 
-    def _warm_run(self, *, branch="main", extra_state: dict[str, Any] | None = None) -> tuple[Task, TaskRun]:
+    def _warm_run(
+        self,
+        *,
+        branch: str = "main",
+        extra_state: dict[str, Any] | None = None,
+        created_by: User | None = None,
+        origin_product: str = Task.OriginProduct.USER_CREATED,
+    ) -> tuple[Task, TaskRun]:
         task = Task.objects.create(
             team=self.team,
             title="",
             description="",
-            origin_product=Task.OriginProduct.USER_CREATED,
-            created_by=self.user,
+            origin_product=origin_product,
+            created_by=created_by or self.user,
             repository="posthog/posthog",
             github_integration=self.integration,
         )
@@ -2664,6 +2671,36 @@ class TestRunTaskWarmActivation(APIBaseTest):
         assert task.runs.count() == 2
         run.refresh_from_db()
         assert run.state.get("await_user_message") is True  # warm run untouched
+
+    def test_does_not_activate_a_warm_run_on_another_users_private_environment(self) -> None:
+        owner = User.objects.create_and_join(self.organization, "warm-environment-owner@posthog.com", None)
+        environment = SandboxEnvironment.objects.create(
+            team=self.team, created_by=owner, name="Owner's private env", private=True
+        )
+        task, run = self._warm_run(
+            created_by=owner,
+            origin_product=Task.OriginProduct.HOGDESK,
+            extra_state={"sandbox_environment_id": str(environment.id)},
+        )
+        with patch(f"{FACADE}.signal_task_run_user_message", return_value=True) as m_signal:
+            result = facade.run_task(
+                task.id,
+                self.team.id,
+                self.user.id,
+                validated_data={
+                    "mode": "interactive",
+                    "branch": "main",
+                    "sandbox_environment_id": environment.id,
+                    "pending_user_message": "do it",
+                },
+            )
+
+        assert result is not None and result.error is not None
+        assert result.error.detail == "Invalid sandbox_environment_id"
+        m_signal.assert_not_called()
+        assert task.runs.count() == 1
+        run.refresh_from_db()
+        assert run.state.get("await_user_message") is True
 
     def test_agent_run_does_not_activate_warm_run(self):
         task, run = self._warm_run(branch="main")
