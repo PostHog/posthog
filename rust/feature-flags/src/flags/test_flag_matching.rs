@@ -29,10 +29,6 @@ mod tests {
             flag_matching::{
                 FeatureFlagMatch, FeatureFlagMatcher, HashKeyOverrideLookupResult, PropertyContext,
             },
-            flag_matching_utils::{
-                get_fetch_calls_count, get_hash_key_override_lookup_count, reset_fetch_calls_count,
-                reset_hash_key_override_lookup_count, set_feature_flag_hash_key_overrides,
-            },
             flag_models::{
                 EvaluationMetadata, FeatureFlag, FeatureFlagList, FlagFilters, FlagPropertyGroup,
                 Holdout, MultivariateFlagOptions, MultivariateFlagVariant,
@@ -44,6 +40,10 @@ mod tests {
         mock,
         persons::{
             personhog_test_support::{FakeRouter, Message},
+            postgres::{
+                get_fetch_calls_count, get_hash_key_override_lookup_count, reset_fetch_calls_count,
+                reset_hash_key_override_lookup_count, set_feature_flag_hash_key_overrides,
+            },
             probe::PersonhogProbe,
         },
         properties::property_models::{OperatorType, PropertyFilter, PropertyType},

@@ -24,7 +24,7 @@ struct HashKeyOverrideContextRow {
 }
 
 // The override queries in this impl apply the same sentinel rules as the hash key override SQL
-// in `rust/feature-flags/src/flags/flag_matching_utils.rs`. Keep the two in sync.
+// in `rust/feature-flags/src/persons/postgres.rs`. Keep the two in sync.
 #[async_trait]
 impl FeatureFlagStorage for PostgresStorage {
     async fn get_hash_key_override_context(

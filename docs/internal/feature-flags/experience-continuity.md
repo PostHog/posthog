@@ -100,12 +100,12 @@ requests.post('https://app.posthog.com/flags/', json={
 
 ### Code Locations (Rust - Primary)
 
-| Component             | Location                                              |
-| --------------------- | ----------------------------------------------------- |
-| Flag evaluation entry | `rust/feature-flags/src/flags/flag_matching.rs`       |
-| Override processing   | `rust/feature-flags/src/flags/flag_matching_utils.rs` |
-| Request parsing       | `rust/feature-flags/src/handler/properties.rs`        |
-| Helper methods        | `rust/feature-flags/src/flags/flag_operations.rs`     |
+| Component             | Location                                          |
+| --------------------- | ------------------------------------------------- |
+| Flag evaluation entry | `rust/feature-flags/src/flags/flag_matching.rs`   |
+| Override processing   | `rust/feature-flags/src/persons/postgres.rs`      |
+| Request parsing       | `rust/feature-flags/src/handler/properties.rs`    |
+| Helper methods        | `rust/feature-flags/src/flags/flag_operations.rs` |
 
 ### Processing Logic
 
@@ -120,7 +120,7 @@ requests.post('https://app.posthog.com/flags/', json={
 When writing hash key overrides, the system reads from the **writer** database (not the replica) to avoid replication lag issues:
 
 ```rust
-// flag_matching.rs:427-434
+// persons/postgres.rs, HashKeyOverrideLookup::process_hash_key_override
 let database_for_reading = if writing_hash_key_override {
     self.router.get_persons_writer().clone()
 } else {
