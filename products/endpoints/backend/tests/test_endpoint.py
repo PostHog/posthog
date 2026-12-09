@@ -1739,6 +1739,36 @@ class TestMaterializationPreview(ClickhouseTestMixin, APIBaseTest):
         version.refresh_from_db()
         assert version.bucket_overrides is None
 
+    @parameterized.expand(
+        [
+            ("description_only", {"description": "renamed"}, status.HTTP_200_OK),
+            ("cleared_explicitly", {"bucket_overrides": None}, status.HTTP_403_FORBIDDEN),
+        ]
+    )
+    def test_bucket_overrides_on_a_materialized_endpoint_change_only_when_sent(self, _name, payload, expected_status):
+        from unittest import mock
+
+        from rest_framework.exceptions import PermissionDenied
+
+        from products.endpoints.backend.models import EndpointVersion
+
+        self._create_endpoint_with_variables("kept-bucket")
+        url = f"/api/environments/{self.team.id}/endpoints/kept-bucket/"
+        enabled = self.client.patch(
+            url, {"is_materialized": True, "bucket_overrides": {"timestamp": "hour"}}, format="json"
+        )
+        assert enabled.status_code == status.HTTP_200_OK, enabled.json()
+
+        with mock.patch(
+            "products.endpoints.backend.logic.materialization.assert_user_can_read_saved_query",
+            side_effect=PermissionDenied("denied"),
+        ):
+            response = self.client.patch(url, payload, format="json")
+
+        assert response.status_code == expected_status, response.json()
+        version = EndpointVersion.objects.get(endpoint__name="kept-bucket", endpoint__team=self.team, version=1)
+        assert version.bucket_overrides == {"timestamp": "hour"}
+
     def test_bucket_overrides_preserved_on_query_change_version_migration(self):
         from products.endpoints.backend.models import EndpointVersion
 

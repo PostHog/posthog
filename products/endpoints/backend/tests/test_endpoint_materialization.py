@@ -14,7 +14,7 @@ import pytest_asyncio
 from asgiref.sync import sync_to_async
 from parameterized import parameterized
 from rest_framework import status
-from rest_framework.exceptions import APIException
+from rest_framework.exceptions import APIException, PermissionDenied
 from rest_framework.response import Response
 
 from posthog.hogql.errors import QueryError
@@ -2919,6 +2919,168 @@ class TestEndpointMaterialization(ClickhouseTestMixin, APIBaseTest):
         self.assertFalse(
             DataWarehouseSavedQuery.objects.filter(team=self.team, name="denied-source-endpoint_v1").exists()
         )
+
+    @parameterized.expand(
+        [
+            ("description_only", {"description": "renamed"}, status.HTTP_200_OK),
+            (
+                "description_with_is_materialized",
+                {"description": "renamed", "is_materialized": True},
+                status.HTTP_200_OK,
+            ),
+            ("same_freshness", {"data_freshness_seconds": 86400}, status.HTTP_200_OK),
+            ("new_freshness", {"data_freshness_seconds": 43200}, status.HTTP_403_FORBIDDEN),
+        ]
+    )
+    def test_source_check_on_a_materialized_endpoint_runs_only_when_the_materialization_changes(
+        self, _name, payload, expected_status
+    ):
+        endpoint = create_endpoint_with_version(
+            name="materialized-unchanged-endpoint",
+            team=self.team,
+            query={"kind": "HogQLQuery", "query": "SELECT 1"},
+            created_by=self.user,
+            is_active=True,
+        )
+        url = f"/api/environments/{self.team.id}/endpoints/{endpoint.name}/"
+        enabled = self.client.patch(url, {"is_materialized": True, "data_freshness_seconds": 86400}, format="json")
+        self.assertEqual(enabled.status_code, status.HTTP_200_OK, enabled.json())
+
+        with mock.patch(
+            "products.endpoints.backend.logic.materialization.assert_user_can_read_saved_query",
+            side_effect=PermissionDenied("denied"),
+        ):
+            response = self.client.patch(url, payload, format="json")
+
+        self.assertEqual(response.status_code, expected_status, response.json())
+        self.assertIsNotNone(endpoint.get_version().saved_query_id)
+
+    @parameterized.expand(
+        [
+            ("description_only", {"description": "renamed"}, status.HTTP_200_OK),
+            ("new_freshness", {"data_freshness_seconds": 43200}, status.HTTP_403_FORBIDDEN),
+        ]
+    )
+    def test_a_member_denied_the_source_of_a_materialized_variable_query(self, _name, payload, expected_status):
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+        ]
+        self.organization.save()
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+        table = DataWarehouseTable.objects.create(
+            team=self.team,
+            name="later_denied_source",
+            columns={"id": {"hogql": "StringDatabaseField", "clickhouse": "String", "valid": True}},
+            format=DataWarehouseTable.TableFormat.Parquet,
+            url_pattern="s3://test-bucket/later-denied-source/*.parquet",
+        )
+        endpoint = create_endpoint_with_version(
+            name="later-denied-endpoint",
+            team=self.team,
+            query={
+                "kind": "HogQLQuery",
+                "query": "SELECT id FROM later_denied_source WHERE id = {variables.source_id}",
+                "variables": {
+                    "source-id-variable": {
+                        "variableId": "source-id-variable",
+                        "code_name": "source_id",
+                        "value": "abc",
+                    }
+                },
+            },
+            created_by=self.user,
+            is_active=True,
+        )
+        url = f"/api/environments/{self.team.id}/endpoints/{endpoint.name}/"
+
+        with mock.patch("posthog.hogql.database.database.feature_enabled_or_false", return_value=True):
+            enabled = self.client.patch(url, {"is_materialized": True, "data_freshness_seconds": 86400}, format="json")
+            self.assertEqual(enabled.status_code, status.HTTP_200_OK, enabled.json())
+            create_access_control(
+                team_id=self.team.pk,
+                resource="warehouse_table",
+                resource_id=str(table.id),
+                access_level="none",
+                organization_member_id=self.organization_membership.id,
+            )
+            response = self.client.patch(url, payload, format="json")
+
+        self.assertEqual(response.status_code, expected_status, response.json())
+
+    @parameterized.expand(
+        [
+            ("deleted_from_the_warehouse", lambda sq: (sq.revert_materialization(), sq.soft_delete())),
+            ("schedule_disabled", lambda sq: type(sq).objects.filter(pk=sq.pk).update(is_materialized=False)),
+            ("cadence_cleared", lambda sq: set_declared_target(Node.objects.get(saved_query=sq), None)),
+        ]
+    )
+    def test_source_check_runs_when_the_linked_materialization_is_gone(self, _name, break_materialization):
+        endpoint = create_endpoint_with_version(
+            name="stale-link-endpoint",
+            team=self.team,
+            query={"kind": "HogQLQuery", "query": "SELECT 1"},
+            created_by=self.user,
+            is_active=True,
+        )
+        url = f"/api/environments/{self.team.id}/endpoints/{endpoint.name}/"
+        enabled = self.client.patch(url, {"is_materialized": True, "data_freshness_seconds": 86400}, format="json")
+        self.assertEqual(enabled.status_code, status.HTTP_200_OK, enabled.json())
+        break_materialization(endpoint.get_version().saved_query)
+
+        with mock.patch(
+            "products.endpoints.backend.logic.materialization.assert_user_can_read_saved_query",
+            side_effect=PermissionDenied("denied"),
+        ):
+            response = self.client.patch(url, {"description": "renamed", "is_materialized": True}, format="json")
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN, response.json())
+
+    def test_query_change_denied_on_enable_is_refused_without_a_new_version(self):
+        endpoint = create_endpoint_with_version(
+            name="denied-on-enable-endpoint",
+            team=self.team,
+            query={"kind": "HogQLQuery", "query": "SELECT 1"},
+            created_by=self.user,
+            is_active=True,
+        )
+
+        with mock.patch(
+            "products.endpoints.backend.logic.materialization.assert_user_can_read_saved_query",
+            side_effect=PermissionDenied("denied"),
+        ):
+            response = self.client.patch(
+                f"/api/environments/{self.team.id}/endpoints/{endpoint.name}/",
+                {"query": {"kind": "HogQLQuery", "query": "SELECT 2"}, "is_materialized": True},
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN, response.json())
+        self.assertEqual(endpoint.versions.count(), 1)
+        self.assertEqual(endpoint.get_version().query["query"], "SELECT 1")
+
+    def test_activation_denied_on_enable_leaves_the_endpoint_inactive(self):
+        endpoint = create_endpoint_with_version(
+            name="inactive-denied-endpoint",
+            team=self.team,
+            query={"kind": "HogQLQuery", "query": "SELECT 1"},
+            created_by=self.user,
+            is_active=False,
+        )
+
+        with mock.patch(
+            "products.endpoints.backend.logic.materialization.assert_user_can_read_saved_query",
+            side_effect=PermissionDenied("denied"),
+        ):
+            response = self.client.patch(
+                f"/api/environments/{self.team.id}/endpoints/{endpoint.name}/",
+                {"is_active": True, "is_materialized": True},
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN, response.json())
+        endpoint.refresh_from_db()
+        self.assertFalse(endpoint.is_active)
 
 
 @pytest.mark.asyncio

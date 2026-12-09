@@ -316,8 +316,13 @@ class EndpointVersion(UpdatedMetaFields, models.Model):
 
     @property
     def data_freshness_seconds(self) -> int:
+        declared = self.declared_freshness_seconds
+        return declared if declared is not None else self.cache_ttl_seconds
+
+    @property
+    def declared_freshness_seconds(self) -> int | None:
         if self.saved_query_id is None:
-            return self.cache_ttl_seconds
+            return None
 
         nodes = getattr(self.saved_query, self.FREQUENCY_NODES_ATTR, None)
         if nodes is None:
@@ -326,9 +331,7 @@ class EndpointVersion(UpdatedMetaFields, models.Model):
             )
         else:
             target = next((target for node in nodes if (target := get_declared_target(node)) is not None), None)
-        if target is not None:
-            return int(target.total_seconds())
-        return self.cache_ttl_seconds
+        return int(target.total_seconds()) if target is not None else None
 
     @property
     def plan_floor_clamp(self) -> "PlanFloorClamp | None":
@@ -479,7 +482,9 @@ class Endpoint(Taggable, CreatedMetaFields, UpdatedMetaFields, DeletedMetaFields
         new_normalized = json.loads(json.dumps(new_query, sort_keys=True))
         return current_normalized != new_normalized
 
-    def create_new_version(self, query: dict[str, Any], user: User) -> "EndpointVersion":
+    def create_new_version(
+        self, query: dict[str, Any], user: User, columns: list[dict] | None = None
+    ) -> "EndpointVersion":
         """Create a new version with the given query.
 
         This increments current_version and creates an EndpointVersion record.
@@ -504,10 +509,6 @@ class Endpoint(Taggable, CreatedMetaFields, UpdatedMetaFields, DeletedMetaFields
         self.save(update_fields=["current_version", "updated_at"])
 
         # Create new version, inheriting settings from previous version
-        try:
-            columns: list[dict] | None = EndpointVersion.extract_columns(query, team_id=self.team_id)
-        except Exception:
-            columns = None
         version = EndpointVersion.objects.create(
             endpoint=self,
             team=self.team,
