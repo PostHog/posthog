@@ -1302,8 +1302,8 @@ class Task(Taggable, DeletedMetaFields, models.Model):
                 )
                 if starting_run is None or not starting_run.shares_access_with(task, state):
                     raise RunAccessMismatchError(
-                        "A run started from a sandbox must use the same repositories and GitHub connection as the "
-                        "run that starts it. Its sandbox environment must be the same one or none."
+                        "A run started from a sandbox must use the same repositories and GitHub or GitLab "
+                        "connection as the run that starts it. Its sandbox environment must be the same one or none."
                     )
             # Every run creation flows through here, so this is where team/user default AI run
             # preferences apply when the caller didn't pin a runtime selection.

@@ -2746,12 +2746,23 @@ class TestTaskAPI(BaseTaskAPITest):
         task.save(update_fields=["repository", "repositories"])
         return task
 
+    def _connect_gitlab(self, task: Task) -> None:
+        task.repository_integration_id = Integration.objects.create(
+            team=self.team,
+            kind="gitlab",
+            integration_id=str(task.id),
+            config={"hostname": "https://gitlab.com", "path_with_namespace": task.repository},
+            sensitive_config={"access_token": "token123"},
+        ).id
+        task.save(update_fields=["repository_integration_id"])
+
     @parameterized.expand(
         [
             ("run", "same", True),
             ("run", "other_repository", False),
             ("run", "other_environment", False),
             ("run", "other_github_connection", False),
+            ("run", "other_gitlab_connection", False),
             ("run", "other_authorship", False),
             ("create", "same", True),
             ("create", "other_repository", False),
@@ -2772,8 +2783,10 @@ class TestTaskAPI(BaseTaskAPITest):
             for name in ("Starting run env", "Other env")
         )
         parent = self._task_in_repository("posthog/alpha")
+        if case == "other_gitlab_connection":
+            self._connect_gitlab(parent)
         parent_state = {"sandbox_environment_id": str(environment.id)}
-        if case == "other_authorship":
+        if case in ("other_authorship", "other_gitlab_connection"):
             parent_state["pr_authorship_mode"] = "bot"
         parent.create_run(environment=TaskRun.Environment.CLOUD, extra_state=parent_state)
         client = self._starter_client(parent.id)
@@ -2795,6 +2808,8 @@ class TestTaskAPI(BaseTaskAPITest):
                     team=self.team, kind="github", integration_id="123"
                 )
                 child.save(update_fields=["github_integration"])
+            if case == "other_gitlab_connection":
+                self._connect_gitlab(child)
             response = client.post(f"/api/projects/@current/tasks/{child.id}/run/", run_settings, format="json")
             self.assertEqual(
                 response.status_code, status.HTTP_200_OK if starts else status.HTTP_400_BAD_REQUEST, response.json()
