@@ -401,46 +401,90 @@ def queried_access_controlled_resources(
         # cache key by AnalyticsQueryRunner._get_object_access_restrictions.
         non_system_names = table_names - set(system_scopes)
         if non_system_names:
-            views = catalog.get_views(non_system_names)
             # Inside a view walk the parent view already added warehouse_table, so skip the table lookup.
-            if not views and _catalog is None and catalog.has_table(non_system_names):
-                scopes.add("warehouse_table")
-            if views:
-                scopes.add("warehouse_view")
-                # A non-materialized view re-resolves to its underlying warehouse tables at execution.
-                # A cache hit skips that resolution, so fold warehouse_table denials into the key too —
-                # otherwise a user denied an underlying table could be served a cached view result.
-                scopes.add("warehouse_table")
-            # A cache hit also skips the access check on the system tables a definition reads. Materialized
-            # views are walked too, since they expand to their definition unless the query reads materialized views.
-            for view_name, view_query in views:
-                if view_name in catalog.walked_views:
-                    continue
-                catalog.walked_views.add(view_name)
-                view_sql = view_query.get("query") if isinstance(view_query, dict) else None
-                if not isinstance(view_sql, str):
-                    return None  # a view without a definition cannot expand -> fail closed
-                nested = queried_access_controlled_resources(
-                    HogQLQuery(query=view_sql),
-                    team,
-                    bypassed_scopes=bypassed_scopes,
-                    modifiers=modifiers,
-                    _catalog=catalog,
-                )
-                if nested is None:
-                    return None
-                scopes |= nested
-                # A nested result keeps a bypassed scope only when a system table carries it.
-                scopes_from_system_tables |= nested & bypassed_scopes
+            walked = _warehouse_scopes(
+                non_system_names,
+                team,
+                catalog,
+                look_up_tables=_catalog is None,
+                bypassed_scopes=bypassed_scopes,
+                modifiers=modifiers,
+            )
+            if walked is None:
+                return None
+            scopes |= walked.scopes
+            scopes_from_system_tables |= walked.from_system_tables
 
         return _with_fallback_parents(scopes, bypassed_scopes) - (bypassed_scopes - scopes_from_system_tables)
 
     # Structured queries can reference warehouse tables without a HogQLQuery in their tree.
-    return (
-        _with_fallback_parents({"warehouse_table", "warehouse_view"}, bypassed_scopes) - bypassed_scopes
-        if _references_data_warehouse(query)
-        else set()
+    warehouse_names = _referenced_warehouse_names(query)
+    if warehouse_names is None:
+        return set()
+    walked = _warehouse_scopes(
+        warehouse_names,
+        team,
+        catalog,
+        look_up_tables=False,
+        bypassed_scopes=bypassed_scopes,
+        modifiers=modifiers,
     )
+    if walked is None:
+        return None
+    scopes = {"warehouse_table", "warehouse_view", *walked.scopes}
+    return _with_fallback_parents(scopes, bypassed_scopes) - (bypassed_scopes - walked.from_system_tables)
+
+
+@frozen
+class _WalkedWarehouseScopes:
+    scopes: frozenset[str]
+    # The bypassed scopes that a system table read by a view carries, which the principal still needs.
+    from_system_tables: frozenset[str]
+
+
+def _warehouse_scopes(
+    names: set[str],
+    team: "Team",
+    catalog: _WarehouseCatalog,
+    *,
+    look_up_tables: bool,
+    bypassed_scopes: frozenset[str],
+    modifiers: HogQLQueryModifiers | None,
+) -> Optional[_WalkedWarehouseScopes]:
+    """None when a view cannot be expanded."""
+    scopes: set[str] = set()
+    from_system_tables: set[str] = set()
+    views = catalog.get_views(names)
+    if not views and look_up_tables and catalog.has_table(names):
+        scopes.add("warehouse_table")
+    if views:
+        scopes.add("warehouse_view")
+        # A non-materialized view re-resolves to its underlying warehouse tables at execution.
+        # A cache hit skips that resolution, so fold warehouse_table denials into the key too —
+        # otherwise a user denied an underlying table could be served a cached view result.
+        scopes.add("warehouse_table")
+    # A cache hit also skips the access check on the system tables a definition reads. Materialized
+    # views are walked too, since they expand to their definition unless the query reads materialized views.
+    for view_name, view_query in views:
+        if view_name in catalog.walked_views:
+            continue
+        catalog.walked_views.add(view_name)
+        view_sql = view_query.get("query") if isinstance(view_query, dict) else None
+        if not isinstance(view_sql, str):
+            return None  # a view without a definition cannot expand -> fail closed
+        nested = queried_access_controlled_resources(
+            HogQLQuery(query=view_sql),
+            team,
+            bypassed_scopes=bypassed_scopes,
+            modifiers=modifiers,
+            _catalog=catalog,
+        )
+        if nested is None:
+            return None
+        scopes |= nested
+        # A nested result keeps a bypassed scope only when a system table carries it.
+        from_system_tables |= nested & bypassed_scopes
+    return _WalkedWarehouseScopes(scopes=frozenset(scopes), from_system_tables=frozenset(from_system_tables))
 
 
 def _contains_insight_selection(value, test_account_filters=None) -> bool:
@@ -525,21 +569,36 @@ def _with_fallback_parents(scopes: set[str], bypassed_scopes: frozenset[str]) ->
     }
 
 
-def _references_data_warehouse(value) -> bool:
-    """True if a structured query reads warehouse data anywhere in its tree."""
+def _referenced_warehouse_names(value: object) -> Optional[set[str]]:
+    """The warehouse tables and views a structured query names anywhere in its tree, or None when it reads no
+    warehouse data. An empty set means it reads warehouse tables without naming them."""
+    names: Optional[set[str]] = None
     if isinstance(value, (DataWarehouseNode, FunnelsDataWarehouseNode, LifecycleDataWarehouseNode)):
-        return True
-    if isinstance(value, MarketingAnalyticsSearchQuery):
-        return bool(value.sources)
-    if isinstance(value, MarketingAnalyticsRecommendationsQuery):
-        # No sources means the runner reads every synced source in the project.
-        return value.sources is None or bool(value.sources)
+        return {value.table_name}
+    if isinstance(value, MarketingAnalyticsRecommendationsQuery) and value.sources is None:
+        # No sources means the runner reads every synced source table in the project, and none is a view.
+        return set()
+    if isinstance(value, (MarketingAnalyticsSearchQuery, MarketingAnalyticsRecommendationsQuery)):
+        if not value.sources:
+            return None
+        return {
+            table
+            for source in value.sources
+            for field, table in source
+            if field.endswith("Table") and isinstance(table, str)
+        }
     if isinstance(value, RetentionEntity) and value.type == EntityType.DATA_WAREHOUSE:
-        return True
+        return {value.table_name} if value.table_name else set()
     if isinstance(value, BaseModel):
-        return any(_references_data_warehouse(field) for field in value.__dict__.values())
-    if isinstance(value, (list, tuple)):
-        return any(_references_data_warehouse(item) for item in value)
-    if isinstance(value, dict):
-        return any(_references_data_warehouse(item) for item in value.values())
-    return False
+        children: Iterable[object] = value.__dict__.values()
+    elif isinstance(value, (list, tuple)):
+        children = value
+    elif isinstance(value, dict):
+        children = value.values()
+    else:
+        return None
+    for child in children:
+        child_names = _referenced_warehouse_names(child)
+        if child_names is not None:
+            names = (names or set()) | child_names
+    return names

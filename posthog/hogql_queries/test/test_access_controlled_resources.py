@@ -18,7 +18,9 @@ from posthog.schema import (
     InsightActorsQuery,
     LifecycleDataWarehouseNode,
     MarketingAnalyticsRecommendationsQuery,
+    MarketingAnalyticsRecommendationsSource,
     MarketingAnalyticsSearchQuery,
+    MarketingAnalyticsSearchSource,
     RetentionEntity,
     RetentionFilter,
     RetentionQuery,
@@ -32,12 +34,12 @@ from posthog.hogql.parser import parse_select
 
 from posthog.hogql_queries.access_controlled_resources import (
     _TRANSITIVE_SYSTEM_TABLE_SCOPES,
-    _references_data_warehouse,
+    _referenced_warehouse_names,
     queried_access_controlled_resources,
     shared_warehouse_lookups,
 )
 
-from products.access_control.backend.facade.user_access_control import RESOURCE_FALLBACK_MAP
+from products.access_control.backend.facade.user_access_control import RESOURCE_FALLBACK_MAP, WAREHOUSE_ACCESS_SCOPES
 from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
 from products.warehouse_sources.backend.facade.models import DataWarehouseTable, ExternalDataSource
 from products.warehouse_sources.backend.facade.types import ExternalDataSourceType
@@ -260,7 +262,7 @@ class TestQueriedAccessControlledResources(BaseTest):
         assert scopes is not None
         assert ({"warehouse_table", "warehouse_view"} <= scopes) is reads_warehouse
 
-    def test_references_data_warehouse_covers_all_variants_and_nesting(self):
+    def test_referenced_warehouse_names_covers_all_variants_and_nesting(self):
         variants = [
             DataWarehouseNode(id="t", id_field="id", distinct_id_field="d", table_name="t", timestamp_field="ts"),
             FunnelsDataWarehouseNode(
@@ -271,11 +273,11 @@ class TestQueriedAccessControlledResources(BaseTest):
             ),
         ]
         for node in variants:
-            assert _references_data_warehouse(node) is True
-            assert _references_data_warehouse([node]) is True  # nested in a list
-            assert _references_data_warehouse({"a": {"b": [node]}}) is True  # nested in dicts/lists
-        assert _references_data_warehouse(EventsNode(event="$pageview")) is False
-        assert _references_data_warehouse(TrendsQuery(series=[EventsNode(event="$pageview")])) is False
+            assert _referenced_warehouse_names(node) == {"t"}
+            assert _referenced_warehouse_names([node]) == {"t"}  # nested in a list
+            assert _referenced_warehouse_names({"a": {"b": [node]}}) == {"t"}  # nested in dicts/lists
+        assert _referenced_warehouse_names(EventsNode(event="$pageview")) is None
+        assert _referenced_warehouse_names(TrendsQuery(series=[EventsNode(event="$pageview")])) is None
 
     def test_warehouse_table_scope(self):
         self._create_warehouse_table("my_warehouse_table")
@@ -360,6 +362,69 @@ class TestQueriedAccessControlledResources(BaseTest):
                 team=self.team, name=name, query={"kind": "HogQLQuery", "query": definition}
             )
         assert queried_access_controlled_resources(HogQLQuery(query=sql), self.team) == expected
+
+    @parameterized.expand(
+        [
+            (
+                "trends_series",
+                TrendsQuery(
+                    series=[
+                        DataWarehouseNode(
+                            id="notebook_view",
+                            id_field="id",
+                            distinct_id_field="d",
+                            table_name="notebook_view",
+                            timestamp_field="ts",
+                        )
+                    ]
+                ),
+            ),
+            (
+                "retention_entity",
+                RetentionQuery(
+                    retentionFilter=RetentionFilter(
+                        targetEntity=RetentionEntity(
+                            id="notebook_view",
+                            type=EntityType.DATA_WAREHOUSE,
+                            table_name="notebook_view",
+                            timestamp_field="ts",
+                            aggregation_target_field="person_id",
+                        )
+                    )
+                ),
+            ),
+            (
+                "marketing_search_source",
+                MarketingAnalyticsSearchQuery(
+                    sources=[MarketingAnalyticsSearchSource(sourceType="GoogleAds", statsTable="notebook_view")]
+                ),
+            ),
+            (
+                "marketing_recommendations_source",
+                MarketingAnalyticsRecommendationsQuery(
+                    sources=[
+                        MarketingAnalyticsRecommendationsSource(sourceType="GoogleAds", adGroupTable="notebook_view")
+                    ]
+                ),
+            ),
+        ]
+    )
+    def test_structured_queries_walk_the_views_they_name(self, _name, query):
+        DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="notebook_view",
+            query={"kind": "HogQLQuery", "query": "select * from system.notebooks"},
+        )
+        assert queried_access_controlled_resources(query, self.team) == {
+            "warehouse_view",
+            "warehouse_table",
+            "external_data_source",
+            "notebook",
+        }
+        # A shared link bypasses warehouse access control but still gates the system tables a view reads.
+        assert queried_access_controlled_resources(query, self.team, bypassed_scopes=WAREHOUSE_ACCESS_SCOPES) == {
+            "notebook"
+        }
 
     @parameterized.expand(
         [
