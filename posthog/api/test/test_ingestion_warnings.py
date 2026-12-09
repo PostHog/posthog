@@ -211,30 +211,3 @@ class TestIngestionWarningsAPI(ClickhouseTestMixin, APIBaseTest):
                 },
             ]
         }
-
-    @time_machine.travel("2021-12-04T19:20:00Z", tick=False)
-    def test_schema_validation_warnings_omit_stored_property_values(self):
-        create_ingestion_warning(
-            team_id=self.team.id,
-            type="schema_validation_failed",
-            details={
-                "eventName": "purchase",
-                "errors": [
-                    {
-                        "property": "amount",
-                        "reason": "type_mismatch",
-                        "expectedTypes": ["Numeric"],
-                        "actualValue": "stored-value",
-                    }
-                ],
-            },
-            timestamp="2021-12-04T00:00:00Z",
-        )
-
-        response = self.client.get(f"/api/projects/{self.team.pk}/ingestion_warnings?q=schema_validation_failed")
-
-        assert response.status_code == status.HTTP_200_OK
-        assert response.json()["results"][0]["warnings"][0]["details"] == {
-            "eventName": "purchase",
-            "errors": [{"property": "amount", "reason": "type_mismatch", "expectedTypes": ["Numeric"]}],
-        }

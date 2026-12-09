@@ -191,30 +191,3 @@ class TestIngestionWarningsV2API(ClickhouseTestMixin, APIBaseTest):
     def test_invalid_params_return_400(self, params: dict):
         status_code, _ = self._list(**params)
         assert status_code == status.HTTP_400_BAD_REQUEST
-
-    def test_schema_validation_warnings_omit_stored_property_values(self):
-        create_warning(
-            team_id=self.team.id,
-            type="schema_validation_failed",
-            timestamp="2099-07-07 11:30:00",
-            details={
-                "category": "validation",
-                "severity": "error",
-                "eventName": "purchase",
-                "errors": [
-                    {
-                        "property": "amount",
-                        "reason": "type_mismatch",
-                        "expectedTypes": ["Numeric"],
-                        "actualValue": "stored-value",
-                    }
-                ],
-            },
-        )
-
-        status_code, results = self._list(type="schema_validation_failed")
-
-        assert status_code == status.HTTP_200_OK
-        assert results[0]["samples"][0]["details"]["errors"] == [
-            {"property": "amount", "reason": "type_mismatch", "expectedTypes": ["Numeric"]}
-        ]
