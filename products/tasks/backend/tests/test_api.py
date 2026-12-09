@@ -17172,6 +17172,8 @@ class TestTaskRunCommandAPI(BaseTaskAPITest):
             ("command", "other_sandbox", True, status.HTTP_403_FORBIDDEN),
             ("command", "other_sandbox", False, status.HTTP_403_FORBIDDEN),
             ("command", "person", True, status.HTTP_200_OK),
+            ("command", "own_sandbox", True, status.HTTP_403_FORBIDDEN),
+            ("connection_token", "own_sandbox", True, status.HTTP_403_FORBIDDEN),
             ("connection_token", "other_sandbox", False, status.HTTP_403_FORBIDDEN),
             ("relay_message", "other_sandbox", False, status.HTTP_403_FORBIDDEN),
             ("update", "other_sandbox", True, status.HTTP_403_FORBIDDEN),
@@ -17183,7 +17185,7 @@ class TestTaskRunCommandAPI(BaseTaskAPITest):
     @override_settings(SANDBOX_JWT_PRIVATE_KEY=TEST_RSA_PRIVATE_KEY)
     @patch("products.tasks.backend.models.TaskRun.publish_stream_state_event")
     @patch("products.tasks.backend.temporal.client.signal_task_followup_message")
-    def test_sandbox_cannot_drive_another_run(
+    def test_sandbox_cannot_drive_another_run_or_send_a_first_message(
         self, endpoint, caller, waiting, expected_status, mock_signal_followup, _mock_publish
     ):
         task = self.create_task()
