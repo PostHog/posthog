@@ -206,6 +206,7 @@ from products.notebooks.backend.sql_v2 import (
 )
 from products.notebooks.backend.sql_v2_direct import cancel_direct_run, stored_run_read_scopes, sync_direct_run
 from products.notebooks.backend.sql_v2_runs import (
+    SystemReadsMemo,
     expire_stale_kernel_run,
     finish_node_run,
     kernel_read_scopes,
@@ -1091,7 +1092,13 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
         # Without re-checking, a user denied viewer on the warehouse source could read rows a
         # colleague's run pulled from it. Notebook + query access does not imply source access.
         # The same holds for a gated product table the run's query read.
-        assert_read_scopes_readable(stored_run_read_scopes(run, self.team), self.team, user, self.request)
+        assert_read_scopes_readable(
+            stored_run_read_scopes(run, self.team),
+            self.team,
+            user,
+            self.request,
+            narrowed_for_user_id=run.user_id,
+        )
         if not run.connection_id:
             return
         source = get_direct_connection_source(
@@ -2222,7 +2229,14 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
 
     def _require_kernel_readable(self, notebook: Notebook, user: User | None) -> None:
         # Inspection and execution read the kernel's namespace directly, which holds every frame it fetched.
-        assert_read_scopes_readable(running_kernel_read_scopes(notebook, user), self.team, user, self.request)
+        # The kernel reached is this user's own, so its frames were narrowed to this user.
+        assert_read_scopes_readable(
+            running_kernel_read_scopes(notebook, user),
+            self.team,
+            user,
+            self.request,
+            narrowed_for_user_id=user.pk if isinstance(user, User) else None,
+        )
 
     @action(methods=["POST"], url_path="kernel/execute", detail=True)
     def kernel_execute(self, request: Request, **kwargs):
@@ -2233,7 +2247,13 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
 
         def authorize(runtime: KernelRuntime) -> None:
             # Execution reads the namespace of whichever kernel the service reaches, so check that one.
-            assert_read_scopes_readable(kernel_read_scopes(self.team_id, runtime.id), self.team, user, self.request)
+            assert_read_scopes_readable(
+                kernel_read_scopes(self.team_id, runtime.id),
+                self.team,
+                user,
+                self.request,
+                narrowed_for_user_id=runtime.user_id,
+            )
 
         try:
             analysis = analyze_python_globals(serializer.validated_data["code"])
@@ -2276,7 +2296,11 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
         cells = build_notebook_cell_state(self.team_id, notebook)
         for cell in cells:
             if cell.last_run and not read_scopes_readable(
-                cell.last_run.get("read_scopes") or [], self.team, user, self.request
+                cell.last_run.get("read_scopes") or [],
+                self.team,
+                user,
+                self.request,
+                narrowed_for_user_id=cell.last_run.get("user_id"),
             ):
                 cell.last_run.update(row_count=None, columns=None, error=None)
         runtime = (
@@ -2516,20 +2540,30 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
         # Only failed cells need their scopes, and only those envelopes are read: this endpoint is
         # polled and the envelopes run to megabytes.
         errored_run_ids = [cell["run_id"] for cell in cells if cell.get("error") and cell.get("run_id")]
-        read_scopes_by_run = (
+        errored_runs = (
             {
-                str(run.id): stored_run_read_scopes(run, self.team)
+                str(run.id): run
                 for run in NotebookNodeRun.objects.for_team(self.team_id)
                 .filter(id__in=errored_run_ids)
-                .only("id", "node_type", "envelope", "code")
+                .only("id", "node_type", "envelope", "code", "user_id")
             }
             if errored_run_ids
             else {}
         )
+        system_reads_memo: SystemReadsMemo = {}
         access_by_source: dict[tuple[str, bool], bool] = {}
         for cell in cells:
-            if cell.get("error") and not read_scopes_readable(
-                read_scopes_by_run.get(cell.get("run_id") or "", []), self.team, user, self.request
+            run = errored_runs.get(cell.get("run_id") or "")
+            if (
+                cell.get("error")
+                and run is not None
+                and not read_scopes_readable(
+                    stored_run_read_scopes(run, self.team, system_reads_memo),
+                    self.team,
+                    user,
+                    self.request,
+                    narrowed_for_user_id=run.user_id,
+                )
             ):
                 cell["error"] = None
                 continue

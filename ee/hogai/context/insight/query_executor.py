@@ -308,14 +308,20 @@ class AssistantQueryExecutor:
     def _assert_status_readable(self, query_status: dict[str, Any]) -> None:
         """Raise unless this principal may read every gated `posthog.*` table the completed run read."""
         # Deferred: keeps the hogql database module off this module's import path.
-        from posthog.hogql.database.database import denied_posthog_table_scopes, denied_table_name  # noqa: PLC0415
+        from posthog.hogql.database.database import denied_read_scopes, denied_table_name  # noqa: PLC0415
 
-        from posthog.query_status_access import read_scopes_from_labels  # noqa: PLC0415
+        from posthog.query_status_access import (  # noqa: PLC0415
+            is_result_narrowed_for,
+            narrowed_for_user_from_labels,
+            read_scopes_from_labels,
+        )
 
-        read_scopes = read_scopes_from_labels(query_status.get("labels"))
+        labels = query_status.get("labels")
+        read_scopes = read_scopes_from_labels(labels)
         if not read_scopes:
             return
-        denied = denied_posthog_table_scopes(self._team, self._user) & read_scopes
+        own_result = is_result_narrowed_for(self._user, narrowed_for_user_from_labels(labels))
+        denied = denied_read_scopes(self._team, self._user, for_stored_rows=not own_result) & read_scopes
         if denied:
             raise TableAccessDeniedError(denied_table_name(denied))
 

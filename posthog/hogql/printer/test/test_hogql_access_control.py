@@ -726,6 +726,59 @@ class TestDeniedTableError(BaseTest):
                 denied=True,
             ),
             param(
+                "system_table_read_through_a_warehouse_join",
+                "none",
+                "SELECT event AS name FROM events",
+                resource="ticket",
+                joins=(("events", "system.support_tickets"),),
+                denied=True,
+            ),
+            param(
+                "system_table_read_through_two_warehouse_joins",
+                "none",
+                "SELECT event AS name FROM events",
+                resource="ticket",
+                joins=(("events", "plain_hop"), ("plain_hop", "system.support_tickets")),
+                denied=True,
+            ),
+            param(
+                "system_table_read_through_a_join_mirrored_from_persons",
+                "none",
+                "SELECT event AS name FROM events",
+                resource="ticket",
+                joins=(("persons", "system.support_tickets"),),
+                denied=True,
+            ),
+            param(
+                "upstream_copy_edited_after_its_build",
+                "none",
+                "SELECT name FROM spans_src",
+                upstream="stale_copy",
+                denied=True,
+            ),
+            param(
+                "upstream_copy_refreshed_after_the_downstream_build",
+                "none",
+                "SELECT name FROM spans_src",
+                upstream="stale_copy_refreshed_later",
+                denied=True,
+            ),
+            # The outer build read the middle copy, which still holds what the edited copy fed it before its rebuild.
+            param(
+                "copy_read_through_a_copy_built_before_its_upstream_edit",
+                "none",
+                "SELECT name FROM spans_mid",
+                upstream="copy_of_a_stale_copy",
+                denied=True,
+            ),
+            param(
+                "copy_read_through_a_copy_built_after_its_upstream_edit",
+                "none",
+                "SELECT name FROM spans_mid",
+                upstream="copy_of_a_current_copy",
+                denied=False,
+            ),
+            param(
                 "edited_then_built_only_on_managed_warehouse",
                 "none",
                 "SELECT '' AS name",
@@ -752,6 +805,74 @@ class TestDeniedTableError(BaseTest):
                 recorded={"tracing"},
             ),
             param(
+                "system_table_none",
+                "none",
+                "SELECT id AS name FROM system.support_tickets",
+                resource="ticket",
+                denied=True,
+            ),
+            param(
+                "system_table_viewer",
+                "viewer",
+                "SELECT id AS name FROM system.support_tickets",
+                resource="ticket",
+                denied=False,
+                # Every table a copy could hold under the resource, since a lazy field can reach them unnamed.
+                recorded={
+                    "system.support_tickets",
+                    "system._account_email_threads",
+                    "system._account_email_thread_links",
+                },
+            ),
+            # A denied view is recorded by its bare name, which must not read as the system table it shares.
+            param(
+                "system_table_viewer_beside_a_denied_view_of_the_same_name",
+                "viewer",
+                "SELECT id AS name FROM system.support_tickets",
+                resource="ticket",
+                denied_view_name="support_tickets",
+                denied=False,
+                recorded={
+                    "system.support_tickets",
+                    "system._account_email_threads",
+                    "system._account_email_thread_links",
+                },
+            ),
+            param(
+                "system_table_edited_after_build",
+                "none",
+                "SELECT '' AS name",
+                resource="ticket",
+                edited_after_build=True,
+                denied=True,
+            ),
+            # The walk can't follow a query tag, and the quoted namespace never reads as `system.`.
+            param(
+                "system_table_inside_a_query_tag",
+                "none",
+                "SELECT name FROM <HogQLQuery query='SELECT id AS name FROM `system`.support_tickets' />",
+                resource="ticket",
+                denied=True,
+            ),
+            # Its rows are filtered through the account links, so they follow account access too.
+            param(
+                "system_table_filtered_by_another_resource",
+                "none",
+                "SELECT subject AS name FROM system._account_email_threads",
+                # Account access follows the Customer analytics rules.
+                resource="customer_analytics",
+                denied=True,
+            ),
+            # The lazy field joins the tickets, though the definition names only the accounts.
+            param(
+                "system_table_through_a_lazy_field",
+                "viewer",
+                "SELECT name, support_tickets FROM system.accounts",
+                resource="ticket",
+                denied=False,
+                recorded_includes="system.support_tickets",
+            ),
+            param(
                 "upstream_soft_deleted_after_build",
                 "none",
                 "SELECT name FROM spans_src",
@@ -769,11 +890,21 @@ class TestDeniedTableError(BaseTest):
         denied: bool,
         resource: str = "tracing",
         recorded: set[str] | None = None,
+        recorded_includes: str | None = None,
         edited_after_build: bool = False,
         joins: tuple[tuple[str, str], ...] = (),
         rebuilt_on_managed_warehouse: bool = False,
         read_name: str = "slow_spans",
-        upstream: Literal["none", "plain", "soft_deleted"] = "none",
+        upstream: Literal[
+            "none",
+            "plain",
+            "soft_deleted",
+            "stale_copy",
+            "stale_copy_refreshed_later",
+            "copy_of_a_stale_copy",
+            "copy_of_a_current_copy",
+        ] = "none",
+        denied_view_name: str | None = None,
     ) -> None:
         from posthog.hogql.database.database import read_posthog_table_scopes
         from posthog.hogql.parser import parse_select
@@ -798,7 +929,57 @@ class TestDeniedTableError(BaseTest):
                 field_name=f"joined_{index}",
             )
         built_at = datetime.now(UTC)
-        if upstream != "none":
+        if upstream in ("stale_copy", "stale_copy_refreshed_later"):
+            # Its copy, built before the edit, still holds the trace rows the downstream build read from it.
+            upstream_view = self._materialized_view(
+                "spans_src",
+                "SELECT '' AS name",
+                built_at=built_at - timedelta(minutes=10),
+                query_updated_at=built_at - timedelta(minutes=5),
+            )
+            DataWarehouseSavedQuery.objects.filter(id=upstream_view.id).update(
+                created_at=built_at - timedelta(minutes=20)
+            )
+            if upstream == "stale_copy_refreshed_later":
+                # A refresh after the downstream build leaves the downstream copy holding what it read before.
+                for run_at in (built_at - timedelta(minutes=10), built_at + timedelta(minutes=2)):
+                    job = DataModelingJob.objects.create(
+                        team=self.team,
+                        saved_query=upstream_view,
+                        status=DataModelingJobStatus.COMPLETED,
+                        engine=DataModelingJobEngine.CLICKHOUSE,
+                        last_run_at=run_at,
+                    )
+                    DataModelingJob.objects.filter(id=job.id).update(created_at=run_at - timedelta(seconds=30))
+        elif upstream in ("copy_of_a_stale_copy", "copy_of_a_current_copy"):
+            # spans_src's copy read trace rows until its edit; spans_mid copied it either before or after that.
+            upstream_view = self._materialized_view(
+                "spans_src",
+                "SELECT '' AS name",
+                built_at=built_at - timedelta(minutes=10),
+                query_updated_at=built_at - timedelta(minutes=15),
+            )
+            for run_at in (built_at - timedelta(minutes=30), built_at - timedelta(minutes=10)):
+                job = DataModelingJob.objects.create(
+                    team=self.team,
+                    saved_query=upstream_view,
+                    status=DataModelingJobStatus.COMPLETED,
+                    engine=DataModelingJobEngine.CLICKHOUSE,
+                    last_run_at=run_at,
+                )
+                DataModelingJob.objects.filter(id=job.id).update(created_at=run_at - timedelta(seconds=30))
+            middle_view = self._materialized_view(
+                "spans_mid",
+                "SELECT name FROM spans_src",
+                built_at=built_at - timedelta(minutes=20 if upstream == "copy_of_a_stale_copy" else 5),
+            )
+            DataWarehouseSavedQuery.objects.filter(id=upstream_view.id).update(
+                created_at=built_at - timedelta(minutes=60)
+            )
+            DataWarehouseSavedQuery.objects.filter(id=middle_view.id).update(
+                created_at=built_at - timedelta(minutes=40)
+            )
+        elif upstream != "none":
             upstream_view = DataWarehouseSavedQuery.objects.create(
                 team=self.team,
                 name="spans_src",
@@ -829,7 +1010,24 @@ class TestDeniedTableError(BaseTest):
                 DataModelingJob.objects.filter(id=job.id).update(created_at=run_at)
         if upstream == "soft_deleted":
             upstream_view.soft_delete()
-        context = self._materialized_views_context()
+        if denied_view_name is not None:
+            from products.access_control.backend.models.access_control import AccessControl
+
+            denied_view = DataWarehouseSavedQuery.objects.create(
+                team=self.team, name=denied_view_name, query={"query": "SELECT 1 AS name"}, columns={"name": "String"}
+            )
+            AccessControl.objects.create(
+                team=self.team,
+                resource="warehouse_view",
+                resource_id=str(denied_view.id),
+                access_level="none",
+                organization_member=OrganizationMembership.objects.get(user=self.user, organization=self.organization),
+            )
+            with patch("posthog.hogql.database.database._evaluate_warehouse_access_control_flag", return_value=True):
+                context = self._materialized_views_context()
+            assert context.database is not None and context.database.is_table_access_denied(denied_view_name)
+        else:
+            context = self._materialized_views_context()
 
         with read_posthog_table_scopes() as read_scopes:
             if denied:
@@ -838,23 +1036,119 @@ class TestDeniedTableError(BaseTest):
             else:
                 resolve_types(parse_select(f"SELECT name FROM {read_name}"), context, dialect="clickhouse")
                 # Caches and async statuses check later readers against this.
-                assert read_scopes == (recorded or set())
+                if recorded_includes is not None:
+                    assert recorded_includes in read_scopes
+                else:
+                    assert read_scopes == (recorded or set())
 
-    @parameterized.expand([("logs_none", "none", True), ("logs_viewer", "viewer", False)])
-    def test_stored_result_read_from_root_logs_follows_logs_access(
-        self, _name: str, access_level: str, denied: bool
+    @parameterized.expand(
+        [
+            ("logs_none", "logs", "none", True),
+            ("logs_viewer", "logs", "viewer", False),
+            # Shares the `logs` resource, but a key's scopes gate only the product tables.
+            ("system_logs_views_viewer", "logs", "viewer", False, "system.logs_views"),
+            ("system_notebooks_none", "notebook", "none", True, "system.notebooks"),
+            ("system_notebooks_viewer", "notebook", "viewer", False, "system.notebooks"),
+            # A live read is narrowed to the grant, but the stored rows were narrowed to whoever submitted them.
+            ("system_dashboards_object_grant_only", "dashboard", "none", True, "system.dashboards", "dash-granted"),
+            # A live read drops the blocked dashboard's rows; the stored rows may still hold them.
+            (
+                "system_dashboards_object_blocked",
+                "dashboard",
+                "viewer",
+                True,
+                "system.dashboards",
+                "dash-blocked",
+                "none",
+            ),
+            # The guard narrowed the reader's own result to their grants, as a live read would be.
+            (
+                "system_dashboards_object_blocked_own_result",
+                "dashboard",
+                "viewer",
+                False,
+                "system.dashboards",
+                "dash-blocked",
+                "none",
+                True,
+            ),
+            (
+                "system_dashboards_object_grant_only_own_result",
+                "dashboard",
+                "none",
+                False,
+                "system.dashboards",
+                "dash-granted",
+                "viewer",
+                True,
+            ),
+            ("system_notebooks_none_own_result", "notebook", "none", True, "system.notebooks", None, "viewer", True),
+        ]
+    )
+    def test_stored_result_follows_access_to_what_it_read(
+        self,
+        _name: str,
+        resource: str,
+        access_level: str,
+        denied: bool,
+        read: str | None = None,
+        granted_object_id: str | None = None,
+        object_access_level: str = "viewer",
+        own_result: bool = False,
     ) -> None:
         from rest_framework.exceptions import PermissionDenied
 
         from posthog.query_status_access import assert_read_scopes_readable
 
-        self._restrict_resource("logs", access_level)
+        from products.access_control.backend.models.access_control import AccessControl
+
+        self._restrict_resource(resource, access_level)
+        if granted_object_id is not None:
+            AccessControl.objects.create(
+                team=self.team,
+                resource=resource,
+                resource_id=granted_object_id,
+                access_level=object_access_level,
+                organization_member=OrganizationMembership.objects.get(user=self.user, organization=self.organization),
+            )
+        read_scopes = {read or resource}
+        narrowed_for_user_id = self.user.pk if own_result else None
 
         if denied:
             with self.assertRaises(PermissionDenied):
-                assert_read_scopes_readable({"logs"}, self.team, self.user)
+                assert_read_scopes_readable(
+                    read_scopes, self.team, self.user, narrowed_for_user_id=narrowed_for_user_id
+                )
         else:
-            assert_read_scopes_readable({"logs"}, self.team, self.user)
+            assert_read_scopes_readable(read_scopes, self.team, self.user, narrowed_for_user_id=narrowed_for_user_id)
+
+    def test_key_scopes_do_not_gate_a_stored_system_table_read(self) -> None:
+        from types import SimpleNamespace
+
+        from rest_framework.request import Request
+
+        from posthog.auth import PersonalAPIKeyAuthentication
+        from posthog.models.personal_api_key import PersonalAPIKey
+        from posthog.query_status_access import assert_read_scopes_readable
+
+        # A key needs no `logs:read` to query system.logs_views live, so its stored rows need none either.
+        authenticator = PersonalAPIKeyAuthentication()
+        authenticator.personal_api_key = PersonalAPIKey(user=self.user, scopes=["query:read"])
+        request = cast(Request, SimpleNamespace(successful_authenticator=authenticator))
+
+        assert_read_scopes_readable({"system.logs_views"}, self.team, self.user, request)
+
+    def test_a_system_table_read_records_its_resource(self) -> None:
+        from posthog.hogql.database.database import read_posthog_table_scopes
+        from posthog.hogql.parser import parse_select
+        from posthog.hogql.resolver import resolve_types
+
+        database = Database.create_for(team=self.team, user=self.user)
+        context = HogQLContext(team_id=self.team.pk, database=database, enable_select_queries=True)
+        with read_posthog_table_scopes() as read_scopes:
+            resolve_types(parse_select("SELECT short_id FROM system.notebooks"), context, dialect="clickhouse")
+
+        assert read_scopes == {"system.notebooks"}
 
     @parameterized.expand(
         [
@@ -1004,6 +1298,7 @@ class TestDeniedTableName(SimpleTestCase):
             ("scoped_posthog_table", {"tracing"}, "posthog.trace_attributes"),
             ("root_product_table", {"logs"}, "logs"),
             ("product_without_a_root_table", {"metrics"}, "posthog.metrics"),
+            ("system_table", {"system.notebooks"}, "system.notebooks"),
         ]
     )
     def test_names_a_table_for_every_gated_resource(self, _name: str, scopes: set[str], expected: str) -> None:
