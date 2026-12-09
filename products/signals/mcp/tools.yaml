@@ -79,7 +79,8 @@ tools:
             detector. `scoring_enabled: false` means the project is not scored now: scoring does not cover it, or the
             project turned scoring off in its self-driving settings. `message` says which when no bucket is returned. A
             404 means the insight does not exist, you cannot read it, or anomaly search is not available for this
-            project.
+            project. To join scores to other data in SQL, `system.anomaly_scores` has the same scored buckets, one row
+            per insight, series and bucket, with no rows for buckets that were not scored.
         feature_flag: anomalies-search
     anomaly-search:
         operation: signals_anomalies_search_retrieve
@@ -119,7 +120,8 @@ tools:
             `has_more` is true, read the next page with `offset` set to `offset + limit`. When `series_capped` is true,
             the project has more scored series than one search reads, so some matching series are missing from every
             page: narrow the date range, or pass `insight_id`, `dashboard_id` or `search`. A 404 means anomaly search is
-            not available for this project.
+            not available for this project. To join scores to other data in SQL, such as dashboards or alert checks,
+            `system.anomaly_scores` has the scored buckets of every series, one row per insight, series and bucket.
         exclude_params:
             - include_points
         feature_flag: anomalies-search

@@ -115,6 +115,7 @@ Every column table below is generated from the live HogQL catalog, so it lists e
 - [Activity logs](./references/models-activity-logs.md)
 - [Actions](./references/models-actions.md)
 - [Alerts](./references/models-alerts.md)
+- [Anomaly scores of insight series (`system.anomaly_scores`)](./references/models-anomaly-scores.md)
 - [Annotations](./references/models-annotations.md)
 - [Autoresearch](./references/models-autoresearch.md)
 - [APM / tracing (`posthog.trace_spans`)](./references/models-apm-spans.md)

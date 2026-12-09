@@ -26,6 +26,7 @@ Pass `series_key` to narrow to one series only after you have looked at the scop
 - **Values are from scoring time.** Late data can change a bucket after it was scored. Compare the flagged value with the live chart (`posthog:insight-query`) before you explain it.
 - **Read the insight definition.** Smoothing, cumulative mode, formulas and math (unique users, sums, averages) change what a bucket value means.
 - **Flagged buckets are the moments to explain.** When the user named no change, use them in place of [what-stands-out.md](./what-stands-out.md), strongest first.
+- **For SQL, use `system.anomaly_scores`.** It has the same scored buckets, one row per insight, series and bucket, to join to other tables. Bound `bucket_start`, and count `flag` rather than comparing `score` across series. A bucket that was not scored has no row there.
 
 ## The AI judge is a hint
 
