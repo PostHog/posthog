@@ -37,6 +37,7 @@ pub struct MockRedisClient {
     mget_errors_by_call: HashMap<usize, CustomRedisError>,
     /// Shared via `Arc` so clones of the mock agree on call sequencing.
     mget_call_counter: Arc<AtomicUsize>,
+    zrangebyscore_withscores_ret: HashMap<String, Vec<(String, f64)>>,
     calls: Arc<Mutex<Vec<MockRedisCall>>>,
 }
 
@@ -68,6 +69,7 @@ impl Default for MockRedisClient {
             pipeline_call_counter: Arc::new(AtomicUsize::new(0)),
             mget_errors_by_call: HashMap::new(),
             mget_call_counter: Arc::new(AtomicUsize::new(0)),
+            zrangebyscore_withscores_ret: HashMap::new(),
             calls: Arc::new(Mutex::new(Vec::new())),
         }
     }
@@ -136,6 +138,13 @@ impl MockRedisClient {
 
     pub fn get_ret(&mut self, key: &str, ret: Result<String, CustomRedisError>) -> Self {
         self.get_ret.insert(key.to_owned(), ret);
+        self.clone()
+    }
+
+    pub fn zrangebyscore_withscores_ret(&mut self, key: &str, mut ret: Vec<(String, f64)>) -> Self {
+        ret.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+        self.zrangebyscore_withscores_ret
+            .insert(key.to_owned(), ret);
         self.clone()
     }
 
@@ -268,6 +277,14 @@ pub struct MockRedisCall {
     pub value: MockRedisValue,
 }
 
+fn mock_score_bound(bound: &str) -> f64 {
+    match bound {
+        "-inf" => f64::NEG_INFINITY,
+        "+inf" | "inf" => f64::INFINITY,
+        other => other.parse().expect("mock score bound must be a number"),
+    }
+}
+
 #[async_trait]
 impl Client for MockRedisClient {
     async fn heal(&self) {
@@ -328,6 +345,36 @@ impl Client for MockRedisClient {
             start.saturating_add(count as usize).min(all.len())
         };
         Ok(all[start..end].to_vec())
+    }
+
+    /// Records the call as `MinMax(min, offset)`.
+    async fn zrangebyscore_withscores_limit(
+        &self,
+        key: String,
+        min: String,
+        max: String,
+        offset: isize,
+        count: isize,
+    ) -> Result<Vec<(String, f64)>, CustomRedisError> {
+        let mut calls = self.lock_calls();
+        calls.push(MockRedisCall {
+            op: "zrangebyscore_withscores_limit".to_string(),
+            key: key.clone(),
+            value: MockRedisValue::MinMax(min.clone(), offset.to_string()),
+        });
+
+        let Some(all) = self.zrangebyscore_withscores_ret.get(&key) else {
+            return Err(CustomRedisError::NotFound);
+        };
+        let (min, max) = (mock_score_bound(&min), mock_score_bound(&max));
+        let in_range = all
+            .iter()
+            .filter(|(_, score)| *score >= min && *score <= max)
+            .skip(usize::try_from(offset).unwrap_or(0));
+        Ok(match usize::try_from(count) {
+            Ok(count) => in_range.take(count).cloned().collect(),
+            Err(_) => in_range.cloned().collect(),
+        })
     }
 
     async fn zadd(&self, key: String, member: String, score: i64) -> Result<(), CustomRedisError> {
