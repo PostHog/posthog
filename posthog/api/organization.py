@@ -5,7 +5,7 @@ from uuid import UUID
 
 from django.core.validators import URLValidator
 from django.db import transaction
-from django.db.models import Model, Prefetch, QuerySet
+from django.db.models import Count, Model, Prefetch, Q, QuerySet
 from django.shortcuts import get_object_or_404
 
 import nh3
@@ -117,7 +117,6 @@ tracer = trace.get_tracer(__name__)
 
 
 CacheField = Literal["teams", "projects"]
-OrgCacheField = Literal["member_count", "human_member_count"]
 
 
 class OrganizationRoleScopedPrimaryKeyRelatedField(OrgScopedPrimaryKeyRelatedField):
@@ -139,7 +138,7 @@ def _cached_per_user_org(field: CacheField, user_id: int, organization_id: str, 
     return _cached_org_serializer_field(cache_key, fetcher)
 
 
-def _fetch_member_count(organization: Organization, *, humans_only: bool = False) -> int:
+def _fetch_member_counts(organization: Organization) -> dict[str, int]:
     # The cache version is bumped on OrganizationMembership signals (see _INVALIDATION_SOURCES
     # below), so add/remove of members invalidates immediately. User.is_active flips and email
     # changes to/from INTERNAL_BOT_EMAIL_SUFFIX do NOT invalidate via signals — they rely on
@@ -147,15 +146,13 @@ def _fetch_member_count(organization: Organization, *, humans_only: bool = False
     memberships = OrganizationMembership.objects.exclude(user__email__endswith=INTERNAL_BOT_EMAIL_SUFFIX).filter(
         user__is_active=True, organization=organization
     )
-    if humans_only:
-        memberships = memberships.filter(user__type=UserType.HUMAN)
-    return memberships.count()
+    return memberships.aggregate(total=Count("id"), human=Count("id", filter=Q(user__type=UserType.HUMAN)))
 
 
-def _cached_per_org(field: OrgCacheField, organization_id: str, fetcher: Callable[[], Any]) -> Any:
-    version = _org_serializer_cache_version(organization_id)
-    cache_key = f"org_serializer:{field}:{organization_id}:v{version}"
-    return _cached_org_serializer_field(cache_key, fetcher)
+def _cached_member_counts(organization: Organization) -> dict[str, int]:
+    version = _org_serializer_cache_version(str(organization.id))
+    cache_key = f"org_serializer:member_counts:{organization.id}:v{version}"
+    return _cached_org_serializer_field(cache_key, lambda: _fetch_member_counts(organization))
 
 
 def _resolve_cached_user_id(serializer_context: dict[str, Any]) -> int | None:
@@ -683,13 +680,15 @@ class OrganizationSerializer(
     @extend_schema_field(serializers.IntegerField())
     @tracer.start_as_current_span("organization_serializer.member_count")
     def get_member_count(self, organization: Organization) -> int:
-        return _cached_per_org("member_count", str(organization.id), lambda: _fetch_member_count(organization))
+        return _cached_member_counts(organization)["total"]
 
-    @extend_schema_field(serializers.IntegerField())
-    def get_human_member_count(self, organization: Organization) -> int:
-        return _cached_per_org(
-            "human_member_count", str(organization.id), lambda: _fetch_member_count(organization, humans_only=True)
-        )
+    @extend_schema_field(serializers.IntegerField(allow_null=True))
+    def get_human_member_count(self, organization: Organization) -> int | None:
+        if not organization.members_can_see_org_members:
+            level = self.get_membership_level(organization)
+            if level is None or level < OrganizationMembership.Level.ADMIN:
+                return None
+        return _cached_member_counts(organization)["human"]
 
     @extend_schema_field(serializers.CharField(allow_null=True))
     def get_ip_restrictions_warning(self, organization: Organization) -> str | None:

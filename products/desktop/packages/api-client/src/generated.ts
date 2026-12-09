@@ -15875,7 +15875,7 @@ export namespace Schemas {
         /**
          * Number of active human members, excluding service accounts and internal bots.
          */
-        human_member_count: number;
+        human_member_count: number | null;
         is_ai_data_processing_approved?: (boolean | null) | undefined;
         /**
          * When True, AI data processing cannot be turned on through the UI or API, and members cannot ask admins to turn it on. Set at the organization's request.

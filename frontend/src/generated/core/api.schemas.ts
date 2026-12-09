@@ -7097,8 +7097,11 @@ export interface OrganizationApi {
     /** Notice shown in a banner to every member of the organization. Set to null to remove it. */
     member_notice?: OrganizationMemberNoticeApi | null
     readonly member_count: number
-    /** Number of active human members, excluding service accounts and internal bots. */
-    readonly human_member_count: number
+    /**
+     * Number of active human members, excluding service accounts and internal bots.
+     * @nullable
+     */
+    readonly human_member_count: number | null
     /** @nullable */
     is_ai_data_processing_approved?: boolean | null
     /**

@@ -25,7 +25,7 @@ from posthog.api.organization import (
     OrganizationMemberNoticeSerializer,
     OrganizationSerializer,
     OrganizationViewSet,
-    _fetch_member_count,
+    _fetch_member_counts,
     _org_serializer_cache_version,
 )
 from posthog.constants import AvailableFeature
@@ -1712,7 +1712,7 @@ class TestOrganizationSerializer(APIBaseTest):
 
     def test_get_member_count_caches_per_org(self):
         serializer = OrganizationSerializer(self.organization, context=self.context)
-        with patch("posthog.api.organization._fetch_member_count", wraps=_fetch_member_count) as spy:
+        with patch("posthog.api.organization._fetch_member_counts", wraps=_fetch_member_counts) as spy:
             first = serializer.get_member_count(self.organization)
             second = serializer.get_member_count(self.organization)
         assert spy.call_count == 1
@@ -1733,6 +1733,14 @@ class TestOrganizationSerializer(APIBaseTest):
             User.objects.create_and_join(self.organization, "teammate@example.com", None)
         self.assertEqual(serializer.get_human_member_count(self.organization), 2)
         self.assertEqual(serializer.get_member_count(self.organization), 3)
+
+    def test_restricted_viewer_cannot_read_cached_human_member_count(self):
+        admin_user = self._create_user("admin@example.com", level=OrganizationMembership.Level.ADMIN)
+        self.organization.members_can_see_org_members = False
+        admin = OrganizationSerializer(self.organization, context=self._fresh_context_for(admin_user))
+        viewer = OrganizationSerializer(self.organization, context=self.context)
+        self.assertEqual(admin.get_human_member_count(self.organization), 2)
+        self.assertIsNone(viewer.get_human_member_count(self.organization))
 
     @parameterized.expand(
         [
@@ -1759,7 +1767,7 @@ class TestOrganizationSerializer(APIBaseTest):
         with self.captureOnCommitCallbacks(execute=True):
             mutate(self)
 
-        with patch("posthog.api.organization._fetch_member_count", wraps=_fetch_member_count) as spy:
+        with patch("posthog.api.organization._fetch_member_counts", wraps=_fetch_member_counts) as spy:
             after = OrganizationSerializer(
                 self.organization, context=self._fresh_context_for(self.user)
             ).get_member_count(self.organization)
