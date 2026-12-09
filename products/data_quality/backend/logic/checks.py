@@ -29,7 +29,6 @@ from ..facade.contracts import CHECK_SUITE_WORKFLOW_NAME
 from ..facade.enums import SubjectHealth, SubjectStatus, SubjectType, SuiteRunStatus, SuiteRunTrigger
 from ..models import DataQualityCheck, DataQualityCheckRun, DataQualitySuiteRun
 from . import posthog_tables
-from .access import can_still_query_the_project
 from .compiler import related_subject_ref
 from .contracts import SubjectRef
 from .errors import (
@@ -212,29 +211,19 @@ def upsert_check(
                 ensure_name_available(team.id, fields.get("name") or "")
                 raise
 
-    return _refine_existing(team, existing.id, fingerprint, user, fields), False
+    return _refine_existing(team, existing.id, fingerprint, fields), False
 
 
-def _refine_existing(
-    team: Team, check_id: UUID, fingerprint: str, user: User, fields: dict[str, Any]
-) -> DataQualityCheck:
+def _refine_existing(team: Team, check_id: UUID, fingerprint: str, fields: dict[str, Any]) -> DataQualityCheck:
     try:
         with transaction.atomic():
             locked = DataQualityCheck.objects.for_team(team.id).select_for_update().filter(id=check_id).first()
             if locked is None or locked.deleted or locked.fingerprint != fingerprint:
                 raise ConcurrentEditError()
-            if locked.definition_author_id != user.id and _author_cannot_run(locked, team):
-                locked.definition_author = user
-                locked.save(update_fields=["definition_author", "updated_at"])
             return update_check(locked, **fields)
     except IntegrityError:
         ensure_name_available(team.id, fields.get("name") or "", exclude_id=check_id)
         raise
-
-
-def _author_cannot_run(check: DataQualityCheck, team: Team) -> bool:
-    author = check.definition_author
-    return author is None or not can_still_query_the_project(author, team)
 
 
 def _find_by_fingerprint(
@@ -334,10 +323,7 @@ def _commit_edit(
         check.fingerprint = candidate.fingerprint
         changed |= {*_ASSERTION_FIELDS, "fingerprint"}
 
-    takes_over = "fingerprint" in changed or (
-        all(field in requested for field in _ASSERTION_FIELDS) and _author_cannot_run(check, team)
-    )
-    if check.definition_author_id != editor.id and takes_over:
+    if check.definition_author_id != editor.id and "fingerprint" in changed:
         # An automated run of an edited definition authorizes as whoever last changed what it reads,
         # not as whoever created it years ago.
         check.definition_author = editor

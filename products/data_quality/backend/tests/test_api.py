@@ -904,17 +904,18 @@ class TestDataQualityCheckAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("re_create_with_no_author", "re_create", "remove", True),
-            ("re_create_with_a_deactivated_author", "re_create", "deactivate", True),
+            ("re_create_with_no_author", "re_create", "remove", False),
+            ("re_create_with_a_deactivated_author", "re_create", "deactivate", False),
             ("rename_with_a_deactivated_author", "rename", "deactivate", False),
             ("put_rename_with_a_deactivated_author", "put_rename", "deactivate", False),
             ("check_type_only_patch_with_a_deactivated_author", "check_type_patch", "deactivate", False),
-            ("unchanged_full_put_with_a_deactivated_author", "full_put", "deactivate", True),
+            ("unchanged_full_put_with_a_deactivated_author", "full_put", "deactivate", False),
             ("unchanged_full_put_with_an_author_who_can_still_run_it", "full_put", "keep", False),
+            ("definition_change_with_a_deactivated_author", "definition_change", "deactivate", True),
         ]
     )
-    def test_only_a_save_that_carries_the_definition_adopts_a_check_its_author_cannot_run(
-        self, _name: str, save: str, author_change: str, adopts: bool
+    def test_only_a_definition_change_moves_the_author(
+        self, _name: str, save: str, author_change: str, moves: bool
     ) -> None:
         check = self._create_check()
         if author_change == "remove":
@@ -922,7 +923,7 @@ class TestDataQualityCheckAPI(APIBaseTest):
         elif author_change == "deactivate":
             User.objects.filter(id=self.user.id).update(is_active=False)
         original_author = DataQualityCheck.objects.for_team(self.team.id).get(id=check.id).definition_author
-        requester = self._create_user("adopting-member@example.com")
+        requester = self._create_user("saving-member@example.com")
         self.client.force_login(requester)
 
         if save == "re_create":
@@ -936,26 +937,23 @@ class TestDataQualityCheckAPI(APIBaseTest):
             )
         elif save == "check_type_patch":
             response = self.client.patch(f"{self.url}/{check.id}/", {"check_type": check.check_type})
+        elif save == "definition_change":
+            response = self.client.patch(f"{self.url}/{check.id}/", {"check_type": CheckType.UNIQUE})
         else:
             response = self.client.patch(f"{self.url}/{check.id}/", {"name": "renamed"})
 
         assert response.status_code == status.HTTP_200_OK, response.json()
         check.refresh_from_db()
-        assert check.definition_author == (requester if adopts else original_author)
+        assert check.definition_author == (requester if moves else original_author)
 
     @parameterized.expand(
         [
-            ("re_pointed_when_its_author_cannot_run_it", True, "re_point"),
-            ("re_pointed_when_its_author_can_still_run_it", False, "re_point"),
-            ("hard_deleted", False, "hard_delete"),
+            ("re_pointed", "re_point"),
+            ("hard_deleted", "hard_delete"),
         ]
     )
-    def test_a_re_create_whose_check_changes_before_the_lock_writes_nothing(
-        self, _name: str, author_removed: bool, change: str
-    ) -> None:
+    def test_a_re_create_whose_check_changes_before_the_lock_writes_nothing(self, _name: str, change: str) -> None:
         check = self._create_check(severity=CheckSeverity.ERROR)
-        if author_removed:
-            DataQualityCheck.objects.for_team(self.team.id).filter(id=check.id).update(definition_author=None)
         editor = self._create_user("concurrent-editor@example.com")
         self.client.force_login(self._create_user("re-creator@example.com"))
         find = checks_logic._find_by_fingerprint
