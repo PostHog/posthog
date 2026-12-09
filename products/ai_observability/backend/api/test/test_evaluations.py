@@ -2313,6 +2313,42 @@ class TestEvaluationSamplePreviews(ClickhouseTestMixin, APIBaseTest):
         self.assertEqual([result["sample_id"] for result in results], [self.units["a"][target]])
         self.assertTrue(results[0]["result"])
 
+    @parameterized.expand(["generation", "trace", "session"])
+    def test_test_hog_reaches_pinned_units_older_than_the_sampling_lookback(self, target: str) -> None:
+        # Older than the 7-day sampling lookback, but inside the 30-day ai_events retention.
+        old_generation = _create_event(
+            team=self.team,
+            event="$ai_generation",
+            distinct_id="user-1",
+            timestamp=timezone.now() - timedelta(days=20),
+            properties={
+                "$ai_model": "model-old",
+                "$ai_trace_id": "trace-old",
+                "$ai_session_id": "session-old",
+                "$ai_input": [{"role": "user", "content": "Question old"}],
+                "$ai_output_choices": [{"role": "assistant", "content": "Answer old"}],
+            },
+        )
+        flush_persons_and_events()
+        old_unit = {"generation": old_generation, "trace": "trace-old", "session": "session-old"}[target]
+
+        pinned = self.client.post(
+            f"/api/environments/{self.team.id}/evaluations/test_hog/",
+            {"source": "return true", "target": target, "sample_ids": [old_unit]},
+            format="json",
+        )
+        sampled = self.client.post(
+            f"/api/environments/{self.team.id}/evaluations/test_hog/",
+            {"source": "return true", "target": target, "conditions": self._conditions("model-old")},
+            format="json",
+        )
+
+        self.assertEqual(pinned.status_code, status.HTTP_200_OK, pinned.json())
+        self.assertEqual([result["sample_id"] for result in pinned.json()["results"]], [old_unit])
+        self.assertTrue(pinned.json()["results"][0]["result"])
+        self.assertEqual(sampled.status_code, status.HTTP_200_OK, sampled.json())
+        self.assertEqual(sampled.json()["results"], [])
+
     @parameterized.expand(
         [
             ("verdict", None, True, None),

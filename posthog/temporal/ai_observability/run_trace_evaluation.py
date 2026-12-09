@@ -85,6 +85,7 @@ from products.ai_observability.backend.facade.evaluation_runtime import (
     execute_hog_eval_bytecode,
     extract_event_io,
     extract_text_from_messages,
+    preview_lookback_days,
 )
 from products.ai_observability.backend.models.evaluation_configs import (
     EVALUATION_TEST_LOOKBACK_DAYS,
@@ -456,7 +457,7 @@ def sample_test_traces(
     """Traces an editor preview runs on: settled matches from the lookback, or exactly `sample_ids`.
 
     Pinned traces skip the conditions and the settle cutoff, so a trace the user picked is tested even
-    if its window is still open.
+    if its window is still open. They also reach back over the team's whole `ai_events` retention.
     """
     now = datetime.now(UTC)
     if sample_ids:
@@ -465,6 +466,7 @@ def sample_test_traces(
         )
         sample_count = len(sample_ids)
         date_to = now
+        lookback_days = max(lookback_days, preview_lookback_days(team.pk, sample_ids))
     else:
         # Only triggers whose full aggregation window has elapsed.
         date_to = now - timedelta(seconds=window_seconds)

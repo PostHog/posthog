@@ -57,6 +57,7 @@ from ..facade import (
     contracts,
 )
 from ..facade.contracts import Contract
+from ..facade.evaluation_runtime import ai_events_retention_days
 from ..hog import compile_ai_observability_hog, hog_compile_error_message
 from ..llm import DEFAULT_MODEL_BY_PROVIDER, supports_reasoning_level
 from ..llm.decisions import is_decision_model
@@ -1250,7 +1251,8 @@ class TestHogRequestSerializer(_EvaluationPreviewScopeSerializer):
         max_length=facade.MAX_PREVIEW_UNITS,
         help_text=(
             "Test exactly these units instead of sampling: generation event UUIDs, trace IDs, or session IDs, "
-            f"matching `target`. Up to {facade.MAX_PREVIEW_UNITS}, and only units from the last "
+            f"matching `target`. Up to {facade.MAX_PREVIEW_UNITS}. Pinned units can be as old as the project's "
+            "AI events retention, 30 days by default, while sampling only reads the last "
             f"{EVALUATION_TEST_LOOKBACK_DAYS} days. Conditions and sampling are ignored for pinned units, and "
             "unknown IDs are skipped. A session target tests at most "
             f"{SESSION_TEST_HOG_MAX_SAMPLES} sessions."
@@ -1390,9 +1392,19 @@ class EvaluationTestOnSampleRequestSerializer(_EvaluationPreviewScopeSerializer)
         max_length=facade.MAX_JUDGE_TEST_UNITS,
         help_text=(
             f"Test exactly these units instead of sampling, up to {facade.MAX_JUDGE_TEST_UNITS}: generation event "
-            "UUIDs, trace IDs, or session IDs, matching `target`. Conditions are ignored for pinned units, and "
-            "unknown IDs are skipped."
+            "UUIDs, trace IDs, or session IDs, matching `target`. Pinned units can be as old as the project's AI "
+            "events retention, 30 days by default, while sampling only reads the last "
+            f"{EVALUATION_TEST_LOOKBACK_DAYS} days. Conditions are ignored for pinned units, and unknown IDs are "
+            "skipped."
         ),
+    )
+
+
+def _pinned_not_found_message(team: Team) -> str:
+    days = ai_events_retention_days(team.pk)
+    return (
+        f"None of the given IDs have AI content from the last {days} days. Check the IDs. "
+        "Older content has passed the AI events retention window and can't be tested."
     )
 
 
@@ -1499,7 +1511,9 @@ def _test_hog_over_sessions(
         return Response(
             {
                 "results": [],
-                "message": (
+                "message": _pinned_not_found_message(team)
+                if sample_ids
+                else (
                     f"No sessions have been quiet for {_humanize_seconds(quiet_period_seconds)} in the last "
                     f"{EVALUATION_TEST_LOOKBACK_DAYS} days, so there is nothing to preview yet."
                 ),
@@ -1580,7 +1594,9 @@ def _test_hog_over_traces(
         return Response(
             {
                 "results": [],
-                "message": f"No recent AI traces found in the last {EVALUATION_TEST_LOOKBACK_DAYS} days",
+                "message": _pinned_not_found_message(team)
+                if sample_ids
+                else f"No recent AI traces found in the last {EVALUATION_TEST_LOOKBACK_DAYS} days",
             }
         )
     return Response({"results": results})
@@ -1661,7 +1677,9 @@ def _test_hog_over_generations(
         return Response(
             {
                 "results": [],
-                "message": f"No recent AI events found in the last {EVALUATION_TEST_LOOKBACK_DAYS} days",
+                "message": _pinned_not_found_message(team)
+                if sample_ids
+                else f"No recent AI events found in the last {EVALUATION_TEST_LOOKBACK_DAYS} days",
             }
         )
     return Response({"results": results})
@@ -2233,5 +2251,9 @@ class EvaluationViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, Forbi
 
         response: dict[str, Any] = {"results": results}
         if not results:
-            response["message"] = f"Nothing to test on from the last {EVALUATION_TEST_LOOKBACK_DAYS} days."
+            response["message"] = (
+                _pinned_not_found_message(team)
+                if sample_ids
+                else f"Nothing to test on from the last {EVALUATION_TEST_LOOKBACK_DAYS} days."
+            )
         return Response(TestHogResponseSerializer(response).data)

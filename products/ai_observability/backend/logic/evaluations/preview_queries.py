@@ -18,6 +18,7 @@ from products.ai_observability.backend.text_repr.formatters.media_blocks import 
 from ...backfill_candidates import ai_events_unit_key
 from ...models.evaluation_configs import EVALUATION_TEST_LOOKBACK_DAYS
 from ...models.evaluations import EvaluationTarget
+from ..ai_events_retention import preview_lookback_days
 
 PREVIEW_CHARACTERS = 200
 
@@ -51,7 +52,7 @@ def generation_io_preview(event: Mapping[str, Any]) -> IOPreview:
     )
 
 
-def _recent_generations() -> list[ast.Expr]:
+def _recent_generations(lookback_days: int = EVALUATION_TEST_LOOKBACK_DAYS) -> list[ast.Expr]:
     return [
         ast.CompareOperation(
             op=ast.CompareOperationOp.In,
@@ -64,7 +65,7 @@ def _recent_generations() -> list[ast.Expr]:
             right=ast.ArithmeticOperation(
                 op=ast.ArithmeticOperationOp.Sub,
                 left=ast.Call(name="now", args=[]),
-                right=ast.Call(name="toIntervalDay", args=[ast.Constant(value=EVALUATION_TEST_LOOKBACK_DAYS)]),
+                right=ast.Call(name="toIntervalDay", args=[ast.Constant(value=lookback_days)]),
             ),
         ),
     ]
@@ -111,7 +112,7 @@ def load_generation_events(
 ) -> list[GenerationEvent]:
     """Recent `$ai_generation` events with their heavy columns merged back, newest first, or exactly
     `sample_ids`. Raises `AIEventsUnavailableError` when `ai_events` has nothing to return."""
-    where_exprs = _recent_generations()
+    where_exprs = _recent_generations(preview_lookback_days(team.pk, sample_ids))
     if sample_ids:
         where_exprs.append(
             ast.CompareOperation(
@@ -178,14 +179,14 @@ SELECT
     {", ".join(HEAVY_COLUMN_NAMES)}
 FROM posthog.ai_events AS ai_events
 WHERE event = '$ai_generation'
-  AND timestamp > now() - toIntervalDay({EVALUATION_TEST_LOOKBACK_DAYS})
+  AND timestamp > now() - toIntervalDay({{lookback_days}})
   AND {{unit_key}} IN {{unit_ids}}
   AND uuid IN (
     SELECT argMax(uuid, timestamp)
     FROM posthog.ai_events AS ai_events
     WHERE event = '$ai_generation'
       AND {{unit_key}} IN {{unit_ids}}
-      AND timestamp > now() - toIntervalDay({EVALUATION_TEST_LOOKBACK_DAYS})
+      AND timestamp > now() - toIntervalDay({{lookback_days}})
     GROUP BY {{unit_key}}
   )
 ORDER BY timestamp DESC
@@ -194,7 +195,14 @@ LIMIT {{limit}}
 """
 
 
-def load_unit_previews(team: Team, user: User, target: str, unit_ids: Sequence[str]) -> list[UnitPreview]:
+def load_unit_previews(
+    team: Team,
+    user: User,
+    target: str,
+    unit_ids: Sequence[str],
+    *,
+    lookback_days: int = EVALUATION_TEST_LOOKBACK_DAYS,
+) -> list[UnitPreview]:
     """One preview per unit, newest first, taken from the unit's latest generation. Raises
     `AIEventsUnavailableError` when none of the units are in `ai_events`."""
     if not unit_ids:
@@ -205,6 +213,7 @@ def load_unit_previews(team: Team, user: User, target: str, unit_ids: Sequence[s
             "unit_key": ai_events_unit_key(target),
             "unit_ids": ast.Constant(value=list(unit_ids)),
             "limit": ast.Constant(value=len(unit_ids)),
+            "lookback_days": ast.Constant(value=lookback_days),
         },
         team=team,
         user=user,

@@ -4,7 +4,7 @@ from django.test import override_settings
 
 from posthog.settings.ingestion import parse_ai_events_retention_days_by_team
 
-from products.ai_observability.backend.logic.ai_events_retention import ai_events_retention_days
+from products.ai_observability.backend.logic.ai_events_retention import ai_events_retention_days, preview_lookback_days
 
 
 @pytest.mark.parametrize(
@@ -45,3 +45,17 @@ def test_skips_an_invalid_entry_and_keeps_the_rest(raw):
 def test_retention_days_for_a_team(team_id, expected):
     with override_settings(AI_EVENTS_RETENTION_DAYS_BY_TEAM=parse_ai_events_retention_days_by_team("7:90")):
         assert ai_events_retention_days(team_id) == expected
+
+
+@pytest.mark.parametrize(
+    "team_id,sample_ids,expected",
+    [
+        (7, ["trace-1"], 90),
+        (8, ["trace-1"], 30),
+        (7, None, 7),
+        (7, [], 7),
+    ],
+)
+def test_preview_lookback_widens_only_for_pinned_units(team_id, sample_ids, expected):
+    with override_settings(AI_EVENTS_RETENTION_DAYS_BY_TEAM=parse_ai_events_retention_days_by_team("7:90")):
+        assert preview_lookback_days(team_id, sample_ids) == expected

@@ -52196,7 +52196,7 @@ export namespace Schemas {
       /** Output settings, as on an evaluation: bounds, categories, allows_na, and passing rules. */
       output_config?: EvaluationTestOnSampleRequestOutputConfig;
       /**
-         * Test exactly these units instead of sampling, up to 3: generation event UUIDs, trace IDs, or session IDs, matching `target`. Conditions are ignored for pinned units, and unknown IDs are skipped.
+         * Test exactly these units instead of sampling, up to 3: generation event UUIDs, trace IDs, or session IDs, matching `target`. Pinned units can be as old as the project's AI events retention, 30 days by default, while sampling only reads the last 7 days. Conditions are ignored for pinned units, and unknown IDs are skipped.
          * @maxItems 3
          * @items.maxLength 400
          */
@@ -136408,7 +136408,7 @@ export namespace Schemas {
       /** Whether the evaluation can return N/A for non-applicable generations. */
       allows_na?: boolean;
       /**
-         * Test exactly these units instead of sampling: generation event UUIDs, trace IDs, or session IDs, matching `target`. Up to 10, and only units from the last 7 days. Conditions and sampling are ignored for pinned units, and unknown IDs are skipped. A session target tests at most 3 sessions.
+         * Test exactly these units instead of sampling: generation event UUIDs, trace IDs, or session IDs, matching `target`. Up to 10. Pinned units can be as old as the project's AI events retention, 30 days by default, while sampling only reads the last 7 days. Conditions and sampling are ignored for pinned units, and unknown IDs are skipped. A session target tests at most 3 sessions.
          * @maxItems 10
          * @items.maxLength 400
          */

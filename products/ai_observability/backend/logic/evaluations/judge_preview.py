@@ -21,6 +21,7 @@ from ...llm.errors import LLMError
 from ...models.evaluation_configs import EvaluationType
 from ...models.model_configuration import LLMModelConfiguration
 from ...models.provider_keys import LLMProviderKey
+from ..ai_events_retention import preview_lookback_days
 from .preview_outcomes import PreviewGrader, preview_grader
 from .preview_queries import UnitPreview
 from .preview_units import preview_sampling, preview_units
@@ -145,7 +146,7 @@ def run_judge_test(
         try:
             with reading():
                 loaded = units.load(team, user, preview_sampling(team, scope), MAX_JUDGE_TEST_UNITS, sample_ids)
-                previews = units.previews(team, user, loaded)
+                previews = units.previews(team, user, loaded, lookback_days=preview_lookback_days(team.pk, sample_ids))
         except AIEventsUnavailableError:
             return []
 

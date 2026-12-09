@@ -50,6 +50,7 @@ from products.ai_observability.backend.facade.evaluation_runtime import (
     extract_event_io,
     extract_text_from_messages,
     hog_bytecode_references_global,
+    preview_lookback_days,
 )
 from products.ai_observability.backend.models.evaluation_configs import (
     EVALUATION_TEST_LOOKBACK_DAYS,
@@ -663,7 +664,7 @@ def sample_test_sessions(
     """Sessions an editor preview runs on: settled matches from the lookback, or exactly `sample_ids`.
 
     Pinned sessions skip the conditions and the quiet period, so a session the user picked is tested
-    even while it is still active.
+    even while it is still active. They also reach back over the team's whole `ai_events` retention.
     """
     now = datetime.now(UTC)
     quiet_cutoff = now - timedelta(seconds=quiet_period_seconds)
@@ -675,6 +676,7 @@ def sample_test_sessions(
         )
         sample_count = len(sample_ids)
         quiet_cutoff = now
+        lookback_days = max(lookback_days, preview_lookback_days(team.pk, sample_ids))
     return _sample_quiet_sessions(
         team,
         condition_filter,

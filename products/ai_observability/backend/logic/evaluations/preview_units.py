@@ -32,6 +32,7 @@ from ...backfill_candidates import ai_events_unit_key
 from ...evaluation_conditions import build_condition_filter
 from ...facade import contracts
 from ...models.evaluation_configs import (
+    EVALUATION_TEST_LOOKBACK_DAYS,
     SESSION_EVAL_DEFAULT_QUIET_PERIOD_SECONDS,
     SESSION_EVAL_DEFAULT_WINDOW_SECONDS,
     SESSION_EVAL_MAX_QUIET_PERIOD_SECONDS,
@@ -106,7 +107,9 @@ class PreviewUnits[Unit](ABC):
     def unit_id(self, unit: Unit) -> str: ...
 
     @abstractmethod
-    def previews(self, team: Team, user: User, units: Sequence[Unit]) -> dict[str, UnitPreview]:
+    def previews(
+        self, team: Team, user: User, units: Sequence[Unit], *, lookback_days: int = EVALUATION_TEST_LOOKBACK_DAYS
+    ) -> dict[str, UnitPreview]:
         """A preview per unit id. A unit with no generation left to preview is absent."""
 
     @abstractmethod
@@ -135,7 +138,14 @@ class GenerationUnits(PreviewUnits[GenerationEvent]):
     def unit_id(self, unit: GenerationEvent) -> str:
         return unit["uuid"]
 
-    def previews(self, team: Team, user: User, units: Sequence[GenerationEvent]) -> dict[str, UnitPreview]:
+    def previews(
+        self,
+        team: Team,
+        user: User,
+        units: Sequence[GenerationEvent],
+        *,
+        lookback_days: int = EVALUATION_TEST_LOOKBACK_DAYS,
+    ) -> dict[str, UnitPreview]:
         return {
             unit["uuid"]: UnitPreview(
                 unit_id=unit["uuid"],
@@ -155,9 +165,12 @@ class GenerationUnits(PreviewUnits[GenerationEvent]):
 class _AggregateUnits[Unit](PreviewUnits[Unit]):
     """A trace or a session: many generations, previewed from the latest one."""
 
-    def previews(self, team: Team, user: User, units: Sequence[Unit]) -> dict[str, UnitPreview]:
+    def previews(
+        self, team: Team, user: User, units: Sequence[Unit], *, lookback_days: int = EVALUATION_TEST_LOOKBACK_DAYS
+    ) -> dict[str, UnitPreview]:
         unit_ids = [self.unit_id(unit) for unit in units]
-        return {preview.unit_id: preview for preview in load_unit_previews(team, user, self.target, unit_ids)}
+        previews = load_unit_previews(team, user, self.target, unit_ids, lookback_days=lookback_days)
+        return {preview.unit_id: preview for preview in previews}
 
 
 class TraceUnits(_AggregateUnits[TraceHogTestSample]):
