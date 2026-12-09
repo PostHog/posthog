@@ -7,7 +7,6 @@ import type { Layout, LayoutItem } from 'react-grid-layout'
 import { calcGridItemPosition, type PositionStrategy, setTransform } from 'react-grid-layout/core'
 
 import 'scenes/dashboard/DashboardItems.scss'
-import { ApiError } from 'lib/api'
 import { dashboardWidgetMenusLogic } from 'lib/components/Cards/InsightCard/dashboardWidgetMenusLogic'
 import { useResizeHandleScrollbarPassThrough } from 'lib/components/Cards/InsightCard/EditModeEdgeOverlay'
 import { keyBinds } from 'lib/components/Shortcuts/shortcuts'
@@ -20,6 +19,7 @@ import {
     BREAKPOINTS,
     BREAKPOINT_COLUMN_COUNTS,
     getInsightQueryError,
+    getTileApiError,
     isWidgetTileVisibleOnPlacement,
 } from 'scenes/dashboard/dashboardUtils'
 import { useDashboardLayoutInteraction } from 'scenes/dashboard/useDashboardLayoutInteraction'
@@ -787,12 +787,7 @@ export function DashboardItems({ showCreateAnomalyAlertButton, stickyTabsTop }: 
             const queryError = getInsightQueryError(insight)
             const apiErrored = isErrorTile || !!queryError || refreshStatus[insight.short_id]?.errored || false
             const refreshError = refreshStatus[insight.short_id]?.error
-            const apiError = isErrorTile
-                ? new ApiError(undefined, 500, undefined, {
-                      detail: tile.error!.message,
-                      code: 'dashboard_tile_error',
-                  })
-                : refreshError || queryError || undefined
+            const apiError = isErrorTile ? getTileApiError(tile.error!) : refreshError || queryError || undefined
             const loadingQueued = isErrorTile ? false : isRefreshingQueued(insight.short_id)
             const loading = isErrorTile ? false : isRefreshing(insight.short_id)
 

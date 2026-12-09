@@ -64,6 +64,10 @@ export function getInsightQueryError(insight: InsightModel): ApiError | null {
     })
 }
 
+export function getTileApiError(error: NonNullable<DashboardTile['error']>): ApiError {
+    return new ApiError(undefined, 500, undefined, { detail: error.message, code: 'dashboard_tile_error' })
+}
+
 /** Shape used for project template creation and API `create_from_template_json`. */
 export function dashboardToSaveableTemplate(
     dashboard: DashboardType | null | undefined
