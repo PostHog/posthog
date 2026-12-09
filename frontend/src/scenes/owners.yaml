@@ -143,6 +143,7 @@ rules:
           - '/team-activity/customer_analytics_config/*.test.*'
       owners: team-analytics
     - match:
+          - '/integrations/aws-kinesis/*.test.*'
           - '/integrations/aws-s3/*.test.*'
       owners: team-workflows
     - match: '/integrations/aws-warehouse-sources/'
