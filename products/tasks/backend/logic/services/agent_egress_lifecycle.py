@@ -63,6 +63,7 @@ class AgentEgressExecution(BaseModel):
     owns_sandbox: bool = True
     publish_git_read_grant: bool = False
     git_read_configured: bool = False
+    github_api_read_grant_published: bool = False
     capability_refresh_at: float = 0
     certificate_refresh_at: float = 0
     certificate_expires_at: float = 0
@@ -259,6 +260,14 @@ class AgentEgressLifecycle:
             run = self._run(locked=True)
             state = self._read(run)
             self._save(run, state.model_copy(update={"git_read_configured": True}))
+
+    def mark_github_api_read_grant_published(self) -> None:
+        self._active()
+        self._renew()
+        with transaction.atomic():
+            run = self._run(locked=True)
+            state = self._read(run)
+            self._save(run, state.model_copy(update={"github_api_read_grant_published": True}))
 
     def _publish(self, probe: ModalEgressProbe) -> None:
         self._active()
