@@ -212,8 +212,6 @@ class EndpointCrudService:
             current_version = endpoint.get_version()
             # get_version raises when no versions exist, so target_version is never None.
             target_version = target_version_override or current_version
-            version_before_update = EndpointVersion.objects.get(pk=target_version.pk)
-            previous_data_freshness_seconds = version_before_update.data_freshness_seconds
             was_materialized = current_version.saved_query_id is not None
 
             # Before any write, so a refused update leaves the endpoint as it was.
@@ -226,6 +224,9 @@ class EndpointCrudService:
 
             # A rejected enable must also roll back changes to the direct query cache duration.
             with transaction.atomic():
+                version_before_update = EndpointVersion.objects.select_for_update(no_key=True).get(pk=target_version.pk)
+                previous_data_freshness_seconds = version_before_update.data_freshness_seconds
+                target_version.refresh_from_db()
                 step = "endpoint_activation"
                 # Endpoint-level activation only — deactivating a single version must never
                 # touch the endpoint or the current version's materialization.
@@ -438,7 +439,6 @@ class EndpointCrudService:
         Returns a materialization error message when enabling failed after a new
         version was already committed (the update itself still succeeds).
         """
-        target_version.refresh_from_db(from_queryset=EndpointVersion.objects.select_for_update(no_key=True))
         requested_freshness = (
             (data.data_freshness_seconds if data.data_freshness_seconds is not None else DEFAULT_DATA_FRESHNESS_SECONDS)
             if "data_freshness_seconds" in raw_data

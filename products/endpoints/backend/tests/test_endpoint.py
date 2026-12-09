@@ -1783,6 +1783,7 @@ class TestMaterializationPreview(ClickhouseTestMixin, APIBaseTest):
         assert enabled.status_code == status.HTTP_200_OK, enabled.json()
         versions = EndpointVersion.objects.filter(endpoint__name="raced-bucket", endpoint__team=self.team, version=1)
         check_before_writes = EndpointCrudService._check_disable_breaks_no_reader
+        earlier_logs = list(ActivityLog.objects.filter(team_id=self.team.id).values_list("id", flat=True))
 
         def commit_concurrent_bucket_change(*args, **kwargs):
             versions.update(bucket_overrides={"timestamp": "day"})
@@ -1798,6 +1799,10 @@ class TestMaterializationPreview(ClickhouseTestMixin, APIBaseTest):
 
         assert response.status_code == status.HTTP_200_OK, response.json()
         assert versions.get().bucket_overrides == {"timestamp": "day"}
+        version_logs = ActivityLog.objects.filter(team_id=self.team.id, activity="version_updated").exclude(
+            id__in=earlier_logs
+        )
+        assert [change["field"] for log in version_logs for change in log.detail["changes"]] == ["description"]
 
     def test_bucket_overrides_preserved_on_query_change_version_migration(self):
         from products.endpoints.backend.models import EndpointVersion
