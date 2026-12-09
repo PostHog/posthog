@@ -7,10 +7,15 @@ sha's entries from one checkout.
 
 from __future__ import annotations
 
+import re
 import uuid
 import posixpath
 from datetime import UTC, datetime
 from pathlib import Path
+
+from django.core.cache import cache
+
+import structlog
 
 from posthog.dataclasses import frozen
 from posthog.models.scoping import team_scope
@@ -18,8 +23,10 @@ from posthog.models.team.team import Team
 from posthog.utils import get_safe_cache, safe_cache_set
 
 from products.context_layer.backend import repo_lint, store
-from products.context_layer.backend.enablement import _unique_channel_path
+from products.context_layer.backend.enablement import _split_frontmatter, _unique_channel_path
 from products.tasks.backend.facade import api as tasks_facade
+
+logger = structlog.get_logger(__name__)
 
 # Entries are keyed by head sha and therefore immutable; the TTL only bounds
 # storage for heads nothing reads anymore.
@@ -47,6 +54,14 @@ class WikiPage:
 class WikiTree:
     head_sha: str
     paths: list[str]
+
+
+@frozen
+class WikiSearchHit:
+    path: str
+    title: str
+    excerpt: str
+    status: str
 
 
 @frozen
@@ -149,6 +164,93 @@ def get_page(organization_id: uuid.UUID | str, path: str) -> WikiPage:
     if page is None:
         raise PageNotFoundError(f"no page at {path}")
     return page
+
+
+SEARCH_EXCERPT_CHARS = 700
+# Each word is one scan of every page, so a long query is cut to its first words.
+SEARCH_MAX_TERMS = 20
+# A task run writes its own channel's page under projects/ without review, so search, which hands pages to other
+# users' tasks, reads only the shared directories. A person publishes a task's suggestion there, and the server-owned
+# nightly dream writes there under its skill's admission rules. Every agent's mounted wiki holds the same pages.
+SEARCH_DIRECTORIES = frozenset({"org", "areas", "decisions"})
+# A page's first heading becomes the hit's title, so a very long heading cannot inflate the reranker's input.
+SEARCH_TITLE_CHARS = 200
+_SEARCH_TERM_RE = re.compile(r"[a-z0-9][a-z0-9_-]{2,}")
+# Words this common match nearly every page, so they would rank pages by length rather than by subject.
+_SEARCH_STOPWORDS = frozenset(
+    "the and for with this that from what how why are was you our can does about into have has not all any use"
+    " who when where which will would should could there their them they its just also".split()
+)
+
+
+def search_pages(organization_id: uuid.UUID | str, query: str, *, limit: int) -> list[WikiSearchHit]:
+    """Content pages ranked by how many of the query's words they contain, title matches first."""
+    head_sha = store.get_config(organization_id).head_sha
+    try:
+        paths = cache.get(_tree_cache_key(organization_id, head_sha))
+    except Exception:
+        # The throttles let requests through while the cache fails, so a checkout per search would amplify the outage.
+        logger.warning("context_layer_search_cache_unavailable", exc_info=True)
+        return []
+    content_paths = [path for path in paths or () if _is_searchable_path(path)]
+    contents: dict[str, str] = {}
+    if content_paths:
+        keys = {_page_cache_key(organization_id, head_sha, path): path for path in content_paths}
+        try:
+            cached = cache.get_many(list(keys))
+        except Exception:
+            logger.warning("context_layer_search_cache_unavailable", exc_info=True)
+            return []
+        contents = {
+            keys[key]: value["content"]
+            for key, value in cached.items()
+            if isinstance(value, dict) and "content" in value
+        }
+    # Search ranks the pages the cache still holds. Warming on any evicted page would make every search
+    # check out the whole wiki once the cache cannot keep all of it.
+    if paths is None or (content_paths and not contents):
+        warmed = _warm_cache(organization_id)
+        contents = {path: page.content for path, page in warmed.pages.items() if _is_searchable_path(path)}
+    return rank_pages(contents, query, limit=limit)
+
+
+def rank_pages(pages: dict[str, str], query: str, *, limit: int) -> list[WikiSearchHit]:
+    terms = list(
+        dict.fromkeys(term for term in _SEARCH_TERM_RE.findall(query.lower()) if term not in _SEARCH_STOPWORDS)
+    )[:SEARCH_MAX_TERMS]
+    if not terms:
+        return []
+    scored: list[tuple[int, WikiSearchHit]] = []
+    for path, content in pages.items():
+        body = _split_frontmatter(content)[1]
+        lowered_body = body.lower()
+        matched = [term for term in terms if term in lowered_body]
+        if not matched:
+            continue
+        title = _page_title(body) or path
+        lowered_title = title.lower()
+        score = len(matched) * 10 + sum(3 for term in matched if term in lowered_title)
+        score += sum(min(lowered_body.count(term), 5) for term in matched)
+        first = min(lowered_body.index(term) for term in matched)
+        start = max(0, first - SEARCH_EXCERPT_CHARS // 4)
+        excerpt = body[start : start + SEARCH_EXCERPT_CHARS].strip()
+        status = _frontmatter_value(content, "status")
+        hit = WikiSearchHit(path=path, title=title, excerpt=excerpt, status=status or "active")
+        scored.append((score, hit))
+    scored.sort(key=lambda item: (-item[0], item[1].path))
+    return [hit for _, hit in scored[:limit]]
+
+
+def _is_searchable_path(path: str) -> bool:
+    return is_run_content_path(path) and path.split("/")[0] in SEARCH_DIRECTORIES
+
+
+def _page_title(body: str) -> str | None:
+    # A line scan, not `repo_lint.H1_RE`: that pattern backtracks badly on a long heading, and search reads every page.
+    for line in body.splitlines():
+        if line.startswith("#") and line[1:2].isspace() and line[1:].strip():
+            return line[1:].strip()[:SEARCH_TITLE_CHARS]
+    return None
 
 
 def get_health_report(organization_id: uuid.UUID | str) -> WikiHealthReport:
