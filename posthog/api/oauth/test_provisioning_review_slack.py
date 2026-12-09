@@ -229,15 +229,21 @@ class TestProvisioningReviewSlack(APIBaseTest):
             ("staff_member", "staff@posthog.com", POSTHOG_WORKSPACE, True),
             ("member_who_isnt_staff", "member@posthog.com", POSTHOG_WORKSPACE, False),
             ("slack_connect_guest", "staff@posthog.com", "T_GUEST", False),
+            ("staff_member_who_fails_the_staff_requirements", "staff@posthog.com", POSTHOG_WORKSPACE, False, True),
         ]
     )
-    def test_only_staff_in_posthog_workspace_can_block(self, _send_email, _name, email, workspace, blocks) -> None:
+    def test_only_staff_in_posthog_workspace_can_block(
+        self, _send_email, _name, email, workspace, blocks, staff_requirements_enforced=False
+    ) -> None:
         User.objects.create(email="staff@posthog.com", distinct_id="staff", is_staff=True)
         User.objects.create(email="member@posthog.com", distinct_id="member")
 
-        with patch(
-            "posthog.api.oauth.provisioning_review_slack.SlackWebClient",
-            return_value=_slack_client(clicker_email=email, clicker_workspace=workspace),
+        with (
+            self.settings(STAFF_REQUIREMENTS_ENFORCED=staff_requirements_enforced, POSTHOG_INTERNAL_ORG_IDS=[]),
+            patch(
+                "posthog.api.oauth.provisioning_review_slack.SlackWebClient",
+                return_value=_slack_client(clicker_email=email, clicker_workspace=workspace),
+            ),
         ):
             block_partner_from_slack(
                 str(self.review.pk), slack_team_id=workspace, slack_user_id="U123", reason="Phishing"

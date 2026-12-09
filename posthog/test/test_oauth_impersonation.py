@@ -183,6 +183,57 @@ class TestImpersonationOAuthTokenIssuance(APIBaseTest):
         self.assertEqual(OAuthRefreshToken.objects.filter(application=app, user=self.user).exists(), not impersonated)
 
 
+class TestImpersonationOAuthTokenUse(APIBaseTest):
+    @parameterized.expand(
+        [
+            ("impersonator_still_staff", {}, False, 200),
+            ("impersonator_meets_staff_requirements", {}, True, 200),
+            ("impersonator_demoted", {"is_staff": False}, False, 401),
+            ("impersonator_deactivated", {"is_active": False}, False, 401),
+            ("impersonator_left_the_internal_organization", {}, True, 401, False),
+        ]
+    )
+    def test_token_minted_during_impersonation_works_only_while_the_impersonator_may_impersonate(
+        self,
+        _name: str,
+        impersonator_changes: dict[str, bool],
+        enforced: bool,
+        expected_status: int,
+        impersonator_in_internal_organization: bool = True,
+    ) -> None:
+        impersonator = User.objects.create_user(
+            email="impersonator@posthog.com", password="x", first_name="Staff", is_staff=True, is_email_verified=True
+        )
+        internal_org = Organization.objects.create(name="Internal")
+        OrganizationMembership.objects.create(user=impersonator, organization=internal_org)
+        app = OAuthApplication.objects.create(
+            name="MCP client",
+            client_id="impersonated-token-use-client",
+            client_type=OAuthApplication.CLIENT_CONFIDENTIAL,
+            authorization_grant_type=OAuthApplication.GRANT_AUTHORIZATION_CODE,
+            redirect_uris="https://example.com/callback",
+            algorithm="RS256",
+            user=self.user,
+        )
+        token = OAuthAccessToken.objects.create(
+            user=self.user,
+            application=app,
+            token="pha_impersonated_token_use",
+            scope="user:read",
+            expires=timezone.now() + timedelta(minutes=10),
+            scoped_teams=[self.team.id],
+            impersonated_by=impersonator,
+        )
+        User.objects.filter(pk=impersonator.pk).update(**impersonator_changes)
+        internal_org_ids = [str(internal_org.id)] if impersonator_in_internal_organization else []
+        self.client.logout()
+
+        with self.settings(STAFF_REQUIREMENTS_ENFORCED=enforced, POSTHOG_INTERNAL_ORG_IDS=internal_org_ids):
+            response = self.client.get("/api/users/@me/", headers={"authorization": f"Bearer {token.token}"})
+
+        self.assertEqual(response.status_code, expected_status, response.content)
+
+
 class TestImpersonatorIdResolution(BaseTest):
     """The 30min cap, refresh suppression, and revocation-on-logout protections key off
     the impersonator stamp set by `_impersonator_id_for_request` during `/oauth/authorize`.

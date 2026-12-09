@@ -12,6 +12,7 @@ __all__ = [
     "generate_rsa_private_key_pem",
     "get_from_env",
     "get_list",
+    "get_strict_bool_from_env",
     "get_uuid_set",
     "str_to_bool",
 ]
@@ -68,6 +69,18 @@ def get_from_env(
     if type_cast is not None:
         return type_cast(value)
     return value
+
+
+def get_strict_bool_from_env(key: str, default: bool) -> bool:
+    """Read a boolean switch, and refuse to start on a value that is neither true nor false."""
+    value = os.getenv(key, "").strip().lower()
+    if value == "":
+        return default
+    if value in ("y", "yes", "t", "true", "on", "1"):
+        return True
+    if value in ("n", "no", "f", "false", "off", "0"):
+        return False
+    raise ImproperlyConfigured(f'The environment variable "{key}" must be true or false.')
 
 
 def get_list(text: str) -> list[str]:

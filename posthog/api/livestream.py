@@ -17,6 +17,7 @@ from posthog.hogql.property_access_types import RestrictedProperty
 
 from posthog.api.livestream_impersonation import LivestreamImpersonation
 from posthog.auth import refuse_blocked_account
+from posthog.helpers.impersonation import can_impersonate
 from posthog.ip_restrictions import get_ip_restrictions_for_principal
 from posthog.jwt import PosthogJwtAudience, decode_jwt
 from posthog.models import OrganizationMembership, Team, User
@@ -60,7 +61,7 @@ class LivestreamAuthentication(ActivityCredentialMixin, BaseAuthentication):
             impersonated_by_id = claims.get("impersonated_by_id")
             if impersonated_by_id is not None and (
                 type(impersonated_by_id) is not int
-                or not User.objects.filter(id=impersonated_by_id, is_active=True, is_staff=True).exists()
+                or not can_impersonate(User.objects.filter(id=impersonated_by_id).first())
                 or not LivestreamImpersonation.verify(claims, claims["user_id"], impersonated_by_id)
             ):
                 raise ValueError("Invalid impersonation identity")

@@ -490,16 +490,39 @@ class User(AbstractUser, UUIDTClassicModel, ModelActivityMixin):  # type: ignore
         ):
             # The account was inactive when loaded, so this save would reactivate it and make it staff at once.
             raise ValidationError({"is_staff": STAFF_REQUIREMENTS_MESSAGE})
-        if self._withheld_is_staff is None:
+        if self._withheld_is_staff is not None and not self._state.adding:
+            # Leave the stored value out of the write, so a save neither drops the person's staff rights nor
+            # restores rights that another writer revoked after this instance was loaded.
+            update_fields = self._update_fields_without_staff(kwargs.get("update_fields"))
+            super().save(*args, **{**kwargs, "update_fields": update_fields})
+            return
+        is_staff = self.is_staff
+        self.is_staff = stored_is_staff
+        try:
             super().save(*args, **kwargs)
-        else:
-            # Write the stored value back, so a save neither drops the person's staff rights nor logs a change.
-            self.is_staff = self._withheld_is_staff
-            try:
-                super().save(*args, **kwargs)
-            finally:
-                self.is_staff = False
-        self._original_is_staff = stored_is_staff
+        finally:
+            self.is_staff = is_staff
+        if kwargs.get("update_fields") is None or "is_staff" in kwargs["update_fields"]:
+            self._original_is_staff = stored_is_staff
+
+    def _update_fields_without_staff(self, update_fields: Collection[str] | None) -> frozenset[str]:
+        if update_fields is None:
+            update_fields = {
+                field.attname for field in self._meta.concrete_fields if not field.primary_key and not field.generated
+            } - self.get_deferred_fields()
+        return frozenset(update_fields) - {"is_staff"}
+
+    def refresh_from_db(
+        self, using: str | None = None, fields: Collection[str] | None = None, from_queryset: Any = None
+    ) -> None:
+        withheld = self._withheld_is_staff is not None
+        super().refresh_from_db(using=using, fields=fields, from_queryset=from_queryset)
+        if fields is not None and "is_staff" not in fields:
+            return
+        self._original_is_staff = self.is_staff
+        if withheld:
+            self._withheld_is_staff = None
+            self.withhold_staff_rights()
 
     def grants_staff(self, is_staff: bool) -> bool:
         """Whether storing `is_staff` makes staff an account that was not staff when loaded."""

@@ -258,7 +258,11 @@ def staff_user_for_slack_user(payload: Mapping[str, Any]) -> User | None:
     email = slack_user.get("email")
     if not email or slack_user.get("team_id") != workspace_id:
         return None
-    return User.objects.filter(email__iexact=email, is_staff=True, is_active=True).first()
+    user = User.objects.filter(email__iexact=email, is_staff=True, is_active=True).first()
+    if user is None:
+        return None
+    user.apply_staff_requirements()
+    return user if user.is_staff else None
 
 
 def _review_for_action(payload: Mapping[str, Any]) -> CIMDProvisioningReview | None:

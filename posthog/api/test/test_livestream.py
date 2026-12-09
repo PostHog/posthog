@@ -55,6 +55,7 @@ class TestLivestreamAuthorization(APIBaseTest):
             ("session", "revoked"),
             ("session", "timed_out"),
             ("session", "staff"),
+            ("session", "staff_requirements"),
             ("session", "idle_timed_out"),
             ("session", "binding_missing"),
             ("session", "password_changed"),
@@ -64,6 +65,7 @@ class TestLivestreamAuthorization(APIBaseTest):
             ("oauth", "revoked"),
             ("oauth", "timed_out"),
             ("oauth", "staff"),
+            ("oauth", "staff_requirements"),
         ]
     )
     @override_settings(SECRET_KEY_FALLBACKS=["test-previous-secret"])
@@ -166,6 +168,7 @@ class TestLivestreamAuthorization(APIBaseTest):
         expiry_check = source_expires_at + timedelta(seconds=1) if ending == "timed_out" else timezone.now()
         with (
             time_machine.travel(expiry_check, tick=False),
+            self.settings(STAFF_REQUIREMENTS_ENFORCED=ending == "staff_requirements", POSTHOG_INTERNAL_ORG_IDS=[]),
             patch(
                 "posthog.api.livestream_impersonation.get_safe_cache",
                 wraps=get_safe_cache,

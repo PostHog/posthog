@@ -9,7 +9,7 @@ from rest_framework.request import Request
 
 from posthog.api.livestream_impersonation import LivestreamImpersonation
 from posthog.auth import OAuthAccessTokenAuthentication, SessionAuthentication, WorkloadAccessTokenAuthentication
-from posthog.helpers.impersonation import get_original_user_id_from_session
+from posthog.helpers.impersonation import can_impersonate, get_original_user_id_from_session
 from posthog.jwt import PosthogJwtAudience, encode_jwt, signing_key_fingerprint
 from posthog.models import Team, User
 from posthog.models.data_color_theme import DataColorTheme
@@ -130,7 +130,7 @@ def live_events_token_for_request(team: Team, request: Request | None) -> str | 
         impersonated_by_id = get_original_user_id_from_session(request)
     if impersonated_by_id is None:
         return get_or_mint_live_events_token(team, request.user.id)
-    if not User.objects.filter(id=impersonated_by_id, is_active=True, is_staff=True).exists():
+    if not can_impersonate(User.objects.filter(id=impersonated_by_id).first()):
         return None
     impersonation = _impersonation_for_request(request, impersonated_by_id)
     if impersonation is None:

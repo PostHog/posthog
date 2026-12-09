@@ -12,7 +12,7 @@ from parameterized import parameterized
 
 from posthog.ip_restrictions import get_restriction_client_ip
 from posthog.settings import base_variables
-from posthog.settings.utils import assert_debug_not_in_production
+from posthog.settings.utils import assert_debug_not_in_production, get_strict_bool_from_env
 
 
 class TestAssertDebugNotInProduction(TestCase):
@@ -35,6 +35,29 @@ class TestAssertDebugNotInProduction(TestCase):
     )
     def test_does_not_raise(self, _name, debug, cloud_deployment, test):
         assert_debug_not_in_production(debug=debug, cloud_deployment=cloud_deployment, test=test)
+
+
+class TestGetStrictBoolFromEnv(TestCase):
+    @parameterized.expand(
+        [
+            ("unset", None, False),
+            ("empty", "", False),
+            ("true", "true", True),
+            ("one", "1", True),
+            ("upper_case_yes", "YES", True),
+            ("false", "false", False),
+            ("zero", "0", False),
+            ("off_with_spaces", " off ", False),
+        ]
+    )
+    def test_reads_true_and_false_words(self, _name: str, value: str | None, expected: bool) -> None:
+        with patch.dict(os.environ, {} if value is None else {"TEST_STRICT_SWITCH": value}):
+            assert get_strict_bool_from_env("TEST_STRICT_SWITCH", False) is expected
+
+    @parameterized.expand([("other_word", "enabled"), ("typo", "ture"), ("number", "2")])
+    def test_refuses_any_other_value(self, _name: str, value: str) -> None:
+        with patch.dict(os.environ, {"TEST_STRICT_SWITCH": value}), self.assertRaises(ImproperlyConfigured):
+            get_strict_bool_from_env("TEST_STRICT_SWITCH", False)
 
 
 class TestTrustedProxyDefaults(TestCase):

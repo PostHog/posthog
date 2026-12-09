@@ -56,6 +56,7 @@ from posthog.constants import AUTH_BACKEND_KEYS
 from posthog.event_usage import get_event_source, get_mcp_properties, sanitize_header_value
 from posthog.geoip import get_geoip_properties
 from posthog.helpers.impersonation import (
+    can_impersonate,
     end_impersonation,
     get_original_user_from_session,
     get_original_user_id_from_session,
@@ -1408,13 +1409,13 @@ class AdminImpersonationMiddleware:
         "/admin/logout/",
     )
 
-    def __init__(self, get_response):
+    def __init__(self, get_response: Callable[[HttpRequest], HttpResponse]) -> None:
         self.get_response = get_response
 
-    def __call__(self, request: HttpRequest):
+    def __call__(self, request: HttpRequest) -> HttpResponse:
         if self._should_swap_user(request):
             original_user = get_original_user_from_session(request)
-            if original_user and original_user.is_active and original_user.is_staff and original_user.is_human:
+            if original_user is not None and can_impersonate(original_user):
                 request.user = original_user
                 # Keep the lazy auth-middleware cache in sync with the swapped user.
                 request._cached_user = original_user  # type: ignore[attr-defined]
@@ -1429,13 +1430,19 @@ class AdminImpersonationMiddleware:
 
 
 class AutoLogoutImpersonateMiddleware:
-    def __init__(self, get_response):
+    def __init__(self, get_response: Callable[[HttpRequest], HttpResponse]) -> None:
         self.get_response = get_response
 
-    def __call__(self, request: HttpRequest):
+    def __call__(self, request: HttpRequest) -> HttpResponse:
         impersonated_session_expires_at = get_impersonated_session_expires_at(request)
 
         if not impersonated_session_expires_at:
+            return self.get_response(request)
+
+        if not can_impersonate(get_original_user_from_session(request)):
+            # The staff user behind this session lost the right to impersonate. Logging out ends the
+            # impersonation and revokes the OAuth tokens minted during it, and the request continues anonymous.
+            auth.logout(request)
             return self.get_response(request)
 
         session_is_expired = impersonated_session_expires_at < datetime.now()

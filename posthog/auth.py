@@ -35,6 +35,7 @@ from posthog.constants import AvailableFeature
 from posthog.dataclasses import frozen
 from posthog.exceptions import InsufficientScope
 from posthog.exceptions_capture import capture_exception
+from posthog.helpers.impersonation import can_impersonate
 from posthog.helpers.two_factor_session import enforce_two_factor
 from posthog.helpers.verified_domain_enforcement import enforce_verified_domain
 from posthog.ingress.verify.schemes import hmac_sha256_signature, signatures_match
@@ -1288,6 +1289,8 @@ class OAuthAccessTokenAuthentication(ActivityCredentialMixin, authentication.Bas
         refuse_blocked_account(
             request, user, call_site="oauth_token", impersonated=access_token.impersonated_by_id is not None
         )
+        if access_token.impersonated_by_id is not None and not can_impersonate(access_token.impersonated_by):
+            raise AuthenticationFailed(detail="The impersonation behind this access token has ended.")
 
         enforce_ip_restrictions(request, user, self)
 

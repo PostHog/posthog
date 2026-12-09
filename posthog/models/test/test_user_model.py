@@ -183,22 +183,43 @@ class TestUser(BaseTest):
 
     @parameterized.expand(
         [
-            ("withheld_by_caller", False),
-            ("withheld_by_requirements_and_by_caller", True),
+            ("withheld_by_caller", False, False),
+            ("withheld_by_requirements_and_by_caller", True, False),
+            ("withheld_by_caller_then_revoked_elsewhere", False, True),
+            ("withheld_by_requirements_then_revoked_elsewhere", True, True),
         ]
     )
-    def test_saving_a_user_with_withheld_staff_rights_keeps_the_stored_value(self, _name: str, enforced: bool) -> None:
+    def test_saving_a_user_with_withheld_staff_rights_keeps_the_stored_value(
+        self, _name: str, enforced: bool, revoked_after_load: bool
+    ) -> None:
         user = User.objects.create(email="withheld@example.com", is_staff=True)
         with self.settings(STAFF_REQUIREMENTS_ENFORCED=enforced, POSTHOG_INTERNAL_ORG_IDS=[]):
             loaded = User.objects.get(pk=user.pk)
             loaded.apply_staff_requirements()
             loaded.withhold_staff_rights()
+            if revoked_after_load:
+                revoking = User.objects.get(pk=user.pk)
+                revoking.is_staff = False
+                revoking.save()
 
             loaded.first_name = "Changed"
             loaded.save()
 
         assert loaded.is_staff is False
-        assert User.objects.filter(pk=user.pk).values_list("is_staff", "first_name").get() == (True, "Changed")
+        assert User.objects.filter(pk=user.pk).values_list("is_staff", "first_name").get() == (
+            not revoked_after_load,
+            "Changed",
+        )
+
+    @parameterized.expand([("full_refresh", None), ("staff_field_refresh", ["is_staff"])])
+    def test_refreshing_a_user_keeps_staff_rights_withheld(self, _name: str, fields: list[str] | None) -> None:
+        user = User.objects.create(email="withheld@example.com", is_staff=True)
+        loaded = User.objects.get(pk=user.pk)
+        loaded.withhold_staff_rights()
+
+        loaded.refresh_from_db(fields=fields)
+
+        assert loaded.is_staff is False
 
     @parameterized.expand(
         [

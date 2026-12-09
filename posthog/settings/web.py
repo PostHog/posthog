@@ -13,7 +13,13 @@ from posthog.openapi.enum_names import ChoicesEnumNameOverrides
 from posthog.run_mode import derive_run_mode
 from posthog.scopes.exposure import get_scope_descriptions
 from posthog.settings.base_variables import BASE_DIR, CLOUD_DEPLOYMENT, DEBUG, TEST
-from posthog.settings.utils import generate_rsa_private_key_pem, get_from_env, get_list, str_to_bool
+from posthog.settings.utils import (
+    generate_rsa_private_key_pem,
+    get_from_env,
+    get_list,
+    get_strict_bool_from_env,
+    str_to_bool,
+)
 from posthog.utils_cors import CORS_ALLOWED_TRACING_HEADERS
 
 logger = structlog.get_logger(__name__)
@@ -1030,7 +1036,7 @@ POSTHOG_INTERNAL_ORG_IDS = get_list(get_from_env("POSTHOG_INTERNAL_ORG_IDS", "")
 
 # When on, a request treats an account as staff only if it meets the staff requirements. One requirement is
 # membership in an organization listed above, so an empty POSTHOG_INTERNAL_ORG_IDS means no account acts as staff.
-STAFF_REQUIREMENTS_ENFORCED = get_from_env("STAFF_REQUIREMENTS_ENFORCED", False, type_cast=str_to_bool)
+STAFF_REQUIREMENTS_ENFORCED = get_strict_bool_from_env("STAFF_REQUIREMENTS_ENFORCED", False)
 
 # Cloudflare for SaaS proxy settings
 CLOUDFLARE_PROXY_ENABLED = get_from_env("CLOUDFLARE_PROXY_ENABLED", False, type_cast=str_to_bool)

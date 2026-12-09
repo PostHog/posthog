@@ -80,6 +80,14 @@ def get_original_user_from_session(request: HttpRequest) -> Optional["User"]:
     return original_user
 
 
+def can_impersonate(user: Optional["User"]) -> bool:
+    """Whether this user may hold an impersonation now, judged on their current staff rights."""
+    if user is None:
+        return False
+    user.apply_staff_requirements()
+    return user.is_active and user.is_staff and user.is_human
+
+
 def get_impersonated_user(request):
     """Return the user being impersonated, looked up directly from the session.
 

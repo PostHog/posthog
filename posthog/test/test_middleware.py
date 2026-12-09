@@ -11,6 +11,7 @@ from posthog.test.base import APIBaseTest, FuzzyInt, override_settings
 from unittest.mock import MagicMock, Mock, patch
 
 from django.conf import settings
+from django.contrib.auth import SESSION_KEY
 from django.contrib.auth.models import AnonymousUser
 from django.contrib.contenttypes.models import ContentType
 from django.core.cache import cache
@@ -1402,6 +1403,38 @@ class TestAutoLogoutImpersonateMiddleware(APIBaseTest):
         assert response.status_code == 200
         assert self.client.get("/api/users/@me").json()["email"] == self.user.email
 
+    @parameterized.expand(
+        [
+            ("operator_still_staff", {}, False, True),
+            ("operator_meets_staff_requirements", {}, True, True),
+            ("operator_demoted", {"is_staff": False}, False, False),
+            ("operator_deactivated", {"is_active": False}, False, False),
+            ("operator_left_the_internal_organization", {}, True, False, False),
+        ]
+    )
+    def test_impersonation_lasts_only_while_the_operator_may_impersonate(
+        self,
+        _name: str,
+        operator_changes: dict[str, bool],
+        enforced: bool,
+        continues: bool,
+        operator_in_internal_organization: bool = True,
+    ) -> None:
+        self.login_as_other_user()
+        User.objects.filter(pk=self.user.pk).update(is_email_verified=True, **operator_changes)
+        internal_org_ids = [str(self.organization.id)] if operator_in_internal_organization else []
+
+        with self.settings(STAFF_REQUIREMENTS_ENFORCED=enforced, POSTHOG_INTERNAL_ORG_IDS=internal_org_ids):
+            response = self.client.get("/api/users/@me")
+
+        if continues:
+            assert response.status_code == 200
+            assert response.json()["email"] == "other-user@posthog.com"
+        else:
+            assert response.status_code == 401
+            assert la_settings.USER_SESSION_FLAG not in self.client.session
+            assert SESSION_KEY not in self.client.session
+
     def test_after_idle_timeout_api_requests_401(self):
         now = datetime(2024, 1, 1, 12, 0, 0)
         with time_machine.travel(now, tick=False):
@@ -2454,7 +2487,9 @@ class TestUpgradeImpersonation(APIBaseTest):
         assert response.json()["error"] == "Unable to upgrade impersonation"
 
     @parameterized.expand([("loses_staff", {"is_staff": False}), ("staff_requirements_not_met", {}, True)])
-    def test_upgrade_returns_400_when_staff_demoted_mid_session(self, _name, user_attrs, requirements_enforced=False):
+    def test_upgrade_ends_the_impersonation_when_staff_demoted_mid_session(
+        self, _name, user_attrs, requirements_enforced=False
+    ):
         self.login_as_read_only()
         for attr, val in user_attrs.items():
             setattr(self.user, attr, val)
@@ -2466,8 +2501,8 @@ class TestUpgradeImpersonation(APIBaseTest):
                 data=json.dumps({"reason": "Some reason"}),
                 content_type="application/json",
             )
-        assert response.status_code == 400
-        assert response.json()["error"] == "Unable to upgrade impersonation"
+        assert response.status_code == 404
+        assert la_settings.USER_SESSION_FLAG not in self.client.session
 
 
 @override_settings(SESSION_COOKIE_AGE=100)
