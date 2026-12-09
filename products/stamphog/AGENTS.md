@@ -303,6 +303,16 @@ A stored APPROVE never reaches `post_verdict` from here: a silent approval was p
 A WAIT is never reused, because a WAIT can end with time alone (a reviewer bot's 👀 ages out) and the fingerprint cannot see that.
 A field added to the engine context belongs in the fingerprint, or a stale verdict gets published over the new input.
 
+## Follow-ups (a request lasts across pushes)
+
+In label mode a push without the trigger label skips the review, unless the PR's latest run answered a request (`logic/follow_up.py`). Then the push runs the main path as a `follow_up` run, which bypasses `review_mode` and nothing else.
+
+- A follow-up skips the skip path's retraction, so every retry on its way calls `_retract_before_follow_up_retry` first. A new retry site in that path needs the same call, or a retry series that runs out leaves the approval standing.
+- `follow_up.silent` makes a run silent through `is_silent_output`. Every SQL filter for unpublished silent runs (`_UNPUBLISHED_SILENT_RUN`) matches that key as well as the `reviewhog_clean` stamp.
+- `follow_up.origin` keeps the trigger that started the chain. A chain that a clean PostHog Review started stops when `review_on_clean_external_review` is off, on a push and on a WAIT wake.
+- A fork head never gets a follow-up, because a person without write access to the base repository can push to a fork.
+- `QUIET_FOLLOW_UPS_PER_PR` bounds the silent follow-ups in a row that ended without an approval, because nobody sees what they cost.
+
 ## External review evidence
 
 - `facade/review_evidence.py` is a registry of providers that stamphog owns. A product that reviews PRs and depends on stamphog (today review_hog, as PostHog Review) registers one at app-ready, for the same dependency-cycle reason as `inbox_hooks.py`. Stamphog never imports a provider's product.

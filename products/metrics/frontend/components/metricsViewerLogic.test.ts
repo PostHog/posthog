@@ -1093,7 +1093,7 @@ describe('metricsViewerLogic', () => {
             formula: 'a / b',
             dateRange: { date_from: '-6h' },
             interval: 'minute_5',
-            display: { type: 'stat', reduce: 'mean', statSparkline: false },
+            display: { type: 'stat', reduce: 'mean', statSparkline: false, statGoodDirection: 'down' },
         }
 
         // The editor writes this node back to the insight; if it differs from the saved

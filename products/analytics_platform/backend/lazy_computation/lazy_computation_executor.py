@@ -775,6 +775,7 @@ class ServedWindow:
     start: datetime
     end: datetime
     computed_at: datetime | None
+    job_id: uuid.UUID | None = None
 
 
 @dataclass(frozen=True)
@@ -808,6 +809,7 @@ class LazyComputationResult:
     # Every served job's range and computed_at, so a caller can ask how fresh a specific part of the
     # range is (for example the latest day) instead of only the oldest stamp.
     served_windows: tuple[ServedWindow, ...] = ()
+    ready_windows: tuple[ServedWindow, ...] = ()
     wait_timed_out: bool = False
     # True if an INSERT failed with ClickHouse TIMEOUT_EXCEEDED. With an `insert_deadline` that is the caller's
     # time running out, so a caller can tell it apart from a build that failed.
@@ -815,7 +817,10 @@ class LazyComputationResult:
 
 
 def _served_windows(jobs: list[PreaggregationJob]) -> tuple[ServedWindow, ...]:
-    return tuple(ServedWindow(start=j.time_range_start, end=j.time_range_end, computed_at=j.computed_at) for j in jobs)
+    return tuple(
+        ServedWindow(start=j.time_range_start, end=j.time_range_end, computed_at=j.computed_at, job_id=j.id)
+        for j in jobs
+    )
 
 
 def _oldest_computed_at(jobs: list[PreaggregationJob]) -> datetime | None:
@@ -1536,6 +1541,7 @@ class LazyComputationExecutor:
                         errors=errors,
                         memory_exceeded=memory_exceeded,
                         capacity_rejected=capacity_rejected,
+                        ready_windows=_served_windows(_serve_set(coverage.fresh_jobs)),
                     )
                     _log_execution("check_miss", result)
                     return result

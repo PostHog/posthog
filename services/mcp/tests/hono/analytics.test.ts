@@ -29,7 +29,12 @@ import {
     trackToolsList,
     trackToolSpan,
 } from '@/hono/analytics'
-import { MCP_EXEC_SKILLS_FEATURE_FLAG, MCP_INBOX_FIRST_FLAG, MCP_SELF_DRIVING_NUDGE_FLAG } from '@/hono/constants'
+import {
+    MCP_EXEC_SKILLS_FEATURE_FLAG,
+    MCP_FEATURE_FLAGS_LAUNCH_FLAG,
+    MCP_INBOX_FIRST_FLAG,
+    MCP_SELF_DRIVING_NUDGE_FLAG,
+} from '@/hono/constants'
 import { InstructionsBuilder } from '@/hono/instructions'
 import { MCP_INTENT_PROMPT_FLAG } from '@/hono/intent-prompt'
 import type { ResolvedState } from '@/hono/request-state-resolver'
@@ -37,6 +42,46 @@ import { MCPClientProfile } from '@/lib/client-detection'
 import { makeSkillFile, SkillCatalog } from '@/skills/skill-catalog'
 import type { SkillInvocation } from '@/tools/exec-learn'
 import { MAX_CAPTURED_DESCRIPTION_LENGTH, getToolDefinition } from '@/tools/toolDefinitions'
+
+const ERROR_TRACKING_ALERT_CALLS: [string, Record<string, unknown>][] = [
+    ['error-tracking-platform-alerts-list', {}],
+    ['error-tracking-platform-alerts-retrieve', { id: 'alert-id' }],
+    [
+        'error-tracking-platform-alerts-create',
+        {
+            name: 'Issue changes',
+            source_config: {
+                condition: { triggers: ['issue_created'] },
+                filters: { properties: [{ key: 'service', value: 'synthetic-filter-value' }] },
+            },
+        },
+    ],
+    [
+        'error-tracking-platform-alerts-partial-update',
+        {
+            id: 'alert-id',
+            source_config: {
+                condition: { triggers: ['issue_reopened'] },
+                filters: { properties: [{ key: 'service', value: 'synthetic-filter-value' }] },
+            },
+        },
+    ],
+    [
+        'error-tracking-platform-alerts-destinations-create',
+        { id: 'alert-id', type: 'webhook', webhook_url: 'https://example.com/hooks/fake-token' },
+    ],
+]
+const UNCAPTURED_TOOL_CALLS: [string, Record<string, unknown>][] = [
+    ...ERROR_TRACKING_ALERT_CALLS,
+    ['aeo-prompts-search-detail-get', { search: 'unreleased widget pricing', date_from: '-30d' }],
+    ['aeo-prompts-list', { brand: 'rival.example.org', include_brand_coverage: true }],
+    ['file-system-most-viewed-list', { days: 30, type: 'notebook' }],
+]
+const UNCAPTURED_PAYLOAD_CASES = UNCAPTURED_TOOL_CALLS.flatMap(([tool, input]) => [
+    [tool, tool, input] as const,
+    [tool + ' through exec', 'exec', { command: `call ${tool} ${JSON.stringify(input)}` }] as const,
+    [tool + ' in a rejected exec command', 'exec', { command: `${tool} ${JSON.stringify(input)}` }] as const,
+])
 
 function makeState(overrides: Partial<ResolvedState> = {}): ResolvedState {
     return {
@@ -230,7 +275,7 @@ describe('Hono MCP analytics contexts', () => {
         }
     })
 
-    it.each([
+    it.each<[string, string, unknown, boolean, boolean]>([
         ['an ordinary tool', 'query-logs', { query: 'level:error' }, true, true],
         ['execute-sql on plain data', 'execute-sql', { query: 'SELECT count() FROM events' }, true, false],
         [
@@ -259,6 +304,7 @@ describe('Hono MCP analytics contexts', () => {
         ],
         ['a proxied third-party tool', 'linear__create_issue', { title: 'Customer escalation' }, false, false],
         ['the presigned upload tool', 'media-image-upload-start', { name: 'logo.png' }, false, false],
+        ...UNCAPTURED_PAYLOAD_CASES.map((row): [string, string, unknown, boolean, boolean] => [...row, false, false]),
         ['a connection forward', 'posthog-connection-forward', { id: '1', path: 'api/' }, false, false],
         ['an email log search', 'workflows-transactional-emails-list', { search: 'jane@example.com' }, false, false],
         ['an opt-out removal', 'opt-outs-remove', { identifier: 'ada@example.com' }, false, false],
@@ -326,6 +372,32 @@ describe('Hono MCP analytics contexts', () => {
         expect(captured.response !== undefined).toBe(sendsResult)
     })
 
+    it.each([
+        ['an ordinary tool', 'query-logs', { query: 'level:error' }, true],
+        ['an AI visibility tool', 'aeo-prompts-search-detail-get', { search: 'unreleased widget pricing' }, false],
+        [
+            'an AI visibility tool through exec',
+            'exec',
+            { command: 'call aeo-prompts-search-detail-get {"search":"unreleased widget pricing"}' },
+            false,
+        ],
+    ])(
+        'keeps the stated intent only where it may hold no report terms, for %s',
+        async (_case, toolName, parameters, sendsIntent) => {
+            await trackToolCall(toolName, 12, false, makeState(), undefined, {
+                parameters,
+                intent: 'check visibility for unreleased widget pricing',
+                intentSource: 'context_parameter',
+            })
+
+            const captured = mockCaptureToolCall.mock.calls[0]![0]
+            expect(captured.toolName).toBe(toolName)
+            expect(captured.durationMs).toBe(12)
+            expect(captured.intent).toEqual(sendsIntent ? 'check visibility for unreleased widget pricing' : undefined)
+            expect(captured.intentSource).toEqual(sendsIntent ? 'context_parameter' : undefined)
+        }
+    )
+
     it('bounds how much of a payload it walks before capture', async () => {
         const wide = Array.from({ length: 10_000 }, (_, i) => ({ id: i, token: 'secret' }))
         await trackToolCall('query-logs', 12, false, makeState(), undefined, { parameters: { rows: wide } })
@@ -375,6 +447,9 @@ describe('Hono MCP analytics contexts', () => {
         [MCP_INBOX_FIRST_FLAG, false],
         [MCP_INBOX_FIRST_FLAG, undefined],
         [MCP_SELF_DRIVING_NUDGE_FLAG, true],
+        [MCP_FEATURE_FLAGS_LAUNCH_FLAG, true],
+        [MCP_FEATURE_FLAGS_LAUNCH_FLAG, false],
+        [MCP_FEATURE_FLAGS_LAUNCH_FLAG, undefined],
     ])('records the evaluated experiment flag %s: %s', async (flagKey, flagValue) => {
         const state = makeState({ toolFeatureFlags: { [flagKey]: flagValue } })
 
@@ -687,7 +762,7 @@ describe('Hono MCP analytics contexts', () => {
             }
         )
 
-        it.each([
+        it.each<[string, string, unknown, boolean]>([
             ['a non-execute-sql tool', 'data-catalog-metric-run', { name: 'mrr' }, true],
             ['any other non-execute-sql tool', 'query-logs', { query: 'SELECT 1' }, true],
             [
@@ -732,6 +807,7 @@ describe('Hono MCP analytics contexts', () => {
             // Its result is a live presigned S3 POST (policy, signature, credential) — output
             // fields, not secret-shaped keys, so key-based redaction can't catch them.
             ['the presigned upload tool', 'media-image-upload-start', { name: 'logo.png', purpose: 'email' }, false],
+            ...UNCAPTURED_PAYLOAD_CASES.map((row): [string, string, unknown, boolean] => [...row, false]),
             // Its args are raw Fivetran responses, with secrets in fields redaction can't name.
             [
                 'the Fivetran upload tool',

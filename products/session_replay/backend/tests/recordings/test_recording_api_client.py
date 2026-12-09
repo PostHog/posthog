@@ -7,11 +7,8 @@ import aiohttp
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
-from products.session_replay.backend.recordings.errors import (
-    BlockFetchError,
-    RecordingApiConfigurationError,
-    RecordingDeletedError,
-)
+from products.session_replay.backend.facade.contracts import RecordingApiConfigurationError, RecordingDeletedError
+from products.session_replay.backend.recordings.errors import BlockFetchError
 from products.session_replay.backend.recordings.recording_api_client import (
     BUSY_RETRIES,
     RecordingApiClient,

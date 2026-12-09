@@ -296,7 +296,7 @@ const meta: Meta<typeof DataCatalogScene> = {
     parameters: {
         pageUrl: urls.dataCatalog(),
         mockDate: '2026-09-15',
-        featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV, FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE],
+        featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV],
         msw: {
             mocks: {
                 get: {
@@ -379,11 +379,7 @@ const suggestedMaterialization = {
 
 export const OverviewWithSuggestions: Story = {
     parameters: {
-        featureFlags: [
-            FEATURE_FLAGS.TODAY_RAIL_NAV,
-            FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE,
-            FEATURE_FLAGS.WAREHOUSE_SUGGESTIONS,
-        ],
+        featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV, FEATURE_FLAGS.WAREHOUSE_SUGGESTIONS],
         msw: {
             mocks: {
                 get: {
@@ -403,11 +399,7 @@ export const OverviewWithSuggestions: Story = {
 }
 
 const usageScanParameters = {
-    featureFlags: [
-        FEATURE_FLAGS.TODAY_RAIL_NAV,
-        FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE,
-        FEATURE_FLAGS.DATA_CATALOG_USAGE,
-    ],
+    featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV, FEATURE_FLAGS.DATA_CATALOG_USAGE],
     msw: {
         mocks: {
             get: {
@@ -476,11 +468,7 @@ const certificationSuggestions = [
 
 export const OverviewWithCertificationSuggestions: Story = {
     parameters: {
-        featureFlags: [
-            FEATURE_FLAGS.TODAY_RAIL_NAV,
-            FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE,
-            FEATURE_FLAGS.WAREHOUSE_SUGGESTIONS,
-        ],
+        featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV, FEATURE_FLAGS.WAREHOUSE_SUGGESTIONS],
     },
     decorators: [
         mswDecorator({
@@ -524,7 +512,6 @@ export const MetricsReturningVisit: Story = {
     parameters: {
         featureFlags: [
             FEATURE_FLAGS.TODAY_RAIL_NAV,
-            FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE,
             // The setup button needs the PostHog AI sandbox runtime.
             FEATURE_FLAGS.PHAI_SANDBOX_MODE,
         ],
@@ -546,7 +533,6 @@ export const MetricsEmpty: Story = {
     parameters: {
         featureFlags: [
             FEATURE_FLAGS.TODAY_RAIL_NAV,
-            FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE,
             // The setup button needs the PostHog AI sandbox runtime.
             FEATURE_FLAGS.PHAI_SANDBOX_MODE,
         ],

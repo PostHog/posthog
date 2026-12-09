@@ -694,6 +694,7 @@ class TestSlackThreadSerialization(APIBaseTest):
             "url": "https://app.slack.com/archives/C1/p17001",
             # Sent from PostHog rather than linked, so there's nothing to unlink.
             "can_unlink": False,
+            "linked_at": None,
         }
 
     @patch("posthog.api.comments.posthoganalytics.feature_enabled", return_value=True)
@@ -844,14 +845,16 @@ class TestLinkSlackThread(APIBaseTest):
         assert body["item_context"]["slack_author_name"] == "Ada"
         # Placed where the conversation started in Slack, not when it was linked.
         assert Comment.objects.get(id=body["id"]).created_at.isoformat() == "2026-01-01T00:00:36.295669+00:00"
+        mirror = CommentSlackThread.objects.for_team(self.team.id).get()
         assert body["slack_thread"] == {
             "channel_id": CHANNEL,
             "channel_name": "support-escalations",
             "url": f"https://app.slack.com/archives/{CHANNEL}/p1767225636295669",
             "can_unlink": True,
+            # When it was linked, so surfaces like the ticket thread can place it there instead.
+            "linked_at": mirror.created_at.isoformat(),
         }
         assert body["item_context"]["slack_import_state"] == "pending"
-        mirror = CommentSlackThread.objects.for_team(self.team.id).get()
         assert (str(mirror.source_comment_id), mirror.slack_thread_ts) == (body["id"], ROOT_TS)
         mock_import.assert_called_once_with(comment_slack_thread_id=str(mirror.id))
         client.chat_postMessage.assert_not_called()

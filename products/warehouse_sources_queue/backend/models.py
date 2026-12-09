@@ -3,6 +3,10 @@ from django.db import models
 
 from posthog.models.utils import UUIDModel, sane_repr
 
+# `ExternalDataDestination.Type.POSTHOG_WAREHOUSE`. The queue does not import warehouse_sources,
+# because warehouse_sources builds on the queue.
+DEFAULT_DESTINATION = "PostHogWarehouse"
+
 
 class SourceBatch(UUIDModel):
     class SyncType(models.TextChoices):
@@ -58,6 +62,16 @@ class SourceBatch(UUIDModel):
         blank=True,
         db_default=[],
         help_text="ExternalDataDestination ids this batch is delivered to. Empty means the PostHog warehouse only.",
+    )
+
+    # No choices: `ExternalDataDestination.Type` owns the values, and the queue only routes on them.
+    # db_default matters for the same reason as on destination_ids: the raw-SQL batch inserts
+    # do not list this column, so without a Postgres-level default they would violate NOT NULL.
+    destination = models.CharField(
+        max_length=32,
+        default=DEFAULT_DESTINATION,
+        db_default=DEFAULT_DESTINATION,
+        help_text="ExternalDataDestination.Type this row is loaded into.",
     )
 
     # Denormalized mirror of the latest sourcebatchstatus row, maintained by the

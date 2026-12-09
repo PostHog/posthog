@@ -12,9 +12,11 @@ from django.test import SimpleTestCase
 
 from parameterized import parameterized
 
-from posthog.models import Team
+from posthog.integrations import IntegrationManager
+from posthog.models import OrganizationMembership, Team
 
 from products.cohorts.backend.models.cohort import Cohort
+from products.messaging.backend.facade.provider_imports import check_domain_setup
 from products.messaging.backend.models.message_category import MessageCategory
 from products.messaging.backend.models.message_preferences import (
     ALL_MESSAGE_PREFERENCE_CATEGORY_ID,
@@ -55,7 +57,7 @@ from products.messaging.backend.tests.people_import_recorder import PeopleImport
 US = "https://api.mailgun.net"
 EU = "https://api.eu.mailgun.net"
 CONTACT_STEPS = ("contacts", "new_people")
-ALL_STEPS = [spec.key for spec in MailgunImportProvider.steps if spec.key not in CONTACT_STEPS]
+ALL_STEPS = [spec.key for spec in MailgunImportProvider.steps if spec.key not in CONTACT_STEPS and not spec.opt_in]
 CONTACT_RUN = ["bounces", "complaints", "unsubscribes", "mailing_lists", *CONTACT_STEPS]
 CLIENT = "products.messaging.backend.services.mailgun_client"
 ACCOUNT_TEMPLATES = "/v4/templates"
@@ -601,6 +603,37 @@ class TestMailgunImport(_MailgunTestCase):
         assert any("sandbox" in note for note in items["sandbox123.mailgun.example.com"]["notes"])
         assert any("EU" in note for note in items["eu.example.com"]["notes"])
         assert run.progress["domains"]["counts"] == {"needs_setup": 4, "sandbox": 1}
+
+    def test_domain_setup_adds_active_domains_and_skips_the_rest(self) -> None:
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save()
+        create_ses_domain = self._patch("products.workflows.backend.facade.api.create_ses_email_domain")
+        IntegrationManager.email.credentials.create(
+            self.team.id,
+            external_id="hello@eu.example.com",
+            config={"email": "hello@eu.example.com", "domain": "eu.example.com", "verified": True},
+            sensitive_config={},
+            created_by_id=self.user.id,
+        )
+        # Its MX record sits on the label PostHog would pick for bounces.
+        next(d for d in self.mailgun.data["us"]["domains"] if d["name"] == "news.example.com")["state"] = "active"
+        next(d for d in self.mailgun.data["us"]["domains"] if d["name"] == "acme.example.com")["is_disabled"] = True
+
+        check = check_domain_setup(self.team.id, str(self.organization.id), "mailgun", FULL_KEY, {"region": "both"})
+        run = self._run(["domains", "domain_setup"])
+
+        assert list(check.fits) == ["mg.example.com", "news.example.com"]
+        assert run.steps == ["domain_setup"]
+        assert run.progress["domain_setup"]["counts"] == {"created": 2, "not_verified": 1, "sandbox": 1, "ready": 1}
+        acme = next(item for item in run.progress["domain_setup"]["items"] if item["label"] == "acme.example.com")
+        assert acme["notes"][0] == "Mailgun has disabled this domain, so it wasn't added."
+        assert sorted(
+            (call.args[0], call.kwargs["mail_from_subdomain"]) for call in create_ses_domain.call_args_list
+        ) == [("mg.example.com", "feedback"), ("news.example.com", "bounce")]
+        assert {
+            sender.config["domain"]: sender.config["verified"]
+            for sender in IntegrationManager.email.credentials.list(self.team.id)
+        } == {"eu.example.com": True, "mg.example.com": False, "news.example.com": False}
 
     def test_names_with_slashes_and_unicode_stay_inside_their_path(self) -> None:
         self.mailgun.data["us"]["account_templates"][""].append(

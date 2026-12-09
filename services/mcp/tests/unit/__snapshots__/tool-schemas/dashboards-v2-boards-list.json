@@ -1,0 +1,31 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "created_by": {
+            "description": "Only boards created by these users: comma-separated user UUIDs.",
+            "maxLength": 4000,
+            "type": "string"
+        },
+        "limit": {
+            "description": "Number of results to return per page.",
+            "maximum": 100,
+            "type": "number"
+        },
+        "offset": {
+            "description": "The initial index from which to return the results.",
+            "type": "number"
+        },
+        "order": {
+            "default": "-last_viewed_at",
+            "description": "How to order the boards. A leading `-` puts the latest first.\n\n* `-last_modified_at` - Last saved, newest first\n* `last_modified_at` - Last saved, oldest first\n* `-last_viewed_at` - Last viewed by me, newest first\n* `last_viewed_at` - Last viewed by me, oldest first\n* `title` - Name, A to Z\n* `-title` - Name, Z to A",
+            "minLength": 1,
+            "type": "string"
+        },
+        "search": {
+            "description": "Only boards whose title contains this text.",
+            "maxLength": 400,
+            "type": "string"
+        }
+    },
+    "type": "object"
+}

@@ -68,6 +68,7 @@ function makeMockScout(overrides: MockScoutOverrides): SignalScoutConfigApi {
         report_actions: [],
         max_report_actions_per_day: 3,
         max_messages_per_day: null,
+        combine_messages: null,
         message_cap: 5,
         message_cap_default: 5,
         message_cap_ceiling: 24,
@@ -280,7 +281,12 @@ function makeMockSuggestion(
 }
 
 export const mockScoutSuggestions: ScoutSuggestionItemApi[] = [
-    makeMockSuggestion({ id: 'suggestion-web-vitals', gap: true, confidence: 'high' }),
+    makeMockSuggestion({
+        id: 'suggestion-web-vitals',
+        goal: 'Checks each day whether the pricing page is getting slower, and tells you which metric moved.',
+        gap: true,
+        confidence: 'high',
+    }),
     makeMockSuggestion({
         id: 'suggestion-signup-drop-off',
         kind: 'custom',

@@ -18,13 +18,14 @@ import type { TimelineExtra } from '../../components/Chat/messageTimeline'
 import { TeamOnlyBadge } from '../../components/Chat/TeamOnlyBadge'
 
 /**
- * When the discussion happened. The root's timestamp is what the reader means by "when this started",
- * but a deleted root leaves only replies, so fall back to the first of those rather than emitting an
- * undefined `at` — `MessageList` sorts on `new Date(at).getTime()`, and one NaN scrambles the whole
- * timeline, not just this entry.
+ * When the discussion joined the ticket. Usually that's the root's timestamp, but a linked Slack thread's
+ * root carries the time the Slack thread started — possibly long before the link — so that one sits where
+ * it was linked, which is where the reader looks for it. A deleted root leaves only replies, so fall back
+ * to the first of those rather than emitting an undefined `at` — `MessageList` sorts on
+ * `new Date(at).getTime()`, and one NaN scrambles the whole timeline, not just this entry.
  */
 function anchorOf(thread: CommentWithRepliesType): string | undefined {
-    return thread.comment?.created_at ?? thread.replies[0]?.created_at
+    return thread.comment?.slack_thread?.linked_at ?? thread.comment?.created_at ?? thread.replies[0]?.created_at
 }
 
 /** How many Slack-only participants to name before summarising the rest. */

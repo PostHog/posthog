@@ -1,3 +1,4 @@
+import { assertEmailBodiesNotStrippedWhereSent } from '~/cdp/services/hogflows/hogflow-manager.service'
 import { IntegrationManagerService } from '~/cdp/services/managers/integration-manager.service'
 import { PostgresIntegrationSource } from '~/cdp/services/managers/postgres-integration-source'
 import { initializePrometheusLabels } from '~/common/api/router'
@@ -11,7 +12,7 @@ import { PersonHogPersonReadRepository } from '~/common/personhog/personhog-pers
 import { ConsistentPersonReader, PersonReadRepository } from '~/common/persons/repositories/person-repository'
 import { InternalCaptureService } from '~/common/services/internal-capture'
 import { InternalFetchService } from '~/common/services/internal-fetch'
-import { QuotaLimiting } from '~/common/services/quota-limiting.service'
+import { QuotaLimiting, createQuotaLimiting } from '~/common/services/quota-limiting.service'
 import { ServerCommands } from '~/common/utils/commands'
 import { PostgresRouter } from '~/common/utils/db/postgres'
 import { createRedisPoolFromConfig } from '~/common/utils/db/redis'
@@ -21,7 +22,6 @@ import { logger } from '~/common/utils/logger'
 import { PubSub } from '~/common/utils/pubsub'
 import { TeamManager } from '~/common/utils/team-manager'
 
-import { startEvaluationScheduler } from './ai-observability/evaluation-scheduler/evaluation-scheduler'
 import { getPluginServerCapabilities } from './capabilities'
 import { CdpApi } from './cdp/cdp-api'
 import { CdpConsumerBaseDeps } from './cdp/consumers/cdp-base.consumer'
@@ -77,6 +77,8 @@ import { PluginServerService, PluginsServerConfig, RedisPool } from './types'
  * PluginServer handles CDP, logs, evaluation scheduler, and local-dev combined modes.
  * Ingestion is handled by IngestionGeneralServer, recordings by IngestionSessionRerunServer — see index.ts.
  */
+export const loadEvaluationScheduler = () => import('./ai-observability/evaluation-scheduler/evaluation-scheduler.js')
+
 export class PluginServer implements NodeServer {
     readonly lifecycle: ServerLifecycle
     private config: PluginsServerConfig
@@ -86,6 +88,7 @@ export class PluginServer implements NodeServer {
     private postgres?: PostgresRouter
     private redisPool?: RedisPool
     private posthogRedisPool?: RedisPool
+    private quotaLimitingCopyPool?: RedisPool
     private pubsub?: PubSub
     private stopGeoIPService?: () => Promise<void>
 
@@ -109,6 +112,7 @@ export class PluginServer implements NodeServer {
         initializePrometheusLabels()
 
         const capabilities = getPluginServerCapabilities(this.config)
+        assertEmailBodiesNotStrippedWhereSent(this.config.CDP_HOGFLOW_LOAD_WITHOUT_EMAIL_BODIES, capabilities)
 
         const needsCdp = !!(
             capabilities.cdpProcessedEvents ||
@@ -192,12 +196,13 @@ export class PluginServer implements NodeServer {
         const serviceLoaders: (() => Promise<PluginServerService>)[] = []
 
         if (capabilities.evaluationScheduler) {
-            serviceLoaders.push(() =>
-                startEvaluationScheduler(this.config, {
+            serviceLoaders.push(async () => {
+                const { startEvaluationScheduler } = await loadEvaluationScheduler()
+                return startEvaluationScheduler(this.config, {
                     postgres: this.postgres!,
                     pubSub: this.pubsub!,
                 })
-            )
+            })
         }
 
         // Create shared job queue backends — each consumer gets the one(s) it needs
@@ -579,7 +584,9 @@ export class PluginServer implements NodeServer {
     private getCleanupResources(): CleanupResources {
         return {
             kafkaProducers: [],
-            redisPools: [this.redisPool, this.posthogRedisPool].filter(Boolean) as RedisPool[],
+            redisPools: [this.redisPool, this.posthogRedisPool, this.quotaLimitingCopyPool].filter(
+                Boolean
+            ) as RedisPool[],
             postgres: this.postgres,
             pubsub: this.pubsub,
             additionalCleanup: async () => {
@@ -610,8 +617,8 @@ export class PluginServer implements NodeServer {
         this.pubsub = new PubSub(this.redisPool)
         await this.pubsub.start()
 
-        // The CDP consumers fail the batch on a retriable lookup error, so an un-absorbed blip
-        // restarts the pod. The hog function and hog flow managers already retry in place.
+        // The CDP consumers hold the batch on a retriable lookup error, so an un-absorbed blip
+        // stalls the batch. The hog function and hog flow managers already retry in place.
         const teamManager = new TeamManager(this.postgres, { loaderRetry: DEFAULT_LOADER_RETRY })
 
         return { teamManager }
@@ -677,7 +684,8 @@ export class PluginServer implements NodeServer {
         })
         logger.info('👍', 'PostHog Redis ready')
 
-        const quotaLimiting = new QuotaLimiting(this.posthogRedisPool, teamManager)
+        const quotaLimiting = createQuotaLimiting(this.config, this.posthogRedisPool, teamManager)
+        this.quotaLimitingCopyPool = quotaLimiting.copy?.pool
 
         return { quotaLimiting }
     }

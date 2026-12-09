@@ -21,7 +21,7 @@
             "type": "string"
         },
         "filters": {
-            "description": "Property-group filters on event properties. They are checked against the first event of each new issue, and once a day against the events of the past day. A rule that filters on `$exception_list` is checked against the first event only. At least one filter is required. Person, cohort, HogQL and other filter types are rejected.",
+            "description": "Property-group filters on event properties, for a `property` rule. They are checked against the first event of each new issue, and once a day against the events of the past day. A rule that filters on `$exception_list` is checked against the first event only. At least one filter is required. Person, cohort, HogQL and other filter types are rejected. Required for a `property` rule. A `decision_model` rule does not take filters.",
             "properties": {
                 "type": {
                     "enum": ["AND", "OR"],
@@ -269,6 +269,12 @@
             "required": ["type", "values"],
             "type": "object"
         },
+        "kind": {
+            "default": "property",
+            "description": "How the rule decides which issues get the tag. A `property` rule tags issues whose event properties match `filters`. A `decision_model` rule asks the decision model, an AI model that answers yes/no questions about an error. It reads the first exception of each new issue, and the issue gets the tag when its answer to `question` is yes. Existing issues are not checked. A rule keeps the kind it was created with. Defaults to `property`.\n\n* `property` - Properties match\n* `decision_model` - Decision model says yes",
+            "enum": ["property", "decision_model"],
+            "type": "string"
+        },
         "label": {
             "description": "Display name of the tag the rule applies to matching issues.",
             "maxLength": 128,
@@ -280,8 +286,13 @@
             "maximum": 2147483647,
             "minimum": -2147483648,
             "type": "number"
+        },
+        "question": {
+            "description": "The yes/no question of a `decision_model` rule. Required for that kind. A `property` rule does not take a question. Ask what caused the error, for example \"Did this error happen because a network request failed or timed out?\". The decision model is rarely confident about how an error affects a person, so those questions tag few issues. The decision model reads the error type and message, the stack trace, the error level, the page URL without query parameters, the SDK, and whether the error was handled. It does not read custom properties or the person. To tag by those, use a `property` rule. When the decision model is not confident that the answer is yes, the issue gets no tag.",
+            "maxLength": 500,
+            "type": "string"
         }
     },
-    "required": ["label", "filters"],
+    "required": ["label"],
     "type": "object"
 }

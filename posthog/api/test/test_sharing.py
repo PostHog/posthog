@@ -18,6 +18,7 @@ from rest_framework import status
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.test import APIClient
 
+from posthog.api.query_access_check import QUERY_GATE_METRIC
 from posthog.api.sharing import (
     SHARING_RESOURCE_ACCESS_CHECKS,
     _assert_every_shareable_resource_is_gated,
@@ -25,13 +26,18 @@ from posthog.api.sharing import (
     check_can_access_sharing_configuration,
     shared_url_as_png,
 )
-from posthog.api.sharing_publish_gate import check_can_add_insight_to_dashboard, dashboard_filter_leaves
+from posthog.api.sharing_publish_gate import (
+    check_can_add_insight_to_dashboard,
+    dashboard_filter_leaves,
+    denied_resources_in_notebook_edit,
+)
 from posthog.auth import SharingPasswordProtectedAuthentication
 from posthog.constants import AvailableFeature
 from posthog.jwt import PosthogJwtAudience, decode_jwt
 from posthog.models import ActivityLog, OrganizationMembership, Team
 from posthog.models.data_color_theme import DataColorTheme
 from posthog.models.organization_ip_restrictions import OrganizationIPRestrictions
+from posthog.models.scoping import team_scope
 from posthog.models.share_password import SharePassword
 from posthog.models.sharing_configuration import SharingConfiguration
 from posthog.models.user import User
@@ -2213,8 +2219,8 @@ class TestSharingResourceEditChecks(APIBaseTest):
     def test_gate_fails_closed_for_a_resource_with_no_edit_check(self, _mock_user_access_control):
         sharing = Mock(spec=SharingConfiguration)
         for field_name in SharingConfiguration.shareable_resource_fields():
-            setattr(sharing, field_name, None)
-        sharing.interviewee_context = Mock()
+            setattr(sharing, f"{field_name}_id", None)
+        sharing.interviewee_context_id = 1
         sharing.team = self.team
 
         request = Mock(method="PATCH", data={})
@@ -2432,6 +2438,9 @@ class TestSharingPublishGate(APIBaseTest):
         elif kind == "dashboard":
             dashboard = Dashboard.objects.create(team=self.team, created_by=self.user)
             DashboardTile.objects.create(dashboard=dashboard, insight=self.insight)
+            # Two text tiles: each has no insight id, and the share check sorts the dashboard's insight ids.
+            for body in ("one", "two"):
+                DashboardTile.objects.create(dashboard=dashboard, text=Text.objects.create(team=self.team, body=body))
             url = f"/api/projects/{self.team.id}/dashboards/{dashboard.id}/sharing"
         else:
             notebook = Notebook.objects.create(
@@ -2470,9 +2479,9 @@ class TestSharingPublishGate(APIBaseTest):
     @patch("posthog.api.sharing.export_asset_for_opengraph")
     @patch("posthog.models.sharing_configuration.SharingConfiguration.lock_resource")
     @patch("posthog.api.sharing.denied_resources_in_share")
-    def test_publish_validation_runs_before_resource_lock(self, check: Mock, lock: Mock, _export: Mock) -> None:
+    def test_publish_validation_runs_under_resource_lock(self, check: Mock, lock: Mock, _export: Mock) -> None:
         def validate(*args: Any) -> list[str]:
-            lock.assert_not_called()
+            lock.assert_called_once()
             return []
 
         check.side_effect = validate
@@ -2480,28 +2489,57 @@ class TestSharingPublishGate(APIBaseTest):
 
         assert response.status_code == status.HTTP_200_OK, response.content
         check.assert_called_once()
-        lock.assert_called_once()
-
-    @patch("posthog.api.sharing.denied_resources_in_share")
-    def test_enable_checks_current_state_after_concurrent_disable(self, check: Mock) -> None:
-        configuration = SharingConfiguration.objects.create(team=self.team, insight=self.insight, enabled=True)
-
-        def validate(*args: Any) -> list[str]:
-            SharingConfiguration.objects.filter(team=self.team, pk=configuration.pk).update(enabled=False)
-            return ["governed_view"]
-
-        check.side_effect = validate
-        response = self._enable_sharing("insight")
-
-        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
-        configuration.refresh_from_db()
-        assert not configuration.enabled
 
     def test_publisher_with_access_can_enable_sharing(self):
         response = self._enable_sharing("dashboard")
 
         assert response.status_code == status.HTTP_200_OK, response.content
         assert response.json()["enabled"] is True
+
+    @parameterized.expand(
+        [
+            ("hogql", lambda q: {"kind": "HogQLQuery", "query": q}),
+            ("visualization_without_source_kind", lambda q: {"kind": "DataVisualizationNode", "source": {"query": q}}),
+            (
+                "malformed_filter_the_dashboard_overrides",
+                lambda q: {
+                    "kind": "HogQLQuery",
+                    "query": q,
+                    "filters": {
+                        "properties": [
+                            {"type": "event", "key": "plan", "operator": "exact", "value": 2, "unknown_field": 1}
+                        ]
+                    },
+                },
+            ),
+        ]
+    )
+    def test_dashboard_filter_bound_into_a_denied_subquery_is_refused(self, _name, make_query):
+        # With no filter set the placeholder compiles to `true`, so only the query as the dashboard
+        # renders it reads the denied view.
+        self._deny_warehouse()
+        dashboard = Dashboard.objects.create(team=self.team, created_by=self.user)
+        DashboardTile.objects.create(
+            dashboard=dashboard,
+            insight=Insight.objects.create(
+                team=self.team,
+                created_by=self.user,
+                query=make_query(
+                    "SELECT count() FROM events WHERE {filters((SELECT count() FROM governed_view) AS 'plan')}"
+                ),
+            ),
+        )
+        SharingConfiguration.objects.create(team=self.team, dashboard=dashboard, enabled=True)
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/dashboards/{dashboard.id}",
+            {"filters": {"properties": [{"type": "event", "key": "plan", "operator": "exact", "value": 1}]}},
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
+        assert "governed_view" in str(response.json())
+        dashboard.refresh_from_db()
+        assert dashboard.filters == {}
 
     @parameterized.expand(
         [
@@ -2575,6 +2613,34 @@ class TestSharingPublishGate(APIBaseTest):
             assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
             assert denied_table in str(response.json())
             assert not SharingConfiguration.objects.filter(team=self.team, enabled=True).exists()
+
+    @parameterized.expand(
+        [
+            ("source_kind_set", {"kind": "HogQLQuery"}, "validated"),
+            ("source_kind_omitted", {}, "validated"),
+            ("upgrade_fails", {"kind": "HogQLQuery", "values": {"x": {"kind": []}}}, "raw_fallback"),
+        ]
+    )
+    def test_data_visualization_source_is_gated_as_execution_resolves_it(
+        self, _name: str, source_fields: dict, lookup: str
+    ):
+        AccessControl.objects.create(team=self.team, resource="logs", access_level="none")
+        self.insight.query = {
+            "kind": "DataVisualizationNode",
+            "source": {**source_fields, "query": "SELECT body FROM logs"},
+        }
+        self.insight.save()
+        metrics_client = MagicMock()
+
+        with patch("posthog.api.query_access_check.posthoganalytics.default_client", metrics_client):
+            response = self._enable_sharing("insight")
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
+        assert "logs" in str(response.json())
+        assert not SharingConfiguration.objects.filter(team=self.team, enabled=True).exists()
+        metrics_client.metrics.count.assert_any_call(
+            QUERY_GATE_METRIC, 1, attributes={"lookup": lookup, "outcome": "denied"}
+        )
 
     @parameterized.expand([("denied",), ("allowed",)])
     def test_runner_level_resource_access_gates_publishing(self, case: str):
@@ -2822,6 +2888,154 @@ class TestSaveTimeAccessBlock(APIBaseTest):
             "source": {"kind": "HogQLQuery", "query": "SELECT 1 AS one"},
         }
 
+    def test_query_update_blocked_when_the_child_environment_sharing_it_denies_the_view(self):
+        # A public link runs in the environment it was shared from, whose warehouse rules differ from the root's.
+        child = Team.objects.create(organization=self.organization, project=self.team.project, parent_team=self.team)
+        DataWarehouseSavedQuery.objects.create(
+            team=child,
+            name="child_view",
+            query={"kind": "HogQLQuery", "query": "SELECT 1 AS id"},
+            columns={"id": "String"},
+        )
+        AccessControl.objects.create(team=child, resource="warehouse_objects", access_level="none")
+        SharingConfiguration.objects.create(team=child, insight=self.insight, enabled=True)
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/insights/{self.insight.id}/",
+            {
+                "query": {
+                    "kind": "DataTableNode",
+                    "source": {"kind": "HogQLQuery", "query": "SELECT id FROM child_view"},
+                }
+            },
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
+        assert "child_view" in str(response.json())
+
+    def test_query_update_blocked_when_it_makes_a_shared_dashboard_filter_read_the_denied_view(self):
+        self._deny_editor()
+        # Saved while no tile defined `shown`, so the filter could not reach the view on its own.
+        dashboard = Dashboard.objects.create(
+            team=self.team,
+            created_by=self.user,
+            filters={
+                "properties": [
+                    {"type": "hogql", "key": "shown != '' AND distinct_id IN (SELECT id FROM governed_view)"}
+                ]
+            },
+        )
+        DashboardTile.objects.create(dashboard=dashboard, insight=self.insight)
+        SharingConfiguration.objects.create(team=self.team, dashboard=dashboard, enabled=True)
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/insights/{self.insight.id}/",
+            {
+                "query": {
+                    "kind": "DataTableNode",
+                    "source": {"kind": "HogQLQuery", "query": "SELECT event AS shown FROM events WHERE {filters}"},
+                }
+            },
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
+        assert "governed_view" in str(response.json())
+
+    def test_query_update_blocked_when_a_stale_variable_id_hides_the_denied_view(self):
+        # Rendering maps the unknown variable id to the team's variable by code name, then reads the view.
+        from products.product_analytics.backend.facade.models import InsightVariable
+
+        self._deny_editor()
+        InsightVariable.objects.create(team=self.team, name="Foo", code_name="foo", type="String", default_value="x")
+        SharingConfiguration.objects.create(team=self.team, insight=self.insight, enabled=True)
+        stale_id = "00000000-0000-0000-0000-000000000001"
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/insights/{self.insight.id}/",
+            {
+                "query": {
+                    "kind": "DataVisualizationNode",
+                    "source": {
+                        "kind": "HogQLQuery",
+                        "query": "SELECT id FROM governed_view WHERE {variables.foo} IS NOT NULL",
+                        "variables": {stale_id: {"variableId": stale_id, "code_name": "foo"}},
+                    },
+                }
+            },
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
+        assert "governed_view" in str(response.json())
+
+    def test_duplicated_tile_keeps_the_stored_query_not_the_request_filter_override(self):
+        self._deny_editor()
+        self.insight.query = {
+            "kind": "DataTableNode",
+            "source": {"kind": "HogQLQuery", "query": "SELECT event FROM events WHERE {filters}"},
+        }
+        self.insight.save()
+        dashboard = Dashboard.objects.create(team=self.team, created_by=self.user)
+        tile = DashboardTile.objects.create(dashboard=dashboard, insight=self.insight)
+        SharingConfiguration.objects.create(team=self.team, dashboard=dashboard, enabled=True)
+        override = json.dumps({"properties": [{"type": "hogql", "key": "(SELECT count() FROM governed_view) > 0"}]})
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/dashboards/{dashboard.id}/?filters_override={override}",
+            {"duplicate_tiles": [{"id": tile.id}]},
+        )
+
+        assert response.status_code == status.HTTP_200_OK, response.content
+        copy = Insight.objects.exclude(id=self.insight.id).get(dashboard_tiles__dashboard=dashboard)
+        assert "governed_view" not in json.dumps(copy.query)
+
+    def test_tile_restore_blocked_when_the_editor_cannot_view_the_insight(self):
+        other = User.objects.create_and_join(self.organization, "other@example.com", "password")
+        hidden = Insight.objects.create(team=self.team, created_by=other, query=self.insight.query)
+        AccessControl.objects.create(
+            team=self.team, resource="insight", resource_id=str(hidden.id), access_level="none"
+        )
+        dashboard = Dashboard.objects.create(team=self.team, created_by=self.user)
+        tile = DashboardTile.objects.create(dashboard=dashboard, insight=hidden, deleted=True)
+        SharingConfiguration.objects.create(team=self.team, dashboard=dashboard, enabled=True)
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/dashboards/{dashboard.id}/",
+            {"tiles": [{"id": tile.id, "deleted": False}]},
+        )
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN, response.content
+        tile.refresh_from_db()
+        assert tile.deleted
+
+    def test_notebook_edit_blocked_when_the_child_environment_sharing_it_denies_the_view(self):
+        child = Team.objects.create(organization=self.organization, project=self.team.project, parent_team=self.team)
+        DataWarehouseSavedQuery.objects.create(
+            team=child,
+            name="child_view",
+            query={"kind": "HogQLQuery", "query": "SELECT 1 AS id"},
+            columns={"id": "String"},
+        )
+        AccessControl.objects.create(team=child, resource="warehouse_objects", access_level="none")
+        notebook = Notebook.objects.create(team=self.team, created_by=self.user, content={"type": "doc", "content": []})
+        SharingConfiguration.objects.create(team=child, notebook=notebook, enabled=True)
+        content = {
+            "type": "doc",
+            "content": [
+                {
+                    "type": "ph-query",
+                    "attrs": {
+                        "nodeId": "e1",
+                        "query": {
+                            "kind": "DataTableNode",
+                            "source": {"kind": "HogQLQuery", "query": "SELECT id FROM child_view"},
+                        },
+                    },
+                }
+            ],
+        }
+
+        assert denied_resources_in_notebook_edit(self.user, notebook, content) == ["child_view"]
+
     @parameterized.expand(
         [
             ("no_share", {}),
@@ -2871,13 +3085,21 @@ class TestSaveTimeAccessBlock(APIBaseTest):
         assert dashboard.deleted is True
         assert not DashboardTile.objects.filter(dashboard=dashboard, insight=self.insight).exists()
 
-    @parameterized.expand([("stored_query",), ("query_in_same_patch",), ("dashboard_add_insight",)])
+    @parameterized.expand(
+        [("stored_query",), ("query_in_same_patch",), ("dashboard_add_insight",), ("dashboard_filter_in_query",)]
+    )
     def test_adding_insight_to_shared_dashboard_blocked(self, coverage: str):
         self._deny_editor()
         dashboard = Dashboard.objects.create(team=self.team, created_by=self.user)
         SharingConfiguration.objects.create(team=self.team, dashboard=dashboard, enabled=True)
         payload: dict = {"dashboards": [dashboard.id]}
-        if coverage == "query_in_same_patch":
+        if coverage == "dashboard_filter_in_query":
+            # The insight reads no restricted table, but the dashboard filter it renders with does.
+            dashboard.filters = {"properties": [{"type": "hogql", "key": "(SELECT count() FROM governed_view) > 0"}]}
+            dashboard.save()
+            self.insight.query = {"kind": "HogQLQuery", "query": "SELECT count() FROM events WHERE {filters}"}
+            self.insight.save()
+        elif coverage == "query_in_same_patch":
             # The insight isn't shared yet, so only the dashboard gate runs. It must see the
             # incoming query, not the stored one that is about to be overwritten.
             payload["query"] = self._DENIED_QUERY
@@ -2885,7 +3107,7 @@ class TestSaveTimeAccessBlock(APIBaseTest):
             self.insight.query = self._DENIED_QUERY
             self.insight.save()
 
-        if coverage == "dashboard_add_insight":
+        if coverage in ("dashboard_add_insight", "dashboard_filter_in_query"):
             response = self.client.post(
                 f"/api/projects/{self.team.id}/dashboards/{dashboard.id}/add_insight/", {"insight_id": self.insight.id}
             )
@@ -2963,6 +3185,44 @@ class TestSaveTimeAccessBlock(APIBaseTest):
         )
 
         assert response.status_code == status.HTTP_200_OK, response.content
+
+    @patch(WAREHOUSE_ACCESS_CONTROL_FLAG, return_value=True)
+    def test_bulk_restoring_insight_on_shared_dashboard_checks_its_tile_overrides(self, _flag: Mock) -> None:
+        denied_filter = deny_warehouse_table_to_member(self.organization, self.team, self.user)
+        dashboard = Dashboard.objects.create(team=self.team, created_by=self.user)
+        tile = DashboardTile.objects.create(
+            dashboard=dashboard,
+            insight=self.insight,
+            deleted=True,
+            filters_overrides={"properties": {"type": "AND", "values": [{"values": [denied_filter]}]}},
+        )
+        Insight.objects.filter(pk=self.insight.pk).update(deleted=True)
+        SharingConfiguration.objects.create(team=self.team, dashboard=dashboard, enabled=True)
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/insights/bulk_restore/", {"ids": [self.insight.id]}, format="json"
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
+        assert DashboardTile.objects_including_soft_deleted.get(pk=tile.pk).deleted
+        assert Insight.objects_including_soft_deleted.get(pk=self.insight.pk).deleted
+
+    @patch(WAREHOUSE_ACCESS_CONTROL_FLAG, return_value=True)
+    def test_readding_insight_to_shared_dashboard_checks_the_hidden_tile_overrides(self, _flag: Mock) -> None:
+        denied_filter = deny_warehouse_table_to_member(self.organization, self.team, self.user)
+        dashboard = Dashboard.objects.create(team=self.team, created_by=self.user)
+        DashboardTile.objects.create(
+            dashboard=dashboard, insight=self.insight, deleted=True, filters_overrides={"properties": [denied_filter]}
+        )
+        SharingConfiguration.objects.create(team=self.team, dashboard=dashboard, enabled=True)
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/insights/{self.insight.id}/", {"dashboards": [dashboard.id]}
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
+        assert "denied_warehouse_table" in str(response.json())
+        assert not DashboardTile.objects.filter(dashboard=dashboard, insight=self.insight).exists()
 
     def _shared_notebook(self, content: dict) -> Notebook:
         notebook = Notebook.objects.create(team=self.team, created_by=self.user, content=content, version=1)
@@ -3187,3 +3447,85 @@ class TestSaveTimeAccessBlock(APIBaseTest):
             assert not tile.filters_overrides
         else:
             assert dashboard.filters == sent_filters
+
+    @patch(WAREHOUSE_ACCESS_CONTROL_FLAG, return_value=True)
+    def test_restoring_a_tile_on_shared_dashboard_checks_its_stored_overrides(self, _flag: Mock) -> None:
+        denied_filter = deny_warehouse_table_to_member(self.organization, self.team, self.user)
+        dashboard = Dashboard.objects.create(team=self.team, created_by=self.user)
+        insight = Insight.objects.create(
+            team=self.team, created_by=self.user, query={"kind": "HogQLQuery", "query": "SELECT 1"}
+        )
+        tile = DashboardTile.objects.create(
+            dashboard=dashboard, insight=insight, deleted=True, filters_overrides={"properties": [denied_filter]}
+        )
+        SharingConfiguration.objects.create(team=self.team, dashboard=dashboard, enabled=True)
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/dashboards/{dashboard.id}",
+            {"tiles": [{"id": tile.id, "deleted": False}]},
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
+        assert DashboardTile.objects_including_soft_deleted.get(pk=tile.pk).deleted
+
+    @patch(WAREHOUSE_ACCESS_CONTROL_FLAG, return_value=True)
+    def test_restoring_shared_dashboard_checks_hidden_tile_overrides(self, _flag: Mock) -> None:
+        denied_filter = deny_warehouse_table_to_member(self.organization, self.team, self.user)
+        dashboard = Dashboard.objects.create(team=self.team, created_by=self.user, deleted=True)
+        insight = Insight.objects.create(
+            team=self.team, created_by=self.user, query={"kind": "HogQLQuery", "query": "SELECT 1"}
+        )
+        DashboardTile.objects.create(
+            dashboard=dashboard, insight=insight, deleted=True, filters_overrides={"properties": [denied_filter]}
+        )
+        SharingConfiguration.objects.create(team=self.team, dashboard=dashboard, enabled=True)
+
+        response = self.client.patch(f"/api/projects/{self.team.id}/dashboards/{dashboard.id}", {"deleted": False})
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
+        dashboard.refresh_from_db()
+        assert dashboard.deleted
+
+    @parameterized.expand([("shared", "widget"), ("subscription", "widget"), ("shared", "text")])
+    @patch(WAREHOUSE_ACCESS_CONTROL_FLAG, return_value=True)
+    def test_rejected_tile_duplicate_rolls_back_dashboard_update(
+        self, exposure: str, denied_kind: str, _flag: Mock
+    ) -> None:
+        with team_scope(self.team.id):
+            denied_filter = deny_warehouse_table_to_member(self.organization, self.team, self.user)
+            dashboard = Dashboard.objects.create(team=self.team, created_by=self.user, name="Original")
+            widgets = [
+                DashboardWidget.objects.create(team=self.team, widget_type="error_tracking_list", config={})
+                for _ in range(2)
+            ]
+            first_tile = DashboardTile.objects.create(dashboard=dashboard, widget=widgets[0])
+            denied_content = (
+                {"widget": widgets[1]}
+                if denied_kind == "widget"
+                else {"text": Text.objects.create(team=self.team, body="note")}
+            )
+            denied_tile = DashboardTile.objects.create(
+                dashboard=dashboard, filters_overrides={"properties": [denied_filter]}, **denied_content
+            )
+            if exposure == "shared":
+                SharingConfiguration.objects.create(team=self.team, dashboard=dashboard, enabled=True)
+            else:
+                create_subscription(team_id=self.team.id, dashboard_id=dashboard.id)
+
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/dashboards/{dashboard.id}",
+                {
+                    "name": "Renamed",
+                    "tiles": [{"id": first_tile.id, "color": "blue"}],
+                    "duplicate_tiles": [{"id": first_tile.id}, {"id": denied_tile.id}],
+                },
+            )
+
+            assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
+            assert "denied_warehouse_table" in str(response.json())
+            dashboard.refresh_from_db()
+            first_tile.refresh_from_db()
+            assert dashboard.name == "Original"
+            assert first_tile.color is None
+            assert DashboardTile.objects.filter(dashboard=dashboard).count() == 2
+            assert DashboardWidget.objects.filter(team=self.team).count() == 2

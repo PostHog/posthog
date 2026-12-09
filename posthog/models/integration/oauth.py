@@ -24,7 +24,7 @@ from posthog.credentials_service.callers import CredentialsCaller
 from posthog.credentials_service.instance_settings import get_many_or_instance_settings
 from posthog.credentials_service.settings_fallback import get_many_or_settings
 from posthog.dataclasses import frozen
-from posthog.egress.slack.observability import record_slack_api_response
+from posthog.egress.slack.transport import slack_request
 from posthog.integrations.contracts import IntegrationPatch, IntegrationRecord
 from posthog.integrations.secret_reads import UndecryptedIntegrationSecretError
 from posthog.models.user import User
@@ -725,6 +725,7 @@ class OauthIntegration:
         if kind == "slack":
             return OauthConfig(
                 authorize_url="https://slack.com/oauth/v2/authorize",
+                # nosemgrep: vendor-api-hosts-go-through-egress -- a config value that sends nothing; the code exchange and the token refresh both go through slack_request
                 token_url="https://slack.com/api/oauth.v2.access",
                 scope=posthog_slack_scope(),
                 id_path="team.id",
@@ -786,7 +787,8 @@ class OauthIntegration:
                         "crm.objects.products.read crm.objects.invoices.read crm.objects.orders.read "
                         "crm.objects.subscriptions.read crm.objects.commercepayments.read "
                         "crm.objects.forecasts.read conversations.read crm.objects.users.read "
-                        "settings.users.teams.read marketing.campaigns.read"
+                        "settings.users.teams.read marketing.campaigns.read crm.objects.goals.read "
+                        "crm.objects.marketing_events.read account-info.security.read cms.blogs.blog_posts.read"
                     )
                 },
                 id_path="hub_id",
@@ -1252,32 +1254,34 @@ class OauthIntegration:
                 timeout=10,
             )
         else:
-            redirect_uri = OauthIntegration.redirect_uri(kind)
-            res = requests.post(
-                oauth_config.token_url,
-                data={
-                    "client_id": client.client_id,
-                    "client_secret": client.client_secret,
-                    "code": params["code"],
-                    "redirect_uri": redirect_uri,
-                    "grant_type": "authorization_code",
-                    **({"code_verifier": code_verifier} if code_verifier else {}),
-                },
-                timeout=10,
-                # allow_redirects=False so a misconfigured/compromised token endpoint can't 30x us
-                # into resending client_secret + authorization code to another origin.
-                allow_redirects=False,
-            )
-
-        if kind == "slack":
-            record_slack_api_response(
-                res,
-                source="oauth",
-                workspace_id=None,
-                app_id="posthog",
-                method="POST",
-                endpoint="oauth.v2.access",
-            )
+            token_request_data = {
+                "client_id": client.client_id,
+                "client_secret": client.client_secret,
+                "code": params["code"],
+                "redirect_uri": OauthIntegration.redirect_uri(kind),
+                "grant_type": "authorization_code",
+                **({"code_verifier": code_verifier} if code_verifier else {}),
+            }
+            # Neither call follows a redirect (slack_request refuses them itself), so a misconfigured or
+            # compromised token endpoint can't 30x us into resending client_secret + authorization code
+            # to another origin.
+            if kind == "slack":
+                res = slack_request(
+                    "POST",
+                    "/oauth.v2.access",
+                    source="oauth",
+                    endpoint="oauth.v2.access",
+                    app_id="posthog",
+                    data=token_request_data,
+                    timeout=10,
+                )
+            else:
+                res = requests.post(
+                    oauth_config.token_url,
+                    data=token_request_data,
+                    timeout=10,
+                    allow_redirects=False,
+                )
 
         try:
             config: dict = res.json()
@@ -1776,6 +1780,22 @@ class OauthIntegration:
             if res.status_code == 200:
                 return res
             return requests.post(APPLE_ADS_REFRESH_TOKEN_FALLBACK_URL, data=body, timeout=10, allow_redirects=False)
+        elif kind == "slack":
+            # Same endpoint as the code exchange, so the Slack app secret goes through the Slack egress domain.
+            return slack_request(
+                "POST",
+                "/oauth.v2.access",
+                source="oauth_refresh",
+                endpoint="oauth.v2.access",
+                app_id="posthog",
+                data={
+                    "client_id": client.client_id,
+                    "client_secret": client.client_secret,
+                    "refresh_token": refresh_token,
+                    "grant_type": "refresh_token",
+                },
+                timeout=10,
+            )
         else:
             token_url = oauth_config.token_url
             # Salesforce sandbox integrations are stored under the production kind (the sandbox

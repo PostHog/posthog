@@ -337,4 +337,5 @@ async def emit_issue_lifecycle_signal(
         weight=1.0,
         extra={"fingerprint": inputs.fingerprint},
         idempotency_key=inputs.notification_id,
+        observed_at=_normalize_timestamp(exception_timestamp),
     )

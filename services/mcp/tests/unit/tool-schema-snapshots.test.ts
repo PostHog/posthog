@@ -94,6 +94,7 @@ async function loadSnapshotTools(): Promise<Tool<ZodObjectAny>[]> {
     // agent-feedback is always_available and no longer flag-gated, so it appears regardless.
     const featureFlags = {
         'notebook-app-builder': true,
+        'dashboard-v2-users': true,
         'self-driving-usage-display': true,
         'today-rail-nav': true,
         'error-tracking-issue-tags': true,
@@ -117,7 +118,6 @@ async function loadSnapshotTools(): Promise<Tool<ZodObjectAny>[]> {
         'scouts-tool-access': true,
         'subscription-source-summaries': true,
         'marketing-analytics-conversion-setup-ai': true,
-        'marketing-analytics-recommendations': true,
         'insight-data-checks': true,
         'activity-summary': true,
         'warehouse-migration-import': true,
@@ -135,6 +135,7 @@ async function loadSnapshotTools(): Promise<Tool<ZodObjectAny>[]> {
         'discussions-slack-sync': true,
         'ui-customization': true,
         'platform-alerts-source-warehouse': true,
+        'platform-alerts-source-error-tracking': true,
         'logs-agent-tools': true,
         'signals-source-filters': true,
         'release-objects': true,

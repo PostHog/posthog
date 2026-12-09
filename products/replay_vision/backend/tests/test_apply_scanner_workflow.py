@@ -29,7 +29,9 @@ from products.replay_vision.backend.temporal.activities.bump_stuck_counter impor
     bump_stuck_counter_activity,
     legacy_bump_stuck_counter_activity,
 )
-from products.replay_vision.backend.temporal.activities.call_scanner_provider import call_scanner_provider_activity
+from products.replay_vision.backend.temporal.activities.call_scanner_provider.provider_activity import (
+    call_scanner_provider_activity,
+)
 from products.replay_vision.backend.temporal.activities.cleanup_gemini_file import cleanup_gemini_file_activity
 from products.replay_vision.backend.temporal.activities.create_observation import create_observation_activity
 from products.replay_vision.backend.temporal.activities.observation_state import (
@@ -67,6 +69,8 @@ from products.replay_vision.backend.temporal.workflow import (
     _root_cause_message,
 )
 from products.session_replay.backend.facade.contracts import BumpStuckCounterInput
+
+_ATTEMPT = dt.datetime(2026, 1, 1, tzinfo=dt.UTC)
 
 
 def _build_inputs(**overrides: Any) -> ApplyScannerInputs:
@@ -139,7 +143,7 @@ async def _run_workflow(
         patch("temporalio.workflow.execute_child_workflow", side_effect=mocks.execute_child_workflow),
         # `wf.logger` requires a real workflow event loop, which this direct-call harness skips.
         patch("temporalio.workflow.logger"),
-        patch("temporalio.workflow.now", return_value=dt.datetime(2026, 1, 1, tzinfo=dt.UTC)),
+        patch("temporalio.workflow.now", return_value=_ATTEMPT),
         # Outside a workflow `wf.patched` raises; False replays a history recorded before the patch.
         patch("temporalio.workflow.patched", return_value=patched),
     ):
@@ -155,7 +159,7 @@ async def test_folded_apply_scanner_workflow_runs_two_activities_around_the_mode
     mocks = _WorkflowMocks(
         activity_results={
             create_observation_activity: CreateObservationOutput(
-                observation_id=new_observation_id, was_created=True, scanner_type=ScannerType.MONITOR
+                observation_id=new_observation_id, attempt_created_at=_ATTEMPT, scanner_type=ScannerType.MONITOR
             ),
             prepare_observation_activity: PrepareObservationOutput(asset=EnsureSessionAssetOutput(asset_id=42)),
             upload_video_to_gemini_activity: UploadedVideo(
@@ -199,7 +203,7 @@ async def test_apply_scanner_workflow_marks_failed_when_fetch_raises() -> None:
     mocks = _WorkflowMocks(
         activity_results={
             create_observation_activity: CreateObservationOutput(
-                observation_id=new_observation_id, was_created=True, scanner_type=ScannerType.MONITOR
+                observation_id=new_observation_id, attempt_created_at=_ATTEMPT, scanner_type=ScannerType.MONITOR
             ),
         },
         activity_errors={prepare_observation_activity: fetch_error},
@@ -236,7 +240,7 @@ async def test_apply_scanner_workflow_attributes_an_experiment_scan_end_to_end(e
     mocks = _WorkflowMocks(
         activity_results={
             create_observation_activity: CreateObservationOutput(
-                observation_id=uuid.uuid4(), was_created=True, scanner_type=ScannerType.EXPERIMENT
+                observation_id=uuid.uuid4(), attempt_created_at=_ATTEMPT, scanner_type=ScannerType.EXPERIMENT
             ),
             prepare_observation_activity: PrepareObservationOutput(
                 asset=EnsureSessionAssetOutput(asset_id=42),
@@ -312,7 +316,7 @@ async def test_apply_scanner_workflow_splits_rasterizer_failures_by_cause(
     mocks = _WorkflowMocks(
         activity_results={
             create_observation_activity: CreateObservationOutput(
-                observation_id=new_observation_id, was_created=True, scanner_type=ScannerType.MONITOR
+                observation_id=new_observation_id, attempt_created_at=_ATTEMPT, scanner_type=ScannerType.MONITOR
             ),
             prepare_observation_activity: PrepareObservationOutput(asset=EnsureSessionAssetOutput(asset_id=42)),
         },
@@ -347,7 +351,7 @@ async def test_apply_scanner_workflow_bumps_the_stuck_counter_when_a_render_time
     mocks = _WorkflowMocks(
         activity_results={
             create_observation_activity: CreateObservationOutput(
-                observation_id=uuid.uuid4(), was_created=True, scanner_type=ScannerType.MONITOR
+                observation_id=uuid.uuid4(), attempt_created_at=_ATTEMPT, scanner_type=ScannerType.MONITOR
             ),
             prepare_observation_activity: PrepareObservationOutput(asset=EnsureSessionAssetOutput(asset_id=42)),
         },
@@ -397,7 +401,7 @@ async def test_apply_scanner_workflow_classifies_rasterizer_dependency_failure_b
     mocks = _WorkflowMocks(
         activity_results={
             create_observation_activity: CreateObservationOutput(
-                observation_id=new_observation_id, was_created=True, scanner_type=ScannerType.MONITOR
+                observation_id=new_observation_id, attempt_created_at=_ATTEMPT, scanner_type=ScannerType.MONITOR
             ),
             prepare_observation_activity: PrepareObservationOutput(asset=EnsureSessionAssetOutput(asset_id=42)),
         },
@@ -432,7 +436,7 @@ async def test_apply_scanner_workflow_cleans_up_gemini_file_when_call_provider_f
     mocks = _WorkflowMocks(
         activity_results={
             create_observation_activity: CreateObservationOutput(
-                observation_id=new_observation_id, was_created=True, scanner_type=ScannerType.MONITOR
+                observation_id=new_observation_id, attempt_created_at=_ATTEMPT, scanner_type=ScannerType.MONITOR
             ),
             prepare_observation_activity: PrepareObservationOutput(asset=EnsureSessionAssetOutput(asset_id=42)),
             upload_video_to_gemini_activity: UploadedVideo(
@@ -455,11 +459,11 @@ async def test_apply_scanner_workflow_cleans_up_gemini_file_when_call_provider_f
 
 
 @pytest.mark.asyncio
-async def test_apply_scanner_workflow_exits_when_create_returns_was_created_false() -> None:
+async def test_apply_scanner_workflow_exits_when_create_returns_no_attempt() -> None:
     mocks = _WorkflowMocks(
         activity_results={
             create_observation_activity: CreateObservationOutput(
-                observation_id=uuid.uuid4(), was_created=False, scanner_type=ScannerType.MONITOR
+                observation_id=uuid.uuid4(), scanner_type=ScannerType.MONITOR
             ),
         },
     )
@@ -536,7 +540,7 @@ async def test_apply_scanner_workflow_propagates_workflow_id_to_create() -> None
     mocks = _WorkflowMocks(
         activity_results={
             create_observation_activity: CreateObservationOutput(
-                observation_id=uuid.uuid4(), was_created=False, scanner_type=ScannerType.MONITOR
+                observation_id=uuid.uuid4(), scanner_type=ScannerType.MONITOR
             ),
         },
     )

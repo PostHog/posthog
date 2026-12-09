@@ -1,4 +1,5 @@
 from dataclasses import field
+from typing import Literal
 
 from products.warehouse_sources.sources.sdk import IncrementalField, IncrementalFieldType, frozen
 
@@ -18,14 +19,28 @@ from products.warehouse_sources.sources.sdk import IncrementalField, Incremental
 # daily aggregation buckets instead of one keyed collection. Because that window is a documented
 # server-side filter, it is the only table here that can sync incrementally.
 #
+# Two more tables break the account-scoped pattern: `accounts` lists every account the key can read
+# from the top-level /v1/accounts collection, and `responses` lists stored Responses API records
+# from the inference API, which pages OpenAI-style (`after` = the previous page's `last_id`, until
+# `has_more` is false) instead of with an AIP page token.
+#
 # The apiKeys collection is deliberately excluded: it is nested per user and its schema carries
 # key material (`key`, `prefix`) that must not land in a warehouse table.
 
+FIREWORKS_AI_BASE_URL = "https://api.fireworks.ai/v1"
+FIREWORKS_AI_INFERENCE_BASE_URL = "https://api.fireworks.ai/inference/v1"
+
 PAGE_SIZE = 200
+# The Responses API caps `limit` at 100.
+RESPONSES_PAGE_SIZE = 100
 
 # Schema name of the billingUsage report. The transport routes it to its own iterator because no
 # part of the AIP list shape (collection key, page token, resource `name`) applies to it.
 ACCOUNT_USAGE = "account_usage"
+
+# Schema name of the billing summary. Like billingUsage it is a windowed report, so it shares the
+# window walk, but its rows are the line items of daily buckets.
+BILLING_SUMMARY = "billing_summary"
 
 # billingUsage rejects a window wider than this ("end_time must not be more than 31 days after
 # start_time"), so a backfill walks the requested range in chunks of at most this many days.
@@ -61,6 +76,10 @@ class FireworksAIEndpointConfig:
     primary_keys: list[str] = field(default_factory=lambda: ["name"])
     # Empty unless the endpoint exposes a verified server-side time filter.
     incremental_fields: list[IncrementalField] = field(default_factory=list)
+    # False for collections that are not nested under /accounts/{account_id}/.
+    account_scoped: bool = True
+    base_url: str = FIREWORKS_AI_BASE_URL
+    pagination: Literal["page_token", "after_id"] = "page_token"
 
 
 FIREWORKS_AI_ENDPOINTS: dict[str, FireworksAIEndpointConfig] = {
@@ -98,6 +117,24 @@ FIREWORKS_AI_ENDPOINTS: dict[str, FireworksAIEndpointConfig] = {
     ),
     "evaluators": FireworksAIEndpointConfig(name="evaluators", path="evaluators", data_key="evaluators"),
     "users": FireworksAIEndpointConfig(name="users", path="users", data_key="users"),
+    "accounts": FireworksAIEndpointConfig(name="accounts", path="accounts", data_key="accounts", account_scoped=False),
+    # `-` is the documented wildcard for every shape, so this lists the versions of all shapes the
+    # account owns. Shapes owned by Fireworks itself live under accounts/fireworks and are not read.
+    "deployment_shape_versions": FireworksAIEndpointConfig(
+        name="deployment_shape_versions",
+        path="deploymentShapes/-/versions",
+        data_key="deploymentShapeVersions",
+    ),
+    "responses": FireworksAIEndpointConfig(
+        name="responses",
+        path="responses",
+        data_key="data",
+        partition_key="created_at",
+        primary_keys=["id"],
+        account_scoped=False,
+        base_url=FIREWORKS_AI_INFERENCE_BASE_URL,
+        pagination="after_id",
+    ),
     ACCOUNT_USAGE: FireworksAIEndpointConfig(
         name=ACCOUNT_USAGE,
         path="billingUsage",
@@ -105,6 +142,16 @@ FIREWORKS_AI_ENDPOINTS: dict[str, FireworksAIEndpointConfig] = {
         primary_keys=["id"],
         incremental_fields=[_datetime_incremental_field("startTime")],
     ),
+    BILLING_SUMMARY: FireworksAIEndpointConfig(
+        name=BILLING_SUMMARY,
+        path="billing/summary",
+        partition_key="startTime",
+        primary_keys=["id"],
+        incremental_fields=[_datetime_incremental_field("startTime")],
+    ),
 }
+
+# Reports that take a startTime/endTime window instead of paging a collection.
+WINDOWED_REPORTS = frozenset({ACCOUNT_USAGE, BILLING_SUMMARY})
 
 ENDPOINTS = tuple(FIREWORKS_AI_ENDPOINTS.keys())

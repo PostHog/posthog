@@ -57,6 +57,9 @@ tracer = trace.get_tracer(__name__)
 SEARCH_FLAG = "inbox-reports-search"
 DEFAULT_LIMIT = 10
 MAX_LIMIT = 25
+# A search without `created_after` covers this many days. Most searches look for a recent duplicate, and the vector
+# read gets slower with every day it spans.
+DEFAULT_CREATED_AFTER_DAYS = 30
 # Each side ranks at most this many reports before fusion.
 CANDIDATES = 100
 # A report's vectors expire 3 months after it was created (the table TTL), so an older report cannot match

@@ -4,6 +4,7 @@ import posthog from 'posthog-js'
 
 import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import * as openAiPromptModule from 'lib/utils/openAiPrompt'
 
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
@@ -199,6 +200,97 @@ describe('todayReportLogic', () => {
         await expectLogic(logic).toFinishAllListeners()
 
         expect(reportGet).toHaveBeenCalledTimes(fetches)
+    })
+
+    test.each([
+        { pageStatus: 500, draftAfterAsk: 'Why is checkout failing?' },
+        { pageStatus: 200, draftAfterAsk: '' },
+    ])(
+        'asking with a page load status of $pageStatus leaves the draft as "$draftAfterAsk"',
+        async ({ pageStatus, draftAfterAsk }) => {
+            const report = makeReport({ status: SignalReportStatus.READY })
+            useMocks({
+                get: {
+                    '/api/projects/:team_id/signals/reports/:id/': () => [200, report],
+                    '/api/projects/:team_id/today/reports/:id/page/': () => [pageStatus, PAGE],
+                },
+            })
+            jest.spyOn(openAiPromptModule, 'openAiPrompt').mockResolvedValue(true)
+            initKeaTests()
+            const logic = todayReportLogic({ reportId: report.id })
+            logic.mount()
+            await expectLogic(logic).toFinishAllListeners()
+
+            logic.actions.setDraft('Why is checkout failing?')
+            logic.actions.askAboutReport('Why is checkout failing?')
+            await expectLogic(logic).toFinishAllListeners()
+
+            expect(logic.values.draft).toEqual(draftAfterAsk)
+        }
+    )
+
+    test('an inbox question starts a discussion on the report, even when the page request fails', async () => {
+        const report = makeReport({ status: SignalReportStatus.READY })
+        useMocks({
+            get: {
+                '/api/projects/:team_id/signals/reports/:id/': () => [200, report],
+                '/api/projects/:team_id/today/reports/:id/page/': () => [500, {}],
+            },
+        })
+        const openAiPrompt = jest.spyOn(openAiPromptModule, 'openAiPrompt').mockResolvedValue(true)
+        initKeaTests()
+        const capture = jest.spyOn(posthog, 'capture')
+        const kickoffLogic = inboxTaskKickoffLogic()
+        kickoffLogic.mount()
+        const logic = todayReportLogic({ reportId: report.id })
+        logic.mount()
+        await expectLogic(logic).toDispatchActions(['loadPageFailure']).toFinishAllListeners()
+        logic.actions.reportChanged(report)
+
+        await expectLogic(kickoffLogic, () =>
+            logic.actions.askAboutReport('Why is checkout failing?', 'detail_pane', { filledFrom: null, count: 2 })
+        ).toDispatchActions([
+            (action: { type: string; payload: Record<string, any> }): boolean =>
+                action.type === kickoffLogic.actionTypes.openReportDiscussion && action.payload.report.id === report.id,
+            (action: { type: string; payload: Record<string, any> }): boolean =>
+                action.type === kickoffLogic.actionTypes.discussReport &&
+                action.payload.report.id === report.id &&
+                action.payload.question === 'Why is checkout failing?',
+        ])
+
+        expect(openAiPrompt).not.toHaveBeenCalled()
+        expect(capture).toHaveBeenCalledWith(
+            'Inbox report action',
+            expect.objectContaining({
+                report_id: report.id,
+                action_type: 'discuss',
+                surface: 'detail_pane',
+                question_source: 'typed',
+                suggestion_count: 2,
+            }),
+            undefined
+        )
+    })
+
+    test('a report change from another surface shows without a new fetch', async () => {
+        const report = makeReport({ status: SignalReportStatus.READY })
+        const reportGet = jest.fn(() => [200, report])
+        useMocks({
+            get: {
+                '/api/projects/:team_id/signals/reports/:id/': reportGet,
+                '/api/projects/:team_id/today/reports/:id/page/': () => [200, PAGE],
+            },
+        })
+        initKeaTests()
+        const logic = todayReportLogic({ reportId: report.id })
+        logic.mount()
+        await expectLogic(logic).toDispatchActions(['loadFullReportSuccess']).toFinishAllListeners()
+
+        logic.actions.reportChanged({ ...report, status: SignalReportStatus.RESOLVED })
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(logic.values.currentReport?.status).toEqual(SignalReportStatus.RESOLVED)
+        expect(reportGet).toHaveBeenCalledTimes(1)
     })
 
     test('asks Jev once per mark while a request is in flight and hides the marks when the flag turns off', async () => {

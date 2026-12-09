@@ -2,10 +2,12 @@ from typing import Optional, cast
 
 from products.warehouse_sources.sources.formbricks._config import FormbricksSourceConfig
 from products.warehouse_sources.sources.formbricks.formbricks import (
+    CLOUD_UNSUPPORTED_ERROR,
     FORMBRICKS_DEFAULT_VERSION,
     FORMBRICKS_SUPPORTED_VERSIONS,
     HOST_NOT_ALLOWED_ERROR,
     HTTP_NOT_ALLOWED_ERROR,
+    ORGANIZATION_ACCESS_ERROR,
     RESPONSE_TOO_LARGE_ERROR,
     RESPONSE_TOO_SLOW_ERROR,
     FormbricksResumeConfig,
@@ -69,6 +71,7 @@ class FormbricksSource(ResumableSource[FormbricksSourceConfig, FormbricksResumeC
             caption="""Sync surveys, responses, contacts, and more from Formbricks into the PostHog Data warehouse.
 
 Create an API key under **Organization settings → API keys** in Formbricks. API keys are scoped to a single environment, so the connector imports that environment's data.
+To sync users, teams, and workspace teams, give the key organization read access. The users table is only available on self-hosted Formbricks.
 For self-hosted Formbricks, set your instance URL (for example `https://formbricks.example.com`); leave it empty for Formbricks Cloud.""",
             iconPath="/static/services/formbricks.png",
             docsUrl="https://posthog.com/docs/cdp/sources/formbricks",
@@ -110,6 +113,8 @@ For self-hosted Formbricks, set your instance URL (for example `https://formbric
             HOST_NOT_ALLOWED_ERROR: "The Formbricks host is not allowed. Please use a publicly reachable instance URL.",
             HTTP_NOT_ALLOWED_ERROR: "The Formbricks host must use HTTPS. Please update the instance URL to use https://.",
             RESPONSE_TOO_LARGE_ERROR: "Formbricks returned a response that was too large to process. Please contact support if this persists.",
+            ORGANIZATION_ACCESS_ERROR: "Your Formbricks API key can't read organization data. Give the key organization read access under Organization settings → API keys, or turn off the users, teams, and workspace teams tables.",
+            CLOUD_UNSUPPORTED_ERROR: "Formbricks Cloud doesn't offer the users table. Turn off this table, or use a self-hosted Formbricks instance.",
             RESPONSE_TOO_SLOW_ERROR: "Formbricks took too long to send a response. Check that the instance URL points at a healthy Formbricks server, then reconnect.",
         }
 

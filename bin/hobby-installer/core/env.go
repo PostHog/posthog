@@ -12,13 +12,17 @@ import (
 // Secrets that each get their own random value. A leak of a service-to-service secret from
 // one container cannot yield POSTHOG_SECRET, which is Django's SECRET_KEY. The object storage
 // keys sign requests that Caddy forwards from the internet to objectstorage, so every install
-// needs keys of its own.
+// needs keys of its own, and the replay and cymbal services get narrower keys of their own.
 var dedicatedSecretKeys = []string{
 	"INTERNAL_REQUEST_TOKEN",
 	"BROWSERLESS_SECRET",
 	"RECORDING_API_JWT_SECRET",
 	"OBJECT_STORAGE_ACCESS_KEY_ID",
 	"OBJECT_STORAGE_SECRET_ACCESS_KEY",
+	"OBJECT_STORAGE_REPLAY_ACCESS_KEY_ID",
+	"OBJECT_STORAGE_REPLAY_SECRET_ACCESS_KEY",
+	"OBJECT_STORAGE_CYMBAL_ACCESS_KEY_ID",
+	"OBJECT_STORAGE_CYMBAL_SECRET_ACCESS_KEY",
 }
 
 // The shared object storage keys from the public compose file. An .env edited by hand can

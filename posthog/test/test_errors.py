@@ -23,6 +23,7 @@ from posthog.errors import (
     CHQueryErrorMalformedCsvRow,
     CHQueryErrorNotImplemented,
     CHQueryErrorQueryWasCancelled,
+    CHQueryErrorS3FileChangedDuringRead,
     CHQueryErrorUnknownIdentifier,
     CHQueryErrorUnknownType,
     ExposedCHQueryError,
@@ -40,6 +41,11 @@ from posthog.errors import (
 from posthog.exceptions import ClickHouseQueryMemoryLimitExceeded, ClickHouseUDFTimeOut
 
 HTTP_CLIENT_URL = "https://clickhouse.example.com:8443"
+_TRUNCATED_PARQUET_READ = (
+    "Attempt to read after eof: (in file/uri example-bucket/dlt/team_1_stripe/subscription__query_a/"
+    "_ph_partition_key=2026-w14/part-00000-c000.snappy.parquet): While executing ParquetV3BlockInputFormat: "
+    "While executing ReadFromObjectStorage"
+)
 UDF_POOL_TIMEOUT = (
     "User defined function 'aggregate_funnel_array_v13' failed. Command: 'v13/aggregate_funnel', Arguments: [3]. "
     "Original error: Code: 159. DB::Exception: Pipe read timeout exceeded 10000 milliseconds. (TIMEOUT_EXCEEDED)"
@@ -184,6 +190,35 @@ class TestWrapClickhouseQueryError:
         # PostHog's own bucket can deny too, so the denial still counts against the query SLO.
         assert classify_query_error(wrapped) == QueryErrorCategory.ERROR
         assert internal_ch_error_user_message(error_code_from_type(wrapped)) == S3_ACCESS_DENIED_MESSAGE
+
+    @parameterized.expand(
+        [
+            ("native_driver", ServerException(f"Code: 32. DB::Exception: {_TRUNCATED_PARQUET_READ}", code=32)),
+            ("http_client", _http_client_error(32, _TRUNCATED_PARQUET_READ, "ATTEMPT_TO_READ_AFTER_EOF")),
+        ]
+    )
+    def test_truncated_parquet_read_is_a_retryable_file_change(self, _name: str, raw: Exception) -> None:
+        wrapped = wrap_clickhouse_query_error(raw)
+
+        assert isinstance(wrapped, CHQueryErrorS3FileChangedDuringRead)
+        assert isinstance(wrapped, CH_TRANSIENT_ERRORS)
+        assert str(wrapped) == CHQueryErrorS3FileChangedDuringRead.public_message
+        assert "subscription__query_a" not in str(wrapped)
+        assert error_code_from_type(wrapped) == CHQueryErrorS3FileChangedDuringRead.public_code
+
+    def test_read_after_eof_while_parsing_a_value_is_not_a_file_change(self) -> None:
+        raw = ServerException(
+            "Code: 32. DB::Exception: Attempt to read after eof: Cannot parse IntervalDay from String, because value "
+            "is too short: In scope SELECT toIntervalDay(x) FROM s3('https://example-bucket.s3.amazonaws.com/"
+            "model__query_1/**.parquet', 'Parquet')",
+            code=32,
+        )
+
+        wrapped = wrap_clickhouse_query_error(raw)
+
+        assert not isinstance(wrapped, CHQueryErrorS3FileChangedDuringRead)
+        assert not isinstance(wrapped, CH_TRANSIENT_ERRORS)
+        assert error_code_from_type(wrapped) == "attempt_to_read_after_eof"
 
     def test_s3_list_denial_keeps_the_generic_s3_error(self) -> None:
         raw = ServerException(

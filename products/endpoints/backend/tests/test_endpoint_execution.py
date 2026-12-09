@@ -1,4 +1,5 @@
 from datetime import timedelta
+from typing import Any
 
 from posthog.test.base import (
     APIBaseTest,
@@ -583,7 +584,18 @@ class TestEndpointExecution(ClickhouseTestMixin, APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn("unknown_var", response.json()["detail"])
 
-    def test_insight_endpoint_rejects_query_override(self):
+    @parameterized.expand(
+        [
+            ("query_override", {"query_override": {"interval": "hour"}}, "query_override", None),
+            (
+                "hogql_breakdown_from_project_secret_key",
+                {"filters_override": {"breakdown_filter": {"breakdown_type": "hogql", "breakdown": "1"}}},
+                None,
+                ["endpoint:read"],
+            ),
+        ]
+    )
+    def test_insight_endpoint_rejects_override(self, _name, body, attr, psak_scopes):
         endpoint = create_endpoint_with_version(
             name="trends_no_override",
             team=self.team,
@@ -592,14 +604,26 @@ class TestEndpointExecution(ClickhouseTestMixin, APIBaseTest):
             is_active=True,
         )
 
+        headers: dict[str, Any] = {}
+        if psak_scopes is not None:
+            from products.endpoints.backend.tests.test_endpoint_psak_auth import _make_psak
+
+            token, _ = _make_psak(self.team, label="override-key", scopes=psak_scopes)
+            self.client.logout()
+            headers = {"HTTP_AUTHORIZATION": f"Bearer {token}"}
+
         response = self.client.post(
             f"/api/environments/{self.team.id}/endpoints/{endpoint.name}/run/",
-            {"query_override": {"interval": "hour"}},
+            body,
             format="json",
+            **headers,
         )
 
-        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertEqual(response.json()["attr"], "query_override")
+        if attr is None:
+            self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN, response.content)
+        else:
+            self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+            self.assertEqual(response.json()["attr"], attr)
 
     def test_insight_endpoint_accepts_filters_override_for_backwards_compat(self):
         endpoint = create_endpoint_with_version(
@@ -1002,6 +1026,36 @@ class TestEndpointExecution(ClickhouseTestMixin, APIBaseTest):
             self.assertEqual(response.status_code, status.HTTP_200_OK)
             mock_inline.assert_called_once()
             mock_materialized.assert_not_called()
+
+    @parameterized.expand([("materialized", True), ("materialization_turned_off", False)])
+    def test_materialized_hogql_endpoint_serves_from_table_only_while_view_is_materialized(
+        self, _name: str, view_is_materialized: bool
+    ):
+        endpoint = create_endpoint_with_version(
+            name="mat_hogql_flag",
+            team=self.team,
+            query={"kind": "HogQLQuery", "query": "SELECT count() FROM events"},
+            created_by=self.user,
+            is_active=True,
+        )
+        saved_query = self._materialize_endpoint(endpoint)
+        DataWarehouseSavedQuery.objects.filter(id=saved_query.id).update(is_materialized=view_is_materialized)
+
+        with (
+            mock.patch.object(
+                EndpointExecutionService, "_execute_materialized_endpoint", return_value=Response({})
+            ) as mock_materialized,
+            mock.patch.object(
+                EndpointExecutionService, "_execute_inline_endpoint", return_value=Response({})
+            ) as mock_inline,
+        ):
+            response = self.client.post(
+                f"/api/environments/{self.team.id}/endpoints/{endpoint.name}/run/", {}, format="json"
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(mock_materialized.called, view_is_materialized)
+        self.assertEqual(mock_inline.called, not view_is_materialized)
 
     def test_materialized_hogql_endpoint_filters_by_multiple_variables(self):
         var2 = InsightVariable.objects.create(

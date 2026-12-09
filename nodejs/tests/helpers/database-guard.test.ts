@@ -5,7 +5,7 @@ import { startPersonhogTestStack } from './personhog-stack'
 
 describe('database-guard', () => {
     describe('assertTestDatabaseName', () => {
-        it.each(['test_posthog', 'test_persons', 'test_persons_parity', 'test_behavioral_cohorts', 'posthog_test'])(
+        it.each(['test_posthog', 'test_persons', 'test_behavioral_cohorts', 'posthog_test'])(
             'allows test database %s',
             (name) => {
                 expect(() => assertTestDatabaseName(name, 'unit test')).not.toThrow()

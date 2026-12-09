@@ -24,6 +24,7 @@ import { complete, COMPLETE_ARG, formatCompletions } from '@/core/completion'
 import { findConfig, loadConfig } from '@/core/config'
 import { Context } from '@/core/context'
 import {
+    errnoCode,
     EXIT_CANCELLED,
     EXIT_CODES,
     EXIT_FAILURE,
@@ -618,8 +619,13 @@ function httpStatus(error: HogError): number | undefined {
     return typeof status === 'number' ? status : undefined
 }
 
+function errnoOf(error: HogError, cause: unknown): string | null {
+    const errno = cause instanceof HogError ? error.details?.errno : errnoCode(cause)
+    return typeof errno === 'string' ? errno : null
+}
+
 // Messages and hints can hold paths, setting values and API response text, so like posthog-cli the
-// event carries only the error code, its HTTP details and, for a bug, the stack.
+// event carries only the error code, its HTTP details, a system error's code and, for a bug, the stack.
 function captureFailure(telemetry: Telemetry, command: string | undefined, error: HogError, cause: unknown): void {
     const status = httpStatus(error)
     const bug = !(cause instanceof HogError)
@@ -639,6 +645,7 @@ function captureFailure(telemetry: Telemetry, command: string | undefined, error
         error_code: error.code,
         http_status: status ?? null,
         api_error_type: error instanceof ApiError ? (error.type ?? null) : null,
+        errno: errnoOf(error, cause),
     })
 }
 

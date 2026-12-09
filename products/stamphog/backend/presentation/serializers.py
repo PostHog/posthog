@@ -762,8 +762,8 @@ class ReviewRunSerializer(DataclassSerializer):
         read_only=True,
         help_text=(
             "What caused this run to exist: self-driving inbox provenance, a manual request through the API, a clean "
-            "PostHog Review run (a silent review that posts only an approval), the repo's trigger label, or the repo "
-            "reviewing every PR event."
+            "PostHog Review run (a silent review that posts only an approval), a push to a PR whose earlier review "
+            "someone asked for (silent after a refusal), the repo's trigger label, or the repo reviewing every PR event."
         ),
     )
     status = serializers.ChoiceField(

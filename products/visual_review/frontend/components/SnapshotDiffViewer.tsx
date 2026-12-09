@@ -162,10 +162,7 @@ export function SnapshotDiffViewer({
         clusterSummary.items.length === 1 &&
         snapshot.diff_percentage != null &&
         snapshot.diff_percentage >= DOMINANT_CLUSTER_PCT_THRESHOLD
-    const visibleClusterSummary = useMemo(
-        () => (isClusterDominant ? null : clusterSummary),
-        [clusterSummary, isClusterDominant]
-    )
+    const visibleClusterSummary = isClusterDominant ? null : clusterSummary
     const overlayBoxes = useMemo(
         () =>
             visibleClusterSummary?.items.map((c) => ({

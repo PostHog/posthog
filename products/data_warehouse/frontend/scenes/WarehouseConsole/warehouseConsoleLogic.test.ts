@@ -13,7 +13,7 @@ import { warehouseConsoleLogic } from './warehouseConsoleLogic'
 function status(state: string, trinoState: string): WarehouseStatusResponseApi {
     return {
         state,
-        trino: { state: trinoState, hoglake: false, connection: null },
+        trino: { state: trinoState, hoglake: false, shared_hoglake_access: false, connection: null },
     } as unknown as WarehouseStatusResponseApi
 }
 

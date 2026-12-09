@@ -2,6 +2,7 @@ import type { JSONContent } from '@tiptap/core'
 
 import {
     IconBell,
+    IconBurger,
     IconButton,
     IconCode,
     IconColumns,
@@ -17,7 +18,9 @@ import {
 import { IconTextSize } from 'lib/lemon-ui/icons'
 
 import { EMPTY_COLUMN, UNSUBSCRIBE_LINE } from './emailCommands'
+import { STARTER_MENU } from './emailMenu'
 import { STARTER_SOCIAL_ICONS } from './emailSocialIcons'
+import type { EmailVariableSyntax } from './emailVariables'
 
 export interface EmailBlockOption {
     key: string
@@ -150,6 +153,14 @@ export const EMAIL_BLOCK_OPTIONS: EmailBlockOption[] = [
         content: STARTER_SOCIAL_ICONS,
     },
     {
+        key: 'menu',
+        title: 'Menu',
+        detail: 'A row of links, such as in a header or footer',
+        icon: <IconBurger />,
+        keywords: 'menu navigation nav links header footer',
+        content: STARTER_MENU,
+    },
+    {
         key: 'html',
         title: 'Custom HTML',
         detail: 'Paste your own HTML',
@@ -166,3 +177,10 @@ export const EMAIL_BLOCK_OPTIONS: EmailBlockOption[] = [
         content: UNSUBSCRIBE_LINE,
     },
 ]
+
+/** A Hog template has no unsubscribe link to point at. */
+export function blockOptionsFor(variableSyntax: EmailVariableSyntax): EmailBlockOption[] {
+    return variableSyntax === 'hog'
+        ? EMAIL_BLOCK_OPTIONS.filter((option) => option.key !== 'unsubscribe')
+        : EMAIL_BLOCK_OPTIONS
+}

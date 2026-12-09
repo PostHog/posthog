@@ -11,7 +11,20 @@ from functools import reduce
 from typing import Any, cast
 from uuid import UUID
 
-from django.db.models import Case, Exists, FloatField, Max, OuterRef, Prefetch, Q, QuerySet, Subquery, Value, When
+from django.db.models import (
+    Case,
+    Count,
+    Exists,
+    FloatField,
+    Max,
+    OuterRef,
+    Prefetch,
+    Q,
+    QuerySet,
+    Subquery,
+    Value,
+    When,
+)
 from django.db.models.fields.json import KeyTransform, KeyTransformIn
 from django.db.models.functions import Coalesce
 
@@ -30,6 +43,8 @@ from products.alerts_platform.backend.facade.contracts import (
     PlatformAlertConfigurationPage,
     PlatformAlertConfigurationView,
     PlatformAlertEvents,
+    PlatformAlertFacets,
+    PlatformAlertFacetValue,
     PlatformAlertHistory,
     PlatformAlertListHistory,
     PlatformAlertReader,
@@ -45,6 +60,7 @@ from products.alerts_platform.backend.facade.contracts import (
     SourceKind,
 )
 from products.alerts_platform.backend.facade.enums import (
+    DeliveryPath,
     PlatformAlertCheckStatus,
     PlatformAlertKind,
     PlatformAlertOwner,
@@ -56,7 +72,12 @@ from products.alerts_platform.backend.logic import (
     platform_alert_events,
     source_configs,
 )
-from products.alerts_platform.backend.models import PlatformAlert, PlatformAlertConfiguration, PlatformAlertThread
+from products.alerts_platform.backend.models import (
+    PlatformAlert,
+    PlatformAlertConfiguration,
+    PlatformAlertDeliveryPath,
+    PlatformAlertThread,
+)
 
 
 def instance_view(alert: PlatformAlert, configuration: PlatformAlertConfiguration) -> PlatformAlertSnapshot:
@@ -116,6 +137,7 @@ def _configuration_view(configuration: PlatformAlertConfiguration) -> PlatformAl
         annotations=configuration.annotations,
         created_by_id=configuration.created_by_id,
         first_enabled_at=configuration.first_enabled_at,
+        managed_via=managed_clients.managed_via_of(configuration.managed_via),
     )
 
 
@@ -167,6 +189,22 @@ def _viewable_objects(
         watched_in = Q(KeyTransformIn(KeyTransform(key, "source_config"), list(allowed))) if allowed else Q(pk__in=[])
         viewable &= ~Q(source_kind=source_kind) | watched_in
     return viewable
+
+
+def configuration_facets(
+    *, team_id: int, source_kinds: Sequence[str], reader: PlatformAlertReader | None = None
+) -> PlatformAlertFacets:
+    """The count of readable configurations for each value the list filters on."""
+    kinds = dict(
+        _readable(team_id, source_kinds, Q(), reader)
+        .prefetch_related(None)
+        .order_by()
+        .values_list("source_kind")
+        .annotate(count=Count("pk"))
+    )
+    return PlatformAlertFacets(
+        source_kinds=tuple(PlatformAlertFacetValue(value=kind, count=kinds[kind]) for kind in sorted(kinds))
+    )
 
 
 def list_configurations(
@@ -701,6 +739,26 @@ def legacy_events_emitted_since(*, team_id: int, public_id: UUID, since: datetim
             provider=LEGACY_EVENTS_PROVIDER,
             updated_at__gte=since,
         )
+        .exists()
+    )
+
+
+def firing_delivers_through_hog_functions(*, team_id: int, public_id: UUID) -> bool:
+    """Whether a firing the alert is in now stored the HogFunction path when it started."""
+    current_firing = PlatformAlert.objects.for_team(team_id).filter(
+        configuration=OuterRef("configuration"),
+        grouping_key=OuterRef("grouping_key"),
+        firing_started_at=OuterRef("episode_started_at"),
+    )
+    return (
+        PlatformAlertDeliveryPath.objects.for_team(team_id)
+        .filter(
+            configuration__in=PlatformAlertConfiguration.objects.for_team(team_id).filter(
+                PlatformAlertConfiguration.with_destination_alert_ids([public_id])
+            ),
+            path=DeliveryPath.HOG_FUNCTION,
+        )
+        .filter(Exists(current_firing))
         .exists()
     )
 

@@ -17,6 +17,10 @@ class FinageEndpointKind(StrEnum):
     CALENDAR = "calendar"
     # A page-numbered `{page, symbols}` listing of every tradeable symbol in a market.
     SYMBOL_LIST = "symbol_list"
+    # A `results` array holding the previous trading day's bar for one symbol.
+    PREVIOUS_CLOSE = "previous_close"
+    # One market-wide `{lastQuotes, lastTrades}` object covering every symbol in the market.
+    SNAPSHOT = "snapshot"
 
 
 class FinageAssetClass(StrEnum):
@@ -54,6 +58,9 @@ class FinageEndpointConfig:
     markets: tuple[str, ...] = ()
     # Query params sent on top of the ones the endpoint kind already builds.
     extra_params: dict[str, str] = field(default_factory=dict)
+    # CALENDAR only: drop records dated outside the requested window. Set where the docs do not list
+    # `from` / `to`, so a response that ignores the window can't repeat rows across windows.
+    filter_to_window: bool = False
     should_sync_default: bool = True
 
 
@@ -153,6 +160,62 @@ FINAGE_ENDPOINTS: dict[str, FinageEndpointConfig] = {
         kind=FinageEndpointKind.CALENDAR,
         primary_keys=["symbol", "date"],
         partition_key="date",
+        should_sync_default=False,
+    ),
+    # The ratios report one row per fiscal period, like the statements, but the docs list no `period`
+    # or `limit` param, so the endpoint is called once with its defaults.
+    "financial_ratios": FinageEndpointConfig(
+        name="financial_ratios",
+        path="/fnd/financial-ratios/{symbol}",
+        kind=FinageEndpointKind.SYMBOL_HISTORY,
+        primary_keys=["symbol", "date", "period"],
+        partition_key="date",
+    ),
+    "earnings_calendar": FinageEndpointConfig(
+        name="earnings_calendar",
+        path="/fnd/earning-calendar",
+        kind=FinageEndpointKind.CALENDAR,
+        primary_keys=["symbol", "date"],
+        partition_key="date",
+        filter_to_window=True,
+        should_sync_default=False,
+    ),
+    "ipo_calendar": FinageEndpointConfig(
+        name="ipo_calendar",
+        path="/fnd/ipo-calendar",
+        kind=FinageEndpointKind.CALENDAR,
+        primary_keys=["symbol", "date"],
+        partition_key="date",
+        should_sync_default=False,
+    ),
+    "previous_close": FinageEndpointConfig(
+        name="previous_close",
+        path="/agg/stock/prev-close/{symbol}",
+        kind=FinageEndpointKind.PREVIOUS_CLOSE,
+        primary_keys=["symbol", "t"],
+    ),
+    # The snapshots cover every symbol in a market in one request, so they need no configured symbols
+    # and are off by default like the other market-wide tables. A symbol has one quote row and one
+    # trade row.
+    "stock_snapshot": FinageEndpointConfig(
+        name="stock_snapshot",
+        path="/snapshot/stock",
+        kind=FinageEndpointKind.SNAPSHOT,
+        primary_keys=["symbol", "type"],
+        should_sync_default=False,
+    ),
+    "forex_snapshot": FinageEndpointConfig(
+        name="forex_snapshot",
+        path="/snapshot/forex",
+        kind=FinageEndpointKind.SNAPSHOT,
+        primary_keys=["symbol", "type"],
+        should_sync_default=False,
+    ),
+    "crypto_snapshot": FinageEndpointConfig(
+        name="crypto_snapshot",
+        path="/snapshot/crypto",
+        kind=FinageEndpointKind.SNAPSHOT,
+        primary_keys=["symbol", "type"],
         should_sync_default=False,
     ),
     # Like the calendars, this lists whole markets rather than the configured symbols, so it is off

@@ -6595,6 +6595,8 @@ describe('runStreamLogic', () => {
             // the provisioning flag is still set even though the SSE briefly opened (connect-first).
             const disconnect = captureSpy.mock.calls.find((c) => c[0] === 'sandbox_stream_disconnected')
             expect(disconnect?.[1]).toEqual(expect.objectContaining({ was_bootstrapping: true }))
+            // A live run with no history cannot render a thread, so the footer reports the connection as lost.
+            expect(logic.values.runConnectionState?.kind).toEqual('connection_failed')
 
             jest.useRealTimers()
         })

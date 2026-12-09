@@ -216,4 +216,30 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "query": "SQL query that decides who the badge is granted to, for custom badges.",
         },
     },
+    "user_badges": {
+        "description": "One row per badge grant. A badge that can be granted more than once has one row per grant. Join badge_id to the badges table for the badge's name and type. The post a badge was granted for is not synced.",
+        "docs_url": "https://docs.discourse.org/#tag/Badges/operation/listUserBadges",
+        "columns": {
+            "id": "Unique identifier for the badge grant.",
+            "user_id": "id of the user who holds the badge.",
+            "username": "Username of the user who holds the badge.",
+            "badge_id": "id of the badge that was granted.",
+            "granted_at": "When the badge was granted.",
+            "granted_by_id": "id of the user who granted the badge. The system user for automatic grants.",
+            "grouping_position": "Display order of the badge's grouping on the user's badge page.",
+            "is_favorite": "Whether the user has marked the badge as a favourite on their profile. Null when Discourse does not say.",
+        },
+    },
+    "tag_groups": {
+        "description": "A named group of tags. Tag groups organize the tags table and control which categories and user groups can use each tag.",
+        "docs_url": "https://docs.discourse.org/#tag/Tags/operation/listTagGroups",
+        "columns": {
+            "id": "Unique identifier for the tag group.",
+            "name": "Display name of the tag group.",
+            "tags": "List of the tags in the group, each with its id, name and slug. Tag synonyms are not included.",
+            "parent_tag": "List that holds the tag a topic must have before tags from this group can be added. Empty when no parent tag is set.",
+            "one_per_topic": "Whether a topic can carry only one tag from this group.",
+            "permissions": "Map of user group id to permission type (1 full, 3 see only). Group 0 means everyone.",
+        },
+    },
 }

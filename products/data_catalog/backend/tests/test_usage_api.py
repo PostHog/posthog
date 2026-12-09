@@ -493,11 +493,11 @@ class TestUsageSnapshotAPI(APIBaseTest):
     @parameterized.expand(
         [("denied_table", "billing", status.HTTP_404_NOT_FOUND), ("allowed_table", "events", status.HTTP_200_OK)]
     )
-    @patch("products.data_catalog.backend.logic.metrics.Database.create_for")
+    @patch("products.data_catalog.backend.logic.metrics.denied_table_names", return_value={"billing"})
+    @patch(f"{_SNAPSHOTS}.Database.create_for", return_value=MagicMock(_denied_tables={"billing"}))
     def test_metric_usage_404s_for_a_metric_over_a_denied_table(
-        self, _name: str, table: str, expected_status: int, create_database: MagicMock
+        self, _name: str, table: str, expected_status: int, _create_database: MagicMock, _denied_table_names: MagicMock
     ) -> None:
-        create_database.return_value = MagicMock(_denied_tables={"billing"})
         mrr = upsert_metric(team=self.team, user=self.user, name="mrr", description="Monthly revenue")
         Metric.objects.for_team(self.team.id).filter(pk=mrr.id).update(referenced_table_names=[table])
         self._snapshot(payload=UsageSnapshotPayload(metric_runs=[_counts(mrr.id)]))

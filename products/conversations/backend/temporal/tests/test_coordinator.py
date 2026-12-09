@@ -17,7 +17,6 @@ from products.conversations.backend.temporal.coordinator import (
     SupportReplyCoordinatorWorkflow,
     _child_workflow_id,
     _collect_eligible,
-    _is_master_flag_enabled,
     customer_reply_rerun_key,
     support_collect_eligible_tickets_activity,
 )
@@ -72,27 +71,9 @@ def _make_ticket(
     return ticket, ticket_id, team
 
 
-class TestMasterFlagEnabled:
-    @patch(f"{COORD_MODULE}.posthoganalytics.feature_enabled", return_value=True)
-    def test_evaluates_flag_keyed_on_organization(self, mock_feature_enabled):
-        team = MagicMock()
-        team.organization_id = TEST_ORG_UUID
-
-        assert _is_master_flag_enabled(team) is True
-        mock_feature_enabled.assert_called_once_with(
-            "product-support-ai-suggestion-orgs",
-            str(TEST_ORG_UUID),
-            groups={"organization": str(TEST_ORG_UUID)},
-            group_properties={"organization": {"id": str(TEST_ORG_UUID)}},
-            only_evaluate_locally=False,
-            send_feature_flag_events=False,
-        )
-
-
 class TestCollectEligible:
     @parameterized.expand(
         [
-            ("master_flag_off", {"master_flag": False}),
             ("ai_suggestions_disabled", {"ai_suggestions_enabled": False}),
             ("ai_data_processing_not_approved", {"ai_data_processing_approved": False}),
             ("no_ready_sources", {"has_ready_sources": False}),
@@ -107,17 +88,14 @@ class TestCollectEligible:
     @patch(f"{COORD_MODULE}.has_ready_sources")
     @patch(f"{COORD_MODULE}.Comment")
     @patch(f"{COORD_MODULE}.Ticket")
-    @patch(f"{COORD_MODULE}._is_master_flag_enabled")
     def test_gate_blocks(
         self,
         _name,
         overrides,
-        mock_master_flag,
         mock_ticket_model,
         mock_comment_model,
         mock_has_ready,
     ):
-        master_flag = overrides.get("master_flag", True)
         ai_suggestions_enabled = overrides.get("ai_suggestions_enabled", True)
         ai_data_processing_approved = overrides.get("ai_data_processing_approved", True)
         has_ready = overrides.get("has_ready_sources", True)
@@ -132,7 +110,6 @@ class TestCollectEligible:
             ai_resolution_channels=overrides.get("ai_resolution_channels"),
         )
 
-        mock_master_flag.return_value = master_flag
         mock_ticket_model.objects.filter.return_value.select_related.return_value = [ticket]
         mock_has_ready.return_value = has_ready
 
@@ -151,10 +128,8 @@ class TestCollectEligible:
     @patch(f"{COORD_MODULE}.has_ready_sources", return_value=True)
     @patch(f"{COORD_MODULE}.Comment")
     @patch(f"{COORD_MODULE}.Ticket")
-    @patch(f"{COORD_MODULE}._is_master_flag_enabled", return_value=True)
     def test_eligible_ticket_passes_all_gates(
         self,
-        mock_master_flag,
         mock_ticket_model,
         mock_comment_model,
         mock_has_ready,
@@ -170,25 +145,6 @@ class TestCollectEligible:
         assert result[0].team_id == team.id
         assert result[0].ticket_id == ticket_id
 
-    @patch(f"{COORD_MODULE}.has_ready_sources", return_value=True)
-    @patch(f"{COORD_MODULE}.Comment")
-    @patch(f"{COORD_MODULE}.Ticket")
-    @patch(f"{COORD_MODULE}._is_master_flag_enabled", return_value=True)
-    def test_master_flag_evaluated_once_per_org(
-        self,
-        mock_master_flag,
-        mock_ticket_model,
-        mock_comment_model,
-        mock_has_ready,
-    ):
-        tickets = [_make_ticket(team_id=team_id)[0] for team_id in (1, 1, 2)]
-        mock_ticket_model.objects.filter.return_value.select_related.return_value = tickets
-        mock_comment_model.objects.filter.return_value.values_list.return_value = []
-
-        result = _collect_eligible()
-        assert len(result) == 3
-        mock_master_flag.assert_called_once()
-
     @parameterized.expand(
         [
             ("channel_in_allowed_list", ["widget"], "widget"),
@@ -198,13 +154,11 @@ class TestCollectEligible:
     @patch(f"{COORD_MODULE}.has_ready_sources", return_value=True)
     @patch(f"{COORD_MODULE}.Comment")
     @patch(f"{COORD_MODULE}.Ticket")
-    @patch(f"{COORD_MODULE}._is_master_flag_enabled", return_value=True)
     def test_channel_gate_passes(
         self,
         _name,
         ai_resolution_channels,
         channel_source,
-        mock_master_flag,
         mock_ticket_model,
         mock_comment_model,
         mock_has_ready,
@@ -222,10 +176,8 @@ class TestCollectEligible:
     @patch(f"{COORD_MODULE}.has_ready_sources", return_value=True)
     @patch(f"{COORD_MODULE}.Comment")
     @patch(f"{COORD_MODULE}.Ticket")
-    @patch(f"{COORD_MODULE}._is_master_flag_enabled", return_value=True)
     def test_dedupe_skips_ticket_with_ai_note(
         self,
-        mock_master_flag,
         mock_ticket_model,
         mock_comment_model,
         mock_has_ready,
@@ -257,7 +209,6 @@ class TestCollectEligible:
     @patch(f"{COORD_MODULE}.has_ready_sources", return_value=True)
     @patch(f"{COORD_MODULE}.Comment")
     @patch(f"{COORD_MODULE}.Ticket")
-    @patch(f"{COORD_MODULE}._is_master_flag_enabled", return_value=True)
     def test_settle_window_gates_until_customer_goes_quiet(
         self,
         _name,
@@ -265,7 +216,6 @@ class TestCollectEligible:
         created_min_ago,
         last_msg_min_ago,
         expected_eligible,
-        mock_master_flag,
         mock_ticket_model,
         mock_comment_model,
         mock_has_ready,
@@ -298,13 +248,11 @@ class TestCollectEligibleScanWindow:
         ]
     )
     @pytest.mark.django_db
-    @patch(f"{COORD_MODULE}._is_master_flag_enabled", return_value=True)
     def test_scan_keys_on_last_message_not_created_at(
         self,
         _name,
         last_msg_min_ago,
         expected_collected,
-        mock_master_flag,
     ):
         # Models imported lazily: this module defines a @workflow.defn stub, so Temporal's sandbox
         # re-imports the whole file during validation and top-level Django ORM imports break it.
@@ -356,13 +304,11 @@ class TestCollectEligibleStatus:
         ]
     )
     @pytest.mark.django_db
-    @patch(f"{COORD_MODULE}._is_master_flag_enabled", return_value=True)
     def test_only_new_and_open_tickets_collected(
         self,
         _name,
         ticket_status,
         expected_collected,
-        mock_master_flag,
     ):
         from posthog.models import Organization, Team
 
@@ -521,8 +467,7 @@ class TestCollectEligibleAwaitingClarification:
             self._comment(team, ticket, author_type=author_type, minutes_ago=minutes_ago, is_private=private == [True])
 
     @pytest.mark.django_db
-    @patch(f"{COORD_MODULE}._is_master_flag_enabled", return_value=True)
-    def test_automated_pr_update_does_not_answer_a_customer_followup(self, mock_master_flag):
+    def test_automated_pr_update_does_not_answer_a_customer_followup(self):
         team, ticket = self._team_and_ticket()
         self._comment(team, ticket, author_type="customer", minutes_ago=10)
         self._comment(team, ticket, author_type="AI", minutes_ago=5)
@@ -572,7 +517,6 @@ class TestCollectEligibleAwaitingClarification:
         ]
     )
     @pytest.mark.django_db
-    @patch(f"{COORD_MODULE}._is_master_flag_enabled", return_value=True)
     def test_pending_eligibility(
         self,
         _name,
@@ -580,7 +524,6 @@ class TestCollectEligibleAwaitingClarification:
         comments,
         expected_eligible,
         expected_round,
-        mock_master_flag,
     ):
         team, ticket = self._team_and_ticket(awaiting=awaiting)
         self._comments(team, ticket, comments)
@@ -611,14 +554,12 @@ class TestCollectEligibleAwaitingClarification:
         ]
     )
     @pytest.mark.django_db
-    @patch(f"{COORD_MODULE}._is_master_flag_enabled", return_value=True)
     def test_first_draft_eligibility_by_comment_order(
         self,
         _name,
         comments,
         expected_eligible,
         expected_result,
-        mock_master_flag,
     ):
         team, ticket = self._team_and_ticket(status="open", awaiting=False)
         self._comments(team, ticket, comments)
@@ -636,9 +577,8 @@ class TestCollectEligibleAwaitingClarification:
         ]
     )
     @pytest.mark.django_db
-    @patch(f"{COORD_MODULE}._is_master_flag_enabled", return_value=True)
     def test_later_customer_message_starts_a_run_only_in_until_team_reply_mode(
-        self, _name, rerun_mode, expected_eligible, mock_master_flag
+        self, _name, rerun_mode, expected_eligible
     ):
         from products.conversations.backend.models.ticket import Ticket as TicketModel
 
@@ -666,8 +606,7 @@ class TestCollectEligibleAwaitingClarification:
             assert "rerun_keys" not in ticket.ai_triage
 
     @pytest.mark.django_db
-    @patch(f"{COORD_MODULE}._is_master_flag_enabled", return_value=True)
-    def test_failed_first_run_stays_on_the_first_draft_path_in_until_team_reply_mode(self, mock_master_flag):
+    def test_failed_first_run_stays_on_the_first_draft_path_in_until_team_reply_mode(self):
         from products.conversations.backend.models.ticket import Ticket as TicketModel
 
         team, ticket = self._team_and_ticket(status="open", awaiting=False)
@@ -684,8 +623,7 @@ class TestCollectEligibleAwaitingClarification:
         assert [(t.ticket_id, t.rerun_key) for t in result] == [(str(ticket.id), "")]
 
     @pytest.mark.django_db
-    @patch(f"{COORD_MODULE}._is_master_flag_enabled", return_value=True)
-    def test_follow_up_to_a_question_from_a_customer_reply_run_carries_its_key(self, mock_master_flag):
+    def test_follow_up_to_a_question_from_a_customer_reply_run_carries_its_key(self):
         from products.conversations.backend.models.ticket import Ticket as TicketModel
 
         team, ticket = self._team_and_ticket()
@@ -714,8 +652,7 @@ class TestCollectEligibleAwaitingClarification:
         ]
     )
     @pytest.mark.django_db
-    @patch(f"{COORD_MODULE}._is_master_flag_enabled", return_value=True)
-    def test_forwarded_ticket_waits_for_the_customer(self, _name, comments, expected_eligible, mock_master_flag):
+    def test_forwarded_ticket_waits_for_the_customer(self, _name, comments, expected_eligible):
         team, ticket = self._team_and_ticket(status="new", awaiting=False)
         ticket.anonymous_traits = {"email_relayed": True, "email_forwarded": True}
         ticket.save(update_fields=["anonymous_traits"])
@@ -725,8 +662,7 @@ class TestCollectEligibleAwaitingClarification:
         assert [t.ticket_id for t in result] == ([str(ticket.id)] if expected_eligible else [])
 
     @pytest.mark.django_db
-    @patch(f"{COORD_MODULE}._is_master_flag_enabled", return_value=True)
-    def test_malformed_traits_do_not_stop_the_scan(self, mock_master_flag):
+    def test_malformed_traits_do_not_stop_the_scan(self):
         team, ticket = self._team_and_ticket(status="new", awaiting=False)
         ticket.anonymous_traits = ["x"]
         ticket.save(update_fields=["anonymous_traits"])
@@ -735,8 +671,7 @@ class TestCollectEligibleAwaitingClarification:
         assert [t.ticket_id for t in _collect_eligible()] == [str(ticket.id)]
 
     @pytest.mark.django_db
-    @patch(f"{COORD_MODULE}._is_master_flag_enabled", return_value=True)
-    def test_second_clarification_round_is_not_eligible(self, mock_master_flag):
+    def test_second_clarification_round_is_not_eligible(self):
         team, ticket = self._team_and_ticket()
         from products.conversations.backend.models.ticket import Ticket as TicketModel
 
@@ -767,7 +702,6 @@ class TestCollectEligibleAwaitingClarification:
         ]
     )
     @pytest.mark.django_db
-    @patch(f"{COORD_MODULE}._is_master_flag_enabled", return_value=True)
     def test_skipped_ticket_records_reason_on_ai_triage(
         self,
         _name,
@@ -776,7 +710,6 @@ class TestCollectEligibleAwaitingClarification:
         existing_triage,
         comment_author_type,
         expected_result,
-        mock_master_flag,
     ):
         team, ticket = self._team_and_ticket(status="open", awaiting=False)
         team.conversations_settings = {**team.conversations_settings, **extra_settings}

@@ -1,7 +1,8 @@
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import pytest
+import time_machine
 from unittest import mock
 
 import requests
@@ -16,6 +17,7 @@ from products.warehouse_sources.sources.coin_api.coin_api import (
     _format_time,
     _initial_time_start,
     _resolve_timeseries_request,
+    _window_for_period,
     validate_credentials,
 )
 from products.warehouse_sources.sources.coin_api.settings import COIN_API_ENDPOINTS
@@ -168,6 +170,13 @@ class TestResolveTimeseriesRequest:
                 {"exchange_id": "BINANCE", "asset_id": "BTC", "metric_id": "FUNDING_RATE", "period_id": "1DAY"},
             ),
             (
+                "exchange_in_path",
+                "ohlcv_exchange_history",
+                "/v1/ohlcv/exchanges/BINANCE/history",
+                {"period_id": "1DAY"},
+                {"exchange_id": "BINANCE", "period_id": "1DAY"},
+            ),
+            (
                 "orderbook_symbol_in_path_with_time_end",
                 "orderbooks_history",
                 "/v1/orderbooks/SYM/history",
@@ -209,6 +218,11 @@ class TestTimeseriesEndpoint:
             ("quote_asset", "exchange_rates_history", {}, "requires a quote asset"),
             ("exchange", "metrics_exchange_history", {"metric_id": "M"}, "requires an exchange_id"),
             ("asset", "metrics_asset_history", {"metric_id": "M", "exchange_id": "BINANCE"}, "requires an asset_id"),
+            ("reference_exchange", "symbols_map", {}, "requires an exchange_id"),
+            ("options_exchange", "options_current", {}, "requires an exchange_id"),
+            ("period_over_a_day", "ohlcv_exchange_history", {"exchange_id": "BINANCE", "period_id": "7DAY"}, "1DAY"),
+            ("period_in_months", "ohlcv_exchange_history", {"exchange_id": "BINANCE", "period_id": "1MTH"}, "1DAY"),
+            ("period_unreadable", "ohlcv_exchange_history", {"exchange_id": "BINANCE", "period_id": "daily"}, "1DAY"),
         ]
     )
     def test_missing_series_setting_raises_before_any_request(
@@ -303,6 +317,83 @@ class TestTimeseriesEndpoint:
         assert len(result.items) == 1
         assert len(result.requests) == 1
         assert result.saved_states == []
+
+
+class TestExchangeScopedEndpoints:
+    @parameterized.expand(
+        [
+            ("day", "1DAY", timedelta(days=1)),
+            ("hour_capped_at_a_day", "1HRS", timedelta(days=1)),
+            ("minutes", "1MIN", timedelta(minutes=100)),
+            ("seconds", "5SEC", timedelta(seconds=500)),
+        ]
+    )
+    def test_window_shrinks_with_period(self, _name: str, period_id: str, expected: timedelta) -> None:
+        assert _window_for_period("ohlcv_exchange_history", period_id, timedelta(days=1)) == expected
+
+    @parameterized.expand(
+        [
+            ("from_start_date", {"start_date": "2024-01-01T00:00:00"}, None),
+            ("from_resume_state", {}, CoinApiResumeConfig(time_start="2024-01-01T00:00:00Z")),
+        ]
+    )
+    def test_ohlcv_exchange_history_walks_day_windows_to_sync_start(
+        self, _name: str, config: dict[str, str], resume_state: CoinApiResumeConfig | None
+    ) -> None:
+        day1 = [{"time_period_start": "2024-01-01T00:00:00.0000000Z", "symbol_id_exchange": "BTCUSDT"}]
+        day3 = [{"time_period_start": "2024-01-03T00:00:00.0000000Z", "symbol_id_exchange": "BTCUSDT"}]
+        with time_machine.travel(datetime(2024, 1, 3, 12, tzinfo=UTC), tick=False):
+            result = _driver(exchange_id="BINANCE", **config).run(
+                "ohlcv_exchange_history",
+                [ScriptedResponse(json=day1), ScriptedResponse(json=[]), ScriptedResponse(json=day3)],
+                resume_state=resume_state,
+            )
+        assert result.raised is None
+        assert result.paths == ["/v1/ohlcv/exchanges/BINANCE/history"] * 3
+        assert result.params("time_start") == ["2024-01-01T00:00:00Z", "2024-01-02T00:00:00Z", "2024-01-03T00:00:00Z"]
+        assert result.params("time_end") == ["2024-01-02T00:00:00Z", "2024-01-03T00:00:00Z", "2024-01-03T12:00:00Z"]
+        assert result.params("limit") == [None, None, None]
+        assert result.saved_states == [
+            CoinApiResumeConfig(time_start="2024-01-02T00:00:00Z"),
+            CoinApiResumeConfig(time_start="2024-01-03T00:00:00Z"),
+            CoinApiResumeConfig(time_start="2024-01-03T12:00:00Z"),
+        ]
+        assert len(result.items) == 2
+        assert all(row["exchange_id"] == "BINANCE" and row["period_id"] == "1DAY" for row in result.rows)
+
+    def test_symbols_map_puts_exchange_in_path_and_rows(self) -> None:
+        rows = [{"symbol_id": "BINANCE_SPOT_BTC_USDT", "symbol_id_exchange": "BTCUSDT"}]
+        result = _driver(exchange_id="BINANCE").run("symbols_map", [ScriptedResponse(json=rows)])
+        assert result.raised is None
+        assert result.paths == ["/v1/symbols/map/BINANCE"]
+        assert result.rows == [{**rows[0], "exchange_id": "BINANCE"}]
+
+    def test_options_current_flattens_one_row_per_contract(self) -> None:
+        quote = {"symbol_id": "DERIBIT_OPT_BTC_X", "bid_price": 1.0, "last_trade": {"uuid": "u1"}}
+        body = [
+            {
+                "asset_id_base": "BTC",
+                "asset_id_quote": "USD",
+                "time_expiration": "2024-03-29T08:00:00.0000000Z",
+                "strikes": [
+                    {"strike_price": 60000, "call": quote, "put": {**quote, "bid_price": 2.0}},
+                    {"strike_price": 70000, "call": quote, "put": None},
+                ],
+            },
+            {"asset_id_base": "ETH", "asset_id_quote": "USD", "strikes": None},
+        ]
+        result = _driver(exchange_id="DERIBIT").run("options_current", [ScriptedResponse(json=body)])
+        assert result.raised is None
+        assert result.paths == ["/v1/options/DERIBIT/current"]
+        assert [(row["strike_price"], row["option_type"], row["bid_price"]) for row in result.rows] == [
+            (60000, "CALL", 1.0),
+            (60000, "PUT", 2.0),
+            (70000, "CALL", 1.0),
+        ]
+        assert "strikes" not in result.rows[0]
+        assert result.rows[0]["exchange_id"] == "DERIBIT"
+        assert result.rows[0]["asset_id_base"] == "BTC"
+        assert result.rows[0]["last_trade"] == {"uuid": "u1"}
 
 
 class TestCoinApiSourceResponse:

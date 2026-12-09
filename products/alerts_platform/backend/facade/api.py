@@ -37,6 +37,7 @@ from products.alerts_platform.backend.facade.contracts import (
     PlatformAlertConfigurationPage,
     PlatformAlertConfigurationView,
     PlatformAlertEvents,
+    PlatformAlertFacets,
     PlatformAlertHistory,
     PlatformAlertListHistory,
     PlatformAlertOutcome,
@@ -244,6 +245,13 @@ def list_configurations(
         held_only=held_only,
         reader=reader,
     )
+
+
+def configuration_facets(
+    *, team_id: int, source_kinds: Sequence[str], reader: PlatformAlertReader | None = None
+) -> PlatformAlertFacets:
+    """How many of the configurations a caller may read match each value the list filters on."""
+    return platform_reads.configuration_facets(team_id=team_id, source_kinds=source_kinds, reader=reader)
 
 
 def owned_copies_by_legacy_id(
@@ -548,6 +556,13 @@ def legacy_events_emitted_since(*, team_id: int, public_id: UUID, since: datetim
     hear, at or after `since`. An emitted event waits in a queue for the HogFunctions, so a caller
     that retires them waits until the alert has been quiet for longer than that queue takes."""
     return platform_reads.legacy_events_emitted_since(team_id=team_id, public_id=public_id, since=since)
+
+
+def firing_delivers_through_hog_functions(*, team_id: int, public_id: UUID) -> bool:
+    """Whether a firing the alert is in now stored the HogFunction path when it started. Each firing
+    keeps the path it started on, so a caller that moves the alert's HogFunctions mid-firing reads
+    this as well as the path a new firing would take."""
+    return platform_reads.firing_delivers_through_hog_functions(team_id=team_id, public_id=public_id)
 
 
 def check_page_by_public_id(
@@ -981,6 +996,12 @@ def standalone_destination_counts(*, team_id: int, public_ids: Collection[UUID])
     leaving out subscribers. A source adds its live HogFunction destinations to count each destination once.
     An alert with none is missing from the result."""
     return alert_destinations.standalone_destination_counts(team_id=team_id, public_ids=public_ids)
+
+
+def standalone_destination_types(*, team_id: int, public_ids: Collection[UUID]) -> dict[UUID, frozenset[str]]:
+    """The types of the destinations `standalone_destination_counts` counts, by public id. A source adds
+    the types of its live HogFunction destinations. An alert with none is missing from the result."""
+    return alert_destinations.standalone_destination_types(team_id=team_id, public_ids=public_ids)
 
 
 def list_source_destinations(

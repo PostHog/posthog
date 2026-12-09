@@ -8,7 +8,6 @@ from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
-from urllib.parse import quote_plus
 
 import pytest
 from posthog.test.base import PostHogTestCase, _selective_flush, run_clickhouse_statement_in_parallel
@@ -37,6 +36,7 @@ from posthog.clickhouse.client.connection import default_client
 from posthog.clickhouse.client.deferred_setup import clickhouse_test_setup
 from posthog.cloud_utils import is_ci
 from posthog.test import flush_lock_guard
+from posthog.test.postgres_url import postgres_url
 
 logger = logging.getLogger(__name__)
 
@@ -155,7 +155,6 @@ def reset_clickhouse_tables():
     from posthog.clickhouse.cleanup_snapshots import TRUNCATE_CLEANUP_SNAPSHOT_TABLES_SQL
     from posthog.clickhouse.dead_letter_queue import TRUNCATE_DEAD_LETTER_QUEUE_TABLE_SQL
     from posthog.clickhouse.plugin_log_entries import TRUNCATE_PLUGIN_LOG_ENTRIES_TABLE_SQL
-    from posthog.clickhouse.replay_metadata_purge import TRUNCATE_REPLAY_METADATA_PURGE_WORKLIST_TABLE_SQL
     from posthog.clickhouse.warehouse_object_reads import TRUNCATE_WAREHOUSE_OBJECT_READS_DAILY_TABLES_SQL
     from posthog.heatmaps.sql import TRUNCATE_HEATMAPS_TABLE_SQL
     from posthog.models.ai.pg_embeddings import TRUNCATE_PG_EMBEDDINGS_TABLE_SQL
@@ -189,6 +188,7 @@ def reset_clickhouse_tables():
         TRUNCATE_ERROR_TRACKING_ISSUE_FINGERPRINT_OVERRIDES_TABLE_SQL,
         TRUNCATE_ERROR_TRACKING_ISSUE_TAGS_TABLE_SQL,
     )
+    from products.session_replay.backend.facade.clickhouse import TRUNCATE_REPLAY_METADATA_PURGE_WORKLIST_TABLE_SQL
 
     # REMEMBER TO ADD ANY NEW CLICKHOUSE TABLES TO THIS ARRAY!
     TABLES_TO_CREATE_DROP: list[str] = [
@@ -320,21 +320,19 @@ def run_persons_sqlx_migrations(keepdb: bool = False):
             f"Refusing to run persons migrations against '{persons_db_name}', which is not a test database. "
             "Add a pytest.mark.django_db marker to the test module."
         )
-    db_user = db_config["USER"]
-    db_password = db_config["PASSWORD"]
-    db_host = db_config["HOST"]
-    db_port = db_config["PORT"]
-
-    # URL encode password to handle special characters
-    password_part = f":{quote_plus(db_password)}" if db_password else ""
-    database_url = f"postgres://{db_user}{password_part}@{db_host}:{db_port}/{persons_db_name}"
+    database_url = postgres_url(db_config, persons_db_name)
 
     # Get path to migrations (relative to this file)
     # conftest.py is at posthog/conftest.py, go up one level to repo root
     migrations_path = os.path.join(os.path.dirname(__file__), "..", "rust", "persons_migrations")
     migrations_path = os.path.abspath(migrations_path)
 
-    env = {**os.environ, "DATABASE_URL": database_url}
+    env = {
+        name: value
+        for name, value in os.environ.items()
+        if not name.startswith("SNOWFLAKE_") and name != "ENCRYPTION_SALT_KEYS"
+    }
+    env["DATABASE_URL"] = database_url
 
     if not keepdb:
         # Drop and recreate database to ensure clean state
@@ -392,16 +390,7 @@ def _django_db_setup(django_db_keepdb, django_db_blocker):
     # only PERSONS_DB_{WRITER,READER}_URL from the environment, never Django settings. Derive the
     # URL from the DEFAULT connection's config (the persons DB lives on the same server, just a
     # different database) so this no longer depends on the persons_db Django alias.
-    _default_db = connection.settings_dict
-    _persons_user = quote_plus(_default_db.get("USER") or "")
-    _persons_password = f":{quote_plus(_default_db['PASSWORD'])}" if _default_db.get("PASSWORD") else ""
-    # HOST/PORT can be empty strings in Django's config (empty HOST means Unix socket);
-    # fall back to localhost:5432 so the URL is always well-formed for psycopg.
-    _persons_host = _default_db.get("HOST") or "localhost"
-    _persons_port = _default_db.get("PORT") or "5432"
-    _persons_db_url = (
-        f"postgres://{_persons_user}{_persons_password}@{_persons_host}:{_persons_port}/{test_persons_db_name}"
-    )
+    _persons_db_url = postgres_url(connection.settings_dict, test_persons_db_name)
     os.environ["PERSONS_DB_WRITER_URL"] = _persons_db_url
     os.environ["PERSONS_DB_READER_URL"] = _persons_db_url
 
@@ -815,6 +804,23 @@ def _runs_on_internal_pr() -> bool:
 def pytest_runtest_setup(item: pytest.Item) -> None:
     if "requires_secrets" in item.keywords and not _runs_on_internal_pr():
         pytest.skip("Skipping test that requires internal secrets on external PRs")
+    if (missing := item.stash.get(_MISSING_VENDOR_CREDENTIALS, None)) is not None:
+        pytest.fail(
+            f"{VENDOR_CREDENTIAL_TESTS_ENV} selects this test, but its vendor credentials are not set: {missing}",
+            pytrace=False,
+        )
+
+
+# Comma-separated vendor names, matched against the `vendor` kwarg of `requires_vendor_credentials`.
+# The warehouse destinations workflow (ci-warehouse-destinations.yml) sets it to run real-vendor tests in CI.
+VENDOR_CREDENTIAL_TESTS_ENV = "POSTHOG_VENDOR_CREDENTIAL_TESTS"
+_MISSING_VENDOR_CREDENTIALS = pytest.StashKey[str]()
+
+
+def _opted_in_vendors() -> frozenset[str]:
+    return frozenset(
+        vendor.strip().lower() for vendor in os.getenv(VENDOR_CREDENTIAL_TESTS_ENV, "").split(",") if vendor.strip()
+    )
 
 
 def _vendor_credentials_present(marker: pytest.Mark) -> bool:
@@ -831,20 +837,37 @@ def _gate_vendor_credential_tests(config: pytest.Config, items: list[pytest.Item
     """Deselect vendor credential tests in CI, where they can only skip and a skip with no recorded
     pass reads as a broken test. Locally they stay collected, because a developer may export the
     credentials, and skip with a reason naming what is missing.
+
+    A test whose `vendor` is named in POSTHOG_VENDOR_CREDENTIAL_TESTS stays collected everywhere and
+    fails when its credentials are missing, so a broken secret cannot give a green run that tested nothing.
     """
     gated = [
         (item, marker)
         for item in items
         if (marker := item.get_closest_marker("requires_vendor_credentials")) is not None
     ]
-    if not gated:
+    opted_in = _opted_in_vendors()
+    selected = [(item, marker) for item, marker in gated if marker.kwargs.get("vendor") in opted_in]
+    unmatched = opted_in - {marker.kwargs.get("vendor") for _, marker in selected}
+    if unmatched:
+        raise pytest.UsageError(
+            f"{VENDOR_CREDENTIAL_TESTS_ENV} names {', '.join(sorted(unmatched))}, but no collected test is marked "
+            "requires_vendor_credentials(vendor=...) with that name"
+        )
+    for item, marker in selected:
+        if not _vendor_credentials_present(marker):
+            item.stash[_MISSING_VENDOR_CREDENTIALS] = _describe_vendor_credentials(marker)
+
+    selected_ids = {id(item) for item, _ in selected}
+    others = [(item, marker) for item, marker in gated if id(item) not in selected_ids]
+    if not others:
         return
     if is_ci():
-        deselected = {id(item) for item, _ in gated}
-        config.hook.pytest_deselected(items=[item for item, _ in gated])
+        deselected = {id(item) for item, _ in others}
+        config.hook.pytest_deselected(items=[item for item, _ in others])
         items[:] = [item for item in items if id(item) not in deselected]
         return
-    for item, marker in gated:
+    for item, marker in others:
         if not _vendor_credentials_present(marker):
             item.add_marker(
                 pytest.mark.skip(reason=f"vendor credentials not available: {_describe_vendor_credentials(marker)}")

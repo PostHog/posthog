@@ -683,6 +683,7 @@ export const hogFlowOutputMappingLogic = kea<hogFlowOutputMappingLogicType>([
                         },
                     }
 
+                    // oxlint-disable-next-line react-doctor/no-json-parse-stringify-clone
                     const config = sanitizeWorkflow(JSON.parse(JSON.stringify(workflow)), hogFunctionTemplatesById)
 
                     // Strip output_variable from the current action so the backend

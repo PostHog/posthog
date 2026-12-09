@@ -26,6 +26,7 @@ from prometheus_client import REGISTRY
 
 from posthog.constants import AvailableFeature
 from posthog.integrations import IntegrationManager, IntegrationRecord
+from posthog.models.integration.email import EmailProviderBusy
 from posthog.models.organization import OrganizationMembership
 from posthog.rate_limit import EmailSenderCreateThrottle
 
@@ -775,6 +776,23 @@ class TestResendImport(BaseTest):
         run = self._run(["domain_setup"])
 
         assert run.progress["domain_setup"]["counts"] == {"created": 1, "rate_limited": 1, "not_verified": 1}
+        assert [sender.config["domain"] for sender in IntegrationManager.email.credentials.list(self.team.id)] == [
+            "example.com"
+        ]
+
+    def test_a_busy_email_provider_leaves_its_domain_for_the_next_import_and_keeps_the_others(self) -> None:
+        self._make_project_admin()
+
+        def create_ses_domain(domain: str, **_: Any) -> None:
+            if domain == "mail.example.org":
+                raise EmailProviderBusy(1)
+
+        self._patch("products.workflows.backend.facade.api.create_ses_email_domain", create_ses_domain)
+
+        run = self._run(["domain_setup"])
+
+        assert run.status == ProviderImportStatus.COMPLETED
+        assert run.progress["domain_setup"]["counts"] == {"created": 1, "provider_busy": 1, "not_verified": 1}
         assert [sender.config["domain"] for sender in IntegrationManager.email.credentials.list(self.team.id)] == [
             "example.com"
         ]

@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import yaml
+
 from posthog.constants import AI_EVENT_NAME_PREFIX
 from posthog.tasks.usage_report import BILLABLE_EVENT_EXCLUDED_EVENTS
 
@@ -53,3 +55,10 @@ def test_build_vs_buy_reference_keeps_its_guardrails() -> None:
     assert "Do not make up staffing, one-off build cost, or infrastructure figures" in reference_content
     assert "Do not estimate PostHog's infrastructure costs, margins, or internal numbers." in reference_content
     assert "do not call the billing tools again in this conversation" in reference_content
+
+
+def test_build_vs_buy_reference_points_to_a_tool_that_exists() -> None:
+    tools = yaml.safe_load((Path(__file__).parents[1] / "mcp" / "tools.yaml").read_text(encoding="utf-8"))["tools"]
+
+    assert tools["billing-self-build-cost-get"]["enabled"] is True
+    assert "posthog:billing-self-build-cost-get" in _normalized_reference()
