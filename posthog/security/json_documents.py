@@ -176,20 +176,25 @@ def _watch_connections(adapter: HTTPAdapter) -> None:
     adapter.proxy_manager_for = watched_proxy_manager_for  # type: ignore[method-assign]  # ty: ignore[invalid-assignment]
 
 
-def _ignore_cookies(adapter: HTTPAdapter) -> None:
-    """Drop a response's Set-Cookie headers before requests parses them. A document fetch needs no cookies, and
-    parsing many large ones takes far more memory than the headers themselves, before any size check runs."""
+def _trim_response_headers(adapter: HTTPAdapter) -> None:
+    """Drop the headers requests parses while it builds the response, before any size check runs: every
+    Set-Cookie, and every Content-Type after the first, which requests joins and parses for a charset. A
+    document fetch needs no cookies and decodes the raw bytes itself, and parsing many large headers takes far
+    more memory than the headers themselves."""
     build_response = adapter.build_response
 
-    def build_response_without_cookies(req: requests.PreparedRequest, resp: Any) -> requests.Response:
+    def build_trimmed_response(req: requests.PreparedRequest, resp: Any) -> requests.Response:
         resp.headers.discard("Set-Cookie")
+        content_types = resp.headers.getlist("Content-Type")
+        if len(content_types) > 1:
+            resp.headers["Content-Type"] = content_types[0]
         # requests reads cookies from the http.client message, not from urllib3's copy of the headers.
         original = getattr(resp, "_original_response", None)
         if original is not None:
             del original.msg["Set-Cookie"]
         return build_response(req, resp)
 
-    adapter.build_response = build_response_without_cookies  # type: ignore[method-assign]  # ty: ignore[invalid-assignment]
+    adapter.build_response = build_trimmed_response  # type: ignore[method-assign]  # ty: ignore[invalid-assignment]
 
 
 def _without_credentials(request: requests.PreparedRequest) -> requests.PreparedRequest:
@@ -222,7 +227,7 @@ def fetch_json_document(
         with _FetchDeadline(timeout_seconds * 2) as deadline, pinned_session(url) as session:
             adapter = cast(HTTPAdapter, session.get_adapter(url))
             _watch_connections(adapter)
-            _ignore_cookies(adapter)
+            _trim_response_headers(adapter)
             try:
                 response = session.get(
                     url,
