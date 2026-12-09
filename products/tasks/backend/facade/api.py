@@ -185,7 +185,7 @@ from products.tasks.backend.logic.services.network_policy import (
 from products.tasks.backend.logic.services.resume_snapshot_cleanup import (
     delete_stale_resume_snapshots as _delete_stale_resume_snapshots,
 )
-from products.tasks.backend.logic.services.run_actor import get_actor_distinct_id
+from products.tasks.backend.logic.services.run_actor import get_actor_distinct_id, sandbox_recorded_for_another_user
 from products.tasks.backend.logic.services.sandbox import get_sandbox_class_for_sandbox_id, is_public_sandbox_repo
 from products.tasks.backend.logic.services.sandbox_config import MAX_SANDBOX_TTL_SECONDS
 from products.tasks.backend.logic.services.space_setup import (
@@ -397,6 +397,7 @@ __all__ = [
     "apply_task_run_model_config",
     "task_run_model_outside_gateway_pin",
     "ensure_task_run_session",
+    "ensure_sandbox_user",
     "ensure_subscription_owner",
     "get_run_plan",
     "own_subscription_cloud_enabled",
@@ -4871,6 +4872,17 @@ def ensure_subscription_owner(state: dict[str, Any] | None, actor_user_id: int |
             and run_state.get(f"{adapter}_subscription_user_id") != actor_user_id
         ):
             raise PermissionDenied(f"Only the user who started this run can use its {plan_name}.")
+
+
+def ensure_sandbox_user(run_id: str | UUID, task_id: str | UUID, team_id: int, actor_user_id: int | None) -> None:
+    try:
+        state = (
+            TaskRun.objects.filter(pk=run_id, team_id=team_id, task_id=task_id).values_list("state", flat=True).first()
+        )
+    except (ValueError, TypeError, DjangoValidationError):
+        state = None
+    if sandbox_recorded_for_another_user(state, actor_user_id):
+        raise PermissionDenied("This run belongs to someone else. Start a new run to continue.")
 
 
 def validate_task_run_sandbox_token(

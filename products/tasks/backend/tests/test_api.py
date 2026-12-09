@@ -13417,22 +13417,26 @@ class TestTaskRunAPI(BaseTaskAPITest):
             [(line.get("type"), runs.get(line.get("runId")), line.get("line")) for line in lines], expected_lines
         )
 
-    @parameterized.expand([(None,), (True,), (False,)])
+    @parameterized.expand(
+        [(None, True), ("own_plan", True), ("own_plan", False), ("sandbox", True), ("sandbox", False)]
+    )
     @override_settings(SANDBOX_JWT_PRIVATE_KEY=TEST_RSA_PRIVATE_KEY)
-    def test_connection_token_returns_jwt(self, subscription_owner):
+    def test_connection_token_returns_jwt(self, held_resource, held_by_the_caller):
         reset_sandbox_jwt_key_cache()
 
         task = self.create_task()
         run = TaskRun.objects.create(task=task, team=self.team, status=TaskRun.Status.IN_PROGRESS)
-        if subscription_owner is not None:
-            run.state = {
-                "claude_model_access": "own-subscription",
-                "claude_subscription_user_id": self.user.id if subscription_owner else self.user.id + 1,
-            }
+        if held_resource is not None:
+            holder_id = self.user.id if held_by_the_caller else self.user.id + 1
+            run.state = (
+                {"interaction_origin": "slack", "sole_sandbox_user_id": holder_id}
+                if held_resource == "sandbox"
+                else {"claude_model_access": "own-subscription", "claude_subscription_user_id": holder_id}
+            )
             run.save(update_fields=["state"])
 
         response = self.client.get(f"/api/projects/@current/tasks/{task.id}/runs/{run.id}/connection_token/")
-        if subscription_owner is False:
+        if not held_by_the_caller:
             self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
             self.assertNotIn("token", response.json())
             return
@@ -16621,15 +16625,27 @@ class TestTaskRunCommandAPI(BaseTaskAPITest):
         task.refresh_from_db()
         self.assertEqual(task.last_client, expected)
 
-    @parameterized.expand([("claude", True), ("claude", False), ("codex", True), ("codex", False)])
+    @parameterized.expand(
+        [
+            ("claude", True),
+            ("claude", False),
+            ("codex", True),
+            ("codex", False),
+            ("sandbox", True),
+            ("sandbox", False),
+        ]
+    )
     @patch("products.tasks.backend.temporal.client.signal_task_followup_message")
-    def test_command_signals_user_message(self, adapter, subscription_owner_matches, mock_signal_followup):
+    def test_command_signals_user_message(self, held_resource, subscription_owner_matches, mock_signal_followup):
         task = self.create_task()
         run = self._create_run_with_sandbox(task)
+        holder_id = self.user.id if subscription_owner_matches else self.user.id + 1
         run.state.update(
-            {
-                f"{adapter}_model_access": "own-subscription",
-                f"{adapter}_subscription_user_id": self.user.id if subscription_owner_matches else self.user.id + 1,
+            {"interaction_origin": "slack", "sole_sandbox_user_id": holder_id}
+            if held_resource == "sandbox"
+            else {
+                f"{held_resource}_model_access": "own-subscription",
+                f"{held_resource}_subscription_user_id": holder_id,
             }
         )
         run.save(update_fields=["state"])

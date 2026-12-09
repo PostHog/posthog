@@ -168,3 +168,8 @@ def sole_sandbox_user_state_updates(user_id: int) -> dict[str, int]:
 def get_sole_sandbox_user_id(state: dict[str, Any] | None) -> int | None:
     user_id = (state or {}).get(SOLE_SANDBOX_USER_STATE_KEY)
     return user_id if isinstance(user_id, int) and not isinstance(user_id, bool) else None
+
+
+def sandbox_recorded_for_another_user(state: dict[str, Any] | None, user_id: int | None) -> bool:
+    sandbox_user_id = get_sole_sandbox_user_id(state)
+    return sandbox_user_id is not None and sandbox_user_id != user_id

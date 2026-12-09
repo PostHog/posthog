@@ -2577,6 +2577,9 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             raise NotFound()
         tasks_facade.ensure_subscription_owner(run.state, self._user_id())
 
+    def _ensure_sandbox_user(self, task_id: str, run_id: str) -> None:
+        tasks_facade.ensure_sandbox_user(run_id, task_id, self.team_id, self._user_id())
+
     @validated_request(
         responses={
             200: OpenApiResponse(response=TaskRunDetailSerializer, description="List of task runs"),
@@ -4011,6 +4014,7 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     def connection_token(self, request, pk=None, **kwargs):
         task_id = self._ensure_task_accessible()
         self._ensure_subscription_owner(task_id, pk)
+        self._ensure_sandbox_user(task_id, pk)
         if not tasks_facade.task_exempt_from_code_access(task_id, self.team_id) and (
             access_response := code_access_required_response(request, self.organization, task_id=task_id)
         ):
@@ -4128,6 +4132,7 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         method = request.validated_data["method"]
         if method not in {"cancel", "close", "credential_response"}:
             self._ensure_subscription_owner(task_id, pk)
+            self._ensure_sandbox_user(task_id, pk)
         if method == "credential_response":
             run = tasks_facade.get_task_run_detail(pk, task_id, self.team_id)
             # Only Claude tokens travel through the relay. Codex runs fetch theirs from the server.
