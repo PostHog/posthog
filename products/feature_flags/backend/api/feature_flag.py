@@ -854,15 +854,6 @@ def _flag_reference_not_an_id_error(reference: JsonValue) -> serializers.Validat
     )
 
 
-def _stored_flag_references(stored_filters: object) -> set[str]:
-    # Only a string or a number can be a reference. The text of another JSON value, such as null or false, can match a new string.
-    return {
-        str(reference)
-        for reference in flag_dependency_references(stored_filters)
-        if isinstance(reference, (str, int, float)) and not isinstance(reference, bool)
-    }
-
-
 def _reject_non_id_flag_references(filters: Mapping[str, JsonValue] | None) -> None:
     for reference in flag_dependency_references(filters):
         if parse_flag_reference(reference) is None:
@@ -3297,8 +3288,7 @@ class FeatureFlagSerializer(
                 "Cannot use group aggregation in any condition set when the flag is linked to an Early Access Feature."
             )
 
-        if not self._stale_save_leaves_filters(merged):
-            self._reject_added_non_id_flag_references(merged, self.instance.filters if self.instance else None)
+        self._reject_added_non_id_flag_references(merged)
         # Circular dependency checks only apply to person-aggregated conditions
         # since flag-based property filters only work with person aggregation
         # The cycle walk checks target formats through _validate_flag_reference as it
@@ -3420,17 +3410,6 @@ class FeatureFlagSerializer(
         if cohort_id is not None:
             raise serializers.ValidationError({"filters": _cohort_access_denied(cohort_id).detail})
 
-    def _stale_save_leaves_filters(self, merged: Mapping[str, Any]) -> bool:
-        # update() does not write the filters of a stale save that equal its `original_flag`'s, so they add
-        # nothing. It also checks the filters it writes against the locked row.
-        original_flag = self.initial_data.get("original_flag")
-        return (
-            self.instance is not None
-            and _is_stale_save(self.initial_data.get("version", -1), self.instance.version)
-            and isinstance(original_flag, dict)
-            and _unchanged_from_original("filters", merged, original_flag)
-        )
-
     def _validate_condition_cohorts(
         self,
         cohort_conditions: list[_FlagFilterProperty],
@@ -3445,7 +3424,16 @@ class FeatureFlagSerializer(
         )
         viewable_ids = _viewable_cohort_ids(cohorts_by_id.values(), self.context.get("request"))
         self._cohort_viewable.update({pk: pk in viewable_ids for pk in cohorts_by_id})
-        added = None if self._stale_save_leaves_filters(merged) else self._added_hidden_cohort(merged, stored_filters)
+        # update() does not write the filters of a stale save that equal its `original_flag`'s, so they add
+        # nothing. It also checks the filters it writes against the locked row.
+        original_flag = self.initial_data.get("original_flag")
+        unwritten = (
+            self.instance is not None
+            and _is_stale_save(self.initial_data.get("version", -1), self.instance.version)
+            and isinstance(original_flag, dict)
+            and _unchanged_from_original("filters", merged, original_flag)
+        )
+        added = None if unwritten else self._added_hidden_cohort(merged, stored_filters)
         if added is not None:
             raise _cohort_access_denied(added)
         return [
@@ -3817,9 +3805,9 @@ class FeatureFlagSerializer(
                 if property_type is None or prop.get("type") == property_type:
                     yield prop
 
-    @staticmethod
-    def _reject_added_non_id_flag_references(filters: object, stored_filters: object) -> None:
-        stored_references = _stored_flag_references(stored_filters)
+    def _reject_added_non_id_flag_references(self, filters: Mapping[str, JsonValue]) -> None:
+        stored_filters = (self.instance.filters if self.instance is not None else None) or {}
+        stored_references = {str(reference) for reference in flag_dependency_references(stored_filters) if reference}
         for reference in flag_dependency_references(filters):
             if reference and parse_flag_reference(reference) is None and str(reference) not in stored_references:
                 raise _flag_reference_not_an_id_error(reference)
@@ -3877,7 +3865,7 @@ class FeatureFlagSerializer(
                 project_flags.filter(id__in=dependency_ids).exclude(key__in=checked_keys).values_list("key", flat=True)
             )
 
-        stored_references = _stored_flag_references(stored_filters)
+        stored_references = {str(reference) for reference in flag_dependency_references(stored_filters) if reference}
         flag_dependencies = self._extract_flag_dependencies(
             filters, added_ids=added_ids, stored_references=stored_references
         )
@@ -4184,8 +4172,6 @@ class FeatureFlagSerializer(
                 if not self._v2_write:
                     # Runs after the version check, which drops the stale fields this write leaves unchanged.
                     self._recheck_cohort_references(locked_instance, validated_data)
-                    if "filters" in validated_data:
-                        self._reject_added_non_id_flag_references(validated_data["filters"], locked_instance.filters)
                     rollback = rollback_input.validated_data
                     rollback_change = self._classify_for_rollback_reason(locked_instance, validated_data, rollback)
                     if rollback_change is not None:
