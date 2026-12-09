@@ -695,6 +695,7 @@ CREDENTIAL_KINDS: Mapping[str, str] = {
     "K6Cloud": "k6-cloud",
     "KYVE": "kyve",
     "Kafka": "kafka",
+    "Kaitosec": "kaitosec",
     "Kajabi": "kajabi",
     "Kalshi": "kalshi",
     "Kameleoon": "kameleoon",

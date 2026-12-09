@@ -687,6 +687,7 @@ JustSift,api_key,,,,,just-sift
 K6Cloud,api_token stack_id,,,,,k6-cloud
 KYVE,,,,,,kyve
 Kafka,bootstrap_servers authentication encryption ca_certificate,,,value_format,,kafka
+Kaitosec,,,,,,kaitosec
 Kajabi,client_id client_secret site_id,,,,,kajabi
 Kalshi,api_key_id private_key,,,,,kalshi
 Kameleoon,,,,,,kameleoon

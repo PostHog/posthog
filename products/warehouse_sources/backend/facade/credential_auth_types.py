@@ -698,6 +698,7 @@ CREDENTIAL_AUTH_TYPES: Mapping[str, str] = {
     "just-sift": "token",
     "k6-cloud": "credentials",
     "kafka": "credentials",
+    "kaitosec": "credentials",
     "kajabi": "credentials",
     "kalshi": "credentials",
     "kameleoon": "credentials",
