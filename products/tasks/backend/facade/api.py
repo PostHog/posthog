@@ -3122,7 +3122,7 @@ def _validate_custom_image_id(team_id: int, user_id: int, custom_image_id: str |
 
 
 def _requested_sandbox_selection_error(
-    team_id: int,
+    task: Task,
     user_id: int | None,
     *,
     custom_image_id: str | UUID | None,
@@ -3131,17 +3131,23 @@ def _requested_sandbox_selection_error(
     if (
         custom_image_id is not None
         and SandboxCustomImage.get_accessible_for_task(
-            image_id=custom_image_id, team_id=team_id, task_created_by_id=user_id
+            image_id=custom_image_id, team_id=task.team_id, task_created_by_id=user_id
         )
         is None
     ):
         return "Invalid custom_image_id"
+    if sandbox_environment_id is None:
+        return None
+    environment = SandboxEnvironment.get_accessible_for_task(
+        environment_id=sandbox_environment_id, team_id=task.team_id, task_created_by_id=user_id
+    )
+    if environment is None:
+        return "Invalid sandbox_environment_id"
+    linked_image = environment.custom_image
     if (
-        sandbox_environment_id is not None
-        and SandboxEnvironment.get_accessible_for_task(
-            environment_id=sandbox_environment_id, team_id=team_id, task_created_by_id=user_id
-        )
-        is None
+        linked_image is not None
+        and linked_image.is_accessible_to_user(task.created_by_id)
+        and not linked_image.is_accessible_to_user(user_id)
     ):
         return "Invalid sandbox_environment_id"
     return None
@@ -7357,7 +7363,7 @@ def bootstrap_task_run(
 
     custom_image_id = validated_data.get("custom_image_id")
     if selection_error := _requested_sandbox_selection_error(
-        task.team_id, user_id, custom_image_id=custom_image_id, sandbox_environment_id=sandbox_environment_id
+        task, user_id, custom_image_id=custom_image_id, sandbox_environment_id=sandbox_environment_id
     ):
         return contracts.TaskRunCreateResult(
             error=contracts.TaskRunValidationError(kind="detail", detail=selection_error)
@@ -11011,7 +11017,7 @@ def run_task(
         elif profile is not None and profile.public:
             default_custom_image_id = _report_discussion_custom_image_id(team_id, task.github_integration_id)
     if selection_error := _requested_sandbox_selection_error(
-        task.team_id,
+        task,
         user_id,
         custom_image_id=validated_data.get("custom_image_id"),
         sandbox_environment_id=validated_data.get("sandbox_environment_id"),

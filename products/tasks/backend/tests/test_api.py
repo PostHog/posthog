@@ -5286,17 +5286,27 @@ class TestTaskAPI(BaseTaskAPITest):
 
     @parameterized.expand(
         [
-            ("run_environment_on_own_task", "run", "sandbox_environment_id", False),
-            ("runs_environment_on_own_task", "runs", "sandbox_environment_id", False),
-            ("run_environment_on_owners_team_task", "run", "sandbox_environment_id", True),
-            ("runs_environment_on_owners_team_task", "runs", "sandbox_environment_id", True),
-            ("run_image_on_owners_team_task", "run", "custom_image_id", True),
-            ("runs_image_on_owners_team_task", "runs", "custom_image_id", True),
+            ("run_private_environment_on_own_task", "run", "private_environment", False, False),
+            ("runs_private_environment_on_own_task", "runs", "private_environment", False, False),
+            ("run_private_environment_on_owners_team_task", "run", "private_environment", True, False),
+            ("runs_private_environment_on_owners_team_task", "runs", "private_environment", True, False),
+            ("run_private_image_on_owners_team_task", "run", "private_image", True, False),
+            ("runs_private_image_on_owners_team_task", "runs", "private_image", True, False),
+            ("run_team_environment_with_private_image_on_owners_team_task", "run", "team_environment", True, False),
+            ("runs_team_environment_with_private_image_on_owners_team_task", "runs", "team_environment", True, False),
+            ("run_team_environment_with_private_image_on_own_task", "run", "team_environment", False, True),
+            ("runs_team_environment_with_private_image_on_own_task", "runs", "team_environment", False, True),
         ]
     )
     @patch("products.tasks.backend.temporal.client.execute_task_processing_workflow")
-    def test_run_endpoints_reject_other_users_private_sandbox_selection(
-        self, _name: str, endpoint: str, field: str, owner_created_task: bool, mock_workflow: MagicMock
+    def test_run_endpoints_check_requested_sandbox_selection_against_the_caller(
+        self,
+        _name: str,
+        endpoint: str,
+        selection_kind: str,
+        owner_created_task: bool,
+        allowed: bool,
+        mock_workflow: MagicMock,
     ) -> None:
         owner = self.create_organization_user("owner")
         task = (
@@ -5310,8 +5320,9 @@ class TestTaskAPI(BaseTaskAPITest):
             if owner_created_task
             else self.create_task(created_by=self.user)
         )
+        field = "custom_image_id" if selection_kind == "private_image" else "sandbox_environment_id"
         selection: SandboxEnvironment | SandboxCustomImage
-        if field == "sandbox_environment_id":
+        if selection_kind == "private_environment":
             selection = SandboxEnvironment.objects.create(
                 team=self.team,
                 created_by=owner,
@@ -5320,7 +5331,7 @@ class TestTaskAPI(BaseTaskAPITest):
                 environment_variables={"SECRET_KEY": "secret_value"},
             )
         else:
-            selection = _make_custom_image(
+            private_image = _make_custom_image(
                 team=self.team,
                 user=owner,
                 name="owners-private-image",
@@ -5328,10 +5339,21 @@ class TestTaskAPI(BaseTaskAPITest):
                 status=SandboxCustomImage.Status.READY,
                 modal_image_name="posthog-sandbox-custom-private:latest",
             )
+            selection = (
+                private_image
+                if selection_kind == "private_image"
+                else SandboxEnvironment.objects.create(
+                    team=self.team, created_by=owner, name="Owner's team env", private=False, custom_image=private_image
+                )
+            )
         payload = {field: str(selection.id), **({"environment": "cloud"} if endpoint == "runs" else {})}
 
         response = self.client.post(f"/api/projects/@current/tasks/{task.id}/{endpoint}/", payload, format="json")
 
+        if allowed:
+            self.assertIn(response.status_code, (status.HTTP_200_OK, status.HTTP_201_CREATED))
+            self.assertEqual(TaskRun.objects.get(task=task).state[field], str(selection.id))
+            return
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(response.json()["detail"], f"Invalid {field}")
         self.assertFalse(TaskRun.objects.filter(task=task).exists())
