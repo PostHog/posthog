@@ -464,6 +464,7 @@ class TestEmailSenderScopedAccess(EmailDomainApiTestCase):
             ("apex_host", "@", status.HTTP_400_BAD_REQUEST),
             ("wildcard_host", "*", status.HTTP_400_BAD_REQUEST),
             ("empty_label", "bounce..mail", status.HTTP_400_BAD_REQUEST),
+            ("name_longer_than_dns_allows", ".".join(["a" * 63] * 4), status.HTTP_400_BAD_REQUEST),
         ]
     )
     def test_mail_from_subdomain_that_is_not_a_dns_name_never_reaches_ses(
