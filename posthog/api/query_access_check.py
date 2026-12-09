@@ -4,6 +4,7 @@ The compile core behind every save-time access gate: publishing a public link, e
 artifact, and saving a subscription all ask this one question about the acting person.
 """
 
+import copy
 from typing import Any, Optional
 
 from django.db import DatabaseError
@@ -17,10 +18,17 @@ from posthog.hogql.modifiers import create_default_modifiers_for_user
 from posthog.hogql.printer import prepare_ast_for_printing
 
 from posthog.api.services.query import query_runner_for_dict
+from posthog.hogql_queries.apply_dashboard_filters import (
+    apply_dashboard_filters_to_dict,
+    apply_dashboard_variables_to_dict,
+    resolve_effective_dashboard_filters,
+)
 from posthog.hogql_queries.query_runner import QueryRunner, get_query_runner_or_none
 from posthog.models import Team, User
+from posthog.schema_migrations.upgrade import upgrade
 
 from products.access_control.backend.facade.user_access_control import UserAccessControlError
+from products.product_analytics.backend.facade.api import insight_variables_for_team, map_stale_to_latest
 
 logger = structlog.get_logger(__name__)
 
@@ -63,7 +71,7 @@ def denied_query_resources(
     # into the schema, and the run would compile that expression against the same modifiers.
     contexts: dict[str, HogQLContext] = {}
     denied_resources: set[str] = set()
-    for query in queries:
+    for query in _with_remapped_variables(team, queries):
         lookup, outcome = "unresolved", "allowed"
         try:
             # Find the runner the way execution does. Kinds that execution answers without a runner
@@ -100,3 +108,62 @@ def denied_query_resources(
         finally:
             _record_gate_query(lookup, outcome)
     return sorted(denied_resources)
+
+
+def _with_remapped_variables(team: Team, queries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Each query, plus a copy with stale variable ids mapped to the team's variables by code name.
+    Insight rendering compiles the mapped copy and a notebook's inline query compiles the original,
+    so a check must cover both."""
+    team_variables = None
+    result: list[dict[str, Any]] = []
+    for query in queries:
+        result.append(query)
+        source = query.get("source") if isinstance(query, dict) else None
+        if (
+            isinstance(source, dict)
+            and query.get("kind") in ("DataVisualizationNode", "BIVisualizationNode")
+            and isinstance(source.get("variables"), dict)
+            and source["variables"]
+        ):
+            if team_variables is None:
+                team_variables = insight_variables_for_team(team.pk)
+            remapped = {
+                **query,
+                "source": {**source, "variables": map_stale_to_latest(source["variables"], team_variables)},
+            }
+            if remapped != query:
+                result.append(remapped)
+    return result
+
+
+def dashboard_tile_query(
+    team: Team, query: dict[str, Any], dashboard_filters: Any, tile_overrides: Any, dashboard_variables: Any
+) -> dict[str, Any]:
+    """The query a dashboard tile runs: the insight's query with the dashboard's filters, the tile's
+    overrides and the dashboard's variables applied as rendering applies them. A filter can change
+    what a query reads, such as a HogQL `{filters}` placeholder that binds to a subquery, so an
+    access check must compile this query rather than the insight's own."""
+    try:
+        # Copied, because applying variables writes into the query, and callers pass the insight's own.
+        query = upgrade(copy.deepcopy(query))
+        effective = resolve_effective_dashboard_filters(
+            query,
+            dashboard_filters if isinstance(dashboard_filters, dict) else None,
+            tile_overrides if isinstance(tile_overrides, dict) else None,
+        )
+        tile_query = apply_dashboard_filters_to_dict(effective.query, effective.filters, team)
+        if isinstance(dashboard_variables, dict) and dashboard_variables:
+            tile_query = apply_dashboard_variables_to_dict(tile_query, dashboard_variables, team)
+    except Exception:
+        # Filters that don't apply fail the render too; the filter-leaf check still covers them.
+        return query
+    return tile_query
+
+
+def dashboard_tile_queries(
+    team: Team, query: dict[str, Any], dashboard_filters: Any, tile_overrides: Any, dashboard_variables: Any
+) -> list[dict[str, Any]]:
+    """The tile's query as rendered, plus the insight's own query. A render that can't apply an
+    override, and a subscription snapshot, both run the insight's own query, so a check must cover it too."""
+    tile_query = dashboard_tile_query(team, query, dashboard_filters, tile_overrides, dashboard_variables)
+    return [tile_query] if tile_query == query else [tile_query, query]
