@@ -244,9 +244,13 @@ class TestDashboardQuerySharing(SimpleTestCase):
             await iterator.aclose()
 
         slots = BoundedSemaphore(1)
+        cancelled: list[list[str]] = []
         try:
             with (
-                patch("products.dashboards.backend.query_sharing_stream.cancel_queries_on_cluster") as cancel,
+                patch(
+                    "products.dashboards.backend.query_sharing_stream.cancel_queries_on_cluster",
+                    side_effect=lambda *, team_id, client_query_ids: cancelled.append(list(client_query_ids)),
+                ),
                 patch("products.dashboards.backend.query_sharing_stream._stream_slots", slots),
             ):
                 if asynchronous:
@@ -256,7 +260,7 @@ class TestDashboardQuerySharing(SimpleTestCase):
                     self.assertIn(b'"id":2', next(iterator))
                     iterator.close()
                 self.assertTrue(stream.closed.wait(timeout=10))
-                self.assertEqual(list(cancel.call_args.kwargs["client_query_ids"]), ["test-tile-0-"])
+                self.assertEqual(cancelled, [["test-tile-0-"]])
                 self.assertFalse(slots.acquire(blocking=False))
         finally:
             release.set()
@@ -278,9 +282,13 @@ class TestDashboardQuerySharing(SimpleTestCase):
             return DashboardQuerySharingTileEvent(tile={"id": 2})
 
         stream = DashboardQuerySharingStream(jobs=[slow, slow, fast], team_id=1, query_id="test")
+        cancelled: list[list[str]] = []
         try:
             with (
-                patch("products.dashboards.backend.query_sharing_stream.cancel_queries_on_cluster") as cancel,
+                patch(
+                    "products.dashboards.backend.query_sharing_stream.cancel_queries_on_cluster",
+                    side_effect=lambda *, team_id, client_query_ids: cancelled.append(sorted(client_query_ids)),
+                ),
                 patch("products.dashboards.backend.query_sharing_stream._stream_slots", BoundedSemaphore(1)),
             ):
                 iterator = stream.stream()
@@ -289,8 +297,7 @@ class TestDashboardQuerySharing(SimpleTestCase):
                 self.assertTrue(stream.closed.wait(timeout=10))
         finally:
             release.set()
-        cancel.assert_called_once()
-        self.assertCountEqual(cancel.call_args.kwargs["client_query_ids"], ["test-tile-0-", "test-tile-1-"])
+        self.assertEqual(cancelled, [["test-tile-0-", "test-tile-1-"]])
 
     @parameterized.expand(
         [

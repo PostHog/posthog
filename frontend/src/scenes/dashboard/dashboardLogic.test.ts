@@ -565,18 +565,16 @@ describe('dashboardLogic', () => {
                     },
                 },
             })
-            refreshInsight.mockImplementation(
-                (...args) =>
-                    new Promise((_, reject) =>
-                        args[5]?.signal?.addEventListener('abort', () =>
-                            reject(new DOMException('Aborted', 'AbortError'))
-                        )
-                    )
-            )
+            const startedQueryIds: string[] = []
+            refreshInsight.mockImplementation((...args) => {
+                startedQueryIds.push(args[3])
+                return new Promise((_, reject) =>
+                    args[5]?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')))
+                )
+            })
             logic = dashboardLogic({ id: 21 })
             logic.mount()
-            await waitFor(() => expect(refreshInsight).toHaveBeenCalledTimes(4))
-            const startedQueryIds = refreshInsight.mock.calls.map((call) => call[3])
+            await waitFor(() => expect(startedQueryIds).toHaveLength(4))
 
             await stop()
 
