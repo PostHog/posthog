@@ -392,7 +392,7 @@ export const PlatformAlertsCreateBody = () => zod.union([
                 .record(zod.string(), zod.string())
                 .optional()
                 .describe(
-                    'Context for whoever responds, such as {\"runbook_url\": \"https:\/\/...\"}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https:\/\/.'
+                    'Context for whoever responds, such as {\"runbook_url\": \"https:\/\/...\"}. Values use Go templates, as in Prometheus: {{ $labels.<name> }} reads a grouping key or label of the alert, {{ $value }} the checked value, with if, else, with, and the functions humanize, humanize1024, humanizeDuration, humanizePercentage, printf, print, reReplaceAll, match, toUpper, toLower, len, eq, ne, lt, le, gt, ge, and, or and not. An annotation whose name ends in _url must start with https:\/\/, and its host cannot use a label or the value.'
                 ),
         })
         .describe('The settings of a new alert. Every one but source_config has a default, which is stored.'),
@@ -2392,7 +2392,7 @@ export const PlatformAlertsCreateBody = () => zod.union([
                 .record(zod.string(), zod.string())
                 .optional()
                 .describe(
-                    'Context for whoever responds, such as {\"runbook_url\": \"https:\/\/...\"}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https:\/\/.'
+                    'Context for whoever responds, such as {\"runbook_url\": \"https:\/\/...\"}. Values use Go templates, as in Prometheus: {{ $labels.<name> }} reads a grouping key or label of the alert, {{ $value }} the checked value, with if, else, with, and the functions humanize, humanize1024, humanizeDuration, humanizePercentage, printf, print, reReplaceAll, match, toUpper, toLower, len, eq, ne, lt, le, gt, ge, and, or and not. An annotation whose name ends in _url must start with https:\/\/, and its host cannot use a label or the value.'
                 ),
         })
         .describe('The settings of a new alert. Every one but source_config has a default, which is stored.'),
@@ -2537,7 +2537,7 @@ export const PlatformAlertsCreateBody = () => zod.union([
                 .record(zod.string(), zod.string())
                 .optional()
                 .describe(
-                    'Context for whoever responds, such as {\"runbook_url\": \"https:\/\/...\"}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https:\/\/.'
+                    'Context for whoever responds, such as {\"runbook_url\": \"https:\/\/...\"}. Values use Go templates, as in Prometheus: {{ $labels.<name> }} reads a grouping key or label of the alert, {{ $value }} the checked value, with if, else, with, and the functions humanize, humanize1024, humanizeDuration, humanizePercentage, printf, print, reReplaceAll, match, toUpper, toLower, len, eq, ne, lt, le, gt, ge, and, or and not. An annotation whose name ends in _url must start with https:\/\/, and its host cannot use a label or the value.'
                 ),
             check_interval_minutes: zod
                 .number()
@@ -4554,7 +4554,7 @@ export const PlatformAlertsCreateBody = () => zod.union([
                 .record(zod.string(), zod.string())
                 .optional()
                 .describe(
-                    'Context for whoever responds, such as {\"runbook_url\": \"https:\/\/...\"}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https:\/\/.'
+                    'Context for whoever responds, such as {\"runbook_url\": \"https:\/\/...\"}. Values use Go templates, as in Prometheus: {{ $labels.<name> }} reads a grouping key or label of the alert, {{ $value }} the checked value, with if, else, with, and the functions humanize, humanize1024, humanizeDuration, humanizePercentage, printf, print, reReplaceAll, match, toUpper, toLower, len, eq, ne, lt, le, gt, ge, and, or and not. An annotation whose name ends in _url must start with https:\/\/, and its host cannot use a label or the value.'
                 ),
         })
         .describe('The settings of a new alert. Every one but source_config has a default, which is stored.'),
@@ -4689,7 +4689,7 @@ export const PlatformAlertsCreateBody = () => zod.union([
                 .record(zod.string(), zod.string())
                 .optional()
                 .describe(
-                    'Context for whoever responds, such as {\"runbook_url\": \"https:\/\/...\"}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https:\/\/.'
+                    'Context for whoever responds, such as {\"runbook_url\": \"https:\/\/...\"}. Values use Go templates, as in Prometheus: {{ $labels.<name> }} reads a grouping key or label of the alert, {{ $value }} the checked value, with if, else, with, and the functions humanize, humanize1024, humanizeDuration, humanizePercentage, printf, print, reReplaceAll, match, toUpper, toLower, len, eq, ne, lt, le, gt, ge, and, or and not. An annotation whose name ends in _url must start with https:\/\/, and its host cannot use a label or the value.'
                 ),
         })
         .describe('The settings of a new alert. Every one but source_config has a default, which is stored.'),
@@ -4836,7 +4836,7 @@ export const PlatformAlertsCreateBody = () => zod.union([
                 .record(zod.string(), zod.string())
                 .optional()
                 .describe(
-                    'Context for whoever responds, such as {\"runbook_url\": \"https:\/\/...\"}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https:\/\/.'
+                    'Context for whoever responds, such as {\"runbook_url\": \"https:\/\/...\"}. Values use Go templates, as in Prometheus: {{ $labels.<name> }} reads a grouping key or label of the alert, {{ $value }} the checked value, with if, else, with, and the functions humanize, humanize1024, humanizeDuration, humanizePercentage, printf, print, reReplaceAll, match, toUpper, toLower, len, eq, ne, lt, le, gt, ge, and, or and not. An annotation whose name ends in _url must start with https:\/\/, and its host cannot use a label or the value.'
                 ),
         })
         .describe('The settings of a new alert. Every one but source_config has a default, which is stored.'),
@@ -5192,7 +5192,7 @@ export const PlatformAlertsPartialUpdateBody = () => zod.union([
                 .record(zod.string(), zod.string())
                 .optional()
                 .describe(
-                    'Context for whoever responds, such as {\"runbook_url\": \"https:\/\/...\"}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https:\/\/.'
+                    'Context for whoever responds, such as {\"runbook_url\": \"https:\/\/...\"}. Values use Go templates, as in Prometheus: {{ $labels.<name> }} reads a grouping key or label of the alert, {{ $value }} the checked value, with if, else, with, and the functions humanize, humanize1024, humanizeDuration, humanizePercentage, printf, print, reReplaceAll, match, toUpper, toLower, len, eq, ne, lt, le, gt, ge, and, or and not. An annotation whose name ends in _url must start with https:\/\/, and its host cannot use a label or the value.'
                 ),
         })
         .describe('The settings an edit can change. Each source kind subclasses it with a typed `source_config`.'),
@@ -5407,7 +5407,7 @@ export const PlatformAlertsPartialUpdateBody = () => zod.union([
                 .record(zod.string(), zod.string())
                 .optional()
                 .describe(
-                    'Context for whoever responds, such as {\"runbook_url\": \"https:\/\/...\"}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https:\/\/.'
+                    'Context for whoever responds, such as {\"runbook_url\": \"https:\/\/...\"}. Values use Go templates, as in Prometheus: {{ $labels.<name> }} reads a grouping key or label of the alert, {{ $value }} the checked value, with if, else, with, and the functions humanize, humanize1024, humanizeDuration, humanizePercentage, printf, print, reReplaceAll, match, toUpper, toLower, len, eq, ne, lt, le, gt, ge, and, or and not. An annotation whose name ends in _url must start with https:\/\/, and its host cannot use a label or the value.'
                 ),
         })
         .describe('The settings an edit can change. Each source kind subclasses it with a typed `source_config`.'),
@@ -7407,7 +7407,7 @@ export const PlatformAlertsPartialUpdateBody = () => zod.union([
                 .record(zod.string(), zod.string())
                 .optional()
                 .describe(
-                    'Context for whoever responds, such as {\"runbook_url\": \"https:\/\/...\"}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https:\/\/.'
+                    'Context for whoever responds, such as {\"runbook_url\": \"https:\/\/...\"}. Values use Go templates, as in Prometheus: {{ $labels.<name> }} reads a grouping key or label of the alert, {{ $value }} the checked value, with if, else, with, and the functions humanize, humanize1024, humanizeDuration, humanizePercentage, printf, print, reReplaceAll, match, toUpper, toLower, len, eq, ne, lt, le, gt, ge, and, or and not. An annotation whose name ends in _url must start with https:\/\/, and its host cannot use a label or the value.'
                 ),
         })
         .describe('The settings an edit can change. Each source kind subclasses it with a typed `source_config`.'),
@@ -7552,7 +7552,7 @@ export const PlatformAlertsPartialUpdateBody = () => zod.union([
                 .record(zod.string(), zod.string())
                 .optional()
                 .describe(
-                    'Context for whoever responds, such as {\"runbook_url\": \"https:\/\/...\"}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https:\/\/.'
+                    'Context for whoever responds, such as {\"runbook_url\": \"https:\/\/...\"}. Values use Go templates, as in Prometheus: {{ $labels.<name> }} reads a grouping key or label of the alert, {{ $value }} the checked value, with if, else, with, and the functions humanize, humanize1024, humanizeDuration, humanizePercentage, printf, print, reReplaceAll, match, toUpper, toLower, len, eq, ne, lt, le, gt, ge, and, or and not. An annotation whose name ends in _url must start with https:\/\/, and its host cannot use a label or the value.'
                 ),
             check_interval_minutes: zod
                 .number()
@@ -9569,7 +9569,7 @@ export const PlatformAlertsPartialUpdateBody = () => zod.union([
                 .record(zod.string(), zod.string())
                 .optional()
                 .describe(
-                    'Context for whoever responds, such as {\"runbook_url\": \"https:\/\/...\"}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https:\/\/.'
+                    'Context for whoever responds, such as {\"runbook_url\": \"https:\/\/...\"}. Values use Go templates, as in Prometheus: {{ $labels.<name> }} reads a grouping key or label of the alert, {{ $value }} the checked value, with if, else, with, and the functions humanize, humanize1024, humanizeDuration, humanizePercentage, printf, print, reReplaceAll, match, toUpper, toLower, len, eq, ne, lt, le, gt, ge, and, or and not. An annotation whose name ends in _url must start with https:\/\/, and its host cannot use a label or the value.'
                 ),
         })
         .describe('The settings an edit can change. Each source kind subclasses it with a typed `source_config`.'),
@@ -9704,7 +9704,7 @@ export const PlatformAlertsPartialUpdateBody = () => zod.union([
                 .record(zod.string(), zod.string())
                 .optional()
                 .describe(
-                    'Context for whoever responds, such as {\"runbook_url\": \"https:\/\/...\"}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https:\/\/.'
+                    'Context for whoever responds, such as {\"runbook_url\": \"https:\/\/...\"}. Values use Go templates, as in Prometheus: {{ $labels.<name> }} reads a grouping key or label of the alert, {{ $value }} the checked value, with if, else, with, and the functions humanize, humanize1024, humanizeDuration, humanizePercentage, printf, print, reReplaceAll, match, toUpper, toLower, len, eq, ne, lt, le, gt, ge, and, or and not. An annotation whose name ends in _url must start with https:\/\/, and its host cannot use a label or the value.'
                 ),
         })
         .describe('The settings an edit can change. Each source kind subclasses it with a typed `source_config`.'),
@@ -9851,7 +9851,7 @@ export const PlatformAlertsPartialUpdateBody = () => zod.union([
                 .record(zod.string(), zod.string())
                 .optional()
                 .describe(
-                    'Context for whoever responds, such as {\"runbook_url\": \"https:\/\/...\"}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https:\/\/.'
+                    'Context for whoever responds, such as {\"runbook_url\": \"https:\/\/...\"}. Values use Go templates, as in Prometheus: {{ $labels.<name> }} reads a grouping key or label of the alert, {{ $value }} the checked value, with if, else, with, and the functions humanize, humanize1024, humanizeDuration, humanizePercentage, printf, print, reReplaceAll, match, toUpper, toLower, len, eq, ne, lt, le, gt, ge, and, or and not. An annotation whose name ends in _url must start with https:\/\/, and its host cannot use a label or the value.'
                 ),
         })
         .describe('The settings an edit can change. Each source kind subclasses it with a typed `source_config`.'),

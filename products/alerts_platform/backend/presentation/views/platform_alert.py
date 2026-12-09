@@ -93,9 +93,11 @@ RULE_LABELS_HELP = (
     "Values cannot use templates."
 )
 RULE_ANNOTATIONS_HELP = (
-    'Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use '
-    "{{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation "
-    "whose name ends in _url must start with https://."
+    'Context for whoever responds, such as {"runbook_url": "https://..."}. Values use Go templates, as in '
+    "Prometheus: {{ $labels.<name> }} reads a grouping key or label of the alert, {{ $value }} the checked value, "
+    "with if, else, with, and the functions humanize, humanize1024, humanizeDuration, humanizePercentage, printf, "
+    "print, reReplaceAll, match, toUpper, toLower, len, eq, ne, lt, le, gt, ge, and, or and not. An annotation whose "
+    "name ends in _url must start with https://, and its host cannot use a label or the value."
 )
 
 
