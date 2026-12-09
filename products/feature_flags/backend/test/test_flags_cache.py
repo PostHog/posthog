@@ -1799,7 +1799,7 @@ class TestServiceFlagsDataFormat(BaseTest):
             },
         )
 
-        # 4) dependent-flag: flag-type property with label
+        # 4) dependent-flag: flag-type property
         FeatureFlag.objects.create(
             team=self.team,
             key="dependent-flag",

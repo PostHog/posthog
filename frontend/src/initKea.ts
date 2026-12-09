@@ -121,6 +121,7 @@ Like ERROR_FILTER_ALLOW_LIST, but for an action name that other logics also use.
 whose path is given here handles its own failures, so the same action elsewhere still toasts.
 */
 const ERROR_FILTER_ALLOW_LIST_BY_LOGIC_PATH: Record<string, string> = {
+    loadFlagKey: 'lib.components.flagSelectorLogic', // Callers label the flag by its id when the key does not load
     loadRelease: 'products.notebooks.appBuilder.notebookAppViewerLogic',
     refresh: 'products.notebooks.appBuilder.notebookAppViewerLogic',
     loadRetention: 'products.ai_observability.frontend.datasets.datasetRetentionLogic',
@@ -273,6 +274,8 @@ const NOT_FOUND_SELF_HANDLED = new Set([
 
 // The same as NOT_FOUND_SELF_HANDLED, for an action name that other logics also use and do not handle.
 const NOT_FOUND_SELF_HANDLED_BY_LOGIC_PATH: Record<string, string> = {
+    // A link to a hard-deleted flag shows the flag id
+    loadFlagKey: 'lib.components.flagSelectorLogic',
     // The workflow scene and the notebook node views that show the workflow render NotFound
     loadWorkflow: 'products.workflows.frontend.Workflows.workflowLogic',
     loadBroadcast: 'products.workflows.frontend.Broadcasts.broadcastWizardLogic',

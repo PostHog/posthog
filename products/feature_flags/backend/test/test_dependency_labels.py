@@ -6,6 +6,7 @@ from products.feature_flags.backend.dependency_labels import without_flag_depend
 
 FLAG_PROPERTY: dict[str, Any] = {"key": "7", "type": "flag", "value": True, "operator": "flag_evaluates_to"}
 COHORT_PROPERTY: dict[str, Any] = {"key": "id", "type": "cohort", "value": 42}
+PAYLOAD_SHAPED_LIKE_DEPENDENCY: dict[str, Any] = {"type": "flag", "label": "Germany", "code": "de"}
 
 
 def _v2_document(properties: list[dict[str, Any]]) -> dict[str, Any]:
@@ -38,6 +39,11 @@ class TestWithoutFlagDependencyLabels:
                 _v2_document([FLAG_PROPERTY]),
             ),
             (
+                "v1_super_groups",
+                {"super_groups": [{"properties": [{**FLAG_PROPERTY, "label": "upstream"}]}]},
+                {"super_groups": [{"properties": [FLAG_PROPERTY]}]},
+            ),
+            (
                 "label_of_another_property_type_stays",
                 {"groups": [{"properties": [{**COHORT_PROPERTY, "label": "kept"}]}]},
                 {"groups": [{"properties": [{**COHORT_PROPERTY, "label": "kept"}]}]},
@@ -46,3 +52,26 @@ class TestWithoutFlagDependencyLabels:
     )
     def test_drops_only_flag_dependency_labels(self, _name: str, filters: dict, expected: dict) -> None:
         assert without_flag_dependency_labels(filters) == expected
+
+    @parameterized.expand(
+        [
+            ("v1_payload", {"groups": [], "payloads": {"true": PAYLOAD_SHAPED_LIKE_DEPENDENCY}}),
+            (
+                "v2_values",
+                {
+                    **_v2_document([]),
+                    "return_type": "object",
+                    "default_value": PAYLOAD_SHAPED_LIKE_DEPENDENCY,
+                    "rules": [
+                        {
+                            **_v2_document([])["rules"][0],
+                            "value": PAYLOAD_SHAPED_LIKE_DEPENDENCY,
+                            "metadata": PAYLOAD_SHAPED_LIKE_DEPENDENCY,
+                        }
+                    ],
+                },
+            ),
+        ]
+    )
+    def test_keeps_customer_values_shaped_like_a_dependency(self, _name: str, filters: dict) -> None:
+        assert without_flag_dependency_labels(filters) == filters

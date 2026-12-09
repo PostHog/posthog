@@ -5,9 +5,9 @@ its filters, including a member whom access control denies the depended-on flag.
 drops the label, and this command removes the labels that rows stored before that.
 
 The command writes with `QuerySet.update`, so no flag version changes, no activity entry is written and no
-signal fires. The flags caches keep the label until the team's next flag change. They need no refresh for
-access, because the SDK definitions payload carries the key of every flag in the project. The cache verifier
-reports the difference as a field mismatch, and `verify_flags_cache --fix` rewrites those entries.
+signal fires. The flags caches keep the label until the team's next flag change or until the scheduled
+verify-and-fix task rewrites the entry as a field mismatch. They need no earlier refresh for access, because
+the SDK definitions payload carries the key of every flag in the project.
 
 Run this command before `strip_flag_keys_from_activity_log`. A save of a flag that still stores a label logs
 that label as the previous value of `filters`, and only the activity log command removes it there.

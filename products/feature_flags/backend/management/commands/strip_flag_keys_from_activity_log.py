@@ -4,7 +4,8 @@ Each entry belongs to one flag, and every reader of that flag can read it, inclu
 control denies the flag it depends on. Two parts of an entry can hold that other flag's key:
 
 - `detail.trigger.payload.flag_key` of a version bump that a dependency change caused.
-- The `label` of a flag dependency inside a logged `filters` value, before or after the change.
+- The `label` of a flag dependency in the release conditions of a logged `filters` value, before or after the
+  change.
 
 The activity description resolves the key from the flag id, so a reader who may see the flag still sees
 its current key. Run `strip_flag_dependency_labels` first, because a save of a flag that still stores a
@@ -33,15 +34,30 @@ SCOPE = "FeatureFlag"
 
 
 def without_dependency_flag_keys(detail: JsonValue) -> JsonValue:
-    stripped = without_flag_dependency_labels(detail)
-    trigger = stripped.get("trigger") if isinstance(stripped, dict) else None
+    if not isinstance(detail, dict):
+        return detail
+    stripped = dict(detail)
+    changes = detail.get("changes")
+    if isinstance(changes, list):
+        stripped["changes"] = [_filters_change_without_labels(change) for change in changes]
+    trigger = detail.get("trigger")
     if (
         isinstance(trigger, dict)
         and trigger.get("job_type") == FLAG_DEPENDENCY_UPDATED_JOB_TYPE
         and isinstance(trigger.get("payload"), dict)
     ):
-        trigger["payload"].pop("flag_key", None)
+        payload = {key: value for key, value in trigger["payload"].items() if key != "flag_key"}
+        stripped["trigger"] = {**trigger, "payload": payload}
     return stripped
+
+
+def _filters_change_without_labels(change: JsonValue) -> JsonValue:
+    if not isinstance(change, dict) or change.get("field") != "filters":
+        return change
+    return {
+        key: without_flag_dependency_labels(value) if key in ("before", "after") else value
+        for key, value in change.items()
+    }
 
 
 class Command(BaseCommand):

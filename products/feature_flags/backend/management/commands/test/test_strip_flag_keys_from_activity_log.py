@@ -7,10 +7,12 @@ from django.core.management import call_command
 
 from parameterized import parameterized
 
+from posthog.models import Team
 from posthog.models.activity_logging.activity_log import ActivityLog
 
 DEPENDENCY = {"key": "431", "type": "flag", "value": True, "operator": "flag_evaluates_to"}
 COHORT = {"key": "id", "type": "cohort", "value": 1, "label": "kept"}
+PAYLOAD_LIKE_DEPENDENCY = {"payloads": {"true": {"type": "flag", "label": "Germany"}}}
 
 
 def _filters(*properties: dict[str, Any]) -> dict[str, Any]:
@@ -47,6 +49,11 @@ class TestStripFlagKeysFromActivityLog(BaseTest):
                 {"name": "dependent", "changes": _filters_change(_filters(DEPENDENCY, COHORT), _filters(COHORT))},
             ),
             (
+                "payloads_change_stays",
+                {"name": "dependent", "changes": _filters_change(PAYLOAD_LIKE_DEPENDENCY, {})},
+                {"name": "dependent", "changes": _filters_change(PAYLOAD_LIKE_DEPENDENCY, {})},
+            ),
+            (
                 "flag_key_of_another_trigger_stays",
                 {"name": "dependent", "trigger": _trigger({"flag_key": "dependent"}, job_type="version_restore")},
                 {"name": "dependent", "trigger": _trigger({"flag_key": "dependent"}, job_type="version_restore")},
@@ -72,8 +79,15 @@ class TestStripFlagKeysFromActivityLog(BaseTest):
         flag_entry.refresh_from_db()
         assert flag_entry.detail == dependency_bump
 
+        other_team = Team.objects.create(organization=self.organization, project=self.project, name="other")
+        other_team_entry = ActivityLog.objects.create(
+            team_id=other_team.id, scope="FeatureFlag", item_id="433", activity="updated", detail=dependency_bump
+        )
+
         call_command("strip_flag_keys_from_activity_log", f"--team-ids={self.team.id}", stdout=StringIO())
         flag_entry.refresh_from_db()
         other_scope.refresh_from_db()
+        other_team_entry.refresh_from_db()
         assert flag_entry.detail["trigger"]["payload"] == {"flag_id": 431}
         assert other_scope.detail["changes"][0]["after"]["groups"][0]["properties"][0]["label"] == "a"
+        assert other_team_entry.detail == dependency_bump
