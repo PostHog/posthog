@@ -140,6 +140,7 @@ PRODUCTS_APPS = [
     "products.uptime_monitoring.backend.apps.UptimeMonitoringConfig",
     "products.authorization.backend.apps.AuthorizationConfig",
     "products.agent_transcripts.backend.apps.AgentTranscriptsConfig",
+    "products.semantic_autocapture.backend.apps.SemanticAutocaptureConfig",
 ]
 
 INSTALLED_APPS = [
