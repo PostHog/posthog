@@ -419,7 +419,7 @@ def _sandbox_changes_command(repository: str) -> str:
         [
             f"cd {shlex.quote(sandbox_repo_path(repository))} || exit 1",
             SANDBOX_GIT_ENVIRONMENT,
-            f'set -- --work-tree="$PWD" {SANDBOX_GIT_OPTIONS}',
+            f"set -- --work-tree=. {SANDBOX_GIT_OPTIONS}",
             'while IFS= read -r key; do case "$key" in *=*) exit 1 ;; esac;'
             ' if [ -n "$key" ]; then set -- "$@" -c "$key="; fi; done <<__EVAL_GIT_FILTERS__',
             "$(git config --name-only --get-regexp '^filter\\.' 2>/dev/null)",
