@@ -2166,7 +2166,7 @@ def run_clickhouse_statement_in_parallel(statements: list[str]) -> None:
                 if (
                     isinstance(driver_error, ServerException)
                     and driver_error.code == 60
-                    and "posthog_test." in (driver_error.message or "")
+                    and f"{settings.CLICKHOUSE_DATABASE}." in (driver_error.message or "")
                 ):
                     continue
                 exceptions.append(exc)
