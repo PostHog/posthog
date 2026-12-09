@@ -94,12 +94,9 @@ JWT_SIGNING_KEY_FALLBACKS: list[str] = (
     else (SECRET_KEY_FALLBACKS if JWT_SIGNING_KEY == SECRET_KEY else [])
 )
 
-# One signing key list for each link type that PostHog sends out in an email or a shared URL, so
-# that each link type rotates on its own (posthog.jwt). Comma-separated, newest first: the first
-# key signs, and every key verifies. An empty list keeps the link type on JWT_SIGNING_KEY and
-# JWT_SIGNING_KEY_FALLBACKS. A set list replaces those keys for its link type only. To keep links
-# that are already sent working after a rotation, put the previous key at the end of this list.
-# Do not put it in JWT_SIGNING_KEY_FALLBACKS, because every audience accepts the keys there.
+# Signing keys of one link type each (posthog.jwt), so no other audience accepts them. Comma-separated,
+# newest first: the first key signs, and every key verifies. An empty list keeps JWT_SIGNING_KEY. Keep a
+# previous key at the end of its own list, not in JWT_SIGNING_KEY_FALLBACKS, which every audience accepts.
 UNSUBSCRIBE_LINK_SIGNING_KEYS: list[str] = get_list(os.getenv("UNSUBSCRIBE_LINK_SIGNING_KEYS", ""))
 EXPORT_LINK_SIGNING_KEYS: list[str] = get_list(os.getenv("EXPORT_LINK_SIGNING_KEYS", ""))
 SHARING_LINK_SIGNING_KEYS: list[str] = get_list(os.getenv("SHARING_LINK_SIGNING_KEYS", ""))

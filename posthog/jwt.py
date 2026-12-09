@@ -62,9 +62,6 @@ def signing_key_fingerprint(key: str) -> str:
     return hashlib.sha256(key.encode()).hexdigest()[:16]
 
 
-# Links that leave PostHog in an email or a shared URL can sign with their own key list. Once a
-# link type's list is set, the keys in it verify that link type only, and never a token of another
-# audience, such as an impersonation token. An empty list keeps the link type on JWT_SIGNING_KEY.
 _LINK_SIGNING_KEY_SETTINGS: dict[PosthogJwtAudience, str] = {
     PosthogJwtAudience.UNSUBSCRIBE: "UNSUBSCRIBE_LINK_SIGNING_KEYS",
     PosthogJwtAudience.EXPORTED_ASSET: "EXPORT_LINK_SIGNING_KEYS",
