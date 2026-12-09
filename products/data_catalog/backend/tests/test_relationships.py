@@ -191,7 +191,7 @@ class TestRelationshipConcurrency(NonAtomicBaseTest):
                 proposal = RelationshipProposal.objects.for_team(self.team.id).get(pk=proposal_id)
                 barrier.wait()
                 if operation == "accept":
-                    accept_proposal(proposal, None)
+                    accept_proposal(proposal, self.user)
                 else:
                     reject_proposal(proposal, None, "not valid")
                 return operation
