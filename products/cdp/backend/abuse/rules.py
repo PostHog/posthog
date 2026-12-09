@@ -1261,6 +1261,13 @@ def is_address_name(host: str) -> bool:
     )
 
 
+def registrable_label_count(host: str) -> int:
+    """How many labels at the end of a host make up its registrable domain, such as two for `example.co.uk`'s
+    `co.uk` plus one. Zero for a host with no public suffix, such as a cluster service name."""
+    parts = _DOMAIN_PARTS(canonicalize_host(host))
+    return len(parts.suffix.split(".")) + 1 if parts.suffix and parts.domain else 0
+
+
 def written_addresses(host: str) -> tuple[str, ...]:
     """Every valid IPv4 address a name writes in it with dots or dashes, as `10-0-0-12.example.com` does."""
     found: dict[str, None] = {}

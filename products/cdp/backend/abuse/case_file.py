@@ -69,11 +69,11 @@ _HISTORY_VALUE_FIELDS = frozenset({"hog", "enabled"})
 # A URL in the inputs, filters or mappings. A webhook URL such as Discord's or Zapier's carries its credential in the
 # path, and its template does not mark the input secret.
 _CONFIG_URL = re.compile(
-    # Node reads `https:\\host` and `https:/host` as `https://host`. A Liquid tag in a path can hold spaces. A match
-    # starts only where a run of scheme characters starts, so a prefix such as `123` stays in the match and a long
-    # value is scanned once. A tag cannot hold a brace, for the same reason.
-    r"(?<![a-z0-9+.-])(?P<scheme>[a-z0-9+.-]*?https?:[/\\]+|[a-z0-9+.-]+://)(?P<authority>[^\s\"'`<>/\\?#]*)"
-    r"(?P<rest>[/\\?#](?:\{\{[^{}]*\}\}|\{%[^{}]*%\}|[^\s\"'`<>])*)?",
+    # Node reads `https:\\host` and `https:/host` as `https://host`. A Hog or Liquid template can hold spaces and
+    # quotes. A match starts only where a run of scheme characters starts, so a prefix such as `123` stays in the match
+    # and a long value is scanned once. A template cannot hold a brace, for the same reason.
+    r"(?<![a-z0-9+.-])(?P<scheme>[a-z0-9+.-]*?https?:[/\\]+|[a-z0-9+.-]+://)(?P<authority>(?:\{[^{}]*\}|[^\s\"'`<>/\\?#])*)"
+    r"(?P<rest>[/\\?#](?:\{\{[^{}]*\}\}|\{%[^{}]*%\}|\{[^{}]*\}|[^\s\"'`<>])*)?",
     re.IGNORECASE,
 )
 _PATH_HIDDEN = "/[path hidden]"
@@ -81,6 +81,9 @@ _QUERY_HIDDEN = "?[query hidden]"
 _QUERY_OR_FRAGMENT = re.compile(r"[?#]")
 _USERINFO_HIDDEN = "[userinfo]@"
 _VERBATIM_CONFIG_FIELDS = frozenset({"code", "masking"})
+# Inputs that a template leaves public but that are a credential in any form, such as a bare Zapier hook path.
+_TEMPLATE_CREDENTIAL_INPUTS = {"template-zapier": frozenset({"hook"})}
+_CREDENTIAL_HIDDEN = "[credential hidden]"
 
 
 @frozen
@@ -194,7 +197,7 @@ def build_case_file(hog_function: HogFunction, scored: ScoredHogFunction) -> Cas
 
 def _function_under_review(hog_function: HogFunction, scored: ScoredHogFunction) -> FunctionUnderReview:
     content = content_of(hog_function, hog_function.template)
-    state, truncated = build_state(content)
+    state, truncated = build_state(_without_template_credentials(content))
     # Hiding a short URL's path lengthens it, so the redacted config is cut to the state limit again.
     config, cut = fit_state(
         {
@@ -234,6 +237,15 @@ def _function_under_review(hog_function: HogFunction, scored: ScoredHogFunction)
             failure=None if scored.failure is None else scored.failure.value,
         ),
     )
+
+
+def _without_template_credentials(content: HogFunctionContent) -> HogFunctionContent:
+    hidden = _TEMPLATE_CREDENTIAL_INPUTS.get(content.template_id or "", frozenset())
+    if not hidden:
+        return content
+    shown: JsonValue = {"value": _CREDENTIAL_HIDDEN}
+    inputs = {key: shown if key in hidden else entry for key, entry in content.inputs.items()}
+    return replace(content, inputs=inputs)
 
 
 def _without_url_credentials(value: JsonValue) -> JsonValue:
@@ -345,12 +357,12 @@ class _TestOrigin:
 
 def _redacted_test_origins(rows: list[ActivityLog], secrets: list[str]) -> list[list[_TestOrigin] | None]:
     """The request origins of each test, redacted in one pass so the redactor builds its pattern of every stored
-    secret once. An address, an internal host or a name under an address DNS domain stays whole. Any other origin is
-    redacted, and one that a redaction changed shows the addresses its name writes, so a decoy cannot hide a probe's
-    target. A request catcher's subdomain is redacted, because the redactor keeps its registrable domain in view."""
+    secret once. An origin whose host `_is_never_hidden` names stays whole. Any other origin is redacted, and one
+    that a redaction changed shows the addresses its name writes, so a decoy cannot hide a probe's target. A request
+    catcher's subdomain is redacted, because the redactor keeps its registrable domain in view."""
     listed = [_test_context(row).get("request_origins") for row in rows]
     origins = [[str(origin) for origin in entry] if isinstance(entry, list) else None for entry in listed]
-    kept = {origin for entry in origins if entry for origin in entry if _is_address_name(origin)}
+    kept = {origin for entry in origins if entry for origin in entry if _origin_is_never_hidden(origin)}
     hideable = [origin for entry in origins if entry for origin in entry if origin not in kept]
     shown = dict(zip(hideable, redact_secrets_in_origins(hideable, secrets) if hideable else []))
     shown.update((origin, origin) for origin in kept)
@@ -365,9 +377,14 @@ def _redacted_test_origins(rows: list[ActivityLog], secrets: list[str]) -> list[
     ]
 
 
-def _is_address_name(origin: str) -> bool:
+def _origin_is_never_hidden(origin: str) -> bool:
     host = _origin_host(origin)
-    return bool(host) and rules.is_address_name(host)
+    return bool(host) and _is_never_hidden(host)
+
+
+def _is_never_hidden(host: str) -> bool:
+    """An address name, or a host with no public suffix, such as a cluster service name, which carries no token."""
+    return rules.is_address_name(host) or rules.registrable_label_count(host) == 0
 
 
 def _with_written_address(shown: str, host: str) -> str:
@@ -477,15 +494,15 @@ def _history_entry(row: ActivityLog, secrets: set[str], origins: list[_TestOrigi
 def _redacted_host(host: str, secrets: set[str]) -> str:
     """The host with every label that a stored secret overlaps hidden, as the origin redactor hides them. A secret
     with a dot in it, such as a JWT, spans labels. The function's owner chooses the secret values, so a stored value
-    could be a decoy that names a probe's target. Labels are hidden only left of the last two, an address name is never
-    hidden, and a hidden host shows the addresses its name writes, so a decoy cannot hide where earlier versions sent
-    requests."""
-    if rules.is_address_name(host):
+    could be a decoy that names a probe's target. Labels are hidden only left of the registrable domain, a host that
+    `_is_never_hidden` names stays whole, and a hidden host shows the addresses its name writes, so a decoy cannot
+    hide where earlier versions sent requests."""
+    if _is_never_hidden(host):
         return host
     # Node maps the ideographic full stops to dots, so they separate labels too.
     labels = _LABEL_SEPARATOR.split(host)
     lowered = [label.lower() for label in labels]
-    hideable = 1 if len(lowered) == 1 else len(lowered) - 2
+    hideable = len(lowered) - rules.registrable_label_count(host)
     starts = [sum(len(label) + 1 for label in lowered[:index]) for index in range(hideable)]
     joined = ".".join(lowered)
     hidden: set[int] = set()

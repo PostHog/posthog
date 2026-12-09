@@ -253,16 +253,21 @@ class TestAbuseReview(AbuseClassificationTestCase):
         webhook_token = "discord-webhook-token-0042"
         receiver_password = "receiver-password-0042"
         destination = self.create_destination(
+            # The Zapier template takes a bare hook path, which is the credential, in an input it leaves public.
+            template_id="template-zapier",
             # A secret input keeps its compiled bytecode, whose strings are ordinary names.
             inputs={
                 "url": {"value": "https://hooks.example.com/orders"},
                 "api_key": {"value": SECRET_VALUE, "bytecode": ["_H", 1, 32, "properties"]},
+                "hook": {"value": f"hooks/catch/1/{webhook_token}/"},
                 # A non-secret input, as the Discord template's webhook URL is, though its path is the credential.
                 "body": {
                     "value": {
                         "webhook": f"https://discord.com/api/webhooks/1234567890/{webhook_token}",
                         "fallback": f"https:\\\\discord.com\\api\\webhooks\\1\\{webhook_token}",
                         "prefixed": f"123https://discord.com/api/webhooks/1/{webhook_token}",
+                        "templated": f"https://api.example.com/v2/{{person.properties['user-id']}}/e?key={webhook_token}",
+                        "templated_host": f"https://{{inputs['region']}}.hooks.example.com/T0/{webhook_token}",
                         "receiver": f"https://ops:{receiver_password}@34.117.0.5/hook?token={webhook_token}",
                         "tunnel": f"https://abc.ngrok.app/hook?token={webhook_token}",
                         "metadata": f"http://169.254.169.254/latest/meta-data/?token={webhook_token}",
@@ -385,6 +390,9 @@ class TestAbuseReview(AbuseClassificationTestCase):
                 "http://***REDACTED***.example.com (writes 169.254.169.254)",
             ),
             ("ideographic_full_stops", "evilcorpx", "probe\u3002evilcorpx\u3002com"),
+            ("cluster_service", "clickhouse", "clickhouse.posthog.svc"),
+            ("bare_service_name", "kubernetes", "kubernetes"),
+            ("two_label_suffix", "evilprobe", "collector1.evilprobe.co.uk"),
         ]
     )
     def test_a_planted_secret_cannot_hide_a_host_from_history(
