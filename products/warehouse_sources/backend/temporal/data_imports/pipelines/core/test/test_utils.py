@@ -1866,6 +1866,8 @@ def _projection_input_table() -> pa.Table:
         (["dropped_upstream"], None, None, None, ["id", "name", "amount", "updated_at", "_ph_debug"]),
         # [] keeps only the always-retained set
         ([], ["id"], "updated_at", None, ["id", "updated_at", "_ph_debug"]),
+        # [] with no keys/incremental/partition/protected columns fails closed rather than syncing all columns
+        ([], None, None, None, ["_ph_debug"]),
         # partition-key source columns retained
         (["name"], None, None, ["amount"], ["name", "amount", "_ph_debug"]),
     ],

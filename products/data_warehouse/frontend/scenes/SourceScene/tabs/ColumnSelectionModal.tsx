@@ -469,7 +469,13 @@ export function ColumnSelectionPicker({
                         <LemonButton
                             type="primary"
                             onClick={() => onSave?.(persistedSelection())}
-                            disabledReason={available.length === 0 ? 'No columns discovered' : undefined}
+                            disabledReason={
+                                available.length === 0
+                                    ? 'No columns discovered'
+                                    : persistedSelection()?.length === 0
+                                      ? 'Select at least one column to sync'
+                                      : undefined
+                            }
                         >
                             Save
                         </LemonButton>

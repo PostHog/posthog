@@ -191,4 +191,22 @@ describe('ColumnSelectionPicker', () => {
         fireEvent.click(within(rowFor('email')).getByRole('checkbox'))
         expect(latestSelected).toEqual(['id', 'Email'])
     })
+
+    test('disables saving when all columns are unchecked on a keyless schema', () => {
+        const onSave = jest.fn()
+        render(
+            <ColumnSelectionPicker
+                schema={{
+                    id: 'keyless',
+                    available_columns: [{ name: 'email', data_type: 'string', sensitivity: 'email' }],
+                }}
+                onSave={onSave}
+            />
+        )
+
+        expect(screen.getByText('Save').closest('button')).not.toHaveAttribute('aria-disabled', 'true')
+
+        fireEvent.click(within(rowFor('email')).getByRole('checkbox'))
+        expect(screen.getByText('Save').closest('button')).toHaveAttribute('aria-disabled', 'true')
+    })
 })

@@ -2211,6 +2211,10 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                     raise ValidationError("Column selection is not supported for this source type.")
                 if not isinstance(enabled_columns, list) or not all(isinstance(c, str) for c in enabled_columns):
                     raise ValidationError("enabled_columns must be a list of column-name strings or null.")
+                if not enabled_columns:
+                    raise ValidationError(
+                        "Select at least one column to sync, or set enabled_columns to null to sync all columns."
+                    )
                 snapshot = _schema_snapshot_mapping(instance)
                 metadata = instance.schema_metadata if isinstance(instance.schema_metadata, dict) else None
                 known = set(

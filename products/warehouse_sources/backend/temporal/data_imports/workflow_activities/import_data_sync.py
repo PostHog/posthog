@@ -829,6 +829,26 @@ async def _import_data_with_reporting(
                     job_inputs.team_id, str(job_inputs.source_id), job_inputs.run_id, str(e), logger, e
                 )
 
+            if (
+                schema.enabled_columns is not None
+                and len(schema.enabled_columns) == 0
+                and not schema.primary_key_columns
+                and not (schema.should_use_incremental_field and schema.incremental_field)
+                and new_source.supports_column_selection
+            ):
+                empty_selection_error = ValueError(
+                    "Column selection is empty with no primary key or incremental field; "
+                    "select at least one column to sync or reset column selection to sync all columns."
+                )
+                await handle_non_retryable_error(
+                    job_inputs.team_id,
+                    str(job_inputs.source_id),
+                    job_inputs.run_id,
+                    str(empty_selection_error),
+                    logger,
+                    empty_selection_error,
+                )
+
             source_inputs = SourceInputs(
                 schema_name=schema.name,
                 sync_type=resolved_sync_type,

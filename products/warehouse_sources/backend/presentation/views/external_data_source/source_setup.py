@@ -2284,6 +2284,15 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
             )
 
             if enabled_columns is not None:
+                if not enabled_columns:
+                    self._delete_new_source(new_source_model, cdc_adapter if cdc_enabled else None)
+                    return Response(
+                        status=status.HTTP_400_BAD_REQUEST,
+                        data={
+                            "message": f"Column selection not allowed for schema '{schema_name}': "
+                            "Select at least one column to sync, or set enabled_columns to null to sync all columns."
+                        },
+                    )
                 if ra_error := revenue_analytics_excluded_columns_error(
                     enabled_columns,
                     required_ra_columns,

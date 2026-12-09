@@ -674,7 +674,7 @@ def apply_enabled_columns_projection(
     if not dropped_names:
         return table, []
     if all(name in INTERNAL_COLUMN_NAMES for name in kept_names):
-        if reject_empty_fallback:
+        if reject_empty_fallback or not retained_raw:
             return table.select(kept_names), dropped_names
         selection_matches_known = bool(known_source_columns) and any(
             col in retained_raw

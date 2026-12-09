@@ -6133,7 +6133,7 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
         schema.refresh_from_db()
         assert schema.should_sync is False
 
-    def test_empty_enabled_columns_allowed_without_source_metadata(self):
+    def test_empty_enabled_columns_rejected(self):
         source = ExternalDataSource.objects.create(team=self.team, source_type=ExternalDataSourceType.POSTGRES)
         schema = ExternalDataSchema.objects.create(name="customers", team=self.team, source=source)
 
@@ -6141,7 +6141,8 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
             f"/api/environments/{self.team.pk}/external_data_schemas/{schema.id}", data={"enabled_columns": []}
         )
 
-        assert response.status_code == 200, response.json()
+        assert response.status_code == 400, response.json()
+        assert "Select at least one column" in str(response.json())
 
     @parameterized.expand(
         [
