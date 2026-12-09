@@ -4,7 +4,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 
 
-@dataclass
+@dataclass(frozen=True)
 class RecordedCohortReads:
     expanded: set[int] = field(default_factory=set)
     stored: set[int] = field(default_factory=set)
