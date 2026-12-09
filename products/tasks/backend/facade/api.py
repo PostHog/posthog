@@ -462,7 +462,6 @@ __all__ = [
     "get_sandbox_custom_image",
     "get_sandbox_environment",
     "get_sandbox_snapshot",
-    "get_sole_sandbox_user_id",
     "get_stale_prewarmed_queued_task_run_ids",
     "get_stale_terminal_prewarmed_task_run_ids",
     "get_stale_queued_task_run_ids",
@@ -552,6 +551,7 @@ __all__ = [
     "set_task_run_summary",
     "set_task_title",
     "slack_actor_state_updates",
+    "sandbox_serves_user",
     "sole_sandbox_user_state_updates",
     "signal_report_queryset",
     "signal_task_run_user_message",
@@ -2811,12 +2811,12 @@ def sole_sandbox_user_state_updates(user_id: int) -> dict[str, int]:
     return _sole_sandbox_user_state_updates(user_id)
 
 
-def get_sole_sandbox_user_id(run_state: dict[str, Any] | None) -> int | None:
+def sandbox_serves_user(run_state: dict[str, Any] | None, user_id: int | None) -> bool:
     from products.tasks.backend.logic.services.run_actor import (  # noqa: PLC0415 — keep tasks internals off the api import path
-        get_sole_sandbox_user_id as _get_sole_sandbox_user_id,
+        sandbox_serves_user as _sandbox_serves_user,
     )
 
-    return _get_sole_sandbox_user_id(run_state)
+    return _sandbox_serves_user(run_state, user_id)
 
 
 def set_task_run_created_at_for_seeding(

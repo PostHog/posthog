@@ -1292,7 +1292,11 @@ class TestForwardPostHogCodeFollowupActivity(TestCase):
             task=self.task,
             team=self.team,
             status=self.TaskRun.Status.IN_PROGRESS,
-            state={"sandbox_url": "https://sandbox.example.com/rpc", "sole_sandbox_user_id": self.user.id},
+            state={
+                "sandbox_url": "https://sandbox.example.com/rpc",
+                "interaction_origin": "slack",
+                "sole_sandbox_user_id": self.user.id,
+            },
         )
 
     def _create_mapping(self, mentioning_user: str = "U_ALICE") -> SlackThreadTaskMapping:
@@ -1585,6 +1589,64 @@ class TestForwardPostHogCodeFollowupActivity(TestCase):
         assert new_run.artifacts[0]["name"] == "resume.txt"
         assert new_run.artifacts[0]["source"] == "slack_user_attachment"
 
+    @parameterized.expand(
+        [
+            ("posted_earlier_in_the_thread", [], ["trace.png"]),
+            ("posted_earlier_and_on_the_message", ["resume.txt"], ["resume.txt", "trace.png"]),
+        ]
+    )
+    @patch("products.tasks.backend.facade.temporal.dispatch_task_processing_workflow")
+    @patch("posthog.models.integration.SlackIntegration")
+    def test_a_new_session_gets_the_files(
+        self, _name, message_files, expected_files, mock_slack_cls, mock_execute_workflow
+    ) -> None:
+        self.task_run.status = self.TaskRun.Status.COMPLETED
+        self.task_run.state = {"interaction_origin": "slack"}
+        self.task_run.save()
+        self._create_mapping()
+        mock_slack_instance = MagicMock()
+        mock_slack_instance.client.token = "xoxb-test"
+        mock_slack_instance.integration = self.integration
+        mock_slack_cls.return_value = mock_slack_instance
+        inputs = PostHogCodeSlackMentionWorkflowInputs(
+            event={
+                "channel": "C123",
+                "ts": "1234.5679",
+                "user": "U_ALICE",
+                "text": "<@BOT> look at this",
+                "files": [_make_slack_file(name=name, size=11) for name in message_files],
+            },
+            integration_id=self.integration.id,
+            slack_team_id="T_SLACK",
+            user_id=self.user.id,
+        )
+        thread = [
+            SlackThreadMessage(
+                user="alice",
+                user_id="U_ALICE",
+                text="the trace is attached",
+                ts="1234.5678",
+                files_json=encode_slack_file_refs(
+                    [_make_file_ref(id="F_TRACE", name="trace.png", mimetype="image/png", filetype="png", size=9)]
+                ),
+            ),
+        ]
+
+        with (
+            patch("products.slack_app.backend.temporal.attachments._download_slack_file", return_value=b"file bytes"),
+            patch("products.slack_app.backend.services.slack_messages.collect_thread_messages", return_value=thread),
+            patch("posthog.storage.object_storage.write"),
+            patch("posthog.storage.object_storage.tag"),
+        ):
+            forward_posthog_code_followup_activity(
+                inputs, "C123", "1234.5678", "U_ALICE", "<@BOT> look at this", "1234.5679"
+            )
+
+        new_run = self.TaskRun.objects.get(id=mock_execute_workflow.call_args.kwargs["run_id"])
+        assert "resume_from_run_id" not in new_run.state
+        assert [artifact["name"] for artifact in new_run.artifacts] == expected_files
+        assert new_run.state["pending_user_artifact_ids"] == [artifact["id"] for artifact in new_run.artifacts]
+
     @patch("products.tasks.backend.facade.temporal.dispatch_task_processing_workflow")
     @patch("posthog.models.integration.SlackIntegration")
     def test_terminal_no_repo_run_resumes_with_pr_creation_enabled(self, mock_slack_cls, mock_execute_workflow):
@@ -1679,15 +1741,30 @@ class TestForwardPostHogCodeFollowupActivity(TestCase):
         mock_resolve.assert_called_once_with(mock_slack_instance, self.integration, "U_BOB", "C123", "1234.5678")
         mock_slack_instance.client.chat_postMessage.assert_not_called()
 
+    @parameterized.expand(
+        [
+            ("finished_run", True, True),
+            ("live_run", False, True),
+            ("live_run_without_a_recorded_sandbox_user", False, False),
+        ]
+    )
+    @patch("products.tasks.backend.facade.cancellation.cancel_task_run")
+    @patch("products.tasks.backend.facade.api.signal_task_run_user_message", return_value=True)
     @patch("posthog.models.integration.SlackIntegration")
-    def test_terminal_run_missing_created_by_returns_true_with_error(self, mock_slack_cls):
+    def test_a_followup_to_a_task_without_its_creator_gets_an_error_and_reaches_no_run(
+        self, _name, run_finished, sandbox_user_recorded, mock_slack_cls, mock_signal, mock_cancel
+    ):
         self.task.created_by = None
         self.task.save()
-        self.task_run.status = self.TaskRun.Status.COMPLETED
+        if run_finished:
+            self.task_run.status = self.TaskRun.Status.COMPLETED
+        if not sandbox_user_recorded:
+            self.task_run.state = {"sandbox_url": "https://sandbox.example.com/rpc", "interaction_origin": "slack"}
         self.task_run.save()
         self._create_mapping()
         mock_slack_instance = MagicMock()
         mock_slack_cls.return_value = mock_slack_instance
+        mock_cancel.side_effect = self._accept_cancel
 
         inputs = _make_inputs(self.integration.id, self.user.id)
         result = forward_posthog_code_followup_activity(
@@ -1695,6 +1772,10 @@ class TestForwardPostHogCodeFollowupActivity(TestCase):
         )
 
         assert result is True
+        mock_signal.assert_not_called()
+        self.task_run.refresh_from_db()
+        assert "cancel_requested_at" not in self.task_run.state
+        assert self.TaskRun.objects.count() == 1
         call_kwargs = mock_slack_instance.client.chat_postMessage.call_args.kwargs
         assert "original task creator" in call_kwargs["text"]
 
@@ -1932,25 +2013,52 @@ class TestForwardPostHogCodeFollowupActivity(TestCase):
 
     @parameterized.expand(
         [
-            ("owner_alone_keeps_the_apps", False, None),
-            ("a_join_turns_them_off_for_good", True, True),
+            ("owner_alone_keeps_the_apps", True, False, "owner_only", None, False),
+            ("a_join_turns_them_off_for_good", True, True, "owner_only", True, True),
+            ("owner_alone_in_a_new_session_keeps_the_apps", False, False, "owner_only", None, False),
+            ("an_untagged_reply_a_new_session_reads_turns_them_off", False, False, "untagged_reply", True, True),
+            ("a_thread_a_new_session_cannot_read_turns_them_off", False, False, "unreadable", True, False),
         ]
     )
     @patch("products.tasks.backend.facade.temporal.dispatch_task_processing_workflow")
     @patch("posthog.models.integration.SlackIntegration")
     def test_until_join_keeps_the_owners_apps_only_while_nobody_else_joined(
-        self, _name, others_joined, apps_disabled, mock_slack_cls, mock_execute_workflow
+        self,
+        _name,
+        session_resumed,
+        joined_before,
+        thread_kind,
+        apps_disabled,
+        join_recorded,
+        mock_slack_cls,
+        mock_execute_workflow,
     ):
         self.task_run.status = self.TaskRun.Status.COMPLETED
+        if not session_resumed:
+            self.task_run.state = {"interaction_origin": "slack"}
         self.task_run.save()
         mapping = self._create_mapping(mentioning_user="U_OWNER")
-        if others_joined:
+        if joined_before:
             mapping.others_joined_at = timezone.now()
             mapping.save()
         self._own_plan_with_apps_mode("until_join")
         mock_slack_cls.return_value = MagicMock()
+        thread = [
+            SlackThreadMessage(user="Owner", user_id="U_OWNER", text="check the inbox", ts="1234.5678"),
+            *(
+                [SlackThreadMessage(user="Carol", user_id="U_CAROL", text="me too", ts="1234.56785")]
+                if thread_kind == "untagged_reply"
+                else []
+            ),
+        ]
+        thread_fetch: dict[str, Any] = (
+            {"side_effect": Exception("Slack is down")} if thread_kind == "unreadable" else {"return_value": thread}
+        )
 
-        with self._own_plan_patches():
+        with (
+            self._own_plan_patches(),
+            patch("products.slack_app.backend.services.slack_messages.collect_thread_messages", **thread_fetch),
+        ):
             forward_posthog_code_followup_activity(
                 inputs=_make_inputs(self.integration.id, self.user.id),
                 channel="C123",
@@ -1963,6 +2071,9 @@ class TestForwardPostHogCodeFollowupActivity(TestCase):
         new_run = self.TaskRun.objects.get(id=mock_execute_workflow.call_args.kwargs["run_id"])
         assert new_run.state["codex_model_access"] == "own-subscription"
         assert new_run.state.get("codex_apps_disabled") is apps_disabled
+        assert ("resume_from_run_id" in new_run.state) is session_resumed
+        mapping.refresh_from_db()
+        assert (mapping.others_joined_at is not None) is join_recorded
 
     @parameterized.expand(
         [
@@ -2124,6 +2235,7 @@ class TestForwardPostHogCodeFollowupActivity(TestCase):
         mock_cancel,
     ):
         self.task_run.state = {
+            "interaction_origin": "slack",
             "sole_sandbox_user_id": self.user.id,
             "claude_model_access": "own-subscription",
             "claude_subscription_user_id": self.user.id,
@@ -2241,8 +2353,9 @@ class TestForwardPostHogCodeFollowupActivity(TestCase):
 
     @parameterized.expand(
         [
-            ("its_starter_when_no_sandbox_user_was_recorded", False, "U_ALICE", "accepted", True),
-            ("another_user_when_the_run_cannot_stop", True, "U_BOB", "refused", False),
+            ("its_starter_when_no_sandbox_user_was_recorded", "slack", "U_ALICE", "accepted", "new_run"),
+            ("another_user_when_the_run_cannot_stop", None, "U_BOB", "refused", "held"),
+            ("anyone_when_the_run_did_not_start_in_slack", "workflow", "U_BOB", "accepted", "delivered"),
         ]
     )
     @patch("products.tasks.backend.facade.cancellation.cancel_task_run")
@@ -2250,21 +2363,24 @@ class TestForwardPostHogCodeFollowupActivity(TestCase):
     @patch("products.tasks.backend.facade.api.signal_task_run_user_message", return_value=True)
     @patch("products.slack_app.backend.api.resolve_slack_user")
     @patch("posthog.models.integration.SlackIntegration")
-    def test_a_live_run_takes_no_followup_from_anyone_but_its_recorded_sandbox_user(
+    def test_a_live_run_takes_a_followup_only_when_its_sandbox_serves_the_speaker(
         self,
         _name,
-        sandbox_user_recorded,
+        origin_without_sandbox_user,
         speaker,
         cancel_outcome,
-        new_run_started,
+        outcome,
         mock_slack_cls,
         mock_resolve,
         mock_signal,
         mock_execute_workflow,
         mock_cancel,
     ):
-        if not sandbox_user_recorded:
-            self.task_run.state = {"sandbox_url": "https://sandbox.example.com/rpc"}
+        if origin_without_sandbox_user:
+            self.task_run.state = {
+                "sandbox_url": "https://sandbox.example.com/rpc",
+                "interaction_origin": origin_without_sandbox_user,
+            }
             self.task_run.save(update_fields=["state"])
         self._create_mapping(mentioning_user="U_ALICE")
         bob = User.objects.create(email="bob@test.com", first_name="Bob")
@@ -2281,12 +2397,14 @@ class TestForwardPostHogCodeFollowupActivity(TestCase):
         )
 
         assert result is True
-        mock_signal.assert_not_called()
-        assert mock_execute_workflow.called is new_run_started
+        assert mock_signal.called is (outcome == "delivered")
+        assert mock_execute_workflow.called is (outcome == "new_run")
+        self.task_run.refresh_from_db()
+        assert ("cancel_requested_at" in self.task_run.state) is (outcome == "new_run")
         replies = [c.kwargs.get("text", "") for c in mock_slack.client.chat_postMessage.call_args_list]
-        assert any("didn't pass this message on" in text for text in replies) is not new_run_started
+        assert any("didn't pass this message on" in text for text in replies) is (outcome == "held")
         removed = [c.kwargs for c in mock_slack.client.reactions_remove.call_args_list]
-        assert ({"channel": "C123", "timestamp": "1234.5679", "name": "eyes"} in removed) is not new_run_started
+        assert ({"channel": "C123", "timestamp": "1234.5679", "name": "eyes"} in removed) is (outcome == "held")
 
     @patch("products.tasks.backend.facade.temporal.dispatch_task_processing_workflow")
     @patch("posthog.models.integration.SlackIntegration")
@@ -2564,16 +2682,19 @@ class TestForwardPostHogCodeFollowupActivity(TestCase):
 
     @parameterized.expand(
         [
-            ("live_run", False),
-            ("terminal_run", True),
+            ("live_run", False, False),
+            ("terminal_run", True, False),
+            ("live_run_in_another_users_sandbox", False, True),
         ]
     )
     def test_followup_with_only_rejected_attachments_posts_notice_without_waking_agent(
-        self, _name: str, terminal: bool
+        self, _name: str, terminal: bool, another_users_sandbox: bool
     ) -> None:
         if terminal:
             self.task_run.status = self.TaskRun.Status.COMPLETED
             self.task_run.save()
+        if another_users_sandbox:
+            self._hand_live_run_to(User.objects.create(email="bob@test.com"))
         self.integration.config = {}
         self.integration.save()
         self._create_mapping()
@@ -2595,6 +2716,7 @@ class TestForwardPostHogCodeFollowupActivity(TestCase):
             patch("posthog.models.integration.SlackIntegration") as mock_slack_cls,
             patch("products.tasks.backend.facade.temporal.dispatch_task_processing_workflow") as mock_execute_workflow,
             patch("products.tasks.backend.logic.services.agent_command.send_user_message") as mock_send,
+            patch("products.tasks.backend.facade.cancellation.cancel_task_run", side_effect=self._accept_cancel),
             patch("posthog.storage.object_storage.write") as mock_write,
         ):
             mock_slack_instance = MagicMock()
@@ -2609,6 +2731,8 @@ class TestForwardPostHogCodeFollowupActivity(TestCase):
         mock_write.assert_not_called()
         mock_execute_workflow.assert_not_called()
         assert self.TaskRun.objects.count() == 1
+        self.task_run.refresh_from_db()
+        assert "cancel_requested_at" not in self.task_run.state
         notice = mock_slack_instance.client.chat_postMessage.call_args.kwargs["text"]
         assert "no attachment was accepted" in notice
         assert "`files:read`" in notice

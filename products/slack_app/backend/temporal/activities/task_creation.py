@@ -1,7 +1,7 @@
 import re
 import uuid
 import textwrap
-from collections.abc import Collection, Iterable
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import field
 from enum import StrEnum
 from functools import partial
@@ -1413,14 +1413,13 @@ def forward_posthog_code_followup_activity(
         clear_open_suggestions(slack.client, integration.id, channel, thread_ts)
         return handled
 
-    user_handoff = _stop_run_in_another_users_sandbox(task_run, actor_user)
-    if user_handoff == RunHandoff.FAILED:
-        _clear_processing_reaction(slack, channel, user_message_ts)
-        post_slack_thread_reply(slack.client, channel=channel, thread_ts=thread_ts, text=_NEW_SESSION_HOLD_REPLY)
-        return True
-    if user_handoff == RunHandoff.STOPPED:
-        _post_thread_context(slack, channel, thread_ts, _NEW_SESSION_NOTICE)
-        handled = resume_in_new_run(runtime_handoff=True)
+    if not tasks_facade.sandbox_serves_user(task_run.state, actor_user.id if actor_user else None):
+        handled = resume_in_new_run(
+            runtime_handoff=True,
+            stop_previous_run=partial(
+                _stop_live_run_for_new_session, slack, channel, thread_ts, user_message_ts, task_run
+            ),
+        )
         clear_open_suggestions(slack.client, integration.id, channel, thread_ts)
         return handled
 
@@ -1452,7 +1451,6 @@ def forward_posthog_code_followup_activity(
         return handled
 
     from products.slack_app.backend.services.slack_messages import (  # noqa: PLC0415
-        collect_thread_messages,
         decode_slack_event_text,
         labeled_mentions_to_display_names,
     )
@@ -1486,28 +1484,14 @@ def forward_posthog_code_followup_activity(
     # Best-effort: if the fetch or diff build raises, we still forward the follow-up
     # so the user isn't blocked, and we DO NOT advance the watermark — the next
     # follow-up retries the same window from a fresh fetch.
-    update = ThreadContextUpdate(block=None, watermark=None)
-    try:
-        auth_response = slack.client.auth_test()
-        our_bot_id = auth_response.get("bot_id") if auth_response else None
-    except Exception:
-        # `auth.test` is cheap and very reliable; fall back to no bot filter rather
-        # than dropping the diff entirely. The agent already learns to ignore its own
-        # voice via the system prompt, so the worst case is some redundant context.
-        our_bot_id = None
-    try:
-        thread_messages = collect_thread_messages(slack, integration, channel, thread_ts, our_bot_id)
-        update = build_thread_context_update(
-            thread_messages,
-            last_forwarded_ts=mapping.last_forwarded_ts,
-            event_ts=user_message_ts,
-        )
-    except Exception:
-        logger.exception(
-            "slack_app_followup_thread_diff_failed",
-            channel=channel,
-            thread_ts=thread_ts,
-        )
+    update = _fetch_thread_update(
+        slack,
+        integration,
+        channel,
+        thread_ts,
+        last_forwarded_ts=mapping.last_forwarded_ts,
+        event_ts=user_message_ts,
+    ) or ThreadContextUpdate(block=None, watermark=None)
 
     new_watermark = update.watermark
     if mapping.others_joined_at is None and _other_thread_authors(
@@ -1734,31 +1718,67 @@ _NEW_SESSION_HOLD_REPLY = (
 )
 
 
-def _fresh_session_prompt(
+def _fetch_thread_update(
     slack: Any,
     integration: Any,
     channel: str,
     thread_ts: str,
-    user_message_ts: str | None,
-    user_text: str,
     *,
-    note: str = _FRESH_SESSION_NOTE,
-) -> str:
-    """The first message of a run that starts without the previous session: the Slack thread, then the request.
+    last_forwarded_ts: str | None,
+    event_ts: str | None,
+) -> ThreadContextUpdate | None:
+    from products.slack_app.backend.services.slack_messages import collect_thread_messages  # noqa: PLC0415
 
-    The thread includes PostHog's own replies, because they are what the people in it already saw.
-    """
+    try:
+        auth_response = slack.client.auth_test()
+        our_bot_id = auth_response.get("bot_id") if auth_response else None
+    except Exception:
+        # `auth.test` is cheap and very reliable; fall back to no bot filter rather
+        # than dropping the diff entirely. The agent already learns to ignore its own
+        # voice via the system prompt, so the worst case is some redundant context.
+        our_bot_id = None
+    try:
+        thread_messages = collect_thread_messages(slack, integration, channel, thread_ts, our_bot_id)
+        return build_thread_context_update(thread_messages, last_forwarded_ts=last_forwarded_ts, event_ts=event_ts)
+    except Exception:
+        logger.exception("slack_app_followup_thread_diff_failed", channel=channel, thread_ts=thread_ts)
+        return None
+
+
+def _others_wrote_in_thread(
+    slack: Any, integration: Any, mapping: Any, channel: str, thread_ts: str, user_message_ts: str | None
+) -> bool:
+    update = _fetch_thread_update(
+        slack, integration, channel, thread_ts, last_forwarded_ts=None, event_ts=user_message_ts
+    )
+    if update is None:
+        return True
+    if not _other_thread_authors(update.messages, mapping.mentioning_slack_user_id, thread_ts=thread_ts):
+        return False
+    mapping.others_joined_at = timezone.now()
+    mapping.save(update_fields=["others_joined_at", "updated_at"])
+    return True
+
+
+def _whole_thread(
+    slack: Any, integration: Any, channel: str, thread_ts: str, user_message_ts: str | None
+) -> ThreadContextUpdate:
+    """The thread includes PostHog's own replies, because they are what the people in it already saw."""
     from products.slack_app.backend.services.slack_messages import collect_thread_messages  # noqa: PLC0415
 
     try:
         thread_messages = collect_thread_messages(slack, integration, channel, thread_ts, None)
-        update = build_thread_context_update(thread_messages, last_forwarded_ts=None, event_ts=user_message_ts)
+        return build_thread_context_update(thread_messages, last_forwarded_ts=None, event_ts=user_message_ts)
     except Exception:
         logger.exception("slack_app_fresh_session_thread_fetch_failed", channel=channel, thread_ts=thread_ts)
+        return ThreadContextUpdate(block=None, watermark=None)
+
+
+def _fresh_session_prompt(thread_block: str | None, user_text: str, *, note: str = _FRESH_SESSION_NOTE) -> str:
+    """The first message of a run that starts without the previous session: the Slack thread, then the request."""
+    if not thread_block:
         return f"{note}\n\n{user_text}"
-    if not update.block:
-        return f"{note}\n\n{user_text}"
-    return f"{note}\n\n{update.block}\n\n{user_text}"
+    return f"{note}\n\n{thread_block}\n\n{user_text}"
 
 
 def _tell_owner_chatgpt_apps_are_off(slack: Any, channel: str, thread_ts: str, *, mapping: Any, task_run: Any) -> None:
@@ -1831,14 +1851,20 @@ def _stop_run_for_chatgpt_apps(
     return RunHandoff.STOPPED
 
 
-def _stop_run_in_another_users_sandbox(task_run: Any, actor_user: Any | None) -> RunHandoff | None:
-    from products.tasks.backend.facade import (
-        api as tasks_facade,
-        cancellation as tasks_cancellation,
-    )
+def _stop_live_run_for_new_session(
+    slack: Any, channel: str, thread_ts: str, user_message_ts: str | None, task_run: Any
+) -> bool:
+    if not _cancel_live_run_for_new_session(task_run):
+        _clear_processing_reaction(slack, channel, user_message_ts)
+        post_slack_thread_reply(slack.client, channel=channel, thread_ts=thread_ts, text=_NEW_SESSION_HOLD_REPLY)
+        return False
+    _post_thread_context(slack, channel, thread_ts, _NEW_SESSION_NOTICE)
+    return True
 
-    if actor_user is None or tasks_facade.get_sole_sandbox_user_id(task_run.state) == actor_user.id:
-        return None
+
+def _cancel_live_run_for_new_session(task_run: Any) -> bool:
+    from products.tasks.backend.facade import cancellation as tasks_cancellation
+
     try:
         outcome, _ = tasks_cancellation.cancel_task_run(
             task_run.id,
@@ -1850,13 +1876,13 @@ def _stop_run_in_another_users_sandbox(task_run: Any, actor_user: Any | None) ->
         )
     except Exception:
         logger.exception("slack_app_sandbox_user_handoff_cancel_failed", task_run_id=str(task_run.id))
-        return RunHandoff.FAILED
+        return False
     if outcome not in ("accepted", "already_terminal"):
         logger.warning("slack_app_sandbox_user_handoff_cancel_refused", task_run_id=str(task_run.id), outcome=outcome)
-        return RunHandoff.FAILED
+        return False
 
     logger.info("slack_app_sandbox_user_handoff_started", task_run_id=str(task_run.id))
-    return RunHandoff.STOPPED
+    return True
 
 
 def _stop_run_for_runtime_handoff(
@@ -2189,6 +2215,7 @@ def _resume_task_with_new_run(
     user_text_prefix: str | None = None,
     model_override: SlackAppModelOverride | None = None,
     runtime_handoff: bool = False,
+    stop_previous_run: Callable[[], bool] | None = None,
 ) -> bool:
     """Create a new run on the same task when a follow-up arrives after the previous run completed.
 
@@ -2210,10 +2237,12 @@ def _resume_task_with_new_run(
 
     user_text = decode_slack_event_text(slack, integration, event_text)
     person_message = labeled_mentions_to_display_names(user_text) or None
+    bot_token = get_slack_bot_token(slack, integration)
+    can_read_files = can_read_slack_files(integration)
+    event_files = parse_slack_file_refs(inputs.event.get("files"))
+    attachment_budget = SlackAttachmentBudget()
     prepared_attachments = prepare_slack_file_artifacts(
-        parse_slack_file_refs(inputs.event.get("files")),
-        get_slack_bot_token(slack, integration),
-        can_read_files=can_read_slack_files(integration),
+        event_files, bot_token, can_read_files=can_read_files, budget=attachment_budget
     )
     if not user_text and not prepared_attachments.has_files:
         return True
@@ -2222,7 +2251,6 @@ def _resume_task_with_new_run(
         # new sandbox run just to relay the rejection is wasteful — post it directly.
         _post_attachment_rejection_notice(slack, channel, thread_ts, prepared_attachments.skipped_messages)
         return True
-    _notify_missing_file_read_scope(slack, inputs.event, prepared_attachments)
     user_text = _apply_followup_prefix(user_text, user_text_prefix)
 
     created_by = mapping.task.created_by
@@ -2234,6 +2262,9 @@ def _resume_task_with_new_run(
             thread_ts=thread_ts,
             text="I can't restart the agent — the original task creator is no longer available.",
         )
+        return True
+
+    if stop_previous_run is not None and not stop_previous_run():
         return True
 
     _refresh_conversation_type(mapping, slack, inputs.event, channel)
@@ -2269,6 +2300,11 @@ def _resume_task_with_new_run(
     # carried over, like the keys above: a preference changed since the previous run is
     # picked up too.
     extra_state.update(_run_preference_state(model_override, team_id=mapping.task.team_id, user_id=run_actor.id))
+    sandbox_is_the_actors = tasks_facade.sandbox_serves_user(previous_state, run_actor.id)
+    others_joined = _others_joined(integration, mapping)
+    if not sandbox_is_the_actors and not others_joined:
+        # The new session reads the whole thread, so anyone who wrote in it joined, tagged or not.
+        others_joined = _others_wrote_in_thread(slack, integration, mapping, channel, thread_ts, user_message_ts)
     # The thread creator's plan, whoever replies: the creator chose who may join their thread.
     # `create_run` resolves the defaults for the replying user, so the runtime is read for them too.
     own_plan_state = _own_plan_state(
@@ -2276,7 +2312,7 @@ def _resume_task_with_new_run(
         created_by,
         slack_workspace_id=mapping.slack_workspace_id,
         thread_slack_user_ids=(mapping.mentioning_slack_user_id, slack_user_id),
-        others_joined=_others_joined(integration, mapping),
+        others_joined=others_joined,
         runtime_adapter=resolve_effective_runtime_adapter(
             extra_state.get("runtime_adapter"), team_id=mapping.task.team_id, user_id=run_actor.id
         ),
@@ -2286,7 +2322,6 @@ def _resume_task_with_new_run(
     # The run that had the owner's ChatGPT apps holds what they returned, in its conversation and in the sandbox
     # snapshot. A run that drops the apps because someone else joined starts without either, from the Slack thread.
     apps_dropped = _live_run_has_chatgpt_apps(previous_run) and bool(own_plan_state.get("codex_apps_disabled"))
-    sandbox_is_the_actors = tasks_facade.get_sole_sandbox_user_id(previous_state) == run_actor.id
     fresh_session = apps_dropped or not sandbox_is_the_actors
     if not fresh_session:
         extra_state.update(tasks_facade.get_resume_snapshot_carry_state(previous_state, user_id=run_actor.id))
@@ -2295,15 +2330,20 @@ def _resume_task_with_new_run(
     previous_pr_url = (previous_run.output or {}).get("pr_url")
     recovery_strategy = None if runtime_handoff or fresh_session else _terminal_recovery_strategy(previous_run)
     if fresh_session:
+        thread = _whole_thread(slack, integration, channel, thread_ts, user_message_ts)
+        prepared_attachments = merge_prepared_attachments(
+            prepared_attachments,
+            prepare_slack_thread_file_artifacts(
+                thread.messages,
+                bot_token,
+                can_read_files=can_read_files,
+                already_requested=event_files,
+                budget=attachment_budget,
+            ),
+        )
         initial_prompt_override = _with_channel_instructions(
             _fresh_session_prompt(
-                slack,
-                integration,
-                channel,
-                thread_ts,
-                user_message_ts,
-                user_text,
-                note=_FRESH_SESSION_NOTE if apps_dropped else _NEW_SESSION_NOTE,
+                thread.block, user_text, note=_FRESH_SESSION_NOTE if apps_dropped else _NEW_SESSION_NOTE
             ),
             channel_task_instructions(integration, channel),
             None,
@@ -2312,6 +2352,7 @@ def _resume_task_with_new_run(
         initial_prompt_override = user_text
     else:
         initial_prompt_override = _build_terminal_recovery_prompt(previous_run, user_text)
+    _notify_missing_file_read_scope(slack, inputs.event, prepared_attachments)
     if create_pr and previous_pr_url:
         initial_prompt_override = (
             f"[CONTEXT: This task already has an open pull request: {previous_pr_url}\n"

@@ -170,6 +170,13 @@ def get_sole_sandbox_user_id(state: dict[str, Any] | None) -> int | None:
     return user_id if isinstance(user_id, int) and not isinstance(user_id, bool) else None
 
 
+def sandbox_serves_user(state: dict[str, Any] | None, user_id: int | None) -> bool:
+    if not is_slack_interaction_state(state):
+        return True
+    # A Slack run with no recorded user predates the record, so its sandbox may hold several people's credentials.
+    return user_id is not None and get_sole_sandbox_user_id(state) == user_id
+
+
 def sandbox_recorded_for_another_user(state: dict[str, Any] | None, user_id: int | None) -> bool:
     sandbox_user_id = get_sole_sandbox_user_id(state)
     return sandbox_user_id is not None and sandbox_user_id != user_id
