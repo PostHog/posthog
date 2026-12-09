@@ -1202,10 +1202,10 @@ Today (4): `clusters`, `deployments`, `deploys`, `workspaces`
 
 Diffed against: <https://api.astronomer.io/spec/v1>
 
-- [ ] `Users (GET /v1/organizations/{organizationId}/users)` — resolves deployment and workspace creator IDs and identifies the people who operate the platform (high)
-- [ ] `Organization audit logs (GET /v1/organizations/{organizationId}/audit-logs)` — tracks platform changes and actor activity across deployments and workspaces (high)
-- [ ] `Teams (GET /v1/organizations/{organizationId}/teams)` — groups platform users by team and records assigned deployment and workspace roles (medium)
-- [ ] `Team members (GET /v1/organizations/{organizationId}/teams/{teamId}/members)` — connects users to teams for ownership and access analysis (medium)
+- [x] `Users (GET /v1/organizations/{organizationId}/users)` — resolves deployment and workspace creator IDs and identifies the people who operate the platform (high)
+- [ ] `Organization audit logs (GET /v1/organizations/{organizationId}/audit-logs)` — tracks platform changes and actor activity across deployments and workspaces (high) Skipped: returns a gzipped NDJSON file export, not a paginated JSON list; Airflow UI and registry events have no unique ID for a primary key.
+- [x] `Teams (GET /v1/organizations/{organizationId}/teams)` — groups platform users by team and records assigned deployment and workspace roles (medium)
+- [x] `Team members (GET /v1/organizations/{organizationId}/teams/{teamId}/members)` — connects users to teams for ownership and access analysis (medium)
 - [ ] `Roles (GET /v1/organizations/{organizationId}/roles)` — describes custom roles for analysis of user and team access (medium)
 - [ ] `Deployment logs (GET /v1/organizations/{organizationId}/deployments/{deploymentId}/logs)` — connects deployment failures and operational activity to the existing deployment and deploy records (medium)
 

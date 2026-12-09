@@ -16,7 +16,7 @@ def driver(config: AstronomerSourceConfig = CONFIG) -> SourceDriver:
     return SourceDriver(AstronomerSource(), config)
 
 
-@pytest.mark.parametrize("table", ["deployments", "workspaces", "clusters"])
+@pytest.mark.parametrize("table", ["deployments", "workspaces", "clusters", "users", "teams"])
 @pytest.mark.parametrize("last_page_size", [0, 1, 100])
 def test_list_pagination_auth_and_terminal_page(table: str, last_page_size: int) -> None:
     rows = [{"id": f"row-{index}"} for index in range(100 + last_page_size)]
@@ -54,28 +54,37 @@ def test_resume_starts_at_saved_offset() -> None:
     assert result.params("offset") == ["200"]
 
 
-def test_deploy_history_paginates_each_parent_and_preserves_unique_keys() -> None:
-    first_page = [{"id": f"deploy-{index}"} for index in range(100)]
+@pytest.mark.parametrize(
+    ("table", "parent", "selector", "parent_column", "id_field", "child_path"),
+    [
+        ("deploys", "deployments", "deploys", "deploymentId", "id", "deployments/{}/deploys"),
+        ("team_members", "teams", "teamMembers", "teamId", "userId", "teams/{}/members"),
+    ],
+)
+def test_fan_out_paginates_each_parent_and_preserves_unique_keys(
+    table: str, parent: str, selector: str, parent_column: str, id_field: str, child_path: str
+) -> None:
+    first_page = [{id_field: f"row-{index}"} for index in range(100)]
     result = driver().run(
-        "deploys",
+        table,
         [
-            ScriptedResponse(json={"deployments": [{"id": "first"}, {"id": "second"}], "totalCount": 2}),
-            ScriptedResponse(json={"deploys": first_page, "totalCount": 101}),
-            ScriptedResponse(json={"deploys": [{"id": "last"}], "totalCount": 101}),
-            ScriptedResponse(json={"deploys": [{"id": "last"}], "totalCount": 1}),
+            ScriptedResponse(json={parent: [{"id": "first"}, {"id": "second"}], "totalCount": 2}),
+            ScriptedResponse(json={selector: first_page, "totalCount": 101}),
+            ScriptedResponse(json={selector: [{id_field: "last"}], "totalCount": 101}),
+            ScriptedResponse(json={selector: [{id_field: "last"}], "totalCount": 1}),
         ],
     )
 
     assert result.raised is None
     assert len(result.rows) == 102
-    assert result.rows[-2:] == [{"id": "last", "deploymentId": "first"}, {"id": "last", "deploymentId": "second"}]
+    assert result.rows[-2:] == [{id_field: "last", parent_column: "first"}, {id_field: "last", parent_column: "second"}]
     assert result.response is not None
     assert len({tuple(row[key] for key in result.response.primary_keys or []) for row in result.rows}) == 102
     assert result.paths == [
-        "/v1/organizations/example-org/deployments",
-        "/v1/organizations/example-org/deployments/first/deploys",
-        "/v1/organizations/example-org/deployments/first/deploys",
-        "/v1/organizations/example-org/deployments/second/deploys",
+        f"/v1/organizations/example-org/{parent}",
+        f"/v1/organizations/example-org/{child_path.format('first')}",
+        f"/v1/organizations/example-org/{child_path.format('first')}",
+        f"/v1/organizations/example-org/{child_path.format('second')}",
     ]
     assert result.params("offset")[1:] == ["0", "100", "0"]
     assert result.params("limit")[1:] == ["100", "100", "100"]
@@ -88,8 +97,8 @@ def test_deploy_history_paginates_each_parent_and_preserves_unique_keys() -> Non
     states = [state.paginator_state for state in result.saved_states]
     assert any(state["child_state"] == {"offset": 100} for state in states)
     assert states[-1]["completed"] == [
-        "organizations/example-org/deployments/first/deploys",
-        "organizations/example-org/deployments/second/deploys",
+        f"organizations/example-org/{child_path.format('first')}",
+        f"organizations/example-org/{child_path.format('second')}",
     ]
 
 
@@ -143,23 +152,55 @@ def test_credential_probe_status_mapping(status: int, schema: str | None, valid:
     assert network.requests_log[0].headers["authorization"] == "Bearer test-token"
 
 
+@pytest.mark.parametrize(
+    ("table", "parent", "selector", "parent_permission", "child_permission", "child_path"),
+    [
+        (
+            "deploys",
+            "deployments",
+            "deploys",
+            "organization.deployments.get",
+            "deployment.deploys.get",
+            "deployments/first/deploys",
+        ),
+        (
+            "team_members",
+            "teams",
+            "teamMembers",
+            "organization.teams.get",
+            "organization.teams.get",
+            "teams/first/members",
+        ),
+    ],
+)
 @pytest.mark.parametrize("parent_status, child_status", [(403, None), (200, 403), (200, 200), (200, None)])
-def test_deploy_permission_probe(parent_status: int, child_status: int | None) -> None:
-    script = [
-        ScriptedResponse(json={"deployments": [] if child_status is None else [{"id": "first"}]}, status=parent_status)
-    ]
+def test_fan_out_permission_probe(
+    table: str,
+    parent: str,
+    selector: str,
+    parent_permission: str,
+    child_permission: str,
+    child_path: str,
+    parent_status: int,
+    child_status: int | None,
+) -> None:
+    script = [ScriptedResponse(json={parent: [] if child_status is None else [{"id": "first"}]}, status=parent_status)]
     if child_status is not None:
-        script.append(ScriptedResponse(json={"deploys": []}, status=child_status))
-    with scripted_network(script):
-        valid, message = validate_credentials(CONFIG, "deploys")
+        script.append(ScriptedResponse(json={selector: []}, status=child_status))
+    with scripted_network(script) as network:
+        valid, message = validate_credentials(CONFIG, table)
 
     assert valid is (parent_status == 200 and child_status != 403)
     if parent_status == 403:
-        assert message and "organization.deployments.get" in message
+        assert message and parent_permission in message
     elif child_status == 403:
-        assert message and "deployment.deploys.get" in message
+        assert message and child_permission in message
     else:
         assert message is None
+    assert [request.url.split("?")[0] for request in network.requests_log] == [
+        f"{BASE}/{parent}",
+        *([f"{BASE}/{child_path}"] if child_status is not None else []),
+    ]
 
 
 @pytest.mark.parametrize("organization_id", ["", "../example", "https://example.com", "a?b", "a#b", "a/b"])

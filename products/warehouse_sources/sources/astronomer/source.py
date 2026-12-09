@@ -87,10 +87,11 @@ class AstronomerSource(ResumableSource[AstronomerSourceConfig, AstronomerResumeC
             iconPath="/static/services/astronomer.png",
             releaseStatus=ReleaseStatus.BETA,
             caption=(
-                "Import Astro deployments, deploy history, workspaces, and clusters. "
+                "Import Astro deployments, deploy history, workspaces, clusters, users, teams, and team members. "
                 "Create an organization API token in Astro under Settings > Access Management > API Tokens. "
                 "Grant `organization.deployments.get`, `deployment.deploys.get`, `organization.workspaces.get`, "
-                "and `organization.clusters.get` for the tables you select. "
+                "`organization.clusters.get`, `organization.users.get`, and `organization.teams.get` "
+                "for the tables you select. "
                 "Airflow DAG runs and task instances are not included."
             ),
             fields=cast(

@@ -49,18 +49,23 @@ def validate_credentials(config: AstronomerSourceConfig, schema_name: str | None
     )
     permission = endpoint["permission"]
     try:
-        if name == "deploys":
-            permission = ENDPOINTS["deployments"]["permission"]
+        if parent := endpoint.get("parent"):
+            parent_endpoint = ENDPOINTS[parent["name"]]
+            permission = parent_endpoint["permission"]
             parents = next(
-                client.paginate(path=prefix + "deployments", params={"limit": 1}, data_selector="deployments")
+                client.paginate(
+                    path=prefix + parent_endpoint["path"], params={"limit": 1}, data_selector=parent["name"]
+                )
             )
             if not parents:
                 return True, None
-            path = endpoint["path"].format(deployment_id=parents[0]["id"])
+            path = endpoint["path"].format(**{parent["param"]: parents[0]["id"]})
             permission = endpoint["permission"]
         else:
             path = endpoint["path"]
-        next(client.paginate(path=prefix + path, params={"limit": 1}, data_selector=name))
+        next(
+            client.paginate(path=prefix + path, params={"limit": 1}, data_selector=endpoint.get("data_selector", name))
+        )
     except HTTPError as error:
         status = error.response.status_code if error.response is not None else None
         if status == 401:
@@ -87,7 +92,7 @@ def endpoint_resource(name: str, prefix: str) -> EndpointResource:
     endpoint = schema_for_resource(ENDPOINTS, name)
     request: Endpoint = {
         "path": prefix + endpoint["path"],
-        "data_selector": name,
+        "data_selector": endpoint.get("data_selector", name),
         "data_selector_required": True,
         "params": {"sorts": "createdAt:asc"},
     }
@@ -99,9 +104,9 @@ def endpoint_resource(name: str, prefix: str) -> EndpointResource:
         "endpoint": request,
         "data_map": warehouse_row,
     }
-    if name == "deploys":
+    if parent := endpoint.get("parent"):
         resource["include_from_parent"] = ["id"]
-        request["params"] = {"deployment_id": {"type": "resolve", "resource": "deployments", "field": "id"}}
+        request["params"] = {parent["param"]: {"type": "resolve", "resource": parent["name"], "field": "id"}}
     return resource
 
 
@@ -116,8 +121,9 @@ def astronomer_source(
     prefix = organization_path(config.organization_id)
     resource = endpoint_resource(endpoint, prefix)
     resources: list[str | EndpointResource] = [resource]
-    if endpoint == "deploys":
-        resources.insert(0, endpoint_resource("deployments", prefix))
+    parent = settings.get("parent")
+    if parent:
+        resources.insert(0, endpoint_resource(parent["name"], prefix))
 
     api_config: RESTAPIConfig = {
         "client": {
@@ -144,14 +150,15 @@ def astronomer_source(
         initial_paginator_state=resume.paginator_state if resume else None,
     )
     result = next(item for item in built if item.name == endpoint)
-    if endpoint == "deploys":
-        result.add_map(rename_parent_fields("deployments", {"id": "deploymentId"}))
+    if parent:
+        result.add_map(rename_parent_fields(parent["name"], {"id": parent["column"]}))
+    partition_key = settings["partition_key"]
     return SourceResponse(
         name=endpoint,
         items=lambda: result,
         primary_keys=settings["primary_keys"],
-        partition_mode="datetime",
-        partition_keys=["createdAt"],
-        partition_format="month",
+        partition_mode="datetime" if partition_key else None,
+        partition_keys=[partition_key] if partition_key else None,
+        partition_format="month" if partition_key else None,
         sort_mode=None,
     )
