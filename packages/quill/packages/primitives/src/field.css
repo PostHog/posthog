@@ -73,11 +73,11 @@
         box-shadow: 0 0 0 2px color-mix(in oklab, var(--ring) 30%, transparent);
     }
 
-    .quill-field__label:has([data-checked]) {
+    .quill-field__label:has(> [data-slot='field'] [data-checked]) {
         background-color: color-mix(in oklab, var(--primary) 5%, transparent);
     }
 
-    :is(.dark, [theme='dark']) .quill-field__label:has([data-checked]) {
+    :is(.dark, [theme='dark']) .quill-field__label:has(> [data-slot='field'] [data-checked]) {
         background-color: color-mix(in oklab, var(--primary) 10%, transparent);
     }
 
