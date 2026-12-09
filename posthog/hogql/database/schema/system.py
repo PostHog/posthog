@@ -2798,9 +2798,14 @@ class _ActivityLogsTable(PostgresTable):
             return "all"
         if context.team_id is None:
             return "readable"
+        from products.authorization.backend.facade import api as authorization  # noqa: PLC0415
         from products.feature_flags.backend.facade import api as feature_flags_api  # noqa: PLC0415
 
-        restricted = feature_flags_api.flag_activity_restricted(team_id=context.team_id, user_id=user_id)
+        # Read the rules this database was built from, as the query cache key and `system.feature_flags` do.
+        with authorization.authorization_session():
+            if context.database.user_access_control is not None:
+                authorization.reuse_current_rules(context.database.user_access_control)
+            restricted = feature_flags_api.flag_activity_restricted(team_id=context.team_id, user_id=user_id)
         return "readable" if restricted else "all"
 
     def retention_start(self, team: Optional["Team"], team_id: Optional[int]) -> Optional[datetime]:

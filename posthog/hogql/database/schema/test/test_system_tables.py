@@ -19,7 +19,7 @@ from posthog.hogql import ast
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import Database, _compute_system_table_access_decision, system_table_denials
 from posthog.hogql.database.models import FieldTraverser, IntegerDatabaseField, Table
-from posthog.hogql.database.schema.system import SystemTables
+from posthog.hogql.database.schema.system import SystemTables, _ActivityLogsTable
 from posthog.hogql.errors import QueryError
 from posthog.hogql.parser import parse_select
 from posthog.hogql.printer import prepare_and_print_ast
@@ -2247,6 +2247,30 @@ class TestSystemTablesActivityLogsFlagAccess(NonAtomicBaseTest):
         assert {
             keys_by_id.get(rule_flag_id) for scope, _, rule_flag_id in response.results if scope == "AccessControl"
         } == expected_rule_flags
+
+
+class TestSystemTablesActivityLogsFlagAccessSnapshot(NonAtomicBaseTest):
+    CLASS_DATA_LEVEL_SETUP = False
+
+    def test_the_restricted_decision_uses_the_rules_the_database_was_built_from(self):
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+        flag = FeatureFlag.objects.create(team=self.team, key="denied")
+        AccessControl.objects.create(
+            team=self.team, resource="feature_flag", resource_id=str(flag.id), access_level="none"
+        )
+        database = Database.create_for(team=self.team, user=self.user)
+        AccessControl.objects.filter(team=self.team).delete()
+
+        rows = _ActivityLogsTable._flag_rows(
+            HogQLContext(team_id=self.team.pk, enable_select_queries=True, database=database)
+        )
+
+        assert rows == "readable"
 
 
 class TestSystemTablesActivityLogsFlagAccessForUserlessReads(NonAtomicBaseTest):
