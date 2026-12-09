@@ -1,16 +1,16 @@
-import { useValues } from 'kea'
+import { useActions, useValues } from 'kea'
 import { useId } from 'react'
 
 import { Skeleton, Text } from '@posthog/quill'
 
 import type { HighlightsApi, PulseSlotApi } from 'products/today/frontend/generated/api.schemas'
 
+import { TodayFailedNote } from './TodayFailedNote'
 import { todayHighlightsLogic } from './todayHighlightsLogic'
 import { todayHomeEditLogic } from './todayHomeEditLogic'
 import { TodayHomeHeading } from './TodayHomeHeading'
 import { TodayPulse } from './TodayPulse'
 import { TodayPulseEditor } from './TodayPulseEditor'
-import { TodayPulseError } from './TodayPulseError'
 
 function TodayPulseSkeleton(): JSX.Element {
     return (
@@ -57,6 +57,7 @@ function pulseView(
 export function TodayPulseSection(): JSX.Element | null {
     const { highlights, highlightsFailed, pulsePending, pulseTiles, pulseSlots, pulsePinsLoaded } =
         useValues(todayHighlightsLogic)
+    const { retryPulse } = useActions(todayHighlightsLogic)
     const { homeEditing } = useValues(todayHomeEditLogic)
     const titleId = useId()
     const view = pulseView(pulsePending, highlights, pulseSlots, highlightsFailed)
@@ -72,7 +73,13 @@ export function TodayPulseSection(): JSX.Element | null {
             </div>
             {view === 'loading' ? <TodayPulseSkeleton /> : null}
             {view === 'numbers' ? <TodayPulse metrics={pulseTiles} slots={pulseSlots} /> : null}
-            {view === 'error' ? <TodayPulseError /> : null}
+            {view === 'error' ? (
+                <TodayFailedNote
+                    text="Key numbers didn’t load."
+                    onRetry={retryPulse}
+                    dataAttr="today-pulse-section-retry"
+                />
+            ) : null}
             {view === 'empty' ? (
                 <Text size="sm" variant="muted" render={<p />} className="m-0">
                     Key numbers show here when you or your team open a few trend insights.

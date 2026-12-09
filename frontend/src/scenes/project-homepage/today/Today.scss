@@ -359,8 +359,13 @@ html[data-today-transition]::view-transition-new(root) {
     text-decoration-color: var(--today-line);
     text-underline-offset: 3px;
 
-    &:hover {
+    &:hover:not(:disabled) {
         text-decoration-color: currentColor;
+    }
+
+    &:disabled {
+        color: var(--today-muted);
+        cursor: default;
     }
 }
 

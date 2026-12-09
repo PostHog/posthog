@@ -9,6 +9,7 @@ import { lazyWithRetry } from 'lib/utils/retryImport'
 import { urls } from 'scenes/urls'
 
 import { TodayAiRow } from './TodayAiRow'
+import { TodayFailedNote } from './TodayFailedNote'
 import { TodayForYouEmpty } from './TodayForYouEmpty'
 import { type TodayForYouRow } from './todayForYouRows'
 import { TodayGitHubRow } from './TodayGitHubRow'
@@ -138,17 +139,11 @@ export function TodayForYou(): JSX.Element | null {
             </div>
             <TodayForYouBody />
             {forYouFailedNote && (
-                <div className="TodayHome__note flex flex-wrap items-center gap-x-2">
-                    <span>{forYouFailedNote}</span>
-                    <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => retryFailedLoads()}
-                        data-attr="today-reports-retry"
-                    >
-                        Try again
-                    </Button>
-                </div>
+                <TodayFailedNote
+                    text={forYouFailedNote}
+                    onRetry={() => retryFailedLoads()}
+                    dataAttr="today-reports-retry"
+                />
             )}
             <TodayForYouFooter />
         </section>
