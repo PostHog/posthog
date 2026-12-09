@@ -310,11 +310,10 @@ class _SubscriptionWrite:
             raise SubscriptionRequestInvalidError({"dashboard": [_does_not_exist(attrs["dashboard_id"])]})
 
         if attrs.get("insight"):
-            # An insight of another project is not returned, and one of a sibling environment fails the team check.
             team_insights = insights_including_soft_deleted_for_team(
                 team_id=self.team_id, insight_ids=[attrs["insight"]]
             )
-            if not team_insights or team_insights[0].team.id != self.team_id:
+            if not team_insights:
                 raise SubscriptionRequestInvalidError({"insight": [_does_not_exist(attrs["insight"])]})
             attrs["insight"] = team_insights[0]
 

@@ -59,6 +59,10 @@ class TeamScopedRelationsMixin:
     """For a ModelSerializer: builds each implicit primary key relation to a team-owned model as a
     `TeamScopedPrimaryKeyRelatedField`, so an id of another team fails the same way as an id that no team has.
 
+    The scope is the team that the model's manager resolves for `team_id`. For a model on `RootTeamManager`,
+    such as a dashboard or an insight, a legacy child environment gets its project's root team, which is
+    the team its other lookups of these objects read too.
+
     Declared fields are not affected. Declare those with a scoped field directly.
     """
 
