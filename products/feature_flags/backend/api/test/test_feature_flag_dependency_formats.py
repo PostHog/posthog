@@ -382,6 +382,27 @@ class TestFeatureFlagDependencyFormats(APIBaseTest):
         assert source.version == 7
         assert source.active == (mode == "restore")
 
+    @parameterized.expand(
+        [
+            ("unreadable", {"groups": [None]}, False, 200),
+            ("unreadable_and_also_direct", {"groups": [None]}, True, 400),
+            ("unsupported_format", {"version": 2}, False, 400),
+        ]
+    )
+    def test_restoring_reads_no_release_conditions_behind_a_disabled_target(
+        self, _name: str, target_filters: dict[str, JsonValue], also_direct: bool, expected: int
+    ) -> None:
+        target = self.make_flag("target", filters=target_filters)
+        disabled = self.make_flag("disabled", filters=dependency_filters(target), active=False)
+        filters = dependency_filters(disabled, value=False)
+        if also_direct:
+            filters["groups"] += dependency_filters(target)["groups"]  # type: ignore[operator]
+        source = self.make_flag("source", filters=filters, deleted=True)
+        response = turn_flag_on(self.client, f"/api/projects/{self.team.id}/feature_flags/{source.id}/", "restore")
+        assert response.status_code == expected, response.json()
+        source.refresh_from_db()
+        assert source.deleted == (expected == 400)
+
     @parameterized.expand([("disable",), ("archive",), ("delete",), ("bulk_delete",)])
     def test_restrictive_actions_do_not_require_graph_repair(self, action: str) -> None:
         target = self.make_flag("target", filters={"version": 2})

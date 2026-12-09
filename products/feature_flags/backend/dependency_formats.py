@@ -104,6 +104,8 @@ def validate_dependency_formats(
     """Check formats for writes that enable or restore a flag without filters.
 
     Raise ``UnservedDependencyError`` for a reachable target that a flags cache builder drops.
+    The builders do not read the dependencies of a disabled or deleted target. A target reachable only through
+    one is checked for its config version and not for whether the builders keep it.
     Skip dependency IDs with no matching row in the project and properties that are not
     v1 flag references. The calling write path decides how to handle those cases.
     Resolve IDs in project scope before inspecting any target configuration.
@@ -112,10 +114,14 @@ def validate_dependency_formats(
     """
     require_v1_config(filters)
     pending = set(dependency_ids(filters))
+    unread: set[int] = set()
     visited: set[int] = set()
-    while pending:
-        batch = set(islice(pending, DEPENDENCY_BATCH_SIZE))
-        pending.difference_update(batch)
+    while pending or unread:
+        # Draining `pending` first means a target in `unread` has no path that the builders read.
+        read = bool(pending)
+        queue = pending if read else unread
+        batch = set(islice(queue, DEPENDENCY_BATCH_SIZE))
+        queue.difference_update(batch)
         visited.update(batch)
         targets = FeatureFlag.objects.filter(id__in=batch, team__project_id=project_id)
         rows = (readable(targets) if readable else targets).values_list("id", "filters", "active", "deleted")
@@ -124,7 +130,9 @@ def validate_dependency_formats(
                 require_v1_config(target_filters)
             except ConfigFormatError as exc:
                 raise DependencyConfigFormatError(exc, flag_id=target_id) from exc
-            if not cache_builders_keep(target_filters, evaluable=active and not deleted):
+            evaluable = active and not deleted
+            if read and not cache_builders_keep(target_filters, evaluable=evaluable):
                 raise UnservedDependencyError(target_id)
-            pending.update(dependency_ids(target_filters))
+            (pending if read and evaluable else unread).update(dependency_ids(target_filters))
         pending.difference_update(visited)
+        unread.difference_update(visited)
