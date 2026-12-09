@@ -469,16 +469,21 @@ These reads differ from the team reads:
 
 Limits of the reads across teams, per process:
 
-| Limit        | Value                                                                                                       |
-| ------------ | ----------------------------------------------------------------------------------------------------------- |
-| Row limiter  | Once per 60 minutes per operation, scope and filter, in a limiter of its own. Team lists count in any order |
-| Token bucket | The same bucket as the team reads                                                                           |
-| Result size  | 200 rows, 200 (team, kind) pairs, and a `count` of 200                                                      |
-| Service rows | 200 rows for the whole job, shared by its groups. The shadow stops reading pages at the next row            |
-| Teams        | 20 teams per read. The job evaluates the flags of at most 20 teams                                          |
+| Limit         | Value                                                                                                       |
+| ------------- | ----------------------------------------------------------------------------------------------------------- |
+| Row limiter   | Once per 60 minutes per operation, scope and filter, in a limiter of its own. Team lists count in any order |
+| Token bucket  | The same bucket as the team reads                                                                           |
+| Result size   | 200 rows, 200 (team, kind) pairs, and a `count` of 200                                                      |
+| Service rows  | 200 rows for the whole job, shared by its groups. The shadow stops reading pages at the next row            |
+| Teams         | 20 teams per read. The job evaluates the flags of at most 20 teams                                          |
+| HTTP attempts | 20 per replay, shared by all groups and pages. Empty responses also use an attempt                          |
+| Replay time   | 2 seconds to send requests and accept responses, shared by all groups and pages                             |
 
 A larger read counts `skipped_large` after both flag gates on the worker, and makes no service request.
 When the service returns more than 200 rows for a read, the job counts `skipped_large` and compares nothing. The limit counts every row that the service sends, also rows that the auth type filter of the client drops.
+The attempt limit allows one request per team for a single kind. The time limit gives the replay the time of one shadow request on the shared worker.
+The worker checks the remaining time before each attempt and uses it to cap the connect and read timeouts. An in-flight request can run past the replay deadline because these timeouts apply to individual network operations.
+When an attempt would exceed the budget or a response arrives after the deadline, the job counts `skipped_budget` and skips the comparison.
 A read that the token bucket refuses keeps no limiter interval, so the next read of the same filter can try again.
 
 Outcomes of `integrations_shadow_read_total`:
@@ -487,7 +492,7 @@ Outcomes of `integrations_shadow_read_total`:
 - `missing_in_service`, `extra_in_service`: a row is only in Django, or only in the service.
 - `service_behind`, `service_ahead`: the `source_version` of the service row is below, or above, the Django `row_version`.
 - `unreadable`: neither side can decrypt the secrets. When only one side can, the outcome is `mismatch`.
-- `excluded_lossy_number`, `dual_write_off`, `skipped_large`, `dropped_queue_full`: the read was not compared.
+- `excluded_lossy_number`, `dual_write_off`, `skipped_large`, `skipped_budget`, `dropped_queue_full`: the read was not compared.
 - `forbidden`: the service refused the token of this deployment (403). The service needs a policy entry.
 - `unavailable`: a timeout, a connection error, a 5xx or a 429.
 - `error`: any other failure.

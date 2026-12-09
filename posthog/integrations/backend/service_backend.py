@@ -39,6 +39,7 @@ from posthog.integrations.backend.service_transport import (
     REQUEST_ATTEMPTS,
     REQUEST_TIMEOUT_SECONDS,
     IntegrationServiceError,
+    ReplayBudget,
     ServiceTransport,
     _VersionMismatch,
 )
@@ -407,8 +408,14 @@ class ServiceBackend:
         self._row_budget: RowBudget | None = None
         self._team_selector: tuple[int, ...] | None = None
 
-    def without_secrets(self, *, max_rows: int | None = None, row_budget: RowBudget | None = None) -> "ServiceBackend":
-        """A backend on the same transport whose `find`, `list` and `get_by_external_id` return rows without secrets.
+    def without_secrets(
+        self,
+        *,
+        max_rows: int | None = None,
+        row_budget: RowBudget | None = None,
+        replay_budget: ReplayBudget | None = None,
+    ) -> "ServiceBackend":
+        """A backend on the same HTTP session whose `find`, `list` and `get_by_external_id` return rows without secrets.
 
         It never calls `POST /resolve` for these reads. A read of the secrets of its rows raises, as for
         `list_across_teams`. `get` and `get_many` still return the secrets.
@@ -422,6 +429,8 @@ class ServiceBackend:
         backend._row_limit = effective
         backend._max_rows = effective
         backend._row_budget = row_budget
+        if replay_budget is not None:
+            backend._transport = self._transport.with_replay_budget(replay_budget)
         return backend
 
     def for_teams(self, team_ids: Sequence[int]) -> "ServiceBackend":

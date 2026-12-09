@@ -4,6 +4,7 @@
 SDK exceptions. `ServiceBackend` uses it to read and write rows.
 """
 
+import copy
 import time
 import uuid
 import builtins
@@ -128,6 +129,30 @@ class IntegrationServiceUnavailable(IntegrationServiceError):
     """The credentials service did not answer, failed, or could not reach its key service. Retry later."""
 
 
+class ServiceReplayBudgetExceeded(IntegrationServiceError):
+    pass
+
+
+class ReplayBudget:
+    def __init__(self, *, max_attempts: int, duration_seconds: float, clock: Callable[[], float]) -> None:
+        self._attempts_left = max_attempts
+        self._clock = clock
+        self._deadline = clock() + duration_seconds
+
+    def remaining_seconds(self) -> float:
+        remaining = self._deadline - self._clock()
+        if remaining <= 0:
+            raise ServiceReplayBudgetExceeded("replay_deadline_exceeded", "The replay ran out of time")
+        return remaining
+
+    def start_attempt(self) -> float:
+        remaining = self.remaining_seconds()
+        if self._attempts_left <= 0:
+            raise ServiceReplayBudgetExceeded("replay_attempts_exhausted", "The replay ran out of HTTP attempts")
+        self._attempts_left -= 1
+        return remaining
+
+
 class IntegrationKindForbidden(IntegrationNotFound):
     """The signing key of this deployment may not read or write the kind of the row.
 
@@ -184,6 +209,12 @@ class ServiceTransport:
         self._caller = caller
         self._timeout_seconds = timeout_seconds
         self._attempts = attempts
+        self._replay_budget: ReplayBudget | None = None
+
+    def with_replay_budget(self, budget: ReplayBudget) -> "ServiceTransport":
+        transport = copy.copy(self)
+        transport._replay_budget = budget
+        return transport
 
     def token(
         self,
@@ -242,12 +273,22 @@ class ServiceTransport:
         not_found_ok_on_retry: bool = False,
     ) -> requests.Response | None:
         url = f"{settings.CREDENTIALS_SERVICE_URL.rstrip('/')}{INTEGRATIONS_PATH}{path}"
+        replay_budget = self._replay_budget
         for attempt in range(1, self._attempts + 1):
             # A new token for each attempt: the service may have used the jti of the first one.
             request_headers = {"Authorization": f"Bearer {token()}", **(headers or {})}
+            timeout = self._timeout_seconds
+            if replay_budget is not None:
+                timeout = min(timeout, replay_budget.start_attempt())
             try:
                 response = self._session.request(
-                    method, url, params=params, json=body, headers=request_headers, timeout=self._timeout_seconds
+                    method,
+                    url,
+                    params=params,
+                    json=body,
+                    headers=request_headers,
+                    timeout=timeout,
+                    allow_redirects=replay_budget is None,
                 )
             except requests.ConnectionError as error:
                 if attempt < self._attempts:
@@ -259,6 +300,9 @@ class ServiceTransport:
                 raise IntegrationServiceUnavailable(
                     "unreachable", f"{method} {path}: {type(error).__name__}"
                 ) from error
+            finally:
+                if replay_budget is not None:
+                    replay_budget.remaining_seconds()
             if response.status_code < 400:
                 return response
             # The first attempt may have deleted the row before the connection dropped.

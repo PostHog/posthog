@@ -48,6 +48,8 @@ from posthog.integrations.backend.service_transport import (
     IntegrationKindForbidden,
     IntegrationServiceError,
     IntegrationServiceUnavailable,
+    ReplayBudget,
+    ServiceReplayBudgetExceeded,
 )
 from posthog.integrations.contracts import (
     CrossTeamFilter,
@@ -87,8 +89,8 @@ logger = structlog.get_logger(__name__)
 
 MAX_TEAM_ROWS = 50
 MAX_CROSS_TEAM_ROWS = 200
-# One job evaluates the flags of at most this many teams, and sends at most this many per-team requests.
 MAX_CROSS_TEAM_TEAMS = 20
+MAX_CROSS_TEAM_ATTEMPTS = MAX_CROSS_TEAM_TEAMS
 OFF_EVERYWHERE_REFRESH_SECONDS = 10.0
 SHADOW_TIMEOUT_SECONDS = 2.0
 SHADOW_ATTEMPTS = 1
@@ -584,20 +586,23 @@ class ShadowReadBackend:
         return self._shadow_backend
 
     def _replay_groups(self, sample: _CrossTeamSample, enrolled: frozenset[_TeamKind]) -> builtins.list[object]:
-        """The replay for each group of kinds with the same enrolled teams. The groups share one row limit."""
-        budget = RowBudget(MAX_CROSS_TEAM_ROWS)
+        row_budget = RowBudget(MAX_CROSS_TEAM_ROWS)
+        # Allow one attempt per team for a single kind. Give the replay the time of one shadow request.
+        replay_budget = ReplayBudget(
+            max_attempts=MAX_CROSS_TEAM_ATTEMPTS, duration_seconds=SHADOW_TIMEOUT_SECONDS, clock=self._clock
+        )
         shadow = self._shadow()
+        if isinstance(shadow, ServiceBackend):
+            shadow = shadow.without_secrets(row_budget=row_budget, replay_budget=replay_budget)
         answers: builtins.list[object] = []
         for kinds, team_ids in _team_groups(enrolled):
-            group_backend = (
-                shadow.without_secrets(max_rows=MAX_CROSS_TEAM_ROWS, row_budget=budget).for_teams(team_ids)
-                if isinstance(shadow, ServiceBackend)
-                else shadow
-            )
+            group_backend = shadow.for_teams(team_ids) if isinstance(shadow, ServiceBackend) else shadow
             answer = sample.repeat(group_backend, _narrowed_scope(sample.scope, kinds), team_ids)
             _validate_group_answer(answer, kinds, team_ids)
-            if not isinstance(shadow, ServiceBackend):
-                budget.charge(_answer_rows(answer, sample.operation))
+            if isinstance(shadow, ServiceBackend):
+                replay_budget.remaining_seconds()
+            else:
+                row_budget.charge(_answer_rows(answer, sample.operation))
             answers.append(answer)
         return answers
 
@@ -883,6 +888,8 @@ def _lossy_kinds(expected: ExpectedResult, enrolled: frozenset[str]) -> frozense
 
 
 def _service_error_outcome(error: Exception) -> ShadowOutcome:
+    if isinstance(error, ServiceReplayBudgetExceeded):
+        return ShadowOutcome.SKIPPED_BUDGET
     if isinstance(error, IntegrationKindForbidden):
         return ShadowOutcome.FORBIDDEN
     if isinstance(error, IntegrationServiceUnavailable | requests.Timeout | requests.ConnectionError):

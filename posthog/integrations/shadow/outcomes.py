@@ -14,5 +14,6 @@ class ShadowOutcome(StrEnum):
     UNAVAILABLE = "unavailable"
     DUAL_WRITE_OFF = "dual_write_off"
     SKIPPED_LARGE = "skipped_large"
+    SKIPPED_BUDGET = "skipped_budget"
     DROPPED_QUEUE_FULL = "dropped_queue_full"
     ERROR = "error"

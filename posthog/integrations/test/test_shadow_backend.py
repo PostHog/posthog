@@ -22,6 +22,7 @@ from posthog.integrations.backend import (
     ShadowReadBackend,
     configured_backend,
     database_read_aliases,
+    service_backend as service_backend_module,
     shadow_backend,
     use_backend,
 )
@@ -1221,6 +1222,82 @@ class TestShadowReadOverTheServiceStub(_ShadowTestBase):
 
         limits = [query["limit"] for _method, _path, query, _body in self.stub.requests]
         assert (_sample("slack", "skipped_large") - before, limits) == (1, [["5"], ["1"]])
+
+    @parameterized.expand([("exhausted", 1, "skipped_budget"), ("exact_limit", 2, "missing_in_service")])
+    def test_empty_responses_share_the_attempt_budget_across_groups(
+        self, _name: str, attempts: int, outcome: str
+    ) -> None:
+        self.enterContext(patch.object(shadow_backend, "MAX_CROSS_TEAM_ATTEMPTS", attempts))
+        other_team = Team.objects.create(organization=self.organization, name="other")
+        self._patch_team_payloads(
+            {
+                (rollout.SHADOW_READ_FLAG, self.team.id): {"kinds": ["slack"]},
+                (rollout.SHADOW_READ_FLAG, other_team.id): {"kinds": ["github"]},
+            }
+        )
+        expected_ids = {self._row("T1").id, self._row("G1", kind="github", team=other_team).id}
+        before = {kind: (_sample(kind, outcome), _total(kind)) for kind in ("slack", "github")}
+
+        rows = self._backend().list_across_teams(SLACK_AND_GITHUB, CrossTeamFilter())
+        self.worker.drain()
+
+        assert {row.id for row in rows} == expected_ids
+        assert len(self.stub.requests) == attempts
+        for kind, (previous_outcome, previous_total) in before.items():
+            assert (_sample(kind, outcome) - previous_outcome, _total(kind) - previous_total) == (1, 1)
+
+    @parameterized.expand(
+        [
+            ("empty_page_with_cursor", True, 1, (0.0,), "replay_attempts_exhausted"),
+            ("deadline_before_next_page", False, 2, (2.0,), "replay_deadline_exceeded"),
+            ("late_last_page", False, 2, (1.5, 0.5), "replay_deadline_exceeded"),
+            ("within_budget", False, 2, (1.5, 0.25), None),
+        ]
+    )
+    def test_pages_share_the_attempt_and_time_budget(
+        self,
+        _name: str,
+        empty_page_with_cursor: bool,
+        attempts: int,
+        elapsed_per_page: tuple[float, ...],
+        error_code: str | None,
+    ) -> None:
+        self.enterContext(patch.object(shadow_backend, "MAX_CROSS_TEAM_ATTEMPTS", attempts))
+        self.enterContext(patch.object(shadow_backend, "SHADOW_TIMEOUT_SECONDS", 2.0))
+        self.enterContext(patch.object(service_backend_module, "PAGE_SIZE", 1))
+        if not empty_page_with_cursor:
+            self._mirror(self.fake, self._row("T1"))
+            self._mirror(self.fake, self._row("T2"))
+        request = self.stub.request
+        requests_sent: list[tuple[float, bool, bool]] = []
+
+        def page(
+            method: str, url: str, *, timeout: float, params: dict[str, Any], allow_redirects: bool, **kwargs: Any
+        ) -> requests.Response:
+            page_index = len(requests_sent)
+            requests_sent.append((timeout, "after" in params, allow_redirects))
+            self.clock.now += elapsed_per_page[page_index]
+            if empty_page_with_cursor:
+                return response(200, {"results": [], "next": "next-page"})
+            return request(method, url, params=params, **kwargs)
+
+        self.enterContext(patch.object(self.stub, "request", side_effect=page))
+        outcome = "match" if error_code is None else "skipped_budget"
+        before = (_sample("slack", outcome), _total("slack"))
+
+        with capture_logs() as logs:
+            assert self._backend().count(SLACK, RowFilter(team_ids=(self.team.id,))) == (
+                0 if empty_page_with_cursor else 2
+            )
+            self.worker.drain()
+
+        assert requests_sent == (
+            [(2.0, False, False)] if len(elapsed_per_page) == 1 else [(2.0, False, False), (0.5, True, False)]
+        )
+        assert (_sample("slack", outcome) - before[0], _total("slack") - before[1]) == (1, 1)
+        assert [log["error_code"] for log in logs if log["event"] == "integrations_shadow_read_failed"] == (
+            [] if error_code is None else [error_code]
+        )
 
     @parameterized.expand(
         [

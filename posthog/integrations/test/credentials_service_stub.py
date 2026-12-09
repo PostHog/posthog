@@ -144,6 +144,7 @@ class CredentialsServiceStub:
         json: Any = None,
         headers: Mapping[str, str] | None = None,
         timeout: float | None = None,
+        allow_redirects: bool = True,
     ) -> requests.Response:
         if self.failures:
             raise self.failures.pop(0)
