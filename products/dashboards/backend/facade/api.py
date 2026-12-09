@@ -946,13 +946,13 @@ def file_system_restore_access_error(*, dashboard_id: int, team_id: int, user: U
     dashboard = Dashboard.objects_including_soft_deleted.select_related("team__organization").get(
         id=dashboard_id, team_id=team_id
     )
-    insight_ids = (
+    tiles = (
         DashboardTile.objects_including_soft_deleted.filter(dashboard_id=dashboard_id)
         .exclude(deleted=True)
         .exclude(insight_id__isnull=True)
-        .values_list("insight_id", flat=True)
+        .values_list("insight_id", "filters_overrides")
     )
-    return dashboard_restore_access_error(user, dashboard, insight_ids)
+    return dashboard_restore_access_error(user, dashboard, tiles)
 
 
 def locked_insight_query(*, team_id: int, insight_id: int) -> Mapping[str, JsonValue] | None:

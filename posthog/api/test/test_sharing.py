@@ -2768,6 +2768,35 @@ class TestSharingPublishGate(APIBaseTest):
         dashboard.refresh_from_db()
         assert dashboard.filters == {}
 
+    def test_file_tree_restore_compiles_tiles_with_the_dashboard_filters(self):
+        # The filters were saved while the dashboard sat deleted, where no tile check runs. The raw
+        # query reads only events, so only the query as the dashboard renders it reads the denied view.
+        self._deny_warehouse()
+        dashboard = Dashboard.objects.create(
+            team=self.team,
+            created_by=self.user,
+            deleted=True,
+            filters={"properties": [{"type": "hogql", "key": "(SELECT count() FROM governed_view) > 0"}]},
+        )
+        DashboardTile.objects.create(
+            dashboard=dashboard,
+            insight=Insight.objects.create(
+                team=self.team,
+                created_by=self.user,
+                query={"kind": "HogQLQuery", "query": "SELECT count() FROM events WHERE {filters}"},
+            ),
+        )
+        SharingConfiguration.objects.create(team=self.team, dashboard=dashboard, enabled=True)
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/file_system/undo_delete/",
+            {"items": [{"type": "dashboard", "ref": str(dashboard.id)}]},
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
+        assert "governed_view" in str(response.json())
+        assert Dashboard.objects_including_soft_deleted.get(id=dashboard.id).deleted is True
+
     @parameterized.expand(
         [
             (

@@ -434,15 +434,17 @@ def denied_query_resources_where_run(
 def dashboard_restore_access_error(
     user: User,
     dashboard: GatedDashboard,
-    insight_ids: Iterable[int],
+    tiles: Iterable[tuple[int, Any]],
     user_access_control: UserAccessControl | None = None,
 ) -> str | None:
     """The message that stops restoring a deleted dashboard, or None when the restore may go ahead.
-    `insight_ids` are the insights the restore shows again. A deleted dashboard connects no insights,
-    so enabling its share checks none of its tiles, and an insight can change while its dashboard is
-    deleted. The exposure is decided once and the queries compile against one schema, so a restore
-    costs one check rather than one per tile. No-op when the dashboard reaches no reader that skips
-    access checks, the org lacks the access control entitlement, or the user is an org admin."""
+    `tiles` are the insight id and filter overrides of each tile the restore shows again. A deleted
+    dashboard connects no insights, so enabling its share checks none of its tiles, and an insight or
+    the dashboard's filters can change while the dashboard is deleted. Each tile's query is compiled
+    as it renders, with the dashboard's filters and variables and the tile's overrides applied. The
+    exposure is decided once and the queries compile against one schema, so a restore costs one
+    check rather than one per tile. No-op when the dashboard reaches no reader that skips access
+    checks, the org lacks the access control entitlement, or the user is an org admin."""
     team = _dashboard_team(dashboard)
     if not team.organization.is_feature_available(AvailableFeature.ACCESS_CONTROL):
         return None
@@ -452,10 +454,28 @@ def dashboard_restore_access_error(
         exposure = dashboard_shared_or_subscribed(dashboard)
         if exposure is None:
             return None
-        restored = insights_in_project(project_id=team.project_id, include_deleted=True, insight_ids=set(insight_ids))
+        tiles = list(tiles)
+        restored = insights_in_project(
+            project_id=team.project_id, include_deleted=True, insight_ids={insight_id for insight_id, _ in tiles}
+        )
         denied_insights = insights_denied_to(user, restored)
-    queries = [insight.query for insight in _viewable(restored, denied_insights) if isinstance(insight.query, dict)]
+    viewable_queries = {
+        insight.id: insight.query for insight in _viewable(restored, denied_insights) if isinstance(insight.query, dict)
+    }
+    queries = [
+        tile_query
+        for insight_id, overrides in tiles
+        if insight_id in viewable_queries
+        for tile_query in dashboard_tile_queries(
+            team, viewable_queries[insight_id], dashboard.filters, overrides, dashboard.variables
+        )
+    ]
     denied_resources = denied_query_resources_where_run(user, team, dashboard, queries)
+    leaves = dashboard_filter_leaves(dashboard.filters)
+    for _insight_id, overrides in tiles:
+        leaves += dashboard_filter_leaves(overrides)
+    if (table := table_blocking_property_filters(user, team, leaves)) and table not in denied_resources:
+        denied_resources = sorted([*denied_resources, table])
     if not denied_resources and not denied_insights:
         return None
     denied = _describe_denied(denied_resources, _count_insights(len(denied_insights)))
