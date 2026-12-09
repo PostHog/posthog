@@ -236,11 +236,14 @@ def _trusted_policies() -> QuerySet[WorkloadTrustPolicy]:
 
 
 def custom_issuer_policy_live(team: Team, author: User | None) -> bool:
-    """Whether the exchange would accept tokens for a policy by `author` in `team`: the organization has the plan
-    feature and the rollout reaches the author."""
-    return team.organization.is_feature_available(
-        AvailableFeature.CUSTOM_OIDC_ISSUERS
-    ) and custom_issuer_rollout_reaches_author(team, author)
+    """Whether a policy by `author` in `team` is live: the organization is active and has the plan feature, and the
+    rollout reaches the author. A deactivated organization keeps its stored policies, so it is checked here."""
+    organization = team.organization
+    return (
+        organization.is_active
+        and organization.is_feature_available(AvailableFeature.CUSTOM_OIDC_ISSUERS)
+        and custom_issuer_rollout_reaches_author(team, author)
+    )
 
 
 @contextmanager
