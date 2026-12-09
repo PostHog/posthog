@@ -1377,22 +1377,25 @@ def forward_posthog_code_followup_activity(
         mapping.latest_actor_slack_user_id = slack_user_id
         mapping.save(update_fields=["latest_actor_slack_user_id", "updated_at"])
 
+    resume_in_new_run = partial(
+        _resume_task_with_new_run,
+        mapping,
+        task_run,
+        slack,
+        integration,
+        inputs,
+        channel,
+        thread_ts,
+        slack_user_id,
+        event_text,
+        user_message_ts,
+        actor_user=actor_user,
+        user_text_prefix=followup_user_text_prefix,
+        model_override=model_override,
+    )
+
     if task_run.is_terminal:
-        handled = _resume_task_with_new_run(
-            mapping,
-            task_run,
-            slack,
-            integration,
-            inputs,
-            channel,
-            thread_ts,
-            slack_user_id,
-            event_text,
-            user_message_ts,
-            actor_user=actor_user,
-            user_text_prefix=followup_user_text_prefix,
-            model_override=model_override,
-        )
+        handled = resume_in_new_run()
         clear_open_suggestions(slack.client, integration.id, channel, thread_ts)
         return handled
 
@@ -1406,22 +1409,7 @@ def forward_posthog_code_followup_activity(
         post_slack_thread_reply(slack.client, channel=channel, thread_ts=thread_ts, text=_CHATGPT_APPS_HOLD_REPLY)
         return True
     if apps_handoff == RunHandoff.STOPPED:
-        handled = _resume_task_with_new_run(
-            mapping,
-            task_run,
-            slack,
-            integration,
-            inputs,
-            channel,
-            thread_ts,
-            slack_user_id,
-            event_text,
-            user_message_ts,
-            actor_user=actor_user,
-            user_text_prefix=followup_user_text_prefix,
-            model_override=model_override,
-            runtime_handoff=True,
-        )
+        handled = resume_in_new_run(runtime_handoff=True)
         clear_open_suggestions(slack.client, integration.id, channel, thread_ts)
         return handled
 
@@ -1432,22 +1420,7 @@ def forward_posthog_code_followup_activity(
         return True
     if user_handoff == RunHandoff.STOPPED:
         _post_thread_context(slack, channel, thread_ts, _NEW_SESSION_NOTICE)
-        handled = _resume_task_with_new_run(
-            mapping,
-            task_run,
-            slack,
-            integration,
-            inputs,
-            channel,
-            thread_ts,
-            slack_user_id,
-            event_text,
-            user_message_ts,
-            actor_user=actor_user,
-            user_text_prefix=followup_user_text_prefix,
-            model_override=model_override,
-            runtime_handoff=True,
-        )
+        handled = resume_in_new_run(runtime_handoff=True)
         clear_open_suggestions(slack.client, integration.id, channel, thread_ts)
         return handled
 
@@ -1462,22 +1435,7 @@ def forward_posthog_code_followup_activity(
         actor_user=actor_user,
         slack_user_id=slack_user_id,
     ):
-        handled = _resume_task_with_new_run(
-            mapping,
-            task_run,
-            slack,
-            integration,
-            inputs,
-            channel,
-            thread_ts,
-            slack_user_id,
-            event_text,
-            user_message_ts,
-            actor_user=actor_user,
-            user_text_prefix=followup_user_text_prefix,
-            model_override=model_override,
-            runtime_handoff=True,
-        )
+        handled = resume_in_new_run(runtime_handoff=True)
         # `_resume_task_with_new_run` points the mapping at the new run only after its workflow starts.
         _capture_runtime_handoff(
             integration,
@@ -1566,22 +1524,7 @@ def forward_posthog_code_followup_activity(
             post_slack_thread_reply(slack.client, channel=channel, thread_ts=thread_ts, text=_CHATGPT_APPS_HOLD_REPLY)
             return True
         if apps_handoff == RunHandoff.STOPPED:
-            handled = _resume_task_with_new_run(
-                mapping,
-                task_run,
-                slack,
-                integration,
-                inputs,
-                channel,
-                thread_ts,
-                slack_user_id,
-                event_text,
-                user_message_ts,
-                actor_user=actor_user,
-                user_text_prefix=followup_user_text_prefix,
-                model_override=model_override,
-                runtime_handoff=True,
-            )
+            handled = resume_in_new_run(runtime_handoff=True)
             clear_open_suggestions(slack.client, integration.id, channel, thread_ts)
             return handled
     if update.block:
