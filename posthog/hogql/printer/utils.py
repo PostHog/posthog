@@ -55,6 +55,7 @@ from posthog.hogql.transforms.type_aware_simplification import (
     simplify_argmax_over_non_nullable,
     simplify_redundant_type_operations,
 )
+from posthog.hogql.transforms.whole_document_use import may_calculate_on_whole_document, raise_on_whole_document_use
 from posthog.hogql.visitor import clone_expr
 from posthog.hogql.workload import WorkloadCollector
 
@@ -292,6 +293,14 @@ def prepare_ast_for_printing(
             node = resolve_flag_calls_from_flag_evaluations(node, context, resolve)
         else:
             node = resolve(node)
+
+    if (
+        dialect == "clickhouse"
+        and context.uses_new_events_schema()
+        and not may_calculate_on_whole_document(context.team_id)
+    ):
+        with context.timings.measure("whole_document_use"):
+            raise_on_whole_document_use(node, context)
 
     # Project constant-key JSONExtractString on argMax lazy tables (groups/persons) into the
     # aggregate, so it does not materialize the whole JSON blob per row. Rewrites the call to a
