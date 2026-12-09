@@ -110,6 +110,7 @@ class PostgresProducer:
         continued_job_ids: list[str] | None = None,
         source_type: str | None = None,
         mask_rebuild_generation: int | None = None,
+        column_selection_generation: int | None = None,
     ) -> None:
         self._team_id = team_id
         self._job_id = job_id
@@ -143,6 +144,7 @@ class PostgresProducer:
         self._replace_scope: ReplaceScopeRef | None = None
         self._continued_job_ids: list[str] = list(continued_job_ids or [])
         self._mask_rebuild_generation: int | None = mask_rebuild_generation
+        self._column_selection_generation: int | None = column_selection_generation
 
         with _queue_db_errors():
             self._conn = _connect_with_retry(database_url)
@@ -380,6 +382,8 @@ class PostgresProducer:
             metadata["source_type"] = self._source_type
         if self._mask_rebuild_generation is not None:
             metadata["mask_rebuild_generation"] = self._mask_rebuild_generation
+        if self._column_selection_generation is not None:
+            metadata["column_selection_generation"] = self._column_selection_generation
 
         with _queue_db_errors():
             self._conn.execute(

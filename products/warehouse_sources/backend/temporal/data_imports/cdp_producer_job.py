@@ -37,7 +37,12 @@ async def produce_to_cdp_kafka_activity(inputs: CDPProducerWorkflowInputs) -> No
         )
     elif inputs.schema_id is not None:
         producer = CDPProducer.for_source(
-            team_id=inputs.team_id, schema_id=inputs.schema_id, job_id=inputs.job_id, logger=logger
+            team_id=inputs.team_id,
+            schema_id=inputs.schema_id,
+            job_id=inputs.job_id,
+            logger=logger,
+            mask_rebuild_generation=inputs.mask_rebuild_generation,
+            column_selection_generation=inputs.column_selection_generation,
         )
     else:
         raise ValueError("CDP producer needs either a schema_id or a saved_query_id")

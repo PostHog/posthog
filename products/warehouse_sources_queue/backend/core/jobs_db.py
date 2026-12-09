@@ -1276,6 +1276,7 @@ class PendingBatch:
             "replace_scope": self.metadata.get("replace_scope"),
             "continued_job_ids": self.metadata.get("continued_job_ids"),
             "mask_rebuild_generation": self.metadata.get("mask_rebuild_generation"),
+            "column_selection_generation": self.metadata.get("column_selection_generation"),
         }
 
 

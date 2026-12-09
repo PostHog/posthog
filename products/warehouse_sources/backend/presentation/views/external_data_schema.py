@@ -1143,6 +1143,13 @@ def canonical_masked_columns(masked_columns: list[str], source_columns: Iterable
     return list(dict.fromkeys(by_folded.get(fold_column_name(column), column) for column in masked_columns))
 
 
+def _bump_column_selection_generation(config: dict[str, Any]) -> None:
+    current = config.get("column_selection_generation")
+    config["column_selection_generation"] = (
+        current if isinstance(current, int) and not isinstance(current, bool) else 0
+    ) + 1
+
+
 def _bump_mask_rebuild_generation(
     config: dict[str, Any],
     *,
@@ -2975,6 +2982,15 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                 or resulting_primary_keys != previous_primary_keys
             )
         )
+        if projection_inputs_changed:
+            previous_stage_locked = stage_locked_config
+
+            def _stage_with_selection_generation(config: dict[str, Any], locked: ExternalDataSchema) -> None:
+                if previous_stage_locked is not None:
+                    previous_stage_locked(config, locked)
+                _bump_column_selection_generation(config)
+
+            stage_locked_config = _stage_with_selection_generation
 
         projection_removed_table_ids: set[uuid.UUID] = set()
         if source.is_direct_query:

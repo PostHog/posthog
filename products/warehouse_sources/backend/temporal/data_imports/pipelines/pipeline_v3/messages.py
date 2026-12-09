@@ -86,6 +86,7 @@ class ExportSignalMessage:
     # hold the rows before that cursor, so this run must not complete while one of them is unloaded.
     continued_job_ids: list[str] = field(default_factory=list)
     mask_rebuild_generation: Optional[int] = None
+    column_selection_generation: Optional[int] = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -126,6 +127,14 @@ class ExportSignalMessage:
             replace_scope=ReplaceScopeRef.from_dict(data.get("replace_scope")),
             continued_job_ids=list(data.get("continued_job_ids") or []),
             mask_rebuild_generation=(
-                raw_gen if isinstance(raw_gen := data.get("mask_rebuild_generation"), int) else None
+                raw_gen
+                if isinstance(raw_gen := data.get("mask_rebuild_generation"), int) and not isinstance(raw_gen, bool)
+                else None
+            ),
+            column_selection_generation=(
+                raw_sel_gen
+                if isinstance(raw_sel_gen := data.get("column_selection_generation"), int)
+                and not isinstance(raw_sel_gen, bool)
+                else None
             ),
         )

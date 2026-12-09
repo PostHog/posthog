@@ -466,7 +466,19 @@ class PipelineV3(Generic[ResumableData]):
             if isinstance(models.schema.sync_type_config, dict)
             else None
         )
-        self._mask_rebuild_generation: int | None = raw_mask_gen if isinstance(raw_mask_gen, int) else None
+        self._mask_rebuild_generation: int | None = (
+            raw_mask_gen if isinstance(raw_mask_gen, int) and not isinstance(raw_mask_gen, bool) else None
+        )
+        raw_selection_gen = (
+            models.schema.sync_type_config.get("column_selection_generation")
+            if isinstance(models.schema.sync_type_config, dict)
+            else None
+        )
+        self._column_selection_generation: int | None = (
+            raw_selection_gen
+            if isinstance(raw_selection_gen, int) and not isinstance(raw_selection_gen, bool)
+            else None
+        )
 
         self._producer_kwargs: dict[str, Any] = {
             "sync_type": sync_type,
@@ -479,6 +491,7 @@ class PipelineV3(Generic[ResumableData]):
             "is_first_ever_sync": is_first_ever_sync,
             "continued_job_ids": list(continued_job_ids),
             "mask_rebuild_generation": self._mask_rebuild_generation,
+            "column_selection_generation": self._column_selection_generation,
         }
         self._pg_producer = self._build_producer(
             self._s3_batch_writer, resource_name=self._resource_name, cdc_write_mode=self._resource.cdc_write_mode
@@ -1264,6 +1277,8 @@ class PipelineV3(Generic[ResumableData]):
             result = PipelineResult(
                 should_trigger_cdp_producer=await self._sinks.cdp_producer.should_run(),
                 consumer_manages_job_status=consumer_will_hear_about_this_run,
+                mask_rebuild_generation=self._mask_rebuild_generation,
+                column_selection_generation=self._column_selection_generation,
             )
             if self._resource.on_complete is not None:
                 try:

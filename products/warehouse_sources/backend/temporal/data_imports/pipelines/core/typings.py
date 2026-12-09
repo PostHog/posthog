@@ -43,3 +43,5 @@ class PipelineResult(TypedDict):
     # Why the execution left the worker: `progress`, `young`, `deadline`, `legacy`, `preempted_<reason>`
     # or `unknown`.
     handoff_reason: NotRequired[str]
+    mask_rebuild_generation: NotRequired[int | None]
+    column_selection_generation: NotRequired[int | None]

@@ -8087,6 +8087,8 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
         )
         assert response.status_code == 200, response.json()
 
+        schema.refresh_from_db()
+        assert schema.sync_type_config["column_selection_generation"] == 1
         after_rev = team_warehouse_projection_revision(self.team.pk)
         assert after_rev is not None
         assert after_rev != before_rev
