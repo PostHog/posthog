@@ -2739,6 +2739,70 @@ class TestTaskAPI(BaseTaskAPITest):
         self.assertEqual(target.runs.count(), target_run_count)
         mock_workflow.assert_not_called()
 
+    def _task_in_repository(self, repository: str) -> Task:
+        task = self.create_task()
+        task.repository = repository
+        task.repositories = [repository]
+        task.save(update_fields=["repository", "repositories"])
+        return task
+
+    @parameterized.expand(
+        [
+            ("run", "same", True),
+            ("run", "other_repository", False),
+            ("run", "other_environment", False),
+            ("run", "other_github_connection", False),
+            ("run", "other_authorship", False),
+            ("create", "same", True),
+            ("create", "other_repository", False),
+        ]
+    )
+    @patch("products.tasks.backend.presentation.views.api._is_internal_debug_team", return_value=True)
+    @patch("products.tasks.backend.temporal.client.execute_task_processing_workflow")
+    def test_sandbox_started_run_keeps_starting_run_access(
+        self, path, case, starts, mock_workflow, _mock_internal_team
+    ):
+        environment, other_environment = (
+            SandboxEnvironment.objects.create(
+                team=self.team,
+                created_by=self.user,
+                name=name,
+                network_access_level=SandboxEnvironment.NetworkAccessLevel.FULL,
+            )
+            for name in ("Starting run env", "Other env")
+        )
+        parent = self._task_in_repository("posthog/alpha")
+        parent_state = {"sandbox_environment_id": str(environment.id)}
+        if case == "other_authorship":
+            parent_state["pr_authorship_mode"] = "bot"
+        parent.create_run(environment=TaskRun.Environment.CLOUD, extra_state=parent_state)
+        client = self._starter_client(parent.id)
+        repository = "posthog/beta" if case == "other_repository" else "posthog/alpha"
+        chosen_environment = other_environment if case == "other_environment" else environment
+        run_settings = {"sandbox_environment_id": str(chosen_environment.id)}
+
+        if path == "create":
+            response = client.post(
+                "/api/projects/@current/tasks/",
+                {"description": "Child task", "start_run": True, "repository": repository, **run_settings},
+                format="json",
+            )
+            child = Task.objects.get(id=response.json()["id"])
+        else:
+            child = self._task_in_repository(repository)
+            if case == "other_github_connection":
+                child.github_integration = Integration.objects.create(
+                    team=self.team, kind="github", integration_id="123"
+                )
+                child.save(update_fields=["github_integration"])
+            response = client.post(f"/api/projects/@current/tasks/{child.id}/run/", run_settings, format="json")
+            self.assertEqual(
+                response.status_code, status.HTTP_200_OK if starts else status.HTTP_400_BAD_REQUEST, response.json()
+            )
+
+        self.assertEqual(child.runs.count(), 1 if starts else 0, response.json())
+        self.assertEqual(mock_workflow.called, starts)
+
     @parameterized.expand(
         [(path, limit) for path in ("create", "run") for limit in ("agent_run_fanout_cap", "agent_run_rate_limited")]
     )

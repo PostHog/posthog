@@ -12,6 +12,7 @@ A sandbox token can start a background agent run through `start_run` or the task
   - A read-only or scoped GitHub token, or a GitHub token that the caller supplied. A task or profile without write access to GitHub counts too.
   - A connector selection or an MCP agent identity. A run or profile that turns off some MCP tools counts too. So does a profile that turns off MCP Store servers or personal MCP servers.
   - A token that lacks a scope of that preset. A run on a person's own Claude or ChatGPT subscription holds no gateway scope, so it cannot start runs.
+- The new run must use the same repositories, GitHub connection and pull request authorship as the starting run. Its sandbox environment must be the starting run's environment or none. Otherwise the `run` endpoint returns `400` with code `invalid_input`. With `start_run`, the task is created without a run and the response carries the error in `run_error`.
 - Every other gate runs as the token's user: the internal project, the `tasks-mcp-agent-run-start` feature flag, Desktop access, usage limits, and task visibility.
 - One parent run can start up to 10 runs. A start that fails gives its slot back. Past the cap, the response is `429` with code `agent_run_fanout_cap`.
 - Each user has hourly and daily limits on runs that sandboxes start. Past them, the response is `429` with code `agent_run_rate_limited`.

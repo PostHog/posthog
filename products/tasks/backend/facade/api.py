@@ -220,6 +220,7 @@ from products.tasks.backend.models import (
     DesktopBetaTermsAcceptance,
     InvalidTaskOriginError,
     MCPBuiltInAgentKey,
+    RunAccessMismatchError,
     SandboxCustomImage,
     SandboxEnvironment,
     SandboxSession,
@@ -11399,6 +11400,7 @@ def run_task(
                 extra_state=extra_state,
                 acting_user_id=user_id,
                 scheduled_at=scheduled_at,
+                started_by_run_id=validated_data.get("agent_parent_run_id"),
                 _trial_admission=trial_admission,
             )
             if is_pi_task and resume_from_run_id:
@@ -11413,6 +11415,10 @@ def run_task(
             error=contracts.TaskValidationError(
                 kind="validation_error", code="invalid_input", detail=str(error), attr="origin_product"
             )
+        )
+    except RunAccessMismatchError as error:
+        return contracts.TaskRunResult(
+            error=contracts.TaskValidationError(kind="validation_error", code="invalid_input", detail=str(error))
         )
     except TaskDoneError as error:
         return contracts.TaskRunResult(

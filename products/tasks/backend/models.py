@@ -263,6 +263,29 @@ class InvalidTaskOriginError(ValueError):
     pass
 
 
+class RunAccessMismatchError(ValueError):
+    pass
+
+
+def _repository_access(task: "Task", state: dict) -> tuple:
+    from products.tasks.backend.temporal.process_task.utils import (
+        get_pr_authorship_mode,
+        resolve_user_github_integration_for_task,
+    )
+
+    token_repositories = state.get("github_access_repositories") or state.get("repositories")
+    if not isinstance(token_repositories, list):
+        token_repositories = task.repositories or ([task.repository] if task.repository else [])
+    user_integration = resolve_user_github_integration_for_task(task, allow_refresh=False)
+    return (
+        task.github_integration_id,
+        user_integration.integration.id if user_integration is not None else None,
+        task.repository_integration_id,
+        frozenset(str(name).lower() for name in token_repositories),
+        get_pr_authorship_mode(task, state),
+    )
+
+
 class TaskGitHubApiResumeError(ValueError):
     def __init__(self) -> None:
         super().__init__("Scoped GitHub API runs cannot be resumed into a successor")
@@ -1166,6 +1189,7 @@ class Task(Taggable, DeletedMetaFields, models.Model):
         subscription_owner_id: int | None = None,
         spend_signal_id: str | None = None,
         implementation_spend_kind: str | None = None,
+        started_by_run_id: str | None = None,
         _trial_admission: "TaskTrialAdmission | None | Literal[False]" = False,
     ) -> "TaskRun":
         startup_requested_at = startup_requested_at or django_timezone.now()
@@ -1272,6 +1296,15 @@ class Task(Taggable, DeletedMetaFields, models.Model):
                     )
                     else PrAuthorshipMode.BOT.value
                 )
+            if started_by_run_id is not None:
+                starting_run = (
+                    TaskRun.objects.filter(id=started_by_run_id, team_id=task.team_id).select_related("task").first()
+                )
+                if starting_run is None or not starting_run.shares_access_with(task, state):
+                    raise RunAccessMismatchError(
+                        "A run started from a sandbox must use the same repositories and GitHub connection as the "
+                        "run that starts it. Its sandbox environment must be the same one or none."
+                    )
             # Every run creation flows through here, so this is where team/user default AI run
             # preferences apply when the caller didn't pin a runtime selection.
             task._apply_ai_run_defaults(state, acting_user_id)
@@ -3019,6 +3052,12 @@ class TaskRun(models.Model):
             environment.network_access_level == SandboxEnvironment.NetworkAccessLevel.FULL
             and environment.updated_at <= self.created_at
         )
+
+    def shares_access_with(self, task: Task, state: dict) -> bool:
+        environment_id = state.get("sandbox_environment_id")
+        if environment_id is not None and str(environment_id) != (self.state or {}).get("sandbox_environment_id"):
+            return False
+        return _repository_access(task, state) == _repository_access(self.task, self.state or {})
 
     def has_limited_github_access(self) -> bool:
         state = self.state or {}
