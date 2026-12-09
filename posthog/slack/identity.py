@@ -60,7 +60,7 @@ def get_cached_slack_profile(email: str, workspace: str) -> dict | None:
     try:
         return cache.get(key)
     except Exception:
-        logger.warning("slack_identity_cache_get_error", key=key)
+        logger.warning("slack_identity_cache_get_error", prefix="slack_profile", workspace=workspace)
         return None
 
 
@@ -70,7 +70,7 @@ def set_cached_slack_profile(email: str, profile: dict, workspace: str) -> None:
     try:
         cache.set(key, profile, timeout=SLACK_PROFILE_CACHE_TTL)
     except Exception:
-        logger.warning("slack_identity_cache_set_error", key=key)
+        logger.warning("slack_identity_cache_set_error", prefix="slack_profile", workspace=workspace)
 
 
 def resolve_slack_user(client: WebClient, slack_user_id: str, *, workspace: str) -> dict:
@@ -161,7 +161,7 @@ def resolve_slack_profile_by_email(client: WebClient, email: str, *, workspace: 
     except Exception:
         # Don't negative-cache on transient errors (rate limits, network)
         # so the next reply retries the lookup.
-        logger.warning("slack_profile_lookup_failed", email=email)
+        logger.warning("slack_profile_lookup_failed", workspace=workspace)
         return None
 
 

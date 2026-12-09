@@ -1,7 +1,9 @@
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from django.core.cache import cache
 from django.test import SimpleTestCase
+
+from structlog.testing import capture_logs
 
 from posthog.slack.identity import resolve_slack_profile_by_email, resolve_slack_user
 
@@ -83,3 +85,30 @@ class TestSlackProfileByEmailWorkspaceNamespacing(SimpleTestCase):
 
         assert resolve_slack_profile_by_email(client, "nobody@example.com", workspace="T_B") is None
         assert client.users_lookupByEmail.call_count == 2
+
+    def test_failed_lookup_does_not_log_the_email(self) -> None:
+        client = MagicMock()
+        client.users_lookupByEmail.side_effect = Exception("ratelimited")
+
+        with capture_logs() as logs:
+            assert resolve_slack_profile_by_email(client, "ada@example.com", workspace="T_A") is None
+
+        entry = next(log for log in logs if log["event"] == "slack_profile_lookup_failed")
+        assert "ada@example.com" not in str(entry)
+
+    def test_cache_errors_during_a_lookup_do_not_log_the_email(self) -> None:
+        client = _client_resolving_email("Ada", "https://example.com/ada.png")
+
+        with (
+            patch.object(cache, "get", side_effect=Exception("redis down")),
+            patch.object(cache, "set", side_effect=Exception("redis down")),
+            capture_logs() as logs,
+        ):
+            resolve_slack_profile_by_email(client, "ada@example.com", workspace="T_A")
+
+        cache_errors = [log for log in logs if log["event"].startswith("slack_identity_cache_")]
+        assert {log["event"] for log in cache_errors} == {
+            "slack_identity_cache_get_error",
+            "slack_identity_cache_set_error",
+        }
+        assert "ada@example.com" not in str(cache_errors)
