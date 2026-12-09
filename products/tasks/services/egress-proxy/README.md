@@ -654,6 +654,16 @@ A transient mint failure preserves an authorized grant until expiry; cleanup rel
 Retryable initial API publication failures are redacted and retried by the enrollment activity. Exhausted retries leave API grant readiness unavailable; periodic refresh remains best-effort and logs no token values.
 No product configuration enables API access in this change.
 
+When `route_github_api_reads` is enabled, enrollment installs a sandbox helper after the API grant is published. The helper reads the current egress capability for each invocation and sends only bounded pull request get/list requests to the relay:
+
+```bash
+python3 /run/posthog/github-read.py pull_request_get example/repo 42
+python3 /run/posthog/github-read.py pull_request_list example/repo --state open --page 1 --per-page 30
+```
+
+This setting requires `route_git_reads`, `publish_git_read_grant` and `maintain_for_run`, plus an explicit Git access set for the selected run. API scope does not grant Git contents access. The helper exposes only pull request get/list; the relay checks each request against the API grant.
+On 429, the helper writes a redacted `{"error":"rate_limited","retry_after":60}` error to stderr when `Retry-After` contains an integer from 0 to 3600. Wait that many seconds before retrying. Missing or invalid values produce an `unavailable` error.
+
 Publication replaces the complete encrypted set, up to ten repositories, under a separate version.
 It requires a live execution and the expected previous version; identical retries are safe.
 Lookup rechecks run authority, including cancellation and terminal status in the grant read, and requires the exact repository and operation.

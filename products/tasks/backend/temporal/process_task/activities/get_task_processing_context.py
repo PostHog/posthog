@@ -183,6 +183,7 @@ class TaskProcessingContext:
     agent_egress_maintain_for_run: bool = False
     agent_egress_git_reads: bool = False
     github_api_read_access_requested: bool = False
+    agent_egress_github_api_reads: bool = False
     agent_proxy_keep_stream_open: bool = True  # Temporal payload compatibility
     # Set only when the run resolved to the VM runtime — custom images layer on the VM base.
     custom_image_name: str | None = None
@@ -1645,6 +1646,9 @@ def get_task_processing_context(input: GetTaskProcessingContextInput) -> TaskPro
         enrollment = _agent_egress_enrollment_config(egress_context, flags=flags, input=input)
         context.agent_egress_enrollment_enabled = enrollment is not None
         context.agent_egress_maintain_for_run = enrollment is not None and enrollment.maintain_for_run
+        context.agent_egress_github_api_reads = (
+            enrollment is not None and enrollment.route_github_api_reads and context.github_api_read_access_requested
+        )
         git_selected = input.supports_agent_egress_git_reads and _agent_egress_git_enabled(
             egress_context, enrollment, resumed=input.resumed_sandbox_id is not None
         )

@@ -80,6 +80,7 @@ from products.tasks.backend.temporal.process_task.activities.agent_egress import
     AgentEgressProbeInput,
     await_agent_egress_git,
     await_agent_egress_github_api,
+    await_agent_egress_github_api_helper,
 )
 from products.tasks.backend.temporal.process_task.activities.create_resume_snapshot import CreateResumeSnapshotOutput
 from products.tasks.backend.temporal.process_task.activities.emit_progress_activity import EmitProgressInput
@@ -896,7 +897,10 @@ class TestSandboxRotation:
 
     @pytest.mark.parametrize("ready", [True, False])
     @pytest.mark.parametrize("api_ready", [True, False])
-    async def test_git_and_api_grants_are_ready_before_clone(self, monkeypatch, ready: bool, api_ready: bool) -> None:
+    @pytest.mark.parametrize("helper_ready", [True, False])
+    async def test_git_and_api_grants_are_ready_before_clone(
+        self, monkeypatch, ready: bool, api_ready: bool, helper_ready: bool
+    ) -> None:
         wf = self._workflow(monkeypatch)
         wf._context = _build_context(github_integration_id=None, repository="example/private")
         wf._context.agent_egress_git_reads = True
@@ -904,6 +908,7 @@ class TestSandboxRotation:
         wf._context.agent_egress_enrollment_enabled = True
         wf._context.agent_egress_observation_config = "/run/egress/enrollment.json"
         wf._context.github_api_read_access_requested = True
+        wf._context.agent_egress_github_api_reads = True
         prepared = PrepareSandboxForRepositoryOutput(
             sandbox_name="sandbox-name",
             repository="example/private",
@@ -953,8 +958,14 @@ class TestSandboxRotation:
                     raise ValueError("api grant unavailable")
                 events.append("api-ready")
                 return None
+            if activity_fn is await_agent_egress_github_api_helper:
+                assert events[-1] == "api-ready"
+                if not helper_ready:
+                    raise ValueError("api helper unavailable")
+                events.append("helper-ready")
+                return None
             assert activity_fn is clone_repository_in_sandbox
-            assert events[-1] == "api-ready"
+            assert events[-1] == "helper-ready"
             assert input.github_token == ""
             assert input.repository == "example/private"
             events.append("clone")
@@ -968,23 +979,25 @@ class TestSandboxRotation:
             process_task_workflow_module.workflow, "info", lambda: SimpleNamespace(task_queue="egress-test")
         )
         monkeypatch.setattr(wf, "_emit_progress", AsyncMock())
-        if ready and api_ready:
+        if ready and api_ready and helper_ready:
             result = await wf._get_sandbox_for_repository()
             assert result.sandbox_id == "sb-git"
         elif ready:
-            with pytest.raises(ValueError, match="api grant unavailable"):
+            failure = "api helper unavailable" if api_ready and not helper_ready else "api grant unavailable"
+            with pytest.raises(ValueError, match=failure):
                 await wf._get_sandbox_for_repository()
         else:
             with pytest.raises(ValueError, match="enrollment unavailable"):
                 await wf._get_sandbox_for_repository()
         await wf._stop_egress_observation()
-        expected = (
-            ["create", "enroll", "ready", "api-ready", "clone", "revoke"]
-            if ready and api_ready
-            else ["create", "enroll", "ready", "revoke"]
-            if ready
-            else ["create", "enroll", "revoke"]
-        )
+        expected = ["create", "enroll", "ready"] if ready else ["create", "enroll"]
+        if ready and api_ready:
+            expected.append("api-ready")
+            if helper_ready:
+                expected.append("helper-ready")
+        if ready and api_ready and helper_ready:
+            expected.append("clone")
+        expected.append("revoke")
         assert events == expected
 
     @pytest.mark.parametrize("patch_enabled", [True, False])

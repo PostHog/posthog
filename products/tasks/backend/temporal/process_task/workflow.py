@@ -39,6 +39,7 @@ from products.tasks.backend.temporal.process_task.activities.agent_egress import
     AgentEgressProbeInput,
     await_agent_egress_git,
     await_agent_egress_github_api,
+    await_agent_egress_github_api_helper,
 )
 from products.tasks.backend.temporal.process_task.activities.get_pr_babysit_snapshot import (
     GetPrBabysitSnapshotInput,
@@ -2295,6 +2296,9 @@ class ProcessTaskWorkflow(PostHogWorkflow):
             if self._agent_egress_observation_task is None:
                 self._agent_egress_observation_task = asyncio.create_task(self._observe_egress(created.sandbox_id))
             await self._await_egress_grant(await_agent_egress_github_api, created.sandbox_id)
+
+        if self.context.agent_egress_github_api_reads and workflow.patched("agent-egress-github-api-helper-readiness"):
+            await self._await_egress_grant(await_agent_egress_github_api_helper, created.sandbox_id)
 
         can_clone_without_integration = is_public_sandbox_repo(prepared.repository)
         has_clone_credentials = (

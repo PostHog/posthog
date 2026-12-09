@@ -143,14 +143,20 @@ def _initialize_git_grant(input: AgentEgressExecutionInput) -> None:
                         initialize=True,
                     )
                 if api_read_access_requested:
-                    if publish_agent_egress_github_grant(
+                    api_grant_published = publish_agent_egress_github_grant(
                         team_id=session.config.team_id,
                         run_id=str(session.config.run_id),
                         execution_id=str(session.execution_id),
                         sandbox_id=input.probe.sandbox_id,
                         initialize=True,
-                    ):
+                    )
+                    if api_grant_published:
                         session.mark_github_api_read_grant_published()
+                        if getattr(session.config, "route_github_api_reads", False):
+                            try:
+                                session.configure_github_api_reads()
+                            except GitHubGrantUnavailable:
+                                raise GitGrantUnavailable("GitHub API helper configuration unavailable") from None
                 session.configure_git_read()
             except DatabaseError:
                 raise GitGrantUnavailable("Git grant storage unavailable") from None
@@ -195,16 +201,9 @@ def await_agent_egress_git(input: AgentEgressProbeInput) -> None:
         raise ValueError("Git egress authority is no longer active")
 
 
-@activity.defn
-@asyncify
-def await_agent_egress_github_api(input: AgentEgressProbeInput) -> None:
-    run = TaskRun.objects.select_related("task").get(id=input.run_id, team_id=input.team_id)
-    if run.is_terminal or (run.state or {}).get("cancel_requested_at"):
-        raise ValueError("The task run has ended")
-    if (run.state or {}).get("sandbox_id") != input.sandbox_id:
-        raise ValueError("GitHub API egress belongs to another sandbox")
+def _has_usable_github_api_read_access(run: TaskRun) -> bool:
     if run.github_api_read_access is None:
-        return
+        return False
     try:
         declared_access = GitHubApiReadAccess.model_validate(run.github_api_read_access)
     except ValidationError:
@@ -212,10 +211,21 @@ def await_agent_egress_github_api(input: AgentEgressProbeInput) -> None:
             "GitHub API egress scope is invalid", type="GitHubGrantUnavailable"
         ) from None
     if not declared_access.repositories:
-        return
+        return False
     access = github_api_read_access(run)
     if not access.repositories:
         raise NonReportableApplicationError("GitHub API egress authority is unavailable", type="GitHubGrantUnavailable")
+    return True
+
+
+def _await_agent_egress_github_api_ready(input: AgentEgressProbeInput) -> AgentEgressExecution | None:
+    run = TaskRun.objects.select_related("task").get(id=input.run_id, team_id=input.team_id)
+    if run.is_terminal or (run.state or {}).get("cancel_requested_at"):
+        raise ValueError("The task run has ended")
+    if (run.state or {}).get("sandbox_id") != input.sandbox_id:
+        raise ValueError("GitHub API egress belongs to another sandbox")
+    if not _has_usable_github_api_read_access(run):
+        return None
     raw = (run.state or {}).get("agent_egress_probe")
     if not raw:
         raise NonReportableApplicationError("GitHub API egress enrollment is not ready", type="GitHubGrantUnavailable")
@@ -233,6 +243,23 @@ def await_agent_egress_github_api(input: AgentEgressProbeInput) -> None:
         raise ValueError("GitHub API egress authority is no longer active")
     if not github_api_read_grant_ready(run, execution_id=state.execution_id, region=settings.AGENT_EGRESS_REGION):
         raise NonReportableApplicationError("GitHub API egress grant is not ready", type="GitHubGrantUnavailable")
+    return state
+
+
+@activity.defn
+@asyncify
+def await_agent_egress_github_api(input: AgentEgressProbeInput) -> None:
+    _await_agent_egress_github_api_ready(input)
+
+
+@activity.defn
+@asyncify
+def await_agent_egress_github_api_helper(input: AgentEgressProbeInput) -> None:
+    state = _await_agent_egress_github_api_ready(input)
+    if state is None:
+        return
+    if not state.github_api_read_helper_configured:
+        raise NonReportableApplicationError("GitHub API helper is not ready", type="GitHubGrantUnavailable")
 
 
 @activity.defn

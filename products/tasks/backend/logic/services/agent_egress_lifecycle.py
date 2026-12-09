@@ -11,13 +11,20 @@ from django.db import transaction
 from django.utils import timezone
 
 import structlog
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from products.tasks.backend.logic.services.agent_egress import AgentEgressRegistry
 from products.tasks.backend.logic.services.agent_egress_git import (
     AgentEgressGitGrants,
     GitGrantUnavailable,
     git_read_repositories,
+)
+from products.tasks.backend.logic.services.agent_egress_github import (
+    GitHubApiReadAccess,
+    GitHubGrantUnavailable,
+    GitHubReadOperation,
+    github_api_read_access,
+    github_api_read_grant_ready,
 )
 from products.tasks.backend.logic.services.agent_egress_probe import (
     AGENT_EGRESS_CAPABILITY_REFRESH_SECONDS,
@@ -64,6 +71,7 @@ class AgentEgressExecution(BaseModel):
     publish_git_read_grant: bool = False
     git_read_configured: bool = False
     github_api_read_grant_published: bool = False
+    github_api_read_helper_configured: bool = False
     capability_refresh_at: float = 0
     certificate_refresh_at: float = 0
     certificate_expires_at: float = 0
@@ -96,6 +104,7 @@ class AgentEgressLifecycle:
                         "maintain_for_run",
                         "publish_git_read_grant",
                         "route_git_reads",
+                        "route_github_api_reads",
                     )
                     if not getattr(config, name, False)
                 }
@@ -268,6 +277,43 @@ class AgentEgressLifecycle:
             run = self._run(locked=True)
             state = self._read(run)
             self._save(run, state.model_copy(update={"github_api_read_grant_published": True}))
+
+    def configure_github_api_reads(self) -> None:
+        state = self._active()
+        if not getattr(self.config, "route_github_api_reads", False):
+            return
+        run = self._run()
+        if not state.github_api_read_grant_published:
+            raise ValueError("GitHub API read grant is not available")
+        try:
+            declared_access = GitHubApiReadAccess.model_validate(run.github_api_read_access)
+        except ValidationError:
+            raise GitHubGrantUnavailable("GitHub API read access is invalid") from None
+        if not declared_access.repositories:
+            return
+        supported_operations = (GitHubReadOperation.PULL_REQUEST_GET, GitHubReadOperation.PULL_REQUEST_LIST)
+        if any(
+            operation not in supported_operations
+            for scope in declared_access.repositories
+            for operation in scope.operations
+        ):
+            raise GitHubGrantUnavailable("The GitHub API helper supports pull request get and list only")
+        access = github_api_read_access(run)
+        if not access.repositories or not github_api_read_grant_ready(
+            run, execution_id=self.execution_id, region=settings.AGENT_EGRESS_REGION
+        ):
+            raise GitHubGrantUnavailable("GitHub API read access is unavailable")
+        repositories = {
+            scope.repository: tuple(operation.value for operation in scope.operations) for scope in access.repositories
+        }
+        if repositories:
+            self._connect(state).configure_github_api_reads(repositories)
+        self._active()
+        self._renew()
+        with transaction.atomic():
+            run = self._run(locked=True)
+            state = self._read(run)
+            self._save(run, state.model_copy(update={"github_api_read_helper_configured": True}))
 
     def _publish(self, probe: ModalEgressProbe) -> None:
         self._active()

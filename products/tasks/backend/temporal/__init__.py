@@ -58,6 +58,7 @@ from .process_task.activities import (
 from .process_task.activities.agent_egress import (
     await_agent_egress_git,
     await_agent_egress_github_api,
+    await_agent_egress_github_api_helper,
     cleanup_agent_egress,
     initialize_agent_egress_git_grant,
     prepare_agent_egress,
@@ -95,6 +96,7 @@ WORKFLOWS = [
 ACTIVITIES: list[ActivityDefinition] = [
     await_agent_egress_git,
     await_agent_egress_github_api,
+    await_agent_egress_github_api_helper,
     prepare_agent_egress,
     initialize_agent_egress_git_grant,
     renew_agent_egress,

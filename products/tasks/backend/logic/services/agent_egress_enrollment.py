@@ -69,6 +69,7 @@ class AgentEgressEnrollmentConfig(BaseModel):
     maintain_for_run: bool = False
     publish_git_read_grant: bool = False
     route_git_reads: bool = False
+    route_github_api_reads: bool = False
     duration_seconds: int = Field(default=360, ge=1, le=600)
     concurrency: int = Field(default=1, ge=1, le=32)
     requests_per_round: int = Field(default=1, ge=1, le=256)
@@ -83,6 +84,8 @@ class AgentEgressEnrollmentConfig(BaseModel):
                 raise ValueError("Run-lifetime maintenance requires certificate renewal")
             if config.route_git_reads and not (config.publish_git_read_grant and config.maintain_for_run):
                 raise ValueError("Git routing requires grant publication and run-lifetime maintenance")
+            if config.route_github_api_reads and not config.route_git_reads:
+                raise ValueError("GitHub API routing requires brokered Git routing")
             if not config.region or config.region != settings.AGENT_EGRESS_REGION:
                 raise ValueError("Egress region mismatch")
             return config
@@ -93,6 +96,7 @@ class AgentEgressEnrollmentConfig(BaseModel):
 class AgentEgressRunConfig(AgentEgressProbeConfig):
     publish_git_read_grant: bool = False
     route_git_reads: bool = False
+    route_github_api_reads: bool = False
 
     @classmethod
     def for_run(cls, *, team_id: int, run_id: UUID, sandbox_id: str) -> AgentEgressRunConfig:

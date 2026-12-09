@@ -19,6 +19,7 @@ from modal.exception import (
 from modal.stream_type import StreamType
 
 from products.tasks.backend.logic.services.agent_egress_git_setup import GIT_HELPER_PATH, git_credential_helper
+from products.tasks.backend.logic.services.agent_egress_github_setup import GITHUB_READ_HELPER_PATH, github_read_helper
 from products.tasks.backend.logic.services.modal_sandbox import ModalSandbox
 from products.tasks.backend.logic.services.sandbox import (
     SandboxConfig,
@@ -501,6 +502,14 @@ class ModalEgressProbe:
         result = self.sandbox.execute_in_task_filesystem(command, timeout_seconds=60)
         if result.exit_code != 0:
             raise RuntimeError("Git egress route setup failed")
+
+    def configure_github_api_reads(self, repositories: dict[str, tuple[str, ...]]) -> None:
+        helper = github_read_helper(
+            relay_name=self.relay_name, capability_path=self.capability_path, repositories=repositories
+        )
+        guest = self.sandbox._sandbox
+        guest.filesystem.write_text(helper, GITHUB_READ_HELPER_PATH)
+        self._execute(guest, "chmod", "600", GITHUB_READ_HELPER_PATH)
 
     def probe(self, *, count: int = 1, concurrency: int = 1) -> dict[int, int]:
         if not 1 <= count <= 1000 or not 1 <= concurrency <= 32:
