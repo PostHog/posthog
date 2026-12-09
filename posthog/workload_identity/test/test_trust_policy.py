@@ -23,7 +23,9 @@ from posthog.models.oauth import OAuthAccessToken, OAuthApplication
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.models.workload_trust_policy import WorkloadTrustPolicy, WorkloadTrustPolicyRequest
-from posthog.security.json_documents import JSONDocumentFetchError
+from posthog.security.json_documents import JSONDocumentFetchError, JSONDocumentRejectedError
+from posthog.security.pinned_requests import SSRFBlockedError
+from posthog.security.url_validation import UNRESOLVED_HOST_REASON
 from posthog.tasks.email import send_workload_trust_policy_changed
 from posthog.tasks.tasks import refresh_workload_custom_issuer
 from posthog.tasks.test.utils_email_tests import mock_email_messages
@@ -1026,6 +1028,20 @@ class TestCustomIssuerPolicyAPI(APIBaseTest):
 
         assert response.status_code == status.HTTP_200_OK, response.json()
         assert (response.json()["subject"], response.json()["subject_name"]) == (expected_subject, expected_subject)
+
+    def test_a_host_that_doesnt_resolve_and_one_that_isnt_public_get_the_same_answer(self) -> None:
+        answers = []
+        for reason, public_reason in (
+            (UNRESOLVED_HOST_REASON, "host name does not resolve"),
+            ("Disallowed target IP: 10.0.0.1", "host is not a public internet address"),
+        ):
+            refusal = JSONDocumentRejectedError(f"The issuer's discovery document {public_reason}")
+            refusal.__cause__ = SSRFBlockedError(reason)
+            with patch("posthog.workload_identity.custom_issuer.fetch_json_document", side_effect=refusal):
+                answers.append(self.client.post(self.url, _custom_payload(), format="json").json())
+
+        assert answers[0] == answers[1]
+        assert answers[0]["attr"] == "issuer"
 
     @parameterized.expand(
         [
