@@ -5939,6 +5939,7 @@ export const dashboardLogic = kea<dashboardLogicType>([
         },
         /** Called when a single insight is refreshed manually on the dashboard */
         refreshDashboardItem: async ({ tile }, breakpoint) => {
+            const disposables = cache.disposables
             const dashboardId: number = props.id
             const insight = tile.insight
 
@@ -5988,6 +5989,10 @@ export const dashboardLogic = kea<dashboardLogicType>([
                     tile.filters_overrides
                 )
 
+                if (disposables.isDisposed) {
+                    return
+                }
+
                 const queryError = refreshedInsight ? getInsightQueryError(refreshedInsight) : null
                 const succeeded = !!refreshedInsight && !isRefreshRejectionStub(refreshedInsight) && !queryError
                 if (succeeded) {
@@ -6030,10 +6035,14 @@ export const dashboardLogic = kea<dashboardLogicType>([
                     cache.pendingFilterChange = undefined
                 }
             } catch (e: any) {
+                if (disposables.isDisposed) {
+                    return
+                }
                 actions.setRefreshError(insight.short_id, e)
             }
         },
         refreshDashboardItems: async ({ action, forceRefresh, previewUnsavedFilters, isAutomatic }, breakpoint) => {
+            const disposables = cache.disposables
             cache.disposables.dispose('openGroupReload')
             abortGroupLoads(cache)
             const groupSignal = (cache.groupAbortController = new AbortController()).signal
@@ -6141,6 +6150,9 @@ export const dashboardLogic = kea<dashboardLogicType>([
                 )
 
                 await breakpoint()
+                if (disposables.isDisposed) {
+                    return
+                }
 
                 actions.abortAnyRunningQuery()
                 cache.abortController = new AbortController()
@@ -6213,7 +6225,7 @@ export const dashboardLogic = kea<dashboardLogicType>([
                           settle: settleTile,
                       })
                     : null
-                if (boardStream?.aborted) {
+                if (disposables.isDisposed || boardStream?.aborted) {
                     loadingHere.clear()
                     return
                 }
@@ -6315,7 +6327,7 @@ export const dashboardLogic = kea<dashboardLogicType>([
                             },
                             signal,
                             (result, debug) => {
-                                if (signal.aborted || cache.disposables.isDisposed) {
+                                if (signal.aborted || disposables.isDisposed) {
                                     return
                                 }
                                 const tile = sortedTilesToRefresh.find((candidate) => candidate.id === result.id)
@@ -6422,7 +6434,7 @@ export const dashboardLogic = kea<dashboardLogicType>([
                               : 'partial'
                     )
                     breakpoint()
-                    if (cache.disposables.isDisposed) {
+                    if (disposables.isDisposed) {
                         return
                     }
                 }
@@ -6436,6 +6448,9 @@ export const dashboardLogic = kea<dashboardLogicType>([
 
                 await Promise.all(fetchSyncInsightFunctions.map((fetchInsight) => fetchInsight()))
                 breakpoint()
+                if (disposables.isDisposed) {
+                    return
+                }
 
                 // REFRESH DONE: all insights have been refreshed
 
