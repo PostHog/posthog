@@ -791,7 +791,10 @@ class TestCustomIssuerPolicyAPI(APIBaseTest):
 
     def test_the_activity_log_names_the_changed_fields_without_their_values(self) -> None:
         created = self.client.post(self.url, _custom_payload(), format="json").json()
+        tenant_issuer = f"{_CUSTOM_ISSUER}/tenant-42"
+        self.discovery_document["issuer"] = tenant_issuer
         change = {
+            "issuer": tenant_issuer,
             "subject": "deploy-bot@acme.example.com",
             "conditions": {"https://acme.example.com/env": "staging", "email": "deploy-bot@acme.example.com"},
         }
@@ -805,7 +808,7 @@ class TestCustomIssuerPolicyAPI(APIBaseTest):
             {"https://acme.example.com/env": "masked"},
             {"email": "changed", "https://acme.example.com/env": "changed"},
         )
-        assert logged["subject"] == logged["subject_name"] == ("masked", "masked")
+        assert logged["issuer"] == logged["subject"] == logged["subject_name"] == ("masked", "masked")
 
     def test_admin_trusts_their_own_issuer_by_its_subject(self) -> None:
         response = self.client.post(self.url, _custom_payload(issuer=f"{_CUSTOM_ISSUER}/"), format="json")
@@ -922,6 +925,12 @@ class TestCustomIssuerPolicyAPI(APIBaseTest):
                 "conditions",
             ),
             ("issuer_publishes_a_short_rsa_key", {}, {"keys": [_SHORT_RSA_JWK]}, "issuer"),
+            (
+                "issuer_publishes_only_an_encryption_key",
+                {},
+                {"keys": [{"kty": "EC", "crv": "P-256", "x": _EC_X, "y": _EC_Y, "kid": "k1", "use": "enc"}]},
+                "issuer",
+            ),
             ("issuer_publishes_no_keys", {}, {"keys": []}, "issuer"),
         ]
     )
@@ -1018,10 +1027,11 @@ class TestCustomIssuerPolicyAPI(APIBaseTest):
     @parameterized.expand(
         [
             ("issuer_refuses_its_own_discovery_document", {"issuer": "https://idp.other.example.com"}, None, False),
-            ("issuers_key_url_unreachable", {"jwks_uri": f"{_CUSTOM_ISSUER}/new-keys"}, None, True),
-            ("issuers_key_url_has_a_server_error", {"jwks_uri": f"{_CUSTOM_ISSUER}/new-keys"}, 503, True),
-            ("issuers_key_url_not_found", {"jwks_uri": f"{_CUSTOM_ISSUER}/new-keys"}, 404, False),
-            ("issuers_key_url_redirects", {"jwks_uri": f"{_CUSTOM_ISSUER}/new-keys"}, 302, False),
+            ("issuers_key_url_unreachable", {}, None, True),
+            ("issuers_key_url_has_a_server_error", {}, 503, True),
+            ("issuers_key_url_not_found", {}, 404, False),
+            ("issuers_key_url_redirects", {}, 302, False),
+            ("issuer_moved_its_keys_to_an_unreachable_url", {"jwks_uri": f"{_CUSTOM_ISSUER}/new-keys"}, None, False),
         ]
     )
     def test_a_failed_save_keeps_the_cached_keys_only_when_a_retry_can_succeed(

@@ -77,6 +77,13 @@ RESERVED_CONDITION_CLAIMS = frozenset({"iss", "sub", "aud", "exp", "nbf", "iat",
 MIN_RSA_KEY_BITS = 2048
 
 
+def key_published_for_signing(jwk: dict[str, Any]) -> bool:
+    """Whether a JWK's `use` and `key_ops` allow it to verify signatures. PyJWT reads neither field, so a key the
+    issuer published for encryption would otherwise verify signatures."""
+    key_ops = jwk.get("key_ops", ["verify"])
+    return jwk.get("use", "sig") == "sig" and isinstance(key_ops, list) and "verify" in key_ops
+
+
 @frozen
 class WorkloadProvider:
     key: str
