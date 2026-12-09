@@ -49,6 +49,7 @@ export interface QuillRuleModalProps {
     samplingRate?: number
     filtersOptional: boolean
     showTestButton: boolean
+    showFilters: boolean
     deleteLabel: string
     deleteDisabledReason?: string
     onDeleteClick: () => void
@@ -70,6 +71,7 @@ export function QuillRuleModal({
     samplingRate,
     filtersOptional,
     showTestButton,
+    showFilters,
     deleteLabel,
     deleteDisabledReason,
     onDeleteClick,
@@ -105,62 +107,64 @@ export function QuillRuleModal({
                     <div className="flex flex-col gap-4">
                         {rule.disabled_data && <DisabledRuleBanner rule={rule} onClose={closeModal} />}
                         {leadingFields}
-                        <div className="flex flex-col gap-3">
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                                <div className="flex flex-wrap items-center gap-3">
-                                    <Text size="sm" weight="semibold" render={<span className="m-0" />}>
-                                        Filters
-                                    </Text>
-                                    {filterLabels && (
-                                        <>
-                                            <span className="text-muted-foreground">·</span>
-                                            {filterLabels}
-                                        </>
-                                    )}
+                        {showFilters && (
+                            <div className="flex flex-col gap-3">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div className="flex flex-wrap items-center gap-3">
+                                        <Text size="sm" weight="semibold" render={<span className="m-0" />}>
+                                            Filters
+                                        </Text>
+                                        {filterLabels && (
+                                            <>
+                                                <span className="text-muted-foreground">·</span>
+                                                {filterLabels}
+                                            </>
+                                        )}
+                                    </div>
+                                    <div className="flex items-center gap-2">
+                                        <Text size="sm" variant="muted" render={<span className="m-0" />}>
+                                            Match
+                                        </Text>
+                                        <ToggleGroup
+                                            variant="outline"
+                                            size="sm"
+                                            aria-label="Match"
+                                            value={[rule.filters.type]}
+                                            onValueChange={(next: string[]) => {
+                                                const type = next[0] as FilterLogicalOperator | undefined
+                                                if (type) {
+                                                    updateRule({ ...rule, filters: { ...rule.filters, type } })
+                                                }
+                                            }}
+                                        >
+                                            {MATCH_OPTIONS.map((option) => (
+                                                <ToggleGroupItem key={option.value} value={option.value}>
+                                                    {option.label}
+                                                </ToggleGroupItem>
+                                            ))}
+                                        </ToggleGroup>
+                                    </div>
                                 </div>
-                                <div className="flex items-center gap-2">
-                                    <Text size="sm" variant="muted" render={<span className="m-0" />}>
-                                        Match
-                                    </Text>
-                                    <ToggleGroup
-                                        variant="outline"
-                                        size="sm"
-                                        aria-label="Match"
-                                        value={[rule.filters.type]}
-                                        onValueChange={(next: string[]) => {
-                                            const type = next[0] as FilterLogicalOperator | undefined
-                                            if (type) {
-                                                updateRule({ ...rule, filters: { ...rule.filters, type } })
-                                            }
-                                        }}
-                                    >
-                                        {MATCH_OPTIONS.map((option) => (
-                                            <ToggleGroupItem key={option.value} value={option.value}>
-                                                {option.label}
-                                            </ToggleGroupItem>
-                                        ))}
-                                    </ToggleGroup>
-                                </div>
+                                <QuillSurfaceContext.Provider value={true}>
+                                    <PropertyFilters
+                                        editable
+                                        propertyFilters={(rule.filters.values as AnyPropertyFilter[]) ?? []}
+                                        taxonomicGroupTypes={taxonomicGroupTypes}
+                                        onChange={(properties: AnyPropertyFilter[]) =>
+                                            updateRule({
+                                                ...rule,
+                                                filters: { ...rule.filters, values: properties },
+                                            })
+                                        }
+                                        pageKey={pageKey}
+                                        buttonSize="small"
+                                        propertyGroupType={rule.filters.type}
+                                        hasRowOperator={false}
+                                        disablePopover
+                                    />
+                                </QuillSurfaceContext.Provider>
                             </div>
-                            <QuillSurfaceContext.Provider value={true}>
-                                <PropertyFilters
-                                    editable
-                                    propertyFilters={(rule.filters.values as AnyPropertyFilter[]) ?? []}
-                                    taxonomicGroupTypes={taxonomicGroupTypes}
-                                    onChange={(properties: AnyPropertyFilter[]) =>
-                                        updateRule({
-                                            ...rule,
-                                            filters: { ...rule.filters, values: properties },
-                                        })
-                                    }
-                                    pageKey={pageKey}
-                                    buttonSize="small"
-                                    propertyGroupType={rule.filters.type}
-                                    hasRowOperator={false}
-                                    disablePopover
-                                />
-                            </QuillSurfaceContext.Provider>
-                        </div>
+                        )}
 
                         {extraFields}
 
