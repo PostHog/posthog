@@ -39,6 +39,8 @@ MESSAGING_MAILGUN_US_API_URL = get_from_env("MESSAGING_MAILGUN_US_API_URL", "htt
 MESSAGING_MAILGUN_EU_API_URL = get_from_env("MESSAGING_MAILGUN_EU_API_URL", "https://api.eu.mailgun.net")
 # `{dc}` is the data center from the end of the customer's key, such as us21.
 MESSAGING_MAILCHIMP_API_URL = get_from_env("MESSAGING_MAILCHIMP_API_URL", "https://{dc}.api.mailchimp.com")
+# Sends every Braze instance to one host, such as a stand-in for Braze in development. Empty uses each real instance.
+MESSAGING_BRAZE_API_URL = get_from_env("MESSAGING_BRAZE_API_URL", "")
 
 # Apple Ads service provider OAuth. Apple issues no static client secret: the client secret is an
 # ES256 JWT this app signs per token request with the private key whose public half was registered
