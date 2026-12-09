@@ -16,6 +16,8 @@ import re
 import math
 import time
 import uuid
+import functools
+from collections.abc import Callable
 from dataclasses import field
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
@@ -61,6 +63,7 @@ from posthog.workload_identity.custom_issuer import (
     custom_issuer_rollout_reaches,
 )
 from posthog.workload_identity.providers import (
+    MIN_RSA_KEY_BITS,
     RESERVED_CONDITION_CLAIMS,
     WorkloadClaim,
     WorkloadProvider,
@@ -264,7 +267,7 @@ def _custom_issuer_provider(team: Team | None, issuer: str) -> WorkloadProvider 
         raise _issuer_not_allowed(issuer)
 
 
-def _provider_for(subject_token: str, team: Team | None) -> WorkloadProvider:
+def _provider_for(subject_token: str, project: Callable[[], Team | None]) -> WorkloadProvider:
     try:
         # The issuer picks which provider's keys verify the token, so it has to be read before the
         # signature can be checked. Nothing else from this unverified read is trusted: the verified
@@ -276,7 +279,7 @@ def _provider_for(subject_token: str, team: Team | None) -> WorkloadProvider:
     issuer = str(unverified.get("iss") or "")
     # A project that doesn't exist reads like one that doesn't trust the issuer, so the exchange can't be used
     # to find out which ids exist.
-    provider = get_workload_provider_by_issuer(issuer) or _custom_issuer_provider(team, issuer)
+    provider = get_workload_provider_by_issuer(issuer) or _custom_issuer_provider(project(), issuer)
     if provider is None:
         raise _issuer_not_allowed(issuer)
     return provider
@@ -294,8 +297,6 @@ def _claim_string(value: Any) -> str | None:
         return value
     return None
 
-
-MIN_RSA_KEY_BITS = 2048
 
 # Bounds the lookup a token with many claims can cause. A custom issuer's workload tokens carry far fewer.
 FREE_CONDITION_CLAIMS_MAX = 100
@@ -568,14 +569,22 @@ def exchange_workload_token(*, subject_token: str, subject_token_type: str, reso
             oauth_error="invalid_request",
         )
     team_id = _team_id_from_resource(resource)
-    # A child environment's id would match its project's policies, because policy lookups resolve it to the project.
-    team = Team.objects.select_related("organization").filter(pk=team_id, project_id=team_id).first()
-    provider = _provider_for(subject_token, team)
+
+    # Loaded only once the token parses, and for a registry issuer only once its signature checks out, so an
+    # anonymous caller can't make the exchange read the database with a token that proves nothing.
+    @functools.cache
+    def project() -> Team | None:
+        # A child environment's id would match its project's policies, because policy lookups resolve it to the
+        # project.
+        return Team.objects.select_related("organization").filter(pk=team_id, project_id=team_id).first()
+
+    provider = _provider_for(subject_token, project)
     try:
         workload, oidc_expires_at = _verify_subject_token(subject_token, provider)
     except WorkloadExchangeError as error:
         # An expired or wrong-audience token from a shared issuer would otherwise tell anyone holding one which
         # projects trust the issuer.
+        team = project() if provider.key == WorkloadProviderKey.CUSTOM_OIDC else None
         if (
             team is not None
             and provider.key == WorkloadProviderKey.CUSTOM_OIDC
@@ -584,6 +593,7 @@ def exchange_workload_token(*, subject_token: str, subject_token_type: str, reso
         ):
             raise _issuer_not_allowed(provider.issuer) from error
         raise
+    team = project()
 
     # A project that doesn't exist, or an environment id, reads like a project without a matching policy,
     # so the exchange can't be used to find out which ids exist.

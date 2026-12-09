@@ -1,6 +1,7 @@
 import json
 import time
 import dataclasses
+from collections.abc import Callable
 from datetime import timedelta
 from typing import Any
 
@@ -49,7 +50,11 @@ from posthog.workload_identity.test.fixtures import (
     FAKE_WORKLOAD_PROVIDER,
     with_fake_workload_provider,
 )
-from posthog.workload_identity.token_exchange import WorkloadExchangeBurstThrottle
+from posthog.workload_identity.token_exchange import (
+    WorkloadExchangeBurstThrottle,
+    WorkloadExchangeError,
+    exchange_workload_token,
+)
 
 from products.annotations.backend.facade.api import get_annotation
 from products.dashboards.backend.models.dashboard_templates import DashboardTemplate
@@ -101,6 +106,26 @@ class TestWorkloadTokenExchange(APIBaseTest):
         self.organization_membership.level = OrganizationMembership.Level.OWNER
         self.organization_membership.save()
         self.policy = self._create_policy()
+
+    @parameterized.expand(
+        [
+            ("not_a_jwt", lambda: "not-a-jwt"),
+            ("registry_token_signed_by_another_key", lambda: _oidc_token(signing_key=_OTHER_KEY_PEM)),
+        ]
+    )
+    def test_a_token_that_proves_nothing_is_refused_before_any_database_read(
+        self, _name: str, subject_token: Callable[[], str]
+    ) -> None:
+        token = subject_token()
+
+        with self.assertNumQueries(0), self.assertRaises(WorkloadExchangeError) as raised:
+            exchange_workload_token(
+                subject_token=token,
+                subject_token_type="urn:ietf:params:oauth:token-type:jwt",
+                resource=f"{_SITE_URL}/api/projects/{self.team.id}",
+            )
+
+        assert raised.exception.code == "workload_token_invalid"
 
     def _create_policy(self, team: Team | None = None, **overrides: Any) -> WorkloadTrustPolicy:
         target = team or self.team
