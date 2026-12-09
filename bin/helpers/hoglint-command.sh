@@ -22,7 +22,8 @@ posthog_hoglint_pin() {
 # the main clone's in other packages can still run the main clone's hoglint this way. When no
 # hoglint is at $2, hoglint_bin is empty, and hoglint_other and hoglint_other_version name the first
 # hoglint found, or are empty when none is installed. hoglint_python is the interpreter next to the
-# hoglint found, or python3 when there is none, never a path relative to the checkout.
+# hoglint found, or python3 when there is none, never a path relative to the checkout. With $3 set to
+# no-path, a hoglint on PATH is never tried.
 posthog_find_hoglint() {
     hoglint_bin=""
     hoglint_other=""
@@ -34,7 +35,7 @@ posthog_find_hoglint() {
     for _ph_candidate in \
         "$1/.flox/cache/venv/bin/hoglint" "$1/.venv/bin/hoglint" "$1/env/bin/hoglint" \
         "$_ph_main/.flox/cache/venv/bin/hoglint" "$_ph_main/.venv/bin/hoglint" "$_ph_main/env/bin/hoglint" \
-        "$(command -v hoglint 2>/dev/null || true)"; do
+        "$([ "${3:-}" = no-path ] || command -v hoglint 2>/dev/null || true)"; do
         if [ -z "$_ph_candidate" ] || [ ! -x "$_ph_candidate" ]; then
             continue
         fi
@@ -146,7 +147,7 @@ posthog_hoglint_warm_run() {
     done
     mkdir "$_ph_warm_lock" 2>/dev/null || return 0
     _ph_started="$(date +%s)"
-    posthog_find_hoglint "$(cd "$1/../.." && pwd)" "$_ph_pin"
+    posthog_find_hoglint "$(cd "$1/../.." && pwd)" "$_ph_pin" no-path
     if [ -z "$hoglint_bin" ]; then
         posthog_hoglint_warm_outcome "$2" not_installed "$_ph_started"
         rm -rf "$_ph_warm_lock"
@@ -178,11 +179,12 @@ posthog_hoglint_warm_run() {
 #
 # Nothing before the sandbox resolves a command through the developer's PATH, which starts with a
 # venv that sandboxed code can write: git comes from git's own exec path, which git sets for its
-# hooks, and the rest from the system directories. Only the sandboxed warm gets the developer's
-# PATH. The function body is a subshell, so the pinned PATH never reaches the rest of the hook. The
-# warm itself starts only when the sandbox holds: on macOS, sandboxed code cannot read the global
-# preferences file, so a warm that can read it was not confined and stops. Linux has no such file
-# and no dev sandbox.
+# hooks, and the rest from the system directories. The function body is a subshell, so the pinned
+# PATH never reaches the rest of the hook. The warm gets a new environment with only what git,
+# bin/dev-sandbox and hoglint need, so no token the developer exported reaches the venv's code. On
+# macOS it starts only when the sandbox holds: the profile denies writes to bin/, which sandboxed code
+# cannot change, so a warm that can open these helpers for appending was not confined and stops.
+# Linux has no dev sandbox.
 posthog_hoglint_warm() (
     [ "${HOGLINT_WARM_DISABLED:-}" = "1" ] && return 0
     [ "${HOGLINT_PRE_PUSH_DISABLED:-}" = "1" ] && return 0
@@ -206,12 +208,12 @@ EOF
     # nothing: there is none, and the next commit in the worktree, which runs its own hooks, starts it.
     [ "$(cd "$2/.." && pwd -P)" = "$(cd "$_ph_root" && pwd -P)" ] || return 0
     (
-        unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
-            GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_IMPLICIT_WORK_TREE
         # bin/dev-sandbox takes one command string, so the arguments travel in the environment.
-        export PH_WARM_HELPERS="$2/../bin/helpers" PH_WARM_TRIGGER="$1" PATH="$_ph_dev_path"
-        cd "$_ph_root" && exec /usr/bin/nohup /usr/bin/nice -n 19 "$2/../bin/dev-sandbox" \
-            '{ : <"$HOME/Library/Preferences/.GlobalPreferences.plist"; } 2>/dev/null && exit 0
+        cd "$_ph_root" && exec /usr/bin/env -i HOME="$HOME" USER="${USER:-}" PATH="$_ph_dev_path" \
+            TMPDIR="${TMPDIR:-/tmp}" LANG="${LANG:-en_US.UTF-8}" XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}" \
+            PH_WARM_HELPERS="$2/../bin/helpers" PH_WARM_TRIGGER="$1" \
+            /usr/bin/nohup /usr/bin/nice -n 19 "$2/../bin/dev-sandbox" \
+            '[ "$(/usr/bin/uname -s)" = Darwin ] && { : >>"$PH_WARM_HELPERS/hoglint-command.sh"; } 2>/dev/null && exit 0
             . "$PH_WARM_HELPERS/worktree-borrow.sh" && . "$PH_WARM_HELPERS/hoglint-command.sh" && posthog_hoglint_warm_run "$PH_WARM_HELPERS" "$PH_WARM_TRIGGER"'
     ) </dev/null >/dev/null 2>&1 &
     return 0
