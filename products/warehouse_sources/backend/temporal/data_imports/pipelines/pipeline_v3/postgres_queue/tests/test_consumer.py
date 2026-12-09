@@ -46,6 +46,10 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.run_completion import (
     INCOMPLETE_RUN_ERROR,
 )
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.scd2_projection import (
+    HISTORY_PROJECTION_ERROR,
+    HistoryProjectionError,
+)
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.table_handles import (
     GROUP_TABLE_HANDLES,
 )
@@ -5039,8 +5043,16 @@ class TestIsRetryableError:
             (HistoryChunkTooLargeError("needs more than half the free local disk"), True),
             # A destination's own error text can carry any wording, the history marker included.
             (Exception(f"destination rejected the row: {HISTORY_CALL_TOO_LARGE_ERROR}"), True),
+            (_raised_from_within(HistoryProjectionError("its version times cannot be read")), False),
+            (Exception(f"destination rejected the row: {HISTORY_PROJECTION_ERROR}"), True),
         ],
-        ids=["history_source_limit", "history_disk_pressure", "destination_text_with_marker"],
+        ids=[
+            "history_source_limit",
+            "history_disk_pressure",
+            "destination_text_with_marker",
+            "history_projection",
+            "destination_text_with_projection_marker",
+        ],
     )
     def test_type_classification(self, error: Exception, retryable: bool):
         assert DeltaBatchConsumerAdapter().is_retryable_error(error) is retryable

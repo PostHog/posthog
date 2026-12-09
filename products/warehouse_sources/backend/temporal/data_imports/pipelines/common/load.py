@@ -531,6 +531,7 @@ async def _run_cdc_post_load(
     is_cdc_companion: bool,
     is_initial_load: bool,
     logger: FilteringBoundLogger,
+    writes_incremental_history: bool = False,
 ) -> None:
     from products.warehouse_sources.backend.temporal.data_imports.incremental_history import registered_history_columns
     from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_sync import (
@@ -560,7 +561,8 @@ async def _run_cdc_post_load(
                         primary_keys=schema.primary_key_columns,
                         incremental_field=schema.incremental_field,
                     )
-                    if schema.is_incremental and schema.keeps_history
+                    # Decided by the write: the schema may have left incremental while this batch was queued.
+                    if writes_incremental_history or schema.is_incremental
                     else None
                 ),
             )
@@ -717,6 +719,7 @@ async def run_post_load_operations(
     last_incremental_field_value: Any = None,
     resource: "Optional[SourceResponse]" = None,
     cdc_write_mode: Optional[str] = None,
+    writes_scd2: bool = False,
 ) -> PostLoadResult:
     """
     Orchestrator that runs all post-load operations, in order:
@@ -743,7 +746,10 @@ async def run_post_load_operations(
     # Detect CDC companion writes — scd2_append writes always go to the companion _cdc resource.
     # In this case we must NOT touch schema.table (the snapshot table) and must register the companion
     # table independently, otherwise we overwrite the snapshot queryable_folder with the SCD2 path.
-    is_cdc_companion = cdc_write_mode == "scd2_append"
+    is_cdc_companion = writes_scd2 or cdc_write_mode == "scd2_append"
+    if cdc_write_mode == "scd2_append" and schema.sync_type != ExternalDataSchema.SyncType.CDC:
+        # Incremental lanes write history through a companion job. Removing them waits until none has been seen.
+        logger.info("history_written_by_companion_job", external_data_schema_id=str(schema.id))
     is_cdc_schema = schema.sync_type == ExternalDataSchema.SyncType.CDC
     # Read before the bookkeeping below sets the flag, which would otherwise make every run
     # look like a continuation.
@@ -782,6 +788,7 @@ async def run_post_load_operations(
             is_cdc_companion=is_cdc_companion,
             is_initial_load=is_initial_load,
             logger=logger,
+            writes_incremental_history=writes_scd2,
         )
 
     await _run_post_load_steps(job, schema, source, delta_table_ref, is_cdc_companion, logger)

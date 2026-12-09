@@ -203,8 +203,12 @@ class TestStampHistoryBatch:
     def test_a_cursor_without_a_readable_date_and_time_fails_the_run(
         self, _name: str, cursor: pa.Array, match: str
     ) -> None:
-        with pytest.raises(IncrementalHistoryUnavailableError, match=match):
+        with pytest.raises(IncrementalHistoryUnavailableError, match=match) as refused:
             _stamp(pa.table({"updated_at": cursor}))
+
+        # The job error and error tracking keep the message and its chain, and neither may carry a source value.
+        assert str(cursor[0].as_py()) not in str(refused.value)
+        assert refused.value.__cause__ is None
 
     @parameterized.expand([(STAGED_ROW_COLUMN,), (STAGED_BATCH_COLUMN,), ("_ph_valid_to",)])
     def test_a_source_column_named_like_a_history_column_fails_the_run(self, column: str) -> None:
