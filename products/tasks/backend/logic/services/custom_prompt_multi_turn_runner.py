@@ -51,20 +51,25 @@ def _required_model_keys(model: type[BaseModel]) -> set[str]:
     return {key for key, required in keys.items() if required} or set(keys)
 
 
-def _json_correction_prompt(prompt: str, error: ValueError, model: type[BaseModel]) -> str:
-    diagnostics = ""
-    if isinstance(error, ValidationError):
+class AgentOutputValidationError(ValueError):
+    def __init__(self, error: ValidationError, model: type[BaseModel]) -> None:
         fields = {field.alias or name for name, field in model.model_fields.items()}
-        diagnostics = "\n\nCorrect these validation errors in your previous output:\n" + json.dumps(
-            [
-                {"type": item["type"], "loc": list(item["loc"][:1]) if item["loc"] and item["loc"][0] in fields else []}
-                for item in error.errors(include_input=False, include_context=False, include_url=False)
-            ]
-        )
-    return (
-        prompt + diagnostics + "\n\nYour last reply could not be read as the required JSON object. "
-        "Return only JSON that matches this schema:\n" + json.dumps(model.model_json_schema())
+        self.diagnostics = [
+            {"type": item["type"], "loc": list(item["loc"][:1]) if item["loc"] and item["loc"][0] in fields else []}
+            for item in error.errors(include_input=False, include_context=False, include_url=False)[:20]
+        ]
+        super().__init__(f"Agent output failed validation for {model.__name__}: {json.dumps(self.diagnostics)}")
+
+
+def _json_correction_prompt(prompt: str, error: ValueError, output_schema: dict[str, Any] | None = None) -> str:
+    if isinstance(error, AgentOutputValidationError):
+        prompt += "\n\nCorrect these validation errors in your previous output:\n" + json.dumps(error.diagnostics)
+    prompt += (
+        "\n\nYour last reply could not be read as the required JSON object. Return only JSON matching the schema above."
     )
+    if output_schema is not None:
+        prompt += "\n\nReturn only JSON that matches this schema:\n" + json.dumps(output_schema)
+    return prompt
 
 
 def turn_failure_error_type(error: BaseException) -> str | None:
@@ -198,7 +203,8 @@ class MultiTurnSession:
                     )
                     salvageable = False
                     last_message = await session.send_followup_raw(
-                        _json_correction_prompt(json_retry_prompt, error, model), label="initial turn json retry"
+                        _json_correction_prompt(json_retry_prompt, error, output_schema),
+                        label="initial turn json retry",
                     )
                     salvageable = True
         except (Exception, asyncio.CancelledError) as e:
@@ -221,12 +227,16 @@ class MultiTurnSession:
                 )
                 try:
                     salvaged = fallback_from_text(last_message)
-                except Exception:
+                except Exception as fallback_error:
                     # A raising fallback (e.g. a stricter model that also rejects the raw text)
                     # must not escape before teardown — the caller never received the session,
                     # so its own finally is unreachable and the run would wedge in IN_PROGRESS.
                     # Fall through to end the run as failed on the original parse error.
-                    logger.exception("multi_turn: fallback_from_text raised for run=%s", session.task_run.id)
+                    logger.warning(
+                        "multi_turn: fallback_from_text raised for run=%s (%s)",
+                        session.task_run.id,
+                        type(fallback_error).__name__,
+                    )
                 else:
                     return session, salvaged
             # `start()` is about to raise so the caller never receives the session to run its
@@ -375,6 +385,7 @@ class MultiTurnSession:
         json_retry_prompt: str | None = None,
         max_json_retries: int = 1,
         fallback_from_text: Callable[[str], _ModelT] | None = None,
+        output_schema: dict[str, Any] | None = None,
     ) -> _ModelT:
         """Correct invalid structured output on the same session, within the caller's retry budget."""
         if max_json_retries < 0:
@@ -407,7 +418,7 @@ class MultiTurnSession:
                     max_json_retries,
                     type(error).__name__,
                 )
-                turn_message = _json_correction_prompt(json_retry_prompt, error, model)
+                turn_message = _json_correction_prompt(json_retry_prompt, error, output_schema)
                 turn_label = f"{label or 'followup'} json retry {retry_count}"
 
     async def send_followup_raw(
@@ -503,7 +514,12 @@ class MultiTurnSession:
     ) -> _ModelT:
         """Extract JSON from agent text and validate against a Pydantic model."""
         json_data = extract_json_from_text(text=text, label=label, required_keys=_required_model_keys(model))
-        return model.model_validate(json_data, context=validation_context)
+        try:
+            return model.model_validate(json_data, context=validation_context)
+        except ValidationError as error:
+            failure = AgentOutputValidationError(error, model)
+        # Raise outside the handler so rejected input cannot survive in the exception chain.
+        raise failure
 
     async def end(self, *, status: str = "completed", error: str | None = None, error_type: str | None = None) -> None:
         """Signal the workflow to shut down, recording `status` as the terminal TaskRun state.

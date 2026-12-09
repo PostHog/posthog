@@ -128,9 +128,17 @@ A snapshot series without a paired value and measurement time is cleared while i
 Each signal finding gets up to two JSON correction turns in the same session if its reply cannot be parsed or fails schema validation.
 If both corrections fail, research records an unverified finding with no code or commit evidence and continues with the remaining signals.
 Fallback findings contain a fixed recovery notice; the raw reply remains in the research task transcript.
-If every finding falls back, an immediately actionable assessment becomes requires human input, so research cannot automatically start or replace implementation work.
+The server records `recovery_failed` on these findings and preserves it when a later pass confirms a previous finding.
+If every finding is unrecovered, an immediately actionable assessment becomes requires human input while preserving `already_addressed`.
+That pass skips verification authoring and leaves existing checks unchanged.
+Its server-owned implementation decision holds automatic starts and replacements independently of older human actionability judgments.
+The decision is bound to the research pass, so a late completion of an older pass cannot clear a newer hold.
+The task-creation transaction rechecks the hold. A successful research pass clears it; a person can explicitly choose Implement after reviewing the report.
 Other structured research follow-ups get one correction turn, unless their caller sets a different budget.
 Corrections use the same schema and validation context, with diagnostics limited to error codes and top-level schema field names.
+Correction turns include a schema only when the caller supplies it, preserving the caller's filtered output contract.
+Terminal validation errors carry bounded diagnostics without rejected values or the original exception chain.
+Decoder recursion failures use the same correction budget as other parse failures.
 Execution failures and cancellation propagate without a JSON retry or text fallback.
 
 Observation metrics support HogQL filters that compare direct event fields or event properties with literal values.

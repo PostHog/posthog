@@ -1500,7 +1500,15 @@ def extract_json_from_text(text: str | None, label: str, required_keys: Collecti
     if text is None:
         raise ValueError(f"Text to extract JSON from ({label}) is None")
 
-    values, truncated = _collect_json_values(text)
+    try:
+        values, truncated = _collect_json_values(text)
+    except RecursionError:
+        values, truncated = [], False
+        recursion_failed = True
+    else:
+        recursion_failed = False
+    if recursion_failed:
+        raise ValueError("Agent JSON output exceeded the decoder nesting limit")
     if required_keys:
         # The answer comes last, so a cut-off object at the end is the answer and an earlier match is not.
         if truncated:

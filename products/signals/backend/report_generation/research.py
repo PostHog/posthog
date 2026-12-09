@@ -640,6 +640,7 @@ ResearchArtefactContent = (
 
 
 class ReportResearchOutput(BaseModel):
+    research_recovered: bool | None = None
     repository_recommendation: RepositoryRecommendation | None = Field(
         default=None,
         description="Implementation target supported by research evidence. It can replace an agent's provisional target.",
@@ -1354,6 +1355,13 @@ _ACTIONABILITY_CRITERIA = f"""## Actionability criteria
 `already_addressed` is broader than "merged": set it `true` when the fix has landed in recent code changes **or** is already in flight — an open pull request, a recently active branch, or an assigned / in-progress issue or agent task covering the same problem. The issue this report was filed from never counts, even when someone is assigned to it. An immediately-actionable report can open a draft PR automatically, so a `false` here on work someone already has going produces a competing PR the team has to throw away. If you haven't checked yet, do the in-flight check from the research protocol now rather than defaulting to `false`, and name what you found (or that you found nothing) in your explanation."""
 
 
+def _finding_schema(model: type[SignalFindingUpdate]) -> str:
+    schema = model.model_json_schema()
+    for definition in schema.get("$defs", {}).values():
+        definition.get("properties", {}).pop("recovery_failed", None)
+    return json.dumps(schema, indent=2)
+
+
 def build_initial_research_prompt(
     first_signal: SignalData,
     total_signals: int,
@@ -1375,7 +1383,7 @@ def build_initial_research_prompt(
     """Build the opening prompt for the first signal in a multi-turn research session."""
     signal_block = _render_signal_for_research(first_signal, 1, total_signals)
     finding_model = SignalFindingUpdate if code_available else DataOnlySignalFindingUpdate
-    finding_schema = json.dumps(finding_model.model_json_schema(), indent=2)
+    finding_schema = _finding_schema(finding_model)
 
     report_context = ""
     if title or summary:
@@ -1458,7 +1466,7 @@ def build_signal_investigation_prompt(
     """Build a follow-up prompt for signal N (2..total)."""
     signal_block = _render_signal_for_research(signal, index, total)
     finding_model = SignalFindingUpdate if code_available else DataOnlySignalFindingUpdate
-    finding_schema = json.dumps(finding_model.model_json_schema(), indent=2)
+    finding_schema = _finding_schema(finding_model)
     previous_finding_context = _render_previous_finding_context(previous_finding)
 
     return f"""## Signal {index} of {total}
@@ -1968,6 +1976,7 @@ def _finding_from_text(
             "finding": {
                 "signal_id": signal_id,
                 "verified": False,
+                "recovery_failed": True,
                 "relevant_code_paths": [],
                 "relevant_commit_hashes": {},
                 "data_queried": "Structured research output could not be recovered. Review the research task transcript.",
@@ -1982,6 +1991,7 @@ def _resolve_finding_response(
     response: SignalFinding | SignalFindingUpdate,
     previous_finding: SignalFinding | None,
     expected_id: str,
+    recovery_failed: bool = False,
 ) -> tuple[SignalFinding, bool]:
     """Collapse a per-signal research response to (effective finding, is_new)."""
     if isinstance(response, SignalFindingUpdate):
@@ -1992,7 +2002,7 @@ def _resolve_finding_response(
         response = response.finding
     if isinstance(response, DataOnlySignalFinding):
         response = SignalFinding.model_validate(response.model_dump())
-    return _enforce_signal_id(response, expected_id), True
+    return _enforce_signal_id(response.model_copy(update={"recovery_failed": recovery_failed}), expected_id), True
 
 
 def _resolve_actionability_response(
@@ -2158,7 +2168,11 @@ async def run_multi_turn_research(
         old_artefacts: list[ResearchArtefactContent] = []
         new_artefacts: list[ResearchArtefactContent] = []
 
-        first_finding, first_is_new = _resolve_finding_response(first_response, first_previous, signals[0].signal_id)
+        first_finding, first_is_new = _resolve_finding_response(
+            first_response, first_previous, signals[0].signal_id, signals[0].signal_id in fallback_signal_ids
+        )
+        if first_finding.recovery_failed:
+            fallback_signal_ids.add(first_finding.signal_id)
         (new_artefacts if first_is_new else old_artefacts).append(first_finding)
         if output_fn:
             output_fn(
@@ -2191,13 +2205,19 @@ async def run_multi_turn_research(
                     fallback_signal_ids=fallback_signal_ids,
                 ),
             )
-            finding, is_new = _resolve_finding_response(response, previous_finding, signal.signal_id)
+            finding, is_new = _resolve_finding_response(
+                response, previous_finding, signal.signal_id, signal.signal_id in fallback_signal_ids
+            )
+            if finding.recovery_failed:
+                fallback_signal_ids.add(finding.signal_id)
             (new_artefacts if is_new else old_artefacts).append(finding)
             if output_fn:
                 output_fn(
                     f"Signal {i}/{total} done: {finding.signal_id}"
                     + ("" if is_new else " (previous finding confirmed)")
                 )
+
+        research_recovered = any(signal.signal_id not in fallback_signal_ids for signal in signals)
 
         # Actionability assessment
         if output_fn:
@@ -2230,14 +2250,12 @@ async def run_multi_turn_research(
         actionability_result, actionability_is_new = _resolve_actionability_response(
             actionability_response, previous_actionability
         )
-        if (
-            all(signal.signal_id in fallback_signal_ids for signal in signals)
-            and actionability_result.actionability == ActionabilityChoice.IMMEDIATELY_ACTIONABLE
-        ):
-            actionability_result = ActionabilityAssessment(
-                actionability=ActionabilityChoice.REQUIRES_HUMAN_INPUT,
-                already_addressed=False,
-                explanation="No structured signal findings were recovered. Review the research before implementation.",
+        if not research_recovered and actionability_result.actionability == ActionabilityChoice.IMMEDIATELY_ACTIONABLE:
+            actionability_result = actionability_result.model_copy(
+                update={
+                    "actionability": ActionabilityChoice.REQUIRES_HUMAN_INPUT,
+                    "explanation": "No structured signal findings were recovered. Review the research before implementation.",
+                }
             )
             actionability_is_new = True
         (new_artefacts if actionability_is_new else old_artefacts).append(actionability_result)
@@ -2304,7 +2322,7 @@ async def run_multi_turn_research(
         checks: list[CheckSpec] | None = None
         checks_summary: str | None = None
         checks_error: str | None = None
-        if actionability_result.actionability != ActionabilityChoice.NOT_ACTIONABLE:
+        if research_recovered and actionability_result.actionability != ActionabilityChoice.NOT_ACTIONABLE:
             if output_fn:
                 output_fn("Generating fix verification steps...")
             verification_prompt = build_fix_verification_prompt(
@@ -2411,6 +2429,7 @@ async def run_multi_turn_research(
     )
     logger.info("multi_turn_research: completed with %d findings (%d new)", total_finding_count, new_finding_count)
     return ReportResearchOutput(
+        research_recovered=research_recovered,
         repository_recommendation=presentation_result.repository_recommendation if repository_candidates else None,
         reviewer_decision=presentation_result.reviewer_decision if reviewer_selection_enabled else None,
         title=presentation_result.title,

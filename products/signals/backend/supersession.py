@@ -260,8 +260,9 @@ def verify_target(team_id: int, target: ImplementationTarget, *, check_sha: bool
 def research_implementation_context(team_id: int, report_id: str) -> ImplementationResearchContext:
     # Every read sits inside the guard, including the report itself: research asked for this context
     # as a best effort and must not fail over any part of looking it up.
+    report: SignalReport | None = None
     try:
-        report = SignalReport.objects.filter(team_id=team_id, id=report_id).first()
+        report = SignalReport.objects.using("default").filter(team_id=team_id, id=report_id).first()
         if report is None:
             return ImplementationResearchContext()
         candidates = []
@@ -277,7 +278,11 @@ def research_implementation_context(team_id: int, report_id: str) -> Implementat
         )
     except Exception:
         logger.exception("signals_automated_pr_lookup_failed", report_id=report_id)
-        return ImplementationResearchContext()
+        return ImplementationResearchContext(
+            run_count=report.run_count if report else None,
+            started_at=report.last_run_at if report else None,
+            content_revision_count=(report.content_revision_count or 0) if report else 0,
+        )
 
 
 def _target_already_closed(team_id: int, target: ImplementationTarget) -> bool:
@@ -333,6 +338,7 @@ def pending_replacement(team_id: int, report_id: str, *, using: str | None = Non
 def decision_is_current(report: SignalReport, decision: ImplementationDecision) -> bool:
     return bool(
         decision.supersede
+        and decision.blocked_reason is None
         and decision.targets
         and report.status == SignalReport.Status.READY
         and decision_matches_report(report, decision)

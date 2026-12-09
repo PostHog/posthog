@@ -76,6 +76,7 @@ class SignalFinding(BaseModel):
     """Content schema for a `signal_finding` artefact: one investigation result per signal."""
 
     signal_id: str = Field(description="The signal_id from the input signal list")
+    recovery_failed: bool = Field(default=False, description="Server-recorded failure to recover structured research.")
     relevant_code_paths: list[str] = Field(
         description=(
             "File paths in the codebase relevant to this signal, ordered from most critical first. "
@@ -1102,7 +1103,7 @@ class ImplementationDecision(BaseModel):
     research_run_count: int | None = None
     research_started_at: datetime | None = None
     content_revision_count: int = 0
-    blocked_reason: Literal["revision_limit"] | None = None
+    blocked_reason: Literal["revision_limit", "unrecovered_research"] | None = None
 
     @field_validator("reason")
     @classmethod

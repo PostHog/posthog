@@ -40,6 +40,7 @@ from products.tasks.backend.logic.services.custom_prompt_internals import (
 )
 from products.tasks.backend.logic.services.custom_prompt_multi_turn_runner import (
     _EMPTY_TURN_RETRY_NUDGE,
+    AgentOutputValidationError,
     MultiTurnSession,
     turn_failure_error_type,
 )
@@ -86,6 +87,10 @@ class _DefaultedResp(BaseModel):
 
 class _MappingResp(BaseModel):
     values: dict[str, int]
+
+
+class _InternalResp(_Resp):
+    internal_value: bool = False
 
 
 class _ContextResp(_Resp):
@@ -1574,7 +1579,10 @@ class TestMultiTurnSessionRetry:
         return session
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("first_reply", ["private-reply-text", '{"value":', '{"value": "private-value"}'])
+    @pytest.mark.parametrize(
+        "first_reply",
+        ["private-reply-text", '{"value":', '{"value": "private-value"}'],
+    )
     @pytest.mark.parametrize(
         "retry_reply,max_json_retries,invalid_corrections",
         [
@@ -1615,6 +1623,7 @@ class TestMultiTurnSessionRetry:
                     json_retry_prompt="Return valid JSON",
                     max_json_retries=max_json_retries,
                     validation_context=validation_context,
+                    output_schema=_ContextResp.model_json_schema(),
                 )
                 assert result.value == "ok"
             else:
@@ -1625,6 +1634,7 @@ class TestMultiTurnSessionRetry:
                         json_retry_prompt="Return valid JSON" if retry_reply is not None else None,
                         max_json_retries=max_json_retries,
                         validation_context=validation_context,
+                        output_schema=_ContextResp.model_json_schema(),
                     )
 
         assert poll.await_count == len(replies)
@@ -1661,6 +1671,97 @@ class TestMultiTurnSessionRetry:
         assert "untrusted-instruction-key" not in retry_prompt
         assert "private-rejected-value" not in retry_prompt
         assert '"loc": ["values"]' in retry_prompt
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("initial", [False, True])
+    @pytest.mark.parametrize("include_schema", [False, True])
+    async def test_corrections_preserve_the_callers_output_schema(self, initial: bool, include_schema: bool) -> None:
+        session = self._make_session()
+        schema = {"type": "object", "properties": {"value": {"type": "string"}}, "required": ["value"]}
+        followup = AsyncMock(return_value='{"value": "ok"}')
+        with (
+            patch.object(MultiTurnSession, "start_raw", AsyncMock(return_value=(session, "prose"))),
+            patch.object(MultiTurnSession, "send_followup_raw", followup),
+        ):
+            if initial:
+                _, result = await MultiTurnSession.start(
+                    "question",
+                    MagicMock(),
+                    _InternalResp,
+                    profile=USER,
+                    json_retry_prompt="Return JSON",
+                    output_schema=schema if include_schema else None,
+                )
+            else:
+                followup.side_effect = ["prose", '{"value": "ok"}']
+                result = await session.send_followup(
+                    "question",
+                    _InternalResp,
+                    json_retry_prompt="Return JSON",
+                    output_schema=schema if include_schema else None,
+                )
+        assert result.value == "ok"
+        assert followup.await_args is not None
+        correction = followup.await_args.args[0]
+        assert "internal_value" not in correction
+        if include_schema:
+            assert json.loads(correction.split("matches this schema:\n")[1]) == schema
+        else:
+            assert "matches this schema:" not in correction
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("initial", [False, True])
+    async def test_decoder_recursion_failure_uses_the_correction_budget(self, initial: bool) -> None:
+        session = self._make_session()
+        rejected = '{"value": "unparsed"}'
+        decode = json.JSONDecoder.raw_decode
+
+        def decode_with_limit(decoder: json.JSONDecoder, text: str, idx: int = 0) -> tuple[object, int]:
+            if text == rejected:
+                raise RecursionError("private rejected content")
+            return decode(decoder, text, idx)
+
+        followup = AsyncMock(side_effect=['{"value": "ok"}'] if initial else [rejected, '{"value": "ok"}'])
+        with (
+            patch("json.JSONDecoder.raw_decode", autospec=True, side_effect=decode_with_limit),
+            patch.object(MultiTurnSession, "start_raw", AsyncMock(return_value=(session, rejected))),
+            patch.object(MultiTurnSession, "send_followup_raw", followup),
+        ):
+            if initial:
+                _, result = await MultiTurnSession.start(
+                    "question", MagicMock(), _Resp, profile=USER, json_retry_prompt="Return JSON"
+                )
+            else:
+                result = await session.send_followup("question", _Resp, json_retry_prompt="Return JSON")
+        assert result.value == "ok"
+        assert followup.await_args is not None
+        assert "private rejected content" not in followup.await_args.args[0]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("initial", [False, True])
+    async def test_terminal_validation_failure_contains_only_safe_diagnostics(self, initial: bool) -> None:
+        session = self._make_session()
+        rejected = '{"value": {"private-rejected-key": "private-rejected-value"}}'
+        end = AsyncMock()
+        with (
+            patch.object(MultiTurnSession, "end", end),
+            patch.object(MultiTurnSession, "start_raw", AsyncMock(return_value=(session, rejected))),
+            patch.object(MultiTurnSession, "send_followup_raw", AsyncMock(return_value=rejected)),
+            pytest.raises(AgentOutputValidationError) as raised,
+        ):
+            if initial:
+                await MultiTurnSession.start(
+                    "question", MagicMock(), _Resp, profile=USER, json_retry_prompt="Return JSON"
+                )
+            else:
+                await session.send_followup("question", _Resp, json_retry_prompt="Return JSON")
+        assert raised.value.__context__ is None
+        assert raised.value.__cause__ is None
+        assert "private-rejected" not in str(raised.value)
+        assert '"type": "string_type"' in str(raised.value)
+        if initial:
+            assert end.await_args is not None
+            assert "private-rejected" not in end.await_args.kwargs["error"]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("during_retry", [False, True])
