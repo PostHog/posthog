@@ -26,7 +26,7 @@ def backfill_workload_trust_policy_service_accounts_op(
         {
             "dry_run": dagster.MetadataValue.bool(config.dry_run),
             "linked": dagster.MetadataValue.int(len(result.linked)),
-            "granted_access": dagster.MetadataValue.int(len(result.granted_access)),
+            "needs_review": dagster.MetadataValue.json(list(result.needs_review)),
             "failed": dagster.MetadataValue.int(len(result.failed)),
         }
     )
