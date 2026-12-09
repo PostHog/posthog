@@ -20,6 +20,7 @@ class SurveyRootTranslation(BaseModel):
     introScreenButtonText: str | None = None
     submitButtonText: str | None = None
     backButtonText: str | None = None
+    skipButtonText: str | None = None
 
 
 class SurveyQuestionTranslation(BaseModel):
@@ -67,6 +68,7 @@ def _root_source(survey: dict[str, Any]) -> dict[str, Any]:
         "introScreenButtonText": appearance.get("introScreenButtonText"),
         "submitButtonText": appearance.get("submitButtonText"),
         "backButtonText": appearance.get("backButtonText"),
+        "skipButtonText": appearance.get("skipButtonText"),
         "translations": survey.get("translations") or {},
     }
 

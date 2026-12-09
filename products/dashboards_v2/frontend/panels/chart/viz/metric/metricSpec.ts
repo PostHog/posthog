@@ -17,6 +17,7 @@ export const metricOptionsSchema = z.strictObject({
     format: z.enum(['number', 'currency', 'percentage', 'duration']).optional().describe('Format'),
     lowerIsBetter: z.boolean().optional().describe('Show decreases as good (green)'),
     thresholds: thresholdsSchema.optional(),
+    summary: z.enum(['latest', 'average']).optional().describe('Summary'),
 })
 
 export type MetricOptions = z.infer<typeof metricOptionsSchema>

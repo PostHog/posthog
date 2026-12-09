@@ -62,6 +62,9 @@ const autoresearchCreate = (): ToolBase<
         if (params.agent_reasoning_effort !== undefined) {
             body['agent_reasoning_effort'] = params.agent_reasoning_effort
         }
+        if (params.research_mode !== undefined) {
+            body['research_mode'] = params.research_mode
+        }
         if (params.success_auc !== undefined) {
             body['success_auc'] = params.success_auc
         }
@@ -80,6 +83,32 @@ const autoresearchCreate = (): ToolBase<
             body,
         })
         return await withPostHogUrl(context, result, `/autoresearch/${result.id}`)
+    },
+})
+
+const AutoresearchLimitsPartialUpdateSchema = () => {
+    const AutoresearchLimitsPartialUpdateBody = orvalSchemas.AutoresearchLimitsPartialUpdateBody()
+    return AutoresearchLimitsPartialUpdateBody
+}
+
+const autoresearchLimitsPartialUpdate = (): ToolBase<
+    ReturnType<typeof AutoresearchLimitsPartialUpdateSchema>,
+    Schemas.ProjectLimits
+> => ({
+    name: 'autoresearch-limits-partial-update',
+    schema: AutoresearchLimitsPartialUpdateSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof AutoresearchLimitsPartialUpdateSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const body: Record<string, unknown> = {}
+        if (params.max_training_spend_usd_per_month !== undefined) {
+            body['max_training_spend_usd_per_month'] = params.max_training_spend_usd_per_month
+        }
+        const result = await context.api.request<Schemas.ProjectLimits>({
+            method: 'PATCH',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/autoresearch/limits/`,
+            body,
+        })
+        return result
     },
 })
 
@@ -121,6 +150,8 @@ const autoresearchList = (): ToolBase<
                     'training_phase',
                     'next_research_at',
                     'research_backoff_failed_runs',
+                    'research_mode',
+                    'research_mode_source',
                     'last_scored_at',
                     'created_at',
                     'updated_at',
@@ -315,6 +346,9 @@ const autoresearchPartialUpdate = (): ToolBase<
         }
         if (params.agent_reasoning_effort !== undefined) {
             body['agent_reasoning_effort'] = params.agent_reasoning_effort
+        }
+        if (params.research_mode !== undefined) {
+            body['research_mode'] = params.research_mode
         }
         if (params.success_auc !== undefined) {
             body['success_auc'] = params.success_auc
@@ -934,6 +968,9 @@ const autoresearchTrainingRunsList = (): ToolBase<
                     'iteration_budget',
                     'iteration_count',
                     'best_holdout_score',
+                    'verdict',
+                    'verdict_reason',
+                    'verdict_applied',
                     'error',
                     'task_id',
                     'task_run_id',
@@ -991,6 +1028,7 @@ const autoresearchValidateCreate = (): ToolBase<
 
 export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'autoresearch-create': autoresearchCreate,
+    'autoresearch-limits-partial-update': autoresearchLimitsPartialUpdate,
     'autoresearch-list': autoresearchList,
     'autoresearch-materialize-features': autoresearchMaterializeFeatures,
     'autoresearch-models-list': autoresearchModelsList,

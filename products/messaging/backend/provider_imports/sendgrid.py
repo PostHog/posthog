@@ -32,6 +32,7 @@ from products.messaging.backend.models.message_preferences import ALL_MESSAGE_PR
 from products.messaging.backend.models.message_suppression import SuppressionSource
 from products.messaging.backend.models.provider_import_run import ImportProviderKey
 from products.messaging.backend.provider_imports.base import (
+    DomainSetupCheck,
     ImportContext,
     ImportCredentials,
     ImportCredentialsInvalid,
@@ -57,6 +58,19 @@ from products.messaging.backend.provider_imports.contacts import (
     new_people_page,
     new_people_step,
     save_contact_lists,
+)
+from products.messaging.backend.provider_imports.domain_setup import (
+    DOMAIN_CHECK_BUDGET_SECONDS,
+    DOMAIN_SETUP_STEP,
+    MAIL_FROM_DEFAULT,
+    ProviderDomain,
+    can_add,
+    domain_setup_step,
+    plan_domain_setup,
+    record_label,
+    save_domain_setup,
+    sender_url,
+    senders_by_domain,
 )
 from products.messaging.backend.provider_imports.emails import exact_email, normalized_email
 from products.messaging.backend.provider_imports.liquid_text import literal_liquid
@@ -96,9 +110,9 @@ INVALID_KEY_MESSAGE = (
     "API keys page."
 )
 RATE_LIMITED_MESSAGE = "SendGrid kept asking PostHog to slow down. Import again later."
+DOMAIN_PAGE_SIZE = 50
 GROUP_KEY_PREFIX = "sendgrid_"
 IMPORT_TAG = "imported-from-sendgrid"
-MAIL_FROM_DEFAULT = "feedback"
 OPT_OUT_PAGE_SIZE = 500
 MAX_SAMPLE_DATA_LENGTH = 2000
 # Each list becomes its own cohort, and the contacts step saves them all in one transaction.
@@ -174,6 +188,7 @@ STEP_SCOPES: dict[str, tuple[tuple[str, ...], ...]] = {
     # Reads every suppression and unsubscribe again, once the exports are in.
     "contacts": (("marketing.read",), ("suppression.read",), ("asm.groups.read",), ("user.username.read",)),
     "domains": (("whitelabel.read",),),
+    "domain_setup": (("whitelabel.read",),),
 }
 # SendGrid grants no marketing scope at all to a key on an account without Marketing Campaigns, even with full access.
 # A key that was given none on purpose looks the same, so these steps skip with a note instead of refusing the key.
@@ -219,8 +234,8 @@ class SendGridImportProvider(ImportProvider):
         "stats, send history and inactive template versions stay in SendGrid."
     )
     next_steps = (
-        "Add each sending domain in PostHog and publish its DNS records. PostHog signs mail with its own keys, so this "
-        "needs new records. Leave your SendGrid records in place, because both tools can sign mail for one domain "
+        "Add each sending domain in PostHog, unless the import added it, and publish its DNS records. PostHog signs "
+        "mail with its own keys, so this needs new records. Leave your SendGrid records in place, because both tools can sign mail for one domain "
         "while you move.",
         "Open each template with notes and fix what they mention, then send yourself a test.",
         "Make a template transactional and change your app to send it through PostHog. Its key is the SendGrid "
@@ -274,6 +289,10 @@ class SendGridImportProvider(ImportProvider):
                 ("opted_out", "New opt-outs, counted per group"),
                 ("invalid", "Skipped, address isn't valid"),
             ),
+        ),
+        domain_setup_step(
+            "SendGrid",
+            "Single Sends from this import use it, and can send once PostHog verifies it. Needs whitelabel.read.",
         ),
         ImportStepSpec(
             key="templates",
@@ -377,6 +396,31 @@ class SendGridImportProvider(ImportProvider):
         if message:
             raise ImportCredentialsInvalid(message)
 
+    def check_domain_setup(
+        self, team_id: int, organization_id: str, api_key: str | None, settings: Mapping[str, str]
+    ) -> DomainSetupCheck:
+        if not api_key:
+            raise ImportCredentialsMissing(MISSING_KEY_MESSAGE)
+        if not api_key.isascii():
+            raise ImportCredentialsInvalid(INVALID_KEY_MESSAGE)
+        team_domains = set(senders_by_domain(team_id))
+        names: list[str] = []
+        deadline = time.monotonic() + DOMAIN_CHECK_BUDGET_SECONDS
+        with _translated_errors():
+            client, scopes = connect(api_key, timeout=CREDENTIAL_CHECK_TIMEOUT_SECONDS, max_rate_limit_waits=0)
+            if message := missing_scopes_message(missing_scopes_by_step(scopes, [DOMAIN_SETUP_STEP]), self.steps):
+                raise ImportCredentialsInvalid(message)
+            for page in client.offset_pages("/v3/whitelabel/domains", page_size=DOMAIN_PAGE_SIZE):
+                names.extend(
+                    name
+                    for domain in page.data
+                    if domain.get("valid") is True
+                    and can_add(name := str(domain.get("domain") or "").strip().lower(), team_domains)
+                )
+                if page.next_position is not None and (time.monotonic() > deadline or client.is_paused_past(deadline)):
+                    return plan_domain_setup(organization_id, names, checked_all=False)
+        return plan_domain_setup(organization_id, names)
+
     def run_step(self, step: str, context: ImportContext, checkpoint: StepCheckpoint | None) -> Iterator[ImportPage]:
         if not context.api_key:
             raise ImportCredentialsMissing(EXPIRED_KEY_MESSAGE)
@@ -415,6 +459,8 @@ class SendGridImportProvider(ImportProvider):
                     yield from _fetch_senders(client, context, resume, fingerprint)
                 case "domains":
                     yield from _fetch_domains(client, context, resume, fingerprint)
+                case "domain_setup":
+                    yield _domain_setup_page(client, context)
                 case _:
                     raise UnknownImportStep(f"SendGrid has no import step named {step}.")
 
@@ -1695,10 +1741,13 @@ def _save_senders(context: ImportContext, results: list[dict[str, Any]]) -> Save
 
 
 def _fetch_domains(
-    client: SendGridClient, context: ImportContext, resume: StepCheckpoint | None, fingerprint: str
+    client: SendGridClient,
+    context: ImportContext,
+    resume: StepCheckpoint | None,
+    fingerprint: str,
 ) -> Iterator[ImportPage]:
     offset = int(resume["offset"]) if resume and "offset" in resume else 0
-    for page in client.offset_pages("/v3/whitelabel/domains", offset=offset, page_size=50):
+    for page in client.offset_pages("/v3/whitelabel/domains", offset=offset, page_size=DOMAIN_PAGE_SIZE):
         offset += len(page.data)
         yield ImportPage(
             processed=len(page.data),
@@ -1708,14 +1757,12 @@ def _fetch_domains(
 
 
 def _save_domains(context: ImportContext, domains: list[dict[str, Any]]) -> SavedPage:
-    senders_by_domain: dict[str, list[IntegrationRecord]] = {}
-    for sender in IntegrationManager.email.credentials.list(context.team_id):
-        senders_by_domain.setdefault(str(sender.config.get("domain", "")).lower(), []).append(sender)
+    by_domain = senders_by_domain(context.team_id)
     counts: Counter[str] = Counter()
     items: list[ImportItem] = []
     for domain in domains:
         name = str(domain.get("domain") or "")
-        senders = senders_by_domain.get(name.lower(), [])
+        senders = by_domain.get(name.lower(), [])
         ready = any(sender.config.get("verified") for sender in senders)
         counts["ready" if ready else "needs_setup"] += 1
         notes: list[str] = []
@@ -1737,11 +1784,38 @@ def _save_domains(context: ImportContext, domains: list[dict[str, Any]]) -> Save
             ImportItem(
                 label=name,
                 status="listed",
-                url=f"/workflows/channels/email/{senders[0].id}" if senders else "/workflows/channels",
+                url=sender_url(senders),
                 notes=tuple(notes),
             )
         )
     return SavedPage(imported=0, counts=dict(counts), items=tuple(items))
+
+
+def _domain_setup_page(client: SendGridClient, context: ImportContext) -> ImportPage:
+    # One page for every domain, because SendGrid can list one domain on two pages and they must merge.
+    domains = [
+        domain
+        for page in client.offset_pages("/v3/whitelabel/domains", page_size=DOMAIN_PAGE_SIZE)
+        for domain in page.data
+    ]
+    return ImportPage(processed=len(domains), save=partial(_save_domain_setup, context, domains))
+
+
+def _save_domain_setup(context: ImportContext, domains: list[dict[str, Any]]) -> SavedPage:
+    # SendGrid can authenticate one domain more than once, such as for each subuser or link subdomain.
+    by_name: dict[str, ProviderDomain] = {}
+    for domain in domains:
+        name = str(domain.get("domain") or "").strip().lower()
+        if not name:
+            continue
+        labels = frozenset(record_label(host, name) for host in _dns_hosts(domain))
+        earlier = by_name.get(name)
+        by_name[name] = ProviderDomain(
+            name=name,
+            verified=domain.get("valid") is True or bool(earlier and earlier.verified),
+            record_labels=labels | (earlier.record_labels if earlier else frozenset()),
+        )
+    return save_domain_setup(context, list(by_name.values()), "SendGrid")
 
 
 def _dns_hosts(domain: dict[str, Any]) -> list[str]:

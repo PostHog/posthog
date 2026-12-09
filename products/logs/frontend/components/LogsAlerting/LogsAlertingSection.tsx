@@ -1,7 +1,9 @@
 import { BindLogic, useActions, useValues } from 'kea'
 
 import { LemonBanner, Link } from '@posthog/lemon-ui'
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@posthog/quill'
 
+import { AccessDenied } from 'lib/components/AccessDenied'
 import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 
 import { LogsAlertCreateModal } from './LogsAlertCreateModal'
@@ -24,9 +26,31 @@ export function LogsAlertingSection(): JSX.Element {
 }
 
 function LogsAlertingSectionContent(): JSX.Element {
-    const { isCreateAlertModalOpen, editingAlert } = useValues(logsAlertingLogic)
+    const { isCreateAlertModalOpen, editingAlert, alertsAccessDenied } = useValues(logsAlertingLogic)
     const { closeCreateAlertModal, closeEditAlertModal } = useActions(logsAlertingLogic)
     const todayRailNav = useQuillSurface()
+
+    if (alertsAccessDenied) {
+        if (todayRailNav) {
+            return (
+                <Empty>
+                    <EmptyHeader>
+                        <EmptyTitle>Access denied</EmptyTitle>
+                        <EmptyDescription>
+                            You don't have access to logs in this project, so you can't see its alerts. Ask a project
+                            admin for access.
+                        </EmptyDescription>
+                    </EmptyHeader>
+                </Empty>
+            )
+        }
+        return (
+            <AccessDenied
+                inline
+                reason="You do not have access to logs in this project, so you cannot see its alerts."
+            />
+        )
+    }
 
     if (todayRailNav) {
         return (

@@ -418,7 +418,7 @@ class TestScannerSpend(_VisionAPITestCase):
 
     def _spend_by_name(self, response_json: dict) -> dict[str, _MonthSpend]:
         return {
-            row["name"]: _MonthSpend(credits=row["credits_this_month"], observations=row["observations_this_month"])
+            row["name"]: _MonthSpend(credits=row["credits_this_period"], observations=row["observations_this_period"])
             for row in response_json["results"]
         }
 
@@ -452,10 +452,10 @@ class TestScannerSpend(_VisionAPITestCase):
         for i in range(3):
             self._succeeded_observation(high, f"high-{i}")
 
-        resp = self.client.get(f"{self.scanners_url}?order_by=-credits_this_month")
+        resp = self.client.get(f"{self.scanners_url}?order_by=-credits_this_period")
         self.assertEqual(resp.status_code, 200, resp.json())
         rows = resp.json()["results"]
-        displayed = [row["credits_this_month"] for row in rows]
+        displayed = [row["credits_this_period"] for row in rows]
         self.assertEqual(displayed, sorted(displayed, reverse=True))
         self.assertEqual([row["name"] for row in rows[:2]], ["high", "low"])
 

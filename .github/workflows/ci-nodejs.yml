@@ -375,6 +375,9 @@ jobs:
                   # This test reads Node SQL and the migrations from disk, so no import connects it to the
                   # changed files and --findRelatedTests would never select it.
                   files="$files src/schema-check/derive-requirements.test.ts"
+                  case " $files " in
+                      *" src/index.ts "* | *" src/create-server.ts "*) files="$files tests/server.serial.test.ts" ;;
+                  esac
 
                   echo "::notice::selective jest over $count changed Node source file(s)"
                   {
@@ -534,6 +537,9 @@ jobs:
                       echo "✅ Build is valid - failed as expected without module errors"
                   fi
 
+            - name: Check each server mode loads from the build
+              run: node nodejs/bin/check-dist-server-modes.mjs
+
             - name: Check formatting with prettier
               if: github.event_name == 'schedule'
               run: pnpm --filter=@posthog/nodejs format:check --cache --cache-strategy content --cache-location node_modules/.cache/prettier-ci
@@ -588,7 +594,7 @@ jobs:
                       runner: depot-ubuntu-24.04
         env:
             DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USER }}
-            DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+            DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_PULL_TOKEN }}
             REDIS_URL: 'redis://localhost'
             CLICKHOUSE_HOST: 'localhost'
             CLICKHOUSE_DATABASE: 'posthog_test'
@@ -611,7 +617,7 @@ jobs:
               uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
               with:
                   username: ${{ vars.DOCKERHUB_USER }}
-                  password: ${{ secrets.DOCKERHUB_TOKEN }}
+                  password: ${{ secrets.DOCKERHUB_PULL_TOKEN }}
 
             - name: Stop/Start stack with Docker Compose
               env:
@@ -687,12 +693,10 @@ jobs:
                   ./bin/download-mmdb
 
             - name: Wait for Clickhouse, Redis, Kafka, DynamoDB, SeaweedFS
-              # seaweedfs backs the blob-store integration tests; the profile-scoped
-              # stack launch above never starts it (it sits in the replay/agents
-              # profiles), so start it explicitly here — no profiles overlay in play.
-              # objectstorage starts by default but is listed so --wait blocks on its
-              # bootstrap sentinel: it returns InvalidAccessKeyId until that finishes.
-              run: docker compose -f docker-compose.dev.yml up kafka redis7 valkey-cluster clickhouse maildev dynamodb objectstorage seaweedfs -d --wait
+              # objectstorage backs the blob-store and replay integration tests. It starts by
+              # default but is listed so --wait blocks on its bootstrap sentinel: it returns
+              # InvalidAccessKeyId until that finishes.
+              run: docker compose -f docker-compose.dev.yml up kafka redis7 valkey-cluster clickhouse maildev dynamodb objectstorage -d --wait
 
             - name: Create Kafka topics
               run: docker compose -f docker-compose.dev.yml up kafka-init
@@ -856,7 +860,7 @@ jobs:
         timeout-minutes: 30
         env:
             DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USER }}
-            DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+            DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_PULL_TOKEN }}
             REDIS_URL: 'redis://localhost'
             CLICKHOUSE_HOST: 'localhost'
             CLICKHOUSE_DATABASE: 'posthog_test'
@@ -879,7 +883,7 @@ jobs:
               uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
               with:
                   username: ${{ vars.DOCKERHUB_USER }}
-                  password: ${{ secrets.DOCKERHUB_TOKEN }}
+                  password: ${{ secrets.DOCKERHUB_PULL_TOKEN }}
 
             - name: Stop/Start stack with Docker Compose
               env:

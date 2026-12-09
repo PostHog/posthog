@@ -1,7 +1,6 @@
 import time
 import asyncio
 from collections.abc import Awaitable, Callable
-from contextlib import suppress
 from typing import Any, Optional
 
 from django.conf import settings
@@ -9,18 +8,17 @@ from django.conf import settings
 import aiohttp
 
 from posthog.dataclasses import frozen
-from posthog.egress.harmonic.limiter import HARMONIC_WINDOW_SECONDS, admission_interval_harmonic, pace_seconds_harmonic
-from posthog.egress.harmonic.observability import record_harmonic_admission_wait
+from posthog.egress.harmonic.limiter import (
+    HARMONIC_WINDOW_SECONDS,
+    admission_interval_harmonic,
+    pace_seconds_harmonic,
+    record_admission_wait_harmonic,
+)
 from posthog.egress.harmonic.transport import HarmonicEgressBudgetExhausted, harmonic_request
 from posthog.egress.limiter.policies import Priority
 from posthog.exceptions_capture import capture_exception
 
-from .constants import (
-    HARMONIC_BASE_URL,
-    HARMONIC_COMPANY_ENRICHMENT_QUERY,
-    HARMONIC_DOMAIN_VARIATIONS,
-    HARMONIC_REQUEST_TIMEOUT_SECONDS,
-)
+from .constants import HARMONIC_COMPANY_ENRICHMENT_QUERY, HARMONIC_DOMAIN_VARIATIONS, HARMONIC_REQUEST_TIMEOUT_SECONDS
 
 
 @frozen
@@ -55,10 +53,8 @@ class AsyncHarmonicClient:
     - Domain variation fallbacks (www., non-www)
     - Automatic session management via context manager
 
-    ``priority`` defaults to CRITICAL: the interactive callers (signup enrichment, the ICP
-    re-enrichment sweep) run inside a 90-second Temporal activity budget and must never be
-    starved or shed. The weekly bulk job passes ``Priority.BATCH`` explicitly so it yields to
-    that traffic instead.
+    ``priority`` has no default, so every caller picks its egress lane. A caller on a sheddable lane
+    must handle ``HarmonicEgressBudgetExhausted``, because the limiter sheds those calls when the budget is tight.
 
     ``query`` is the GraphQL document for the company lookups. A caller that needs more company fields than
     the default passes its own document, so that the payload of the other callers does not grow.
@@ -71,7 +67,7 @@ class AsyncHarmonicClient:
     def __init__(
         self,
         *,
-        priority: Priority = Priority.CRITICAL,
+        priority: Priority,
         source: str = "harmonic_client",
         query: str = HARMONIC_COMPANY_ENRICHMENT_QUERY,
     ) -> None:
@@ -129,7 +125,7 @@ class AsyncHarmonicClient:
                 response = await harmonic_request(
                     self.session,
                     "POST",
-                    f"{HARMONIC_BASE_URL}/graphql",
+                    "/graphql",
                     source=self.source,
                     priority=self.priority,
                     endpoint="/graphql",
@@ -207,7 +203,7 @@ class AsyncHarmonicClient:
                 response = await harmonic_request(
                     self.session,
                     "POST",
-                    f"{HARMONIC_BASE_URL}/graphql",
+                    "/graphql",
                     source=self.source,
                     priority=self.priority,
                     endpoint="/graphql",
@@ -275,7 +271,7 @@ class AsyncHarmonicClient:
         response = await harmonic_request(
             self.session,
             "GET",
-            f"{HARMONIC_BASE_URL}/companies/{company_id}",
+            f"/companies/{company_id}",
             source=self.source,
             priority=self.priority,
             endpoint="/companies/{id}",
@@ -307,7 +303,7 @@ class AsyncHarmonicClient:
             response = await harmonic_request(
                 self.session,
                 "GET",
-                f"{HARMONIC_BASE_URL}/enrichment_status",
+                "/enrichment_status",
                 source=self.source,
                 priority=self.priority,
                 endpoint="/enrichment_status",
@@ -362,8 +358,7 @@ class AsyncHarmonicClient:
                 if wait > 0:
                     await asyncio.sleep(wait)
                 total_wait = max(time.monotonic() - admission_started_at, wait)
-                with suppress(Exception):
-                    record_harmonic_admission_wait(total_wait, source=self.source, priority=self.priority)
+                record_admission_wait_harmonic(total_wait, source=self.source, priority=self.priority)
                 next_admission_at = (
                     time.monotonic() + admission_interval_harmonic(self.priority) / _ENRICH_BUDGET_FRACTION
                 )

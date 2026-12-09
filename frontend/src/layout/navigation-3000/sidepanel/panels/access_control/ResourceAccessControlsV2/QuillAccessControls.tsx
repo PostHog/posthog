@@ -2,13 +2,14 @@ import { useActions, useValues } from 'kea'
 
 import { Tabs, TabsList, TabsTrigger, Tooltip, TooltipContent, TooltipTrigger } from '@posthog/quill'
 
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
+
 import { accessControlsLogic } from './accessControlsLogic'
 import { AccessControlTabContainer } from './AccessControlTabContainer'
 import { QuillAccessControlDefaultSettings } from './QuillAccessControlDefaultSettings'
 import { QuillAccessControlFilters } from './QuillAccessControlFilters'
 import { QuillAccessControlTable } from './QuillAccessControlTable'
 import { QuillAccessDetailDialog } from './QuillAccessDetailDialog'
-import { QuillGroupedAccessControlRuleModal } from './QuillGroupedAccessControlRuleModal'
 import type { AccessControlSettingsEntry, AccessControlsTab } from './types'
 
 export function QuillAccessControls({
@@ -24,6 +25,7 @@ export function QuillAccessControls({
     onEdit: (entry: AccessControlSettingsEntry) => void
 }): JSX.Element {
     const logic = accessControlsLogic({ projectId })
+    const serviceAccountsEnabled = useFeatureFlag('SERVICE_ACCOUNTS')
 
     const {
         activeTab,
@@ -41,7 +43,6 @@ export function QuillAccessControls({
         loading,
         visibleResourceKeySet,
         filteredResourceKeySet,
-        ruleModalState,
         accessDetailInDialog,
     } = useValues(logic)
 
@@ -63,6 +64,11 @@ export function QuillAccessControls({
                                 </Tooltip>
                             )}
                             <TabsTrigger value="members">Members</TabsTrigger>
+                            {serviceAccountsEnabled && (
+                                <TabsTrigger value="service_accounts" data-attr="access-control-service-accounts-tab">
+                                    Service accounts
+                                </TabsTrigger>
+                            )}
                         </TabsList>
                     </Tabs>
                     {tabsRightSlot}
@@ -101,7 +107,6 @@ export function QuillAccessControls({
                 </AccessControlTabContainer>
             </div>
 
-            {ruleModalState && <QuillGroupedAccessControlRuleModal state={ruleModalState} />}
             {accessDetailInDialog && <QuillAccessDetailDialog projectId={projectId} />}
         </>
     )

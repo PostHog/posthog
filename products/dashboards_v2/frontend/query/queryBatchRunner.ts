@@ -57,7 +57,7 @@ export interface QueryBatchRunnerOptions {
 export const PROJECT_NOT_ALLOWED_ERROR = 'This chart queries a project outside your organization, so it was not run.'
 
 function batchTarget(request: QueryRequest, index: number): QueryBatchRequestApi['queries'][number] {
-    const { query, legend, time } = request
+    const { query, legend, format, time } = request
     const refId = String(index)
     // Without a time, the endpoint runs a query node over its own saved range, as a v1 insight tile does.
     const target: QueryBatchRequestApi['queries'][number]['target'] =
@@ -71,7 +71,7 @@ function batchTarget(request: QueryRequest, index: number): QueryBatchRequestApi
     const properties = batchProperties(request)
     const variables = appliedVariables(request.filters ?? [], target.query)
     return {
-        target: legend ? { ...target, legend } : target,
+        target: { ...target, ...(legend ? { legend } : {}), ...(format ? { format } : {}) },
         ...(time ? { time: { from: time.from, to: time.to } } : {}),
         ...(properties.length > 0 ? { properties } : {}),
         ...(variables ? { variables } : {}),

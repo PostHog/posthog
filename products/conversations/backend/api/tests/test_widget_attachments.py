@@ -87,7 +87,7 @@ class TestWidgetAttachmentsAPI(BaseTest):
         [
             ("session_upload_session_viewer", False, False),
             ("verified_upload_verified_viewer", True, True),
-            ("session_upload_under_a_verified_viewers_distinct_id", False, True),
+            ("session_upload_on_a_ticket_a_verified_viewer_took_over", False, True),
         ]
     )
     def test_attachment_url_reaches_only_a_verified_viewer_of_a_verified_upload(
@@ -113,6 +113,13 @@ class TestWidgetAttachmentsAPI(BaseTest):
         ticket_id = sent.json()["ticket_id"]
         agent_view = json.dumps(Comment.objects.get(id=sent.json()["message_id"]).rich_content)
         assert all(media_id in agent_view for media_id in media_ids)
+        if viewer_verified and not upload_verified:
+            taken_over = self._send(
+                {**self.identity, "widget_session_id": auth["widget_session_id"], "ticket_id": ticket_id},
+                [],
+                "Now signed in",
+            )
+            assert taken_over.status_code == status.HTTP_200_OK, taken_over.json()
 
         query = {key: value for key, value in viewer.items() if key != "distinct_id"}
         messages = self.client.get(f"/api/conversations/v1/widget/messages/{ticket_id}", query, headers=self.headers)
@@ -120,7 +127,7 @@ class TestWidgetAttachmentsAPI(BaseTest):
         assert messages.status_code == status.HTTP_200_OK, messages.json()
         assert tickets.status_code == status.HTTP_200_OK, tickets.json()
 
-        attachments = messages.json()["messages"][0]["attachments"]
+        attachments = next(message["attachments"] for message in messages.json()["messages"] if message["attachments"])
         assert [attachment["name"] for attachment in attachments] == ["shot.png", "report.pdf"]
         assert [attachment["content_type"] for attachment in attachments] == ["image/png", "application/pdf"]
         widget_view = json.dumps([sent.json(), messages.json(), tickets.json()])
@@ -170,6 +177,7 @@ class TestWidgetAttachmentsAPI(BaseTest):
         media_id = str(UploadedMedia.objects.get(team=self.team).id)
         url = f"/api/conversations/v1/widget/messages/{ticket_id}"
         ticket_session_id = Ticket.objects.get(id=ticket_id).widget_session_id
+        Ticket.objects.filter(id=ticket_id).update(identity_verified=None)
 
         verified = self.client.get(url, {"limit": "50", **self.identity}, headers=self.headers)
         unverified = self.client.get(url, {"limit": "50", "widget_session_id": ticket_session_id}, headers=self.headers)

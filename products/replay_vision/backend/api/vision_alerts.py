@@ -7,7 +7,7 @@ from django.db.models import F, Q, QuerySet
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 
-from drf_spectacular.utils import OpenApiParameter, extend_schema, extend_schema_field, extend_schema_view
+from drf_spectacular.utils import extend_schema, extend_schema_field, extend_schema_view
 from rest_framework import serializers, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied, ValidationError
@@ -417,6 +417,12 @@ class VisionAlertConfigurationSerializer(serializers.ModelSerializer):
                 cursor.execute(
                     "SELECT pg_advisory_xact_lock(hashtext(%s))", [f"replay-vision-alert-cap:{effective_team_id}"]
                 )
+            # Waits out a concurrent scanner delete, whose destination cleanup only covers the alerts that exist when it runs.
+            locked_scanner = ReplayScanner.all_origins.select_for_update(no_key=True).filter(
+                pk=validated_data["scanner"].pk
+            )
+            if not list(locked_scanner.values_list("pk", flat=True)):
+                raise ValidationError({"scanner": "This scanner no longer exists."})
             if effective_team_id not in UNCAPPED_ALERT_TEAM_IDS:
                 count = VisionAlertConfiguration.objects.for_team(effective_team_id, canonical=True).count()
                 if count >= MAX_ALERTS_PER_TEAM:
@@ -453,6 +459,12 @@ class VisionAlertListQuerySerializer(serializers.Serializer):
     scanner_id = serializers.UUIDField(
         required=False,
         help_text="Only return alerts on this scanner.",
+    )
+
+
+class VisionAlertEventsQuerySerializer(serializers.Serializer):
+    kind = serializers.ChoiceField(
+        choices=VisionAlertEvent.Kind.choices, required=False, help_text="Narrow the history to one event kind."
     )
 
 
@@ -678,7 +690,7 @@ class VisionAlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
 
         report_user_action(
             request.user,
-            "replay vision alert destination created",
+            "replay_vision_alert_destination_created",
             {"alert_id": str(alert.id), "type": data["type"], "event_kinds": list(event_kinds)},
             request=request,
         )
@@ -710,7 +722,7 @@ class VisionAlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
 
         report_user_action(
             request.user,
-            "replay vision alert destination deleted",
+            "replay_vision_alert_destination_deleted",
             {"alert_id": str(alert.id), "count": len(hog_function_ids)},
             request=request,
         )
@@ -718,15 +730,7 @@ class VisionAlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
 
     @extend_schema(
         request=None,
-        parameters=[
-            OpenApiParameter(
-                name="kind",
-                type=str,
-                enum=VisionAlertEvent.Kind.values,
-                required=False,
-                description="Narrow the history to one event kind.",
-            )
-        ],
+        parameters=[VisionAlertEventsQuerySerializer],
         responses={200: VisionAlertEventSerializer(many=True)},
         description=(
             "Paginated event history for this alert, newest first. Quiet no-op check rows "
@@ -746,11 +750,9 @@ class VisionAlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
             .order_by("-created_at", "id")
         )
 
-        kind = request.query_params.get("kind")
-        if kind is not None:
-            valid_kinds = VisionAlertEvent.Kind.values
-            if kind not in valid_kinds:
-                raise ValidationError({"kind": f"Must be one of {sorted(valid_kinds)}."})
+        params = VisionAlertEventsQuerySerializer(data=request.query_params)
+        params.is_valid(raise_exception=True)
+        if (kind := params.validated_data.get("kind")) is not None:
             queryset = queryset.filter(kind=kind)
 
         page = self.paginate_queryset(queryset)
@@ -777,7 +779,7 @@ class VisionAlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
             update_fields = apply_outcome(alert, outcome, kind=VisionAlertEvent.Kind.RESET)
             update_fields.extend(alert.clear_next_check())
             alert.save(update_fields=update_fields)
-        report_user_action(request.user, "replay vision alert reset", {"alert_id": str(alert.id)}, request=request)
+        report_user_action(request.user, "replay_vision_alert_reset", {"alert_id": str(alert.id)}, request=request)
         serializer = self.get_serializer(alert)
         return Response(serializer.data)
 

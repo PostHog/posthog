@@ -5,6 +5,7 @@ from posthog.test.base import BaseTest
 from django.core.management import call_command
 from django.core.management.base import CommandError
 
+from parameterized import parameterized
 from rest_framework.exceptions import ValidationError
 
 from posthog.constants import AvailableFeature
@@ -192,6 +193,31 @@ class TestUser(BaseTest):
         stored = User.objects.get(pk=user.pk)
         assert stored.is_staff is True
         assert stored.first_name == "Changed"
+
+    @parameterized.expand(
+        [
+            ("posthog_email_on_cloud", "staff@posthog.com", "US", True),
+            ("mixed_case_posthog_email_on_cloud", "Staff@PostHog.com", "EU", True),
+            ("other_domain_on_cloud", "staff@example.com", "US", False),
+            ("lookalike_domain_on_cloud", "staff@notposthog.com", "US", False),
+            ("other_domain_in_local_dev", "staff@example.com", "LOCAL", False),
+            ("other_domain_on_self_hosted", "staff@example.com", None, True),
+        ]
+    )
+    def test_saving_a_staff_user_requires_a_posthog_email(
+        self, _name: str, email: str, cloud_deployment: str | None, allowed: bool
+    ) -> None:
+        user = User.objects.create(email=email)
+        user.is_staff = True
+
+        with self.settings(CLOUD_DEPLOYMENT=cloud_deployment):
+            if allowed:
+                user.save()
+            else:
+                with self.assertRaises(ValidationError):
+                    user.save()
+
+        assert User.objects.get(pk=user.pk).is_staff is allowed
 
     def test_get_by_natural_key_exact_match(self):
         user = User.objects.create(email="alice@example.com")

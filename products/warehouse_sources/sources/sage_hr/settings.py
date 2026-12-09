@@ -7,6 +7,8 @@ class SageHRFanOut:
     parent_path: str
     # Column added to every child row so rows from different parents stay distinct.
     parent_key: str
+    # Set when `parent_path` is itself a per-row child path: the walk fans out over this level first.
+    grandparent: "SageHRFanOut | None" = None
 
 
 @dataclass(frozen=True)
@@ -24,10 +26,20 @@ class SageHREndpointConfig:
     fan_out: SageHRFanOut | None = None
     # Compensation rows carry no identifier, so the source derives `id` from the row content.
     derive_row_id: bool = False
+    # Drop a row identical to one already read under the same parent, instead of giving it its own id.
+    drop_repeated_rows: bool = False
 
 
 _PER_EMPLOYEE = SageHRFanOut(parent_path="/employees", parent_key="employee_id")
 _PER_RECRUITMENT_POSITION = SageHRFanOut(parent_path="/recruitment/positions", parent_key="position_id")
+# A full walk makes one applicants request per position page and one actions request per applicant
+# page, in sequence. An account with a few thousand applicants makes a few thousand requests, and
+# Sage HR publishes no rate limits, so the walk logs its progress after each position.
+_PER_RECRUITMENT_APPLICANT = SageHRFanOut(
+    parent_path="/recruitment/positions/{id}/applicants",
+    parent_key="applicant_id",
+    grandparent=_PER_RECRUITMENT_POSITION,
+)
 
 
 # Sage HR API collection endpoints (https://sagehr.docs.apiary.io). All are full-refresh only:
@@ -40,6 +52,7 @@ SAGE_HR_ENDPOINTS: dict[str, SageHREndpointConfig] = {
     "termination_reasons": SageHREndpointConfig(name="termination_reasons", path="/termination-reasons"),
     "teams": SageHREndpointConfig(name="teams", path="/teams"),
     "positions": SageHREndpointConfig(name="positions", path="/positions"),
+    "recruitment_positions": SageHREndpointConfig(name="recruitment_positions", path="/recruitment/positions"),
     "documents": SageHREndpointConfig(name="documents", path="/documents"),
     "document_categories": SageHREndpointConfig(
         name="document_categories", path="/documents/categories", paginated=False
@@ -73,6 +86,18 @@ SAGE_HR_ENDPOINTS: dict[str, SageHREndpointConfig] = {
         path="/recruitment/positions/{id}/applicants",
         primary_keys=["position_id", "id"],
         fan_out=_PER_RECRUITMENT_POSITION,
+    ),
+    # Action rows carry no identifier, so the source derives `id` from the row content. Actions come
+    # newest first, so an action added between page requests pushes an already-read action onto
+    # the next page. That repeat is dropped. Two real actions with the same type, message and
+    # second-precision timestamp cannot be told apart, so they also load as one row.
+    "recruitment_applicant_actions": SageHREndpointConfig(
+        name="recruitment_applicant_actions",
+        path="/recruitment/applicants/{id}/actions",
+        primary_keys=["position_id", "applicant_id", "id"],
+        fan_out=_PER_RECRUITMENT_APPLICANT,
+        derive_row_id=True,
+        drop_repeated_rows=True,
     ),
 }
 

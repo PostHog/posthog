@@ -19,7 +19,12 @@ generate-app-url
 get-llm-total-costs-for-project
 health-issues-summary
 heatmaps-events
+inbox-report-actions-run
+inbox-report-checks-replace
 inbox-reports-claim
+inbox-reports-merge
+inbox-reports-plan-steps-add
+inbox-reports-plan-steps-remove
 insight-query
 logs-count-ranges
 logs-patterns
@@ -49,6 +54,7 @@ scout-edit-report
 scout-emit-report
 scout-emit-signal
 scout-lighthouse-audit
+scout-monitoring-result-submit
 scout-record-output
 scout-run-now
 scout-trial-report

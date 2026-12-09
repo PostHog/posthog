@@ -65,7 +65,7 @@ def _recipient(team: Team, hog_flow: HogFlow, filed_by_user_id: int | None) -> U
     return None
 
 
-def _defanged(text: str) -> str:
+def defanged(text: str) -> str:
     # sanitize_email_string also HTML-escapes. Undo only that step, so the template escapes the text once
     # and the URLs in it stay broken for mail-client auto-linking.
     return html.unescape(sanitize_email_string(text))
@@ -81,7 +81,7 @@ def _send_email(user: User, team: Team, hog_flow: HogFlow, proposal: WorkflowPro
     locks = notification_locks_for_users([user.id], organization_id=team.organization_id).get(user.id, {})
     if not effective_notification_settings(user, locks=locks).get(EMAIL_SETTING, True):
         return
-    workflow_name = _defanged(
+    workflow_name = defanged(
         sanitize_display_name(
             hog_flow.name or "",
             fallback="your workflow",
@@ -90,15 +90,15 @@ def _send_email(user: User, team: Team, hog_flow: HogFlow, proposal: WorkflowPro
     )
     team_context = get_email_team_and_org_context(team=team)
     if "team_name" in team_context:
-        team_context["team_name"] = _defanged(team_context["team_name"])
+        team_context["team_name"] = defanged(team_context["team_name"])
     message = EmailMessage(
         campaign_key=campaign_key,
         template_name="workflow_suggestion_filed",
         subject=f"PostHog suggested a change to {workflow_name}",
         template_context={
             "workflow_name": workflow_name,
-            "suggestion_title": _defanged(proposal.title),
-            "suggestion_rationale": _defanged(proposal.rationale),
+            "suggestion_title": defanged(proposal.title),
+            "suggestion_rationale": defanged(proposal.rationale),
             "suggestion_path": path,
             **team_context,
         },

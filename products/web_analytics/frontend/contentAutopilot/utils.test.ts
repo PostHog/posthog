@@ -2,20 +2,43 @@ import { AI_LAB_SHADES, MAIN_LAB_SHADE } from 'lib/components/BrandMark/aiLabSha
 
 import type { AEOPromptEngineCheckApi } from '../generated/api.schemas'
 import { EXAMPLE_PROMPTS } from './contentAutopilotStoryFixtures'
-import { engineColor, engineMark, promptSearches } from './utils'
+import { engineColor, engineMark, promptSearches, settingsEngines } from './utils'
 
 describe('utils', () => {
     describe('engine identity', () => {
         it.each([
             ['claude-web-search', 'Claude', AI_LAB_SHADES.Anthropic[MAIN_LAB_SHADE]],
-            ['claude-no-search', 'Claude', AI_LAB_SHADES.Anthropic[MAIN_LAB_SHADE - 1]],
             ['openai-web-search', 'OpenAI', AI_LAB_SHADES.OpenAI[MAIN_LAB_SHADE]],
             ['openai-no-search', 'OpenAI', AI_LAB_SHADES.OpenAI[MAIN_LAB_SHADE - 1]],
+            ['chatgpt-app', 'OpenAI', AI_LAB_SHADES.OpenAI[MAIN_LAB_SHADE + 1]],
+            ['google-ai-mode', 'Google', AI_LAB_SHADES.Google[MAIN_LAB_SHADE + 2]],
             ['gemini-google-search', 'Gemini', AI_LAB_SHADES.Google[MAIN_LAB_SHADE]],
+            ['gemini-no-search', 'Gemini', AI_LAB_SHADES.Google[MAIN_LAB_SHADE - 1]],
             ['perplexity-web-search', 'Perplexity', undefined],
             ['exa-answer', 'Unbranded model', undefined],
         ])('gives %s the %s mark and color %s', (engine, mark, color) => {
             expect([engineMark(engine), engineColor(engine)]).toEqual([mark, color])
+        })
+
+        it.each([
+            ['OpenAI', ['openai-web-search', 'openai-no-search', 'chatgpt-app']],
+            [
+                'Google',
+                ['gemini-google-search', 'gemini-no-search', 'gemini-app', 'google-ai-mode', 'google-ai-overview'],
+            ],
+        ])('gives every %s engine its own color', (_, engines) => {
+            expect(new Set(engines.map(engineColor)).size).toBe(engines.length)
+        })
+    })
+
+    describe('settingsEngines', () => {
+        it.each([
+            ['an offered engine that is off', 'claude-web-search', false, true, true],
+            ['a retired engine that is off', 'exa-answer', false, true, false],
+            ['a retired engine the project runs', 'perplexity-web-search', true, true, true],
+            ['a retired engine this deployment cannot run', 'openai-no-search', true, false, false],
+        ])('lists %s: %s', (_name, engine, enabled, available, listed) => {
+            expect(settingsEngines([{ engine, enabled, available }]).length === 1).toBe(listed)
         })
     })
 

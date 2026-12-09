@@ -1,0 +1,31 @@
+.dash-DescriptionMarkdown {
+    overflow-wrap: anywhere;
+
+    > * + * {
+        margin-top: 0.25em;
+    }
+
+    ul,
+    ol {
+        padding-left: 1.25em;
+    }
+
+    ul {
+        list-style: disc;
+    }
+
+    ol {
+        list-style: decimal;
+    }
+
+    a {
+        text-decoration: underline;
+    }
+
+    code {
+        padding: 0 0.25em;
+        font-size: 0.9em;
+        background: var(--color-bg-fill-secondary);
+        border-radius: 4px;
+    }
+}

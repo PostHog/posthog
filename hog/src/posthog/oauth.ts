@@ -3,8 +3,9 @@ import { z } from 'zod'
 
 import type { ApiKeyAccess } from '@posthog/mcp/src/cli/library-types'
 
-import { HogError } from '@/core/errors'
+import { errnoDetails, HogError, wrapFailure } from '@/core/errors'
 import { withFileLock } from '@/core/file-lock'
+import { hogDirHint } from '@/core/paths'
 import type { Runtime } from '@/core/runtime'
 import { parseOrThrow } from '@/core/schema'
 import { itemName, type LoginTarget } from '@/posthog/credential-store/item-name'
@@ -94,6 +95,12 @@ export function withLoginLock<T>(runtime: Runtime, target: LoginTarget, work: ()
     return withFileLock(runtime, `refresh-${name}.lock`, work)
 }
 
+// A file hog can't read or write, such as settings.json in a folder a sandbox blocks, would otherwise end
+// as an internal_error. A HogError, such as a keychain that refused access, already says what to do.
+function storageError(cause: unknown, code: string, context: string, hint: string): HogError {
+    return cause instanceof HogError ? cause : wrapFailure(code, context, cause, hint, errnoDetails(cause))
+}
+
 // What `hog auth login` gets from the OAuth device grant. The access token works in one project.
 export class OAuthLogin implements AccessKey {
     readonly host: Host
@@ -175,7 +182,9 @@ export class OAuthLogin implements AccessKey {
             return this
         }
         return withLoginLock(runtime, this, async () => {
-            const current = await storage.reread()
+            const current = await storage.reread().catch((error: unknown) => {
+                throw storageError(error, 'login_unreadable', "hog couldn't read your login", hogDirHint(runtime))
+            })
             if (!(current instanceof OAuthLogin)) {
                 throw new HogError(
                     'not_authenticated',
@@ -208,7 +217,14 @@ export class OAuthLogin implements AccessKey {
             } catch {
                 // PostHog already replaced the refresh token, so a lost write ends the login once the
                 // grace period passes. One more try covers a keychain that failed for a moment.
-                await storage.save(renewed)
+                await storage.save(renewed).catch((error: unknown) => {
+                    throw storageError(
+                        error,
+                        'login_not_saved',
+                        "PostHog renewed your login, but hog couldn't save it",
+                        `${hogDirHint(runtime)} Then run \`hog auth login\` to log in again.`
+                    )
+                })
             }
             return renewed
         })

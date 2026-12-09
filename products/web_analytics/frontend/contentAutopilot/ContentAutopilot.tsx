@@ -7,6 +7,7 @@ import { contentAutopilotBrandDetailLogic } from './contentAutopilotBrandDetailL
 import { ContentAutopilotCitationsModal } from './ContentAutopilotCitationsModal'
 import { ContentAutopilotDataFreshness } from './ContentAutopilotDataFreshness'
 import { ContentAutopilotFilterBar } from './ContentAutopilotFilterBar'
+import { ContentAutopilotHeadToHeadModal } from './ContentAutopilotHeadToHeadModal'
 import { ContentAutopilotKeywords } from './ContentAutopilotKeywords'
 import { contentAutopilotLogic } from './contentAutopilotLogic'
 import { ContentAutopilotPromptAddModal } from './ContentAutopilotPromptAddModal'
@@ -123,6 +124,7 @@ export const ContentAutopilot = (): JSX.Element => {
             <ContentAutopilotPromptSuggestModal />
             <ContentAutopilotCitationsModal />
             <ContentAutopilotTopicBrandModal />
+            <ContentAutopilotHeadToHeadModal />
         </div>
     )
 }

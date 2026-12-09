@@ -8,7 +8,7 @@ from products.posthog_ai.evals.product_analytics.scorers import parser_for, user
 
 AEO_ANSWER_PROMPT = """
 You are judging whether an agent correctly answered a question about the project's visibility in AI answer engines
-(ChatGPT, Claude, Exa) through PostHog's MCP tools.
+(ChatGPT and Claude, plus older checks from Exa) through PostHog's MCP tools.
 
 The expected answer was computed from the same project with the tools' own read definitions, right before the agent
 ran, so its numbers are the ground truth for this run. The tolerance says how close the agent must be and what the

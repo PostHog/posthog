@@ -117,4 +117,26 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "retention_days": "Number of days the snapshot is kept before it expires.",
         },
     },
+    "postgres_clusters": {
+        "description": "Fly.io Managed Postgres clusters in the organization, one row per cluster. Deleted clusters are not included.",
+        "docs_url": "https://fly.io/docs/mpg/",
+        "columns": {
+            "id": "Unique identifier for the cluster.",
+            "name": "Cluster name.",
+            "plan": "Plan slug the cluster runs on (e.g. basic, starter, launch, scale).",
+            "region": "Fly.io region the cluster runs in (e.g. iad).",
+            "status": "Current lifecycle status (creating, initializing, ready, deleting, deleted, or failed).",
+            "attached_apps": "Fly.io apps attached to the cluster, each with its app name.",
+            "created_at": "Timestamp the cluster was created (RFC 3339).",
+            "deleted_at": "Timestamp the cluster was deleted (RFC 3339); present only for deleted clusters.",
+        },
+    },
+    "postgres_databases": {
+        "description": "Databases inside each Fly.io Managed Postgres cluster, one row per database.",
+        "docs_url": "https://fly.io/docs/mpg/",
+        "columns": {
+            "name": "Database name, unique within its cluster.",
+            "postgres_cluster_id": "ID of the Managed Postgres cluster the database belongs to.",
+        },
+    },
 }

@@ -6,6 +6,7 @@ function parseApiDate(date: string): Date {
 }
 
 function formatApiDate(date: string): string {
+    // oxlint-disable-next-line react-doctor/js-hoist-intl
     return new Intl.DateTimeFormat(undefined, {
         month: 'short',
         day: 'numeric',

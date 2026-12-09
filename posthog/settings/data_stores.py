@@ -403,10 +403,18 @@ CLICKHOUSE_LOGS_CLUSTER: str = os.getenv("CLICKHOUSE_LOGS_CLUSTER", "posthog_sin
 # table and the Distributed front that writes into it. Cloud names it the same from both sides, so it
 # defaults to CLICKHOUSE_LOGS_CLUSTER; the local multinode stack does not, and sets this explicitly.
 CLICKHOUSE_LOGS_WRITE_CLUSTER: str = os.getenv("CLICKHOUSE_LOGS_WRITE_CLUSTER", CLICKHOUSE_LOGS_CLUSTER)
+
+
+def password_file_from_env(name: str, inherited: str) -> str:
+    # A token file wins over a password, so a connection that sets its own password inherits no file.
+    return os.getenv(name, "" if name.removesuffix("_FILE") in os.environ else inherited)
+
+
 CLICKHOUSE_LOGS_CLUSTER_HOST: str = os.getenv("CLICKHOUSE_LOGS_CLUSTER_HOST", "localhost")
 CLICKHOUSE_LOGS_CLUSTER_PORT: str = os.getenv("CLICKHOUSE_LOGS_CLUSTER_PORT", "9000")
 CLICKHOUSE_LOGS_CLUSTER_USER: str = os.getenv("CLICKHOUSE_LOGS_CLUSTER_USER", "default")
 CLICKHOUSE_LOGS_CLUSTER_PASSWORD: str = os.getenv("CLICKHOUSE_LOGS_CLUSTER_PASSWORD", "")
+CLICKHOUSE_LOGS_CLUSTER_PASSWORD_FILE: str = os.getenv("CLICKHOUSE_LOGS_CLUSTER_PASSWORD_FILE", "")
 CLICKHOUSE_LOGS_CLUSTER_DATABASE: str = (
     CLICKHOUSE_TEST_DB if TEST else os.getenv("CLICKHOUSE_LOGS_DATABASE", CLICKHOUSE_DATABASE)
 )
@@ -420,6 +428,9 @@ CLICKHOUSE_METRICS_CLUSTER_PORT: str = os.getenv("CLICKHOUSE_METRICS_CLUSTER_POR
 CLICKHOUSE_METRICS_CLUSTER_USER: str = os.getenv("CLICKHOUSE_METRICS_CLUSTER_USER", CLICKHOUSE_LOGS_CLUSTER_USER)
 CLICKHOUSE_METRICS_CLUSTER_PASSWORD: str = os.getenv(
     "CLICKHOUSE_METRICS_CLUSTER_PASSWORD", CLICKHOUSE_LOGS_CLUSTER_PASSWORD
+)
+CLICKHOUSE_METRICS_CLUSTER_PASSWORD_FILE: str = password_file_from_env(
+    "CLICKHOUSE_METRICS_CLUSTER_PASSWORD_FILE", CLICKHOUSE_LOGS_CLUSTER_PASSWORD_FILE
 )
 CLICKHOUSE_METRICS_CLUSTER_DATABASE: str = (
     CLICKHOUSE_TEST_DB if TEST else os.getenv("CLICKHOUSE_METRICS_DATABASE", CLICKHOUSE_LOGS_CLUSTER_DATABASE)
@@ -437,12 +448,19 @@ CLICKHOUSE_LOGS_ENABLE_STORAGE_POLICY: bool = get_from_env(
 SNUFFLE_APM_URL: str = os.getenv("SNUFFLE_APM_URL", "")
 SNUFFLE_APM_USER: str = os.getenv("SNUFFLE_APM_USER", CLICKHOUSE_LOGS_CLUSTER_USER)
 SNUFFLE_APM_PASSWORD: str = os.getenv("SNUFFLE_APM_PASSWORD", CLICKHOUSE_LOGS_CLUSTER_PASSWORD)
+SNUFFLE_APM_PASSWORD_FILE: str = password_file_from_env(
+    "SNUFFLE_APM_PASSWORD_FILE", CLICKHOUSE_LOGS_CLUSTER_PASSWORD_FILE
+)
 SNUFFLE_APM_TIMEOUT_SECONDS: int = get_from_env("SNUFFLE_APM_TIMEOUT_SECONDS", 60, type_cast=int)
 # PromQL goes to the Snuffle next to the metrics cluster. Each setting falls back to the logs Snuffle's, which
 # reads the same metrics4 tables, so PromQL stays there until a deployment sets SNUFFLE_METRICS_URL.
 SNUFFLE_METRICS_URL: str = os.getenv("SNUFFLE_METRICS_URL", SNUFFLE_APM_URL)
 SNUFFLE_METRICS_USER: str = os.getenv("SNUFFLE_METRICS_USER", SNUFFLE_APM_USER)
 SNUFFLE_METRICS_PASSWORD: str = os.getenv("SNUFFLE_METRICS_PASSWORD", SNUFFLE_APM_PASSWORD)
+SNUFFLE_METRICS_PASSWORD_FILE: str = password_file_from_env("SNUFFLE_METRICS_PASSWORD_FILE", SNUFFLE_APM_PASSWORD_FILE)
+# The Prometheus API's upstream timeout. It stays below Grafana's default 30s data source timeout, so a slow query
+# returns the proxy's 504 instead of being aborted by the client.
+SNUFFLE_METRICS_TIMEOUT_SECONDS: int = get_from_env("SNUFFLE_METRICS_TIMEOUT_SECONDS", 25, type_cast=int)
 
 CLICKHOUSE_KAFKA_NAMED_COLLECTION: str = os.getenv("CLICKHOUSE_KAFKA_NAMED_COLLECTION", "msk_cluster")
 CLICKHOUSE_KAFKA_WARPSTREAM_INGESTION_NAMED_COLLECTION: str = os.getenv(
@@ -787,6 +805,21 @@ LLM_PROMPTS_CACHE_MISS_TTL = int(os.getenv("LLM_PROMPTS_CACHE_MISS_TTL", str(60 
 # staleness when a cache fill races an invalidation (signals stay the fast path).
 LLM_PROMPTS_LABEL_CACHE_TTL = int(os.getenv("LLM_PROMPTS_LABEL_CACHE_TTL", str(60)))  # 1 minute
 
+# Newest first: the first key signs, all keys verify. An empty list preserves the old format.
+CACHE_SIGNING_KEYS: list[str] = get_list(os.getenv("CACHE_SIGNING_KEYS", ""))
+# Enable after every Django deployment has the key and legacy object reads have subsided.
+CACHE_REQUIRE_SIGNED_OBJECTS: bool = get_from_env("CACHE_REQUIRE_SIGNED_OBJECTS", False, type_cast=str_to_bool)
+if CACHE_REQUIRE_SIGNED_OBJECTS and not CACHE_SIGNING_KEYS:
+    raise ImproperlyConfigured("CACHE_REQUIRE_SIGNED_OBJECTS needs at least one key in CACHE_SIGNING_KEYS.")
+CACHE_SIGNING_KEY_MIN_LENGTH = 32
+if any(len(key) < CACHE_SIGNING_KEY_MIN_LENGTH for key in CACHE_SIGNING_KEYS):
+    raise ImproperlyConfigured(
+        f"Every key in CACHE_SIGNING_KEYS needs at least {CACHE_SIGNING_KEY_MIN_LENGTH} characters."
+    )
+
+SIGNED_PICKLE_SERIALIZER = "posthog.caching.signed_pickle_serializer.SignedPickleSerializer"
+CACHE_CLIENT_CLASS = "posthog.caching.refused_value_client.RefusedValueAsMissClient"
+
 CACHES: dict[str, dict[str, Any]] = {
     "default": {
         # IMPORTANT: If any of these settings change, make sure the
@@ -797,8 +830,9 @@ CACHES: dict[str, dict[str, Any]] = {
         # and the rest are replicas
         "LOCATION": REDIS_URL if not REDIS_READER_URL else [REDIS_URL, REDIS_READER_URL],
         "OPTIONS": {
-            "CLIENT_CLASS": "django_redis.client.DefaultClient",
+            "CLIENT_CLASS": CACHE_CLIENT_CLASS,
             "COMPRESSOR": "posthog.caching.zstd_compressor.ZstdCompressor",
+            "SERIALIZER": SIGNED_PICKLE_SERIALIZER,
         },
         "KEY_PREFIX": "posthog",
     }
@@ -1017,8 +1051,9 @@ if FLAGS_REDIS_URL:
         "BACKEND": "django_redis.cache.RedisCache",
         "LOCATION": FLAGS_REDIS_URL,
         "OPTIONS": {
-            "CLIENT_CLASS": "django_redis.client.DefaultClient",
+            "CLIENT_CLASS": CACHE_CLIENT_CLASS,
             "COMPRESSOR": "posthog.caching.zstd_compressor.ZstdCompressor",
+            "SERIALIZER": SIGNED_PICKLE_SERIALIZER,
         },
         "KEY_PREFIX": "posthog",
     }
@@ -1031,8 +1066,9 @@ if AI_GATEWAY_REDIS_URL:
         "BACKEND": "django_redis.cache.RedisCache",
         "LOCATION": AI_GATEWAY_REDIS_URL,
         "OPTIONS": {
-            "CLIENT_CLASS": "django_redis.client.DefaultClient",
+            "CLIENT_CLASS": CACHE_CLIENT_CLASS,
             "COMPRESSOR": "posthog.caching.zstd_compressor.ZstdCompressor",
+            "SERIALIZER": SIGNED_PICKLE_SERIALIZER,
         },
         "KEY_PREFIX": "posthog",
     }
@@ -1044,8 +1080,9 @@ if TASKS_REDIS_URL:
         "BACKEND": "django_redis.cache.RedisCache",
         "LOCATION": TASKS_REDIS_URL,
         "OPTIONS": {
-            "CLIENT_CLASS": "django_redis.client.DefaultClient",
+            "CLIENT_CLASS": CACHE_CLIENT_CLASS,
             "COMPRESSOR": "posthog.caching.zstd_compressor.ZstdCompressor",
+            "SERIALIZER": SIGNED_PICKLE_SERIALIZER,
         },
         "KEY_PREFIX": "posthog",
     }
@@ -1058,9 +1095,10 @@ if QUERY_CACHE_REDIS_CLUSTER_URL:
         "BACKEND": "django_redis.cache.RedisCache",
         "LOCATION": QUERY_CACHE_REDIS_CLUSTER_URL,
         "OPTIONS": {
-            "CLIENT_CLASS": "django_redis.client.DefaultClient",
+            "CLIENT_CLASS": CACHE_CLIENT_CLASS,
             "CONNECTION_FACTORY": "posthog.caching.redis_cluster_connection_factory.RedisClusterConnectionFactory",
             "COMPRESSOR": "posthog.caching.zstd_compressor.ZstdCompressor",
+            "SERIALIZER": SIGNED_PICKLE_SERIALIZER,
         },
         "KEY_PREFIX": "posthog",
     }

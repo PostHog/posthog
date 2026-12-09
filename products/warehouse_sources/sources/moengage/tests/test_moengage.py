@@ -168,6 +168,7 @@ class TestMoEngageSearchPaginator:
         request = Request(method="POST", url="https://api-01.moengage.com/v5/campaigns/search", json={})
         paginator.init_request(request)
 
+        assert request.json is not None
         assert request.json["page"] == 5
 
 
@@ -346,6 +347,35 @@ class TestMoEngageSourceCatalogs:
 
         assert result.raised is None
         assert result.requests[0].headers.get("moe-project-code") == expected_header
+
+    @pytest.mark.parametrize(
+        ("pages", "expected_ids"),
+        [
+            ([["a1"], [], ["e1"]], ["a1", "e1"]),
+            # A list archived between the ACTIVE and ARCHIVED calls comes back in both responses.
+            ([["a1", "a2"], ["a2", "r1"], ["a1"]], ["a1", "a2", "r1"]),
+            ([[], [], []], []),
+        ],
+    )
+    def test_coupon_lists_read_every_status_and_keep_each_list_once(
+        self, pages: list[list[str]], expected_ids: list[str]
+    ) -> None:
+        result = _driver().run(
+            "coupon_lists",
+            [
+                ScriptedResponse(json={"data": [{"_id": list_id, "name": f"list-{list_id}"} for list_id in ids]})
+                for ids in pages
+            ],
+        )
+
+        assert result.raised is None
+        assert [(request.method, request.path, request.param("status")) for request in result.requests] == [
+            ("GET", "/v1/coupon-list", "ACTIVE"),
+            ("GET", "/v1/coupon-list", "ARCHIVED"),
+            ("GET", "/v1/coupon-list", "EXPIRED"),
+        ]
+        assert result.requests[0].headers["moe-appkey"] == "ws-1"
+        assert [row["_id"] for row in result.rows] == expected_ids
 
 
 class TestMoEngageSourceDailyReport:

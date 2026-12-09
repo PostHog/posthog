@@ -153,6 +153,50 @@ class TestConversationFanOut:
         assert result.response is not None and result.response.sort_mode is None
         assert result.final_state == MissiveResumeConfig(finished=True)
 
+    @parameterized.expand(
+        [
+            # The docs page drafts on `delivered_at`, which a draft can leave empty: a full page then has no `until`.
+            ("full_page_without_delivered_at", [None] * 10, [None], 10),
+            ("full_page_with_delivered_at", list(range(60, 50, -1)), [None, "51"], 11),
+        ]
+    )
+    def test_drafts_read_only_conversations_that_can_hold_drafts(
+        self, _name: str, stamps: list[int | None], expected_until: list[str | None], expected_rows: int
+    ) -> None:
+        first_page = [{"id": f"d{i}", "delivered_at": stamp, "created_at": 40} for i, stamp in enumerate(stamps)]
+        result = _run(
+            "drafts",
+            route(
+                {
+                    "/conversations/with_drafts/drafts": [
+                        ScriptedResponse(json={"drafts": first_page}),
+                        ScriptedResponse(json={"drafts": [{"id": "old", "delivered_at": 30, "created_at": 30}]}),
+                    ],
+                    "/conversations/guest/drafts": [ScriptedResponse(json={"drafts": []})],
+                    "/conversations": [
+                        ScriptedResponse(
+                            json={
+                                "conversations": [
+                                    {"id": "with_drafts", "last_activity_at": 300, "drafts_count": 2},
+                                    {"id": "no_drafts", "last_activity_at": 200, "drafts_count": 0},
+                                    # A guest conversation comes back with only `id` and `last_activity_at`.
+                                    {"id": "guest", "last_activity_at": 100},
+                                ]
+                            }
+                        )
+                    ],
+                }
+            ),
+        )
+
+        assert result.raised is None
+        drafts_paths = ["/v1/conversations/with_drafts/drafts"] * len(expected_until)
+        assert result.paths == ["/v1/conversations", *drafts_paths, "/v1/conversations/guest/drafts"]
+        assert result.params("until")[1 : 1 + len(expected_until)] == expected_until
+        assert len(result.rows) == expected_rows
+        assert {row["conversation_id"] for row in result.rows} == {"with_drafts"}
+        assert result.final_state == MissiveResumeConfig(finished=True)
+
     def test_incremental_skips_quiet_conversations_and_stops_each_walk_at_the_watermark(self) -> None:
         result = _run(
             "comments",

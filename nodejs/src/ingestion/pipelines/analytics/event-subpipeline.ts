@@ -34,7 +34,7 @@ import { isDropResult } from '~/ingestion/framework/results'
 import { PluginEvent } from '~/plugin-scaffold'
 import { EventHeaders, Team } from '~/types'
 
-import { AsyncOutput, EVENTS_OUTPUT, EventOutput, FlagEvaluationsOutput, RealtimeOnlyEventsOutput } from './outputs'
+import { EVENTS_OUTPUT, EventOutput, FlagEvaluationsOutput, RealtimeOnlyEventsOutput } from './outputs'
 
 // Mirrors the merge condition in PersonMergeService.handleIdentifyOrAlias: an event asks for a person
 // merge when it's $create_alias/$merge_dangerously with an `alias`, or $identify with $anon_distinct_id.
@@ -73,7 +73,7 @@ export interface EventSubpipelineConfig {
 export function createEventSubpipeline<TInput extends EventSubpipelineInput & WithMergeFoldDecision, TContext>(
     builder: StartPipelineBuilder<TInput, TContext>,
     config: EventSubpipelineConfig
-): PipelineBuilder<TInput, EmitEventStepOutput, TContext, AsyncOutput> {
+): PipelineBuilder<TInput, EmitEventStepOutput, TContext> {
     const { options, outputs, teamManager, groupTypeManager, hogTransformer, topHog, flagEvaluationsService } = config
 
     let pipeline = builder

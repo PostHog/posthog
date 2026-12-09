@@ -1,3 +1,6 @@
+import copy
+import json
+import math
 from typing import Any
 
 from django.db import transaction
@@ -15,7 +18,7 @@ from products.approvals.backend.models import ChangeRequest, ChangeRequestState
 from products.approvals.backend.presentation.mixins import ApprovalHandlingMixin
 from products.approvals.backend.scheduled_changes import gate_scheduled_change
 from products.approvals.backend.serializers import ChangeRequestSummarySerializer
-from products.feature_flags.backend.api.feature_flag import CanEditFeatureFlag
+from products.feature_flags.backend.api.feature_flag import CanEditFeatureFlag, reject_unreadable_scheduled_change
 from products.feature_flags.backend.facade.config import detect_config_format
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.models.scheduled_change import ScheduledChange
@@ -42,6 +45,25 @@ def _gate_scheduled_change_at_creation(
         return None
 
     return gate_scheduled_change(flag, payload, user)
+
+
+def _float_property_keys_as_strings(payload: dict) -> dict:
+    """Return ``payload`` with each float property key replaced by the string that the access check reads.
+
+    Postgres can store a float under another spelling, such as 1e20 as 100000000000000000000.
+    The schedule would then fire under a property name that the access check never saw.
+    A flag write stores the same string.
+    """
+    value = payload.get("value")
+    if not isinstance(value, dict) or not isinstance(value.get("groups"), list):
+        return payload
+    payload = copy.deepcopy(payload)
+    for group in payload["value"]["groups"]:
+        properties = group.get("properties") if isinstance(group, dict) else None
+        for prop in properties if isinstance(properties, list) else []:
+            if isinstance(prop, dict) and isinstance(prop.get("key"), float) and math.isfinite(prop["key"]):
+                prop["key"] = str(prop["key"])
+    return payload
 
 
 class ScheduledChangeSerializer(serializers.ModelSerializer):
@@ -239,6 +261,8 @@ class ScheduledChangeSerializer(serializers.ModelSerializer):
         if end_date and scheduled_at and end_date <= scheduled_at:
             raise serializers.ValidationError({"end_date": "End date must be after the scheduled start date."})
 
+        if isinstance(data.get("payload"), dict):
+            data["payload"] = _float_property_keys_as_strings(data["payload"])
         return data
 
     # Fields that determine *when* a scheduled change fires. Re-gating (see update()) only covers
@@ -301,6 +325,7 @@ class ScheduledChangeSerializer(serializers.ModelSerializer):
         if feature_flag is not None:
             validated_data["record_id"] = str(feature_flag.id)
             self._reject_unsupported_target(feature_flag, validated_data.get("payload", {}))
+            reject_unreadable_scheduled_change(feature_flag, validated_data.get("payload", {}), request.user)
 
         # Capture the project's timezone at creation time so cron recurrence resolves
         # wall-clock fields in that timezone, independent of later team.timezone changes.
@@ -340,6 +365,10 @@ class ScheduledChangeSerializer(serializers.ModelSerializer):
         # policy-gated change, which the applier would dispatch with change_request=None (ungated).
         if feature_flag is None or "payload" not in validated_data:
             return super().update(instance, validated_data)
+
+        # Dict equality treats 2 and 2.0 as equal. They name different properties, "2" and "2.0".
+        if json.dumps(validated_data["payload"], sort_keys=True) != json.dumps(instance.payload, sort_keys=True):
+            reject_unreadable_scheduled_change(feature_flag, validated_data["payload"], self.context["request"].user)
 
         # Re-gate (which can mint a fresh CR) and bind it in one transaction, mirroring create(): if
         # the row update fails after the new CR is created, the CR — and the old-CR expiry — roll

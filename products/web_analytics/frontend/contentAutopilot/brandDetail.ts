@@ -45,14 +45,14 @@ const KPIS: {
     {
         key: 'citation_rate',
         label: 'Citation rate',
-        description: 'Share of answers that link to a page on the brand’s site.',
+        description: "Share of answers that link to a page on the brand's site.",
         emptyMessage: 'No answers',
     },
     {
         key: 'average_position',
         label: 'Citation position',
         description:
-            'Where the brand’s link sits among the sources of the answers that cite it, on average. #1 is first. Lower is better.',
+            "Where the brand's link sits among the sources of the answers that cite it, on average. #1 is first. Lower is better.",
         emptyMessage: 'Not cited',
     },
     {

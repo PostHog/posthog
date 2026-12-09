@@ -63,7 +63,7 @@ import {
     SignalScoutRunStatus,
     SignalScoutRunSummary,
 } from './types'
-import { mergeReportRows, selectedFlatListSections } from './utils/flatReportList'
+import { mountedInboxListRows } from './utils/inboxListRows'
 import { inboxBackPath, inboxRedirectHashParams, inboxTabRedirectPath } from './utils/inboxReportUrls'
 import { keepFieldsWrittenDuringFetch } from './utils/reportFreshness'
 import { isReportMetricsEnabled, mergeReportMetricSnapshots, reportNeedsMetricRefresh } from './utils/reportMetrics'
@@ -279,7 +279,7 @@ function findLoadedReport(id: string): SignalReport | null {
 
 /**
  * Position (1-based) and size of the report's list, for `Inbox report opened` and `Inbox report
- * scrolled`. The rank is rebuilt with the same selection, dedupe, and ordering the flat Reports list
+ * scrolled`. The rank is rebuilt with the same selection, dedupe, grouping, and ordering the flat Reports list
  * rendered with, so these outcome events join to the impressions recorded at the same rank. Null
  * when the report isn't in a rendered list (e.g. a cold deep-link).
  */
@@ -299,31 +299,10 @@ function findReportRank(id: string): {
         personalTier: null,
         personalReasonShown: false,
     }
-    const filterValues = inboxFiltersLogic.findMounted()?.values
-    if (!filterValues) {
+    const rows = mountedInboxListRows()?.rows
+    if (!rows) {
         return notFound
     }
-    const isStaff = userLogic.findMounted()?.values.user?.is_staff ?? false
-    const reportsBySection = Object.fromEntries(
-        INBOX_REPORT_SECTION_KEYS.map((sectionKey) => [
-            sectionKey,
-            reportListLogic.findMounted({
-                sectionKey,
-                listParams: INBOX_REPORT_SECTION_LIST_PARAMS[sectionKey],
-            })?.values.reports ?? [],
-        ])
-    ) as Record<InboxReportSectionKey, SignalReport[]>
-    const rows = mergeReportRows(
-        reportsBySection,
-        selectedFlatListSections(filterValues.visibleStateFilter, isStaff),
-        filterValues.activeSortField,
-        filterValues.activeSortDirection,
-        {
-            collapsePlans:
-                !!featureFlagLogic.findMounted()?.values.featureFlags[FEATURE_FLAGS.INBOX_CARDS_LINK_RELATED_REPORTS],
-            selectedReportIds: inboxBulkActionsLogic.findMounted()?.values.selectedReportIds,
-        }
-    )
     const idx = rows.findIndex((row) => row.report.id === id)
     if (idx >= 0) {
         const sectionKey = rows[idx].sectionKey

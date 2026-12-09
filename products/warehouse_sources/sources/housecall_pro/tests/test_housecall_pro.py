@@ -61,12 +61,13 @@ class TestValidateCredentials:
 
 
 class TestGetRows:
-    def test_paginates_by_page_number(self) -> None:
+    @parameterized.expand([("customers", "customers"), ("lead_sources", "lead_sources")])
+    def test_paginates_by_page_number(self, endpoint: str, response_key: str) -> None:
         result = _driver().run(
-            "customers",
+            endpoint,
             [
-                _page("customers", [{"id": "1"}, {"id": "2"}], total_pages=2),
-                _page("customers", [{"id": "3"}], total_pages=2),
+                _page(response_key, [{"id": "1"}, {"id": "2"}], total_pages=2),
+                _page(response_key, [{"id": "3"}], total_pages=2),
             ],
         )
 
@@ -88,7 +89,13 @@ class TestGetRows:
         assert result.raised is None
         assert result.requests[0].param("created_at_min") is None
 
-    @parameterized.expand([("job_appointments", "appointments"), ("job_line_items", "data")])
+    @parameterized.expand(
+        [
+            ("job_appointments", "appointments"),
+            ("job_line_items", "data"),
+            ("job_input_materials", "job_input_materials"),
+        ]
+    )
     def test_job_children_walk_every_jobs_page_and_carry_the_job_id(self, endpoint: str, response_key: str) -> None:
         child_path = HOUSECALL_PRO_ENDPOINTS[endpoint].path
         result = _driver().run(

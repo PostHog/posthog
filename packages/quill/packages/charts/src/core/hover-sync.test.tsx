@@ -1,9 +1,11 @@
 import { render } from '@testing-library/react'
 
 import { LineChart } from '../charts/LineChart/LineChart'
+import { TimeSeriesBarChart } from '../charts/TimeSeriesBarChart/TimeSeriesBarChart'
 import { TimeSeriesLineChart } from '../charts/TimeSeriesLineChart/TimeSeriesLineChart'
-import { getChart, renderChart } from '../testing'
+import { createDefaultTooltipAccessor, getChart, renderChart } from '../testing'
 import { buildSyncedIndexFinder, ChartHoverSync, useHoverSync } from './hover-sync'
+import type { Series } from './types'
 
 function Probe({ id, labels, hovered }: { id: string; labels: string[]; hovered: string | null }): JSX.Element {
     return <span data-attr={id}>{useHoverSync(labels, hovered)}</span>
@@ -66,24 +68,60 @@ describe('hover-sync', () => {
         expect(container.querySelector('[data-attr="b"]')?.textContent).toBe('2')
     })
 
-    it('draws the crosshair on the time-series charts in the provider, and not on an opted-out chart', async () => {
-        const series = [{ key: 'a', label: 'A', data: [1, 2, 3] }]
+    it('draws the crosshair on the time-series charts in the provider, with a tooltip only where showWhenSynced is set', async () => {
+        const seriesFor = (label: string): Series[] => [{ key: label, label, data: [1, 2, 3] }]
         const { container } = renderChart(
             <ChartHoverSync>
-                {['source', 'synced'].map((id) => (
-                    <div key={id} data-chart={id}>
-                        <TimeSeriesLineChart series={series} labels={DAYS} />
-                    </div>
-                ))}
+                <div data-chart="source">
+                    <TimeSeriesLineChart series={seriesFor('Source')} labels={DAYS} />
+                </div>
+                <div data-chart="shown">
+                    <TimeSeriesLineChart
+                        series={seriesFor('Shown')}
+                        labels={DAYS}
+                        config={{ tooltip: { showWhenSynced: true } }}
+                    />
+                </div>
+                <div data-chart="hidden">
+                    <TimeSeriesLineChart series={seriesFor('Hidden')} labels={DAYS} />
+                </div>
                 <div data-chart="base">
-                    <LineChart series={series} labels={DAYS} />
+                    <LineChart series={seriesFor('Base')} labels={DAYS} />
                 </div>
             </ChartHoverSync>
         )
         const chart = (id: string): ReturnType<typeof getChart> =>
             getChart(container.querySelector<HTMLElement>(`[data-chart="${id}"]`)!)
         await chart('source').hoverTooltip(1)
-        expect([chart('source'), chart('synced'), chart('base')].map((c) => c.syncedIndex())).toEqual([null, 1, null])
+        expect(['source', 'shown', 'hidden', 'base'].map((id) => chart(id).syncedIndex())).toEqual([null, 1, 1, null])
+        const tooltips = Array.from(document.querySelectorAll<HTMLElement>('[data-hog-charts-tooltip]')).map(
+            createDefaultTooltipAccessor
+        )
+        expect(tooltips.flatMap((tooltip) => tooltip.rows()).sort()).toEqual(['Shown', 'Source'])
+        expect(new Set(tooltips.map((tooltip) => tooltip.label())).size).toBe(1)
+    })
+
+    it("reads out a synced grouped bar chart's whole column", async () => {
+        const { container } = renderChart(
+            <ChartHoverSync>
+                <div data-chart="source">
+                    <TimeSeriesLineChart series={[{ key: 's', label: 'Source', data: [1, 2, 3] }]} labels={DAYS} />
+                </div>
+                <TimeSeriesBarChart
+                    series={[
+                        { key: 'a', label: 'Low', data: [1, 1, 1] },
+                        { key: 'b', label: 'High', data: [1, 1, 1] },
+                    ]}
+                    labels={DAYS}
+                    config={{ barLayout: 'grouped', tooltip: { showWhenSynced: true } }}
+                />
+            </ChartHoverSync>
+        )
+        await getChart(container.querySelector<HTMLElement>('[data-chart="source"]')!).hoverTooltip(1)
+        const rows = Array.from(document.querySelectorAll<HTMLElement>('[data-hog-charts-tooltip]'))
+            .map(createDefaultTooltipAccessor)
+            .flatMap((tooltip) => tooltip.rows())
+        expect(rows.sort()).toEqual(['High', 'Low', 'Source'])
     })
 
     it('leaves a chart with sync turned off out of the provider', () => {
@@ -97,6 +135,16 @@ describe('hover-sync', () => {
             </ChartHoverSync>
         )
         expect(container.querySelector('[data-attr="off"]')?.textContent).toBe('-1')
+    })
+
+    it('stops syncing when the provider is disabled', () => {
+        const { container } = render(
+            <ChartHoverSync enabled={false}>
+                <Probe id="a" labels={DAYS} hovered="2026-01-02" />
+                <Probe id="b" labels={DAYS} hovered={null} />
+            </ChartHoverSync>
+        )
+        expect(container.querySelector('[data-attr="b"]')?.textContent).toBe('-1')
     })
 
     it('does nothing outside a provider', () => {

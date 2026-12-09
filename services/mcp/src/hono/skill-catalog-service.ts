@@ -27,6 +27,7 @@ export interface SkillCatalogServiceOptions extends SkillArchiveCacheOptions {
     warmupTimeoutMs?: number
     warmupRetryMs?: number
     omnibusSkills?: OmnibusSkillsCache
+    isListed?: (name: string) => boolean
 }
 
 type LoadPhase = 'warmup' | 'poll'
@@ -36,6 +37,8 @@ class SkillArchiveIntegrityError extends Error {}
 /**
  * Holds the parsed product skill catalog for this pod.
  *
+ * The catalog keeps only the served skills of the release. The rest are written for
+ * PostHog's own jobs, and no caller of `learn` may load them.
  * Requests only ever read `getCatalog()` from memory. Startup blocks on the first
  * load, then `start()` runs a background poller that adopts a newer shared
  * archive and refreshes the shared copy when it is stale. A failed refresh or a
@@ -49,9 +52,11 @@ export class SkillCatalogService {
     private readonly pollJitterMs: number
     private readonly warmupTimeoutMs: number
     private readonly warmupRetryMs: number
+    private readonly isListed: ((name: string) => boolean) | undefined
 
     private catalog: SkillCatalog | undefined
     private servedSkills: ServedSkills = PRODUCT_SERVED_SKILLS
+    private releaseSkillNames: ReadonlySet<string> = new Set()
     private archiveBytes: Uint8Array | undefined
     private archiveSha: string | undefined
     private omnibusBytes: Uint8Array | undefined
@@ -68,10 +73,12 @@ export class SkillCatalogService {
             warmupTimeoutMs,
             warmupRetryMs,
             omnibusSkills,
+            isListed,
             ...cacheOptions
         } = opts
         this.expectedArchiveSha = expectedArchiveSha
         this.omnibusSkills = omnibusSkills
+        this.isListed = isListed
         const validateArchive =
             cacheOptions.validateArchive ?? ((bytes: Uint8Array) => void SkillCatalog.fromZip(bytes))
         this.archiveCache = new SkillArchiveCache(redis, {
@@ -97,6 +104,10 @@ export class SkillCatalogService {
     /** The product list plus the context-mill skills whose headers say they are served. */
     getServedSkills(): ServedSkills {
         return this.servedSkills
+    }
+
+    isInRelease(name: string): boolean {
+        return this.releaseSkillNames.has(name)
     }
 
     /**
@@ -230,15 +241,18 @@ export class SkillCatalogService {
 
     private installCatalog(bytes: Uint8Array, phase: LoadPhase): void {
         const start = Date.now()
-        const { catalog, servedSkills } = this.buildCatalog(bytes)
+        const { catalog: release, servedSkills } = this.buildCatalog(bytes)
+        const isListed = this.isListed ?? ((name: string) => servedSkills.has(name))
+        const catalog = release.filter(isListed)
         this.servedSkills = servedSkills
+        this.releaseSkillNames = new Set(release.listNames())
         this.catalog = catalog
         this.loadedAt = Date.now()
         skillCatalogLoadDurationSeconds.observe({ phase }, (this.loadedAt - start) / 1000)
         skillCatalogSkills.set(catalog.size)
         skillCatalogAgeSeconds.set(0)
         console.info(
-            `[SkillCatalogService] installed ${catalog.size} skills (${phase}, sha ${this.archiveSha?.slice(0, 12)})`
+            `[SkillCatalogService] installed ${catalog.size} of ${release.size} skills (${phase}, sha ${this.archiveSha?.slice(0, 12)})`
         )
     }
 

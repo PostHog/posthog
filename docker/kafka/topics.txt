@@ -53,7 +53,6 @@ error_tracking_ingestion_notifications
 events_dead_letter_queue
 events_plugin_ingestion
 events_plugin_ingestion_ai
-events_plugin_ingestion_async
 events_plugin_ingestion_dlq
 events_plugin_ingestion_historical
 events_plugin_ingestion_overflow

@@ -54,6 +54,7 @@ export function EmptyState({
     const hidden = authorizedURLs.length > 0 || isAddUrlFormVisible
     const showsSuggestions = suggestionURLs.length > 0 && displaySuggestions
 
+    // oxlint-disable-next-line react-doctor/rerender-memo-before-early-return
     const children = useMemo(() => {
         if (hidden) {
             return null
