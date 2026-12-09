@@ -1108,8 +1108,10 @@ export function FeatureFlagForm({ id }: FeatureFlagLogicProps): JSX.Element {
                                                 <LemonField name="true" className="grow min-w-0">
                                                     <JSONEditorInput
                                                         readOnly={
-                                                            featureFlag.has_encrypted_payloads &&
-                                                            Boolean(featureFlag.filters?.payloads?.['true'])
+                                                            hasEncryptedPayloadBeenSaved &&
+                                                            featureFlag.filters?.payloads?.['true'] ===
+                                                                (originalFeatureFlag as FeatureFlagWithV1Config | null)
+                                                                    ?.filters?.payloads?.['true']
                                                         }
                                                         placeholder='Examples: "A string", 2500, {"key": "value"}'
                                                     />

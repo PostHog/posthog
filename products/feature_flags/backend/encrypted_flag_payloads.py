@@ -1,3 +1,4 @@
+import json
 import base64
 from collections.abc import Iterable
 
@@ -6,6 +7,7 @@ from django.conf import settings
 from cryptography.fernet import Fernet, InvalidToken, MultiFernet
 
 from posthog.auth import PersonalAPIKeyAuthentication
+from posthog.exceptions_capture import capture_exception
 
 # Must remain a JSON-parseable string (note the embedded quotes): merged-state filters
 # validation substitutes this sentinel for stored ciphertext before structural validation,
@@ -108,6 +110,20 @@ def get_decrypted_flag_payloads_protected(request, encrypted_payloads: dict) -> 
     return get_decrypted_flag_payloads(encrypted_payloads, should_decrypt=is_personal_api_request)
 
 
+def get_flag_payloads_for_response(request, encrypted_payloads: dict, feature_flag_id: int | None) -> dict:
+    """Return the payloads a flag read may carry, redacting them when they cannot be decrypted.
+
+    A flag whose stored payload no key can open would otherwise fail the whole response, and on
+    a list that hides every other flag in the project. The caller still gets the flag, with the
+    sentinel in place of its payloads, and a write that echoes the sentinel keeps what is stored.
+    """
+    try:
+        return get_decrypted_flag_payloads_protected(request, encrypted_payloads)
+    except InvalidToken as e:
+        capture_exception(e, {"feature_flag_id": feature_flag_id})
+        return dict.fromkeys(encrypted_payloads or {}, REDACTED_PAYLOAD_VALUE)
+
+
 def get_decrypted_flag_payloads(encrypted_payloads: dict, should_decrypt: bool) -> dict:
     # Build the codec once and share it across every payload rather than rebuilding
     # it per entry. When redacting we never decrypt, so skip building it at all.
@@ -142,8 +158,11 @@ def encrypt_flag_payloads(validated_data: dict):
     codec = flag_payload_codec()
 
     for key, value in payloads.items():
+        # A payload stored before filters validation normalized payloads to JSON strings can still
+        # be a raw JSON value, and it reaches here when a write turns encryption on for that flag.
+        text = value if isinstance(value, str) else json.dumps(value)
         try:
-            payloads[key] = codec.encrypt(value.encode("utf-8")).decode("utf-8")
+            payloads[key] = codec.encrypt(text.encode("utf-8")).decode("utf-8")
         except Exception as e:
             raise ValueError(f"Failed to encrypt payload for key {key}") from e
 
