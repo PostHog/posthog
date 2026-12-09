@@ -154,6 +154,7 @@ export type TransactionalEmailRouterServices = Pick<
     | 'emailValidationService'
     | 'invocationResultsService'
     | 'attachmentStore'
+    | 'organizationAdmission'
 > & {
     hogflowQueue: IdempotentJobQueue
     batchResolverProducer: CyclotronV2JobProducer | null
@@ -191,7 +192,8 @@ export class TransactionalEmailRouter {
             config.SITE_URL,
             services.hogFlowFunctionsService,
             services.groupsManager,
-            services.personsManager
+            services.personsManager,
+            services.organizationAdmission
         )
         this.outputs = services.outputs
         this.emailStatusService = services.emailStatusService

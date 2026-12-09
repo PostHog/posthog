@@ -12,6 +12,7 @@ import { Message } from 'node-rdkafka'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { Pool } from 'pg'
 import pino from 'pino'
+import { register } from 'prom-client'
 import supertest from 'supertest'
 import express from 'ultimate-express'
 import { version as uuidVersion } from 'uuid'
@@ -120,6 +121,7 @@ import {
     versionedAppSourceId,
 } from './services/monitoring/hog-function-monitoring.service'
 import { BASE_REDIS_KEY, HogWatcherState } from './services/monitoring/hog-watcher.service'
+import { DeactivatedOrganizationsMode } from './services/organization-admission'
 import { template as emailTemplate } from './templates/_destinations/email/email.template'
 import { template as slackDmTeamMemberTemplate } from './templates/_destinations/posthog_workflows/posthog-slack-dm-team-member.template'
 import { compileHog } from './templates/compiler'
@@ -5285,6 +5287,55 @@ describe('CDP API', () => {
                     })
                     expect(retried.body.error).toBe(error)
                     expect(await queuedIds()).toEqual([])
+                }
+            )
+
+            it.each<
+                [
+                    DeactivatedOrganizationsMode,
+                    'a deactivated' | 'an active',
+                    { status: number; error?: string; counted: number },
+                ]
+            >([
+                ['enforce', 'a deactivated', { status: 202, counted: 1 }],
+                ['enforce', 'an active', { status: 400, error: 'email_render_limit_exceeded', counted: 0 }],
+                ['shadow', 'a deactivated', { status: 400, error: 'email_render_limit_exceeded', counted: 1 }],
+            ])(
+                'in %s mode, sizes a send with files of %s organization, rendering its email step only when enforce mode admits it',
+                async (mode, organization, expected) => {
+                    const setOrganizationActive = (isActive: boolean) =>
+                        hub.postgres.query(
+                            PostgresUse.COMMON_WRITE,
+                            'UPDATE posthog_organization SET is_active = $1 WHERE id = $2',
+                            [isActive, team.organization_id],
+                            'setOrganizationActive'
+                        )
+                    const workCount = async (): Promise<number> => {
+                        const metric = register.getSingleMetric('cdp_deactivated_organization_work_total')
+                        const values = (await metric?.get())?.values
+                        return values?.find((v) => v.labels.stage === 'hog_flow_trigger')?.value ?? 0
+                    }
+                    await setOrganizationActive(organization === 'an active')
+                    try {
+                        const app = await servedForOneTest({ CDP_DEACTIVATED_ORGANIZATIONS_MODE: mode })
+                        const admission = apisOfOneTest[apisOfOneTest.length - 1].cdpApi['organizationAdmission']
+                        await admission.refreshSnapshot()
+                        // Rendering this body runs into the render limit, so only a send whose step renders is refused.
+                        const options = await storedTemplateRendering({ html: renderThatOutlastsTheLiquidLimit }, 'x')
+                        const countBefore = await workCount()
+
+                        const res = await sendWithFiles(newKey(), [reference(invoice)], { ...options, app })
+                        await admission.settled()
+
+                        expect({
+                            status: res.status,
+                            error: res.body.error,
+                            counted: (await workCount()) - countBefore,
+                        }).toEqual(expected)
+                        expect(await queuedIds()).toEqual(res.status === 202 ? [res.body.invocation_id] : [])
+                    } finally {
+                        await setOrganizationActive(true)
+                    }
                 }
             )
 

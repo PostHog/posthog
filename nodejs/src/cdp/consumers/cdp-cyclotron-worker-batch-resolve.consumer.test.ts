@@ -1,7 +1,9 @@
 import { DateTime } from 'luxon'
+import { register } from 'prom-client'
 
 import { HogFlow } from '~/cdp/schema/hogflow'
 import { IngestionOutputs } from '~/common/outputs/ingestion-outputs'
+import { PostgresRouter } from '~/common/utils/db/postgres'
 import { parseJSON } from '~/common/utils/json-parse'
 import { Team } from '~/types'
 
@@ -19,6 +21,11 @@ import {
     HogInvocationResultRow,
     HogInvocationResultsService,
 } from '../services/monitoring/hog-invocation-results.service'
+import {
+    DEACTIVATED_RUN_CANCELED,
+    DeactivatedOrganizationsMode,
+    OrganizationAdmission,
+} from '../services/organization-admission'
 import { CyclotronJobInvocationHogFlow } from '../types'
 import {
     CdpCyclotronWorkerBatchResolve,
@@ -189,6 +196,110 @@ describe('CdpCyclotronWorkerBatchResolve', () => {
                 hogMasker: { filterByMasking },
                 hogFunctionMonitoringService: { queueAppMetrics, queueLogs: jest.fn() },
                 invocationResultsService: { invocationResultsRowsService: rowsService },
+                organizationAdmission: new OrganizationAdmission('off', {} as PostgresRouter),
+            })
+        })
+
+        describe('a resolver of a deactivated organization', () => {
+            const deactivatedWorkCount = async (): Promise<number> => {
+                const values = (await register.getSingleMetric('cdp_deactivated_organization_work_total')?.get())
+                    ?.values
+                return values?.find((v) => v.labels.stage === 'hog_flow_trigger')?.value ?? 0
+            }
+
+            // Answers the admission's snapshot query, the last of its three statements, with these team ids.
+            const admissionDeactivating = (mode: DeactivatedOrganizationsMode, teamIds: number[]) =>
+                new OrganizationAdmission(mode, {
+                    connect: () =>
+                        Promise.resolve({
+                            on: () => undefined,
+                            removeListener: () => undefined,
+                            release: () => undefined,
+                            query: () =>
+                                Promise.resolve([{ rows: [] }, { rows: [] }, { rows: teamIds.map((id) => ({ id })) }]),
+                        }),
+                } as unknown as PostgresRouter)
+
+            it.each<
+                [
+                    string,
+                    DeactivatedOrganizationsMode,
+                    'is deactivated before the page' | 'is deactivated while its audience page loads' | 'is active',
+                    { fetched: boolean; masked: boolean; canceled: boolean; counted: number },
+                ]
+            >([
+                [
+                    'cancels it',
+                    'enforce',
+                    'is deactivated before the page',
+                    { fetched: false, masked: false, canceled: true, counted: 1 },
+                ],
+                [
+                    'cancels it',
+                    'enforce',
+                    'is deactivated while its audience page loads',
+                    { fetched: true, masked: false, canceled: true, counted: 1 },
+                ],
+                ['pages it', 'enforce', 'is active', { fetched: true, masked: true, canceled: false, counted: 0 }],
+                [
+                    'pages and counts it',
+                    'shadow',
+                    'is deactivated before the page',
+                    { fetched: true, masked: true, canceled: false, counted: 1 },
+                ],
+            ])('%s in %s mode when the organization %s', async (_name, mode, when, expected) => {
+                const deactivatedTeamIds: number[] = when === 'is deactivated before the page' ? [team.id] : []
+                const admission = admissionDeactivating(mode, deactivatedTeamIds)
+                await admission.refreshSnapshot()
+                const getAudienceSnapshotPage = jest.fn(async () => {
+                    if (when === 'is deactivated while its audience page loads') {
+                        deactivatedTeamIds.push(team.id)
+                        await admission.refreshSnapshot()
+                    }
+                    return { users_affected: ['person-1'], cursor: null, has_more: false }
+                })
+                const queueLogs = jest.fn()
+                Object.assign(consumer, {
+                    deps: {
+                        teamManager: {
+                            getTeam: jest
+                                .fn()
+                                .mockResolvedValue({ ...team, organization_active: when === 'is active' }),
+                        },
+                    },
+                    hogFlowBatchPersonQueryService: { getAudienceSnapshotPage },
+                    hogFunctionMonitoringService: {
+                        queueAppMetrics,
+                        queueLogs,
+                        flush: jest.fn().mockResolvedValue(undefined),
+                    },
+                    organizationAdmission: admission,
+                })
+                const cancel = jest.fn().mockResolvedValue(undefined)
+                const countBefore = await deactivatedWorkCount()
+
+                await (consumer as any).processResolverJob({
+                    id: 'job-deactivated',
+                    teamId: team.id,
+                    functionId: hogFlow.id,
+                    parentRunId: BATCH_JOB_ID,
+                    cancelRequestedAt: null,
+                    state: serializeResolverState(state),
+                    heartbeat: jest.fn().mockResolvedValue(undefined),
+                    bulkCreateAndCheckIn,
+                    reschedule: jest.fn().mockResolvedValue(undefined),
+                    cancel,
+                })
+
+                expect({
+                    fetched: getAudienceSnapshotPage.mock.calls.length > 0,
+                    masked: filterByMasking.mock.calls.length > 0,
+                    canceled: cancel.mock.calls.length > 0,
+                    counted: (await deactivatedWorkCount()) - countBefore,
+                }).toEqual(expected)
+                expect(bulkCreateAndCheckIn.mock.calls.length > 0).toBe(!expected.canceled)
+                const messages = queueLogs.mock.calls.flatMap(([logs]) => logs.map((log: any) => log.message))
+                expect(messages.includes(DEACTIVATED_RUN_CANCELED)).toBe(expected.canceled)
             })
         })
 
@@ -500,6 +611,7 @@ describe('CdpCyclotronWorkerBatchResolve', () => {
             })
             const consumer = Object.create(CdpCyclotronWorkerBatchResolve.prototype)
             Object.assign(consumer, {
+                organizationAdmission: new OrganizationAdmission('off', {} as PostgresRouter),
                 config: { SITE_URL: 'https://us.posthog.com' },
                 deps: { teamManager: { getTeam: jest.fn().mockResolvedValue(team) } },
                 hogFlowManager: { getHogFlowCheckingPrimaryOnMiss: jest.fn().mockResolvedValue(hogFlow) },
@@ -553,6 +665,7 @@ describe('CdpCyclotronWorkerBatchResolve', () => {
         const buildConsumer = (requestAudienceSnapshot: jest.Mock, queueLogs: jest.Mock): any => {
             const consumer = Object.create(CdpCyclotronWorkerBatchResolve.prototype)
             Object.assign(consumer, {
+                organizationAdmission: new OrganizationAdmission('off', {} as PostgresRouter),
                 config: { SITE_URL: 'https://us.posthog.com' },
                 deps: { teamManager: { getTeam: jest.fn().mockResolvedValue(team) } },
                 hogFlowManager: { getHogFlowCheckingPrimaryOnMiss: jest.fn().mockResolvedValue(hogFlow) },
@@ -699,6 +812,7 @@ describe('CdpCyclotronWorkerBatchResolve', () => {
         const buildConsumer = (getAudienceSnapshotPage: jest.Mock, queueLogs: jest.Mock): any => {
             const consumer = Object.create(CdpCyclotronWorkerBatchResolve.prototype)
             Object.assign(consumer, {
+                organizationAdmission: new OrganizationAdmission('off', {} as PostgresRouter),
                 config: { SITE_URL: 'https://us.posthog.com' },
                 deps: { teamManager: { getTeam: jest.fn().mockResolvedValue(team) } },
                 hogFlowManager: { getHogFlowCheckingPrimaryOnMiss: jest.fn().mockResolvedValue(hogFlow) },

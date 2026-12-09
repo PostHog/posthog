@@ -24,6 +24,7 @@ import {
 import { hasSensitiveMessageStep } from '../services/hogflows/hogflow-sensitivity'
 import { RealtimeCohortAudienceService } from '../services/hogflows/realtime-cohort-audience.service'
 import { invocationToV2JobInit } from '../services/job-queue/job-queue-postgres-v2'
+import { AdmissionStage, DEACTIVATED_RUN_CANCELED } from '../services/organization-admission'
 import { CyclotronJobInvocationHogFlow } from '../types'
 import {
     convertAccountBatchHogFlowRequestToHogFunctionInvocationGlobals,
@@ -52,6 +53,8 @@ const audienceFailureReason = (error: unknown): string => {
 }
 
 const RETRY_BACKOFF_MS = 5_000
+const ADMISSION_STAGE: AdmissionStage = 'hog_flow_trigger'
+const BATCH_RUN_CANCELED = 'Batch run canceled. The remaining audience will not receive this workflow.'
 const HEARTBEAT_INTERVAL_MS = 10_000
 const AUDIENCE_SNAPSHOT_POLL_INTERVAL_MS = 15_000
 
@@ -379,11 +382,12 @@ export class CdpCyclotronWorkerBatchResolve extends CdpConsumerBase<PluginsServe
      * Terminate a cancel-flagged resolver job: no further pages, and no terminal status
      * PUT — Django flips the batch job's status itself as part of the cancel request, and
      * the internal status endpoint absorbs terminal states, so a racing completion still
-     * resolves consistently. The log lands on the batch run's log stream so the stop is
+     * resolves consistently. A resolver of a deactivated organization ends here too, with
+     * no status PUT. The log lands on the batch run's log stream so the stop is
      * visible next to its runs. Flushes monitoring itself because the cancel paths return
      * before processResolverJob's finally-flush.
      */
-    private async cancelResolverJob(job: CyclotronV2DequeuedJob): Promise<void> {
+    private async cancelResolverJob(job: CyclotronV2DequeuedJob, message = BATCH_RUN_CANCELED): Promise<void> {
         counterBatchHogFlowResolverJobs.labels({ outcome: 'canceled', reason: '' }).inc()
         this.hogFunctionMonitoringService.queueLogs(
             [
@@ -392,7 +396,7 @@ export class CdpCyclotronWorkerBatchResolve extends CdpConsumerBase<PluginsServe
                     log_source: 'hog_flow',
                     log_source_id: job.parentRunId ?? job.functionId ?? '',
                     instance_id: job.parentRunId ?? job.id,
-                    ...logEntry('info', 'Batch run canceled. The remaining audience will not receive this workflow.'),
+                    ...logEntry('info', message),
                 },
             ],
             'hog_flow'
@@ -415,6 +419,9 @@ export class CdpCyclotronWorkerBatchResolve extends CdpConsumerBase<PluginsServe
      * is preserved in state so the page replays cleanly.
      */
     private async processOnePage(job: CyclotronV2DequeuedJob, state: BatchResolverState): Promise<void> {
+        if (await this.canceledForDeactivatedOrganization(job, state.teamId)) {
+            return
+        }
         const [team, hogFlow] = await Promise.all([
             this.deps.teamManager.getTeam(state.teamId),
             this.hogFlowManager.getHogFlowCheckingPrimaryOnMiss(state.hogFlowId),
@@ -430,6 +437,7 @@ export class CdpCyclotronWorkerBatchResolve extends CdpConsumerBase<PluginsServe
             await this.transitionToFailedTerminal(job, state, 'missing_entity', 'Workflow or team was deleted mid-run')
             return
         }
+        this.organizationAdmission.countTeam(team, ADMISSION_STAGE)
 
         if (state.pagesProcessed === 0 && (await this.isHogFlowQuotaLimited(hogFlow))) {
             await this.transitionToFailedTerminal(
@@ -542,6 +550,12 @@ export class CdpCyclotronWorkerBatchResolve extends CdpConsumerBase<PluginsServe
                 scheduledAt: new Date(Date.now() + RETRY_BACKOFF_MS),
                 state: serializeResolverState(retryState),
             })
+            return
+        }
+
+        // An organization can be deactivated while the audience page loads, so it is checked again before
+        // masking runs the workflow's trigger_masking bytecode.
+        if (await this.canceledForDeactivatedOrganization(job, team.id)) {
             return
         }
 
@@ -684,6 +698,14 @@ export class CdpCyclotronWorkerBatchResolve extends CdpConsumerBase<PluginsServe
             '📝',
             `${this.name} - processed page for batch ${state.batchJobId}: ${children.length} ${isAccountAudience ? 'accounts' : 'persons'} enqueued, ${masked.length} masked (${newState.totalEnqueued} total resolved, ${newState.pagesProcessed} pages)`
         )
+    }
+
+    private async canceledForDeactivatedOrganization(job: CyclotronV2DequeuedJob, teamId: number): Promise<boolean> {
+        if (!this.organizationAdmission.cancels(teamId, ADMISSION_STAGE)) {
+            return false
+        }
+        await this.cancelResolverJob(job, DEACTIVATED_RUN_CANCELED)
+        return true
     }
 
     private recordTruncatedRunAfterCommit(state: BatchResolverState): void {

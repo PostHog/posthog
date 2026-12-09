@@ -12,6 +12,7 @@ import { MessageBodies, MessageBodySizing, SendRefusal } from '../messaging/atta
 import { utmTagsFor } from '../messaging/helpers/email-html'
 import { sesHtmlMaxBytes } from '../messaging/helpers/ses-html-max-bytes'
 import { UTM_VALUE_LIMIT_CHARS, utmValueOverLimit } from '../messaging/helpers/utm'
+import { OrganizationAdmission } from '../organization-admission'
 import { EmailStep } from './files-workflow-shape'
 import { HogFlowFunctionsService } from './hogflow-functions.service'
 import { hogFlowPersonLookup, loadHogFlowPerson } from './hogflow-person'
@@ -81,7 +82,8 @@ export class TransactionalEmailBodySizing {
         private siteUrl: PluginsServerConfig['SITE_URL'],
         private hogFlowFunctionsService: HogFlowFunctionsService,
         private groupsManager: GroupsManagerService,
-        private personsManager: PersonsManagerService
+        private personsManager: PersonsManagerService,
+        private organizationAdmission: OrganizationAdmission
     ) {}
 
     async messageBodyBytes(
@@ -90,6 +92,11 @@ export class TransactionalEmailBodySizing {
         deadline: AbortSignal
     ): Promise<MessageBodySizing> {
         const { hogFlow } = invocation
+        if (!this.organizationAdmission.admitted([invocation.teamId], (teamId) => teamId, 'hog_flow_trigger').length) {
+            // Nothing of the tenant's step renders here. The send goes on to the queue, where the run is canceled
+            // before it dispatches, like a send without files.
+            return sendBodies(invocation)
+        }
         const longUtmValue = emailStep.config.utm_tags_enabled
             ? utmValueOverLimit(emailStep.config.utm_params)
             : undefined
