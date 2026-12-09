@@ -803,22 +803,28 @@ class TestFeatureFlagDependencyRuntime(APIBaseTest):
         flag.refresh_from_db()
         assert flag.filters != body["filters"]
 
-    def test_restore_checks_flag_keys_on_the_row_it_locks(self) -> None:
+    @parameterized.expand([("restore_after_a_delete", True), ("filter_edit_after_the_key_was_replaced", False)])
+    def test_flag_key_checks_read_the_row_they_lock(self, _name: str, restoring: bool) -> None:
         from products.feature_flags.backend.api.feature_flag import FeatureFlagSerializer
 
         target = self._flag("target", "all")
         filters = _depends_on(target.id)
         filters["groups"][0]["properties"][0]["key"] = target.key
         flag = self._flag("flag", "all", filters=filters)
-        loaded_before_the_delete = FeatureFlag.objects.get(pk=flag.pk)
-        FeatureFlag.objects.filter(pk=flag.pk).update(deleted=True)
-        body = {"deleted": False}
+        loaded_before_the_concurrent_write = FeatureFlag.objects.get(pk=flag.pk)
+        if restoring:
+            FeatureFlag.objects.filter(pk=flag.pk).update(deleted=True)
+            body: dict = {"deleted": False}
+        else:
+            FeatureFlag.objects.filter(pk=flag.pk).update(filters=_depends_on(target.id))
+            body = {"filters": filters}
+        row_before = FeatureFlag.objects_including_soft_deleted.values("deleted", "filters").get(pk=flag.pk)
         serializer = FeatureFlagSerializer(
-            instance=loaded_before_the_delete,
+            instance=loaded_before_the_concurrent_write,
             data=body,
             partial=True,
             context={
-                "request": SimpleNamespace(user=self.user, data=body, method="PATCH", META={}),
+                "request": SimpleNamespace(user=self.user, data=body, method="PATCH", META={}, headers={}),
                 "team": self.team,
                 "team_id": self.team.id,
                 "project_id": self.team.project_id,
@@ -831,7 +837,7 @@ class TestFeatureFlagDependencyRuntime(APIBaseTest):
             serializer.save()
 
         assert f"Invalid reference: '{target.key}'" in str(raised.exception.detail)
-        assert FeatureFlag.objects_including_soft_deleted.get(pk=flag.pk).deleted
+        assert FeatureFlag.objects_including_soft_deleted.values("deleted", "filters").get(pk=flag.pk) == row_before
 
     @parameterized.expand([("restore_from_the_trash", True), ("activation_by_another_product", False)])
     def test_activation_outside_the_serializer_rejects_a_stored_flag_key(self, _name: str, restoring: bool) -> None:

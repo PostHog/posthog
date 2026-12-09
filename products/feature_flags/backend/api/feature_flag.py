@@ -3292,7 +3292,7 @@ class FeatureFlagSerializer(
                 "Cannot use group aggregation in any condition set when the flag is linked to an Early Access Feature."
             )
 
-        self._reject_added_non_id_flag_references(merged)
+        self._reject_added_non_id_flag_references(merged, self.instance.filters if self.instance is not None else None)
         # Circular dependency checks only apply to person-aggregated conditions
         # since flag-based property filters only work with person aggregation
         # The cycle walk checks target formats through _validate_flag_reference as it
@@ -3811,8 +3811,11 @@ class FeatureFlagSerializer(
                 if property_type is None or prop.get("type") == property_type:
                     yield prop
 
-    def _reject_added_non_id_flag_references(self, filters: Mapping[str, JsonValue]) -> None:
-        stored_references = _stored_flag_references(self.instance.filters if self.instance is not None else None)
+    @staticmethod
+    def _reject_added_non_id_flag_references(
+        filters: Mapping[str, JsonValue], stored_filters: Mapping[str, JsonValue] | None
+    ) -> None:
+        stored_references = _stored_flag_references(stored_filters)
         for reference in flag_dependency_references(filters):
             if reference and parse_flag_reference(reference) is None and str(reference) not in stored_references:
                 raise _flag_reference_not_an_id_error(reference)
@@ -4169,6 +4172,9 @@ class FeatureFlagSerializer(
                 if not runtime_checked:
                     self._validate_dependency_runtimes(validated_data, locked_instance)
                 self._recheck_lifecycle_dependencies(validated_data, locked_instance)
+                if not self._v2_write and "filters" in validated_data:
+                    # validate() read the stored references before the lock. A concurrent edit can remove one since.
+                    self._reject_added_non_id_flag_references(validated_data["filters"], locked_instance.filters)
 
                 # Evaluation contexts are a reverse relation. The model update below cannot set them.
                 evaluation_contexts = validated_data.pop("evaluation_contexts", None)
