@@ -579,6 +579,49 @@ class TestFetchSessionNetworkActivity:
         assert payload.captured is False
 
     @pytest.mark.asyncio
+    async def test_a_cancelled_read_stops_its_fetches_before_the_reader_closes(self) -> None:
+        # Prepare cancels the network read once the session is ineligible, and a fetch still running after
+        # the reader's session closes fails with "Connector is closed.".
+        from products.replay_vision.backend.temporal.activities import fetch_session_network as mod
+
+        blocks = [
+            RecordingBlock(key=f"k{i}", start_byte=0, end_byte=16, start_timestamp="", end_timestamp="")
+            for i in range(2)
+        ]
+        events: list[str] = []
+        all_started = asyncio.Event()
+        started = 0
+
+        class _StalledClient:
+            async def fetch_block(self, *args: Any, **kwargs: Any) -> bytes:
+                nonlocal started
+                started += 1
+                if started == len(blocks):
+                    all_started.set()
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    events.append("fetch_cancelled")
+                    raise
+                return b""
+
+        @contextlib.asynccontextmanager
+        async def _client(*args: Any, **kwargs: Any) -> Any:
+            try:
+                yield _StalledClient()
+            finally:
+                events.append("reader_closed")
+
+        with patch.object(mod, "recording_block_reader", _client):
+            read = asyncio.create_task(mod._collect(blocks, session_id="sess-1", team_id=1))
+            await asyncio.wait_for(all_started.wait(), timeout=5)
+            read.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await read
+
+        assert events == ["fetch_cancelled", "fetch_cancelled", "reader_closed"]
+
+    @pytest.mark.asyncio
     async def test_a_stalled_block_does_not_discard_its_finished_siblings(self) -> None:
         # Cancelling the batch on timeout must not throw away the blocks that already came back: those
         # requests are the partial result the scan is promised.

@@ -190,14 +190,15 @@ async def _collect(blocks: list[RecordingBlock], *, session_id: str, team_id: in
                 break
             batch = _next_batch(blocks, index)
             index += len(batch)
-            tasks = [asyncio.create_task(fetch(block)) for block in batch]
-            # `wait` rather than `wait_for`: a timeout must not discard the blocks of this batch that
-            # already came back, which is the partial result the caller is promised.
-            done, pending = await asyncio.wait(tasks, timeout=remaining)
-            for task in pending:
-                task.cancel()
-            if pending:
-                await asyncio.gather(*pending, return_exceptions=True)
+            # The group cancels and awaits its fetches on every exit, so a read cancelled from outside (prepare
+            # does it once the session is ineligible) can't leave fetches running on the reader's closed session.
+            async with asyncio.TaskGroup() as group:
+                tasks = [group.create_task(fetch(block)) for block in batch]
+                # `wait` rather than `wait_for`: a timeout must not discard the blocks of this batch that
+                # already came back, which is the partial result the caller is promised.
+                done, pending = await asyncio.wait(tasks, timeout=remaining)
+                for task in pending:
+                    task.cancel()
             # Batch order, not completion order, so the same recording yields the same payload.
             for task in tasks:
                 if task not in done:
