@@ -110,7 +110,6 @@ class CredentialsServiceStub:
         self.fake = fake
         self._public_key = public_key
         self._versions: dict[int, int] = {}
-        # The `source_version` of each row, by legacy id: the Django `row_version` the row was copied from.
         # A row without an entry answers null, like a row that the service created.
         self.source_versions: dict[int, int] = {}
         self._jtis: set[str] = set()

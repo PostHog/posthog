@@ -80,7 +80,6 @@ OFF_EVERYWHERE_REFRESH_SECONDS = 10.0
 SHADOW_TIMEOUT_SECONDS = 2.0
 SHADOW_ATTEMPTS = 1
 
-# The result of one read as plain data: one row or not found (get, find), rows (get_many, list), or a value (exists, count).
 ExpectedResult = Expected | NotFound | tuple[Expected, ...] | bool | int
 ObservedResult = Observed | NotFound | tuple[Observed, ...] | bool | int
 # Runs the read again on the shadow backend, with the scope narrowed to the enrolled kinds and, for
@@ -100,15 +99,12 @@ class _Sample:
     operation: str
     team_id: int
     scope: RowScope
-    # The kinds that the flags must hold. Empty means the read cannot be attributed to a kind.
     kinds: frozenset[str]
     # True when the result cannot be split by kind (one row, not found, or a value), so every kind must be enrolled.
     every_kind_required: bool
     expected: ExpectedResult = field(repr=False)
-    # False for `get_many`, whose dict has no order.
     ordered: bool
     repeat: Repeat = field(repr=False)
-    # True when the result had too many rows to copy. The job only counts `skipped_large` after the flag gate.
     too_large: bool = False
 
 
@@ -188,7 +184,6 @@ class ShadowReadBackend:
         try:
             record = self.primary.get(scope, team_id=team_id, id=id)
         except IntegrationNotFound:
-            # Not found is a result too. The caller still gets the error.
             self._offer("get", team_id, scope, admit, NOT_FOUND, repeat)
             raise
         self._offer("get", team_id, scope, admit, record, repeat)
@@ -206,7 +201,6 @@ class ShadowReadBackend:
             return any(admitted)
 
         def repeat(backend: StorageBackend, shadow_scope: RowScope, row_ids: tuple[int, ...]) -> object:
-            # Only the enrolled rows that the primary returned, so the shadow resolves no other row.
             return backend.get_many(shadow_scope, team_id=team_id, ids=row_ids)
 
         self._offer("get_many", team_id, scope, admit, records, repeat)
@@ -333,7 +327,6 @@ class ShadowReadBackend:
         newest_first: bool = False,
     ) -> None:
         team_id = row_filter.team_id
-        # A read of many teams or of every team is a cross-team read, which this wrapper does not shadow.
         if team_id is None:
             return
         # The service lists source rows mixed with other rows only for a token that names no kind, and
@@ -457,7 +450,16 @@ class ShadowReadBackend:
             # same, so it always counts as `forbidden`, never as agreement with the primary.
             if isinstance(error, IntegrationNotFound) and not isinstance(error, IntegrationKindForbidden):
                 return NOT_FOUND
-            _count_read_failure(sample, enrolled, error)
+            outcome = _service_error_outcome(error)
+            _count_each(enrolled, outcome)
+            logger.warning(
+                "integrations_shadow_read_failed",
+                team_id=sample.team_id,
+                kinds=sorted(enrolled),
+                operation=sample.operation,
+                outcome=outcome.value,
+                error_type=type(error).__name__,
+            )
             return None
         return _observed_result(answer)
 
@@ -547,7 +549,6 @@ def _snapshot(result: object) -> ExpectedResult:
 
 
 def _canonical_id(id: int | str) -> int | None:
-    # The primary converts an id with `int()` and finds no row when that fails.
     try:
         return int(id)
     except (TypeError, ValueError):
@@ -680,58 +681,3 @@ def _report(
         reason=str(reason),
         fields=builtins.list(fields),
     )
-
-
-def compare_one_row(
-    record: IntegrationRecord, shadow: StorageBackend, scope: RowScope, *, operation: str
-) -> ShadowOutcome:
-    """Compares one Django row with a `get` of its id on `shadow`, counts the outcome with the kind of the row, and returns it.
-
-    It skips the flag gate, the sample, the row limiter and the token bucket, so the caller must check the flags.
-    The read uses `scope` narrowed to the kind of the row. A row with a lossy number counts `excluded_lossy_number`
-    and calls no service. An outcome other than `match` is logged with names only. A failure to snapshot either
-    side raises and counts nothing, so the caller counts it.
-    """
-    kinds = frozenset({record.kind})
-    expected = _expected(record)
-    sample = _Sample(
-        operation=operation,
-        team_id=record.team_id,
-        scope=scope,
-        kinds=kinds,
-        every_kind_required=True,
-        expected=expected,
-        ordered=True,
-        repeat=lambda backend, shadow_scope, _ids: backend.get(shadow_scope, team_id=record.team_id, id=record.id),
-    )
-    if _lossy_kinds(expected, kinds):
-        _count_each(kinds, ShadowOutcome.EXCLUDED_LOSSY_NUMBER)
-        return ShadowOutcome.EXCLUDED_LOSSY_NUMBER
-    try:
-        with metrics.measure_duration():
-            answer = sample.repeat(shadow, _narrowed_scope(scope, kinds), ())
-    except Exception as error:
-        if isinstance(error, IntegrationNotFound) and not isinstance(error, IntegrationKindForbidden):
-            answer = NOT_FOUND
-        else:
-            return _count_read_failure(sample, kinds, error)
-    observed = _observed_result(answer)
-    if not isinstance(observed, Observed | NotFound):
-        raise TypeError(f"get on the shadow answered {type(answer).__name__}")
-    comparison = compare_record(expected, observed)
-    _report(sample, record.kind, comparison.outcome, comparison.reason, comparison.fields, [record.id])
-    return comparison.outcome
-
-
-def _count_read_failure(sample: _Sample, kinds: frozenset[str], error: Exception) -> ShadowOutcome:
-    outcome = _service_error_outcome(error)
-    _count_each(kinds, outcome)
-    logger.warning(
-        "integrations_shadow_read_failed",
-        team_id=sample.team_id,
-        kinds=sorted(kinds),
-        operation=sample.operation,
-        outcome=outcome.value,
-        error_type=type(error).__name__,
-    )
-    return outcome

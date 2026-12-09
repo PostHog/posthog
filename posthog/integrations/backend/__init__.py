@@ -60,7 +60,6 @@ def database_read_aliases() -> list[str]:
 
     A caller that caps its reads with a statement timeout per alias passes these with its own aliases.
     """
-    # The shadow read wrapper reads from its primary backend.
     backend = _backend.primary if isinstance(_backend, ShadowReadBackend) else _backend
     if not isinstance(backend, DjangoBackend):
         return []
