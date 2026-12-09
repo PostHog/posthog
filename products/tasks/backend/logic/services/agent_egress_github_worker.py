@@ -272,7 +272,7 @@ def refresh_agent_egress_github_grant(ctx: "TaskProcessingContext", *, sandbox_i
 
 def publish_agent_egress_github_grant(
     *, team_id: int, run_id: str, execution_id: str, sandbox_id: str, initialize: bool = False
-) -> None:
+) -> bool:
     try:
         published = AgentEgressGitHubPublisher().publish(
             team_id=team_id,
@@ -285,6 +285,7 @@ def publish_agent_egress_github_grant(
             run = TaskRun.objects.select_related("task").filter(id=run_id, team_id=team_id).first()
             if run is None or github_api_read_access(run).repositories:
                 raise GitHubGrantUnavailable("GitHub API credential publication unavailable")
+        return published
     except Exception as error:
         if initialize:
             raise GitHubGrantUnavailable("GitHub API credential publication unavailable") from None
@@ -294,3 +295,4 @@ def publish_agent_egress_github_grant(
             run_id=run_id,
             error_type=type(error).__name__,
         )
+        return False

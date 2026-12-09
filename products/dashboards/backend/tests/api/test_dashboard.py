@@ -17,6 +17,7 @@ from django.utils.timezone import now
 from dateutil.parser import isoparse
 from parameterized import parameterized
 from rest_framework import status
+from rest_framework.exceptions import ValidationError
 
 from posthog.schema import DateRange, EventPropertyFilter, EventsNode, InsightVizNode, PropertyOperator, TrendsQuery
 
@@ -1413,6 +1414,22 @@ class TestDashboard(APIBaseTest, QueryMatchingTest):
         log = ActivityLog.objects.get(scope="Dashboard", activity="restored", item_id=str(dashboard_id))
         assert log.detail["name"] == "Activity board"  # type: ignore
 
+    @patch(
+        "products.dashboards.backend.presentation.views.dashboard.DashboardSerializer._validate_tiles_before_saving",
+        side_effect=ValidationError("rejected"),
+    )
+    @patch("products.dashboards.backend.presentation.views.dashboard.clear_dashboard_from_group_type_mapping")
+    def test_rejected_delete_keeps_group_type_mapping(self, mock_clear, _mock_validate) -> None:
+        dashboard_id, _ = self.dashboard_api.create_dashboard({"name": "Group board"})
+
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/dashboards/{dashboard_id}/", {"deleted": True}, format="json"
+            )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        mock_clear.assert_not_called()
+
     @parameterized.expand([("viewer",), ("none",)])
     def test_dashboard_delete_and_restore_skip_insights_the_member_cannot_edit(self, insight_access: str) -> None:
         self.organization.available_product_features = [
@@ -1711,7 +1728,8 @@ class TestDashboard(APIBaseTest, QueryMatchingTest):
         cache.set(cache_key, [{"stale": True}], 300)
         cache.set(stale_cache_key, [{"stale": True}], 300)
 
-        self.dashboard_api.soft_delete(dashboard_id, "dashboards", {"delete_insights": True})
+        with self.captureOnCommitCallbacks(execute=True):
+            self.dashboard_api.soft_delete(dashboard_id, "dashboards", {"delete_insights": True})
         self.assertIsNone(cache.get(cache_key))
         self.assertIsNone(cache.get(stale_cache_key))
         # Strong consistency bypasses the cache so this read doesn't re-populate the keys asserted above.
@@ -2265,6 +2283,34 @@ class TestDashboard(APIBaseTest, QueryMatchingTest):
             expected_status=status.HTTP_400_BAD_REQUEST,
         )
         self.assertEqual(response["attr"], "badge")
+
+    def test_duplicating_a_dashboard_keeps_a_tile_with_a_legacy_or_group_override(self) -> None:
+        dashboard_id, _ = self.dashboard_api.create_dashboard({"name": "test"})
+        self.dashboard_api.create_insight({"dashboards": [dashboard_id], "name": "insight"})
+        legacy_override = {"properties": {"type": "OR", "values": [{"key": "plan", "value": "free", "type": "event"}]}}
+        DashboardTile.objects.filter(dashboard_id=dashboard_id).update(filters_overrides=legacy_override)
+
+        _, copied = self.dashboard_api.create_dashboard(
+            {"name": "copy", "use_dashboard": dashboard_id, "duplicate_tiles": True}
+        )
+
+        self.assertEqual(copied["tiles"][0]["filters_overrides"], legacy_override)
+
+    def test_copying_a_tile_with_a_legacy_or_group_override_to_a_shared_dashboard(self) -> None:
+        source_id, _ = self.dashboard_api.create_dashboard({"name": "source"})
+        destination_id, _ = self.dashboard_api.create_dashboard({"name": "destination"})
+        self.dashboard_api.create_insight({"dashboards": [source_id], "name": "insight"})
+        legacy_override = {"properties": {"type": "OR", "values": [{"key": "plan", "value": "free", "type": "event"}]}}
+        DashboardTile.objects.filter(dashboard_id=source_id).update(filters_overrides=legacy_override)
+        SharingConfiguration.objects.create(team=self.team, dashboard_id=destination_id, enabled=True)
+        tile_id = DashboardTile.objects.get(dashboard_id=source_id).id
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/dashboards/{destination_id}/copy_tile",
+            {"fromDashboardId": source_id, "tileId": tile_id},
+        )
+
+        assert response.status_code == status.HTTP_200_OK, response.content
 
     @parameterized.expand(
         [
@@ -3493,8 +3539,8 @@ class TestDashboard(APIBaseTest, QueryMatchingTest):
         self.assertEqual(tile_text.team_id, destination_team.id)
         self.assertEqual(tile_text.body, "edited from destination team")
 
-    @parameterized.expand([("source",), ("target",)])
-    def test_move_tile_respects_access_control(self, blocked_dashboard: str) -> None:
+    @parameterized.expand([("source",), ("target",), ("insight",)])
+    def test_move_tile_respects_access_control(self, blocked: str) -> None:
         self.organization.available_product_features = [
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
             {"key": AvailableFeature.ROLE_BASED_ACCESS, "name": AvailableFeature.ROLE_BASED_ACCESS},
@@ -3505,12 +3551,18 @@ class TestDashboard(APIBaseTest, QueryMatchingTest):
 
         dashboard_one_id, _ = self.dashboard_api.create_dashboard({"name": "dashboard one"})
         dashboard_two_id, _ = self.dashboard_api.create_dashboard({"name": "dashboard two"})
-        self.dashboard_api.create_insight({"dashboards": [dashboard_one_id]})
+        insight_id, _ = self.dashboard_api.create_insight({"dashboards": [dashboard_one_id]})
         dashboard_one = self.dashboard_api.get_dashboard(dashboard_one_id)
         tile = dashboard_one["tiles"][0]
 
-        blocked_id = dashboard_one_id if blocked_dashboard == "source" else dashboard_two_id
-        AccessControl.objects.create(resource="dashboard", resource_id=blocked_id, team=self.team, access_level="none")
+        blocked_resource, blocked_id = {
+            "source": ("dashboard", dashboard_one_id),
+            "target": ("dashboard", dashboard_two_id),
+            "insight": ("insight", insight_id),
+        }[blocked]
+        AccessControl.objects.create(
+            resource=blocked_resource, resource_id=blocked_id, team=self.team, access_level="none"
+        )
 
         self.client.force_login(user2)
 

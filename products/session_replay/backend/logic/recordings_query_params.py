@@ -5,6 +5,14 @@ from rest_framework import exceptions
 
 from posthog.schema import PropertyFilterType, RecordingsQuery
 
+MAX_REPORTED_QUERY_ERRORS = 10
+MAX_REPORTED_ERROR_TEXT = 100
+# Pydantic quotes the rejected tag in these messages, so they get a fixed one instead.
+TAG_ERROR_MESSAGES = {
+    "union_tag_invalid": "Input tag does not match any of the expected tags",
+    "union_tag_not_found": "Unable to extract the tag",
+}
+
 
 def recordings_query_has_event_filters(query: RecordingsQuery) -> bool:
     """Whether a query carries something the matching_events endpoint can highlight: an event filter,
@@ -48,4 +56,16 @@ def filter_from_params_to_query(params: dict) -> RecordingsQuery:
     try:
         return RecordingsQuery.model_validate(data_dict)
     except ValidationError as pydantic_validation_error:
-        raise exceptions.ValidationError(json.dumps(pydantic_validation_error.errors()))
+        raise exceptions.ValidationError(json.dumps(_reported_query_errors(pydantic_validation_error))) from None
+
+
+def _reported_query_errors(error: ValidationError) -> list[dict[str, object]]:
+    # Rejected values stay out of the response, so a large malformed param cannot inflate it.
+    return [
+        {
+            "type": e["type"],
+            "loc": [str(part)[:MAX_REPORTED_ERROR_TEXT] for part in e["loc"]],
+            "msg": TAG_ERROR_MESSAGES.get(e["type"], e["msg"])[:MAX_REPORTED_ERROR_TEXT],
+        }
+        for e in error.errors(include_url=False, include_input=False, include_context=False)[:MAX_REPORTED_QUERY_ERRORS]
+    ]
