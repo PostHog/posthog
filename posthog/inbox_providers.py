@@ -68,6 +68,15 @@ _INBOX_PROVIDERS_BY_MX_MARKER: tuple[tuple[str, InboxProvider], ...] = (
 )
 
 
+def _normalized_domain(email: str) -> str:
+    return (email_domain(email) or "").strip().lower().rstrip(".")
+
+
+def known_inbox_provider(email: str) -> InboxProvider | None:
+    """The webmail provider named by the address's domain alone, without looking up its MX record."""
+    return _INBOX_PROVIDERS_BY_DOMAIN.get(_normalized_domain(email))
+
+
 def detect_inbox_provider(mx_host: str | None) -> InboxProvider | None:
     """The provider behind the primary MX host, the one with the lowest preference.
 
@@ -115,7 +124,7 @@ class InboxProviderLookup:
 
     @classmethod
     def start(cls, email: str) -> Self:
-        domain = (email_domain(email) or "").strip().lower().rstrip(".")
+        domain = _normalized_domain(email)
         try:
             if provider := _INBOX_PROVIDERS_BY_DOMAIN.get(domain):
                 return cls(resolved=provider)
