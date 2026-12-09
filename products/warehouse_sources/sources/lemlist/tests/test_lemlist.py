@@ -123,15 +123,89 @@ class TestPagination:
         # State is saved once, after the first full page, pointing at the next offset.
         assert result.saved_states == [LemlistResumeConfig(offset=PAGE_SIZE)]
 
-    def test_resume_starts_from_saved_offset(self) -> None:
+    @parameterized.expand(
+        [
+            (
+                "offset",
+                "campaigns",
+                [[{"_id": "row_resumed"}]],
+                LemlistResumeConfig(offset=PAGE_SIZE),
+                "offset",
+                ["100"],
+            ),
+            (
+                "page_number",
+                "tasks",
+                [{"results": [{"_id": "row_resumed"}]}, {"results": []}],
+                LemlistResumeConfig(page=7),
+                "page",
+                ["7", "8"],
+            ),
+        ]
+    )
+    def test_resume_starts_from_saved_position(
+        self,
+        _name: str,
+        endpoint: str,
+        payloads: list[Any],
+        state: LemlistResumeConfig,
+        param: str,
+        expected: list[str],
+    ) -> None:
+        result = _driver().run(endpoint, [ScriptedResponse(json=p) for p in payloads], resume_state=state)
+        assert result.raised is None
+        assert result.rows == [{"_id": "row_resumed"}]
+        assert result.params(param) == expected
+
+    def test_inbox_page_walk_stops_at_total_pages(self) -> None:
+        def page(current: int, total: int) -> dict[str, Any]:
+            return {"data": [{"_id": f"ibx_{current}"}], "pagination": {"currentPage": current, "totalPages": total}}
+
         result = _driver().run(
-            "campaigns",
-            [ScriptedResponse(json=[{"_id": "cam_resumed"}])],
-            resume_state=LemlistResumeConfig(offset=PAGE_SIZE),
+            "inbox_conversations",
+            [
+                ScriptedResponse(json={"_id": "tea_1", "userIds": ["usr_1", "usr_2"]}),
+                ScriptedResponse(json=page(1, 2)),
+                ScriptedResponse(json=page(2, 2)),
+                ScriptedResponse(json=page(1, 1)),
+            ],
         )
         assert result.raised is None
-        assert result.rows == [{"_id": "cam_resumed"}]
-        assert result.params("offset") == [str(PAGE_SIZE)]
+        assert result.rows == [
+            {"_id": "ibx_1", "userId": "usr_1"},
+            {"_id": "ibx_2", "userId": "usr_1"},
+            {"_id": "ibx_1", "userId": "usr_2"},
+        ]
+        assert result.paths[0].endswith("/team")
+        assert result.queries[1:] == [
+            {"userId": ("usr_1",), "limit": ("100",), "page": ("1",)},
+            {"userId": ("usr_1",), "limit": ("100",), "page": ("2",)},
+            {"userId": ("usr_2",), "limit": ("100",), "page": ("1",)},
+        ]
+
+    def test_inbox_team_without_users_yields_nothing(self) -> None:
+        result = _driver().run("inbox_conversations", [ScriptedResponse(json={"_id": "tea_1", "userIds": []})])
+        assert result.raised is None
+        assert result.rows == []
+        assert len(result.requests) == 1
+
+    @parameterized.expand([("empty_page_ends_walk", 3, 4), ("api_page_cap", 100, 100)])
+    def test_tasks_page_walk(self, _name: str, non_empty_pages: int, expected_requests: int) -> None:
+        # /v2/tasks rejects page * limit above 10000, so the walk must never ask for page 101.
+        responses = [
+            ScriptedResponse(json={"results": [{"_id": f"opp_{i}"}], "total": 1}) for i in range(non_empty_pages)
+        ]
+        responses.append(ScriptedResponse(json={"results": [], "total": 0}))
+        result = _driver().run("tasks", responses)
+        assert result.raised is None
+        assert len(result.rows) == non_empty_pages
+        assert result.params("page") == [str(i) for i in range(1, expected_requests + 1)]
+        assert result.queries[0] == {
+            "limit": (str(PAGE_SIZE),),
+            "sortBy": ("dueDate",),
+            "sortOrder": ("asc",),
+            "page": ("1",),
+        }
 
 
 class TestCampaignFanout:

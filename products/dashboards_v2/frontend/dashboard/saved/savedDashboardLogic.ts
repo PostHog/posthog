@@ -37,7 +37,7 @@ import {
 import { describeChanges } from '../edits/dashboardChanges'
 import { type DashboardEdit, type View, applyEdit, settleDashboard } from '../edits/dashboardEdits'
 import { type DashboardHistory, recordEdit, redoEdit, startHistory, undoEdit } from '../edits/dashboardHistory'
-import { type Board, getBoard, updateBoard } from './boardApi'
+import { accessLevelOf, type Board, getBoard, updateBoard } from './boardApi'
 
 const SAVE_DELAY_MS = 1000
 
@@ -386,8 +386,8 @@ export const savedDashboardLogic = kea<savedDashboardLogicType>([
         ],
         disabledReasonFor: [
             (s) => [s.dashboard, s.board, s.conflict],
-            // Every edit needs Editor, as on v1 dashboards. When the dashboard has no `user_access_level`, this
-            // falls back to the project-wide dashboard level.
+            // Every edit needs Editor on this board, as on v1 dashboards. Without a level from the API, this falls
+            // back to the project-wide dashboard level.
             (
                 dashboard: Dashboard | null,
                 board: Board | null,
@@ -403,7 +403,7 @@ export const savedDashboardLogic = kea<savedDashboardLogicType>([
                     return getAccessControlDisabledReason(
                         AccessControlResourceType.Dashboard,
                         AccessControlLevel.Editor,
-                        dashboard?.user_access_level,
+                        accessLevelOf(board?.user_access_level) ?? dashboard?.user_access_level,
                         false
                     )
                 },
@@ -460,6 +460,7 @@ export const savedDashboardLogic = kea<savedDashboardLogicType>([
             const request = updateBoard(props.uid, saveDashboard(dashboard), board.version)
             cache.inFlightSave = { request, dashboard }
             try {
+                // oxlint-disable-next-line react-doctor/async-defer-await
                 const saved = await request
                 // After the scene closes, `beforeUnmount` sends what is left, and the logic has no values to read.
                 if (cache.left) {

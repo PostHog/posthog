@@ -2824,6 +2824,7 @@ const api = {
                 serviceNames?: string[]
                 statusCodes?: number[]
                 filterGroup?: PropertyGroupFilter
+                sessionId?: string
                 orderBy?: 'timestamp' | 'duration'
                 orderDirection?: 'ASC' | 'DESC'
                 limit?: number
@@ -2870,6 +2871,7 @@ const api = {
                 serviceNames?: string[]
                 statusCodes?: number[]
                 filterGroup?: PropertyGroupFilter
+                sessionId?: string
                 // true counts root spans only (Traces view); false/absent counts every span (Spans view).
                 rootSpans?: boolean
             },
@@ -2885,6 +2887,7 @@ const api = {
                 serviceNames?: string[]
                 statusCodes?: number[]
                 filterGroup?: PropertyGroupFilter
+                sessionId?: string
             },
             signal?: AbortSignal
         ): Promise<{ count: number; traceCount: number }> {
@@ -2896,6 +2899,7 @@ const api = {
                 serviceNames?: string[]
                 statusCodes?: number[]
                 filterGroup?: PropertyGroupFilter
+                sessionId?: string
                 // true (default) buckets root spans only (a distribution of traces); false buckets
                 // every matching span — pair with a span name filter for operation-scoped pages.
                 rootSpans?: boolean
@@ -2912,6 +2916,7 @@ const api = {
                 serviceNames?: string[]
                 statusCodes?: number[]
                 filterGroup?: PropertyGroupFilter
+                sessionId?: string
                 // true (default) buckets root spans only (a distribution of traces); false buckets
                 // every matching span — pair with a span name filter for operation-scoped pages.
                 rootSpans?: boolean
@@ -2929,6 +2934,7 @@ const api = {
                 dateRange?: { date_from?: string | null; date_to?: string | null }
                 serviceNames?: string[]
                 filterGroup?: PropertyGroupFilter
+                sessionId?: string
                 compareFilter?: { compare?: boolean; compare_to?: string | null }
                 limit?: number
                 offset?: number
@@ -2952,6 +2958,7 @@ const api = {
                 dateRange?: { date_from?: string | null; date_to?: string | null }
                 serviceNames?: string[]
                 filterGroup?: PropertyGroupFilter
+                sessionId?: string
                 compareFilter?: { compare?: boolean; compare_to?: string | null }
             },
             signal?: AbortSignal

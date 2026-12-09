@@ -1,5 +1,5 @@
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Any, Literal
 
 from products.warehouse_sources.sources.sdk import IncrementalField, incremental_field
 
@@ -10,6 +10,10 @@ BASE_URL = "https://api.fourthwall.com"
 # No endpoint takes a sort parameter, so a row inserted while a full walk is in progress can shift
 # the offsets; a full-refresh sync would miss it and pick it up on the next run.
 PAGE_SIZE = 100
+
+# Membership posts and tags are served only under `/open-api/v1.1` (the v1.0 paths return 404),
+# so those endpoints call it whatever version the source is pinned to.
+MEMBERSHIPS_API_VERSION = "v1.1"
 
 
 @dataclass  # nosemgrep: prefer-frozen-dataclasses -- pre-existing; new field shifts the backlog finding into diff
@@ -28,6 +32,15 @@ class FourthwallEndpointConfig:
     # A few endpoints carry a 1-based page number in the path (`.../page/{page}`) and return an
     # envelope without `totalPages`, so they walk the path until a page is empty.
     page_in_path: bool = False
+    # The memberships API pages with `page` and `limit` and wraps rows in a `{<rows>, pagination}`
+    # envelope, so these endpoints use their own paginator.
+    membership_paginated: bool = False
+    # Key that holds the rows. Paginated endpoints default to the `results` envelope key.
+    data_selector: str | None = None
+    # Fixed query parameters sent on every request.
+    params: dict[str, Any] = field(default_factory=dict)
+    # Set when Fourthwall serves the endpoint only under a version other than the source's pin.
+    api_version: str | None = None
     sort_mode: Literal["asc", "desc"] = "asc"
     # Webhook event types whose payload carries this table's row.
     webhook_events: tuple[str, ...] = ()
@@ -97,6 +110,41 @@ FOURTHWALL_ENDPOINTS: dict[str, FourthwallEndpointConfig] = {
     "mailing_list_entries": FourthwallEndpointConfig(
         name="mailing_list_entries",
         path="/mailing-list-entries",
+    ),
+    "thank_you_contributions": FourthwallEndpointConfig(
+        name="thank_you_contributions",
+        path="/thank-you-contributions",
+        # The docs do not say which states the list returns without a filter, so ask for every
+        # state to keep thanked, skipped and cancelled contributions in the table too.
+        params={"state": ["WAITING", "SKIPPED", "SENT", "CANCELLED"]},
+        partition_key="createdAt",
+    ),
+    "giveaway_packages": FourthwallEndpointConfig(
+        name="giveaway_packages",
+        path="/giveaway-links/packages",
+        # Returns every package in one `{packages: [...]}` object with no pagination parameters.
+        paginated=False,
+        data_selector="packages",
+        primary_key=["packageId"],
+        partition_key="createdAt",
+    ),
+    "membership_posts": FourthwallEndpointConfig(
+        name="membership_posts",
+        path="/memberships/posts",
+        api_version=MEMBERSHIPS_API_VERSION,
+        membership_paginated=True,
+        data_selector="posts",
+        # `state` is required; `All` includes scheduled posts as well as published ones.
+        params={"state": "All"},
+        # Posts have no creation timestamp (`liveAt` moves when a post is rescheduled) and the
+        # list takes no timestamp filter, so this table is full-refresh only with no partition key.
+    ),
+    "membership_post_tags": FourthwallEndpointConfig(
+        name="membership_post_tags",
+        path="/memberships/tags/posts",
+        api_version=MEMBERSHIPS_API_VERSION,
+        membership_paginated=True,
+        data_selector="tags",
     ),
 }
 

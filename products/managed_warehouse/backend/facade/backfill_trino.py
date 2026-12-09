@@ -18,6 +18,7 @@ __all__ = [
     "connect_hoglake_backfill_catalog",
     "get_cached_trino_backend",
     "get_trino_backend",
+    "hoglake_schema",
 ]
 
 
@@ -27,6 +28,10 @@ def backfills_through_trino(organization_id: str) -> bool:
 
 def backfills_through_hoglake(organization_id: str) -> bool:
     return backfill_trino.backfills_through_hoglake(organization_id)
+
+
+def hoglake_schema(team_id: int) -> str:
+    return backfill_trino.hoglake_schema(team_id)
 
 
 def get_trino_backend(organization_id: str, *, use_cache: bool = False) -> TrinoBackend:

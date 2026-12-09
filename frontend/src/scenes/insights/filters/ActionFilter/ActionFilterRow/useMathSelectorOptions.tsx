@@ -85,7 +85,7 @@ export function useMathSelectorOptions({
         firstMatchingEventForGroupMathDefinitions,
     } = useValues(mathsLogic)
 
-    const [propertyMathTypeShown, setPropertyMathTypeShown] = useState<PropertyMathType>(
+    const [propertyMathTypeShown, setPropertyMathTypeShown] = useState<PropertyMathType>(() =>
         getDefaultPropertyMathType(math, allowedMathTypes, !!isHistogramBreakdown)
     )
     // state initializes once at mount, so clamp at render in case a histogram breakdown was enabled afterwards
@@ -98,16 +98,16 @@ export function useMathSelectorOptions({
         isCountPerActorMath(math) ? math : CountPerActorMathType.Average
     )
 
-    const [uniqueActorsShown, setUniqueActorsShown] = useState<string>(
+    const [uniqueActorsShown, setUniqueActorsShown] = useState<string>(() =>
         getActiveActor('unique_group', math, mathGroupTypeIndex, 'unique_group', groupsMathDefinitions)
     )
-    const [weeklyActiveActorsShown, setWeeklyActiveActorsShown] = useState<string>(
+    const [weeklyActiveActorsShown, setWeeklyActiveActorsShown] = useState<string>(() =>
         getActiveActor('weekly_active', math, mathGroupTypeIndex, 'unique_group', groupsMathDefinitions)
     )
-    const [monthlyActiveActorsShown, setMonthlyActiveActorsShown] = useState<string>(
+    const [monthlyActiveActorsShown, setMonthlyActiveActorsShown] = useState<string>(() =>
         getActiveActor('monthly_active', math, mathGroupTypeIndex, 'unique_group', groupsMathDefinitions)
     )
-    const [firstTimeActorsShown, setFirstTimeActorsShown] = useState<string>(
+    const [firstTimeActorsShown, setFirstTimeActorsShown] = useState<string>(() =>
         getActiveActor(
             'first_time_for_group',
             math,
@@ -116,7 +116,7 @@ export function useMathSelectorOptions({
             firstTimeForGroupMathDefinitions
         )
     )
-    const [firstMatchingActorsShown, setFirstMatchingActorsShown] = useState<string>(
+    const [firstMatchingActorsShown, setFirstMatchingActorsShown] = useState<string>(() =>
         getActiveActor(
             'first_matching_event_for_group',
             math,

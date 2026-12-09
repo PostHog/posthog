@@ -36,7 +36,7 @@ class TestWarehouseSyncWarnings(BaseTest):
             team=self.team,
             external_data_source=self.source,
             credential=self.credential,
-            url_pattern="http://host.docker.internal:19000/test/*.parquet",
+            url_pattern="http://objectstorage:19000/test/*.parquet",
             columns={"id": "String"},
         )
         self.now = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)

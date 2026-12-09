@@ -12,7 +12,7 @@ A unit is `path::name`:
 - `<read>`, a file that is not Python, opened while the test ran;
 - `<listdir>`, a directory whose entries the test listed.
 
-Units that ran during collection or in session- and package-scoped fixtures are global,
+Units that ran at startup, during collection or in session- and package-scoped fixtures are global,
 because one test pays for them and every other test depends on them.
 """
 
@@ -46,6 +46,7 @@ def write_record(
     units_by_test_file: dict[str, set[int]],
     source_commit: str | None = None,
     recorded_at: str | None = None,
+    missing_test_files: set[str] | None = None,
 ) -> None:
     payload: dict[str, Any] = {
         "version": FORMAT_VERSION,
@@ -57,6 +58,8 @@ def write_record(
         payload["source_commit"] = source_commit
     if recorded_at is not None:
         payload["recorded_at"] = recorded_at
+    if missing_test_files is not None:
+        payload["missing_test_files"] = sorted(missing_test_files)
     with gzip.open(path, "wt", encoding="utf-8") as handle:
         json.dump(payload, handle, separators=(",", ":"))
 
@@ -87,7 +90,14 @@ class RecordMerger:
         for test_file, ids in record["test_files"].items():
             self.units_by_test_file.setdefault(test_file, set()).update(remap[unit] for unit in ids)
 
-    def write(self, path: Path, *, source_commit: str | None = None, recorded_at: str | None = None) -> None:
+    def write(
+        self,
+        path: Path,
+        *,
+        source_commit: str | None = None,
+        recorded_at: str | None = None,
+        missing_test_files: set[str] | None = None,
+    ) -> None:
         if len(self.versions) > 1:
             raise ValueError(f"records mix format versions {sorted(self.versions)}")
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -98,6 +108,7 @@ class RecordMerger:
             units_by_test_file=self.units_by_test_file,
             source_commit=source_commit,
             recorded_at=recorded_at,
+            missing_test_files=missing_test_files,
         )
 
 
@@ -118,13 +129,16 @@ def merge_command(args: argparse.Namespace) -> None:
         "global_units": len(merger.global_units),
         "test_files": len(merger.units_by_test_file),
     }
+    missing_test_files = None
     if args.durations:
         expected = test_files_in_durations(Path(args.durations))
+        missing_test_files = expected - merger.units_by_test_file.keys()
         summary["coverage"] = round(len(expected & merger.units_by_test_file.keys()) / max(len(expected), 1), 4)
     merger.write(
         Path(args.output),
         source_commit=args.source_commit,
         recorded_at=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        missing_test_files=missing_test_files,
     )
     sys.stdout.write(json.dumps(summary) + "\n")
     if summary.get("coverage", 1.0) < args.min_coverage:

@@ -75,6 +75,7 @@ ZENDUTY_ENDPOINTS: dict[str, ZendutyEndpointConfig] = {
     "teams": ZendutyEndpointConfig(name="teams", path="/api/account/teams/"),
     "account_members": ZendutyEndpointConfig(name="account_members", path="/api/account/members/"),
     "incidents": ZendutyEndpointConfig(name="incidents", path="/api/incidents/"),
+    "custom_roles": ZendutyEndpointConfig(name="custom_roles", path="/api/account/customroles/"),
     # Team-nested collections (fan out over every team).
     "services": _team_nested("services", "/api/account/teams/{team_id}/services/"),
     "escalation_policies": _team_nested("escalation_policies", "/api/account/teams/{team_id}/escalation_policies/"),
@@ -91,6 +92,8 @@ ZENDUTY_ENDPOINTS: dict[str, ZendutyEndpointConfig] = {
     # Incident-nested collections (fan out over every incident).
     "incident_alerts": _incident_nested("incident_alerts", "/api/incidents/{incident_number}/alerts/"),
     "incident_responders": _incident_nested("incident_responders", "/api/v2/incidents/{incident_number}/responders/"),
+    "incident_notes": _incident_nested("incident_notes", "/api/incidents/{incident_number}/note/"),
+    "incident_tags": _incident_nested("incident_tags", "/api/incidents/{incident_number}/tags/"),
 }
 
 ENDPOINTS = tuple(ZENDUTY_ENDPOINTS.keys())

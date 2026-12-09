@@ -301,7 +301,9 @@ function drawGame(
 export function FlappyHogGame({ isActive = true }: { isActive?: boolean }): JSX.Element {
     const canvasRef = useRef<HTMLCanvasElement>(null)
     const gameLoopRef = useRef<number | null>(null)
+    // oxlint-disable-next-line react-doctor/rerender-lazy-ref-init
     const gameStateRef = useRef<GameState>(createInitialState())
+    // oxlint-disable-next-line react-doctor/rerender-lazy-ref-init
     const highScoreRef = useRef(getHighScore())
     const hogImageRef = useRef<HTMLImageElement | null>(null)
     const splashImageRef = useRef<HTMLImageElement | null>(null)

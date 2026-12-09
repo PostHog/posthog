@@ -509,6 +509,7 @@ def _fetch_threads_and_reactions(repo: str, pr_number: int, author: str) -> tupl
                     {
                         "user": comment_author.get("login", "ghost"),
                         "body": c.get("body", ""),
+                        "is_bot": comment_author.get("__typename") == "Bot",
                         "path": thread.get("path", ""),
                         "line": thread.get("line"),
                         "in_reply_to_id": reply_to["databaseId"] if reply_to else None,

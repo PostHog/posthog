@@ -18,7 +18,7 @@ import { emailDomainStatusLogic } from '../emailDomainStatusLogic'
 import { HedgehogHourglass, HedgehogPanic } from '../hoggies'
 
 function Heading(): JSX.Element {
-    const { status, pollingStopped, missingRecords, foundCount, records, allRecordsFound, sendingStopped } =
+    const { status, pollingStopped, missingRecords, foundCount, expectedRecords, allRecordsFound, sendingStopped } =
         useValues(emailDomainStatusLogic)
     const { hostName } = useValues(emailDomainAutoConfigureLogic)
     const { recordsAdded } = useValues(emailDomainManualSetupLogic)
@@ -65,7 +65,7 @@ function Heading(): JSX.Element {
             <StepHeading
                 Hoggie={HedgehogPanic}
                 title={missing === 1 ? 'One setting is still missing' : `${missing} settings are still missing`}
-                lead={`We found ${foundCount} of ${records.length}. Check the highlighted ones at ${host}, then check again.`}
+                lead={`We found ${foundCount} of ${expectedRecords.length}. Check the highlighted ones at ${host}, then check again.`}
             />
         )
     }
@@ -139,7 +139,7 @@ function Actions(): JSX.Element {
 }
 
 export function VerifyingStep(): JSX.Element {
-    const { status, pollingStopped, missingRecords, foundCount, records, allRecordsFound } =
+    const { status, pollingStopped, missingRecords, foundCount, records, expectedRecords, allRecordsFound } =
         useValues(emailDomainStatusLogic)
     const { verificationSteps } = useValues(emailDomainLogic)
     const stuck = (pollingStopped && !allRecordsFound) || status?.status === 'failed'
@@ -149,12 +149,12 @@ export function VerifyingStep(): JSX.Element {
             <Heading />
             <div className="flex flex-col gap-2">
                 <LemonProgress
-                    percent={records.length ? (foundCount / records.length) * 100 : 0}
+                    percent={expectedRecords.length ? (foundCount / expectedRecords.length) * 100 : 0}
                     size="large"
                     strokeColor={stuck ? 'var(--danger)' : 'var(--success)'}
                     bgColor="var(--border-primary)"
                 />
-                <span className="text-sm text-secondary text-center">{`${foundCount} of ${records.length} found`}</span>
+                <span className="text-sm text-secondary text-center">{`${foundCount} of ${expectedRecords.length} found`}</span>
             </div>
             <VerificationStepsStrip steps={verificationSteps} />
             {temporaryFailure && (

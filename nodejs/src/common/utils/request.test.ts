@@ -15,6 +15,7 @@ import {
     ResponseTooLargeError,
     SecureRequestError,
     fetch,
+    httpStaticLookup,
     internalFetch,
     legacyFetch,
     raiseIfUserProvidedUrlUnsafe,
@@ -130,6 +131,12 @@ function createTunnelingProxy(): http.Server {
     })
 }
 
+function lookupThroughGuard(hostname: string): Promise<unknown> {
+    return new Promise((resolve, reject) =>
+        httpStaticLookup(hostname, {}, (error, addresses) => (error ? reject(error) : resolve(addresses)))
+    )
+}
+
 describe('fetch', () => {
     beforeEach(() => {
         jest.setTimeout(1000)
@@ -169,6 +176,43 @@ describe('fetch', () => {
             ['http://[fe80::1]/', 'Hostname is not allowed'],
             ['http://[fc00::1]/', 'Hostname is not allowed'],
             ['http://[fd12:3456:789a::1]/', 'Hostname is not allowed'],
+            ['http://[fe80::1%25eth0]/', 'Invalid URL'],
+            ['http://[::7f00:1]/', 'Hostname is not allowed'],
+            ['http://[::a9fe:a9fe]/', 'Hostname is not allowed'],
+            ['http://[::127.0.0.1]/', 'Hostname is not allowed'],
+            ['http://[0:0:0:0:0:0:A9FE:A9FE]/', 'Hostname is not allowed'],
+            ['http://[::ffff:0:a9fe:a9fe]/', 'Hostname is not allowed'],
+            ['http://[64:ff9b::a9fe:a9fe]/', 'Hostname is not allowed'],
+            ['http://[64:ff9b:1::7f00:1]/', 'Hostname is not allowed'],
+            ['http://[64:FF9B:1:0:0:0:A9FE:A9FE]/', 'Hostname is not allowed'],
+            ['http://[2002:a9fe:a9fe::1]/', 'Hostname is not allowed'],
+            ['http://[2001:0:4136:e378:8000:63bf:3fff:fdd2]/', 'Hostname is not allowed'],
+            ['http://[2001:2::1]/', 'Hostname is not allowed'],
+            ['http://[2001:20::1]/', 'Hostname is not allowed'],
+            ['http://[2001:db8::1]/', 'Hostname is not allowed'],
+            ['http://[3fff::1]/', 'Hostname is not allowed'],
+            ['http://[100::1]/', 'Hostname is not allowed'],
+            ['http://[5f00::1]/', 'Hostname is not allowed'],
+            ['http://[fec0::1]/', 'Hostname is not allowed'],
+            ['http://[ff02::1]/', 'Hostname is not allowed'],
+            ['http://[::]/', 'Hostname is not allowed'],
+            ['http://[4000::1]/', 'Hostname is not allowed'],
+            ['http://[4000::]/', 'Hostname is not allowed'],
+            ['http://[1fff:ffff:ffff:ffff:ffff:ffff:ffff:ffff]/', 'Hostname is not allowed'],
+            ['http://[3fff:0fff:ffff:ffff:ffff:ffff:ffff:ffff]/', 'Hostname is not allowed'],
+            ['http://198.18.0.1/', 'Hostname is not allowed'],
+            ['http://198.19.255.255/', 'Hostname is not allowed'],
+            ['http://192.0.0.9/', 'Hostname is not allowed'],
+            ['http://100.64.0.1/', 'Hostname is not allowed'],
+            ['http://0.1.2.3/', 'Hostname is not allowed'],
+            ['http://240.0.0.1/', 'Hostname is not allowed'],
+            ['http://255.255.255.255/', 'Hostname is not allowed'],
+            ['http://192.0.2.1/', 'Hostname is not allowed'],
+            ['http://2130706433/', 'Hostname is not allowed'],
+            ['http://0x7f000001/', 'Hostname is not allowed'],
+            ['http://0177.0.0.1/', 'Hostname is not allowed'],
+            ['http://127.1/', 'Hostname is not allowed'],
+            ['http://[::ffff:198.18.0.1]/', 'Hostname is not allowed'],
         ])('should raise against unsafe URLs: %s', async (url, error) => {
             await expect(raiseIfUserProvidedUrlUnsafe(url)).rejects.toThrow(error)
         })
@@ -360,6 +404,8 @@ describe('fetch', () => {
             ['http://[fe80::1]/', 'IPv6 link-local'],
             ['http://[fc00::1]/', 'IPv6 unique-local'],
             ['http://[fd12:3456:789a::1]/', 'IPv6 unique-local'],
+            ['http://[::a9fe:a9fe]/latest/api/token', 'IPv4-compatible IMDS'],
+            ['http://[64:ff9b:1::7f00:1]/', 'local-use NAT64 loopback'],
             ['http://169.254.169.254/latest/api/token', 'IPv4 IMDS'],
             ['http://127.0.0.1/', 'IPv4 loopback'],
         ])('should block IP literal SSRF bypasses: %s (%s)', async (url) => {
@@ -384,6 +430,10 @@ describe('fetch', () => {
             ['192.168.1.1', 'Private network'],
             ['10.0.0.1', 'Private network'],
             ['172.16.0.1', 'Private network'],
+            ['100.64.0.1', 'Shared address space'],
+            ['192.0.0.9', 'IETF protocol assignments'],
+            ['198.18.0.1', 'Benchmarking'],
+            ['240.0.0.1', 'Reserved'],
         ])('should block requests to %s (%s)', async (ip) => {
             jest.mocked(dns.lookup).mockResolvedValue([{ address: ip, family: 4 }] as any)
 
@@ -417,6 +467,23 @@ describe('fetch', () => {
             ['fe80::1', 'IPv6 link-local'],
             ['fc00::1', 'IPv6 unique-local'],
             ['fd12:3456:789a::1', 'IPv6 unique-local'],
+            ['fe80::1%eth0', 'IPv6 link-local with a zone id'],
+            ['FE80:0:0:0:0:0:0:1', 'IPv6 link-local, expanded'],
+            ['::a9fe:a9fe', 'IPv4-compatible IMDS'],
+            ['64:ff9b::a9fe:a9fe', 'NAT64 IMDS'],
+            ['64:ff9b:1::7f00:1', 'local-use NAT64 loopback'],
+            ['2002:a9fe:a9fe::1', '6to4 IMDS'],
+            ['2001:0:4136:e378:8000:63bf:3fff:fdd2', 'Teredo'],
+            ['fec0::1', 'site-local'],
+            ['3fff::1', 'documentation'],
+            ['5f00::1', 'SRv6 SID'],
+            ['::169.254.169.254', 'IPv4-compatible IMDS, dotted'],
+            ['::1.1.1.1', 'IPv4-compatible public IPv4, dotted'],
+            ['fe80::1%eth-0', 'zone id that ipaddr.js cannot parse'],
+            ['2607:f8b0:4004:800::200e%lo', 'global address with a zone id'],
+            ['1fff:ffff:ffff:ffff:ffff:ffff:ffff:ffff', 'last address below 2000::/3'],
+            ['3fff:0fff:ffff:ffff:ffff:ffff:ffff:ffff', 'last address of 3fff::/20'],
+            ['4000::', 'first address above 2000::/3'],
         ])('should block non-global pure IPv6 addresses: %s (%s)', async (ip) => {
             jest.mocked(dns.lookup).mockResolvedValue([{ address: ip, family: 6 }] as any)
 
@@ -424,11 +491,29 @@ describe('fetch', () => {
             await expect(fetch(`http://example.com`)).rejects.toThrow(new SecureRequestError(`Hostname is not allowed`))
         })
 
-        it('should allow globally routable IPv6 addresses', async () => {
-            jest.mocked(dns.lookup).mockResolvedValue([{ address: '2607:f8b0:4004:800::200e', family: 6 }] as any)
+        // fetch would dial the address, so these call the lookup that undici uses and check the address it returns.
+        it.each([
+            '2607:f8b0:4004:800::200e',
+            '2a00:1450:4001:82a::200e',
+            '2001:4860:4860::8888',
+            '2000::1',
+            '3fff:1000::1',
+            '::ffff:1.1.1.1',
+            '::ffff:101:101',
+        ])('should allow the global address %s', async (address) => {
+            jest.mocked(dns.lookup).mockResolvedValue([{ address, family: 6 }] as any)
 
-            // This will fail to connect since it's a mock DNS result, but it should NOT throw SecureRequestError
-            await expect(fetch(`http://example.com`)).rejects.not.toThrow(SecureRequestError) // nosemgrep: typescript.react.security.react-insecure-request.react-insecure-request
+            await expect(lookupThroughGuard('example.com')).resolves.toEqual([{ address, family: 6 }])
+        })
+
+        it('should refuse a hostname when any of its addresses is not global', async () => {
+            jest.mocked(dns.lookup).mockResolvedValue([
+                { address: '2607:f8b0:4004:800::200e', family: 6 },
+                { address: '::a9fe:a9fe', family: 6 },
+            ] as any)
+
+            // nosemgrep: typescript.react.security.react-insecure-request.react-insecure-request
+            await expect(fetch(`http://example.com`)).rejects.toThrow(new SecureRequestError(`Hostname is not allowed`))
         })
 
         // A gauge that is incremented but not decremented drifts up forever, and nothing else reads this one, so a
@@ -809,6 +894,31 @@ describe('fetch', () => {
                     closing.closeAllConnections()
                     closing.close()
                 }
+            }
+        )
+
+        test.each(['::a9fe:a9fe', 'fe80::1%eth-0'])(
+            'refuses a proxied hostname that resolves to %s before the CONNECT',
+            async (address) => {
+                let connects = 0
+                // A CONNECT that slips through gets a fast 502 instead of a dial to the internet.
+                const proxy = http.createServer().on('connect', (_request, socket: net.Socket) => {
+                    connects++
+                    socket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n')
+                })
+                await withIsolatedProxy(
+                    proxy,
+                    async (fresh) => {
+                        require('./connection-rate-limiter').limitNewConnectionsWith(connectionLimitRedis, 5_000)
+                        jest.mocked(require('dns/promises').lookup).mockResolvedValue([{ address, family: 6 }])
+
+                        await expect(fresh.fetch('http://example.com/')).rejects.toThrow(
+                            new fresh.SecureRequestError('Hostname is not allowed')
+                        )
+                        expect(connects).toBe(0)
+                    },
+                    { NODE_ENV: 'production', EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_PER_SECOND: '1' }
+                )
             }
         )
 

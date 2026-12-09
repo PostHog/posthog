@@ -10,10 +10,10 @@ The parser is fail-safe. An absent, expired or invalid payload, or a failed flag
 `NO_OVERRIDES`, and the sweep and the dag then run as they do with no flag. An invalid payload is
 ignored as a whole and is never partly applied.
 
-The automatic promotion interval is not an override either, because it stays in place with no
-expiry. The training dag reads it from the `inbox-ranking-auto-promotion` flag payload through
-`read_auto_promotion_interval`, which falls back to `INBOX_RANKING_AUTO_PROMOTE_INTERVAL_DAYS` on
-the same fail-safe terms.
+The automatic promotion settings are not overrides either, because they stay in place with no
+expiry. The training dag reads the interval and the promotable recipes from the
+`inbox-ranking-auto-promotion` flag payload through `read_auto_promotion_settings`, which falls back
+to `INBOX_RANKING_AUTO_PROMOTE_INTERVAL_DAYS` and no promotable recipe on the same fail-safe terms.
 """
 
 import re
@@ -40,6 +40,7 @@ MAX_OVERRIDE_LIFETIME = datetime.timedelta(days=14)
 
 # A model key is also a path segment in the dataset bucket, so the format is strict.
 MODEL_KEY_PATTERN = re.compile(r"^[a-z0-9_]+@\d{4}-\d{2}-\d{2}$")
+MODEL_NAME_PATTERN = re.compile(r"^[a-z0-9_]+$")
 
 
 class InvalidOverrides(ValueError):
@@ -139,16 +140,27 @@ class _AutoPromotionPayload(pydantic.BaseModel):
 
     # Strict, so that `true` or `"3"` is refused and not read as 1 or 3.
     interval_days: Annotated[int, pydantic.Field(strict=True, ge=0)]
+    promotable: list[str] = []
+
+    @pydantic.field_validator("promotable")
+    @classmethod
+    def promotable_are_model_names(cls, v: list[str]) -> list[str]:
+        for name in v:
+            if not MODEL_NAME_PATTERN.match(name):
+                raise ValueError(f"{name!r} is not a model_name")
+        return v
 
 
 @frozen
-class AutoPromotionInterval:
+class AutoPromotionSettings:
     days: int
     source: Literal["flag", "setting"]
+    # The recipes the step may switch to. The served recipe is eligible without being listed.
+    promotable: tuple[str, ...] = ()
 
 
-def parse_auto_promotion_interval(payload: Any) -> int | None:
-    """The `interval_days` a payload sets, or None when it is empty or invalid."""
+def parse_auto_promotion_payload(payload: Any) -> AutoPromotionSettings | None:
+    """The settings a payload sets, or None when it is empty or invalid."""
     if payload is None or payload == {}:
         return None
     if isinstance(payload, str):
@@ -161,24 +173,25 @@ def parse_auto_promotion_interval(payload: Any) -> int | None:
         logger.warning("inbox_ranking_auto_promotion_invalid", reason="the payload is not a JSON object")
         return None
     try:
-        return _AutoPromotionPayload.model_validate(payload).interval_days
+        parsed = _AutoPromotionPayload.model_validate(payload)
     except pydantic.ValidationError as error:
         logger.warning("inbox_ranking_auto_promotion_invalid", reason=str(error))
         return None
+    return AutoPromotionSettings(
+        days=parsed.interval_days, source="flag", promotable=tuple(dict.fromkeys(parsed.promotable))
+    )
 
 
-def read_auto_promotion_interval(setting_days: int) -> AutoPromotionInterval:
-    """The interval the automatic promotion step waits, from the flag payload or else `setting_days`.
+def read_auto_promotion_settings(setting_days: int) -> AutoPromotionSettings:
+    """The interval the automatic promotion step waits and the recipes it may switch to, from the
+    flag payload, or else `setting_days` and no recipe.
 
     Blocks on the flag lookup. A disabled flag, an invalid payload or a failed lookup gives the
-    setting, so the step never runs on a value nobody set.
+    setting and no recipe, so the step never runs on a value nobody set and never switches recipe.
     """
     try:
         payload = posthoganalytics.get_feature_flag_payload(AUTO_PROMOTION_FLAG, RANKING_OVERRIDES_DISTINCT_ID)
     except Exception as error:
         logger.warning("inbox_ranking_auto_promotion_lookup_failed", error=repr(error))
         payload = None
-    days = parse_auto_promotion_interval(payload)
-    if days is None:
-        return AutoPromotionInterval(days=setting_days, source="setting")
-    return AutoPromotionInterval(days=days, source="flag")
+    return parse_auto_promotion_payload(payload) or AutoPromotionSettings(days=setting_days, source="setting")

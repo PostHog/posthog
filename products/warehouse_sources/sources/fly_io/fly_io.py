@@ -213,9 +213,11 @@ def _fanout_resources(config: FlyIoEndpointConfig, org_slug: str) -> list[Endpoi
                 **fanout.child_params,
             },
             "paginator": SinglePagePaginator(),
-            # These endpoints return a bare array, so no data selector applies. It stays unrequired
-            # because a Go API can serialize an empty collection as `null` rather than `[]`, and a
-            # required list body would turn a machine with no events into a failed sync.
+            # Most child endpoints return a bare array (no selector); the Postgres ones wrap it in
+            # `data`. It stays unrequired because a Go API can serialize an empty collection as `null`
+            # rather than `[]`, and a required list body would turn a machine with no events into a
+            # failed sync.
+            "data_selector": config.response_data_path,
         },
         "include_from_parent": list(fanout.parent_fields),
         "data_map": _child_row_mapper(config),
@@ -233,7 +235,8 @@ def fly_io_source(
     """Build the rest_source resource for a Fly.io stream. The org machines/volumes endpoints
     paginate with an opaque `next_cursor`; every other endpoint returns everything in one response.
     Per-machine and per-volume endpoints only exist under an app, so they fan out over their org-wide
-    parent listing and carry the parent's app name and id onto each row. Rows are yielded in the
+    parent listing and carry the parent's app name and id onto each row; Postgres databases fan out
+    over the org's Managed Postgres clusters the same way. Rows are yielded in the
     shape the API returns them, except where they embed a machine config: those are reduced to a safe
     operational allowlist, and any stream whose traffic can carry secrets opts out of HTTP sample
     capture, so secrets reach neither the warehouse nor the sample pipeline."""

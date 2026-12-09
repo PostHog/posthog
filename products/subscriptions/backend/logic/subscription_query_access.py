@@ -16,7 +16,6 @@ from posthog.models.user import User
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.dashboards.backend.facade import api as dashboards_api
-from products.product_analytics.backend.facade.models import Insight
 from products.subscriptions.backend.models.subscription import Subscription
 
 _RECIPIENT_FIELDS = ("target_type", "target_value", "integration_id")
@@ -60,7 +59,8 @@ def should_check_table_access(*, team_id: int, subscription_id: int | None, attr
 
 
 def delivered_queries(team_id: int, instance: Subscription | None, attrs: dict[str, Any]) -> list[dict[str, Any]]:
-    """The saved queries of the insights a delivery exports once this write is applied.
+    """The queries a delivery runs once this write is applied. A dashboard tile's query carries the
+    dashboard's filters and the tile's overrides, as the delivery renders it.
 
     The selection follows `_resolve_exportable_insights` in the delivery activities: the selected
     insights of the dashboard, every live tile when there is no selection, or the single insight
@@ -84,8 +84,9 @@ def delivered_queries(team_id: int, instance: Subscription | None, attrs: dict[s
             insight_ids = [placement.insight_id for placement in placements]
         else:
             insight_ids = dashboards_api.live_tile_insight_ids(dashboard_id)
-        queries = Insight.objects.filter(team_id=team_id, id__in=insight_ids).values_list("query", flat=True)
-        return [query for query in queries if isinstance(query, dict)]
+        return dashboards_api.tile_queries_as_rendered(
+            team_id=team_id, dashboard_id=dashboard_id, insight_ids=insight_ids
+        )
 
     insight = attrs["insight"] if "insight" in attrs else (instance.insight if instance else None)
     if insight is not None and not insight.deleted and isinstance(insight.query, dict):

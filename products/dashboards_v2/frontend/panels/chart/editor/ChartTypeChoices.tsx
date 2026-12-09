@@ -16,7 +16,6 @@ export function ChartTypeChoices({
     vizTypes: VizDefinition[]
     current: string
     frames: DataFrame[] | undefined
-    /** The chart's own options. Only its own kind is drawn with them, since a switch of kind drops them. */
     options: unknown
     onPick: (viz: VizDefinition) => void
 }): JSX.Element {
@@ -36,11 +35,7 @@ export function ChartTypeChoices({
                         // `inert` keeps a preview's own buttons, such as a legend, out of the tab order. React 18 types lack the attribute.
                         {...{ inert: '' }}
                     >
-                        <ChartTypePreview
-                            viz={viz}
-                            frames={frames}
-                            options={viz.type === current ? options : undefined}
-                        />
+                        <ChartTypePreview viz={viz} frames={frames} options={options} current={viz.type === current} />
                     </span>
                     <button
                         type="button"

@@ -25,6 +25,9 @@ ISSUE_NAME_LABEL: Final = "issue_name"
 TRIGGER_LABEL: Final = "trigger"
 # In the group's source detail, because a fingerprint is not something an alert filters or groups on.
 FINGERPRINT_DETAIL: Final = "fingerprint"
+SEVERITY_DETAIL: Final = "severity"
+ASSIGNEE_NAME_DETAIL: Final = "assignee_name"
+MAX_METADATA_NAME_CHARS: Final = 80
 
 _TRIGGER_WORDS: Final[dict[str, str]] = {
     "issue_created": "New issue",

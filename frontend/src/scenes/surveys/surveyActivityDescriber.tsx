@@ -204,6 +204,7 @@ const surveyActionsMapping: Record<
             surveyPopupDelaySeconds: 'survey popup delay',
             allowGoBack: 'back button',
             backButtonText: 'back button text',
+            skipButtonText: 'skip button text',
             widgetType: 'widget type',
             widgetSelector: 'widget selector',
             widgetLabel: 'widget label',

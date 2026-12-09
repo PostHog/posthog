@@ -39,7 +39,6 @@ frontend/src/scenes/session-recordings/player/controller/PlayerControllerTime.ts
 frontend/src/scenes/session-recordings/player/controller/PlayerSeekbarTicks.tsx -> .PlayerSeekbarTicks
 frontend/src/scenes/session-recordings/playlist/SessionRecordingPreviewFeed.tsx -> .SessionRecordingPreview
 frontend/src/scenes/surveys/SurveyDragHandle.tsx -> .SurveyQuestionDragHandle
-products/business_intelligence/frontend/BIPivotTable.tsx -> .DataVisualizationTable
 products/dashboards/frontend/components/ImageTile/DashboardImageTile.tsx -> .DashboardTileCard
 products/dashboards/frontend/items/DashboardErrorTileItem.tsx -> .InsightCard
 products/product_analytics/frontend/insights/funnels/Funnel.tsx -> .FunnelInsight

@@ -189,7 +189,11 @@ export const CustomerTasks: Story = {
         return <App />
     },
     parameters: {
-        featureFlags: [FEATURE_FLAGS.CUSTOMER_ANALYTICS, FEATURE_FLAGS.CUSTOMER_ANALYTICS_CUSTOMER_TASKS],
+        featureFlags: [
+            FEATURE_FLAGS.CUSTOMER_ANALYTICS,
+            FEATURE_FLAGS.CUSTOMER_ANALYTICS_CSP,
+            FEATURE_FLAGS.CUSTOMER_ANALYTICS_CUSTOMER_TASKS,
+        ],
         pageUrl: urls.customerAnalyticsTasks(),
         testOptions: {
             waitForSelector: '[data-attr="customer-task-name"]',
@@ -244,7 +248,11 @@ export const CustomerTasksAssigneeRoles: Story = {
         return <App />
     },
     parameters: {
-        featureFlags: [FEATURE_FLAGS.CUSTOMER_ANALYTICS, FEATURE_FLAGS.CUSTOMER_ANALYTICS_CUSTOMER_TASKS],
+        featureFlags: [
+            FEATURE_FLAGS.CUSTOMER_ANALYTICS,
+            FEATURE_FLAGS.CUSTOMER_ANALYTICS_CSP,
+            FEATURE_FLAGS.CUSTOMER_ANALYTICS_CUSTOMER_TASKS,
+        ],
         pageUrl: urls.customerAnalyticsTasks(),
         testOptions: {
             waitForSelector: '[data-attr="customer-task-name"]',
@@ -420,7 +428,11 @@ export const FeatureRequests: Story = {
         return <App />
     },
     parameters: {
-        featureFlags: [FEATURE_FLAGS.CUSTOMER_ANALYTICS, FEATURE_FLAGS.CUSTOMER_ANALYTICS_FEATURE_REQUESTS],
+        featureFlags: [
+            FEATURE_FLAGS.CUSTOMER_ANALYTICS,
+            FEATURE_FLAGS.CUSTOMER_ANALYTICS_CSP,
+            FEATURE_FLAGS.CUSTOMER_ANALYTICS_FEATURE_REQUESTS,
+        ],
         pageUrl: urls.customerAnalyticsFeatureRequests(),
         testOptions: {
             waitForSelector: '[data-attr="new-feature-request"]',
@@ -431,7 +443,11 @@ export const FeatureRequests: Story = {
 export const FeatureRequestDetails: Story = {
     ...FeatureRequests,
     parameters: {
-        featureFlags: [FEATURE_FLAGS.CUSTOMER_ANALYTICS, FEATURE_FLAGS.CUSTOMER_ANALYTICS_FEATURE_REQUESTS],
+        featureFlags: [
+            FEATURE_FLAGS.CUSTOMER_ANALYTICS,
+            FEATURE_FLAGS.CUSTOMER_ANALYTICS_CSP,
+            FEATURE_FLAGS.CUSTOMER_ANALYTICS_FEATURE_REQUESTS,
+        ],
         pageUrl: urls.customerAnalyticsFeatureRequests(featureRequestStoryItem.id),
         testOptions: {
             waitForSelector: '[data-attr="edit-feature-request"]',

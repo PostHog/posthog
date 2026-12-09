@@ -17,7 +17,7 @@ const CARD_CLASSES =
 /** Renders product selection until a product is chosen, then hands off to the flow host. */
 export function ControlOnboarding(): JSX.Element {
     useMountedLogic(onboardingLogic)
-    const { productKey, currentTeam, user } = useValues(onboardingLogic)
+    const { productKey, currentFlowStep, currentTeam, user } = useValues(onboardingLogic)
     useMountedLogic(
         onboardingWizardRunLogic({ projectId: currentTeam ? String(currentTeam.id) : '', userId: user?.id ?? 0 })
     )
@@ -27,7 +27,7 @@ export function ControlOnboarding(): JSX.Element {
             <span className="block mb-4">
                 <Logo size="lg" />
             </span>
-            <div className={clsx(CARD_CLASSES, productKey ? 'max-w-4xl' : 'max-w-6xl')}>
+            <div className={clsx(CARD_CLASSES, productKey && !currentFlowStep?.wide ? 'max-w-4xl' : 'max-w-6xl')}>
                 {productKey ? <OnboardingFlowHost /> : <ProductSelectionShell />}
             </div>
         </div>

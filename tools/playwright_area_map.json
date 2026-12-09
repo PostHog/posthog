@@ -68,6 +68,7 @@
         "owners.yaml",
         "**/owners.yaml",
         ".oxlintrc.json",
+        ".oxlintrc.react-doctor.json",
         ".oxfmtrc.json",
         "nodejs/.oxlintrc*.json",
         ".stylelintrc.js",

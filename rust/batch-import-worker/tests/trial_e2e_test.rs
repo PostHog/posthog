@@ -7,6 +7,8 @@
 //! Skips when the dev stack isn't running (SeaweedFS unreachable is a hard
 //! failure in CI, matching the temp-bucket integration test).
 
+mod common;
+
 use std::sync::Arc;
 
 use batch_import_worker::config::Config;
@@ -21,15 +23,14 @@ use batch_import_worker::trial::TrialJob;
 use chrono::Utc;
 use envconfig::Envconfig;
 use lifecycle::{ComponentOptions, Manager};
-use object_store::aws::AmazonS3Builder;
 use object_store::path::Path;
 use object_store::{ObjectStore, ObjectStoreExt};
 use serde_json::Value;
 use tempfile::TempDir;
 use uuid::Uuid;
 
-const SEAWEEDFS_ENDPOINT: &str = "http://localhost:8333";
-const TEST_BUCKET: &str = "posthog";
+use common::seaweedfs;
+
 const TEAM_ID: i32 = 1;
 // Small enough to split the ~100-byte test lines across chunk boundaries.
 const CHUNK_SIZE: usize = 96;
@@ -52,36 +53,6 @@ fn source_lines() -> Vec<String> {
         .collect()
 }
 
-fn seaweedfs_store() -> Arc<dyn ObjectStore> {
-    let store = AmazonS3Builder::new()
-        .with_bucket_name(TEST_BUCKET)
-        .with_endpoint(SEAWEEDFS_ENDPOINT)
-        .with_region("us-east-1")
-        .with_allow_http(true)
-        .with_virtual_hosted_style_request(false)
-        // SeaweedFS dev runs in open-access mode; any credentials are accepted.
-        .with_access_key_id("any")
-        .with_secret_access_key("any")
-        .build()
-        .expect("failed to build SeaweedFS object_store");
-    Arc::new(store)
-}
-
-/// Probe SeaweedFS: unreachable is a silent skip locally but a hard failure in
-/// CI, where the dev stack is always booted.
-async fn seaweedfs_reachable(store: &Arc<dyn ObjectStore>) -> bool {
-    let probe = Path::from("__reachability_probe__");
-    let result = tokio::time::timeout(std::time::Duration::from_secs(3), store.head(&probe)).await;
-    let reachable = matches!(
-        result,
-        Ok(Ok(_)) | Ok(Err(object_store::Error::NotFound { .. }))
-    );
-    if !reachable && std::env::var("CI").is_ok() {
-        panic!("SeaweedFS unreachable at {SEAWEEDFS_ENDPOINT} in CI — the dev stack must be up");
-    }
-    reachable
-}
-
 struct TrialRun {
     // Owns the source directory for the duration of the run.
     _dir: TempDir,
@@ -97,18 +68,14 @@ impl TrialRun {
     /// row, exactly as a claimed trial job would look. Returns `None` (skip)
     /// when the dev stack or the seed team isn't available.
     async fn create(record_limit: u64) -> Option<Self> {
-        let store = seaweedfs_store();
-        if !seaweedfs_reachable(&store).await {
-            eprintln!("SeaweedFS unreachable at {SEAWEEDFS_ENDPOINT}, skipping test");
-            return None;
-        }
+        let store = seaweedfs::connect().await?;
 
         let mut config = Config::init_from_env().unwrap();
-        config.trial_bucket_name = TEST_BUCKET.to_string();
-        config.trial_bucket_endpoint = SEAWEEDFS_ENDPOINT.to_string();
-        config.trial_bucket_region = "us-east-1".to_string();
-        config.trial_bucket_access_key_id = "any".to_string();
-        config.trial_bucket_secret_access_key = "any".to_string();
+        config.trial_bucket_name = seaweedfs::BUCKET.to_string();
+        config.trial_bucket_endpoint = seaweedfs::ENDPOINT.to_string();
+        config.trial_bucket_region = seaweedfs::REGION.to_string();
+        config.trial_bucket_access_key_id = seaweedfs::ACCESS_KEY_ID.to_string();
+        config.trial_bucket_secret_access_key = seaweedfs::SECRET_ACCESS_KEY.to_string();
         config.trial_bucket_force_path_style = true;
         config.trial_bucket_prefix = "trial-e2e-test/".to_string();
         config.trial_records_per_page = RECORDS_PER_PAGE;

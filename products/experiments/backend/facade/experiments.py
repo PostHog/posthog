@@ -8,15 +8,19 @@ when the project has no live experiment with the id.
 
 from collections.abc import Collection, Sequence
 from dataclasses import fields
-from typing import Any
+from typing import Any, Literal
 
 from posthog.models.team.team import Team
 from posthog.models.user import User
 from posthog.paging import Page, PageRequest
 
+from products.authorization.backend.facade.contracts import Subject
 from products.experiments.backend.experiment_creator import to_experiment_creator
 from products.experiments.backend.experiment_service import ExperimentService
-from products.experiments.backend.logic import experiments
+from products.experiments.backend.logic import (
+    experiments,
+    list_access as list_access_logic,
+)
 from products.experiments.backend.metric_resolution import (
     METRIC_BUILDERS,
     apply_saved_metric_overrides,
@@ -193,6 +197,19 @@ def list_experiments(
     return experiments.list_page(team=team, filters=filters, access=access, page=page).map(
         # The list computes is_legacy in SQL, because it does not read the metric columns.
         lambda experiment: _to_experiment_basic(experiment, is_legacy=experiment.is_legacy_annotation)  # type: ignore[attr-defined]
+    )
+
+
+def list_access(
+    resource: Literal["experiment", "experiment_saved_metric"],
+    *,
+    team_id: int,
+    subject: Subject | None,
+    include_all_if_admin: bool = False,
+) -> ListAccess | None:
+    """The narrowing a list of `resource` gets for the subject. See `logic.list_access.list_access`."""
+    return list_access_logic.list_access(
+        resource, team_id=team_id, subject=subject, include_all_if_admin=include_all_if_admin
     )
 
 

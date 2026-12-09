@@ -36,8 +36,8 @@ export function WordArtModal({
     initialSize?: string
 }): JSX.Element {
     const [text, setText] = useState(initialText ?? '')
-    const [style, setStyle] = useState(normalizeWordArtStyle(initialStyle))
-    const [size, setSize] = useState<WordArtSize>(normalizeWordArtSize(initialSize))
+    const [style, setStyle] = useState(() => normalizeWordArtStyle(initialStyle))
+    const [size, setSize] = useState<WordArtSize>(() => normalizeWordArtSize(initialSize))
     const isEditing = !!initialText
 
     // Mounted only while open, so this fires once per gallery open

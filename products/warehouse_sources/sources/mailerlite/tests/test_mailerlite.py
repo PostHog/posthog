@@ -203,6 +203,60 @@ class TestFanout:
         assert dict(result.requests[1].query) == {name: tuple(values) for name, values in expected_child_query.items()}
         assert result.requests[2].url == child_next
 
+    @pytest.mark.parametrize(
+        ("endpoint", "expected_rows"),
+        [
+            (
+                "ecommerce_product_variants",
+                [
+                    {"id": "v1", "name": "Black / M", "shop_id": "s1", "product_id": "p1"},
+                    {"id": "v2", "name": "White / L", "shop_id": "s1", "product_id": "p1"},
+                    {"id": "v3", "name": "One size", "shop_id": "s1", "product_id": "p3"},
+                ],
+            ),
+            (
+                "ecommerce_category_products",
+                [
+                    {"shop_id": "s1", "category_id": "k1", "product_id": "p1"},
+                    {"shop_id": "s1", "category_id": "k2", "product_id": "p1"},
+                    {"shop_id": "s1", "category_id": "k1", "product_id": "p3"},
+                ],
+            ),
+        ],
+    )
+    def test_product_children_explode_from_the_products_list(
+        self, endpoint: str, expected_rows: list[dict[str, Any]]
+    ) -> None:
+        products_next = f"{MAILERLITE_BASE_URL}/ecommerce/shops/s1/products?page=2"
+        result = _driver().run(
+            endpoint,
+            [
+                _page([{"id": "s1"}], None),
+                _page(
+                    [
+                        {
+                            "id": "p1",
+                            "categories": [{"id": "k1", "name": "Shirts"}, {"id": "k2", "name": "Sale"}],
+                            "variants": [{"id": "v1", "name": "Black / M"}, {"id": "v2", "name": "White / L"}],
+                        },
+                        {"id": "p2", "categories": [], "variants": None},
+                    ],
+                    products_next,
+                ),
+                _page(
+                    [{"id": "p3", "categories": [{"id": "k1"}], "variants": [{"id": "v3", "name": "One size"}]}], None
+                ),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.paths == [
+            "/api/ecommerce/shops",
+            "/api/ecommerce/shops/s1/products",
+            "/api/ecommerce/shops/s1/products",
+        ]
+        assert result.rows == expected_rows
+
     def test_automation_activity_requests_each_status(self) -> None:
         # One page per status for the single automation, each answering one activity row.
         statuses = ("active", "completed", "canceled", "failed")
