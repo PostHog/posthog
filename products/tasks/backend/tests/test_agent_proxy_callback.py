@@ -88,6 +88,23 @@ class TestAgentProxyCallback(TestCase):
         # Correct secret passes the gate and reaches body handling (empty body is a 400, not a 403).
         self.assertEqual(self._post({}, token=self._token(), secret="proxy-only-secret").status_code, 400)
 
+    @parameterized.expand(
+        [
+            ("primary", "new,secret", 400),
+            ("primary_fragment", "new", 403),
+            ("fallback_after_non_ascii_fallback", "old-secret", 400),
+            ("empty_fallback_without_header", None, 403),
+            ("non_ascii_secret", "sécret", 403),
+        ]
+    )
+    @override_settings(
+        AGENT_PROXY_CALLBACK_SECRET="new,secret",
+        AGENT_PROXY_CALLBACK_SECRET_FALLBACKS=["öld-secret", "old-secret", ""],
+    )
+    def test_callback_secret_with_fallbacks(self, _name: str, sent: str | None, expected_status: int) -> None:
+        response = self._post({}, token=self._token(), secret=sent)
+        self.assertEqual(response.status_code, expected_status)
+
     @override_settings(AGENT_PROXY_CALLBACK_SECRET=None, DEBUG=False, TEST=False)
     def test_callback_fails_closed_when_secret_unset_outside_dev(self) -> None:
         # Production with no secret provisioned: the endpoint refuses even a valid ingest JWT
