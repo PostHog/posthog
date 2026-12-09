@@ -566,15 +566,22 @@ describe('dashboardLogic', () => {
                 },
             })
             const startedQueryIds: string[] = []
+            let queueFilled = (): void => {}
+            const queueFull = new Promise<void>((resolve) => {
+                queueFilled = resolve
+            })
             refreshInsight.mockImplementation((...args) => {
                 startedQueryIds.push(args[3])
+                if (startedQueryIds.length === 4) {
+                    queueFilled()
+                }
                 return new Promise((_, reject) =>
                     args[5]?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')))
                 )
             })
             logic = dashboardLogic({ id: 21 })
             logic.mount()
-            await waitFor(() => expect(startedQueryIds).toHaveLength(4))
+            await queueFull
 
             await stop()
 
