@@ -11,8 +11,8 @@ import {
     FilterRadioSubMenu,
 } from '@posthog/quill'
 
+import { QuillCreatedBySubMenu } from 'lib/components/QuillCreatedBySubMenu'
 import { QuillTagsFilterSubMenu } from 'lib/components/QuillTagsFilterSubMenu'
-import { AnalyticsCreatedBySubMenu } from 'scenes/analytics/AnalyticsCreatedBySubMenu'
 
 import { membersLogic } from '~/models/membersLogic'
 
@@ -63,9 +63,11 @@ export function QuillSavedInsightsFilterMenu({
                     }}
                     optionDataAttr="saved-insights-modal-type-filter"
                 />
-                <AnalyticsCreatedBySubMenu
-                    selected={createdBy}
-                    onChange={(userIds) => {
+                <QuillCreatedBySubMenu
+                    idKey="id"
+                    selected={createdBy.map(String)}
+                    onChange={(values) => {
+                        const userIds = values.map(Number)
                         const createdByValue = userIds.length > 0 ? userIds : 'All users'
                         setFilters({ createdBy: createdByValue })
                         posthog.capture('saved insights filtered', { filter_type: 'created_by', value: createdByValue })
