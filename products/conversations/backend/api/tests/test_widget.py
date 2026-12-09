@@ -7,6 +7,7 @@ from posthog.test.base import BaseTest
 from unittest.mock import patch
 
 from django.core.cache import cache
+from django.db import transaction
 from django.test import SimpleTestCase
 from django.utils import timezone
 
@@ -251,6 +252,29 @@ class TestWidgetAPI(BaseTest):
         )
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.json()["ticket_id"], str(ticket.id))
+
+    def test_message_on_a_resolved_ticket_returns_the_reopened_status(self):
+        ticket = Ticket.objects.create_with_number(
+            team=self.team,
+            widget_session_id=self.widget_session_id,
+            distinct_id=self.distinct_id,
+            channel_source="widget",
+            status=Status.RESOLVED,
+        )
+
+        with patch.object(transaction, "on_commit", side_effect=lambda callback: callback()):
+            response = self.client.post(
+                "/api/conversations/v1/widget/message",
+                {
+                    "message": "It broke again",
+                    "widget_session_id": self.widget_session_id,
+                    "distinct_id": self.distinct_id,
+                    "ticket_id": str(ticket.id),
+                },
+                **self._get_headers(),
+            )
+
+        self.assertEqual(response.json()["ticket_status"], Status.OPEN)
 
     def test_unverified_request_cannot_repoint_ticket_distinct_id(self):
         # An anonymous (widget_session_id-only) request must not be able to overwrite an

@@ -24,7 +24,7 @@ from posthog.models.organization import OrganizationMembership
 from posthog.models.team.team import Team
 from posthog.models.user import User
 
-from .cache import get_cached_teams_user, set_cached_teams_user
+from .cache import get_cached_teams_user, invalidate_unread_count_cache, set_cached_teams_user
 from .models import Ticket
 from .models.constants import Channel, ChannelDetail, Status
 from .models.ticket import deleted_ticket_holds_thread
@@ -656,6 +656,7 @@ def create_or_update_teams_ticket(
             Ticket.objects.filter(id=ticket.id, team=team).update(
                 unread_team_count=F("unread_team_count") + 1,
             )
+            invalidate_unread_count_cache(team.id)
 
         return ticket
 

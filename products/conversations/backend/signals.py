@@ -32,6 +32,7 @@ from .models import ConversationDeliveryPart, EmailOutboxMessage, Ticket
 from .models.constants import WORKFLOW_AUTHOR_TYPE, Channel
 from .services.delivery import enqueue_slack_body_delivery
 from .services.messages import visible_ticket_messages
+from .services.ticket_reopen import reopen_resolved_ticket_on_customer_message
 from .tasks.email import send_email_reply
 from .tasks.github import post_reply_to_github
 from .tasks.slack import wake_delivery_part
@@ -180,11 +181,12 @@ def emit_ticket_tag_added_event(
 
 
 @receiver(post_save, sender=Comment)
-def update_ticket_on_message(sender, instance: Comment, created: bool, **kwargs):
+def update_ticket_on_message(sender: type[Comment], instance: Comment, created: bool, **kwargs: object) -> None:
     """
     Update ticket stats when a new message is created.
     - Increment message_count, update last_message_at/text (only for non-private messages)
     - Increment unread_customer_count for team messages (only for non-private messages)
+    - Reopen a resolved ticket when the customer writes again
 
     Private messages are excluded from denormalized stats to prevent leaking
     to widget via last_message_text and to keep message_count accurate for customers.
@@ -218,7 +220,7 @@ def update_ticket_on_message(sender, instance: Comment, created: bool, **kwargs)
     item_context = instance.item_context
     created_by_id = _get_comment_created_by_id(instance)
 
-    def do_update():
+    def do_update() -> None:
         author_type = item_context.get("author_type") if isinstance(item_context, dict) else None
 
         # Private messages don't update denormalized stats (to avoid leaking to widget).
@@ -286,15 +288,23 @@ def update_ticket_on_message(sender, instance: Comment, created: bool, **kwargs)
                 author = User.objects.filter(id=created_by_id).first() if created_by_id else None
                 capture_message_sent(ticket, comment_id, content or "", author=author)
             elif not is_team_message:
-                capture_message_received(
-                    ticket,
-                    comment_id,
-                    content or "",
-                    # The comments API stores the request's item_context, and a thread reply copies its
-                    # parent's item_context. Only channel handlers write a customer comment with no
-                    # created_by, so only those comments can attest the message author.
-                    item_context=item_context if isinstance(item_context, dict) and created_by_id is None else None,
-                )
+                try:
+                    capture_message_received(
+                        ticket,
+                        comment_id,
+                        content or "",
+                        # The comments API stores the request's item_context, and a thread reply copies its
+                        # parent's item_context. Only channel handlers write a customer comment with no
+                        # created_by, so only those comments can attest the message author.
+                        item_context=item_context if isinstance(item_context, dict) and created_by_id is None else None,
+                    )
+                finally:
+                    # The reopen runs after the message event, so the event keeps the status the
+                    # message arrived in. Workflows filter `$conversation_message_received` on it.
+                    # A comment with created_by came through the comments API, where the author can
+                    # label it as a customer message, so it must not reopen as the system.
+                    if created_by_id is None:
+                        reopen_resolved_ticket_on_customer_message(team_id=team_id, ticket_id=item_id)
 
             # Internal analytics (PostHog tracking its own usage)
             props = {"channel_source": ticket.channel_source}
