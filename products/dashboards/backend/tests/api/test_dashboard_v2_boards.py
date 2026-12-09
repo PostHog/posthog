@@ -15,6 +15,8 @@ from posthog.models.organization import OrganizationMembership
 from posthog.models.team import Team
 from posthog.models.user import User
 
+from products.access_control.backend.facade.object_names import resolve_object_names
+from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.access_control.backend.models.access_control import AccessControl
 from products.board_specs.backend.facade.contracts import CURRENT_SCHEMA_VERSION, MAX_BOARD_SPEC_BYTES
 from products.dashboards.backend.facade import api
@@ -335,6 +337,15 @@ class TestDashboardV2Boards(APIBaseTest):
             ("Granted", "viewer"),
         ]
         assert self.client.get(self._url(granted["uid"])).json()["user_access_level"] == "viewer"
+        # The boards scene opens on this, so a board grant alone must count as access.
+        assert (
+            UserAccessControl(user=member, team=self.team).effective_access_level_for_resource("dashboard_v2_board")
+            == "viewer"
+        )
+        # Central access settings name the rule's board, which they need to edit or remove it.
+        assert (
+            resolve_object_names("dashboard_v2_board", [granted["id"]], self.team.id)[granted["id"]].name == "Granted"
+        )
 
     @patch(
         "products.dashboards.backend.v2.panel_access.PANEL_ACCESS_RULES",
