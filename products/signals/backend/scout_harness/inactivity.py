@@ -301,8 +301,7 @@ def _apply_verdict(
         return
 
     if backoff is not None and config.inactivity_backoff_level and not sweep_warned:
-        # Slowed and silent since. It runs too rarely now for silence to say anything, so it keeps
-        # its level and gets no `no_output` warning on top.
+        # Too rare now for silence to mean anything: keep the level, skip the `no_output` warning.
         return
 
     # Silent, with no report evidence either way. Warn so a human looks at it, but never pause:
@@ -410,8 +409,7 @@ def _apply_ignored_backoff(
     next_level = backoff.next_level(config.run_interval_minutes, level)
     if next_level == level:
         return
-    # First slowdowns share the warning cap: most of the running fleet qualifies on the day this
-    # turns on, and a capped sweep should work through that backlog rather than slow it all at once.
+    # Shares the warning cap so the backlog when the key turns on spreads over several sweeps.
     if not level and len(outcome.warned) + len(outcome.slowed) >= MAX_WARNS_PER_SWEEP:
         outcome.deferred += 1
         return
