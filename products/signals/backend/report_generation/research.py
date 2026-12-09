@@ -1959,8 +1959,10 @@ def _enforce_signal_id(finding: SignalFinding, expected_id: str) -> SignalFindin
     return finding
 
 
-def _finding_from_text(text: str, signal_id: str, model: type[SignalFindingUpdate]) -> SignalFindingUpdate:
-    return model.model_validate(
+def _finding_from_text(
+    _text: str, signal_id: str, model: type[SignalFindingUpdate], fallback_signal_ids: set[str]
+) -> SignalFindingUpdate:
+    finding = model.model_validate(
         {
             "previous_finding_correct": False,
             "finding": {
@@ -1968,10 +1970,12 @@ def _finding_from_text(text: str, signal_id: str, model: type[SignalFindingUpdat
                 "verified": False,
                 "relevant_code_paths": [],
                 "relevant_commit_hashes": {},
-                "data_queried": "Structured research output could not be recovered. Unverified agent reply:\n" + text,
+                "data_queried": "Structured research output could not be recovered. Review the research task transcript.",
             },
         }
     )
+    fallback_signal_ids.add(signal_id)
+    return finding
 
 
 def _resolve_finding_response(
@@ -2097,6 +2101,7 @@ async def run_multi_turn_research(
         source_issue_urls=own_source_issue_urls,
         scout_experiments=scout_experiments,
     )
+    fallback_signal_ids: set[str] = set()
     session, first_response = await MultiTurnSession.start(
         prompt=initial_prompt,
         context=context,
@@ -2105,7 +2110,12 @@ async def run_multi_turn_research(
         step_name="report_research",
         json_retry_prompt=RESEARCH_JSON_RETRY_PROMPT,
         max_json_retries=2,
-        fallback_from_text=partial(_finding_from_text, signal_id=signals[0].signal_id, model=finding_model),
+        fallback_from_text=partial(
+            _finding_from_text,
+            signal_id=signals[0].signal_id,
+            model=finding_model,
+            fallback_signal_ids=fallback_signal_ids,
+        ),
         verbose=verbose,
         output_fn=output_fn,
         profile=RESEARCH if signal_report_id else RESEARCH_WITHOUT_REPORT,
@@ -2174,7 +2184,12 @@ async def run_multi_turn_research(
                 label=f"signal_{i}_of_{total}",
                 json_retry_prompt=RESEARCH_JSON_RETRY_PROMPT,
                 max_json_retries=2,
-                fallback_from_text=partial(_finding_from_text, signal_id=signal.signal_id, model=finding_model),
+                fallback_from_text=partial(
+                    _finding_from_text,
+                    signal_id=signal.signal_id,
+                    model=finding_model,
+                    fallback_signal_ids=fallback_signal_ids,
+                ),
             )
             finding, is_new = _resolve_finding_response(response, previous_finding, signal.signal_id)
             (new_artefacts if is_new else old_artefacts).append(finding)
@@ -2197,6 +2212,12 @@ async def run_multi_turn_research(
             code_available=code_available,
             source_issue_urls=own_source_issue_urls,
         )
+        if fallback_signal_ids:
+            actionability_prompt += (
+                "\n\nSome signal replies could not be recovered as structured findings. "
+                "The server recorded those findings as unverified, with no code or commit evidence. "
+                "Use only successfully recovered findings as evidence for actionability."
+            )
         actionability_schema: type[ActionabilityAssessment] | type[ActionabilityUpdate] = (
             ActionabilityUpdate if previous_actionability else ActionabilityAssessment
         )
@@ -2209,6 +2230,16 @@ async def run_multi_turn_research(
         actionability_result, actionability_is_new = _resolve_actionability_response(
             actionability_response, previous_actionability
         )
+        if (
+            all(signal.signal_id in fallback_signal_ids for signal in signals)
+            and actionability_result.actionability == ActionabilityChoice.IMMEDIATELY_ACTIONABLE
+        ):
+            actionability_result = ActionabilityAssessment(
+                actionability=ActionabilityChoice.REQUIRES_HUMAN_INPUT,
+                already_addressed=False,
+                explanation="No structured signal findings were recovered. Review the research before implementation.",
+            )
+            actionability_is_new = True
         (new_artefacts if actionability_is_new else old_artefacts).append(actionability_result)
         if output_fn:
             output_fn(

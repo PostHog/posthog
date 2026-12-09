@@ -3310,9 +3310,12 @@ async def test_implementation_chooses_from_the_finished_report_and_respects_late
 
 
 @pytest.mark.parametrize("code_available", [False, True])
-@pytest.mark.parametrize("bad_signal", [0, 1])
+@pytest.mark.parametrize("bad_signals", [(0,), (1,), (0, 1)])
 @pytest.mark.parametrize("corrected", [False, True])
-async def test_research_recovers_prose_signal_turns(code_available: bool, bad_signal: int, corrected: bool) -> None:
+@pytest.mark.parametrize("previously_actionable", [False, True])
+async def test_research_recovers_prose_signal_turns(
+    code_available: bool, bad_signals: tuple[int, ...], corrected: bool, previously_actionable: bool
+) -> None:
     signals = _build_signals()[:2]
     findings = [
         SignalFinding(
@@ -3325,17 +3328,28 @@ async def test_research_recovers_prose_signal_turns(code_available: bool, bad_si
         envelope = json.dumps({"previous_finding_correct": False, "finding": finding.model_dump()})
         replies.extend(
             ["Unstructured conclusion"] * 2 + [envelope if corrected else "Final unstructured conclusion"]
-            if index == bad_signal
+            if index in bad_signals
             else [envelope]
         )
+    actionability = ActionabilityAssessment(
+        explanation="The issue has a clear fix.",
+        actionability=ActionabilityChoice.IMMEDIATELY_ACTIONABLE,
+        already_addressed=False,
+    )
     replies.extend(
         [
-            json.dumps(
-                {"explanation": "Insufficient evidence", "actionability": "not_actionable", "already_addressed": False}
-            ),
+            json.dumps({"previous_assessment_correct": True})
+            if previously_actionable
+            else actionability.model_dump_json(),
+            PriorityAssessment(explanation="Affects research.", priority=Priority.P2).model_dump_json(),
             json.dumps({"title": "Research result", "summary": "Research completed"}),
+            FixVerificationOutput(current_state="Confirm the issue.", outcome="Confirm the fix.").model_dump_json(),
         ]
     )
+    fallback_only = not corrected and len(bad_signals) == len(signals)
+    pr_url = "https://github.com/example/app/pull/1"
+    if code_available and previously_actionable and not fallback_only:
+        replies.append(ImplementationAssessment(obsolete_pr_urls=[pr_url], reason="The fix changed.").model_dump_json())
     session = MultiTurnSession(task=Mock(id="research-task"), task_run=Mock(id="research-run"))
     initial = replies.pop(0)
     with (
@@ -3344,16 +3358,52 @@ async def test_research_recovers_prose_signal_turns(code_available: bool, bad_si
         patch.object(MultiTurnSession, "end", AsyncMock()),
     ):
         context = Mock(team_id=1, repository="example/app" if code_available else None, repositories=[])
-        result = await run_multi_turn_research(signals, context)
+        result = await run_multi_turn_research(
+            signals,
+            context,
+            previous_report_research=(
+                ReportResearchOutput(
+                    title="Previous research", summary="Previous summary", new_artefacts=[actionability]
+                )
+                if previously_actionable
+                else None
+            ),
+            implementation_context=ImplementationResearchContext(
+                candidates=(
+                    ImplementationTarget(
+                        task_id=UUID(int=1),
+                        run_id=UUID(int=2),
+                        pr_url=pr_url,
+                        head_sha="abc",
+                        automation_artefact_id=UUID(int=3),
+                    ),
+                ),
+                run_count=2,
+                started_at=datetime(2026, 1, 1, tzinfo=UTC),
+            ),
+        )
     recovered = result.effective_findings()
     assert len(recovered) == 2
-    assert recovered[1 - bad_signal] == findings[1 - bad_signal]
-    if corrected:
-        assert recovered[bad_signal] == findings[bad_signal]
+    for index, finding in enumerate(recovered):
+        if corrected or index not in bad_signals:
+            assert finding == findings[index]
+        else:
+            assert finding.signal_id == signals[index].signal_id
+            assert finding.verified is False
+            assert finding.relevant_code_paths == []
+            assert finding.relevant_commit_hashes == {}
+            assert finding.data_queried == (
+                "Structured research output could not be recovered. Review the research task transcript."
+            )
+    assert "Unstructured conclusion" not in result.model_dump_json()
+    assert "Final unstructured conclusion" not in result.model_dump_json()
+    assert result.effective_actionability().actionability == (
+        ActionabilityChoice.REQUIRES_HUMAN_INPUT if fallback_only else ActionabilityChoice.IMMEDIATELY_ACTIONABLE
+    )
+    decision = result.effective_implementation_decision()
+    if code_available and previously_actionable and not fallback_only:
+        assert decision is not None
+        assert [target.pr_url for target in decision.targets] == [pr_url]
     else:
-        assert recovered[bad_signal].signal_id == signals[bad_signal].signal_id
-        assert recovered[bad_signal].verified is False
-        assert recovered[bad_signal].relevant_code_paths == []
-        assert recovered[bad_signal].relevant_commit_hashes == {}
-        assert "Final unstructured conclusion" in recovered[bad_signal].data_queried
+        assert decision is None
     assert result.summary == "Research completed"

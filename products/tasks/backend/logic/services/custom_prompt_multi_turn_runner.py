@@ -52,14 +52,17 @@ def _required_model_keys(model: type[BaseModel]) -> set[str]:
 
 
 def _json_correction_prompt(prompt: str, error: ValueError, model: type[BaseModel]) -> str:
+    diagnostics = ""
     if isinstance(error, ValidationError):
-        return (
-            prompt
-            + "\n\nCorrect these validation errors in your previous output:\n"
-            + json.dumps(error.errors(include_input=False, include_context=False, include_url=False))
+        fields = {field.alias or name for name, field in model.model_fields.items()}
+        diagnostics = "\n\nCorrect these validation errors in your previous output:\n" + json.dumps(
+            [
+                {"type": item["type"], "loc": list(item["loc"][:1]) if item["loc"] and item["loc"][0] in fields else []}
+                for item in error.errors(include_input=False, include_context=False, include_url=False)
+            ]
         )
     return (
-        prompt + "\n\nYour last reply could not be read as the required JSON object. "
+        prompt + diagnostics + "\n\nYour last reply could not be read as the required JSON object. "
         "Return only JSON that matches this schema:\n" + json.dumps(model.model_json_schema())
     )
 
@@ -214,7 +217,7 @@ class MultiTurnSession:
                     "multi_turn: end-turn did not validate against %s for run=%s — salvaging raw text (%s)",
                     model.__name__,
                     session.task_run.id,
-                    e,
+                    type(e).__name__,
                 )
                 try:
                     salvaged = fallback_from_text(last_message)

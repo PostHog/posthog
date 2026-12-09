@@ -126,9 +126,12 @@ Research presentation drops invalid observation metrics individually and keeps t
 A snapshot series without a paired value and measurement time is cleared while its live query remains available.
 
 Each signal finding gets up to two JSON correction turns in the same session if its reply cannot be parsed or fails schema validation.
-If both corrections fail, research records the last reply as an unverified finding with no code or commit evidence and continues with the remaining signals.
+If both corrections fail, research records an unverified finding with no code or commit evidence and continues with the remaining signals.
+Fallback findings contain a fixed recovery notice; the raw reply remains in the research task transcript.
+If every finding falls back, an immediately actionable assessment becomes requires human input, so research cannot automatically start or replace implementation work.
 Other structured research follow-ups get one correction turn, unless their caller sets a different budget.
-Corrections use the same schema and validation context. Execution failures and cancellation propagate without a JSON retry or text fallback.
+Corrections use the same schema and validation context, with diagnostics limited to error codes and top-level schema field names.
+Execution failures and cancellation propagate without a JSON retry or text fallback.
 
 Observation metrics support HogQL filters that compare direct event fields or event properties with literal values.
 Boolean operations, arithmetic, and literal lists are supported; other function calls and subqueries remain unreadable.

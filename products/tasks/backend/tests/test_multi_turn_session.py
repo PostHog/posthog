@@ -84,6 +84,10 @@ class _DefaultedResp(BaseModel):
     values: list[str] = Field(default_factory=list)
 
 
+class _MappingResp(BaseModel):
+    values: dict[str, int]
+
+
 class _ContextResp(_Resp):
     @field_validator("value")
     @classmethod
@@ -1629,11 +1633,34 @@ class TestMultiTurnSessionRetry:
             retry_prompt = cast(AsyncMock, session._workflow_handle).signal.await_args_list[-1].args[1]
             assert retry_prompt.startswith("Return valid JSON")
             if first_reply == '{"value": "private-value"}' or invalid_corrections:
-                assert retry_prompt.count("value must match the validation context") == 1
+                assert '"type": "value_error"' in retry_prompt
                 assert "private-value" not in retry_prompt
+            assert json.loads(retry_prompt.split("matches this schema:\n")[1]) == _ContextResp.model_json_schema()
             assert "asking for corrected JSON" in caplog.text
         assert "private-reply-text" not in caplog.text
         assert "private-value" not in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_json_retry_does_not_echo_untrusted_validation_locations(self) -> None:
+        session = self._make_session()
+        replies = [
+            json.dumps({"values": {"untrusted-instruction-key": "private-rejected-value"}}),
+            json.dumps({"values": {"answer": 42}}),
+        ]
+        poll = AsyncMock(
+            side_effect=[
+                TurnPollResult(last_message=reply, full_log=None, total_lines=index, printed_lines=index)
+                for index, reply in enumerate(replies, start=1)
+            ]
+        )
+        with patch("products.tasks.backend.logic.services.custom_prompt_multi_turn_runner.poll_for_turn", new=poll):
+            result = await session.send_followup("question", _MappingResp, json_retry_prompt="Return valid JSON")
+
+        assert result.values == {"answer": 42}
+        retry_prompt = cast(AsyncMock, session._workflow_handle).signal.await_args.args[1]
+        assert "untrusted-instruction-key" not in retry_prompt
+        assert "private-rejected-value" not in retry_prompt
+        assert '"loc": ["values"]' in retry_prompt
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("during_retry", [False, True])
@@ -2430,14 +2457,22 @@ class TestMultiTurnSessionStartFallback:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("retry_reply", [None, "Updated conclusion from the second turn."])
-    async def test_salvages_unparseable_text_with_fallback(self, retry_reply: str | None):
+    @pytest.mark.parametrize(
+        "prose",
+        ["No anomalies this run.", '{"value": {"private-rejected-key": "private-rejected-value"}}'],
+    )
+    async def test_salvages_unparseable_text_with_fallback(
+        self, retry_reply: str | None, prose: str, caplog: pytest.LogCaptureFixture
+    ) -> None:
         # _Resp requires a JSON object with `value`; prose can't validate, so the fallback
         # builds the model from the raw close-out text instead of failing the run.
         session = self._fake_session()
-        prose = "No anomalies this run. Scanned 12 commits, remembered the scan marker."
         session.send_followup_raw = AsyncMock(return_value=retry_reply)  # type: ignore[method-assign]
 
-        with patch.object(MultiTurnSession, "start_raw", new=AsyncMock(return_value=(session, prose))):
+        with (
+            caplog.at_level(logging.WARNING),
+            patch.object(MultiTurnSession, "start_raw", new=AsyncMock(return_value=(session, prose))),
+        ):
             returned_session, parsed = await MultiTurnSession.start(
                 prompt="x",
                 context=MagicMock(),
@@ -2449,6 +2484,8 @@ class TestMultiTurnSessionStartFallback:
 
         assert returned_session is session
         assert parsed == _Resp(value=retry_reply if retry_reply is not None else prose)
+        assert "private-rejected-key" not in caplog.text
+        assert "private-rejected-value" not in caplog.text
         # A salvaged run is NOT ended as failed — the caller persists the result and ends normally.
         session.end.assert_not_awaited()  # type: ignore[attr-defined]
 
