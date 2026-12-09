@@ -102,6 +102,7 @@ TEAM_CONFIG_MAX_ENABLED_SCOUTS = "max_enabled_scouts"
 TEAM_CONFIG_GITHUB_READ_ACCESS = "github_read_access"
 
 TEAM_CONFIG_INACTIVITY_BACKOFF = "inactivity_backoff"
+DEFAULT_INACTIVITY_BACKOFF = {"factor": 2, "max_interval_minutes": 30 * 24 * 60}
 
 # Per-scout holdback denylist. A list of canonical scout skill names a team must NOT get: the
 # scout is never seeded into that team's skill namespace, never config-enabled, and never
@@ -796,14 +797,16 @@ def _resolve_github_read_access(team_id: int, team_configs: dict[int, dict], def
 def resolve_inactivity_backoff(
     team_id: int, team_configs: dict[int, dict], default_team_config: dict
 ) -> BackgroundBackoff | None:
-    """The team's `inactivity_backoff`, or None when it is off.
+    """The team's `inactivity_backoff`, or None when it is off. `factor` and `max_interval_minutes`
+    default to doubling up to once a month.
 
     Unlike the boolean keys, a malformed block at the team layer turns the backoff off rather than
     falling through, because the sweep then warns and pauses as it always did, which is the safe side.
     """
     for source in ((team_configs.get(team_id) or {}), default_team_config):
         if TEAM_CONFIG_INACTIVITY_BACKOFF in source:
-            return _parse_background_backoff(source[TEAM_CONFIG_INACTIVITY_BACKOFF])
+            raw = source[TEAM_CONFIG_INACTIVITY_BACKOFF]
+            return _parse_background_backoff({**DEFAULT_INACTIVITY_BACKOFF, **raw} if isinstance(raw, dict) else raw)
     return None
 
 

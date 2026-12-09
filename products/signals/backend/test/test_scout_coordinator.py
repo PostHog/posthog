@@ -1787,7 +1787,7 @@ async def test_overdue_config_is_planned_without_stamping(ateam):
 @pytest.mark.parametrize(
     "inactivity_backoff,expected_planned",
     [
-        ({"enabled": True, "factor": 2, "max_interval_minutes": 30 * 24 * 60}, []),
+        ({"enabled": True}, []),
         ({"enabled": False}, ["signals-scout-foo"]),
     ],
 )
