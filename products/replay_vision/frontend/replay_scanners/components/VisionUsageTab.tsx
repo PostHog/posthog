@@ -25,6 +25,7 @@ import { verdictColorVar, verdictTextClass } from '../../utils/spendVerdict'
 import { ReplayScanner } from '../types'
 import { visionUsageLogic } from '../visionUsageLogic'
 import { SpendTrajectoryChart } from './SpendTrajectoryChart'
+import { StartupCreditsBanner } from './StartupCreditsBanner'
 
 const ORG_WIDE_NOTE = 'Spend and limits are shared by every project in the organization.'
 const BILLING_URL = urls.organizationBilling([ProductKey.REPLAY_VISION])
@@ -166,6 +167,7 @@ export function VisionUsageTab(): JSX.Element {
 
     return (
         <div className="@container flex flex-col gap-4">
+            <StartupCreditsBanner />
             <div className="grid grid-cols-1 @md:grid-cols-2 @xl:grid-cols-4 gap-4">
                 <LemonCard hoverEffect={false} className="p-4 flex flex-col gap-1" data-attr="vision-usage-tile-spent">
                     <span className="text-muted text-xs font-medium uppercase">Spent</span>
