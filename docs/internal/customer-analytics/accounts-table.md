@@ -7,7 +7,9 @@ Setting email domains or known emails also requires project admin access, as it 
 External account actions require a secret key from the owning project.
 Scheduled workflow account actions use the active workflow owner's current project and account permissions.
 Live tests use the tester's own account permissions.
+Manually started runs keep the caller's identity while queued or waiting and check that caller's account permissions when each account step runs.
 Saving or publishing a workflow with account steps requires the editor's account permissions in the owning project.
+Resuming a workflow or changing its schedule requires the same account permissions.
 The editor's rules must cover all accounts the steps may resolve, including object restrictions.
 Existing scheduled runs keep the workflow owner's authority.
 They require read access to return an existing account and editor access to create or change accounts.

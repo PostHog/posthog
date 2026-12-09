@@ -109,7 +109,7 @@ class TestTransactionalEmailTokens(SimpleTestCase):
 class TestManualRunToken(SimpleTestCase):
     @patch("posthog.plugins.plugin_server_api.internal_requests")
     def test_mints_a_token_bound_to_the_user_it_runs_for(self, mock_internal_requests):
-        create_hog_flow_manual_invocation(7, "flow-1", "user@example.com", {"name": "Ada"})
+        create_hog_flow_manual_invocation(7, "flow-1", "user@example.com", {"name": "Ada"}, account_action_user_id=42)
 
         url, kwargs = mock_internal_requests.post.call_args.args[0], mock_internal_requests.post.call_args.kwargs
         claims = WORKFLOWS_MANUAL_RUN_JWT_PURPOSE.verify(kwargs["headers"]["Authorization"].removeprefix("Bearer "))
@@ -117,7 +117,10 @@ class TestManualRunToken(SimpleTestCase):
         self.assertEqual(
             (claims["team_id"], claims["hog_flow_id"], claims["user_id"]), (7, "flow-1", "user@example.com")
         )
-        self.assertEqual(kwargs["json"], {"user_id": "user@example.com", "variables": {"name": "Ada"}})
+        self.assertEqual(claims["account_action_user_id"], 42)
+        self.assertEqual(
+            kwargs["json"], {"user_id": "user@example.com", "variables": {"name": "Ada"}, "account_action_user_id": 42}
+        )
 
 
 CODE_SEND = {

@@ -78,6 +78,7 @@ class TestHogFlowBatchJob(TestCase):
         assert batch_job.variables == [{"key": "event_name", "value": "$pageview"}]
         assert str(batch_job) == f"HogFlow batch run {batch_job.id}"
         mock_create_invocation.assert_called_once()
+        assert mock_create_invocation.call_args.kwargs["account_action_user_id"] == self.user.pk
 
     @parameterized.expand(
         [

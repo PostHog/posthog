@@ -1,9 +1,11 @@
 from copy import deepcopy
+from datetime import UTC, datetime
 
 from posthog.test.base import APIBaseTest
 from unittest.mock import MagicMock, patch
 
 from parameterized import parameterized
+from rest_framework.exceptions import PermissionDenied
 
 from posthog.constants import AvailableFeature
 from posthog.models import OrganizationMembership, User
@@ -13,6 +15,8 @@ from products.cdp.backend.api.test.test_hog_function_templates import MOCK_NODE_
 from products.cdp.backend.templates.hog_function_template import sync_template_to_db
 from products.customer_analytics.backend.facade.testing import create_account
 from products.workflows.backend.models import HogFlow
+from products.workflows.backend.models.hog_flow_schedule import HogFlowSchedule
+from products.workflows.backend.presentation.views.hog_flow import set_workflow_enabled
 
 
 class TestWorkflowAccountAccess(APIBaseTest):
@@ -40,7 +44,15 @@ class TestWorkflowAccountAccess(APIBaseTest):
             template["id"] = template_id
             sync_template_to_db(template)
         self.actions = [
-            {"id": "trigger", "name": "Trigger", "type": "trigger", "config": {"type": "event", "filters": {}}},
+            {
+                "id": "trigger",
+                "name": "Trigger",
+                "type": "trigger",
+                "config": {
+                    "type": "event",
+                    "filters": {"events": [{"id": "$pageview", "name": "$pageview", "type": "events", "order": 0}]},
+                },
+            },
             {
                 "id": "account",
                 "name": "Account",
@@ -117,6 +129,46 @@ class TestWorkflowAccountAccess(APIBaseTest):
         )
 
         self.assertEqual(403, response.status_code, response.json())
+
+    @parameterized.expand([("denied", "none", False), ("allowed", "editor", True)])
+    def test_resume_checks_editors_account_permission(self, _name: str, level: str, allowed: bool) -> None:
+        self._set_account_access(level)
+        if allowed:
+            self.assertEqual(
+                "active",
+                set_workflow_enabled(
+                    team_id=self.team.id, user_id=self.editor.pk, workflow_id=self.flow.pk, enabled=True
+                ),
+            )
+        else:
+            with self.assertRaises(PermissionDenied):
+                set_workflow_enabled(
+                    team_id=self.team.id, user_id=self.editor.pk, workflow_id=self.flow.pk, enabled=True
+                )
+        self.flow.refresh_from_db()
+        self.assertEqual("active" if allowed else "draft", self.flow.status)
+
+    @parameterized.expand([("denied", "none", 403), ("allowed", "editor", 200)])
+    def test_schedule_edit_checks_callers_account_permission(self, _name: str, level: str, expected: int) -> None:
+        self._set_account_access(level)
+        self.flow.status = "active"
+        self.flow.save(update_fields=["status"])
+        schedule = HogFlowSchedule.objects.create(
+            team=self.team,
+            hog_flow=self.flow,
+            rrule="FREQ=DAILY;COUNT=1",
+            starts_at=datetime(2026, 1, 1, tzinfo=UTC),
+            timezone="UTC",
+            status="completed",
+        )
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/hog_flows/{self.flow.pk}/schedules/{schedule.pk}",
+            {"rrule": "FREQ=DAILY"},
+            format="json",
+        )
+        self.assertEqual(expected, response.status_code, response.json())
+        schedule.refresh_from_db()
+        self.assertEqual("active" if expected == 200 else "completed", schedule.status)
 
     @parameterized.expand([("denied", "none", 403), ("allowed", "viewer", 200)])
     def test_live_test_checks_callers_account_permission(self, _name: str, level: str, expected: int) -> None:

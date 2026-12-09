@@ -137,30 +137,42 @@ WORKFLOWS_MANUAL_RUN_JWT_PURPOSE = ScopedServiceJwtPurpose(
 
 
 def create_hog_flow_manual_invocation(
-    team_id: int, hog_flow_id: str, user_id: str, variables: dict[str, object]
+    team_id: int,
+    hog_flow_id: str,
+    user_id: str,
+    variables: dict[str, object],
+    *,
+    account_action_user_id: int | None = None,
 ) -> requests.Response:
     """Run a manually triggered workflow for `user_id`, the email of the user who started it.
     The caller checks that the user may edit the workflow. Raises RuntimeError when the signing
     key is not set. CdpApi.postHogFlowManualInvocation verifies the token."""
     logger.info(f"Creating manual hog flow invocation for hog flow {hog_flow_id} on workers")
-    token = WORKFLOWS_MANUAL_RUN_JWT_PURPOSE.mint({"team_id": team_id, "hog_flow_id": hog_flow_id, "user_id": user_id})
+    token = WORKFLOWS_MANUAL_RUN_JWT_PURPOSE.mint(
+        {
+            "team_id": team_id,
+            "hog_flow_id": hog_flow_id,
+            "user_id": user_id,
+            "account_action_user_id": account_action_user_id,
+        }
+    )
     return internal_requests.post(
         CDP_API_URL + f"/api/projects/{team_id}/hog_flows/{hog_flow_id}/manual_invocations",
-        json={"user_id": user_id, "variables": variables},
+        json={"user_id": user_id, "variables": variables, "account_action_user_id": account_action_user_id},
         headers={"Authorization": f"Bearer {token}"},
         timeout=10,
     )
 
 
 def create_hog_flow_scheduled_invocation(
-    team_id: int, hog_flow_id: str, variables: dict[str, object]
+    team_id: int, hog_flow_id: str, variables: dict[str, object], *, account_action_user_id: int | None = None
 ) -> requests.Response:
     logger.info(f"Creating scheduled hog flow invocation for hog flow {hog_flow_id} on workers")
     # Same rationale as get_hog_flow_in_flight_count below: a stalled CDP connection must not pin
     # the calling request thread indefinitely.
     return internal_requests.post(
         CDP_API_URL + f"/api/projects/{team_id}/hog_flows/{hog_flow_id}/scheduled_invocations",
-        json={"variables": variables},
+        json={"variables": variables, "account_action_user_id": account_action_user_id},
         headers=get_internal_api_headers(),
         timeout=10,
     )
@@ -611,6 +623,7 @@ def create_batch_hog_flow_job_invocation(
     filters: dict | None = None,
     realtime_cohort: dict | None = None,
     audience_snapshot: dict | None = None,
+    account_action_user_id: int | None = None,
 ) -> requests.Response:
     return internal_requests.post(
         CDP_API_URL + f"/api/projects/{team_id}/hog_flows/{hog_flow_id}/batch_invocations/{batch_job_id}",
@@ -619,6 +632,7 @@ def create_batch_hog_flow_job_invocation(
             "filters": filters,
             "realtime_cohort": realtime_cohort,
             "audience_snapshot": audience_snapshot,
+            "account_action_user_id": account_action_user_id,
         },
         headers=get_internal_api_headers(),
         # A run waits on this call while it is created, so a stalled CDP API must not hold it open.

@@ -66,10 +66,17 @@ class TestInternalAccountAPI(APIBaseTest):
         }
 
     @parameterized.expand(
-        [("denied", "none", False, 403), ("allowed", "viewer", False, 200), ("hidden", "viewer", True, 403)]
+        [
+            ("test_denied", "test", "none", False, 403),
+            ("test_allowed", "test", "viewer", False, 200),
+            ("test_hidden", "test", "viewer", True, 403),
+            ("caller_denied", "caller", "none", False, 403),
+            ("caller_allowed", "caller", "viewer", False, 200),
+            ("caller_hidden", "caller", "viewer", True, 403),
+        ]
     )
     def test_live_account_action_uses_test_callers_access(
-        self, _name: str, level: str, hidden: bool, expected: int
+        self, _name: str, execution_mode: str, level: str, hidden: bool, expected: int
     ) -> None:
         self.organization.available_product_features = [
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
@@ -88,7 +95,7 @@ class TestInternalAccountAPI(APIBaseTest):
                 access_level="none",
                 organization_member=membership,
             )
-        claims = {**self._claims(), "execution_mode": "test", "actor_user_id": str(caller.pk)}
+        claims = {**self._claims(), "execution_mode": execution_mode, "actor_user_id": str(caller.pk)}
 
         response = self.client.get(self.url, {"external_id": "acme-1"}, **self._headers(claims))
 

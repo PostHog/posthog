@@ -136,7 +136,7 @@ from products.customer_analytics.backend.logic import (
     relationships as _relationships_logic,
     user_customer_analytics_config as _user_customer_analytics_config_logic,
 )
-from products.customer_analytics.backend.logic.account_access import can_create_account
+from products.customer_analytics.backend.logic.account_access import can_access_account, can_create_account
 from products.customer_analytics.backend.logic.account_activity_access import get_account_activity_account
 from products.customer_analytics.backend.logic.account_filters import (
     InvalidAccountFilter,
@@ -619,13 +619,7 @@ def _get_external_account_by_external_id(team_id: int, external_id: str) -> Acco
 
 
 def _authorize_external_account(account: Account, user: "User | None", action: Action) -> None:
-    if user is None:
-        return
-    # Concurrent creates can add object rules after project authorization has cached them.
-    access = UserAccessControl(user=user, team=account.team)
-    if not access.has_project_access or not access.check_access_level_for_object(
-        account, "viewer" if action == Action.VIEW else "editor"
-    ):
+    if not can_access_account(account, user, action):
         raise ResourceForbiddenError
 
 

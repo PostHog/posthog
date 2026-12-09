@@ -1128,13 +1128,19 @@ describe('SourceWebhooksConsumer', () => {
                     return manualHogFlow
                 }
 
-                type ManualRunClaims = { teamId: number; hogFlowId: string; userId: string }
+                type ManualRunClaims = {
+                    teamId: number
+                    hogFlowId: string
+                    userId: string
+                    accountActionUserId?: number
+                }
                 const mintManualRunToken = (claims: ManualRunClaims) =>
                     new ScopedServiceJwt(PosthogJwtAudience.WORKFLOWS_MANUAL_RUN, hub.WORKFLOWS_CANCEL_JWT_SECRET).mint(
                         {
                             team_id: claims.teamId,
                             hog_flow_id: claims.hogFlowId,
                             user_id: claims.userId,
+                            account_action_user_id: claims.accountActionUserId,
                         }
                     )
 
@@ -1142,7 +1148,12 @@ describe('SourceWebhooksConsumer', () => {
                     teamId: number,
                     hogFlowId: string,
                     body: Record<string, any>,
-                    tokenClaims: ManualRunClaims | null = { teamId, hogFlowId, userId: body.user_id }
+                    tokenClaims: ManualRunClaims | null = {
+                        teamId,
+                        hogFlowId,
+                        userId: body.user_id,
+                        accountActionUserId: body.account_action_user_id,
+                    }
                 ) => {
                     const request = supertest(app)
                         .post(`/api/projects/${teamId}/hog_flows/${hogFlowId}/manual_invocations`)
@@ -1159,6 +1170,7 @@ describe('SourceWebhooksConsumer', () => {
                     const res = await doManualRequest(team.id, manualHogFlow.id, {
                         user_id: 'user@example.com',
                         variables: { greeting: 'Hello' },
+                        account_action_user_id: 123,
                     })
 
                     expect(res.status).toEqual(200)
@@ -1170,6 +1182,19 @@ describe('SourceWebhooksConsumer', () => {
                         distinct_id: 'user@example.com',
                     })
                     expect(run.job.state.state.variables).toEqual({ greeting: 'Hello' })
+                    expect(run.job.state.state.accountActionUserId).toEqual(123)
+                })
+
+                it('binds the account caller to the signed run identity', async () => {
+                    const flow = await buildManualHogFlow()
+                    const res = await doManualRequest(
+                        team.id,
+                        flow.id,
+                        { user_id: 'user@example.com', account_action_user_id: 999 },
+                        { teamId: team.id, hogFlowId: flow.id, userId: 'user@example.com', accountActionUserId: 123 }
+                    )
+                    expect(res.status).toEqual(401)
+                    expect(producedRuns()).toHaveLength(0)
                 })
 
                 it('refuses a run over the workflow quota with the quota reason', async () => {

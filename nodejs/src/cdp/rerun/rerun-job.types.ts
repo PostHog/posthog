@@ -64,6 +64,7 @@ export interface RerunFilter {
 }
 
 export interface RerunRequest {
+    account_action_user_id?: number
     filter: RerunFilter
     replay_code_sends?: boolean
 }

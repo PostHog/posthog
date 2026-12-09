@@ -78,7 +78,10 @@ describe('RerunPaginatorService replay fidelity (hog_flow)', () => {
     const state: RerunJobState = {
         function_kind: 'hog_flow',
         function_id: functionId,
-        request: { filter: { window_start: '2026-01-01T00:00:00Z', window_end: '2027-01-01T00:00:00Z' } },
+        request: {
+            account_action_user_id: 123,
+            filter: { window_start: '2026-01-01T00:00:00Z', window_end: '2027-01-01T00:00:00Z' },
+        },
         progress: { queued: 0, skipped: 0, done: false },
     }
 
@@ -149,6 +152,7 @@ describe('RerunPaginatorService replay fidelity (hog_flow)', () => {
         expect(invocation.state?.actionStepCount).toBe(3)
         expect(invocation.state?.customerTaskIdempotencyVersion).toBe(version)
         expect(invocation.state?.variables).toEqual({ ticket_id: '123' })
+        expect(invocation.state?.accountActionUserId).toBe(123)
         expect(invocation.state?.send).toEqual(persistedState.send)
         // Sticky rerun counter still increments so max_attempts guards apply.
         expect(invocation.state?.rerunAttempts).toBe(1)

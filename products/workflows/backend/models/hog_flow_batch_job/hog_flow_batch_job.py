@@ -124,6 +124,7 @@ def dispatch_batch_job(
                 team_id=job.team.id,
                 hog_flow_id=job.hog_flow.id,
                 batch_job_id=job.id,
+                account_action_user_id=job.created_by_id,
                 max_audience_size=max_audience_size,
                 # The audience snapshot the confirm check validated - the resolver dispatches from
                 # this, not the live trigger, so a trigger edit racing the dispatch can't widen it.

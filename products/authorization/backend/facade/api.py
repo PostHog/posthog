@@ -36,6 +36,20 @@ def authorization_session() -> Iterator[None]:
         yield
 
 
+def refresh_current_rules() -> None:
+    """Discard request-local lookups before checking rules another process may have changed."""
+    if active := session.current():
+        active.clear()
+
+
+def check_delegation(*, resource: contracts.Resource, action: Action, subject: contracts.Subject) -> bool:
+    """Check authority for dynamic objects delegated to a different execution principal.
+
+    Stored restrictions apply even when entitlement changes would temporarily disable them.
+    """
+    return legacy.check_delegation(resource, action, subject)
+
+
 def reuse_current_rules(
     user_access_control: UserAccessControl, user_permissions: UserPermissions | None = None
 ) -> None:

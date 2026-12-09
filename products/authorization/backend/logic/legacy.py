@@ -14,9 +14,11 @@ from products.access_control.backend.facade import api as access_control_api
 from products.access_control.backend.facade.contracts import FallbackParent, ObjectAccessRef, PropertyAccessLevel
 from products.access_control.backend.facade.user_access_control import (
     RESOURCE_FALLBACK_MAP,
+    RESOURCE_INHERITANCE_MAP,
     AccessControlLevelMember,
     AccessControlLevelResource,
     UserAccessControl,
+    access_level_satisfied_for_resource,
 )
 
 from ..facade.contracts import CheckRequest, Context, Resource, Subject
@@ -99,6 +101,25 @@ def reuse(access: UserAccessControl, permissions: UserPermissions | None = None)
         session.organization_access.setdefault((key, str(membership.organization_id)), access)
     if permissions is not None and permissions.user.pk == access.user.pk:
         session.permissions.setdefault(access.user.pk, permissions)
+
+
+def check_delegation(resource: Resource, action: Action, subject: Subject) -> bool:
+    if resource.id is not None or resource.project_id is None or action not in RESOURCE_LEVELS:
+        raise ValueError("Delegation needs a project-scoped resource type and a resource action.")
+    session = current() or Session()
+    principal = _principal(session, subject)
+    if not isinstance(principal, User) or not _check_project(
+        session, principal, resource.project_id, Action.VIEW, _Level.MEMBER
+    ):
+        return False
+    if not _check(session, CheckRequest(resource=resource, action=action, subject=subject)):
+        return False
+    access = _access(session, principal, resource.project_id)
+    if access is None:
+        return False
+    scope = _scope(resource.type)
+    floor = access.stored_rule_floor(("project", RESOURCE_INHERITANCE_MAP.get(scope, scope), scope))
+    return floor is None or access_level_satisfied_for_resource(scope, floor, RESOURCE_LEVELS[action])
 
 
 def permissions(resource: Resource, subject: Subject | None, context: Context | None) -> frozenset[Action]:

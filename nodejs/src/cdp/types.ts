@@ -556,6 +556,7 @@ export type MessageOptOutRecord = {
 }
 
 export type HogFlowInvocationContext = {
+    accountActionUserId?: number
     event: HogFunctionInvocationGlobals['event']
     personId?: string // Persisted person UUID, used when distinct_id is not available (e.g. batch workflows, manual person triggers)
     // Stamped at enqueue for account-audience batch children: event.distinct_id is the account's

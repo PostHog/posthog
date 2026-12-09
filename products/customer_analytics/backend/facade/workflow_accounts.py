@@ -2,10 +2,6 @@ from uuid import UUID
 
 from posthog.models import Team, User
 
-from products.access_control.backend.facade.user_access_control import (
-    UserAccessControl,
-    access_level_satisfied_for_resource,
-)
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import Resource, Subject
 from products.authorization.backend.facade.enums import Action, ResourceType
@@ -19,18 +15,11 @@ def require_workflow_account_permission(*, team: Team, user: User, action: Actio
     if not all(
         authorization.check(resource=Resource.project(team_id), action=Action.VIEW, subject=subject)
         for team_id in {team.id, project_id}
-    ) or not authorization.check(
-        resource=Resource(type=ResourceType.ACCOUNT, project_id=project_id), action=action, subject=subject
     ):
         raise ResourceForbiddenError
-    if delegating:
-        access = UserAccessControl(user=user, team=Team.objects.get(pk=project_id))
-        floor = access.stored_rule_floor(("project", "customer_analytics", "account"))
-        # A saved step can resolve any account while running under the workflow owner's authority.
-        if floor is not None and not access_level_satisfied_for_resource(
-            "account", floor, "viewer" if action == Action.VIEW else "editor"
-        ):
-            raise ResourceForbiddenError
+    check = authorization.check_delegation if delegating else authorization.check
+    if not check(resource=Resource(type=ResourceType.ACCOUNT, project_id=project_id), action=action, subject=subject):
+        raise ResourceForbiddenError
 
 
 def get_workflow_account_actor(*, team: Team, workflow_id: UUID, caller_id: int | None = None) -> User:

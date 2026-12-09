@@ -1014,7 +1014,9 @@ class TestHogFlowRun(APIBaseTest):
 
         assert response.status_code == status.HTTP_200_OK
         assert response.json() == {"status": "queued", "invocation_id": "abc-123"}
-        mock_invocation.assert_called_once_with(team_id=self.team.id, hog_flow_id=str(workflow.id), variables={})
+        mock_invocation.assert_called_once_with(
+            team_id=self.team.id, hog_flow_id=str(workflow.id), variables={}, account_action_user_id=self.user.pk
+        )
 
     def test_run_merges_variable_defaults_and_overrides(self, mock_invocation):
         # Guards the same variable-resolution contract the scheduler applies in
@@ -1032,6 +1034,7 @@ class TestHogFlowRun(APIBaseTest):
             team_id=self.team.id,
             hog_flow_id=str(workflow.id),
             variables={"greeting": "Hello", "name": "Overridden"},
+            account_action_user_id=self.user.pk,
         )
 
     def _run_replay_vision_workflow(self, mock_invocation, recording_access):
@@ -1189,7 +1192,10 @@ class TestHogFlowRun(APIBaseTest):
 
         assert response.status_code == status.HTTP_200_OK
         mock_invocation.assert_called_once_with(
-            team_id=self.team.id, hog_flow_id=str(workflow.id), variables={"greeting": None}
+            team_id=self.team.id,
+            hog_flow_id=str(workflow.id),
+            variables={"greeting": None},
+            account_action_user_id=self.user.pk,
         )
 
     def test_run_rejects_oversized_variable_overrides(self, mock_invocation):

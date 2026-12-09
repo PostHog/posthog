@@ -765,7 +765,12 @@ export class HogFunctionHandler implements ActionHandler {
         }
 
         return instrumentFn({ key: 'hogFlow.action.hogFunction.executeWithAsyncFunctions', sendException: false }, () =>
-            this.hogFlowFunctionsService.executeWithAsyncFunctions(hogFunctionInvocation, hogExecutorOptions)
+            this.hogFlowFunctionsService.executeWithAsyncFunctions(hogFunctionInvocation, {
+                ...hogExecutorOptions,
+                accountActionUserId: hogExecutorOptions?.isTest
+                    ? hogExecutorOptions.accountActionUserId
+                    : invocation.state.accountActionUserId,
+            })
         )
     }
 }

@@ -2319,12 +2319,13 @@ describe('CDP API', () => {
         it('queues invocation and returns queued status', async () => {
             const res = await supertest(app)
                 .post(`/api/projects/${scheduleHogFlow.team_id}/hog_flows/${scheduleHogFlow.id}/scheduled_invocations`)
-                .send({ variables: { greeting: 'Hello' } })
+                .send({ variables: { greeting: 'Hello' }, account_action_user_id: 123 })
 
             expect(res.status).toEqual(200)
             expect(res.body.status).toEqual('queued')
             expect(res.body.invocation_id).toBeDefined()
             expect(mockQueueInvocations).toHaveBeenCalledTimes(1)
+            expect(mockQueueInvocations.mock.calls[0][0][0].state.accountActionUserId).toEqual(123)
         })
 
         it.each([

@@ -1406,7 +1406,10 @@ describe('Hog Executor', () => {
                 expect(options.body).toEqual(JSON.stringify({ external_id: 'acme-1', properties: { 'def-1': null } }))
             })
 
-            it('postHogGetAccount pins the live test caller from execution options', async () => {
+            it.each([
+                [true, 'test'],
+                [false, 'caller'],
+            ])('postHogGetAccount pins the caller for isTest=%s', async (isTest, mode) => {
                 const fetchSpy = jest
                     .spyOn(requestModule, 'internalFetch')
                     .mockResolvedValue(mockInternalResponse(200, { external_id: 'acme-1' }))
@@ -1414,11 +1417,11 @@ describe('Hog Executor', () => {
                 const invocation = createAccountInvocation()
                 ;(invocation as any).hogFlow = { id: 'flow-123' }
 
-                await executor.executeWithAsyncFunctions(invocation, { isTest: true, accountActionUserId: 123 })
+                await executor.executeWithAsyncFunctions(invocation, { isTest, accountActionUserId: 123 })
 
                 const [, options] = fetchSpy.mock.calls[0] as unknown as [string, FetchOptions]
                 const claims = verifyAccountClaims(options.headers as Record<string, string>)
-                expect(claims.execution_mode).toEqual('test')
+                expect(claims.execution_mode).toEqual(mode)
                 expect(claims.actor_user_id).toEqual('123')
                 expect(claims.hog_flow_id).toEqual('flow-123')
             })

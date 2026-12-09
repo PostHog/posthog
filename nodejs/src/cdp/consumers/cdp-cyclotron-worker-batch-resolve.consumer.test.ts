@@ -128,6 +128,7 @@ describe('CdpCyclotronWorkerBatchResolve', () => {
         let release: jest.Mock
 
         const state: BatchResolverState = {
+            accountActionUserId: 123,
             batchJobId: BATCH_JOB_ID,
             teamId: team.id,
             hogFlowId: hogFlow.id,
@@ -372,6 +373,7 @@ describe('CdpCyclotronWorkerBatchResolve', () => {
             for (const job of newJobs) {
                 const jobState = parseJSON(job.state.toString()).state
                 expect(jobState).toMatchObject({
+                    accountActionUserId: 123,
                     firstScheduledAt: expect.any(String),
                     actionStepCount: 0,
                     customerTaskIdempotencyVersion: 1,

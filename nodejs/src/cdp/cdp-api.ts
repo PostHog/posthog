@@ -1161,7 +1161,15 @@ export class CdpApi {
             logger.info('⚡️', 'Received hogflow scheduled invocation', { id, team_id })
 
             const [outcome] = await this.scheduledRuns().queue([
-                { teamId: parseInt(team_id), hogFlowId: id, variables: req.body.variables ?? {} },
+                {
+                    teamId: parseInt(team_id),
+                    hogFlowId: id,
+                    variables: req.body.variables ?? {},
+                    accountActionUserId:
+                        Number.isSafeInteger(req.body.account_action_user_id) && req.body.account_action_user_id > 0
+                            ? req.body.account_action_user_id
+                            : undefined,
+                },
             ])
             switch (outcome.status) {
                 case 'queued':
@@ -1243,7 +1251,12 @@ export class CdpApi {
                 error: 'Workflows scoped auth not configured (WORKFLOWS_CANCEL_JWT_SECRET unset)',
             })
         }
-        if (!verifyScopedWorkflowJwt(this.manualRunJwt, req, res, 'manual run', { user_id: req.body?.user_id })) {
+        if (
+            !verifyScopedWorkflowJwt(this.manualRunJwt, req, res, 'manual run', {
+                user_id: req.body?.user_id,
+                account_action_user_id: req.body?.account_action_user_id,
+            })
+        ) {
             return
         }
 
@@ -1251,6 +1264,7 @@ export class CdpApi {
         const parsed = z
             .object({
                 user_id: z.string({ error: 'user_id is required' }).min(1, 'user_id is required'),
+                account_action_user_id: z.number().int().positive().nullish(),
                 variables: z.record(z.string(), z.unknown(), { error: 'variables must be an object' }).optional(),
             })
             .safeParse(req.body ?? {})
@@ -1263,6 +1277,7 @@ export class CdpApi {
             const invocationId = await this.cdpSourceWebhooksConsumer.processManualTrigger(parseInt(team_id), id, {
                 userId,
                 variables: variables ?? {},
+                accountActionUserId: parsed.data.account_action_user_id ?? undefined,
             })
             return res.json({ status: 'queued', invocation_id: invocationId })
         } catch (error) {
@@ -1760,6 +1775,10 @@ export class CdpApi {
                     : hogFlow.trigger.filters
             const assignmentStatus = assignmentFilters.assignment_status
             const initialState: BatchResolverState = {
+                accountActionUserId:
+                    Number.isSafeInteger(req.body.account_action_user_id) && req.body.account_action_user_id > 0
+                        ? req.body.account_action_user_id
+                        : undefined,
                 batchJobId: parent_run_id,
                 teamId: team.id,
                 hogFlowId: hogFlow.id,

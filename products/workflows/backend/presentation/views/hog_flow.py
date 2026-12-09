@@ -817,6 +817,17 @@ def _get_account_step_actions(actions: Any) -> set[Action]:
     return required_actions
 
 
+def _require_account_step_user_access(user: User, team: Team, actions: Any, *, delegating: bool) -> None:
+    for required_action in _get_account_step_actions(actions):
+        if not can_use_accounts(
+            team=team,
+            user=user,
+            action=Action.VIEW if required_action == Action.CREATE and not delegating else required_action,
+            delegating=delegating,
+        ):
+            raise exceptions.PermissionDenied("You need account access in the owning project to use this step.")
+
+
 def _require_account_step_caller_access(request: Request | None, team: Team, actions: Any, *, delegating: bool) -> None:
     if request is None:
         return
@@ -829,13 +840,7 @@ def _require_account_step_caller_access(request: Request | None, team: Team, act
             raise InsufficientScope([scope])
         if scoped_team_ids is not None and (team.parent_team_id or team.id) not in scoped_team_ids:
             raise exceptions.PermissionDenied("The key must cover the account's owning project.")
-        if not can_use_accounts(
-            team=team,
-            user=cast(User, user),
-            action=Action.VIEW if required_action == Action.CREATE and not delegating else required_action,
-            delegating=delegating,
-        ):
-            raise exceptions.PermissionDenied("You need account access in the owning project to use this step.")
+    _require_account_step_user_access(cast(User, user), team, actions, delegating=delegating)
 
 
 def _require_replay_vision_editor_access(request: Request | None, context: dict[str, Any], actions: Any) -> None:
@@ -4973,6 +4978,12 @@ def set_workflow_enabled(*, team_id: int, user_id: int, workflow_id: uuid_mod.UU
                 return None
             if not enabled:
                 return {"status": target}
+            _require_account_step_user_access(
+                cast(User, user_access_control.user), team, locked.actions, delegating=True
+            )
+            _require_account_step_user_access(
+                cast(User, user_access_control.user), team, (locked.draft or {}).get("actions"), delegating=True
+            )
             serializer = HogFlowSerializer(
                 locked,
                 data={"status": target},
@@ -6730,7 +6741,7 @@ class HogFlowViewSet(
             team_id=self.team_id,
             function_kind="hog_flow",
             function_id=str(hog_flow.id),
-            payload={**serializer.data, "replay_code_sends": True},
+            payload={**serializer.data, "replay_code_sends": True, "account_action_user_id": request.user.pk},
         )
 
         if res.status_code != 200:
@@ -9231,6 +9242,8 @@ class HogFlowViewSet(
         serializer.is_valid(raise_exception=True)
         if "variables" in serializer.validated_data:
             self._require_workflow_step_caller_access(request, self._edit_state().actions)
+        else:
+            _require_account_step_caller_access(request, self.team, self._edit_state().actions, delegating=True)
         previous = schedule
         try:
             schedule = update_schedule(
@@ -9323,10 +9336,14 @@ class HogFlowViewSet(
                     hog_flow_id=str(hog_flow.id),
                     user_id=cast(str, user_email),
                     variables=variables,
+                    account_action_user_id=request.user.pk,
                 )
             else:
                 response = create_hog_flow_scheduled_invocation(
-                    team_id=self.team_id, hog_flow_id=str(hog_flow.id), variables=variables
+                    team_id=self.team_id,
+                    hog_flow_id=str(hog_flow.id),
+                    variables=variables,
+                    account_action_user_id=request.user.pk,
                 )
         except requests.exceptions.ReadTimeout:
             # CDP already had the request when the timeout fired, so it may already have

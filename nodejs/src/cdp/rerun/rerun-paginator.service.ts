@@ -717,6 +717,10 @@ export class RerunPaginatorService {
                     if (!invocation) {
                         counterRerunInvocationsSkipped.labels(state.function_kind, 'rehydrate_failed').inc()
                     }
+                    if (invocation && state.function_kind === 'hog_flow') {
+                        ;(invocation as CyclotronJobInvocationHogFlow).state.accountActionUserId =
+                            state.request.account_action_user_id
+                    }
                     return invocation
                 } catch (e) {
                     logger.error('Rerun failed to rehydrate invocation', {

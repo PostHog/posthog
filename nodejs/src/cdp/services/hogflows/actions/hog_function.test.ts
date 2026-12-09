@@ -1,4 +1,4 @@
-import { mockFetch } from '~/tests/helpers/mocks/request.mock'
+import { mockFetch, mockInternalFetch } from '~/tests/helpers/mocks/request.mock'
 
 import { DateTime, Settings } from 'luxon'
 import { register } from 'prom-client'
@@ -81,7 +81,7 @@ describe('HogFunctionHandler', () => {
     let integrationId: number
 
     beforeEach(async () => {
-        hub = await createHub()
+        hub = await createHub({ CUSTOMER_ANALYTICS_ACCOUNTS_JWT_SECRET: 'test-account-key' })
         team = (await createTestTeamFixture(hub.postgres)).team
 
         const recipientTokensService = new RecipientTokensService(hub.ENCRYPTION_SALT_KEYS, hub.SITE_URL)
@@ -261,6 +261,30 @@ describe('HogFunctionHandler', () => {
         expect(handlerResult.nextAction?.id).toBe('exit')
         expect(invocationResult.logs).toHaveLength(1)
         expect(invocationResult.logs[0].message).toContain('[Action:function] Function completed')
+    })
+
+    it('keeps the queued caller when a later graph adds an account step', async () => {
+        const accountTemplate = await insertHogFunctionTemplate(hub.postgres, {
+            id: `template-account-${team.id}`,
+            name: 'Account',
+            code: "return postHogGetAccount({'external_id': inputs.external_id});",
+            inputs_schema: [{ key: 'external_id', type: 'string', required: true }],
+        })
+        invocation.state = parseJSON(JSON.stringify({ ...invocation.state, accountActionUserId: 123 }))
+        action.config = { template_id: accountTemplate.template_id, inputs: { external_id: { value: 'example' } } }
+        const result = createInvocationResult<CyclotronJobInvocationHogFlow>(invocation)
+
+        await hogFunctionHandler.execute({ invocation, action, result })
+
+        const headers = mockInternalFetch.mock.calls[0][1].headers
+        const claims = new ScopedServiceJwt(PosthogJwtAudience.CUSTOMER_ANALYTICS_ACCOUNTS, 'test-account-key').verify(
+            headers.Authorization.slice('Bearer '.length)
+        )
+        expect(claims).toMatchObject({
+            execution_mode: 'caller',
+            actor_user_id: '123',
+            hog_flow_id: invocation.hogFlow.id,
+        })
     })
 
     it.each([

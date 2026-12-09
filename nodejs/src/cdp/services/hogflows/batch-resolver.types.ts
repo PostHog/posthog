@@ -29,6 +29,7 @@ export type BatchResolverFailureReason = z.infer<typeof BatchResolverFailureReas
 // Zod-validated on every dequeue so a job written by an older deploy fails
 // cleanly at the boundary instead of crashing later in the page logic.
 export const BatchResolverStateSchema = z.object({
+    accountActionUserId: z.number().int().positive().optional(),
     batchJobId: z.string().min(1),
     teamId: z.number().int(),
     hogFlowId: z.string().min(1),

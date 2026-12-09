@@ -29,6 +29,7 @@ export const ScheduledRunsRequestSchema = z.object({
 })
 
 export type ScheduledRunRequest = {
+    accountActionUserId?: number
     teamId: number
     hogFlowId: string
     variables: Record<string, unknown>
@@ -108,7 +109,9 @@ export class ScheduledRuns {
         if (quotaLimited) {
             return { status: 'quota_limited' }
         }
-        return { status: 'admitted', invocation: this.createInvocation(team, hogFlow, request.variables) }
+        const invocation = this.createInvocation(team, hogFlow, request.variables)
+        invocation.state.accountActionUserId = request.accountActionUserId
+        return { status: 'admitted', invocation }
     }
 
     private createInvocation(

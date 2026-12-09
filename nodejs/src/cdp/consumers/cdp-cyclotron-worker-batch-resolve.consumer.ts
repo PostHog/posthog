@@ -574,6 +574,9 @@ export class CdpCyclotronWorkerBatchResolve extends CdpConsumerBase<PluginsServe
                       defaultVariables,
                   })
         )
+        for (const invocation of builtInvocations) {
+            invocation.state.accountActionUserId = state.accountActionUserId
+        }
 
         // Batch-built invocations skip the event-triggered pipeline entirely, so
         // trigger_masking has to be applied here explicitly — otherwise a workflow

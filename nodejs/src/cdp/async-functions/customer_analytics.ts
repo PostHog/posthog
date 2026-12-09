@@ -70,11 +70,9 @@ async function callInternalAccountApi(
         path: path as `/${string}`,
         entityClaims: {
             external_id: externalId,
-            execution_mode: context.isTest ? 'test' : 'workflow',
+            execution_mode: context.isTest ? 'test' : context.accountActionUserId ? 'caller' : 'workflow',
             ...(hogFlow ? { hog_flow_id: hogFlow.id } : {}),
-            ...(context.isTest && context.accountActionUserId
-                ? { actor_user_id: String(context.accountActionUserId) }
-                : {}),
+            ...(context.accountActionUserId ? { actor_user_id: String(context.accountActionUserId) } : {}),
         },
         method,
         body,

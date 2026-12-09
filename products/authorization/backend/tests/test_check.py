@@ -34,6 +34,7 @@ from products.access_control.backend.facade.user_access_control import (
     UserAccessControl,
     model_to_resource,
 )
+from products.access_control.backend.models.access_control import AccessControl
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import CheckRequest, Context, Parent, Resource, Subject
 from products.authorization.backend.facade.enums import Action, ResourceType
@@ -103,6 +104,33 @@ class TestCheckMatchesCurrentRules(BaseTest):
         if action == Action.MANAGE_ACCESS:
             return access.check_can_modify_access_levels_for_object(obj)
         return access.check_access_level_for_object(obj, V1_LEVELS[action])  # type: ignore[arg-type]
+
+    @parameterized.expand([("none", False), ("viewer", False), ("editor", True)])
+    def test_delegation_checks_stored_object_rules(self, level: str, expected: bool) -> None:
+        self._rule("dashboard", level, str(self.dashboard.id), member=True)
+        assert (
+            authorization.check_delegation(
+                resource=Resource(type=ResourceType.DASHBOARD, project_id=self.team.id),
+                action=Action.EDIT,
+                subject=Subject(user_id=self.user.id),
+            )
+            is expected
+        )
+
+    def test_refresh_rules_reads_changes_without_signals(self) -> None:
+        subject = Subject(user_id=self.user.id)
+        resource = resource_for_object(self.dashboard)
+        with authorization.authorization_session():
+            assert authorization.check(resource=resource, action=Action.VIEW, subject=subject)
+            AccessControl.objects.bulk_create(
+                [
+                    AccessControl(
+                        team=self.team, resource="dashboard", resource_id=str(self.dashboard.id), access_level="none"
+                    )
+                ]
+            )
+            authorization.refresh_current_rules()
+            assert not authorization.check(resource=resource, action=Action.VIEW, subject=subject)
 
     @parameterized.expand(
         [

@@ -68,28 +68,28 @@ class InternalAccountView(InternalAccountAPIView):
 
     def get(self, request: Request, team_id: str) -> Response:
         external_id = request.query_params.get("external_id", "").strip()
-        team, actor, error = _check_account_access(request, external_id)
-        if error:
-            return error
-        assert team is not None and actor is not None
+        access = _check_account_access(request, external_id)
+        if isinstance(access, Response):
+            return access
+        team, actor = access
         ACCOUNT_ACTION_AUTH_COUNTER.labels(auth_method="scoped_jwt", http_method="get").inc()
         return handle_account_get(team, external_id, authorized_by=actor)
 
     def post(self, request: Request, team_id: str) -> Response:
-        team, actor, error = _check_account_access(request, _external_id_from_body(request))
-        if error:
-            return error
-        assert team is not None and actor is not None
+        access = _check_account_access(request, _external_id_from_body(request))
+        if isinstance(access, Response):
+            return access
+        team, actor = access
         ACCOUNT_ACTION_AUTH_COUNTER.labels(auth_method="scoped_jwt", http_method="post").inc()
         # A project member writes the workflow that sends this request, and email matching needs a
         # project admin, so this route never sets it.
         return handle_account_create(request, team, allow_matching_properties=False, authorized_by=actor)
 
     def patch(self, request: Request, team_id: str) -> Response:
-        team, actor, error = _check_account_access(request, _external_id_from_body(request))
-        if error:
-            return error
-        assert team is not None and actor is not None
+        access = _check_account_access(request, _external_id_from_body(request))
+        if isinstance(access, Response):
+            return access
+        team, actor = access
         ACCOUNT_ACTION_AUTH_COUNTER.labels(auth_method="scoped_jwt", http_method="patch").inc()
         return handle_account_update(request, team, authorized_by=actor)
 
@@ -101,10 +101,10 @@ class InternalAccountCustomPropertiesView(InternalAccountAPIView):
     """
 
     def patch(self, request: Request, team_id: str) -> Response:
-        team, actor, error = _check_account_access(request, _external_id_from_body(request))
-        if error:
-            return error
-        assert team is not None and actor is not None
+        access = _check_account_access(request, _external_id_from_body(request))
+        if isinstance(access, Response):
+            return access
+        team, actor = access
         ACCOUNT_ACTION_AUTH_COUNTER.labels(auth_method="scoped_jwt", http_method="patch").inc()
         return handle_account_set_properties(request, team, authorized_by=actor)
 
@@ -114,7 +114,7 @@ def _external_id_from_body(request: Request) -> str:
     return external_id.strip() if isinstance(external_id, str) else ""
 
 
-def _check_account_access(request: Request, external_id: str) -> tuple[Team, User, None] | tuple[None, None, Response]:
+def _check_account_access(request: Request, external_id: str) -> tuple[Team, User] | Response:
     """Enforce the entity claim, workflow-owner permissions, and product gate after JWT authentication.
 
     The worker mints each token for one specific account external_id (create pins the id
@@ -130,12 +130,8 @@ def _check_account_access(request: Request, external_id: str) -> tuple[Team, Use
     if not isinstance(claim_external_id, str):
         claim_external_id = None
     if not external_id or claim_external_id is None or claim_external_id.strip() != external_id:
-        return (
-            None,
-            None,
-            Response(
-                {"error": "Service token does not grant access to this account"}, status=status.HTTP_403_FORBIDDEN
-            ),
+        return Response(
+            {"error": "Service token does not grant access to this account"}, status=status.HTTP_403_FORBIDDEN
         )
 
     # The auth class already verified the team claim exists, matches the URL, and names a real
@@ -144,33 +140,25 @@ def _check_account_access(request: Request, external_id: str) -> tuple[Team, Use
     try:
         team = Team.objects.get(id=claims["team_id"])
     except Team.DoesNotExist:
-        return None, None, Response({"error": "Team not found"}, status=status.HTTP_404_NOT_FOUND)
+        return Response({"error": "Team not found"}, status=status.HTTP_404_NOT_FOUND)
     if not _customer_analytics_enabled(team):
-        return (
-            None,
-            None,
-            Response({"error": "Customer analytics is not enabled for this team"}, status=status.HTTP_403_FORBIDDEN),
-        )
+        return Response({"error": "Customer analytics is not enabled for this team"}, status=status.HTTP_403_FORBIDDEN)
 
     try:
         workflow_id = UUID(str(claims.get("hog_flow_id")))
         execution_mode = claims.get("execution_mode")
-        if execution_mode not in ("workflow", "test"):
+        if execution_mode not in ("workflow", "test", "caller"):
             raise ValueError
         caller_id = None
-        if execution_mode == "test":
+        if execution_mode in ("test", "caller"):
             caller_claim = claims.get("actor_user_id")
             if not isinstance(caller_claim, str) or not caller_claim.isdecimal() or int(caller_claim) <= 0:
                 raise ValueError
             caller_id = int(caller_claim)
         actor = get_workflow_account_actor(team=team, workflow_id=workflow_id, caller_id=caller_id)
     except (ValueError, WorkflowNotFound, ResourceForbiddenError):
-        return (
-            None,
-            None,
-            Response(
-                {"error": "This account action does not have permission for the requested operation."},
-                status=status.HTTP_403_FORBIDDEN,
-            ),
+        return Response(
+            {"error": "This account action does not have permission for the requested operation."},
+            status=status.HTTP_403_FORBIDDEN,
         )
-    return team, actor, None
+    return team, actor

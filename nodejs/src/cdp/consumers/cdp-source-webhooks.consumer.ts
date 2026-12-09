@@ -282,7 +282,8 @@ export class CdpSourceWebhooksConsumer extends CdpConsumerBase<PluginsServerConf
     private async executeHogFlow(
         request: IncomingRequest,
         hogFlow: HogFlow,
-        hogFunction: HogFunctionType
+        hogFunction: HogFunctionType,
+        accountActionUserId?: number
     ): Promise<HogFlowTriggerOutcome> {
         const idempotencyKey = this.getIdempotencyKey(request, hogFlow)
 
@@ -393,6 +394,7 @@ export class CdpSourceWebhooksConsumer extends CdpConsumerBase<PluginsServerConf
                 )
 
                 hogFlowInvocation.id = invocationId // Keep the IDs consistent
+                hogFlowInvocation.state.accountActionUserId = accountActionUserId
                 // Every repeat of a key on the workflow is the same request, so the fingerprint is the workflow.
                 const run: Run = idempotencyKey
                     ? { kind: 'workflow-webhook', invocation: hogFlowInvocation, claim: { fingerprint: hogFlow.id } }
@@ -651,7 +653,7 @@ export class CdpSourceWebhooksConsumer extends CdpConsumerBase<PluginsServerConf
     public async processManualTrigger(
         teamId: number,
         hogFlowId: string,
-        trigger: { userId: string; variables: Record<string, any> }
+        trigger: { userId: string; variables: Record<string, any>; accountActionUserId?: number }
     ): Promise<string> {
         if (!UUID.validateString(hogFlowId, false)) {
             throw new SourceWebhookError(400, 'Workflow ID must be a UUID')
@@ -692,7 +694,8 @@ export class CdpSourceWebhooksConsumer extends CdpConsumerBase<PluginsServerConf
                 stringBody: JSON.stringify(body),
             },
             hogFlow,
-            hogFunction
+            hogFunction,
+            trigger.accountActionUserId
         )
 
         this.scheduleAfterRun(outcome.result)
