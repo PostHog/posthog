@@ -34,7 +34,9 @@ class Command(BaseCommand):
     def handle(self, *args: Any, dry_run: bool, batch_size: int, start_after_id: int, **options: Any) -> None:
         if batch_size < 1:
             raise CommandError("--batch-size must be at least 1")
-        flags = FeatureFlag.objects_including_soft_deleted
+        # Every read goes to the writer database. A read replica can lag behind a write, and the scan would
+        # pass over a flag whose label the replica does not hold yet.
+        flags = FeatureFlag.objects_including_soft_deleted.using(router.db_for_write(FeatureFlag))
         # Only a flag whose filters hold a flag dependency can change. The database applies this filter.
         # The filters of other flags never reach Python.
         candidates = flags.annotate(filters_text=Cast("filters", TextField())).filter(
@@ -56,13 +58,7 @@ class Command(BaseCommand):
                         changed += 1
                         break
                     # A writer that does not call FeatureFlag.save() keeps the label, so the row is read again.
-                    # A read replica can still hold the value that the update refused.
-                    filters = (
-                        flags.using(router.db_for_write(FeatureFlag))
-                        .filter(id=flag_id)
-                        .values_list("filters", flat=True)
-                        .first()
-                    )
+                    filters = flags.filter(id=flag_id).values_list("filters", flat=True).first()
                 else:
                     skipped += 1
             scanned += len(rows)

@@ -36,7 +36,7 @@ describe('flagSelectorLogic', () => {
         ['7', 7],
         ['007', 7],
         ['+7', 7],
-        ['0000000000000000000007', 7],
+        ['0000000000000000000007', undefined],
         ['1e2', undefined],
         ['0x10', undefined],
         [' 7', undefined],

@@ -16,7 +16,7 @@ import {
 import { subscriptions } from 'kea-subscriptions'
 import { v4 as uuidv4 } from 'uuid'
 
-import api from 'lib/api'
+import api, { ApiConfig } from 'lib/api'
 import { ApiError, CLICKHOUSE_MEMORY_LIMIT_ERROR_CODE } from 'lib/api-error'
 import { parseFlagReference } from 'lib/components/flagSelectorLogic'
 import { isEmptyProperty, isPropertyFilterWithOperator } from 'lib/components/PropertyFilters/utils'
@@ -938,7 +938,7 @@ export const featureFlagReleaseConditionsLogic = kea<featureFlagReleaseCondition
                 }
 
                 const response = await featureFlagsBulkKeysRetrieve(
-                    String(props.projectId ?? values.currentProjectId),
+                    String(props.projectId ?? ApiConfig.getCurrentProjectId()),
                     { ids: validIds }
                 )
                 const keys = response.keys

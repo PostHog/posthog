@@ -1,7 +1,12 @@
+import { MOCK_DEFAULT_PROJECT } from 'lib/api.mock'
+
 import '@testing-library/jest-dom'
 
 import { cleanup, render, waitFor } from '@testing-library/react'
 import { Provider } from 'kea'
+
+import { ApiConfig } from 'lib/api'
+import { projectLogic } from 'scenes/projectLogic'
 
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
@@ -75,4 +80,30 @@ describe('feature flag release conditions flag dependency label', () => {
             expect(document.body.textContent).not.toMatch(/\b42\b/)
         }
     )
+
+    it('shows the resolved flag key while the current project is still loading', async () => {
+        projectLogic.actions.loadCurrentProjectSuccess(null)
+        ApiConfig.setCurrentProjectId(11)
+        useMocks({
+            post: {
+                '/api/projects/:team/feature_flags/bulk_keys/': (req) => [
+                    200,
+                    { keys: req.params.team === '11' ? { '42': 'beta-banner' } : {} },
+                ],
+            },
+        })
+        try {
+            render(
+                <Provider>
+                    <FeatureFlagReleaseConditionsReadonly id="1234" filters={buildFilters()} />
+                </Provider>
+            )
+
+            await waitFor(() => {
+                expect(document.body).toHaveTextContent('beta-banner')
+            })
+        } finally {
+            ApiConfig.setCurrentProjectId(MOCK_DEFAULT_PROJECT.id)
+        }
+    })
 })
