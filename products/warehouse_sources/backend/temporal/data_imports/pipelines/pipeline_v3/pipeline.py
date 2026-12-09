@@ -111,7 +111,10 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
     IncrementalBatchRangeReader,
     IncrementalHandoffCheckpoint,
 )
-from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import ReplaceScopeRef
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import (
+    SCD2_PROJECTION,
+    ReplaceScopeRef,
+)
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.metrics import (
     get_batches_produced_metric,
     get_pipeline_run_duration_metric,
@@ -175,6 +178,11 @@ def should_coalesce_tables(
 # The shortest wait between timed writes. A ride-out set to zero would otherwise write every item as
 # its own batch.
 MIN_RESUME_FLUSH_INTERVAL_SECONDS = 5 * 60
+
+
+def _writes_several_tables(response: SourceResponse) -> bool:
+    """Whether the run spans more than one write per batch: a laned run, or one that stages history to its end."""
+    return bool(response.lanes) or SCD2_PROJECTION in (response.projections or ())
 
 
 class StagedSchemeWithoutResetError(Exception):
@@ -485,7 +493,7 @@ class PipelineV3(Generic[ResumableData]):
             and source_response.sort_mode == "asc"
             and not reset_pipeline
             and self._resumable_source_manager is None
-            and not source_response.lanes
+            and not _writes_several_tables(source_response)
             and source_response.cdc_write_mode is None
             and source_response.replace_scope is None
             and self._run_uuid is not None
@@ -518,6 +526,7 @@ class PipelineV3(Generic[ResumableData]):
             # destinations, and every run of a team the flag is off for.
             "destination_ids": list(self._job.destination_ids or []),
             "external_destination_ids": list(self._external_destination_ids),
+            "projections": self._resource.projections,
             **self._producer_kwargs,
         }
 
@@ -530,6 +539,10 @@ class PipelineV3(Generic[ResumableData]):
 
     async def _stage_batch(self, pa_table: pa.Table, batch_index: int, row_count: int) -> int:
         """Write the batch and tell the queue. Returns the rows to count towards usage."""
+        if SCD2_PROJECTION in (self._resource.projections or ()):
+            # The loader stamps the versions, but a batch it can't stamp fails here, where the error disables
+            # the schema instead of retrying the batch.
+            await asyncio.to_thread(self._check_history_batch, pa_table)
         batch_result = await asyncio.to_thread(self._s3_batch_writer.write_batch, pa_table, batch_index)
         self._batch_results.append(batch_result)
 
@@ -646,12 +659,36 @@ class PipelineV3(Generic[ResumableData]):
         except Exception:
             await self._logger.aexception("V3 Pipeline: Failed to record the table rebuild")
 
+    def _check_history_batch(self, pa_table: pa.Table) -> None:
+        from products.warehouse_sources.backend.temporal.data_imports.incremental_history import (  # noqa: PLC0415
+            stamp_history_versions,
+        )
+
+        stamp_history_versions(
+            pa_table,
+            schema_name=self._schema.name,
+            cursor=normalize_column_name(self._schema.incremental_field or ""),
+            tracked_since=datetime.datetime.now(datetime.UTC),
+        )
+
     def _keeps_table_on_reset(self) -> bool:
         return False
 
     async def _clear_history_staging(self) -> None:
-        """Drop the rows a history lane staged before a reset. Only a laned run has history lanes."""
-        return None
+        """Drop the history rows staged before a reset, which may hold values a new column mask hides."""
+        if SCD2_PROJECTION not in (self._resource.projections or ()):
+            return None
+        from products.warehouse_sources.backend.temporal.data_imports.incremental_history import (  # noqa: PLC0415
+            history_staging_ref,
+            projected_history_resource_name,
+        )
+
+        history = DeltaTableRef(
+            resource_name=projected_history_resource_name(self._schema),
+            job=self._job,
+            logger=self._logger,
+        )
+        await history_staging_ref(history).reset_table()
 
     def _maintains_companion_table(self) -> bool:
         """Whether this run's own table is a `_cdc` history table, keyed under its own watermark.
@@ -715,7 +752,7 @@ class PipelineV3(Generic[ResumableData]):
             # The webhook files stay in S3 until the job completes, so a continuing worker would list
             # them again and queue every row that this worker already queued.
             return PreemptionDecision(eligible=False, reason="webhook")
-        if self._resource.lanes:
+        if _writes_several_tables(self._resource):
             return PreemptionDecision(eligible=False, reason="multiple_tables")
         if self._resumable_source_manager is not None:
             return PreemptionDecision(eligible=True, reason="resumable")
@@ -753,8 +790,9 @@ class PipelineV3(Generic[ResumableData]):
             shutdown_monitor=self._shutdown_monitor,
             stopwatch=self._shutdown_stopwatch,
             progress=progress,
-            # A hand-off retires a laned run's companion jobs, so that run keeps the legacy rule.
-            config=None if self._resource.lanes else self._ride_out,
+            # A hand-off retires a laned run's companion jobs, and a history run's staging spans the run, so
+            # both keep the legacy rule.
+            config=None if _writes_several_tables(self._resource) else self._ride_out,
             legacy_wants_handoff=lambda: should_check_shutdown(
                 self._schema,
                 self._resource,

@@ -128,6 +128,9 @@ class SourceResponse:
     """Webhook-fed resource whose poll path does no backfill: after a wipe the poll cannot
     rebuild the table, so a requested pipeline reset preserves the Delta table and resumes
     webhook ingestion instead."""
+    projections: Optional[list[str]] = None
+    """What the loader writes from each batch, such as `["identity", "scd2"]` for a table that keeps its
+    history. None writes the table only. Set by the run, never by a source."""
     cdc_write_mode: Optional[str] = None
     """Set by a source serving change events, naming the lane the loader writes
     (`incremental_merge`). Drives the loader's CDC enrichment and position resolution, and marks the
