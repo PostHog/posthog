@@ -43,6 +43,7 @@ from posthog.workload_identity.providers import (
     WorkloadProvider,
     custom_oidc_provider,
     get_workload_provider_by_issuer,
+    key_published_for_signing,
     normalize_issuer,
 )
 
@@ -212,6 +213,7 @@ def _read_issuer(issuer: str) -> dict | None:
     lock = f"{_READ_LOCK_PREFIX}{issuer}"
     if not cache.add(lock, True, timeout=(DISCOVERY_FETCH_TIMEOUT_SECONDS + JWKS_FETCH_TIMEOUT_SECONDS) * 3):
         return None
+    jwks_uri: str | None = None
     try:
         try:
             jwks_uri = _fetch_jwks_uri(issuer)
@@ -226,7 +228,11 @@ def _read_issuer(issuer: str) -> dict | None:
                     and _no_answer(e.__cause__),
                 ) from e
         except CustomIssuerError as e:
-            if not e.transient:
+            # Keys from a URL the issuer no longer names aren't its keys anymore, even when the new URL didn't
+            # answer.
+            cached = cache.get(_issuer_cache_key(issuer))
+            moved = jwks_uri is not None and isinstance(cached, dict) and cached.get("jwks_uri") != jwks_uri
+            if not e.transient or moved:
                 cache.set(
                     _issuer_cache_key(issuer), {"jwks_uri": "", "jwks": {"keys": []}}, timeout=ISSUER_CACHE_TTL_SECONDS
                 )
@@ -380,10 +386,13 @@ def check_custom_issuer(issuer: str, *, organization_id: str, policy_id: str | N
             f"The issuer publishes no signing keys at {url_without_query(entry['jwks_uri'])}. Publish a key, then save "
             "again."
         )
-    if any(
-        isinstance(key.key, RSAPublicKey) and key.key.key_size < MIN_RSA_KEY_BITS
-        for key in PyJWKSet.from_dict(entry["jwks"]).keys
-    ):
+    signing_keys = [key for key in PyJWKSet.from_dict(entry["jwks"]).keys if key_published_for_signing(key._jwk_data)]
+    if not signing_keys:
+        raise CustomIssuerError(
+            f"The issuer publishes keys at {url_without_query(entry['jwks_uri'])}, but none for signing. Publish a "
+            "key with use sig, then save again."
+        )
+    if any(isinstance(key.key, RSAPublicKey) and key.key.key_size < MIN_RSA_KEY_BITS for key in signing_keys):
         raise CustomIssuerError(
             f"The issuer publishes an RSA key shorter than {MIN_RSA_KEY_BITS} bits at "
             f"{url_without_query(entry['jwks_uri'])}. Replace it with a longer key, then save again."

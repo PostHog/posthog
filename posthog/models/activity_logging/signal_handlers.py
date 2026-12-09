@@ -585,9 +585,9 @@ def _log_workload_trust_activity(
         return
     changes = changes_between(scope, previous=before_update, current=after_update)
     if instance.provider == _custom_oidc_provider_key():
-        # A custom issuer's subject and claims can hold personal data, such as an email address. Project members
-        # can read the activity log, while only organization admins can read the policy, so the log keeps that
-        # these fields changed, and for conditions which claims, without their values.
+        # A custom issuer's URL, subject and claims can hold personal data or account identifiers, such as an email
+        # address. Project members can read the activity log, while only organization admins can read the policy,
+        # so the log keeps that these fields changed, and for conditions which claims, without their values.
         changes = [_masked_custom_policy_change(change) for change in changes]
     log_activity(
         organization_id=instance.team.organization_id,
@@ -604,7 +604,7 @@ def _log_workload_trust_activity(
 def _masked_custom_policy_change(change: Change) -> Change:
     if change.field == "conditions":
         masked = mask_dict_values(change.before, change.after)
-    elif change.field in ("subject", "subject_name"):
+    elif change.field in ("issuer", "subject", "subject_name"):
         masked = mask_change_values(str(change.type), change.field, change.before, change.after)
     else:
         return change
