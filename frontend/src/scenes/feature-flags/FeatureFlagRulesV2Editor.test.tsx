@@ -119,6 +119,8 @@ const NUMBER_FLAG = {
     },
 }
 
+const defaultStep = (): HTMLElement => document.querySelector<HTMLElement>('[data-attr="rules-v2-default-step"]')!
+
 async function renderEditor(id: number): Promise<void> {
     const pageLogic = featureFlagLogic({ id })
     pageLogic.mount()
@@ -173,6 +175,25 @@ describe('FeatureFlagRulesV2Editor', () => {
             expect(within(secondRule).getByLabelText('Rollout percentage')).toHaveValue('20')
         })
 
+        it('reads the rules as one if, else if, else chain, in their current order', async () => {
+            expect(within(screen.getByLabelText('Rule 1')).getByText('If')).toBeInTheDocument()
+            expect(within(screen.getByLabelText('Rule 2')).getByText('Else if')).toBeInTheDocument()
+            expect(within(defaultStep()).getByText('Else')).toBeInTheDocument()
+
+            openRuleMenu(0)
+            fireEvent.click(await screen.findByText('Move down'))
+
+            await waitFor(() => expect(rules().map((rule) => rule.id)).toEqual(['rule-rollout', 'rule-beta']))
+            expect(within(screen.getByLabelText('Rule 1')).getByText('If')).toBeInTheDocument()
+            expect(within(screen.getByLabelText('Rule 2')).getByText('Else if')).toBeInTheDocument()
+            expect(screen.getByLabelText('Rule 2 description')).toHaveValue('Beta users')
+        })
+
+        it('says a later rule without conditions applies to the remaining users only', () => {
+            expect(within(screen.getByLabelText('Rule 1')).getByText('All users')).toBeInTheDocument()
+            expect(within(screen.getByLabelText('Rule 2')).getByText('All remaining users')).toBeInTheDocument()
+        })
+
         it('offers only true and false as the default value', () => {
             const defaultValue = within(screen.getByLabelText('Default value'))
             expect(defaultValue.getAllByRole('button').map((button) => button.textContent)).toEqual(['true', 'false'])
@@ -193,9 +214,12 @@ describe('FeatureFlagRulesV2Editor', () => {
         })
 
         it('estimates how many users each rule matches and its rollout reaches', async () => {
-            const [, rolloutRule] = document.querySelectorAll('[data-attr="rules-v2-rule"]')
-            await waitFor(() => expect(rolloutRule).toHaveTextContent('≈ 120 users'))
-            expect(rolloutRule).toHaveTextContent('≈ 24 users')
+            const [firstRule, rolloutRule] = document.querySelectorAll('[data-attr="rules-v2-rule"]')
+            await waitFor(() => expect(firstRule).toHaveTextContent('≈ 120 users'))
+            expect(firstRule).not.toHaveTextContent('up to')
+            // Rule 2 sees only the users rule 1 leaves, so its counts are upper bounds.
+            await waitFor(() => expect(rolloutRule).toHaveTextContent('up to ≈ 120 users'))
+            expect(rolloutRule).toHaveTextContent('up to ≈ 24 users')
         })
 
         it('warns that a rule after a rule claiming everyone is never reached, until it moves up', async () => {
@@ -399,6 +423,15 @@ describe('FeatureFlagRulesV2Editor', () => {
             featureFlagRulesV2EditorLogic({ id: 12 }).actions.setConfig({ default_value: null })
 
             await waitFor(() => expect(screen.getByLabelText('Default value')).toHaveValue(null))
+        })
+
+        it('drops the Else keyword once no rule is left', async () => {
+            expect(within(defaultStep()).getByText('Else')).toBeInTheDocument()
+
+            fireEvent.click(screen.getByLabelText('Rule 1 actions'))
+            fireEvent.click(await screen.findByText('Delete rule'))
+
+            await waitFor(() => expect(within(defaultStep()).queryByText('Else')).toBeNull())
         })
 
         it('moves focus to the first rule type after deleting the last rule', async () => {

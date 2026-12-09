@@ -27,6 +27,8 @@ import {
     RulesV2RuleNumber,
     RulesV2RuleRow,
     RulesV2ShadowedWarning,
+    rulesV2AllSubjectsText,
+    rulesV2BranchKeyword,
     rulesV2ReachedPercentage,
     rulesV2RolloutMissText,
     rulesV2RuleTypeMenuLabel,
@@ -161,7 +163,7 @@ export const RulesV2RuleEditor = memo(function RulesV2RuleEditor({
     const path = `filters.rules[${index}]`
     const seedError = fieldError(`${path}.seed`)
     const properties = rule.targeting.properties
-    const count = useRulesV2MatchCount(properties, groupTypeIndex)
+    const count = useRulesV2MatchCount(properties, groupTypeIndex, index > 0)
     const paused = rule.rule_type === 'experiment' && rule.paused
     const ruleError = fieldError(path)
     const menuButtonRef = useRef<HTMLButtonElement | null>(null)
@@ -295,9 +297,14 @@ export const RulesV2RuleEditor = memo(function RulesV2RuleEditor({
                     </LemonBanner>
                 )}
                 <RulesV2ShadowedWarning shadowedBy={shadowedBy} subjects={subjects} />
-                <RulesV2RuleRow label="If" aside={<RulesV2MatchCountText count={count} subjects={subjects} />}>
+                <RulesV2RuleRow
+                    label={rulesV2BranchKeyword(index)}
+                    aside={<RulesV2MatchCountText count={count} subjects={subjects} />}
+                >
                     <div className="flex flex-wrap items-center gap-2">
-                        {properties.length === 0 && <span className="leading-7">All {subjects.plural}</span>}
+                        {properties.length === 0 && (
+                            <span className="leading-7">{rulesV2AllSubjectsText(index, subjects)}</span>
+                        )}
                         <PropertyFilters
                             pageKey={`rules-v2-${id}-${ruleKey}`}
                             propertyFilters={properties}

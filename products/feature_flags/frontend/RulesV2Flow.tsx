@@ -107,6 +107,19 @@ export function RulesV2RuleNumber({ index, muted }: { index: number; muted?: boo
     )
 }
 
+export function rulesV2BranchKeyword(index: number): string {
+    return index === 0 ? 'If' : 'Else if'
+}
+
+/** Who a rule without conditions matches. Earlier rules serve some users before a later rule sees them. */
+export function rulesV2AllSubjectsText(index: number, subjects: Noun): string {
+    return index === 0 ? `All ${subjects.plural}` : `All remaining ${subjects.plural}`
+}
+
+const ROW_LABEL = 'text-xxs font-semibold uppercase tracking-wide text-muted'
+/** Rule rows and the default step share this width, so If, Else if and Else line up in one column. */
+const ROW_LABEL_WIDTH = 'w-[4.5rem] shrink-0'
+
 /** One labelled line of a rule card. The labels line up into a column, so a card reads as "if … serve …". */
 export function RulesV2RuleRow({
     label,
@@ -120,8 +133,8 @@ export function RulesV2RuleRow({
     className?: string
 }): JSX.Element {
     return (
-        <div className={clsx('grid grid-cols-[4.5rem_minmax(0,1fr)] gap-x-3 items-start', className)}>
-            <span className="text-xxs font-semibold uppercase tracking-wide text-muted leading-7">{label}</span>
+        <div className={clsx('grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 items-start', className)}>
+            <span className={clsx(ROW_LABEL, ROW_LABEL_WIDTH, 'leading-7')}>{label}</span>
             <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1 min-h-7">
                 <div className="flex flex-col gap-1 min-w-0 flex-1">{children}</div>
                 {aside && <div className="shrink-0 text-xs text-secondary leading-7">{aside}</div>}
@@ -130,11 +143,20 @@ export function RulesV2RuleRow({
     )
 }
 
-/** The line between two steps of the flow: a user who is not claimed by the step above moves on to the next one. */
+/** The arrow between two steps of the flow: a user who is not claimed by the step above moves on to the next one. */
 export function RulesV2Connector(): JSX.Element {
     return (
-        <div className="flex h-4 pl-[1.4rem]" aria-hidden>
-            <div className="w-px h-full bg-border-primary" />
+        <div className="flex h-5 pl-[1.4rem]" aria-hidden>
+            <div className="relative w-px h-full bg-border-primary">
+                <svg
+                    className="absolute bottom-0 left-1/2 -translate-x-1/2 fill-[var(--color-bg-border-primary)]"
+                    width="9"
+                    height="6"
+                    viewBox="0 0 9 6"
+                >
+                    <path d="M0 0h9L4.5 6z" />
+                </svg>
+            </div>
         </div>
     )
 }
@@ -227,7 +249,8 @@ export function rulesV2RolloutMissText(onRolloutMiss: 'continue' | 'return_defau
 /** The targeting count for a rule: a debounced estimate that ignores incomplete conditions. */
 export function useRulesV2MatchCount(
     properties: AnyPropertyFilter[],
-    groupTypeIndex: number | null
+    groupTypeIndex: number | null,
+    afterEarlierRules: boolean
 ): {
     countable: boolean
     affected: number | null
@@ -235,6 +258,8 @@ export function useRulesV2MatchCount(
     error: BlastRadiusError | null
     retry: () => void
     matchingActorsUrl: string
+    /** Earlier rules may serve some matches first, so the count is only an upper bound on who reaches this rule. */
+    afterEarlierRules: boolean
 } {
     const propertiesKey = useDebouncedValue(
         useMemo(() => JSON.stringify(properties), [properties]),
@@ -250,6 +275,7 @@ export function useRulesV2MatchCount(
         error: matchCountError,
         retry: loadMatchCount,
         matchingActorsUrl: matchingActorsUrl(properties, groupTypeIndex),
+        afterEarlierRules,
     }
 }
 
@@ -287,13 +313,13 @@ export function RulesV2MatchCountText({
     }
     const reached =
         rolloutPercentage === undefined ? count.affected : Math.floor((count.affected * rolloutPercentage) / 100)
-    const reachedText = `≈ ${pluralize(reached, subjects.singular, subjects.plural)}`
+    const reachedText = `${count.afterEarlierRules ? 'up to ≈' : '≈'} ${pluralize(reached, subjects.singular, subjects.plural)}`
     if (rolloutPercentage !== undefined) {
         return <span className="tabular-nums">{reachedText}</span>
     }
     return (
         <Tooltip
-            title={`About ${humanFriendlyNumber(reached)} of ${humanFriendlyNumber(count.total ?? 0)} ${subjects.plural} match these conditions. Earlier rules may claim some of them first. Opens the matching ${subjects.plural}.`}
+            title={`About ${humanFriendlyNumber(reached)} of ${humanFriendlyNumber(count.total ?? 0)} ${subjects.plural} match these conditions.${count.afterEarlierRules ? ' Earlier rules may claim some of them first.' : ''} Opens the matching ${subjects.plural}.`}
         >
             <Link to={count.matchingActorsUrl} target="_blank" className="tabular-nums">
                 {reachedText}
@@ -319,23 +345,27 @@ export function RulesV2DefaultStep({
             className="rounded border border-dashed bg-surface-secondary px-3 py-2.5 flex flex-wrap items-center gap-x-3 gap-y-2"
             data-attr="rules-v2-default-step"
         >
-            <span className="inline-flex items-center justify-center shrink-0 size-6 rounded-full text-secondary">
-                <IconCornerDownRight className="text-base" />
-            </span>
+            {hasRules ? (
+                <span className={clsx(ROW_LABEL, ROW_LABEL_WIDTH, 'self-start leading-5')}>Else</span>
+            ) : (
+                <span className="inline-flex items-center justify-center shrink-0 size-6 rounded-full text-secondary">
+                    <IconCornerDownRight className="text-base" />
+                </span>
+            )}
             <div className="flex flex-col min-w-0 flex-1">
                 <span className="font-semibold">
                     {hasRules ? `All other ${subjects.plural}` : `All ${subjects.plural}`}
                 </span>
                 <span className="text-xs text-secondary">
                     {catchAllRule !== null
-                        ? `Rule ${catchAllRule + 1} decides the value for every ${subjects.singular}, so nobody reaches this step. Holdouts, paused experiments and rollouts that send the rest to the default still serve this value.`
+                        ? `Rule ${catchAllRule + 1} decides the value for every ${subjects.singular} who reaches it, so nobody gets to this step. Holdouts, paused experiments and rollouts that send the rest to the default still serve this value.`
                         : hasRules
                           ? `${capitalizeFirstLetter(subjects.plural)} that no rule serves get the default value.`
                           : `With no rules, all ${subjects.plural} get the default value.`}
                 </span>
             </div>
             <div className="flex items-center gap-2">
-                <span className="text-xxs font-semibold uppercase tracking-wide text-muted">Default</span>
+                <span className={ROW_LABEL}>Default</span>
                 {children}
             </div>
         </div>
@@ -369,12 +399,12 @@ export function RulesV2ShadowedWarning({
     )
 }
 
-export function RulesV2RulesHeading({ subjects, className }: { subjects: Noun; className?: string }): JSX.Element {
+export function RulesV2RulesHeading({ className }: { className?: string }): JSX.Element {
     return (
         <div className={clsx('flex flex-col', className)}>
             <span className="font-semibold">Rules</span>
             <span className="text-xs text-secondary">
-                Checked from top to bottom. The first rule that serves a {subjects.singular} decides the value.
+                Rules run from top to bottom and stop at the first rule that returns a value.
             </span>
         </div>
     )
