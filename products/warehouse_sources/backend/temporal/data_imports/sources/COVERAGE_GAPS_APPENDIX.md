@@ -10649,10 +10649,10 @@ Diffed against: <https://docs.omni.co/sitemap.xml>
 - [x] `user-model-roles and user-group-model-roles (retrieve endpoints)` — Per-model permission grants for users and groups — governance reporting over models (medium)
 - [x] `user-attributes (list-user-attributes)` — Lookup for the attribute keys used in row-level access controls referenced on users (medium)
 - [x] `folder-permissions (get-folder-permissions)` — Folder-level access grants, the inherited layer above document permissions on the Folders table we sync (medium)
-- [ ] `document-favorites (list-document-favoriters)` — Per-document favorite counts and favoriters — an engagement signal on content (medium)
-- [ ] `embed users and email-only users (list-embed-users, list-email-only-users)` — Two user populations excluded from the main Users table, so seat and delivery counts are understated (medium)
-- [ ] `document drafts (list-document-drafts)` — Unpublished drafts per document, useful for content lifecycle and staleness analysis (low)
-- [ ] `dbt environments and exposures (list-dbt-environments, get-dbt-exposures)` — Links Omni content to upstream dbt models for lineage (low)
+- [x] `document-favorites (list-document-favoriters)` — Per-document favorite counts and favoriters — an engagement signal on content (medium)
+- [x] `embed users and email-only users (list-embed-users, list-email-only-users)` — Two user populations excluded from the main Users table, so seat and delivery counts are understated (medium)
+- [x] `document drafts (list-document-drafts)` — Unpublished drafts per document, useful for content lifecycle and staleness analysis (low)
+- [ ] `dbt environments and exposures (list-dbt-environments, get-dbt-exposures)` — Links Omni content to upstream dbt models for lineage (low) Skipped: environments are connection config that carries dbt variable values, and exposures are dbt YAML generated on demand per model for CI pipelines, not stored records.
 
 Note: Diffed against every https://docs.omni.co/api/\* page in the docs sitemap (the site has no public OpenAPI JSON — /api/openapi.json 404s). Excluded as config/plumbing: api-tokens, connection-environments, model-git-configuration, content-migration import/export, uploads, images, jobs, schema-refresh-schedules, ai-credit-controls.
 
