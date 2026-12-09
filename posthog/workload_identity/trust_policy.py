@@ -96,7 +96,7 @@ CHANGED_WHILE_SAVING_MESSAGE = "Someone else changed this policy while you were 
 # GitLab, and GitHub Enterprise Server or a customized GitHub Enterprise Cloud issuer. Their tokens carry the same
 # claims as the built-in provider's, so a policy follows that provider's rules: it pins the immutable ID claim, and
 # sets the condition companions that keep fork and merge request runs out.
-PATH_SUBJECT_PROVIDERS = (("project_path:", GITLAB), ("repo:", GITHUB_ACTIONS))
+PATH_SUBJECT_PROVIDERS = (("project_path:", GITLAB), ("job_project_path:", GITLAB), ("repo:", GITHUB_ACTIONS))
 # Many issuers build `sub` from names that can be freed and claimed again, and PostHog can't tell which, so a
 # custom issuer policy pins another claim too.
 CUSTOM_ISSUER_CONDITION_MESSAGE = (
@@ -252,12 +252,19 @@ def validate_workload_trust_conditions(attrs: dict[str, Any], *, instance: Any |
     return attrs
 
 
-def _claims_in_subject(subject: str, provider: WorkloadProvider) -> dict[str, str]:
-    """The provider's condition claims that `subject` carries as `name:value` segments, as GitHub and GitLab write
-    `ref:refs/heads/main` into `sub`."""
+def _claims_in_subject(subject: str, provider: WorkloadProvider, path_claim: str) -> dict[str, str]:
+    """The provider's condition claims that `subject` carries, as GitHub and GitLab write `ref:refs/heads/main`
+    into `sub`. The subject is read as `name:value` pairs from its start. When a segment that should name a claim
+    names none the provider knows, a value holds a colon or the template is unknown, so nothing counts: a value
+    must never be read as a claim name."""
     names = {claim.name for claim in provider.condition_claims}
     segments = subject.split(":")
-    return {name: value for name, value in zip(segments, segments[1:]) if name in names}
+    if len(segments) % 2:
+        return {}
+    pairs = list(zip(segments[0::2], segments[1::2]))
+    if any(name not in names and name != path_claim for name, _ in pairs):
+        return {}
+    return {name: value for name, value in pairs if name in names}
 
 
 def validate_run_condition(conditions: dict[str, str], provider: WorkloadProvider, pins: tuple[str, ...] = ()) -> None:
@@ -508,7 +515,7 @@ class WorkloadTrustPolicySerializer(WorkloadConditionsSerializerMixin, serialize
                     }
                 )
             # The subject already pins the claims written into it, so the rules see those too.
-            pinned = {**_claims_in_subject(subject, provider), **conditions}
+            pinned = {**_claims_in_subject(subject, provider, prefix.rstrip(":")), **conditions}
             validate_condition_companions(pinned, provider)
             validate_run_condition(pinned, provider, pins=(id_claim, *([job_claim] if job_claim else [])))
 

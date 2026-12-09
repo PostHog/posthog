@@ -138,6 +138,56 @@ class TestFetchDeadline:
         assert time.monotonic() - started < SERVER_LIFETIME_SECONDS / 2
 
 
+@contextlib.contextmanager
+def _slow_https_proxy(certificate: tuple[str, str]) -> Iterator[int]:
+    """A proxy reached over TLS that answers the CONNECT one byte at a time, each well inside the read timeout."""
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(*certificate)
+    listener = socket.create_server(("127.0.0.1", 0))
+    stop = threading.Event()
+
+    def serve() -> None:
+        conn, _ = listener.accept()
+        with contextlib.suppress(OSError), tls.wrap_socket(conn, server_side=True) as tls_conn:
+            tls_conn.recv(65536)
+            tls_conn.sendall(b"HTTP/1.1 200 Connection established\r\nX-Slow: ")
+            give_up_at = time.monotonic() + SERVER_LIFETIME_SECONDS
+            while not stop.wait(DRIP_INTERVAL_SECONDS) and time.monotonic() < give_up_at:
+                tls_conn.sendall(b"x")
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    try:
+        yield listener.getsockname()[1]
+    finally:
+        stop.set()
+        thread.join()
+        listener.close()
+
+
+def test_the_total_deadline_ends_a_slow_connect_from_an_https_proxy(certificate: tuple[str, str]) -> None:
+    with _slow_https_proxy(certificate) as port:
+        session = requests.Session()
+        session.trust_env = False
+        session.verify = certificate[0]
+        session.proxies = {"https": f"https://127.0.0.1:{port}"}
+        with patch(
+            "posthog.security.json_documents.pinned_session",
+            side_effect=lambda _url: contextlib.nullcontext(session),
+        ):
+            started = time.monotonic()
+            with pytest.raises(JSONDocumentFetchError, match="total time limit"):
+                fetch_json_document(
+                    f"https://{DOCUMENT_HOST}/document.json",
+                    what="The document",
+                    max_size=1_000_000,
+                    timeout_seconds=FETCH_TIMEOUT_SECONDS,
+                    user_agent="test",
+                )
+
+    assert time.monotonic() - started < SERVER_LIFETIME_SECONDS / 2
+
+
 class _RecordingAdapter(HTTPAdapter):
     def __init__(self) -> None:
         super().__init__()
@@ -147,6 +197,37 @@ class _RecordingAdapter(HTTPAdapter):
         self.sent.append(request)
         raw = urllib3.HTTPResponse(body=io.BytesIO(b"{}"), status=200, preload_content=False)
         return self.build_response(request, raw)
+
+
+class _RedirectingAdapter(HTTPAdapter):
+    def send(self, request: requests.PreparedRequest, *args: object, **kwargs: object) -> requests.Response:
+        raw = urllib3.HTTPResponse(
+            body=io.BytesIO(b""),
+            status=302,
+            headers={"Location": "https://elsewhere.example.com/"},
+            preload_content=False,
+        )
+        return self.build_response(request, raw)
+
+
+def test_a_refused_redirect_reports_its_status() -> None:
+    session = requests.Session()
+    session.mount("https://", _RedirectingAdapter())
+
+    with patch(
+        "posthog.security.json_documents.pinned_session",
+        side_effect=lambda _url: contextlib.nullcontext(session),
+    ):
+        with pytest.raises(JSONDocumentFetchError, match="redirect") as raised:
+            fetch_json_document(
+                "https://document.example.com/document.json",
+                what="The document",
+                max_size=1_000,
+                timeout_seconds=FETCH_TIMEOUT_SECONDS,
+                user_agent="test",
+            )
+
+    assert raised.value.status_code == 302
 
 
 def test_a_netrc_login_is_not_sent_to_the_document_host(tmp_path, monkeypatch) -> None:
