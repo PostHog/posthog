@@ -157,6 +157,28 @@ describe('InsightDisplayConfig', () => {
         )
     }
 
+    it.each([ChartDisplayType.ActionsLineGraph, ChartDisplayType.ActionsAreaGraph])(
+        '%s can enable and disable period comparison',
+        async (display) => {
+            setupAndRender(makeTrendsQuery(display))
+            const vizLogic = insightVizDataLogic(insightProps)
+
+            await userEvent.click(screen.getByTestId('compare-filter'))
+            await userEvent.click(screen.getByText('Compare to previous period'))
+
+            await waitFor(() => {
+                expect(vizLogic.values.compareFilter?.compare).toBe(true)
+            })
+
+            await userEvent.click(screen.getByTestId('compare-filter'))
+            await userEvent.click(screen.getByText('No comparison between periods'))
+
+            await waitFor(() => {
+                expect(vizLogic.values.compareFilter?.compare).toBe(false)
+            })
+        }
+    )
+
     describe('Options panel tabs and sections per insight/chart type', () => {
         type Expected = {
             tabs: string[]
