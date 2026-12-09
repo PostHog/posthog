@@ -236,7 +236,7 @@ function DashboardV2(): JSX.Element {
                           label: 'Delete dashboard',
                           dataAttr: 'dashboard-v2-delete',
                           destructive: true,
-                          disabledReason: disabledReasonFor('setColorTheme'),
+                          disabledReason: disabledReasonFor('deleteBoard'),
                           onSelect: () => deleteBoard(board),
                       },
                   ]

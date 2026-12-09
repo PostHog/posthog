@@ -10,7 +10,7 @@ import type { Dashboard, GridTab, Panel } from '../document/dashboardTypes'
 import type { DashboardEdit, View } from '../edits/dashboardEdits'
 
 /** Everything a person can do to a dashboard. A host's `disabledReasonFor` can give each one its own answer. */
-export type DashboardAction = DashboardEdit['edit'] | 'undo' | 'redo'
+export type DashboardAction = DashboardEdit['edit'] | 'undo' | 'redo' | 'deleteBoard'
 
 /**
  * What a host passes to `DashboardView`. The host owns the state and the rules behind it (history, access, saving,
