@@ -44,14 +44,15 @@ const claimLatency = new Histogram({
 //   ARGV[6]      = 0 grants up to the request. 1 makes the claim all-or-nothing:
 //                  a bucket that cannot cover the whole request grants nothing and
 //                  consumes nothing, so a caller retrying a multi-token claim cannot
-//                  drain the bucket while never succeeding. 2 grants it all as debt.
+//                  drain the bucket while never succeeding. 2 grants it as debt, down to a
+//                  pool of minus ARGV[2].
 //   ARGV[7]      = 1 records ARGV[2] and ARGV[3] as `lcap` and `lrate`.
 //
 // `now` is sourced via `redis.call('TIME')` so all pods share a single
 // monotonic clock — NTP drift between workers can't over- or under-refill
 // the bucket on this code path.
 //
-// Returns {granted, retryAfterMs, reserved}.
+// Returns {granted, retryAfterMs, reserved, pool}.
 //
 // `cap` is the highest capacity the bucket has been claimed under. A caller with a
 // higher capacity (a team moved to a higher email tier) adds the difference to the
@@ -89,16 +90,25 @@ local rawPool = existing[2]
 local rawResv = existing[3]
 local rawCap = existing[4]
 local highestCap = capacity
+local storedTs = now
 
 local available
 if rawTs == false then
     available = capacity
 else
     local lastTs = tonumber(rawTs)
-    local elapsedMs = now - lastTs
-    if elapsedMs < 0 then
-        elapsedMs = 0
+    storedTs = math.max(lastTs, now)
+    if refillPerSecond > 0 then
+        local leadCapTs = now + (capacity / refillPerSecond) * 1000
+        if storedTs > leadCapTs then
+            if rawResv ~= false and tonumber(rawResv) <= storedTs then
+                redis.call('hdel', key, 'resv')
+                rawResv = false
+            end
+            storedTs = leadCapTs
+        end
     end
+    local elapsedMs = math.max(0, storedTs - lastTs)
     local currentTokens
     if rawPool == false then
         currentTokens = capacity
@@ -117,7 +127,7 @@ end
 
 local rawGranted = math.min(available, requested)
 if grantMode == 2 then
-    rawGranted = requested
+    rawGranted = math.max(0, math.min(requested, available + capacity))
 elseif rawGranted < 0 or (grantMode == 1 and available < requested) then
     rawGranted = 0
 end
@@ -130,14 +140,14 @@ local granted = math.floor(rawGranted)
 local tokensAfter = available - granted
 
 if recordSettings then
-    redis.call('hset', key, 'ts', now, 'pool', tokensAfter, 'cap', highestCap, 'lcap', capacity, 'lrate', refillPerSecond)
+    redis.call('hset', key, 'ts', storedTs, 'pool', tokensAfter, 'cap', highestCap, 'lcap', capacity, 'lrate', refillPerSecond)
 else
-    redis.call('hset', key, 'ts', now, 'pool', tokensAfter, 'cap', highestCap)
+    redis.call('hset', key, 'ts', storedTs, 'pool', tokensAfter, 'cap', highestCap)
 end
 redis.call('expire', key, ttlSeconds)
 
 if granted > 0 or reserveOnDenyMaxMs <= 0 or refillPerSecond <= 0 then
-    return {granted, 0, 0}
+    return {granted, 0, 0, tostring(tokensAfter)}
 end
 
 -- First in line: wait only for the tokens that are actually missing. A partly
@@ -145,20 +155,20 @@ end
 -- on top would throw that credit away (the pool caps at capacity). Behind someone:
 -- take the slot after theirs, one full token interval later.
 local slotAt
-if rawResv ~= false and tonumber(rawResv) > now then
+if rawResv ~= false and tonumber(rawResv) > storedTs then
     slotAt = tonumber(rawResv) + (requested / refillPerSecond) * 1000
 else
     local deficit = requested - available
     if deficit < 0 then
         deficit = 0
     end
-    slotAt = now + (deficit / refillPerSecond) * 1000
+    slotAt = storedTs + (deficit / refillPerSecond) * 1000
 end
 if slotAt - now > reserveOnDenyMaxMs then
-    return {0, reserveOnDenyMaxMs, 0}
+    return {0, reserveOnDenyMaxMs, 0, tostring(tokensAfter)}
 end
 redis.call('hset', key, 'resv', slotAt)
-return {0, math.ceil(slotAt - now), 1}
+return {0, math.ceil(slotAt - now), 1, tostring(tokensAfter)}
 `
 
 const MARK_CLAIM_SPENT_LUA = `
@@ -402,8 +412,9 @@ export class RateLimiterService {
         return reply === null ? 'unavailable' : reply === 1 ? 'granted' : reply === 0 ? 'denied' : 'exceeds_capacity'
     }
 
-    public async chargeWithDebt(req: ClaimRequest): Promise<boolean> {
-        return (await this.evalClaim(req, 0, 'debt')).granted >= req.requested
+    public async chargeWithDebt(req: ClaimRequest): Promise<{ charged: number; balance: number } | null> {
+        const { granted, balance } = await this.evalClaim(req, 0, 'debt')
+        return balance === null ? null : { charged: granted, balance }
     }
 
     public async markClaimSpent(claim: { key: string; attempt: string }): Promise<boolean> {
@@ -546,14 +557,15 @@ export class RateLimiterService {
         req: ClaimRequest,
         reserveOnDenyMs: number
     ): Promise<{ granted: number; retryAfterMs: number | null; reserved: boolean }> {
-        return await this.evalClaim(req, reserveOnDenyMs)
+        const { granted, retryAfterMs, reserved } = await this.evalClaim(req, reserveOnDenyMs)
+        return { granted, retryAfterMs, reserved }
     }
 
     private async evalClaim(
         req: ClaimRequest,
         reserveOnDenyMs: number,
         grantMode: 'upTo' | 'allOrNothing' | 'debt' = 'upTo'
-    ): Promise<{ granted: number; retryAfterMs: number | null; reserved: boolean }> {
+    ): Promise<{ granted: number; retryAfterMs: number | null; reserved: boolean; balance: number | null }> {
         const endTimer = claimLatency.startTimer({ limiter: this.config.name })
         const ttlSeconds = req.ttlSeconds ?? 3600
         try {
@@ -580,14 +592,16 @@ export class RateLimiterService {
                     )
             )
 
-            const [granted, retryAfterMs, reserved] = Array.isArray(result) ? result.map(Number) : [NaN, NaN, 0]
+            const [granted, retryAfterMs, reserved, balance] = Array.isArray(result)
+                ? result.map(Number)
+                : [NaN, NaN, 0, NaN]
             if (!Number.isFinite(granted) || granted < 0) {
                 logger.warn('🪙', `RateLimiterService(${this.config.name}) returned invalid grant`, {
                     key: req.key,
                     raw: result,
                 })
                 claimCounter.inc({ limiter: this.config.name, result: 'valkey_error' })
-                return { granted: 0, retryAfterMs: null, reserved: false }
+                return { granted: 0, retryAfterMs: null, reserved: false, balance: null }
             }
 
             const outcome = granted === 0 ? 'denied' : granted < req.requested ? 'granted_partial' : 'granted_full'
@@ -596,6 +610,7 @@ export class RateLimiterService {
                 granted,
                 retryAfterMs: Number.isFinite(retryAfterMs) && retryAfterMs > 0 ? retryAfterMs : null,
                 reserved: reserved === 1,
+                balance: Number.isFinite(balance) ? balance : null,
             }
         } catch (err) {
             logger.warn('🪙', `RateLimiterService(${this.config.name}) claim threw`, {
@@ -603,7 +618,7 @@ export class RateLimiterService {
                 error: String(err),
             })
             claimCounter.inc({ limiter: this.config.name, result: 'valkey_error' })
-            return { granted: 0, retryAfterMs: null, reserved: false }
+            return { granted: 0, retryAfterMs: null, reserved: false, balance: null }
         } finally {
             endTimer()
         }
