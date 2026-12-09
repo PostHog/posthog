@@ -975,8 +975,9 @@ class SignalReportSummaryWorkflow:
                             task_queue=settings.VIDEO_EXPORT_TASK_QUEUE,
                             parent_close_policy=ParentClosePolicy.ABANDON,
                             id_reuse_policy=WorkflowIDReusePolicy.ALLOW_DUPLICATE,
+                            # The PR wait, plus both attempts of the send activity and the GitHub write-back.
                             execution_timeout=timedelta(
-                                seconds=settings.SIGNALS_INBOX_PR_NOTIFICATION_TIMEOUT_SECONDS + 600
+                                seconds=settings.SIGNALS_INBOX_PR_NOTIFICATION_TIMEOUT_SECONDS + 1800
                             ),
                         )
                     else:

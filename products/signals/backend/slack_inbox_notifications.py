@@ -16,9 +16,11 @@ from __future__ import annotations
 import re
 import json
 import logging
+import dataclasses
 from collections.abc import Collection, Iterable, Sequence
 
 from django.conf import settings
+from django.db.models import Q
 
 from celery.exceptions import SoftTimeLimitExceeded
 from markdown_to_mrkdwn import SlackMarkdownConverter
@@ -47,6 +49,7 @@ from products.signals.backend.models import (
     SignalReport,
     SignalReportArtefact,
     SignalReportSlackThread,
+    SignalScoutRun,
     SignalTeamConfig,
     SignalUserAutonomyConfig,
 )
@@ -67,7 +70,9 @@ from products.signals.backend.scout_authorship import report_is_hidden_from_inbo
 from products.signals.backend.scout_harness.slack_charts import (
     CHART_REJECTION_ERROR_CODES,
     build_report_chart_blocks,
+    chart_render_member,
     has_chart_blocks,
+    scout_run_user,
     strip_chart_blocks,
 )
 from products.signals.backend.slack_formatting import (
@@ -814,27 +819,56 @@ def _post_notification(
         return slack.client.chat_postMessage(channel=channel_id, blocks=strip_chart_blocks(blocks), text=text)
 
 
-def _inbox_chart_acting_user(report: SignalReport) -> User | None:
+def _chart_render_user(report: SignalReport) -> User | None:
+    """The user a report's charts render as: the writer of the report's charts.
+
+    The export facade checks each render against this user, and the PNG then goes to a Slack channel,
+    so a render must never run as a user with more access than the writer of the chart. A member-filed
+    report renders as its author. A report a scout emitted or edited renders as the latest such scout
+    run's user. Every other report is the pipeline's, and renders as the member report research uses.
+    """
+    team = report.team
+    if report.user_authored:
+        return chart_render_member(report.created_by, team)
+    report_id = str(report.id)
+    scout_run = (
+        SignalScoutRun.objects.for_team(report.team_id)
+        .filter(Q(emitted_report_ids__contains=[report_id]) | Q(edited_report_ids__contains=[report_id]))
+        .select_related("task_run__task__created_by")
+        .order_by("-created_at")
+        .first()
+    )
+    if scout_run is not None:
+        return chart_render_member(scout_run_user(scout_run), team)
+
     # Deferred: the agentic package pulls in the Temporal and sandbox stack, and `tasks.py` imports this
     # module at load time.
     from products.signals.backend.temporal.agentic import resolve_acting_user_id_for_team  # noqa: PLC0415
 
     user_id = resolve_acting_user_id_for_team(report.team_id)
-    return User.objects.filter(id=user_id).first() if user_id is not None else None
+    return chart_render_member(User.objects.filter(id=user_id).first(), team) if user_id is not None else None
 
 
 def _render_chart_blocks(report: SignalReport) -> list[dict]:
     """Chart image blocks for a report's notification, rendered once and shared by every route.
 
-    A pipeline report has no scout run to name a user, so the render runs as the project member that
-    `resolve_acting_user_id_for_team` picks, the same resolution report research uses. A scout report
-    in the inbox renders as that member too. Best effort: any failure costs the charts, not the post.
+    Best effort: any failure costs the charts, not the post.
     """
     return build_report_chart_blocks(
         report,
-        acting_user=lambda: _inbox_chart_acting_user(report),
+        acting_user=lambda: _chart_render_user(report),
         delivery_id=f"inbox-notification:{report.id}",
     )
+
+
+def _notifiable_actionability(report: SignalReport) -> dict | None:
+    """The report's latest actionability judgment when the report is READY and actionable, else None."""
+    if report.status != SignalReport.Status.READY:
+        return None
+    actionability = _latest_actionability_judgment(report)
+    if actionability.get("actionability") not in _ACTIONABLE_VALUES:
+        return None
+    return actionability
 
 
 def _capture_notification_delivered(
@@ -907,13 +941,13 @@ def plan_inbox_item_notifications(
         )
         return None
 
-    # Mirror the inbox Reports tab: notify only for actionable reports (READY is enforced upstream
-    # in the notification activity). Priority is read below for min-priority routing, but
-    # it's optional now — an actionable report notifies even without a priority.
-    actionability = _latest_actionability_judgment(report)
-    if actionability.get("actionability") not in _ACTIONABLE_VALUES:
+    # Mirror the inbox Reports tab: notify only for READY, actionable reports. Priority is read below
+    # for min-priority routing, but it's optional now — an actionable report notifies even without a
+    # priority.
+    actionability = _notifiable_actionability(report)
+    if actionability is None:
         logger.info(
-            "dispatch_inbox_item_notifications: report not actionable, skipping",
+            "dispatch_inbox_item_notifications: report not READY and actionable, skipping",
             extra={"report_id": report_id, "team_id": team_id},
         )
         return None
@@ -953,6 +987,17 @@ def plan_inbox_item_notifications(
     )
 
 
+def refresh_inbox_item_plan(plan: InboxNotificationPlan) -> InboxNotificationPlan | None:
+    """Plan the notification again after its charts rendered, keeping the rendered charts.
+
+    A render can take minutes. In that time the report can stop being READY or actionable, a
+    reviewer's target can change, and a reconnected workspace replaces the token on an integration
+    the first plan holds. Returns None when the report no longer notifies.
+    """
+    fresh = plan_inbox_item_notifications(str(plan.report.id), plan.report.team_id, include_charts=False)
+    return dataclasses.replace(fresh, chart_blocks=plan.chart_blocks) if fresh is not None else None
+
+
 def send_inbox_item_notifications(plan: InboxNotificationPlan) -> int:
     """Post a planned report-ready notification, returning how many messages were sent.
 
@@ -988,6 +1033,8 @@ def dispatch_inbox_item_notifications(report_id: str, team_id: int, *, include_c
     Best-effort: per-destination Slack errors are logged, not raised.
     """
     plan = plan_inbox_item_notifications(report_id, team_id, include_charts=include_charts)
+    if plan is not None and include_charts:
+        plan = refresh_inbox_item_plan(plan)
     return send_inbox_item_notifications(plan) if plan is not None else 0
 
 
@@ -1079,8 +1126,7 @@ def dispatch_reviewer_added_notifications(
     # Mirror the initial notification's gate: only reports actually surfaced in the inbox
     # (READY and actionable) notify. Status is checked here because — unlike the generation
     # pipeline — this path has no upstream READY guarantee.
-    actionability = _latest_actionability_judgment(report)
-    if report.status != SignalReport.Status.READY or actionability.get("actionability") not in _ACTIONABLE_VALUES:
+    if _notifiable_actionability(report) is None:
         return 0
 
     user_ids = _resolve_added_reviewer_user_ids(
@@ -1089,6 +1135,17 @@ def dispatch_reviewer_added_notifications(
     if not user_ids:
         return 0
 
+    if not _build_added_reviewer_routes(team_id, user_ids, _latest_priority(report)):
+        return 0
+
+    chart_blocks = _render_chart_blocks(report)
+
+    # A render can take minutes, so the report's state and each route's integration are read again,
+    # as `refresh_inbox_item_plan` does for the report-ready path.
+    report.refresh_from_db()
+    actionability = _notifiable_actionability(report)
+    if actionability is None:
+        return 0
     priority = _latest_priority(report)
     routes = _build_added_reviewer_routes(team_id, user_ids, priority)
     if not routes:
@@ -1100,7 +1157,7 @@ def dispatch_reviewer_added_notifications(
         trigger="reviewer_added",
         priority=priority,
         offer_implementation=_should_offer_implementation(report, actionability),
-        chart_blocks=_render_chart_blocks(report),
+        chart_blocks=chart_blocks,
     )
     logger.info(
         "dispatch_reviewer_added_notifications: complete",

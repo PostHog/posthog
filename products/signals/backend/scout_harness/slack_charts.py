@@ -138,20 +138,28 @@ def has_chart_blocks(blocks: list[dict]) -> bool:
     return any(_is_chart_block(block) for block in blocks)
 
 
-def _acting_user(run: SignalScoutRun, team: Team) -> User | None:
-    """The user the scout ran as; the render is attributed to and access-checked against them.
+def chart_render_member(user: User | None, team: Team) -> User | None:
+    """`user` when they can still render the team's charts, else None.
 
-    Delivery runs in a worker with no request to authenticate that user, so a creator who has since
+    Delivery runs in a worker with no request to authenticate that user, so a user who has since
     been deactivated, left the org, or lost access to a private project yields no principal. The
-    membership test is the same one the runner uses to pick the acting user in the first place."""
-    task_run = getattr(run, "task_run", None)
-    task = getattr(task_run, "task", None)
-    user = getattr(task, "created_by", None)
+    membership test is the same one the scout runner uses to pick the acting user in the first place."""
     if user is None or creator_access_revoked(user, team):
         return None
     if not team.all_users_with_access().filter(id=user.id).exists():
         return None
     return user
+
+
+def scout_run_user(run: SignalScoutRun) -> User | None:
+    task_run = getattr(run, "task_run", None)
+    task = getattr(task_run, "task", None)
+    return getattr(task, "created_by", None)
+
+
+def _acting_user(run: SignalScoutRun, team: Team) -> User | None:
+    """The user the scout ran as; the render is attributed to and access-checked against them."""
+    return chart_render_member(scout_run_user(run), team)
 
 
 def _rendered_assets_cache_key(delivery_id: str) -> str:

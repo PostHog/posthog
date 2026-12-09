@@ -60,10 +60,14 @@ def _patched_slack_notification(**send_kwargs):
             return_value=MagicMock(),
         ) as plan,
         patch(
+            "products.signals.backend.slack_inbox_notifications.refresh_inbox_item_plan",
+            side_effect=lambda planned: planned,
+        ) as refresh,
+        patch(
             "products.signals.backend.slack_inbox_notifications.send_inbox_item_notifications", **send_kwargs
         ) as send,
     ):
-        yield plan, send
+        yield plan, refresh, send
 
 
 @pytest.fixture
@@ -128,7 +132,7 @@ def test_state_task_failed_no_pr_is_terminal(team):
 @pytest.mark.django_db
 def test_send_skips_when_report_not_ready(team):
     report = _make_report(team, status=SignalReport.Status.SUPPRESSED)
-    with _patched_slack_notification() as (plan, send):
+    with _patched_slack_notification() as (plan, _, send):
         sent = _send_report_inbox_notifications(team.id, str(report.id))
     assert sent == 0
     plan.assert_not_called()
@@ -237,7 +241,7 @@ async def test_workflow_notifies_even_without_pr(states, timeout_seconds, polls)
 def test_send_stamps_the_report_and_refuses_a_second_send(team):
     report = _make_report(team)
     with (
-        _patched_slack_notification(return_value=1) as (plan, send),
+        _patched_slack_notification(return_value=1) as (plan, _, send),
         patch("products.signals.backend.temporal.inbox_notification.post_report_findings_to_tickets") as writeback,
     ):
         first = _send_report_inbox_notifications(team.id, str(report.id))
@@ -262,7 +266,7 @@ def test_send_retries_transient_clickhouse_failure_before_claiming_report(team):
         ) as fetch,
         patch("products.signals.backend.temporal.inbox_notification._fetch_signals_for_notification.retry.sleep"),
         patch("products.signals.backend.temporal.inbox_notification.post_report_findings_to_tickets"),
-        _patched_slack_notification(return_value=1) as (_, send),
+        _patched_slack_notification(return_value=1) as (_, _, send),
     ):
         assert _send_report_inbox_notifications(team.id, str(report.id)) == 1
 
@@ -284,14 +288,16 @@ async def test_github_writeback_runs_after_dispatch_and_cannot_fail_the_notifica
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("outcome", ["nothing_to_send", "sent_nothing", "raised", "raised_before_dispatch"])
+@pytest.mark.parametrize(
+    "outcome", ["nothing_to_send", "ineligible_after_render", "sent_nothing", "raised", "raised_before_dispatch"]
+)
 def test_send_releases_the_claim_when_no_card_went_out(team, outcome):
     """A report whose team has no Slack channel yet must stay eligible. Without the release it would
     burn its one notification on a dispatch that sent nothing, and never get a card. A raise before the
     dispatch, such as the unretried ClickHouse read that re-derives the signals, must leave the report
     eligible too; the claim is taken below that read, so there is nothing left to release."""
     report = _make_report(team)
-    with _patched_slack_notification() as (plan, send):
+    with _patched_slack_notification() as (plan, refresh, send):
         if outcome == "raised_before_dispatch":
             with patch(
                 "products.signals.backend.temporal.inbox_notification.fetch_signals_for_report_sync",
@@ -306,6 +312,11 @@ def test_send_releases_the_claim_when_no_card_went_out(team, outcome):
                 _send_report_inbox_notifications(team.id, str(report.id))
         elif outcome == "nothing_to_send":
             plan.return_value = None
+            assert _send_report_inbox_notifications(team.id, str(report.id)) == 0
+            send.assert_not_called()
+        elif outcome == "ineligible_after_render":
+            refresh.side_effect = None
+            refresh.return_value = None
             assert _send_report_inbox_notifications(team.id, str(report.id)) == 0
             send.assert_not_called()
         else:

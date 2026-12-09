@@ -145,6 +145,7 @@ def _send_report_inbox_notifications(team_id: int, report_id: str) -> int:
 
     from products.signals.backend.slack_inbox_notifications import (
         plan_inbox_item_notifications,
+        refresh_inbox_item_plan,
         send_inbox_item_notifications,
     )
 
@@ -189,8 +190,11 @@ def _send_report_inbox_notifications(team_id: int, report_id: str) -> int:
         return 0
 
     # Planned before the claim, because rendering the charts can take minutes and must not widen the
-    # window the claim covers.
+    # window the claim covers. The refresh then rereads the report's eligibility and destinations,
+    # which can change while the charts render.
     plan = plan_inbox_item_notifications(report_id, team_id)
+    if plan is not None:
+        plan = refresh_inbox_item_plan(plan)
     if plan is None:
         return 0
 
