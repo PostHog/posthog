@@ -14,10 +14,11 @@ from __future__ import annotations
 
 import re
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from typing import Any, TypeVar
+from uuid import UUID
 
 from django.db import IntegrityError, connection, transaction
 from django.db.models import Count, Q, QuerySet, TextField, Value
@@ -39,6 +40,10 @@ NOT_IN_USE_KEY_PREFIX = "not-in-use:"
 # `SignalScoutRun.metadata` key counting the run's `not-in-use:` writes. It is the source of the
 # `derived.has_not_in_use_closeout` flag.
 NOT_IN_USE_WRITES_KEY = "not_in_use_writes"
+IMPROVE_KEY_PREFIX = "improve:"
+SPEND_SUGGESTION_KEY_SUFFIX = ":spend"
+# `SignalScoutRun.metadata` key counting the run's writes to its own `improve:<skill>:spend` entry.
+SPEND_SUGGESTION_WRITES_KEY = "spend_suggestion_writes"
 
 # Defensive cap on search results.
 DEFAULT_SCRATCHPAD_SEARCH_LIMIT = 20
@@ -453,12 +458,52 @@ def remember(
     return replace(_to_entry(row), revived_expiry=revived_expiry)
 
 
+def is_spend_suggestion_key(key: str) -> bool:
+    return key.startswith(IMPROVE_KEY_PREFIX) and key.endswith(SPEND_SUGGESTION_KEY_SUFFIX)
+
+
 def record_not_in_use_write(*, run_id: str, team_id: int) -> None:
     """Count a `not-in-use:` scratchpad write against the run that made it.
 
     The caller resolves `run_id` from the sandbox token, never from the request body. The keys
     are not skill-namespaced and sibling scouts on one team run at the same time, so a read of
     the run window at finalize could credit one scout's close-out to another scout's run.
+    """
+    _count_run_write(run_id=run_id, team_id=team_id, counter_key=NOT_IN_USE_WRITES_KEY)
+
+
+def record_spend_suggestion_write(*, run_id: str, team_id: int, key: str) -> None:
+    """Count a write to the run's own `improve:<skill>:spend` entry against the run that made it.
+
+    Resolved from the sandbox token like `record_not_in_use_write`. Only the key for the run's own
+    skill counts, because the suggestion is about the scout the key names.
+    """
+    _count_run_write(
+        run_id=run_id,
+        team_id=team_id,
+        counter_key=SPEND_SUGGESTION_WRITES_KEY,
+        counts=lambda run: key == f"{IMPROVE_KEY_PREFIX}{run.skill_name}{SPEND_SUGGESTION_KEY_SUFFIX}",
+    )
+
+
+def run_wrote_spend_suggestion(*, run_id: UUID | str, team_id: int) -> bool:
+    count = (
+        SignalScoutRun.objects.for_team(team_id)
+        .filter(pk=run_id)
+        .values_list(f"metadata__{SPEND_SUGGESTION_WRITES_KEY}", flat=True)
+        .first()
+    )
+    return isinstance(count, int) and count > 0
+
+
+def _count_run_write(
+    *,
+    run_id: str,
+    team_id: int,
+    counter_key: str,
+    counts: Callable[[SignalScoutRun], bool] | None = None,
+) -> None:
+    """Bump a write counter on the run's `metadata`.
 
     Best-effort: the memory write has already committed, so a failure here is logged and the
     write stays.
@@ -466,15 +511,15 @@ def record_not_in_use_write(*, run_id: str, team_id: int) -> None:
     try:
         with transaction.atomic():
             run = SignalScoutRun.objects.for_team(team_id).select_for_update().filter(pk=run_id).first()
-            if run is None:
+            if run is None or (counts is not None and not counts(run)):
                 return
             metadata = dict(run.metadata or {})
-            existing = metadata.get(NOT_IN_USE_WRITES_KEY)
-            metadata[NOT_IN_USE_WRITES_KEY] = (existing if isinstance(existing, int) else 0) + 1
+            existing = metadata.get(counter_key)
+            metadata[counter_key] = (existing if isinstance(existing, int) else 0) + 1
             run.metadata = metadata
             run.save(update_fields=["metadata"])
     except Exception:
-        logger.exception("signals_scout.scratchpad: failed to record not-in-use write for run %s", run_id)
+        logger.exception("signals_scout.scratchpad: failed to record %s for run %s", counter_key, run_id)
 
 
 def _upsert_entry(

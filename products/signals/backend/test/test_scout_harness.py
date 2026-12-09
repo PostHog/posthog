@@ -3876,6 +3876,7 @@ async def test_successful_run_captures_run_finished_event(ateam, aerrors_skill):
     assert props["skill_version"] == 1
     assert props["status"] == TaskRun.Status.COMPLETED.value
     assert props["emitted_count"] == 0
+    assert props["has_spend_suggestion"] is False
     assert props["run_id"] == run_result.run_id
     # task_run_id is the join key into LLM analytics for the richer per-run metrics.
     assert props["task_run_id"] == str(session.task_run.id)

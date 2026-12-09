@@ -32,7 +32,7 @@ from products.signals.backend.models import (
     SignalScratchpad,
 )
 from products.signals.backend.scout_harness.prompt import FOLLOWUP_KEY_PREFIX, is_self_improvement_title
-from products.signals.backend.scout_harness.tools.scratchpad import NOT_IN_USE_WRITES_KEY
+from products.signals.backend.scout_harness.tools.scratchpad import NOT_IN_USE_WRITES_KEY, SPEND_SUGGESTION_WRITES_KEY
 from products.signals.backend.scout_harness.tools.structured_output import STRUCTURED_OUTPUT_COUNT_KEY
 
 logger = logging.getLogger(__name__)
@@ -50,6 +50,7 @@ DERIVED_FLAG_KEYS = (
     "has_self_validation",
     "has_structured_output",
     "has_not_in_use_closeout",
+    "has_spend_suggestion",
 )
 
 
@@ -90,6 +91,7 @@ def build_derived_flags(*, run: SignalScoutRun, team_id: int) -> dict[str, bool]
         and not run.edited_report_ids
         and not run.emitted_count
         and not metadata.get(STRUCTURED_OUTPUT_COUNT_KEY),
+        "has_spend_suggestion": bool(metadata.get(SPEND_SUGGESTION_WRITES_KEY)),
     }
 
 

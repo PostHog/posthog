@@ -43,6 +43,8 @@ from products.signals.backend.scout_harness.tools.report import (
     MAX_SUGGESTED_REVIEWERS,
     REPORT_KIND_FINDING,
     REPORT_KIND_SELF_IMPROVEMENT,
+    SELF_IMPROVEMENT_TOPIC_SKILL,
+    SELF_IMPROVEMENT_TOPIC_SPEND,
     EditReportResult,
     InvalidScoutReportError,
     ReportChartInput,
@@ -57,6 +59,7 @@ from products.signals.backend.scout_harness.tools.report import (
     edit_report_sync,
 )
 from products.signals.backend.scout_harness.tools.report_author import USER_REPORT_DAILY_LIMIT, ScoutRunReportAuthor
+from products.signals.backend.scout_harness.tools.scratchpad import SPEND_SUGGESTION_WRITES_KEY
 from products.signals.backend.scout_report import ScoutReportSignal
 from products.signals.backend.scout_report.judge import SAFETY_REFUSAL_EXPLANATION
 from products.signals.backend.source_issues import append_source_issues
@@ -2786,11 +2789,19 @@ class TestScoutReportAPI(APIBaseTest):
         edit_key = f"edit|{run.id}|{created['report_id']}|['title', 'updated_at']|new title||re-validated"
         assert forward.kwargs["event_uuid"] == str(uuid5(NAMESPACE_URL, f"signals_scout_report:{edit_key}"))
 
-    def test_self_improvement_report_classified_on_emit_and_edit(self) -> None:
+    @parameterized.expand(
+        [
+            ("spend_suggestion", {SPEND_SUGGESTION_WRITES_KEY: 1}, SELF_IMPROVEMENT_TOPIC_SPEND),
+            ("skill_suggestion", {}, SELF_IMPROVEMENT_TOPIC_SKILL),
+        ]
+    )
+    def test_self_improvement_report_classified_on_emit_and_edit(
+        self, _name: str, run_metadata: dict, expected_topic: str
+    ) -> None:
         # Classification must ride both lifecycle events: stamped from the authored title on emit, and
         # resolved from the *stored* report title on a note-only edit (the payload carries no title) —
         # the path that breaks if `_do_edit_report` stops resolving the report's effective title.
-        run = _make_run(self.team)
+        run = _make_run(self.team, metadata=run_metadata)
         title = "Scout self-improvement: signals-scout-general – dead quick-close trigger"
         with _safe_judge(), patch(EMBED_PATH), patch(CAPTURE_PATH) as capture:
             created = self.client.post(self._emit_url(str(run.id)), data=self._payload(title=title), format="json")
@@ -2804,6 +2815,7 @@ class TestScoutReportAPI(APIBaseTest):
         for props in (emitted.kwargs["properties"], edited.kwargs["properties"]):
             assert props["report_kind"] == REPORT_KIND_SELF_IMPROVEMENT
             assert props["is_self_improvement_report"] is True
+            assert props["self_improvement_topic"] == expected_topic
 
     def test_reviewer_edit_event_uuid_keys_on_reviewers(self) -> None:
         # A reviewer-only edit carries no `updated_fields` and no title/summary/note, so two distinct
