@@ -195,21 +195,31 @@ class TestNotifyExternalDataSyncFailures:
 
         mock_sender.assert_not_called()
 
-    def test_missing_error_defaults_to_unknown(self):
+    @pytest.mark.parametrize(
+        "latest_error,expected",
+        [
+            (None, "Unknown error"),
+            (
+                "could not connect to postgres://app:hunter22@db.example.com",
+                "could not connect to postgres://app:***@db.example.com",
+            ),
+        ],
+    )
+    def test_shows_the_masked_error(self, latest_error, expected):
         team, source = _create_team_and_source()
         ExternalDataSchema.objects.create(
             name="Charge",
             team=team,
             source=source,
             status=ExternalDataSchema.Status.FAILED,
-            latest_error=None,
+            latest_error=latest_error,
         )
 
         with patch(SENDER_PATH) as mock_sender:
             notify_external_data_sync_failures(team.pk)
 
         (_, items) = mock_sender.call_args.args
-        assert items[0]["error"] == "Unknown error"
+        assert items[0]["error"] == expected
 
     def test_swallows_sender_exceptions(self):
         team, source = _create_team_and_source()

@@ -3,11 +3,12 @@ from typing import Any
 
 import pytest
 import time_machine
-from posthog.test.base import APIBaseTest
+from posthog.test.base import APIBaseTest, BaseTest
 from unittest.mock import AsyncMock, patch
 
 from django.utils import timezone
 
+from asgiref.sync import async_to_sync
 from parameterized import parameterized
 
 from products.marketing_analytics.backend.services.data_source_health import (
@@ -15,9 +16,12 @@ from products.marketing_analytics.backend.services.data_source_health import (
     DataSourceHealthEntry,
     _build_issues_summary,
     _compute_overall_status,
+    _get_last_job_state,
     _resolve_sync_status,
     get_data_source_health,
 )
+from products.warehouse_sources.backend.facade.models import ExternalDataJob, ExternalDataSource
+from products.warehouse_sources.backend.facade.types import ExternalDataJobStatus
 
 
 class TestResolveSyncStatus:
@@ -141,6 +145,23 @@ class TestBuildIssuesSummary:
         summary = _build_issues_summary(entries)
         assert len(summary) == expected_count
         assert expected_substring in summary[0]
+
+
+class TestGetLastJobState(BaseTest):
+    def test_masks_credentials_in_the_failed_job_error(self) -> None:
+        source = ExternalDataSource.objects.create(
+            team=self.team, source_id="src", connection_id="conn", source_type="GoogleAds"
+        )
+        ExternalDataJob.objects.create(
+            team=self.team,
+            pipeline=source,
+            status=ExternalDataJobStatus.FAILED,
+            latest_error="GET https://ads.example.com/v1?api_key=sk_test_1234 failed",
+        )
+
+        _, error_text = async_to_sync(_get_last_job_state)(source)
+
+        assert error_text == "GET https://ads.example.com/v1?api_key=*** failed"
 
 
 class _FakeSource:

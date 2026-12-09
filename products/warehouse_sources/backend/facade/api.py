@@ -333,11 +333,6 @@ def list_source_health(team_id: int) -> list[contracts.ExternalDataSourceHealth]
     One correlated probe per source for each of the lookups, so the cost tracks the number of
     sources rather than the length of the team's job history.
     """
-    from products.warehouse_sources.backend.logic.source_secrets import (  # noqa: PLC0415
-        redact_error_message,
-        source_secret_values_by_source,
-    )
-
     live_schemas = _ExternalDataSchema.objects.filter(source_id=OuterRef("pk"), deleted=False)
     latest_error = Subquery(
         live_schemas.filter(should_sync=True, latest_error__isnull=False)
@@ -361,10 +356,7 @@ def list_source_health(team_id: int) -> list[contracts.ExternalDataSourceHealth]
     ).only("source_id", "status", "should_sync"):
         syncing_by_source[schema.source_id].append(schema)
     source_rows = list(rows)
-    failing_source_ids = {row["id"] for row in source_rows if row["latest_error"]}
-    secrets = source_secret_values_by_source(
-        _ExternalDataSource.objects.filter(team_id=team_id, id__in=failing_source_ids)
-    )
+    errors = redact_source_error_messages(team_id, [(row["id"], row["latest_error"]) for row in source_rows])
     return [
         contracts.ExternalDataSourceHealth(
             source_type=row["source_type"],
@@ -374,13 +366,9 @@ def list_source_health(team_id: int) -> list[contracts.ExternalDataSourceHealth]
             prefix=row["prefix"],
             created_at=row["created_at"],
             last_run_at=row["last_run_at"],
-            latest_error=(
-                redact_error_message(row["latest_error"], secrets[row["id"]])
-                if row["id"] in secrets
-                else row["latest_error"] and UNMASKABLE_SOURCE_ERROR
-            ),
+            latest_error=error,
         )
-        for row in source_rows
+        for row, error in zip(source_rows, errors)
     ]
 
 

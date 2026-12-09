@@ -22,6 +22,7 @@ from products.marketing_analytics.backend.services.native_integrations import (
     DISPLAY_NAMES,
     get_enabled_native_integrations,
 )
+from products.warehouse_sources.backend.facade.api import redact_source_error_messages
 from products.warehouse_sources.backend.facade.models import ExternalDataJob, ExternalDataSchema, ExternalDataSource
 from products.warehouse_sources.backend.facade.types import ExternalDataJobStatus
 
@@ -316,7 +317,7 @@ def _get_last_job_state(source: ExternalDataSource) -> tuple[datetime | None, st
     error_text: str | None = None
     if last_failed is not None:
         if last_completed is None or last_failed["created_at"] > last_completed:
-            error_text = last_failed["latest_error"]
+            [error_text] = redact_source_error_messages(source.team_id, [(source.id, last_failed["latest_error"])])
 
     return last_completed, error_text
 
