@@ -1,4 +1,4 @@
-import { useValues } from 'kea'
+import { useActions, useEffect, useValues } from 'kea'
 
 import { ProfilePicture, Tooltip } from '@posthog/lemon-ui'
 
@@ -9,8 +9,16 @@ import { membersLogic } from '~/models/membersLogic'
 
 export const RichContentMention = ({ id }: { id?: number }): JSX.Element => {
     const { meFirstMembers } = useValues(membersLogic)
+    const actions = useActions(membersLogic)
 
     const member = meFirstMembers.find((member) => member.user.id === id)
+
+    useEffect(() => {
+        if (id && !member) {
+            actions.ensureAllMembersLoaded()
+        }
+    }, [id, member, actions])
+
     const isQuill = useFeatureFlag('TODAY_RAIL_NAV')
     const pill = (
         <span className="ph-no-capture bg-fill-highlight-100 px-1 rounded font-medium">
