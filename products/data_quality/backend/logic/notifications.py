@@ -4,6 +4,7 @@ Only the pass-to-fail edge notifies, and only for error-severity checks. A check
 run after run is already known about; re-notifying every run is how an inbox gets ignored.
 """
 
+from collections import Counter
 from collections.abc import Sequence
 from urllib.parse import quote
 from uuid import UUID
@@ -240,7 +241,7 @@ def notify_materialization_blocked(
     """Tell the team a refresh was not published because its checks failed. Best-effort."""
     try:
         team = Team.objects.get(id=team_id)
-        reads = _blocking_reads(team_id, job_id, blocking_failures)
+        reads = _blocking_reads(team_id, job_id)
         checks = "check" if blocking_failures == 1 else "checks"
         create_notification(
             NotificationData(
@@ -278,7 +279,7 @@ class _BlockingReads:
     names: list[str]
 
 
-def _blocking_reads(team_id: int, job_id: str, blocking_failures: int) -> _BlockingReads | None:
+def _blocking_reads(team_id: int, job_id: str) -> _BlockingReads | None:
     """Every further subject the checks behind a blocked materialization read.
 
     The body's failure count aggregates those checks, so it is an oracle over everything they read,
@@ -295,22 +296,23 @@ def _blocking_reads(team_id: int, job_id: str, blocking_failures: int) -> _Block
 
     ``names`` adds what each run's recorded config reads, because a run never pins a ``system.*``
     table and that denial is matched by name. None means the reads are unknown: no suite is left,
-    fewer runs are left than the failures it counted, or a run did not record them.
+    a suite has fewer run rows than checks it counted, or a run did not record them.
     """
-    if not DataQualitySuiteRun.objects.for_team(team_id).filter(data_modeling_job_id=job_id).exists():
+    suite_runs = list(DataQualitySuiteRun.objects.for_team(team_id).filter(data_modeling_job_id=job_id))
+    if not suite_runs or _a_run_is_missing(team_id, suite_runs):
         return None
-    error_runs = DataQualityCheckRun.objects.for_team(team_id).filter(
-        suite_run__data_modeling_job_id=job_id,
-        check_severity=CheckSeverity.ERROR,
-        status__in=[CheckRunStatus.FAILED, CheckRunStatus.ERRORED],
+    blocking_runs = (
+        DataQualityCheckRun.objects.for_team(team_id)
+        .filter(
+            suite_run__data_modeling_job_id=job_id,
+            check_severity=CheckSeverity.ERROR,
+            status__in=[CheckRunStatus.FAILED, CheckRunStatus.ERRORED],
+            # An errored run is taken whether or not it blocked, so the set can be wider than the
+            # count -- which over-filters rather than leaks.
+            check_type__in=referencing_check_types(),
+        )
+        .values_list("check_type", "check_config", "referenced_subjects")
     )
-    if error_runs.count() < blocking_failures:
-        return None
-    blocking_runs = error_runs.filter(
-        # An errored run is taken whether or not it blocked, so the set can be wider than the
-        # count -- which over-filters rather than leaks.
-        check_type__in=referencing_check_types(),
-    ).values_list("check_type", "check_config", "referenced_subjects")
     references: list[dict[str, str]] = []
     names: set[str] = set()
     for check_type, check_config, pinned in blocking_runs:
@@ -319,6 +321,18 @@ def _blocking_reads(team_id: int, job_id: str, blocking_failures: int) -> _Block
         references.extend(pinned)
         names.update(referenced_subject_names(team_id, check_type, check_config))
     return _BlockingReads(references=references, names=sorted(names))
+
+
+def _a_run_is_missing(team_id: int, suite_runs: list[DataQualitySuiteRun]) -> bool:
+    recorded = Counter(
+        DataQualityCheckRun.objects.for_team(team_id)
+        .filter(suite_run__in=suite_runs)
+        .values_list("suite_run_id", flat=True)
+    )
+    return any(
+        recorded[suite.id] < suite.checks_passed + suite.checks_failed + suite.checks_errored + suite.checks_skipped
+        for suite in suite_runs
+    )
 
 
 def _body(check: DataQualityCheck, failed_row_count: int | None) -> str:

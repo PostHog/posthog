@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from django.core.cache import cache
 from django.db import connection
+from django.db.models import F
 from django.test.utils import CaptureQueriesContext
 
 from parameterized import parameterized
@@ -706,6 +707,8 @@ class TestDataQualityNotifications(BaseTest):
             failed_row_count=2,
             referenced_subjects=referenced_subjects,
         )
+        total = "checks_failed" if run_status == CheckRunStatus.FAILED else "checks_errored"
+        DataQualitySuiteRun.objects.for_team(self.team.id).filter(id=suite_run.id).update(**{total: F(total) + 1})
         return job_id
 
     def _orders_reference(self) -> dict[str, str]:
@@ -729,7 +732,7 @@ class TestDataQualityNotifications(BaseTest):
         if edit:
             DataQualityCheck.objects.for_team(self.team.id).filter(pk=check.pk).update(**edit)
 
-        assert _blocking_reads(self.team.id, job_id, 1) == _BlockingReads(
+        assert _blocking_reads(self.team.id, job_id) == _BlockingReads(
             references=[self._orders_reference()], names=["orders"]
         )
 
@@ -751,7 +754,7 @@ class TestDataQualityNotifications(BaseTest):
             if gates
             else _BlockingReads(references=[], names=[])
         )
-        assert _blocking_reads(self.team.id, job_id, 1) == expected
+        assert _blocking_reads(self.team.id, job_id) == expected
 
     def test_a_failure_from_another_job_does_not_gate_this_blocks_recipients(self) -> None:
         # The counterpart: binding to the blocking suite must also stay narrow. A check that failed
@@ -760,26 +763,29 @@ class TestDataQualityNotifications(BaseTest):
         self._blocking_relationships_check()
         later_job_id = self._record_blocking_run(self._check(), referenced_subjects=[])
 
-        assert _blocking_reads(self.team.id, later_job_id, 1) == _BlockingReads(references=[], names=[])
+        assert _blocking_reads(self.team.id, later_job_id) == _BlockingReads(references=[], names=[])
 
     @parameterized.expand(
         [
             ("no_suite_left", None),
             ("run_predating_pinned_references", "referenced_subjects"),
             ("run_predating_config_snapshots", "check_config"),
-            ("runs_removed_after_the_block", "runs"),
+            ("blocking_run_removed_while_a_non_blocking_error_remains", "blocking_run"),
         ]
     )
     def test_a_block_whose_reads_were_not_recorded_treats_them_as_unknown(self, _name, unrecorded: str | None) -> None:
-        _customers, job_id, _check = self._blocking_relationships_check()
+        _customers, job_id, check = self._blocking_relationships_check()
         if unrecorded is None:
             job_id = str(uuid4())
-        elif unrecorded == "runs":
-            DataQualityCheckRun.objects.for_team(self.team.id).delete()
+        elif unrecorded == "blocking_run":
+            self._record_blocking_run(
+                self._check(), referenced_subjects=[], run_status=CheckRunStatus.ERRORED, job_id=job_id
+            )
+            DataQualityCheckRun.objects.for_team(self.team.id).filter(quality_check=check).delete()
         else:
             DataQualityCheckRun.objects.for_team(self.team.id).update(**{unrecorded: None})
 
-        assert _blocking_reads(self.team.id, job_id, 1) is None
+        assert _blocking_reads(self.team.id, job_id) is None
 
     def test_a_member_denied_a_system_table_a_blocking_check_read_does_not_get_the_notice(self) -> None:
         self._enable_access_controls()
