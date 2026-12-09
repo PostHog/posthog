@@ -1,5 +1,6 @@
 """Native email-sending integration (SES / maildev) and its cleanup signal."""
 
+import re
 import json
 import secrets
 from collections.abc import Callable, Sequence
@@ -85,6 +86,22 @@ class EmailProviderBusy(Throttled):
 
 def _duplicate_sender_error(email_address: str) -> ValidationError:
     return ValidationError(f"A sender for {email_address} already exists. Edit that sender instead of adding it again.")
+
+
+# One or more DNS labels. The value becomes the host of the MX and SPF records, including in the signed Domain Connect
+# request, so "@", "*" or an empty label must never reach it.
+_MAIL_FROM_SUBDOMAIN_RE = re.compile(r"(?i)^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$")
+
+
+def is_valid_mail_from_subdomain(value: str) -> bool:
+    return bool(_MAIL_FROM_SUBDOMAIN_RE.match(value))
+
+
+def _validate_mail_from_subdomain(value: str) -> None:
+    if not is_valid_mail_from_subdomain(value):
+        raise ValidationError(
+            {"mail_from_subdomain": "Use a subdomain made of letters, digits, hyphens and dots, such as feedback."}
+        )
 
 
 def lock_sender_domain(cursor: Any, domain: str) -> None:
@@ -231,6 +248,7 @@ class EmailIntegration:
         if domain is None:
             raise ValidationError("Enter a valid email address, like hello@example.com.")
         mail_from_subdomain: str = config.get("mail_from_subdomain", "feedback")
+        _validate_mail_from_subdomain(mail_from_subdomain)
         provider: str = config.get("provider", "ses")
 
         if domain in free_email_domains_list or domain in disposable_email_domains_list:
@@ -327,6 +345,8 @@ class EmailIntegration:
             )
 
         if mail_from_changed:
+            # Checked only on a change, so a sender stored before this rule can still be renamed.
+            _validate_mail_from_subdomain(mail_from_subdomain)
             # The identity at the provider is shared by every organization that added the domain, so a claim that has
             # not proven ownership must not change it for the others. Under the domain lock, a verification that
             # releases this claim either finishes before the check or waits until the change is made.
