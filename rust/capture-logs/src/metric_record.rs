@@ -352,6 +352,9 @@ fn build_number_row(
 
     let observed_timestamp = Utc::now();
 
+    // Repeated keys leave room for every copy sent, which the expansion budget does not charge.
+    attributes.shrink_to_fit();
+
     let row = KafkaMetricRow {
         uuid: Uuid::now_v7().to_string(),
         trace_id: exemplar_trace_id,
@@ -647,6 +650,37 @@ mod tests {
             span_id,
             trace_id,
         }
+    }
+
+    #[test]
+    fn test_repeated_data_point_attribute_keys_leave_no_spare_capacity() {
+        let attributes = vec![
+            KeyValue {
+                key: "k".to_string(),
+                value: None,
+            };
+            100_000
+        ];
+
+        let (row, _) = build_number_row(
+            "m",
+            "gauge",
+            "",
+            &HashMap::new(),
+            "",
+            "",
+            1_700_000_000_000_000_000,
+            0,
+            &attributes,
+            1.0,
+            None,
+            None,
+            &[],
+            0,
+        )
+        .unwrap();
+
+        assert!(row.attributes.capacity() < 16);
     }
 
     fn build_test_row(exemplars: &[Exemplar]) -> KafkaMetricRow {

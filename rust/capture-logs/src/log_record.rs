@@ -184,6 +184,9 @@ impl KafkaLogRow {
 
         let observed_timestamp = Utc::now();
 
+        // Repeated keys leave room for every copy sent, which the expansion budget does not charge.
+        attributes.shrink_to_fit();
+
         let log_row = Self {
             uuid: Uuid::now_v7().to_string(),
             trace_id: BASE64_STANDARD.encode(trace_id),
@@ -473,6 +476,24 @@ pub fn any_value_to_string(value: AnyValue) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_record_attribute_keys_leave_no_spare_capacity() {
+        let record = LogRecord {
+            attributes: vec![
+                opentelemetry_proto::tonic::common::v1::KeyValue {
+                    key: "k".to_string(),
+                    value: None,
+                };
+                100_000
+            ],
+            ..Default::default()
+        };
+
+        let (row, _) = KafkaLogRow::new(record, None, None, default_max_past()).unwrap();
+
+        assert!(row.attributes.capacity() < 16);
+    }
 
     #[test]
     fn test_repeated_resource_keys_leave_no_spare_capacity() {

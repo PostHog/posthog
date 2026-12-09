@@ -212,6 +212,9 @@ impl KafkaTraceRow {
             .map(|s| s.message.clone())
             .unwrap_or_default();
 
+        // Repeated keys leave room for every copy sent, which the expansion budget does not charge.
+        attributes.shrink_to_fit();
+
         let row = Self {
             uuid: Uuid::now_v7().to_string(),
             trace_id,
@@ -270,6 +273,24 @@ mod tests {
     };
 
     use crate::traces_avro_schema::TRACES_AVRO_SCHEMA;
+
+    #[test]
+    fn repeated_span_attribute_keys_leave_no_spare_capacity() {
+        let span = Span {
+            attributes: vec![
+                opentelemetry_proto::tonic::common::v1::KeyValue {
+                    key: "k".to_string(),
+                    value: None,
+                };
+                100_000
+            ],
+            ..make_span()
+        };
+
+        let (row, _) = KafkaTraceRow::new(span, None, None).unwrap();
+
+        assert!(row.attributes.capacity() < 16);
+    }
 
     fn make_span() -> Span {
         let now_nanos = Utc::now().timestamp_nanos_opt().unwrap() as u64;
