@@ -1,6 +1,8 @@
 import { expectLogic } from 'kea-test-utils'
 
+import { FEATURE_FLAGS } from 'lib/constants'
 import { lemonToast } from 'lib/lemon-ui/LemonToast'
+import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
@@ -222,6 +224,31 @@ describe('providerImportLogic', () => {
         await jest.advanceTimersByTimeAsync(100)
         expect(retrieveCalls).toBeGreaterThan(6)
         toastError.mockRestore()
+    })
+
+    it.each([
+        [true, ['categories', 'push_devices']],
+        [false, ['categories']],
+    ])('offers push devices only when push notifications are on: %s', async (pushOn, steps) => {
+        featureFlagLogic.mount()
+        featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.WORKFLOWS_PUSH_NOTIFICATIONS]: pushOn })
+        useMocks({
+            get: {
+                '/api/projects/:team_id/messaging_provider_imports/providers/': () => [
+                    200,
+                    [
+                        {
+                            ...PROVIDER_OPTION,
+                            steps: [STEP_OPTIONS[0], { key: 'push_devices', label: 'Push devices', description: '' }],
+                        },
+                    ],
+                ],
+            },
+        })
+        logic.actions.loadImportProviders()
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(logic.values.importProviders?.[0].steps.map((step) => step.key)).toEqual(steps)
     })
 
     it('blocks the start as soon as a ticked step loses a step it needs', async () => {

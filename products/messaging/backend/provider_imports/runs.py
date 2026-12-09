@@ -189,12 +189,21 @@ def run_step(team_id: int, run_id: UUID, step: str, attempt: int) -> list[People
         api_key=run.temporary_api_key,
         steps=tuple(run.steps),
         run_id=str(run_id),
+        run_started_at=run.created_at,
         settings=run.settings,
         completed_steps=tuple(
             key for key in run.steps if run.progress.get(key, {}).get("status") == ImportStepStatus.COMPLETED.value
         ),
         images=_template_images(provider, run, step),
         category_matches=category_matches,
+        people_imports={
+            key: tuple(
+                PeopleImportPlan(**plan, provider=run.provider, step=key)
+                for plan in run.progress.get(key, {}).get("people_imports", [])
+            )
+            for key in run.steps
+            if key != step
+        },
     )
     try:
         _check_required_steps(provider, run, step)
