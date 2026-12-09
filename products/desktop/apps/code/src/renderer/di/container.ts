@@ -166,8 +166,7 @@ import {
   taskDeletionHost,
   taskDeletionWorkspaceClient,
 } from "@renderer/platform-adapters/task-deletion";
-import { trpcClient } from "@renderer/trpc";
-import { hostTrpcClient } from "@renderer/trpc/client";
+import { hostTrpcClient, trpcClient } from "@renderer/trpc/client";
 import type { TRPCClient } from "@trpc/client";
 import { hostLog, logger } from "@utils/logger";
 import type { RendererBindings } from "./bindings";

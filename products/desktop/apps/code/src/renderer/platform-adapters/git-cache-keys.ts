@@ -1,5 +1,5 @@
 import type { GitCacheKeyProvider } from "@posthog/ui/features/git-interaction/gitCacheProvider";
-import { trpc } from "@renderer/trpc";
+import { trpc } from "@renderer/trpc/client";
 import type { QueryFilters } from "@tanstack/react-query";
 
 // Desktop adapter: maps the host-agnostic proc-name lookups used by
