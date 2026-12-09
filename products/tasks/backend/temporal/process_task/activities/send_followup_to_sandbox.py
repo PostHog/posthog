@@ -26,7 +26,7 @@ from products.tasks.backend.logic.services.agent_command import (
     user_facing_agent_error,
 )
 from products.tasks.backend.logic.services.connection_token import create_sandbox_connection_token
-from products.tasks.backend.logic.services.run_actor import slack_actor_state_updates
+from products.tasks.backend.logic.services.run_actor import get_sole_sandbox_user_id, slack_actor_state_updates
 from products.tasks.backend.logic.services.staged_artifacts import get_task_run_artifacts_by_id
 from products.tasks.backend.logic.services.store_skills import refresh_store_skills_state
 from products.tasks.backend.logic.stream.redis_stream import publish_task_run_stream_event
@@ -88,6 +88,9 @@ SANDBOX_STOPPED_MESSAGE = (
     "This run's sandbox has stopped, so your message wasn't delivered. Start a new run to continue."
 )
 RUN_STOPPING_MESSAGE = "This run is stopping, so your message wasn't delivered. Start a new run to continue."
+SANDBOX_OF_ANOTHER_USER_MESSAGE = (
+    "This run belongs to someone else, so your message wasn't delivered. Start a new run to continue."
+)
 DENIED_PERMISSION_STOP_MESSAGE = (
     "Stopped after the denied action. Send a new message to continue with a different approach."
 )
@@ -286,6 +289,19 @@ def _deliver_followup(input: SendFollowupToSandboxInput) -> str | None:
     # so no follow-up should rebind credentials or reach the sandbox.
     if (task_run.state or {}).get("cancel_requested_at") or task_run.status == TaskRun.Status.CANCELLED:
         raise ApplicationError(RUN_STOPPING_MESSAGE, non_retryable=True)
+
+    if input.actor_user_id is not None and is_slack_interaction_state(task_run.state):
+        sandbox_user_id = get_sole_sandbox_user_id(task_run.state)
+        if sandbox_user_id is None:
+            sandbox_user_id = (task_run.state or {}).get("slack_actor_user_id", task_run.task.created_by_id)
+        if input.actor_user_id != sandbox_user_id:
+            logger.warning(
+                "send_followup_refused_for_another_user",
+                run_id=input.run_id,
+                actor_user_id=input.actor_user_id,
+                sandbox_user_id=sandbox_user_id,
+            )
+            raise ApplicationError(SANDBOX_OF_ANOTHER_USER_MESSAGE, non_retryable=True)
 
     # Resolve credentials against this message's sender, not the run-state
     # actor a concurrent follow-up may have overwritten since queueing. Local

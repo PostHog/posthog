@@ -266,6 +266,23 @@ class TestRunStateSnapshotPaths(SimpleTestCase):
     def test_resume_snapshot_carry_state(self, _name: str, state: dict[str, Any], expected: dict[str, Any]) -> None:
         assert RunState.model_validate(state).resume_snapshot_carry_state() == expected
 
+    @parameterized.expand(
+        [
+            ("slack_for_its_sandbox_user", {"interaction_origin": "slack", "sole_sandbox_user_id": 7}, 7, True),
+            ("slack_for_another_user", {"interaction_origin": "slack", "sole_sandbox_user_id": 7}, 8, False),
+            ("slack_with_no_recorded_user", {"interaction_origin": "slack"}, 7, False),
+            ("slack_for_no_named_user", {"interaction_origin": "slack", "sole_sandbox_user_id": 7}, None, False),
+            ("other_origin_for_any_user", {"sole_sandbox_user_id": 7}, 8, True),
+            ("other_origin_for_no_named_user", {}, None, True),
+        ]
+    )
+    def test_resume_snapshot_carry_state_follows_the_sandbox_user(
+        self, _name: str, state: dict[str, Any], user_id: int | None, carried: bool
+    ) -> None:
+        snapshot = {"snapshot_external_id": "im-dir", "snapshot_mount_path": DEFAULT_SANDBOX_WORKING_DIR}
+        carry_state = RunState.model_validate({**snapshot, **state}).resume_snapshot_carry_state(user_id=user_id)
+        assert bool(carry_state) is carried
+
 
 class TestGetSandboxMcpConfigs(SimpleTestCase):
     TOKEN = "phx_test_token"

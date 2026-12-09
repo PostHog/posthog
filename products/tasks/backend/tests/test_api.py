@@ -9419,6 +9419,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
                 "interaction_origin": "slack",
                 "slack_actor_user_id": self.user.id,
                 "slack_actor_slack_user_id": "U_ORIGINAL_ACTOR",
+                "sole_sandbox_user_id": self.user.id,
                 "slack_progress_message_ts": "1700000000.000100",
                 "run_source": "manual",
                 "caller_ends_run": True,
@@ -9514,6 +9515,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
                     "interaction_origin": "desktop",
                     "slack_actor_user_id": credential_target.id,
                     "slack_actor_slack_user_id": "U_OTHER_ACTOR",
+                    "sole_sandbox_user_id": credential_target.id,
                     "slack_progress_message_ts": "1700000000.999999",
                     "run_source": "signal_report",
                     "caller_ends_run": False,
@@ -9590,6 +9592,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
         assert run.state["interaction_origin"] == "slack"
         assert run.state["slack_actor_user_id"] == self.user.id
         assert run.state["slack_actor_slack_user_id"] == "U_ORIGINAL_ACTOR"
+        assert run.state["sole_sandbox_user_id"] == self.user.id
         assert run.state["slack_progress_message_ts"] == "1700000000.000100"
         assert run.state["run_source"] == "manual"
         assert run.state["caller_ends_run"] is True
@@ -9659,6 +9662,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
                     "interaction_origin",
                     "slack_actor_user_id",
                     "slack_actor_slack_user_id",
+                    "sole_sandbox_user_id",
                     "run_source",
                     "caller_ends_run",
                     "scratch",
@@ -9714,6 +9718,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
         assert run.state["interaction_origin"] == "slack"
         assert run.state["slack_actor_user_id"] == self.user.id
         assert run.state["slack_actor_slack_user_id"] == "U_ORIGINAL_ACTOR"
+        assert run.state["sole_sandbox_user_id"] == self.user.id
         assert run.state["run_source"] == "manual"
         assert run.state["caller_ends_run"] is True
         assert "scratch" not in run.state  # non-protected key removed

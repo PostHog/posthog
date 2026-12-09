@@ -461,6 +461,7 @@ __all__ = [
     "get_sandbox_custom_image",
     "get_sandbox_environment",
     "get_sandbox_snapshot",
+    "get_sole_sandbox_user_id",
     "get_stale_prewarmed_queued_task_run_ids",
     "get_stale_terminal_prewarmed_task_run_ids",
     "get_stale_queued_task_run_ids",
@@ -550,6 +551,7 @@ __all__ = [
     "set_task_run_summary",
     "set_task_title",
     "slack_actor_state_updates",
+    "sole_sandbox_user_state_updates",
     "signal_report_queryset",
     "signal_task_run_user_message",
     "signal_workflow_completion",
@@ -1286,14 +1288,14 @@ def _sandbox_snapshot_to_dto(snapshot: SandboxSnapshot) -> contracts.SandboxSnap
 # --- Reads ---
 
 
-def get_resume_snapshot_carry_state(run_state: dict[str, Any] | None) -> dict[str, Any]:
+def get_resume_snapshot_carry_state(run_state: dict[str, Any] | None, *, user_id: int | None = None) -> dict[str, Any]:
     """State keys a successor run must merge (whole dict, never ``snapshot_external_id`` alone)
     to resume from a prior run's sandbox snapshot; empty when there is no usable snapshot."""
     from products.tasks.backend.temporal.process_task.utils import (  # noqa: PLC0415 — keep temporalio off the api import path
         parse_run_state,
     )
 
-    return parse_run_state(run_state).resume_snapshot_carry_state()
+    return parse_run_state(run_state).resume_snapshot_carry_state(user_id=user_id)
 
 
 def get_task_run(
@@ -2800,6 +2802,22 @@ def slack_actor_state_updates(*, user_id: int, slack_user_id: str | None = None)
     return _slack_actor_state_updates(user_id=user_id, slack_user_id=slack_user_id)
 
 
+def sole_sandbox_user_state_updates(user_id: int) -> dict[str, int]:
+    from products.tasks.backend.logic.services.run_actor import (  # noqa: PLC0415 — keep tasks internals off the api import path
+        sole_sandbox_user_state_updates as _sole_sandbox_user_state_updates,
+    )
+
+    return _sole_sandbox_user_state_updates(user_id)
+
+
+def get_sole_sandbox_user_id(run_state: dict[str, Any] | None) -> int | None:
+    from products.tasks.backend.logic.services.run_actor import (  # noqa: PLC0415 — keep tasks internals off the api import path
+        get_sole_sandbox_user_id as _get_sole_sandbox_user_id,
+    )
+
+    return _get_sole_sandbox_user_id(run_state)
+
+
 def set_task_run_created_at_for_seeding(
     run_id: str | UUID, task_id: str | UUID, team_id: int, *, created_at: datetime
 ) -> None:
@@ -3652,6 +3670,7 @@ _PROTECTED_RUN_STATE_KEYS = frozenset(
         "interaction_origin",
         "slack_actor_user_id",
         "slack_actor_slack_user_id",
+        "sole_sandbox_user_id",
         # The Slack app edits and deletes this message without checking which thread it is in, so a
         # forged ts would let a caller rewrite or remove any bot message in the channel.
         "slack_progress_message_ts",
@@ -11161,7 +11180,7 @@ def run_task(
             extra_state[PRIOR_RUN_TAGS_STATE_KEY] = previous_run.task_tags
         if not is_pi_task:
             extra_state["resume_from_run_id"] = str(resume_from_run_id)
-            extra_state.update(prev_state.resume_snapshot_carry_state())
+            extra_state.update(prev_state.resume_snapshot_carry_state(user_id=task.created_by_id))
             if previous_is_import_run:
                 extra_state["resume_from_import_run"] = True
 

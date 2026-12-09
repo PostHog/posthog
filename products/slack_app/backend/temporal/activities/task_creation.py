@@ -1164,6 +1164,7 @@ def create_posthog_code_task_for_repo_activity(
         state_updates: dict[str, Any] = {
             "slack_mention_workflow_id": derive_mention_workflow_id(inputs),
             **_slack_actor_state_updates(user_id=user_id, slack_user_id=slack_user_id),
+            **tasks_facade.sole_sandbox_user_state_updates(user_id),
             **slack_artifact_delivery_state_updates(integration),
         }
         if repo_research_task_id and repo_research_run_id:
@@ -1399,12 +1400,38 @@ def forward_posthog_code_followup_activity(
     apps_handoff = _stop_run_for_chatgpt_apps(
         integration, slack, channel, thread_ts, mapping=mapping, task_run=task_run, slack_user_id=slack_user_id
     )
-    if apps_handoff == ChatGPTAppsHandoff.FAILED:
+    if apps_handoff == RunHandoff.FAILED:
         # Sending the message to the live run would let this person use the owner's apps.
         _clear_processing_reaction(slack, channel, user_message_ts)
         post_slack_thread_reply(slack.client, channel=channel, thread_ts=thread_ts, text=_CHATGPT_APPS_HOLD_REPLY)
         return True
-    if apps_handoff == ChatGPTAppsHandoff.STOPPED:
+    if apps_handoff == RunHandoff.STOPPED:
+        handled = _resume_task_with_new_run(
+            mapping,
+            task_run,
+            slack,
+            integration,
+            inputs,
+            channel,
+            thread_ts,
+            slack_user_id,
+            event_text,
+            user_message_ts,
+            actor_user=actor_user,
+            user_text_prefix=followup_user_text_prefix,
+            model_override=model_override,
+            runtime_handoff=True,
+        )
+        clear_open_suggestions(slack.client, integration.id, channel, thread_ts)
+        return handled
+
+    user_handoff = _stop_run_in_another_users_sandbox(task_run, actor_user)
+    if user_handoff == RunHandoff.FAILED:
+        _clear_processing_reaction(slack, channel, user_message_ts)
+        post_slack_thread_reply(slack.client, channel=channel, thread_ts=thread_ts, text=_NEW_SESSION_HOLD_REPLY)
+        return True
+    if user_handoff == RunHandoff.STOPPED:
+        _post_thread_context(slack, channel, thread_ts, _NEW_SESSION_NOTICE)
         handled = _resume_task_with_new_run(
             mapping,
             task_run,
@@ -1534,11 +1561,11 @@ def forward_posthog_code_followup_activity(
         apps_handoff = _stop_run_for_chatgpt_apps(
             integration, slack, channel, thread_ts, mapping=mapping, task_run=task_run, slack_user_id=slack_user_id
         )
-        if apps_handoff == ChatGPTAppsHandoff.FAILED:
+        if apps_handoff == RunHandoff.FAILED:
             _clear_processing_reaction(slack, channel, user_message_ts)
             post_slack_thread_reply(slack.client, channel=channel, thread_ts=thread_ts, text=_CHATGPT_APPS_HOLD_REPLY)
             return True
-        if apps_handoff == ChatGPTAppsHandoff.STOPPED:
+        if apps_handoff == RunHandoff.STOPPED:
             handled = _resume_task_with_new_run(
                 mapping,
                 task_run,
@@ -1689,9 +1716,10 @@ def forward_posthog_code_followup_activity(
 
 _RUNTIME_HANDOFF_CANCEL_SOURCE = "slack_runtime_handoff"
 _CHATGPT_APPS_CANCEL_SOURCE = "slack_chatgpt_apps_handoff"
+_SANDBOX_USER_CANCEL_SOURCE = "slack_sandbox_user_handoff"
 
 
-class ChatGPTAppsHandoff(StrEnum):
+class RunHandoff(StrEnum):
     STOPPED = "stopped"
     FAILED = "failed"
 
@@ -1750,9 +1778,28 @@ _FRESH_SESSION_NOTE = (
     "thread below for context, and ask the owner to share anything else you need."
 )
 
+_NEW_SESSION_NOTE = (
+    "You are continuing this Slack thread in a new session. The earlier session and its files are not available. "
+    "Use the thread below for context, and ask in the thread for anything else you need."
+)
+
+_NEW_SESSION_NOTICE = "A new agent takes over from here. It has the conversation so far."
+
+_NEW_SESSION_HOLD_REPLY = (
+    "I couldn't start a new session for you in this thread, so I didn't pass this message on. "
+    "Send it again in a minute."
+)
+
 
 def _fresh_session_prompt(
-    slack: Any, integration: Any, channel: str, thread_ts: str, user_message_ts: str | None, user_text: str
+    slack: Any,
+    integration: Any,
+    channel: str,
+    thread_ts: str,
+    user_message_ts: str | None,
+    user_text: str,
+    *,
+    note: str = _FRESH_SESSION_NOTE,
 ) -> str:
     """The first message of a run that starts without the previous session: the Slack thread, then the request.
 
@@ -1765,10 +1812,10 @@ def _fresh_session_prompt(
         update = build_thread_context_update(thread_messages, last_forwarded_ts=None, event_ts=user_message_ts)
     except Exception:
         logger.exception("slack_app_fresh_session_thread_fetch_failed", channel=channel, thread_ts=thread_ts)
-        return f"{_FRESH_SESSION_NOTE}\n\n{user_text}"
+        return f"{note}\n\n{user_text}"
     if not update.block:
-        return f"{_FRESH_SESSION_NOTE}\n\n{user_text}"
-    return f"{_FRESH_SESSION_NOTE}\n\n{update.block}\n\n{user_text}"
+        return f"{note}\n\n{user_text}"
+    return f"{note}\n\n{update.block}\n\n{user_text}"
 
 
 def _tell_owner_chatgpt_apps_are_off(slack: Any, channel: str, thread_ts: str, *, mapping: Any, task_run: Any) -> None:
@@ -1803,7 +1850,7 @@ def _stop_run_for_chatgpt_apps(
     mapping: Any,
     task_run: Any,
     slack_user_id: str,
-) -> ChatGPTAppsHandoff | None:
+) -> RunHandoff | None:
     """Stop a live run that has the owner's ChatGPT apps once someone else is in the thread and the owner's setting
     turns them off.
 
@@ -1832,13 +1879,41 @@ def _stop_run_for_chatgpt_apps(
         )
     except Exception:
         logger.exception("slack_app_chatgpt_apps_handoff_cancel_failed", task_run_id=str(task_run.id))
-        return ChatGPTAppsHandoff.FAILED
+        return RunHandoff.FAILED
     if outcome not in ("accepted", "already_terminal"):
         logger.warning("slack_app_chatgpt_apps_handoff_cancel_refused", task_run_id=str(task_run.id), outcome=outcome)
-        return ChatGPTAppsHandoff.FAILED
+        return RunHandoff.FAILED
 
     logger.info("slack_app_chatgpt_apps_handoff_started", task_run_id=str(task_run.id))
-    return ChatGPTAppsHandoff.STOPPED
+    return RunHandoff.STOPPED
+
+
+def _stop_run_in_another_users_sandbox(task_run: Any, actor_user: Any | None) -> RunHandoff | None:
+    from products.tasks.backend.facade import (
+        api as tasks_facade,
+        cancellation as tasks_cancellation,
+    )
+
+    if actor_user is None or tasks_facade.get_sole_sandbox_user_id(task_run.state) == actor_user.id:
+        return None
+    try:
+        outcome, _ = tasks_cancellation.cancel_task_run(
+            task_run.id,
+            task_run.task_id,
+            task_run.team_id,
+            reason="Continued in a new session",
+            source=_SANDBOX_USER_CANCEL_SOURCE,
+            requested_by_user_id=None,
+        )
+    except Exception:
+        logger.exception("slack_app_sandbox_user_handoff_cancel_failed", task_run_id=str(task_run.id))
+        return RunHandoff.FAILED
+    if outcome not in ("accepted", "already_terminal"):
+        logger.warning("slack_app_sandbox_user_handoff_cancel_refused", task_run_id=str(task_run.id), outcome=outcome)
+        return RunHandoff.FAILED
+
+    logger.info("slack_app_sandbox_user_handoff_started", task_run_id=str(task_run.id))
+    return RunHandoff.STOPPED
 
 
 def _stop_run_for_runtime_handoff(
@@ -2227,6 +2302,7 @@ def _resume_task_with_new_run(
         # PostHog sub-tool gate stays open so the agent doesn't make a permission roundtrip.
         "initial_permission_mode": "bypassPermissions",
         **_slack_actor_state_updates(user_id=run_actor.id, slack_user_id=slack_user_id),
+        **tasks_facade.sole_sandbox_user_state_updates(run_actor.id),
         # Resolved again rather than carried over: the flags or the install's scopes can
         # have changed since the run this one continues.
         **slack_artifact_delivery_state_updates(integration),
@@ -2266,16 +2342,26 @@ def _resume_task_with_new_run(
 
     # The run that had the owner's ChatGPT apps holds what they returned, in its conversation and in the sandbox
     # snapshot. A run that drops the apps because someone else joined starts without either, from the Slack thread.
-    fresh_session = _live_run_has_chatgpt_apps(previous_run) and bool(own_plan_state.get("codex_apps_disabled"))
+    apps_dropped = _live_run_has_chatgpt_apps(previous_run) and bool(own_plan_state.get("codex_apps_disabled"))
+    sandbox_is_the_actors = tasks_facade.get_sole_sandbox_user_id(previous_state) == run_actor.id
+    fresh_session = apps_dropped or not sandbox_is_the_actors
     if not fresh_session:
-        extra_state.update(tasks_facade.get_resume_snapshot_carry_state(previous_state))
+        extra_state.update(tasks_facade.get_resume_snapshot_carry_state(previous_state, user_id=run_actor.id))
         extra_state["resume_from_run_id"] = str(previous_run.id)
 
     previous_pr_url = (previous_run.output or {}).get("pr_url")
     recovery_strategy = None if runtime_handoff or fresh_session else _terminal_recovery_strategy(previous_run)
     if fresh_session:
         initial_prompt_override = _with_channel_instructions(
-            _fresh_session_prompt(slack, integration, channel, thread_ts, user_message_ts, user_text),
+            _fresh_session_prompt(
+                slack,
+                integration,
+                channel,
+                thread_ts,
+                user_message_ts,
+                user_text,
+                note=_FRESH_SESSION_NOTE if apps_dropped else _NEW_SESSION_NOTE,
+            ),
             channel_task_instructions(integration, channel),
             None,
         )

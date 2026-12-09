@@ -439,7 +439,9 @@ class SandboxWarmer:
             if resume_source is not None:
                 # Latest Run is terminal — resume into a successor so the warm session reuses its filesystem.
                 run_state["resume_from_run_id"] = str(resume_source.id)
-                run_state.update(parse_run_state(resume_source.state).resume_snapshot_carry_state())
+                run_state.update(
+                    parse_run_state(resume_source.state).resume_snapshot_carry_state(user_id=locked.created_by_id)
+                )
 
             dispatch_options = WorkflowDispatchOptions(
                 user_id=self.user.pk,

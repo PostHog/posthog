@@ -156,3 +156,15 @@ def slack_actor_state_updates(*, user_id: int, slack_user_id: str | None = None)
     if slack_user_id:
         updates["slack_actor_slack_user_id"] = slack_user_id
     return updates
+
+
+SOLE_SANDBOX_USER_STATE_KEY = "sole_sandbox_user_id"
+
+
+def sole_sandbox_user_state_updates(user_id: int) -> dict[str, int]:
+    return {SOLE_SANDBOX_USER_STATE_KEY: user_id}
+
+
+def get_sole_sandbox_user_id(state: dict[str, Any] | None) -> int | None:
+    user_id = (state or {}).get(SOLE_SANDBOX_USER_STATE_KEY)
+    return user_id if isinstance(user_id, int) and not isinstance(user_id, bool) else None

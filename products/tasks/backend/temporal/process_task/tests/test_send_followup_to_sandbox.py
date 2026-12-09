@@ -13,6 +13,7 @@ from products.tasks.backend.temporal.process_task.activities.send_followup_to_sa
     DENIED_PERMISSION_STOP_MESSAGE,
     REFRESH_RETRY_DELAY_SECONDS,
     RUN_STOPPING_MESSAGE,
+    SANDBOX_OF_ANOTHER_USER_MESSAGE,
     SANDBOX_STOPPED_MESSAGE,
     SEND_FOLLOWUP_MAX_ATTEMPTS,
     STEER_DECLINED_OUTCOME,
@@ -936,28 +937,33 @@ class TestSendFollowupActivityRefreshOrdering:
         assert args[1] == "full"
         assert args[2] == "jwt"
 
-    def test_payload_actor_pins_resolution_over_run_state(self, _patches):
-        # A concurrent follow-up (or permission response) may overwrite the
-        # run-state actor between queueing and delivery; the message's own
-        # sender must win.
-        _patches["user_msg"].return_value = CommandResult(success=True, status_code=200)
-        _patches["task_run"].state = {"interaction_origin": "slack", "slack_actor_user_id": 42}
+    @pytest.mark.parametrize(
+        "state, created_by_id",
+        [
+            ({"interaction_origin": "slack", "sole_sandbox_user_id": 42, "slack_actor_user_id": 99}, 99),
+            ({"interaction_origin": "slack", "slack_actor_user_id": 42}, 99),
+            ({"interaction_origin": "slack"}, 42),
+        ],
+        ids=["recorded_sandbox_user", "recorded_actor_only", "creator_only"],
+    )
+    def test_a_slack_run_refuses_a_message_from_another_user(self, _patches, state, created_by_id):
+        _patches["task_run"].state = state
+        _patches["task_run"].task.created_by_id = created_by_id
 
-        with patch(
-            "products.tasks.backend.temporal.process_task.activities.send_followup_to_sandbox.get_task_run_credential_user"
-        ) as mock_resolve:
-            mock_resolve.return_value = MagicMock(id=99)
+        with pytest.raises(ApplicationError) as excinfo:
             _run_activity(SendFollowupToSandboxInput(run_id="run-1", message="hi", actor_user_id=99))
 
-        resolved_state = mock_resolve.call_args.args[1]
-        assert resolved_state["slack_actor_user_id"] == 99
+        assert str(excinfo.value) == SANDBOX_OF_ANOTHER_USER_MESSAGE
+        assert excinfo.value.non_retryable
+        _patches["conn_token"].assert_not_called()
+        _patches["refresh"].assert_not_called()
+        _patches["refresh_github"].assert_not_called()
+        _patches["user_msg"].assert_not_called()
 
-    def test_slack_delivery_stamps_turn_actor(self, _patches):
-        # The durable run-state actor must move at turn boundaries: delivery
-        # persists this message's sender so between-turn consumers (reply
-        # tagging, credential refresh) follow the executing turn.
+    def test_slack_delivery_stamps_an_unrecorded_actor(self, _patches):
         _patches["user_msg"].return_value = CommandResult(success=True, status_code=200)
-        _patches["task_run"].state = {"interaction_origin": "slack", "slack_actor_user_id": 42}
+        _patches["task_run"].state = {"interaction_origin": "slack"}
+        _patches["task_run"].task.created_by_id = 99
 
         order: list[str] = []
         _patches["refresh_store_skills"].side_effect = lambda *args, **kwargs: order.append("store_skills")
@@ -986,7 +992,7 @@ class TestSendFollowupActivityRefreshOrdering:
 
     def test_failed_slack_actor_stamp_prevents_delivery(self, _patches):
         _patches["user_msg"].return_value = CommandResult(success=True, status_code=200)
-        _patches["task_run"].state = {"interaction_origin": "slack", "slack_actor_user_id": 42}
+        _patches["task_run"].state = {"interaction_origin": "slack", "slack_actor_user_id": 99}
 
         def update_state(_run_id, *, updates):
             if "slack_actor_user_id" in updates:

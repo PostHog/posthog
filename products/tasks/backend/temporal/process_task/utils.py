@@ -425,6 +425,7 @@ class RunState(BaseModel, extra="allow"):
     slack_sent_relay_ids: list[str] | None = None
     sandbox_template: str | None = None
     agent_memory_locked: bool = False
+    sole_sandbox_user_id: int | None = None
 
     @property
     def model_access(self) -> ModelAccess:
@@ -438,10 +439,12 @@ class RunState(BaseModel, extra="allow"):
             self.resume_snapshot_mount_path(), expires_at=self.snapshot_expires_at, now=timezone.now()
         )
 
-    def resume_snapshot_carry_state(self) -> dict[str, Any]:
+    def resume_snapshot_carry_state(self, *, user_id: int | None = None) -> dict[str, Any]:
         """State keys a successor run must copy (always the full set, never the external ID
         alone) to resume from this run's snapshot; ``{}`` when there is no usable snapshot."""
         if not self.snapshot_external_id or not self.resume_snapshot_is_usable():
+            return {}
+        if self.interaction_origin == "slack" and (user_id is None or self.sole_sandbox_user_id != user_id):
             return {}
         carried: dict[str, Any] = {
             "snapshot_external_id": self.snapshot_external_id,
