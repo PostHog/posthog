@@ -168,7 +168,7 @@ def _direct_table_node(team: "Team", dag: DAG, dependency_name: str, table: Dire
     assert source is not None
     name = f"{source.prefix or source.source_type.lower()}.{dependency_name}"
     if tables.filter(name=name).exists():
-        name = f"{name}.{warehouse_table.id.hex[:8]}"
+        name = f"{name}.{warehouse_table.id.hex}"
     return _warehouse_table_node(team, dag, name, warehouse_table)
 
 

@@ -565,7 +565,7 @@ class TestSavedQuery(APIBaseTest):
         self.assertEqual(response.status_code, 400, response.content)
         self.assertFalse(DataWarehouseSavedQuery.objects.filter(team=self.team, name="paid_orders").exists())
 
-    @parameterized.expand([("create",), ("rename",), ("rename_plan",)])
+    @parameterized.expand([("create",), ("rename",), ("rename_with_the_flag_off",), ("rename_plan",)])
     def test_a_view_on_a_direct_connection_cannot_take_the_name_of_a_table_on_it(self, action: str) -> None:
         source = self._direct_postgres_source_with_orders()
         DataWarehouseTable.objects.create(
@@ -576,14 +576,17 @@ class TestSavedQuery(APIBaseTest):
             url_pattern="",
             columns={"id": {"hogql": "IntegerDatabaseField", "clickhouse": "Int64", "valid": True}},
         )
+        enabled_flags = {CONNECTION_MODELS_FEATURE_FLAG}
 
-        with patch(
-            "posthoganalytics.feature_enabled", side_effect=lambda key, *_, **__: key == CONNECTION_MODELS_FEATURE_FLAG
-        ):
+        with patch("posthoganalytics.feature_enabled", side_effect=lambda key, *_, **__: key in enabled_flags):
             if action == "create":
                 response = self._save_view_on_connection(source, "SELECT 42 AS id", name="public.accounts")
             elif action == "rename":
                 saved = self._save_view_on_connection(source, "SELECT 42 AS id")
+                response = self._update_view_on_connection(saved, {"name": "public.accounts"})
+            elif action == "rename_with_the_flag_off":
+                saved = self._save_view_on_connection(source, "SELECT 42 AS id")
+                enabled_flags.clear()
                 response = self._update_view_on_connection(saved, {"name": "public.accounts"})
             else:
                 saved = self._save_view_on_connection(source, "SELECT 42 AS id")
@@ -766,15 +769,16 @@ class TestSavedQuery(APIBaseTest):
 
         self.assertEqual(checks_with_other_views, checks_with_no_other_views)
 
-    def test_views_on_two_connections_with_one_prefix_read_separate_source_nodes(self) -> None:
-        first_source = self._direct_postgres_source_with_orders()
-        second_source = self._direct_postgres_source_with_orders()
+    def test_views_on_connections_with_one_prefix_read_separate_source_nodes(self) -> None:
+        sources = {
+            name: self._direct_postgres_source_with_orders() for name in ("paid_orders", "big_orders", "late_orders")
+        }
 
         with patch(
             "posthoganalytics.feature_enabled", side_effect=lambda key, *_, **__: key == CONNECTION_MODELS_FEATURE_FLAG
         ):
-            self._save_view_on_connection(first_source, "SELECT id FROM orders", name="paid_orders")
-            self._save_view_on_connection(second_source, "SELECT id FROM orders", name="big_orders")
+            for name, source in sources.items():
+                self._save_view_on_connection(source, "SELECT id FROM orders", name=name)
 
         parents = {
             edge.target.name: edge.source.properties["warehouse_table_id"]
@@ -783,8 +787,8 @@ class TestSavedQuery(APIBaseTest):
         self.assertEqual(
             parents,
             {
-                "paid_orders": str(DataWarehouseTable.objects.get(external_data_source=first_source).id),
-                "big_orders": str(DataWarehouseTable.objects.get(external_data_source=second_source).id),
+                name: str(DataWarehouseTable.objects.get(external_data_source=source).id)
+                for name, source in sources.items()
             },
         )
 

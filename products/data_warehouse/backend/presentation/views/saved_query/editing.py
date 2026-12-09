@@ -841,14 +841,21 @@ class DataWarehouseSavedQuerySerializer(
         if engine.column_source == ViewColumnSource.CLIENT_TYPES and "query" in validated_data and not soft_update:
             inferred_columns = self._columns_from_request_types(engine)
             inferred_external_tables = []
+        new_name = validated_data.get("name", instance.name)
         if engine.has_lineage.available and ("query" in validated_data or "name" in validated_data):
             self._validate_view_dependencies(
                 instance.team,
-                validated_data.get("name", instance.name),
+                new_name,
                 validated_data.get("query", instance.query)["query"],
                 engine.connection_id,
-                name_is_new=validated_data.get("name", instance.name) != instance.name,
+                name_is_new=new_name != instance.name,
             )
+        elif (
+            engine.connection_id is not None
+            and new_name != instance.name
+            and modeling_api.lineage_database(instance.team, connection_id=engine.connection_id).has_table(new_name)
+        ):
+            raise serializers.ValidationError(NAME_TAKEN_ERROR)
         if "query" in validated_data and not soft_update and engine.column_source == ViewColumnSource.CLICKHOUSE_PROBE:
             # Inference runs the query on ClickHouse, so it happens before the row lock, on a probe
             # carrying the pending query and name rather than the stored ones, as create() does.
