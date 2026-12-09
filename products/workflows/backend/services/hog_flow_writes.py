@@ -54,6 +54,7 @@ from products.workflows.backend.services.timing_reschedule import (
     get_all_timing_action_ids,
     get_timing_reschedule_action_ids,
 )
+from products.workflows.backend.services.transactional_steps import with_canonical_category_ids
 from products.workflows.backend.services.workflow_proposals import (
     apply_approved_proposals_for_flow,
     unstage_workflow_proposals,
@@ -399,6 +400,10 @@ def _changes_content(before: HogFlow, validated_data: dict, template_cache: Opti
         template_cache = {}
     old_content = _without_bytecode_contracts(strip_content_secrets(raw_old, template_cache))
     new_content = _without_bytecode_contracts(strip_content_secrets(raw_new, template_cache))
+    # The serializer stores each category id in its canonical spelling, so an older step's id can change spelling
+    # on a save that changes nothing else.
+    old_content["actions"] = with_canonical_category_ids(old_content.get("actions"))
+    new_content["actions"] = with_canonical_category_ids(new_content.get("actions"))
     return new_content != old_content
 
 

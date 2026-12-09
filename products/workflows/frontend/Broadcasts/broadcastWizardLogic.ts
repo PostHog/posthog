@@ -1,4 +1,17 @@
-import { MakeLogicType, actions, afterMount, connect, kea, key, listeners, path, props, reducers, selectors } from 'kea'
+import {
+    MakeLogicType,
+    actions,
+    afterMount,
+    connect,
+    isBreakpoint,
+    kea,
+    key,
+    listeners,
+    path,
+    props,
+    reducers,
+    selectors,
+} from 'kea'
 import { loaders } from 'kea-loaders'
 import { router } from 'kea-router'
 import posthog from 'posthog-js'
@@ -72,6 +85,7 @@ import {
     messageDraftEmail,
     parseMessageDraftPrefill,
 } from '../MessageAudience/messageDrafts'
+import { copiedEmailCategory, currentMessageCategory } from '../OptOuts/messageCategoryOptions'
 import type { MissingRecipientEmailBannerProps } from '../Workflows/hogflows/steps/components/MissingRecipientEmailBanner'
 import {
     DEFAULT_STATE,
@@ -2829,21 +2843,69 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
                 )
             }
         },
-        duplicateBroadcast: async () => {
+        duplicateBroadcast: async (_, breakpoint) => {
             if (!values.currentProjectId) {
                 actions.duplicateBroadcastFinished()
                 return
             }
+            // Read the wizard now, because the category lookup below can outlast it.
+            const projectId = String(values.currentProjectId)
+            const {
+                name,
+                audienceProperties,
+                goalEnabled,
+                conversion,
+                email,
+                emailRateLimit,
+                emailSettings,
+                channel,
+                push,
+                tags,
+            } = values
+            // breakpoint() throws once the wizard unmounts or Send again runs again.
+            const wizardClosed = (): boolean => {
+                try {
+                    breakpoint()
+                    return false
+                } catch {
+                    return true
+                }
+            }
             try {
                 // A fresh broadcast with this one's audience and email, so sending again goes through
                 // the wizard's review and launch like any other send.
+                const category =
+                    channel === 'push'
+                        ? null
+                        : await currentMessageCategory(projectId, emailSettings?.messageCategoryId)
+                const copiedSettings =
+                    channel === 'push'
+                        ? emailSettings
+                        : { ...emailSettings, ...copiedEmailCategory(category?.id, category?.categoryType) }
+                breakpoint()
                 const copy = await hogFlowsCreate(
-                    String(values.currentProjectId),
-                    buildBroadcastPayload({ ...values, name: `${values.name} (copy)`, broadcast: null }) as any
+                    projectId,
+                    buildBroadcastPayload({
+                        name: `${name} (copy)`,
+                        audienceProperties,
+                        goalEnabled,
+                        conversion,
+                        email,
+                        emailRateLimit,
+                        emailSettings: copiedSettings,
+                        channel,
+                        push,
+                        tags,
+                        broadcast: null,
+                    }) as any
                 )
+                breakpoint()
                 actions.duplicateBroadcastFinished()
                 router.actions.push(urls.broadcast(copy.id))
             } catch (error: any) {
+                if (isBreakpoint(error) || wizardClosed()) {
+                    return
+                }
                 actions.duplicateBroadcastFinished()
                 lemonToast.error(`Couldn't copy the broadcast: ${error?.detail || error?.message || 'unknown error'}`)
             }

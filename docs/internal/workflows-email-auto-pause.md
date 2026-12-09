@@ -75,7 +75,11 @@ An exempt workflow is judged on its own sends only, never on its project's.
 An id that is not a UUID in the 8-4-4-4-12 form, in either case, stops Django from starting.
 Use it for a workflow whose email must not stop, such as sign-in verification codes.
 
-A workflow whose every email step is transactional (`message_category_type` is `transactional`) is never paused automatically.
+A workflow whose every email step sends as transactional is never paused automatically.
+The send class decides this, not `message_category_type` alone.
+A step that sets `message_category_type` to `transactional` sends as transactional only in three cases: it is the reserved step of a workflow the transactional email API made, its workflow is triggered by a `$conversation_*` internal event, or it is an older step kept on an event-triggered workflow.
+The same step in a broadcast, in a workflow with a batch or schedule trigger, or as an extra step of a send-API workflow sends as marketing.
+So those workflows are paused like any other, and their admins get the pause email.
 Where it would be paused, the sweep sends its admins the warning email instead, at most once per warning cooldown, and logs the breach at warning level with `mode="transactional"`.
 While enforcement is off, these breaches log as `mode="dry_run"` with `transactional=true`.
 Its warning email says it is not paused automatically and that staff can pause it by hand.

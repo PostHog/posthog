@@ -8,6 +8,7 @@ import { createElement } from 'react'
 import { lemonToast } from '@posthog/lemon-ui'
 
 import { LemonDialog, LemonDialogProps } from 'lib/lemon-ui/LemonDialog'
+import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
 import { useMocks } from '~/mocks/jest'
@@ -2392,6 +2393,49 @@ describe('workflowLogic auto-save', () => {
             expect(posted[0]).not.toHaveProperty('id')
             expect(await toastShown('Workflow duplicated')).toBe('success-toast')
             expect(router.values.location.pathname).toBe(`/project/997${urls.workflow('wf-copy', 'workflow')}`)
+        })
+
+        it('creates no copy when the editor closes during the category lookup', async () => {
+            const categoryId = '0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b'
+            let lookupStarted = false
+            let releaseLookup: () => void = () => {}
+            const lookupHeld = new Promise<void>((resolve) => {
+                releaseLookup = resolve
+            })
+            const [trigger, exit] = makeWorkflow().actions
+            const email = {
+                id: 'news',
+                type: 'function_email',
+                name: 'News',
+                description: '',
+                created_at: 0,
+                updated_at: 0,
+                config: { template_id: 'template-email', message_category_id: categoryId },
+            } as unknown as HogFlow['actions'][number]
+            useMocks({
+                get: {
+                    '/api/environments/:team_id/hog_flows/:id/': makeWorkflow({ actions: [trigger, email, exit] }),
+                    '/api/projects/:team_id/messaging_categories/:id/': async () => {
+                        lookupStarted = true
+                        await lookupHeld
+                        return [200, { id: categoryId, category_type: 'marketing' }]
+                    },
+                },
+                post: { '/api/environments/:team_id/hog_flows/': recordPost(201, makeWorkflow({ id: 'wf-copy' })) },
+            })
+            await mountLoaded()
+            const pathname = router.values.location.pathname
+
+            act(() => logic.actions.duplicate())
+            await waitFor(() => expect(lookupStarted).toBe(true))
+            logic.unmount()
+            releaseLookup()
+            await expectLogic(teamLogic).toFinishAllListeners()
+
+            expect(posted).toEqual([])
+            expect(screen.queryByText('Workflow duplicated')).toBeNull()
+            expect(screen.queryByText('Could not duplicate the workflow. Please try again.')).toBeNull()
+            expect(router.values.location.pathname).toBe(pathname)
         })
     })
 

@@ -448,6 +448,22 @@ class TestWorkflowEmailHealthDetector(ClickhouseTestMixin, BaseTest):
                 [("is paused", False, True)],
             ),
             (
+                "a_batch_workflow_sends_marketing_email",
+                ["batch_trigger", "transactional"],
+                {"sent": 300, "hard_bounces": 60},
+                [],
+                ["own"],
+                [("is paused", False, True)],
+            ),
+            (
+                "a_support_reply_workflow_stays_exempt",
+                ["support_trigger", "transactional"],
+                {"sent": 300, "hard_bounces": 60},
+                [],
+                [],
+                [("needs attention", True, False)],
+            ),
+            (
                 "a_generic_step_running_the_email_template_makes_it_pausable",
                 ["transactional", "generic"],
                 {"sent": 300, "hard_bounces": 60},
@@ -471,6 +487,11 @@ class TestWorkflowEmailHealthDetector(ClickhouseTestMixin, BaseTest):
         self.organization_membership.save()
         other_steps: dict[str, dict[str, object]] = {
             "malformed": {"type": "function_email", "config": "not an object"},
+            "batch_trigger": {"type": "trigger", "config": {"type": "batch"}},
+            "support_trigger": {
+                "type": "trigger",
+                "config": {"type": "internal-event", "filters": {"events": [{"id": "$conversation_message_sent"}]}},
+            },
             "generic": {
                 "type": "function",
                 "config": {"template_id": "template-email", "message_category_type": "transactional"},

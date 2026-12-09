@@ -22,6 +22,7 @@ from products.workflows.backend.services.batch_jobs import broadcast_is_locked
 from products.workflows.backend.services.broadcast_shape import require_broadcast_shape
 from products.workflows.backend.services.hog_flow_content import snapshot_flow_content
 from products.workflows.backend.services.hog_flow_writes import field_values
+from products.workflows.backend.services.transactional_steps import require_transactional_steps_allowed
 from products.workflows.backend.services.workflow_proposals import unstage_proposals_for_flow
 
 
@@ -76,6 +77,11 @@ def restore_revision(
             raise WorkflowDraftChanged()
         restored = dict(revision.content)
         draft_base = {**snapshot_flow_content(locked), **(locked.draft or {})}
+        require_transactional_steps_allowed(
+            origin_product=locked.origin_product,
+            actions=restored.get("actions"),
+            stored=[locked.actions, (locked.draft or {}).get("actions")],
+        )
         require_broadcast_shape(
             team_id=locked.team_id,
             origin_product=locked.origin_product,

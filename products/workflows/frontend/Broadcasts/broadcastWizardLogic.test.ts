@@ -35,6 +35,7 @@ import {
     remainingSendDuration,
 } from './broadcastWizardLogic'
 
+const CATEGORY_ID = '0198c1d2-3e4f-7a5b-8c6d-9e0f1a2b3c4d'
 const LOCAL_AUDIENCE: AnyPropertyFilter[] = [
     { key: 'plan', value: ['pro'], operator: PropertyOperator.Exact, type: PropertyFilterType.Person },
 ]
@@ -163,6 +164,141 @@ describe('broadcastWizardLogic', () => {
 
     afterEach(() => {
         logic.unmount()
+    })
+
+    it.each([
+        {
+            case: 'keeps a category that is marketing now, though its saved type is missing',
+            settings: { messageCategoryId: CATEGORY_ID, messageCategoryType: null },
+            lookup: [200, { id: CATEGORY_ID, category_type: 'marketing' }],
+            sent: { message_category_id: CATEGORY_ID, message_category_type: 'marketing' },
+        },
+        {
+            case: 'keeps a category saved without hyphens, under its canonical id',
+            settings: { messageCategoryId: CATEGORY_ID.replace(/-/g, ''), messageCategoryType: 'marketing' },
+            lookup: [200, { id: CATEGORY_ID, category_type: 'marketing' }],
+            sent: { message_category_id: CATEGORY_ID, message_category_type: 'marketing' },
+        },
+        {
+            case: 'keeps a category saved as a braced UUID',
+            settings: { messageCategoryId: `{${CATEGORY_ID}}`, messageCategoryType: 'marketing' },
+            lookup: [200, { id: CATEGORY_ID, category_type: 'marketing' }],
+            sent: { message_category_id: CATEGORY_ID, message_category_type: 'marketing' },
+        },
+        {
+            case: 'keeps a category saved as a UUID URN',
+            settings: { messageCategoryId: `urn:uuid:${CATEGORY_ID}`, messageCategoryType: 'marketing' },
+            lookup: [200, { id: CATEGORY_ID, category_type: 'marketing' }],
+            sent: { message_category_id: CATEGORY_ID, message_category_type: 'marketing' },
+        },
+        {
+            case: 'drops a category id that is not a string',
+            settings: { messageCategoryId: 0 as unknown as string, messageCategoryType: 'marketing' },
+            lookup: null,
+            sent: {},
+        },
+        {
+            case: 'drops a category that turned transactional',
+            settings: { messageCategoryId: CATEGORY_ID, messageCategoryType: 'marketing' },
+            lookup: [200, { id: CATEGORY_ID, category_type: 'transactional' }],
+            sent: {},
+        },
+        {
+            case: 'drops a deleted category',
+            settings: { messageCategoryId: CATEGORY_ID, messageCategoryType: 'marketing' },
+            lookup: [404, { detail: 'Not found.' }],
+            sent: {},
+        },
+        {
+            case: 'drops the transactional type of an email without a category',
+            settings: { messageCategoryId: null, messageCategoryType: 'transactional' },
+            lookup: null,
+            sent: {},
+        },
+        {
+            case: 'makes no copy when the category lookup fails',
+            settings: { messageCategoryId: CATEGORY_ID, messageCategoryType: 'marketing' },
+            lookup: [500, { detail: 'Simulated outage' }],
+            sent: null,
+        },
+    ])('Send again $case', async ({ settings, lookup, sent }) => {
+        let created: Record<string, any> | null = null
+        useMocks({
+            get: {
+                '/api/projects/:team_id/messaging_categories/:id/': ({ params }) =>
+                    params.team_id === String(MOCK_DEFAULT_TEAM.project_id) && params.id === CATEGORY_ID && lookup
+                        ? lookup
+                        : [404, { detail: 'Not found.' }],
+            },
+            post: {
+                '/api/projects/:team_id/hog_flows/': async ({ request }) => {
+                    created = (await request.json()) as Record<string, any>
+                    return [201, savedBroadcast({ name: 'copy', subject: '', updatedAt: '2026-09-24T10:00:00Z' })]
+                },
+            },
+        })
+        const pathname = router.values.location.pathname
+        logic.actions.setEmailSettings(settings)
+        toast.dismiss()
+        render(createElement(ToastContainer))
+        try {
+            logic.actions.duplicateBroadcast()
+            await expectLogic(logic).toDispatchActions(['duplicateBroadcastFinished'])
+            await act(async () => {})
+            const toasts = Array.from(document.querySelectorAll('.Toastify__toast'), (t) => t.textContent)
+
+            if (sent === null) {
+                expect({ created, toasts, pathname: router.values.location.pathname }).toEqual({
+                    created: null,
+                    toasts: [expect.stringContaining("Couldn't copy the broadcast")],
+                    pathname,
+                })
+                return
+            }
+            expect(toasts).toEqual([])
+            const config = created!.actions.find((action: any) => action.type === 'function_email').config
+            expect({
+                message_category_id: config.message_category_id,
+                message_category_type: config.message_category_type,
+            }).toEqual(sent)
+        } finally {
+            cleanup()
+            toast.dismiss()
+        }
+    })
+
+    it('Send again stays quiet when the category lookup fails after the wizard closed', async () => {
+        let lookupStarted = false
+        let releaseLookup: () => void = () => {}
+        const lookupHeld = new Promise<void>((resolve) => {
+            releaseLookup = resolve
+        })
+        useMocks({
+            get: {
+                '/api/projects/:team_id/messaging_categories/:id/': async () => {
+                    lookupStarted = true
+                    await lookupHeld
+                    return [500, { detail: 'Simulated outage' }]
+                },
+            },
+        })
+        logic.actions.setEmailSettings({ messageCategoryId: CATEGORY_ID, messageCategoryType: 'marketing' })
+        toast.dismiss()
+        render(createElement(ToastContainer))
+        try {
+            logic.actions.duplicateBroadcast()
+            await waitFor(() => expect(lookupStarted).toBe(true))
+            logic.unmount()
+            releaseLookup()
+            await expectLogic(teamLogic).toFinishAllListeners()
+            await act(async () => {})
+
+            expect(Array.from(document.querySelectorAll('.Toastify__toast'), (t) => t.textContent)).toEqual([])
+        } finally {
+            cleanup()
+            toast.dismiss()
+            logic.mount()
+        }
     })
 
     it('remembers a delivered test, for the address it went to, until the email changes', async () => {

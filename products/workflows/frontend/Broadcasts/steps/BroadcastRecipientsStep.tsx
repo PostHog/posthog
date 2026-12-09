@@ -16,6 +16,12 @@ import { ActorsQuery, DataTableNode, NodeKind, ProductKey } from '~/queries/sche
 import { AnyPersonScopeFilter, PropertyFilterType } from '~/types'
 
 import { AiEmailDraftStatus } from '../../MessageAudience/AiEmailDraftStatus'
+import {
+    TRANSACTIONAL_WITHOUT_CATEGORY,
+    chosenEmailCategory,
+    emailCategoryOptions,
+    emailCategoryValue,
+} from '../../OptOuts/messageCategoryOptions'
 import { optOutCategoriesLogic } from '../../OptOuts/optOutCategoriesLogic'
 import { WORKFLOW_OPERATOR_ALLOWLIST } from '../../Workflows/hogflows/filters/HogFlowFilters'
 import { RealtimeCohortAudienceNotice } from '../../Workflows/hogflows/steps/components/RealtimeCohortAudienceNotice'
@@ -121,6 +127,10 @@ function MessageCategoryPicker(): JSX.Element {
     const { setEmailSettings } = useActions(broadcastWizardLogic)
     const { categories, categoriesLoading } = useValues(optOutCategoriesLogic())
     const selected = categories.find((category) => category.id === emailSettings.messageCategoryId)
+    const value =
+        channel === 'push'
+            ? emailSettings.messageCategoryId
+            : emailCategoryValue(emailSettings.messageCategoryId, emailSettings.messageCategoryType)
 
     return (
         <div className="flex flex-col gap-1 mt-4">
@@ -134,29 +144,36 @@ function MessageCategoryPicker(): JSX.Element {
             </span>
             <LemonSelect
                 className="max-w-100"
-                value={emailSettings.messageCategoryId}
+                value={value}
                 loading={categoriesLoading}
-                onChange={(id) =>
-                    setEmailSettings({
-                        messageCategoryId: id,
-                        messageCategoryType: categories.find((category) => category.id === id)?.category_type ?? null,
-                    })
+                onChange={(id) => {
+                    const { categoryId, categoryType } = chosenEmailCategory(categories, id)
+                    setEmailSettings({ messageCategoryId: categoryId, messageCategoryType: categoryType })
+                }}
+                options={
+                    channel === 'push'
+                        ? [
+                              { value: null, label: 'No category' },
+                              ...categories.map((category) => ({
+                                  value: category.id,
+                                  label: category.name,
+                                  labelInMenu: `${category.name} (${category.category_type})`,
+                              })),
+                          ]
+                        : emailCategoryOptions(categories, value)
                 }
-                options={[
-                    { value: null, label: 'No category' },
-                    ...categories.map((category) => ({
-                        value: category.id,
-                        label: category.name,
-                        labelInMenu: `${category.name} (${category.category_type})`,
-                    })),
-                ]}
                 data-attr="broadcast-message-category"
             />
-            {selected?.category_type === 'transactional' && (
-                <span className="text-xs text-warning">
-                    Transactional emails go to everyone in the audience, including people who unsubscribed.
-                </span>
-            )}
+            {(selected?.category_type === 'transactional' || value === TRANSACTIONAL_WITHOUT_CATEGORY) &&
+                (channel === 'push' ? (
+                    <span className="text-xs text-warning">
+                        Transactional notifications go to everyone in the audience, including people who unsubscribed.
+                    </span>
+                ) : (
+                    <span className="text-xs text-danger">
+                        Broadcasts send marketing email. Choose a marketing category to save this broadcast.
+                    </span>
+                ))}
         </div>
     )
 }

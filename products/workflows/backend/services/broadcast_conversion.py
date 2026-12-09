@@ -16,6 +16,7 @@ from products.workflows.backend.services.broadcast_shape import has_broadcast_sh
 from products.workflows.backend.services.hog_flow_activity import log_workflow_activity
 from products.workflows.backend.services.hog_flow_reads import annotate_broadcast_shape
 from products.workflows.backend.services.hog_flow_writes import field_values
+from products.workflows.backend.services.transactional_steps import holds_transactional_email
 
 BROADCAST_CONVERSION_CANDIDATE_LIMIT: Final = 100
 
@@ -28,6 +29,9 @@ def is_convertible_to_broadcast(flow: HogFlow) -> bool:
     if flow.origin_product is not None or flow.status == HogFlow.State.ARCHIVED:
         return False
     if flow.exit_condition != HogFlow.ExitCondition.ONLY_AT_END or flow.draft is not None:
+        return False
+    # Broadcast email is marketing email, so a workflow that kept a transactional email stays a workflow.
+    if holds_transactional_email(flow.actions):
         return False
     return has_broadcast_shape(flow.actions, flow.edges, message_types=("function_email",))
 
@@ -82,6 +86,12 @@ def list_broadcast_conversion_candidates(*, team_id: int, subject: Subject | Non
                 function="jsonb_path_exists",
                 output_field=models.BooleanField(),
             ),
+            _transactional_email=models.Func(
+                models.F("actions"),
+                _json_path('$[*] ? (@.config.message_category_type == "transactional")'),
+                function="jsonb_path_exists",
+                output_field=models.BooleanField(),
+            ),
         )
         .filter(
             _has_batch_trigger=True,
@@ -91,6 +101,7 @@ def list_broadcast_conversion_candidates(*, team_id: int, subject: Subject | Non
             _trigger_count=1,
             _exit_count=1,
             _account_audience=False,
+            _transactional_email=False,
         )
         .only("id", "team_id", "name", "status", "edges", "created_by")
         .order_by("-updated_at", "id")

@@ -20,6 +20,7 @@ from structlog.testing import capture_logs
 from posthog.integrations import IntegrationManager
 from posthog.models.integration import Integration
 from posthog.models.team import Team
+from posthog.models.user import User
 from posthog.utils import absolute_uri
 
 from products.cdp.backend.api.test.test_hog_function_templates import MOCK_NODE_TEMPLATES
@@ -1452,6 +1453,14 @@ class TestSandboxTestOfASavedTemplate(APIBaseTest):
         step["config"]["inputs"]["email"]["value"]["to"] = {"email": self.user.email, "name": ""}
         return step
 
+    def _sandbox_step_to_a_teammate(self) -> dict[str, Any]:
+        teammate = User.objects.create_and_join(self.organization, "teammate@example.com", None)
+        teammate.is_email_verified = True
+        teammate.save(update_fields=["is_email_verified"])
+        step = _sandbox_step()
+        step["config"]["inputs"]["email"]["value"]["to"] = {"email": teammate.email, "name": ""}
+        return step
+
     def _category(self, category_type: str, deleted: bool = False, key: str | None = None) -> UUID:
         return create_message_category_for_test(
             team_id=self.team.id,
@@ -1492,7 +1501,11 @@ class TestSandboxTestOfASavedTemplate(APIBaseTest):
         assert turned_marketing.status_code == 200, turned_marketing.json()
 
     def _test(
-        self, template_id: str | None, step: dict[str, Any] | None = None, staged_in: HogFlow | None = None
+        self,
+        template_id: str | None,
+        step: dict[str, Any] | None = None,
+        staged_in: HogFlow | None = None,
+        extra: dict[str, Any] | None = None,
     ) -> tuple[Any, list[dict]]:
         step = step or self._sandbox_step_to_me()
         flow_id = str(staged_in.id) if staged_in else "new"
@@ -1511,16 +1524,21 @@ class TestSandboxTestOfASavedTemplate(APIBaseTest):
                     "current_action_id": step["id"],
                     "mock_async_functions": False,
                     **({"message_template_id": template_id} if template_id else {}),
+                    **(extra or {}),
                 },
                 format="json",
             )
             forwarded = [json.loads(call.request.body) for call in executor.calls if call.request.url == cdp_url]
         return response, forwarded
 
-    def _sent_category(self, forwarded: list[dict]) -> tuple[str | None, str | None]:
+    def _sent_category(self, forwarded: list[dict]) -> tuple[str | None, str | None, str | None]:
         [body] = forwarded
         [config] = [action["config"] for action in body["configuration"]["actions"] if action["id"] == SANDBOX_STEP_ID]
-        return config.get("message_category_id"), config.get("message_category_type")
+        return (
+            config.get("message_category_id"),
+            config.get("message_category_type"),
+            body.get("verified_transactional_step_id"),
+        )
 
     @parameterized.expand(
         [
@@ -1540,6 +1558,16 @@ class TestSandboxTestOfASavedTemplate(APIBaseTest):
                 "email",
                 True,
             ),
+            (
+                "transactional_template_to_another_recipient",
+                "transactional",
+                False,
+                True,
+                "transactional",
+                "email",
+                False,
+                False,
+            ),
         ]
     )
     def test_a_saved_template_test_sends_as_the_saved_template(
@@ -1551,6 +1579,7 @@ class TestSandboxTestOfASavedTemplate(APIBaseTest):
         expected_type: str | None,
         template_type: str = "email",
         workflow_deleted: bool = False,
+        to_me: bool = True,
     ) -> None:
         category_id = self._category(category_type, deleted=category_deleted) if category_type else None
         if transactional:
@@ -1561,7 +1590,7 @@ class TestSandboxTestOfASavedTemplate(APIBaseTest):
             deleted = self.client.delete(f"/api/projects/{self.team.id}/hog_flows/{workflow_id}")
             assert deleted.status_code == 204
             self._turn_marketing(category_id)
-        step = self._sandbox_step_to_me()
+        step = self._sandbox_step_to_me() if to_me else self._sandbox_step_to_a_teammate()
         step["config"].update(
             message_category_id=str(self._category("transactional", key="claimed")),
             message_category_type="transactional",
@@ -1570,17 +1599,28 @@ class TestSandboxTestOfASavedTemplate(APIBaseTest):
         response, forwarded = self._test(template_id, step)
 
         assert response.status_code == 200, response.json()
-        assert self._sent_category(forwarded) == (str(category_id) if category_id else None, expected_type)
+        assert self._sent_category(forwarded) == (
+            str(category_id) if category_id else None,
+            expected_type,
+            SANDBOX_STEP_ID if expected_type == "transactional" and to_me else None,
+        )
 
-    def test_a_test_without_a_saved_template_keeps_its_own_category(self) -> None:
-        claimed_category = str(self._category("marketing", key="claimed"))
-        step = self._sandbox_step_to_me()
-        step["config"].update(message_category_id=claimed_category, message_category_type="marketing")
+    @parameterized.expand([("to_me", True), ("to_a_teammate", False)])
+    def test_a_test_without_a_saved_template_keeps_its_category_and_verifies_only_a_test_to_me(
+        self, _name: str, to_me: bool
+    ) -> None:
+        claimed_category = str(self._category("transactional", key="claimed"))
+        step = self._sandbox_step_to_me() if to_me else self._sandbox_step_to_a_teammate()
+        step["config"].update(message_category_id=claimed_category, message_category_type="transactional")
 
-        response, forwarded = self._test(None, step)
+        response, forwarded = self._test(None, step, extra={"verified_transactional_step_id": SANDBOX_STEP_ID})
 
         assert response.status_code == 200, response.json()
-        assert self._sent_category(forwarded) == (claimed_category, "marketing")
+        assert self._sent_category(forwarded) == (
+            claimed_category,
+            "transactional",
+            SANDBOX_STEP_ID if to_me else None,
+        )
 
     def test_a_category_of_another_team_does_not_classify_the_test(self) -> None:
         other_team = Team.objects.create(organization=self.organization, name="Other")
@@ -1591,7 +1631,7 @@ class TestSandboxTestOfASavedTemplate(APIBaseTest):
         response, forwarded = self._test(self._template(message_category_id=category_id))
 
         assert response.status_code == 200, response.json()
-        assert self._sent_category(forwarded) == (None, None)
+        assert self._sent_category(forwarded) == (None, None, None)
 
     def _other_team_template(self) -> str:
         other_team = Team.objects.create(organization=self.organization, name="Other")

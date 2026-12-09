@@ -4,6 +4,16 @@ from products.cohorts.backend.models.cohort import Cohort
 from products.workflows.backend.facade.contracts import RealtimeAudienceCohort
 from products.workflows.backend.services import batch_audience_cohorts
 from products.workflows.backend.services.batch_audience_cohorts import find_behavioral_cohort_name
+from products.workflows.backend.services.transactional_steps import (
+    TRANSACTIONAL_ORIGINS,
+    canonical_category_id,
+    grandfathered_step_ids,
+    is_email_step,
+    keeps_category_without_type,
+    may_claim_transactional,
+    require_transactional_steps_allowed,
+    same_category_id,
+)
 from products.workflows.backend.services.wait_clock_conditions import find_clock_function, find_group_field
 from products.workflows.backend.utils.durations import (
     DURATION_PATTERN,
@@ -46,6 +56,7 @@ def realtime_audience_cohort(project_id: int, filters: object) -> RealtimeAudien
 
 __all__ = [
     "DURATION_PATTERN",
+    "TRANSACTIONAL_ORIGINS",
     "duration_cap_error",
     "duration_error",
     "duration_minutes",
@@ -54,8 +65,15 @@ __all__ = [
     "find_clock_function",
     "find_group_field",
     "find_realtime_behavioral_cohort",
+    "grandfathered_step_ids",
     "is_duration",
+    "is_email_step",
     "is_signed_duration",
+    "canonical_category_id",
+    "keeps_category_without_type",
+    "same_category_id",
+    "may_claim_transactional",
     "realtime_audience_cohort",
     "realtime_cohort_cant_finish_error",
+    "require_transactional_steps_allowed",
 ]
