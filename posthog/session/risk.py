@@ -242,8 +242,11 @@ def advance_baseline(session_key: str, baseline: Baseline, ctx: Context, *, now:
     """
     if ctx.latitude is None or ctx.longitude is None:
         return
+    # A baseline seeded at login without a geo fix takes the first one it sees, so the throttle applies
+    # only once a location is recorded.
     if (
-        baseline.baseline_at is not None
+        baseline.latitude is not None
+        and baseline.baseline_at is not None
         and (now - baseline.baseline_at).total_seconds() < settings.RISK_BASELINE_REFRESH_S
     ):
         return
@@ -253,6 +256,28 @@ def advance_baseline(session_key: str, baseline: Baseline, ctx: Context, *, now:
         country_code=ctx.country_code,
         ua_signature=ctx.ua_signature,
         baseline_at=now,
+    )
+
+
+def seed_baseline(request: HttpRequest) -> None:
+    """Record the request that authenticated as the session's baseline.
+
+    The login request is the one request known to come from the account owner. Without this, the first
+    request to arrive on a new session sets the baseline, whoever sends it. Replaces any earlier
+    baseline, so a re-login after an ended session starts from the real location. A request with no
+    geo fix and no user agent leaves the baseline empty, and the first low-risk request sets it.
+    """
+    session_key = request.session.session_key
+    if not session_key:
+        return
+    ctx = current_request_context(request)
+    has_signal = ctx.latitude is not None or ctx.ua_signature is not None
+    Session.objects.filter(session_key=session_key).update(
+        latitude=ctx.latitude,
+        longitude=ctx.longitude,
+        country_code=ctx.country_code,
+        ua_signature=ctx.ua_signature,
+        baseline_at=timezone.now() if has_signal else None,
     )
 
 

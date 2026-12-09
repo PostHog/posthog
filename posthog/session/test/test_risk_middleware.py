@@ -462,6 +462,23 @@ class TestEvaluateSessionRisk(BaseTest):
         assert row.baseline_at is not None
         self.assertAlmostEqual(row.baseline_at.timestamp(), recent.timestamp(), delta=1)  # not refreshed to now
 
+    @patch("posthog.session.risk.current_request_context", return_value=STABLE_CTX)
+    @patch("posthog.session.risk.risk_flags", return_value=RiskFlags(True, True, True))
+    def test_baseline_seeded_without_geo_takes_the_first_location(self, _flags, _ctx):
+        # A login with no geo fix seeds only the device. The refresh throttle must not hold the
+        # location empty, or a request from another country would raise no network signal meanwhile.
+        user = self._make_user()
+        key = self._login_session(user)
+        Session.objects.filter(session_key=key).update(
+            ua_signature="chrome|mac os x|pc", baseline_at=timezone.now() - timedelta(seconds=30)
+        )
+
+        self.assertEqual(evaluate_session_risk(self._request(user, key)), RiskTier.NONE)
+
+        row = Session.objects.get(session_key=key)
+        self.assertEqual(row.latitude, 40.7)
+        self.assertEqual(row.country_code, "US")
+
     @patch("posthog.session.risk.current_request_context", return_value=NO_GEO_CTX)
     @patch("posthog.session.risk.risk_flags", return_value=RiskFlags(True, True, True))
     def test_no_geo_request_does_not_corrupt_baseline(self, _flags, _ctx):

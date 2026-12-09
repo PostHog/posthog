@@ -17,6 +17,8 @@ from django.test import (
 from django.urls import reverse
 from django.utils import timezone
 
+from parameterized import parameterized
+
 from posthog.api.authentication import password_reset_token_generator
 from posthog.api.email_verification import email_verification_code_verifier
 from posthog.models import User
@@ -353,29 +355,59 @@ class TestPostLoginReauthBaseline(APIBaseTest):
         self.assertEqual(response.status_code, 200, response.content)
         self.assertIsNone(self.client.session.get("step_up_required"))
 
-    def test_post_login_resets_session_risk_baseline(self):
-        request = RequestFactory().get("/", HTTP_USER_AGENT="BrowserA/1.0", REMOTE_ADDR="1.2.3.4")
+    @parameterized.expand(
+        [
+            ("with_geo", {"latitude": 40.7, "longitude": -74.0, "country_code": "US"}, 40.7, "US"),
+            ("without_geo", {}, None, None),
+        ]
+    )
+    def test_post_login_seeds_session_risk_baseline_from_the_login_request(
+        self, _name, geo, expected_latitude, expected_country
+    ):
+        request = RequestFactory().get(
+            "/",
+            HTTP_USER_AGENT="Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:131.0) Gecko/20100101 Firefox/131.0",
+            REMOTE_ADDR="203.0.113.7",
+        )
         SessionMiddleware(lambda r: r).process_request(request)
         request.session[BACKEND_SESSION_KEY] = "django.contrib.auth.backends.ModelBackend"
         request.session.save()
         Session.objects.filter(session_key=request.session.session_key).update(
             latitude=12.34,
             longitude=56.78,
-            country_code="US",
+            country_code="JP",
             ua_signature="chrome|mac os x|pc",
-            baseline_at=timezone.now(),
+            baseline_at=timezone.now() - timedelta(days=1),
             last_activity=timezone.now(),
         )
+
+        with (
+            patch("posthog.session.risk.get_trusted_client_ip", return_value="203.0.113.7"),
+            patch("posthog.session.risk.get_geoip_location", return_value=geo),
+        ):
+            post_login(None, self.user, request)
+
+        row = Session.objects.get(session_key=request.session.session_key)
+        self.assertEqual(row.latitude, expected_latitude)
+        self.assertEqual(row.country_code, expected_country)
+        self.assertEqual(row.ua_signature, "firefox|mac os x|pc")
+        assert row.baseline_at is not None
+        self.assertGreater(row.baseline_at, timezone.now() - timedelta(minutes=1))
+        self.assertIsNotNone(row.last_activity)
+
+    def test_post_login_seeds_the_baseline_when_login_flushed_the_session(self):
+        request = RequestFactory().get(
+            "/", HTTP_USER_AGENT="Mozilla/5.0 (X11; Linux x86_64; rv:131.0) Gecko/20100101 Firefox/131.0"
+        )
+        SessionMiddleware(lambda r: r).process_request(request)
+        request.session[BACKEND_SESSION_KEY] = "django.contrib.auth.backends.ModelBackend"
+        self.assertIsNone(request.session.session_key)
 
         post_login(None, self.user, request)
 
         row = Session.objects.get(session_key=request.session.session_key)
-        self.assertIsNone(row.latitude)
-        self.assertIsNone(row.longitude)
-        self.assertIsNone(row.country_code)
-        self.assertIsNone(row.ua_signature)
-        self.assertIsNone(row.baseline_at)
-        self.assertIsNotNone(row.last_activity)  # display field is preserved; only the security baseline resets
+        self.assertEqual(row.ua_signature, "firefox|linux|pc")
+        self.assertIsNotNone(row.baseline_at)
 
 
 class TestUserAuthSessionImpersonation(APIBaseTest):

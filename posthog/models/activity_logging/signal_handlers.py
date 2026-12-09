@@ -62,7 +62,6 @@ from posthog.models.signals import model_activity_signal, mutable_receiver
 from posthog.models.user import User
 from posthog.models.workload_trust_policy import WorkloadTrustPolicy, WorkloadTrustPolicyRequest
 from posthog.session.activity import session_activity_credential
-from posthog.session.models import Session
 from posthog.utils import get_ip_address, get_short_user_agent
 
 logger = structlog.get_logger(__name__)
@@ -1027,14 +1026,15 @@ def post_login(sender, user, request: HttpRequest, **kwargs):
     request.session[settings.SESSION_LAST_REAUTH_AT_KEY] = time.time()
     request.session.pop(settings.SESSION_STEP_UP_REQUIRED_KEY, None)
 
-    # Defensive risk-baseline reset: login() rotates the session key, so the new row's risk columns
-    # are already NULL and this is normally a no-op. It guarantees a clean baseline after a high-tier
-    # logout→re-login so the next request re-establishes from the real location instead of oscillating.
-    # Only the security baseline is cleared (not last_activity, which is display-only).
-    if request.session.session_key:
-        Session.objects.filter(session_key=request.session.session_key).update(
-            latitude=None, longitude=None, country_code=None, ua_signature=None, baseline_at=None
-        )
+    # login() flushes the session when the user changes, which leaves it with no row to seed until the
+    # response saves it. Save now, so the baseline comes from this request and not from the next one.
+    if not request.session.session_key:
+        request.session.save()
+    # Deferred: posthog.session.risk imports posthog.geoip, which loads the MaxMind DB at import time
+    # and would land on the django.setup() path through this app's ready().
+    from posthog.session.risk import seed_baseline  # noqa: PLC0415 — keeps the heavy dep off the import path
+
+    seed_baseline(request)
 
     # Cache device info on signup to skip login notification for this device
     if user.last_login is None:
