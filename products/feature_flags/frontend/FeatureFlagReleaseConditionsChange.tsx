@@ -15,6 +15,8 @@ export interface FeatureFlagReleaseConditionsChangeProps {
     activityId: string
     before?: FeatureFlagFilters | null
     after: FeatureFlagFilters
+    /** The project the flag belongs to, when it may differ from the current project */
+    projectId?: number | null
 }
 
 function statusTag(set: ConditionSetChange): JSX.Element | null {
@@ -40,6 +42,7 @@ export function FeatureFlagReleaseConditionsChange({
     activityId,
     before,
     after,
+    projectId,
 }: FeatureFlagReleaseConditionsChangeProps): JSX.Element {
     // The logic resolves distinct ids and flag ids to names from the groups it is given, and this view
     // also renders the sets that the change removed, so it needs both sides.
@@ -51,6 +54,7 @@ export function FeatureFlagReleaseConditionsChange({
     // so each entry needs its own key or they would all share one state.
     const logic = featureFlagReleaseConditionsLogic({
         id: `${flagId}-activity-${activityId}`,
+        projectId,
         readOnly: true,
         filters: filtersForNameResolution,
     })

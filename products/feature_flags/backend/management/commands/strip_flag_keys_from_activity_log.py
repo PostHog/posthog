@@ -93,7 +93,7 @@ class Command(BaseCommand):
         **options: Any,
     ) -> None:
         walked: Iterable[int] = (
-            sorted(team_id for team_id in team_ids if team_id > start_after_team_id)
+            sorted({team_id for team_id in team_ids if team_id > start_after_team_id})
             if team_ids
             else _team_ids_with_flag_entries(start_after_team_id)
         )

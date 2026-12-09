@@ -67,4 +67,28 @@ describe('FeatureFlagReleaseConditionsChange', () => {
         expect(within(removedCard).getByText('user-7 (Ada Lovelace)')).toBeInTheDocument()
         expect(within(removedCard).getByText('beta-banner')).toBeInTheDocument()
     })
+
+    it('resolves flag names in the project it is given', async () => {
+        useMocks({
+            post: {
+                '/api/projects/:team/feature_flags/bulk_keys/': (req) => [
+                    200,
+                    { keys: req.params.team === '22' ? { '42': 'other-project-flag' } : {} },
+                ],
+            },
+        })
+        render(
+            <Provider>
+                <FeatureFlagReleaseConditionsChange
+                    flagId="1234"
+                    activityId="removal"
+                    before={before}
+                    after={after}
+                    projectId={22}
+                />
+            </Provider>
+        )
+
+        expect(await screen.findByText('other-project-flag')).toBeInTheDocument()
+    })
 })

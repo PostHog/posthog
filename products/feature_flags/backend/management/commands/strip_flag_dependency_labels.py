@@ -10,10 +10,10 @@ verify-and-fix task rewrites the entry as a field mismatch. They need no earlier
 the SDK definitions payload carries the key of every flag in the project.
 """
 
-import argparse
 from typing import Any
 
-from django.core.management.base import BaseCommand, CommandParser
+from django.core.management.base import BaseCommand, CommandError, CommandParser
+from django.db import router
 from django.db.models import TextField
 from django.db.models.functions import Cast
 
@@ -23,22 +23,17 @@ from products.feature_flags.backend.models.feature_flag import FeatureFlag
 WRITE_ATTEMPTS = 3
 
 
-def _positive_int(value: str) -> int:
-    parsed = int(value)
-    if parsed < 1:
-        raise argparse.ArgumentTypeError(f"{value!r} is not a positive integer")
-    return parsed
-
-
 class Command(BaseCommand):
     help = "Remove the label from each flag dependency stored in feature flag filters."
 
     def add_arguments(self, parser: CommandParser) -> None:
         parser.add_argument("--dry-run", action="store_true", help="Count the flags to change without writing.")
-        parser.add_argument("--batch-size", type=_positive_int, default=1000, help="Flags to read per query.")
+        parser.add_argument("--batch-size", type=int, default=1000, help="Flags to read per query.")
         parser.add_argument("--start-after-id", type=int, default=0, help="Resume after this flag id.")
 
     def handle(self, *args: Any, dry_run: bool, batch_size: int, start_after_id: int, **options: Any) -> None:
+        if batch_size < 1:
+            raise CommandError("--batch-size must be at least 1")
         flags = FeatureFlag.objects_including_soft_deleted
         # Only a flag whose filters hold a flag dependency can change. The database applies this filter.
         # The filters of other flags never reach Python.
@@ -61,7 +56,13 @@ class Command(BaseCommand):
                         changed += 1
                         break
                     # A writer that does not call FeatureFlag.save() keeps the label, so the row is read again.
-                    filters = flags.filter(id=flag_id).values_list("filters", flat=True).first()
+                    # A read replica can still hold the value that the update refused.
+                    filters = (
+                        flags.using(router.db_for_write(FeatureFlag))
+                        .filter(id=flag_id)
+                        .values_list("filters", flat=True)
+                        .first()
+                    )
                 else:
                     skipped += 1
             scanned += len(rows)

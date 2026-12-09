@@ -56,6 +56,7 @@ class TestWithoutFlagDependencyLabels:
     @parameterized.expand(
         [
             ("v1_payload", {"groups": [], "payloads": {"true": PAYLOAD_SHAPED_LIKE_DEPENDENCY}}),
+            ("unsupported_version", {"version": 3, "groups": [{"properties": [PAYLOAD_SHAPED_LIKE_DEPENDENCY]}]}),
             (
                 "v1_field_named_like_v2_rules",
                 {"groups": [], "rules": [{"targeting": {"properties": [PAYLOAD_SHAPED_LIKE_DEPENDENCY]}}]},

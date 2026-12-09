@@ -40,6 +40,8 @@ import {
     UserBlastRadiusType,
 } from '~/types'
 
+import { featureFlagsBulkKeysRetrieve } from 'products/feature_flags/frontend/generated/api'
+
 import type { SimpleOption } from '../../lib/components/TaxonomicFilter/types'
 import type { Noun } from '../../models/groupsModel'
 import type { GroupType } from '../../types'
@@ -141,6 +143,8 @@ function moveConditionSet<T>(groups: T[], index: number, newIndex: number): T[] 
 export interface FeatureFlagReleaseConditionsLogicProps {
     filters: FeatureFlagFilters
     id?: string
+    /** The project the flag dependencies belong to, when it may differ from the current project */
+    projectId?: number | null
     /**
      * When true, prevents blast radius API calls from being made.
      * Use this for readonly displays where live calculations aren't needed.
@@ -933,7 +937,10 @@ export const featureFlagReleaseConditionsLogic = kea<featureFlagReleaseCondition
                     return
                 }
 
-                const response = await api.featureFlags.bulkKeys(validIds)
+                const response = await featureFlagsBulkKeysRetrieve(
+                    String(props.projectId ?? values.currentProjectId),
+                    { ids: validIds }
+                )
                 const keys = response.keys
 
                 // Create a mapping with all returned keys

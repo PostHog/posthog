@@ -322,6 +322,7 @@ const featureFlagActionsMapping: Record<
                             activityId={logItem?.id ?? logItem?.created_at ?? ''}
                             before={filtersBefore}
                             after={filtersAfter}
+                            projectId={logItem?.team_id}
                         />
                     ),
                 }

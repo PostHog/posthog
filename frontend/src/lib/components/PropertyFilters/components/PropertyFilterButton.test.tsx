@@ -131,4 +131,24 @@ describe('PropertyFilterButton', () => {
         ])
         await waitFor(() => expect(contentTitle(container)).toEqual(`${expectedLabel} = evaluates to true`))
     })
+
+    it('labels a flag dependency with its reference when the reference only looks like a number', async () => {
+        useMocks({
+            get: { '/api/projects/:team_id/feature_flags/:id/': [200, { id: 100, key: 'unrelated-flag' }] },
+        })
+        const item = {
+            key: '1e2',
+            type: PropertyFilterType.Flag,
+            value: true,
+            operator: PropertyOperator.FlagEvaluatesTo,
+        }
+        const { container } = render(
+            <Provider>
+                <PropertyFilterButton item={item as AnyPropertyFilter} />
+            </Provider>
+        )
+
+        await expectLogic(flagSelectorLogic({ id: undefined })).toDispatchActions(['loadFlagKeySuccess'])
+        expect(contentTitle(container)).toEqual('1e2 = evaluates to true')
+    })
 })

@@ -86,6 +86,16 @@ class TestStripFlagKeysFromActivityLog(BaseTest):
         entry.refresh_from_db()
         assert entry.detail == {"name": "dependent", "trigger": _trigger({"flag_id": 431})}
 
+    def test_counts_the_entries_of_a_team_named_twice_once(self):
+        self._entry({"name": "dependent", "trigger": _trigger({"flag_id": 431, "flag_key": "upstream"})})
+        out = StringIO()
+
+        call_command(
+            "strip_flag_keys_from_activity_log", "--dry-run", "--team-ids", self.team.id, self.team.id, stdout=out
+        )
+
+        assert "scanned=1 changed=1" in out.getvalue()
+
     def test_dry_run_and_other_scopes_write_nothing(self):
         dependency_bump = {"name": "dependent", "trigger": _trigger({"flag_id": 431, "flag_key": "upstream"})}
         flag_entry = self._entry(dependency_bump)

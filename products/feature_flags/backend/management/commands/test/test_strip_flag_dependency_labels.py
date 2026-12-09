@@ -80,6 +80,7 @@ class TestStripFlagDependencyLabels(BaseTest):
         assert entry.detail is not None
         assert [change["field"] for change in entry.detail["changes"]] == ["name"]
 
-    def test_rejects_a_batch_size_that_reads_no_flags(self):
+    @parameterized.expand([("command_line", ["--batch-size=0"], {}), ("keyword", [], {"batch_size": 0})])
+    def test_rejects_a_batch_size_that_reads_no_flags(self, _name: str, args: list[str], options: dict[str, int]):
         with self.assertRaises(CommandError):
-            call_command("strip_flag_dependency_labels", "--batch-size=0", stdout=StringIO())
+            call_command("strip_flag_dependency_labels", *args, stdout=StringIO(), **options)

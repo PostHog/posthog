@@ -15,12 +15,16 @@ def without_flag_dependency_labels(filters: JsonValue) -> JsonValue:
     A flag dependency's label holds the depended-on flag's key, and a reader denied that flag must not
     see it. Only the rule targeting of a v2 document and the condition property lists of any other
     document can hold a flag dependency. Every other field is customer data, so a mapping there keeps
-    its ``label`` even when its ``type`` is ``"flag"``.
+    its ``label`` even when its ``type`` is ``"flag"``. A document of an unsupported version is returned
+    unchanged, because no field of it has a known meaning.
     """
     if not isinstance(filters, Mapping):
         return filters
+    config_format = detect_config_format(filters).kind
+    if config_format == "unsupported":
+        return filters
     result: dict[str, Any] = dict(filters)
-    if detect_config_format(filters).kind == "v2":
+    if config_format == "v2":
         rules = filters.get("rules")
         if isinstance(rules, list):
             result["rules"] = [
