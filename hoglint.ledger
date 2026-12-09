@@ -781,7 +781,6 @@ core-internals	products.cohorts.backend.models.cohort.Cohort	posthog.hogql.datab
 core-internals	products.cohorts.backend.models.cohort.Cohort	posthog.hogql.database.schema.test.test_flag_evaluations	import	1
 core-internals	products.cohorts.backend.models.cohort.Cohort	posthog.hogql.database.schema.test.test_persons	import	1
 core-internals	products.cohorts.backend.models.cohort.Cohort	posthog.hogql.database.schema.test.test_system_tables	import	1
-core-internals	products.cohorts.backend.models.cohort.Cohort	posthog.hogql.functions.cohort	import	1
 core-internals	products.cohorts.backend.models.cohort.Cohort	posthog.hogql.functions.test.test_cohort	import	1
 core-internals	products.cohorts.backend.models.cohort.Cohort	posthog.hogql.printer.test.test_printer	import	1
 core-internals	products.cohorts.backend.models.cohort.Cohort	posthog.hogql.property	import	1
@@ -4740,7 +4739,6 @@ model-crossings	products.cohorts.backend.models.cohort.Cohort	posthog.cohort_res
 model-crossings	products.cohorts.backend.models.cohort.Cohort	posthog.dags.backfill_internal_test_users_cohort	construct	1
 model-crossings	products.cohorts.backend.models.cohort.Cohort	posthog.dags.backfill_internal_test_users_cohort	other(Attribute:compute_condition_type)	1
 model-crossings	products.cohorts.backend.models.cohort.Cohort	posthog.dags.backfill_internal_test_users_cohort	write(bulk_create)	1
-model-crossings	products.cohorts.backend.models.cohort.Cohort	posthog.hogql.functions.cohort	instance-single	1
 model-crossings	products.cohorts.backend.models.cohort.Cohort	posthog.hogql.property	instance-single	1
 model-crossings	products.cohorts.backend.models.cohort.Cohort	posthog.hogql_queries.hogql_cohort_query	instance-single	2
 model-crossings	products.cohorts.backend.models.cohort.Cohort	posthog.management.commands.calculate_cohort	instance-single	1

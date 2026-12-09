@@ -8,15 +8,13 @@ those, so resolution is the only faithful definition of "what this query reads".
 
 from rest_framework import exceptions
 
-from posthog.hogql.cohort_access import readable_cohorts, reads_hidden_cohort
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import Database
 from posthog.hogql.errors import ExposedHogQLError, ResolutionError, TableAccessDeniedError
-from posthog.hogql.modifiers import create_default_modifiers_for_team
 from posthog.hogql.parser import parse_select
 from posthog.hogql.printer import prepare_ast_for_printing
 
-from posthog.models import Team, User
+from posthog.models import User
 
 
 def assert_user_can_read_sql(sql: str, team_id: int, user: User, database: Database | None = None) -> None:
@@ -30,16 +28,7 @@ def assert_user_can_read_sql(sql: str, team_id: int, user: User, database: Datab
     if not sql.strip():
         raise exceptions.ValidationError("Query is missing.")
 
-    team = Team.objects.get(pk=team_id)
-    # The team's modifiers decide whether a cohort reference inlines, as they do for a materialization run.
-    context = HogQLContext(
-        team_id=team_id,
-        team=team,
-        user=user,
-        enable_select_queries=True,
-        database=database,
-        modifiers=create_default_modifiers_for_team(team),
-    )
+    context = HogQLContext(team_id=team_id, user=user, enable_select_queries=True, database=database)
     try:
         # Resolution is where access is enforced, so this doesn't need to print.
         prepare_ast_for_printing(node=parse_select(sql), context=context, dialect="clickhouse")
@@ -49,18 +38,3 @@ def assert_user_can_read_sql(sql: str, team_id: int, user: User, database: Datab
         # A query that no longer resolves, such as one reading a renamed column, can't be safely
         # published either, but the user is not denied anything, so it is a bad request.
         raise exceptions.ValidationError(str(err))
-    assert_reads_no_hidden_cohort(context)
-
-
-def assert_reads_no_hidden_cohort(context: HogQLContext) -> None:
-    """Raise PermissionDenied when the compiled query reads the members of a cohort that the user can't read.
-
-    Cohort membership has no row filter outside a user's own compile, so a table built from the query would
-    store every member."""
-    if reads_hidden_cohort(context):
-        raise exceptions.PermissionDenied("This query reads the members of a cohort that you don't have access to.")
-
-
-def user_can_read_every_cohort(team: Team, user: User) -> bool:
-    """Whether no access rule hides a cohort of the team from the user. An org admin reads every cohort."""
-    return not readable_cohorts(HogQLContext(team_id=team.pk, team=team, user=user)).restricts

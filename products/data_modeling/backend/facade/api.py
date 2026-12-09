@@ -114,7 +114,6 @@ _LAZY = {
     "ViewCadenceSnapshot": "facade.contracts",
     "read_plan_refresh_floor": "logic.refresh_floor",
     "declared_targets_by_saved_query": "logic.node_frequency",
-    "every_node_declares_target": "logic.node_frequency",
     "node_states_by_saved_query": "logic.node_frequency",
     "get_declared_target": "logic.node_frequency",
     "plan_floor_clamp_from_properties": "logic.node_frequency",

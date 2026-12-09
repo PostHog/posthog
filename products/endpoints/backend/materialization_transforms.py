@@ -12,7 +12,7 @@ from posthog.hogql.functions.mapping import find_hogql_aggregation
 from posthog.hogql.modifiers import create_default_modifiers_for_team
 from posthog.hogql.parser import parse_select
 from posthog.hogql.placeholders import find_placeholders
-from posthog.hogql.printer import prepare_and_print_ast, prepare_ast_for_printing
+from posthog.hogql.printer import prepare_and_print_ast
 from posthog.hogql.timings import HogQLTimings
 from posthog.hogql.visitor import CloningVisitor, TraversingVisitor, clone_expr
 
@@ -22,7 +22,6 @@ from posthog.hogql_queries.query_runner import get_query_runner
 from posthog.hogql_queries.utils.breakdowns import BREAKDOWN_NULL_STRING_LABEL, BREAKDOWN_OTHER_STRING_LABEL
 from posthog.models import User
 from posthog.models.team import Team
-from posthog.rbac.query_access import assert_reads_no_hidden_cohort
 from posthog.schema_migrations.upgrade import upgrade
 
 ENDPOINT_BREAKDOWN_LIMIT = 10_000
@@ -95,26 +94,6 @@ def _print_materialized_hogql(
         ),
         pretty=True,
     )[0]
-
-
-def assert_insight_reads_no_hidden_cohort(query: dict[str, Any], team: Team, user: User) -> None:
-    """Raise PermissionDenied when the insight query reads the members of a cohort that `user` can't read. The check
-    compiles the insight's AST, because HogQL printed from it drops the marks on generated membership reads. It
-    compiles for ClickHouse, as the materialization run does, because only that compile expands saved expressions and
-    lazy joins."""
-    query_runner = get_query_runner(
-        query=upgrade(query), team=team, timings=HogQLTimings(), modifiers=HogQLQueryModifiers(), user=user
-    )
-    context = HogQLContext(
-        team_id=team.pk,
-        team=team,
-        user=user,
-        enable_select_queries=True,
-        limit_top_select=False,
-        modifiers=create_default_modifiers_for_team(team, query_runner.modifiers),
-    )
-    prepare_ast_for_printing(query_runner.to_query(), context=context, dialect="clickhouse")
-    assert_reads_no_hidden_cohort(context)
 
 
 def convert_insight_query_to_hogql(

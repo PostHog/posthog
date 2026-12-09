@@ -13,7 +13,7 @@ from typing import cast
 from django.db import DatabaseError, transaction
 
 import structlog
-from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
+from rest_framework.exceptions import APIException, ValidationError
 from rest_framework.request import Request
 
 from posthog.hogql import ast
@@ -34,8 +34,6 @@ from products.data_modeling.backend.facade.api import (
     SchedulingUnavailableError,
     UnsatisfiableFrequencyError,
     UnsupportedFrequencyTargetError,
-    assert_user_can_read_saved_query,
-    every_node_declares_target,
     is_materialization_fresh,
     latest_saved_query_materialization_job,
     link_endpoint_nodes,
@@ -50,11 +48,9 @@ from products.endpoints.backend.materialization_transforms import (
     MaterializationNotSupportedError,
     _extract_aggregate_name,
     analyze_variables_for_materialization,
-    assert_insight_reads_no_hidden_cohort,
     build_endpoint_hogql,
     convert_insight_query_to_hogql,
     get_reaggregation,
-    prepare_insight_query_for_endpoint,
     transform_query_for_materialization,
 )
 from products.endpoints.backend.metrics import ENDPOINT_MATERIALIZATION_EVENT_TOTAL
@@ -255,7 +251,7 @@ class EndpointMaterializationService:
                     saved_query_id=str(version.saved_query.id),
                     saved_query_name=version.saved_query.name,
                 )
-        except (ValidationError, PermissionDenied):
+        except ValidationError:
             ENDPOINT_MATERIALIZATION_EVENT_TOTAL.labels(action="enable", status="validation_error").inc()
             raise
         except (ExposedHogQLError, MaterializationNotSupportedError) as e:
@@ -302,33 +298,10 @@ class EndpointMaterializationService:
             saved_query = self._get_or_build_saved_query(version)
             # No live saved query row means materialization is being stood up fresh (first
             # enable, re-enable after disable, or a version bump). Only that case gets an
-            # immediate first run; a retained enable (e.g. an endpoint update that changes only
-            # the data freshness) must not restart the workflow.
+            # immediate first run; a retained enable (e.g. a metadata-only endpoint update
+            # re-reconciling materialization) must not restart the workflow.
             newly_materialized = saved_query._state.adding
-            # A reverted materialization keeps its saved query row, so the row alone doesn't say it still runs. A row
-            # that the version doesn't link runs no query of this version, so its state says nothing about the version.
-            was_materialized = (
-                not newly_materialized
-                and bool(saved_query.is_materialized)
-                and version.saved_query_id == saved_query.pk
-            )
-            frequency_target = timedelta(seconds=data_freshness_seconds)
-            buckets_before = version.bucket_overrides
             self._configure_saved_query(saved_query, version, bucket_overrides)
-            # An enable that keeps a running materialization's buckets and cadence writes no materialization config.
-            # An endpoint update that sends the buckets and cadence already in effect makes such an enable.
-            # A query change creates a new version, which reaches the check through `not was_materialized`.
-            # The printed query text is not compared, because insight HogQL embeds the resolved date range
-            # as absolute dates and so changes from one day to the next without any config change.
-            if (
-                not was_materialized
-                or (bucket_overrides or None) != (buckets_before or None)
-                # Scheduling writes the target to every node of the saved query, so one node that declares another
-                # cadence, or none, makes this a cadence change.
-                or not every_node_declares_target(self.team.pk, saved_query.pk, frequency_target)
-            ):
-                # Raising here unwinds the saved query written above.
-                self._assert_user_can_materialize(saved_query, version)
             version.enable_materialization(saved_query, bucket_overrides)
 
             # The DAG node must exist before scheduling: the v2 detection and the freshness-target
@@ -371,7 +344,7 @@ class EndpointMaterializationService:
             # query (deferred to on_commit, so it sees the version link above).
             try:
                 saved_query.schedule_materialization(
-                    frequency_target=frequency_target,
+                    frequency_target=timedelta(seconds=data_freshness_seconds),
                     trigger_immediate_run=newly_materialized,
                     triggered_by_id=self.user.pk,
                 )
@@ -389,16 +362,6 @@ class EndpointMaterializationService:
             saved_query.refresh_from_db(fields=["is_materialized"])
             if not saved_query.is_materialized:
                 raise APIException(f"Failed to schedule materialization for endpoint {endpoint.name}.")
-
-    def _assert_user_can_materialize(self, saved_query: DataWarehouseSavedQuery, version: EndpointVersion) -> None:
-        """Raise PermissionDenied unless the user can read everything the version's materialization reads. A
-        materialization run compiles with no user, so its table holds the rows that access rules hide from the user."""
-        if version.query.get("kind") == "HogQLQuery":
-            assert_user_can_read_saved_query(saved_query, self.user)
-        else:
-            assert_insight_reads_no_hidden_cohort(
-                prepare_insight_query_for_endpoint(version.query), self.team, self.user
-            )
 
     def _get_or_build_saved_query(self, version: EndpointVersion) -> DataWarehouseSavedQuery:
         """Find this version's saved query, or build a new (unsaved) one.

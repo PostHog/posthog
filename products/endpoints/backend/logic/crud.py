@@ -451,18 +451,6 @@ class EndpointCrudService:
         if not should_enable:
             return None
 
-        backing_view = target_version.saved_query
-        if (
-            not version_was_created
-            and not {"data_freshness_seconds", "bucket_overrides"} & raw_data.keys()
-            and backing_view is not None
-            and backing_view.is_materialized
-            and not backing_view.deleted
-        ):
-            # The request changes no setting of a materialization that already runs. Enabling it again would write
-            # the cadence to every node and schedule the DAG, which restarts a materialization that someone paused.
-            return None
-
         bucket_overrides = raw_data.get("bucket_overrides")
         if bucket_overrides is None and version_was_created:
             bucket_overrides = old_bucket_overrides
