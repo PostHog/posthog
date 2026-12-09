@@ -106,11 +106,11 @@ def mint_service_credential(
     on any CP-side failure — the CP's own error string is propagated verbatim
     so operators see the real reason (unknown org, DB down).
 
-    ``team_id`` is kept as a parameter purely for backwards compatibility
-    with callers that still have it in scope. It is NOT sent on the wire:
-    under the org-scoped per-credential-grant contract the control plane does
-    not key credentials by team. ``principal`` is audit metadata and does not
-    identify or reuse a grant.
+    ``team_id`` is NOT sent in the Duckgres JSON body: under the org-scoped
+    per-credential-grant contract the control plane does not key credentials
+    by team. When provided, it narrows the Hogtower S2S Bearer JWT's tenancy
+    scope to that team. ``principal`` is audit metadata and does not identify
+    or reuse a grant.
     """
     # Imported here to avoid an import cycle: presentation.views imports the
     # facade, the facade (via client.py → service-credential-aware conninfo)
@@ -128,6 +128,8 @@ def mint_service_credential(
     }
     if timeout_seconds is not None:
         request_kwargs["timeout"] = timeout_seconds
+    if team_id is not None:
+        request_kwargs["team_id"] = team_id
 
     response = _request(
         "POST",

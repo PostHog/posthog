@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import re
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import date
 from typing import Any
 from urllib.parse import quote
@@ -33,6 +33,8 @@ import structlog
 
 from posthog.dataclasses import frozen
 from posthog.security.outbound_proxy import internal_requests
+
+from products.managed_warehouse.backend.presentation.hogtower_jwt import Scope, mint_hogtower_jwt
 
 logger = structlog.get_logger(__name__)
 
@@ -74,19 +76,47 @@ class TranslatedResponse:
         return 200 <= self.status_code < 300
 
 
+def _positive_team_id(raw: object) -> int | None:
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        return raw if raw > 0 else None
+    if isinstance(raw, str) and raw.isdigit():
+        val = int(raw)
+        return val if val > 0 else None
+    return None
+
+
+def _positive_team_ids(raw: object) -> list[int] | None:
+    if not isinstance(raw, list) or not raw:
+        return None
+    out: list[int] = []
+    for item in raw:
+        tid = _positive_team_id(item)
+        if tid is None:
+            return None
+        out.append(tid)
+    return out
+
+
 def _send(
     method: str,
     path: str,
     *,
+    scope: Scope,
+    org_id: str = "",
+    team_ids: Sequence[int] | None = None,
     json_body: dict | None = None,
     params: dict | None = None,
     timeout: int | float,
 ) -> TranslatedResponse:
     """One raw call to ``{HOGTOWER_API_URL}/api/v2{path}``."""
     base_url = str(getattr(settings, "HOGTOWER_API_URL", "") or "").rstrip("/")
-    token = getattr(settings, "HOGTOWER_INTERNAL_SECRET", None)
     headers: dict[str, str] = {}
-    if token:
+    bearer = mint_hogtower_jwt(scope=scope, org_id=org_id or None, team_ids=team_ids)
+    if bearer is not None:
+        headers["Authorization"] = f"Bearer {bearer}"
+    elif token := getattr(settings, "HOGTOWER_INTERNAL_SECRET", None):
         headers[INTERNAL_SECRET_HEADER] = token
     resp = internal_requests.request(
         method, f"{base_url}/api/v2{path}", json=json_body, params=params, headers=headers, timeout=timeout
@@ -106,13 +136,40 @@ class _Call:
     json_body: dict | None
     params: dict | None
     timeout: int | float
+    team_ids: tuple[int, ...] | None = None
 
     @property
     def warehouse(self) -> str:
         return f"/warehouses/{quote(self.org_id, safe='')}"
 
-    def send(self, method: str, path: str, json_body: dict | None = None, params: dict | None = None):
-        return _send(method, path, json_body=json_body, params=params, timeout=self.timeout)
+    def send(
+        self,
+        method: str,
+        path: str,
+        json_body: dict | None = None,
+        params: dict | None = None,
+        *,
+        scope: Scope | None = None,
+        team_ids: Sequence[int] | None = None,
+    ) -> TranslatedResponse:
+        resolved_team_ids = team_ids if team_ids is not None else self.team_ids
+        if scope is None:
+            if resolved_team_ids:
+                scope = "team"
+            elif self.org_id:
+                scope = "org"
+            else:
+                scope = "global"
+        return _send(
+            method,
+            path,
+            scope=scope,
+            org_id=self.org_id if scope != "global" else "",
+            team_ids=resolved_team_ids if scope == "team" else None,
+            json_body=json_body,
+            params=params,
+            timeout=self.timeout,
+        )
 
 
 def _bad_request(message: str) -> TranslatedResponse:
@@ -139,7 +196,14 @@ def _provision(call: _Call) -> TranslatedResponse:
     # warehouse with the same cnpg-shard and s3bucket defaults the v1 body names.
     if body.get("trino") is not None:
         v2_body["trino"] = body["trino"]
-    resp = call.send("POST", "/warehouses", json_body=v2_body)
+    tid = _positive_team_id(body.get("team_id") or body.get("default_team_id"))
+    resp = call.send(
+        "POST",
+        "/warehouses",
+        json_body=v2_body,
+        scope="team" if tid else None,
+        team_ids=[tid] if tid else None,
+    )
     if not resp.ok or not isinstance(resp.body, dict):
         return resp
     root = _dict(resp.body.get("root"))
@@ -235,7 +299,12 @@ def _check_name(call: _Call) -> TranslatedResponse:
     if not name:
         return _bad_request("name query parameter is required")
     params = {"org_id": call.org_id} if call.org_id else None
-    resp = call.send("GET", f"/database-names/{quote(str(name), safe='')}", params=params)
+    resp = call.send(
+        "GET",
+        f"/database-names/{quote(str(name), safe='')}",
+        params=params,
+        scope=("team" if call.team_ids else "org") if call.org_id else "global",
+    )
     if resp.ok and isinstance(resp.body, dict) and not resp.body.get("reason"):
         # v1 omits an empty reason.
         resp.body.pop("reason", None)
@@ -267,7 +336,7 @@ def _list_teams(call: _Call) -> TranslatedResponse:
 
 def _list_all_teams(call: _Call) -> TranslatedResponse:
     """v1 GET /teams (every warehouse) -> v2 GET /teams."""
-    resp = call.send("GET", "/teams")
+    resp = call.send("GET", "/teams", scope="global")
     if not resp.ok or not isinstance(resp.body, dict) or not isinstance(resp.body.get("teams"), list):
         return resp
     teams = [
@@ -290,7 +359,16 @@ def _upsert_team(call: _Call) -> TranslatedResponse:
     team_id = body.get("team_id")
     if not team_id:
         return _bad_request("team_id is required (a positive PostHog team id)")
-    return _unwrap_team(call.send("PUT", f"{call.warehouse}/teams/{quote(str(team_id), safe='')}", json_body=body))
+    tid = _positive_team_id(team_id)
+    return _unwrap_team(
+        call.send(
+            "PUT",
+            f"{call.warehouse}/teams/{quote(str(team_id), safe='')}",
+            json_body=body,
+            scope="team" if tid else None,
+            team_ids=[tid] if tid else None,
+        )
+    )
 
 
 def _update_team(call: _Call, team_id: str) -> TranslatedResponse:
@@ -300,7 +378,10 @@ def _update_team(call: _Call, team_id: str) -> TranslatedResponse:
     schema_name is read first and sent alongside exactly the fields the caller passed.
     A team the warehouse does not have is a 404, as in v1 (never created by an update).
     """
-    listed = call.send("GET", f"{call.warehouse}/teams")
+    tid = _positive_team_id(team_id)
+    scope_override: Scope | None = "team" if tid else None
+    team_override: list[int] | None = [tid] if tid else None
+    listed = call.send("GET", f"{call.warehouse}/teams", scope=scope_override, team_ids=team_override)
     if not listed.ok or not isinstance(listed.body, dict):
         return listed
     existing = next(
@@ -314,12 +395,26 @@ def _update_team(call: _Call, team_id: str) -> TranslatedResponse:
     if existing is None:
         return TranslatedResponse(404, {"error": "team not found"})
     body = {"schema_name": existing.get("schema_name"), **(call.json_body or {})}
-    return _unwrap_team(call.send("PUT", f"{call.warehouse}/teams/{quote(team_id, safe='')}", json_body=body))
+    return _unwrap_team(
+        call.send(
+            "PUT",
+            f"{call.warehouse}/teams/{quote(team_id, safe='')}",
+            json_body=body,
+            scope=scope_override,
+            team_ids=team_override,
+        )
+    )
 
 
 def _delete_team(call: _Call, team_id: str) -> TranslatedResponse:
     """v1 DELETE /orgs/:id/teams/:team_id -> v2 DELETE /warehouses/:id/teams/:team_id."""
-    resp = call.send("DELETE", f"{call.warehouse}/teams/{quote(team_id, safe='')}")
+    tid = _positive_team_id(team_id)
+    resp = call.send(
+        "DELETE",
+        f"{call.warehouse}/teams/{quote(team_id, safe='')}",
+        scope="team" if tid else None,
+        team_ids=[tid] if tid else None,
+    )
     if resp.ok and isinstance(resp.body, dict):
         return TranslatedResponse(resp.status_code, {**resp.body, "org": call.org_id})
     return resp
@@ -439,7 +534,14 @@ def _list_hoglake_credentials(call: _Call) -> TranslatedResponse:
 
 def _create_hoglake_credential(call: _Call) -> TranslatedResponse:
     """POST /hoglake-credentials -> v2 POST /warehouses/:id/hoglake-credentials (secret once)."""
-    return call.send("POST", f"{call.warehouse}/hoglake-credentials", json_body=call.json_body)
+    team_ids = _positive_team_ids((call.json_body or {}).get("team_ids"))
+    return call.send(
+        "POST",
+        f"{call.warehouse}/hoglake-credentials",
+        json_body=call.json_body,
+        scope="team" if team_ids else None,
+        team_ids=team_ids,
+    )
 
 
 def _hoglake_credential(call: _Call, method: str, credential_id: str, rotate: bool) -> TranslatedResponse:
@@ -482,7 +584,7 @@ def _org_passthrough(suffix: str) -> Callable[[_Call], TranslatedResponse]:
 
 def _discovery_warehouses(call: _Call) -> TranslatedResponse:
     """v1 GET /warehouses (discovery) -> v2 GET /discovery/warehouses (same body)."""
-    return call.send("GET", "/discovery/warehouses")
+    return call.send("GET", "/discovery/warehouses", scope="global")
 
 
 # Org-scoped v1 paths ("/..." under /api/v1/orgs/:id) keyed by (method, path).
@@ -520,6 +622,8 @@ def request(
     json_body: dict | None = None,
     params: dict | None = None,
     timeout: int | float = 30,
+    team_id: int | None = None,
+    team_ids: Sequence[int] | None = None,
 ) -> TranslatedResponse:
     """Serve one duckgres-v1-vocabulary control-plane call from hogtower's v2 API.
 
@@ -527,7 +631,22 @@ def request(
     "/..." is org-scoped, anything else is a global path.
     """
     method = method.upper()
-    call = _Call(org_id=str(organization_id), json_body=json_body, params=params, timeout=timeout)
+    raw_teams: list[int] = []
+    if team_ids is not None:
+        for raw in team_ids:
+            if tid := _positive_team_id(raw):
+                raw_teams.append(tid)
+    if team_id is not None:
+        if tid := _positive_team_id(team_id):
+            raw_teams.append(tid)
+    call_team_ids = tuple(dict.fromkeys(raw_teams)) or None
+    call = _Call(
+        org_id=str(organization_id),
+        json_body=json_body,
+        params=params,
+        timeout=timeout,
+        team_ids=call_team_ids,
+    )
     handler: Callable[[_Call], TranslatedResponse] | None
     if path == "":
         handler = _delete_org if method == "DELETE" else None
@@ -565,12 +684,18 @@ def _member_path(organization_id: object, user_uuid: object) -> str:
 
 def list_warehouses(*, timeout: int | float = 30) -> TranslatedResponse:
     """v2 GET /warehouses: every warehouse hogtower manages, as ``{"warehouses": [...]}``."""
-    return _send("GET", "/warehouses", timeout=timeout)
+    return _send("GET", "/warehouses", scope="global", timeout=timeout)
 
 
 def list_members(organization_id: object, *, timeout: int | float = MEMBER_TEAMS_TIMEOUT_SECONDS) -> TranslatedResponse:
     """v2 GET /warehouses/:id/members: the members hogtower holds who are not removed."""
-    return _send("GET", f"/warehouses/{quote(str(organization_id), safe='')}/members", timeout=timeout)
+    return _send(
+        "GET",
+        f"/warehouses/{quote(str(organization_id), safe='')}/members",
+        scope="org",
+        org_id=str(organization_id),
+        timeout=timeout,
+    )
 
 
 def put_member_teams(
@@ -587,7 +712,14 @@ def put_member_teams(
     the highest ``version`` and answers 409 for an older one.
     """
     body = {"teams": {str(team_id): perm for team_id, perm in teams.items()}, "version": version}
-    return _send("PUT", f"{_member_path(organization_id, user_uuid)}/teams", json_body=body, timeout=timeout)
+    return _send(
+        "PUT",
+        f"{_member_path(organization_id, user_uuid)}/teams",
+        scope="org",
+        org_id=str(organization_id),
+        json_body=body,
+        timeout=timeout,
+    )
 
 
 def remove_member(
@@ -601,7 +733,14 @@ def remove_member(
 
     hogtower revokes every team credential the member owns in the same transaction.
     """
-    return _send("DELETE", _member_path(organization_id, user_uuid), json_body={"version": version}, timeout=timeout)
+    return _send(
+        "DELETE",
+        _member_path(organization_id, user_uuid),
+        scope="org",
+        org_id=str(organization_id),
+        json_body={"version": version},
+        timeout=timeout,
+    )
 
 
 # --- console routes -----------------------------------------------------------------------
@@ -626,12 +765,26 @@ def get_usage(
 ) -> TranslatedResponse:
     """v2 GET /warehouses/:id/usage: compute and storage usage, ``date_to`` exclusive."""
     params = {"from": date_from.isoformat(), "to": date_to.isoformat(), "group_by": group_by}
-    return _send("GET", f"{_warehouse_path(organization_id)}/usage", params=params, timeout=timeout)
+    return _send(
+        "GET",
+        f"{_warehouse_path(organization_id)}/usage",
+        scope="org",
+        org_id=str(organization_id),
+        params=params,
+        timeout=timeout,
+    )
 
 
 def list_query_history(organization_id: object, *, params: dict) -> TranslatedResponse:
     """v2 GET /warehouses/:id/queries: finished Trino queries, newest first."""
-    return _send("GET", f"{_warehouse_path(organization_id)}/queries", params=params, timeout=CONSOLE_TIMEOUT_SECONDS)
+    return _send(
+        "GET",
+        f"{_warehouse_path(organization_id)}/queries",
+        scope="org",
+        org_id=str(organization_id),
+        params=params,
+        timeout=CONSOLE_TIMEOUT_SECONDS,
+    )
 
 
 def cancel_query(organization_id: object, query_id: str, *, principal: str | None = None) -> TranslatedResponse:
@@ -642,6 +795,8 @@ def cancel_query(organization_id: object, query_id: str, *, principal: str | Non
     return _send(
         "DELETE",
         f"{_warehouse_path(organization_id)}/trino/queries/{quote(query_id, safe='')}",
+        scope="org",
+        org_id=str(organization_id),
         params={"principal": principal} if principal else None,
         timeout=CONSOLE_TIMEOUT_SECONDS,
     )
@@ -649,17 +804,35 @@ def cancel_query(organization_id: object, query_id: str, *, principal: str | Non
 
 def list_storage_tables(organization_id: object) -> TranslatedResponse:
     """v2 GET /warehouses/:id/storage/tables: per-table storage from the catalog."""
-    return _send("GET", f"{_warehouse_path(organization_id)}/storage/tables", timeout=CONSOLE_STORAGE_TIMEOUT_SECONDS)
+    return _send(
+        "GET",
+        f"{_warehouse_path(organization_id)}/storage/tables",
+        scope="org",
+        org_id=str(organization_id),
+        timeout=CONSOLE_STORAGE_TIMEOUT_SECONDS,
+    )
 
 
 def get_maintenance(organization_id: object, *, timeout: int | float = CONSOLE_TIMEOUT_SECONDS) -> TranslatedResponse:
     """v2 GET /warehouses/:id/maintenance: read-only maintenance status."""
-    return _send("GET", f"{_warehouse_path(organization_id)}/maintenance", timeout=timeout)
+    return _send(
+        "GET",
+        f"{_warehouse_path(organization_id)}/maintenance",
+        scope="org",
+        org_id=str(organization_id),
+        timeout=timeout,
+    )
 
 
 def list_users(organization_id: object) -> TranslatedResponse:
     """v2 GET /warehouses/:id/users: the warehouse's Trino logins, never their passwords."""
-    return _send("GET", f"{_warehouse_path(organization_id)}/users", timeout=CONSOLE_TIMEOUT_SECONDS)
+    return _send(
+        "GET",
+        f"{_warehouse_path(organization_id)}/users",
+        scope="org",
+        org_id=str(organization_id),
+        timeout=CONSOLE_TIMEOUT_SECONDS,
+    )
 
 
 def create_user(organization_id: object, username: str) -> TranslatedResponse:
@@ -670,6 +843,8 @@ def create_user(organization_id: object, username: str) -> TranslatedResponse:
     return _send(
         "POST",
         f"{_warehouse_path(organization_id)}/users",
+        scope="org",
+        org_id=str(organization_id),
         json_body={"username": username},
         timeout=CONSOLE_TIMEOUT_SECONDS,
     )
@@ -680,8 +855,16 @@ def put_project_login(organization_id: object, team_id: int, mode: str) -> Trans
 
     ``mode`` is ``reader`` or ``user``. The generated password is in the response only.
     """
-    path = f"{_warehouse_path(organization_id)}/teams/{int(team_id)}/logins/{quote(mode, safe='')}"
-    return _send("PUT", path, timeout=CONSOLE_TIMEOUT_SECONDS)
+    tid = int(team_id)
+    path = f"{_warehouse_path(organization_id)}/teams/{tid}/logins/{quote(mode, safe='')}"
+    return _send(
+        "PUT",
+        path,
+        scope="team",
+        org_id=str(organization_id),
+        team_ids=[tid],
+        timeout=CONSOLE_TIMEOUT_SECONDS,
+    )
 
 
 def patch_user(
@@ -696,6 +879,8 @@ def patch_user(
     return _send(
         "PATCH",
         f"{_warehouse_path(organization_id)}/users/{quote(username, safe='')}",
+        scope="org",
+        org_id=str(organization_id),
         json_body=body,
         timeout=CONSOLE_TIMEOUT_SECONDS,
     )
@@ -706,5 +891,7 @@ def delete_user(organization_id: object, username: str) -> TranslatedResponse:
     return _send(
         "DELETE",
         f"{_warehouse_path(organization_id)}/users/{quote(username, safe='')}",
+        scope="org",
+        org_id=str(organization_id),
         timeout=CONSOLE_TIMEOUT_SECONDS,
     )

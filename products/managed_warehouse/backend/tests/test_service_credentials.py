@@ -62,8 +62,28 @@ class TestMintServiceCredential:
             host="org-1.dw.us.postwh.com", port=443, database="ducklake", sslmode="require"
         )
 
-        # Org-scoped route, org-scoped body: team_id is absorbed by the
-        # signature for backwards compat but must NOT cross the wire.
+        # Org-scoped route, org-scoped body: team_id scopes the S2S JWT when
+        # present, but must NOT appear in json_body or the URL path.
+        mock_request.assert_called_once_with(
+            "POST",
+            "org-1",
+            "/service-credentials",
+            json_body={
+                "principal": "dagster:events-backfill",
+                "ttl_seconds": 900,
+            },
+            require_enabled=False,
+            team_id=7,
+        )
+        assert "team_id" not in mock_request.call_args.kwargs["json_body"]
+        assert "team_id" not in mock_request.call_args.args[2]
+
+    def test_omits_team_id_kwarg_when_none(self):
+        with mock.patch("products.managed_warehouse.backend.presentation.views._request") as mock_request:
+            mock_request.return_value = _ok_response(_mint_payload())
+
+            mint_service_credential("org-1", None, principal="dagster:events-backfill", ttl_seconds=900)
+
         mock_request.assert_called_once_with(
             "POST",
             "org-1",
@@ -74,8 +94,7 @@ class TestMintServiceCredential:
             },
             require_enabled=False,
         )
-        assert "team_id" not in mock_request.call_args.kwargs["json_body"]
-        assert "team_id" not in mock_request.call_args.args[2]
+        assert "team_id" not in mock_request.call_args.kwargs
 
     def test_ttl_is_clamped_to_cp_policy(self):
         with mock.patch("products.managed_warehouse.backend.presentation.views._request") as mock_request:

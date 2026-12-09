@@ -207,6 +207,8 @@ def _request(
     params: dict | None = None,
     timeout: int = 30,
     require_enabled: bool = True,
+    *,
+    team_id: int | None = None,
 ) -> Response:
     """Proxy a request to the managed-warehouse control plane, gated on the org's feature flag.
 
@@ -232,7 +234,20 @@ def _request(
     if hogtower.is_configured():
         # hogtower serves the same calls from its /api/v2 routes, translated back to the
         # duckgres v1 bodies below.
-        send = partial(hogtower.request, method, org_id, path, json_body=json_body, params=params, timeout=timeout)
+        send = (
+            partial(
+                hogtower.request,
+                method,
+                org_id,
+                path,
+                json_body=json_body,
+                params=params,
+                timeout=timeout,
+                team_id=team_id,
+            )
+            if team_id is not None
+            else partial(hogtower.request, method, org_id, path, json_body=json_body, params=params, timeout=timeout)
+        )
     else:
         base_url = getattr(settings, "DUCKGRES_API_URL", None)
         token = getattr(settings, "DUCKGRES_INTERNAL_SECRET", None)
