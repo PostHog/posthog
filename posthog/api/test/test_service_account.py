@@ -310,7 +310,6 @@ class TestServiceAccountAPI(APIBaseTest):
     )
     def test_api_keys_exclude_keys_not_confined_to_url_organization(self, action: str, scope: str) -> None:
         other_org = Organization.objects.create(name="Other")
-        self.account.join(organization=other_org)
         organization_ids = {
             "other_org": [str(other_org.id)],
             "multiple_orgs": [str(self.organization.id), str(other_org.id)],
@@ -405,8 +404,7 @@ class TestServiceAccountAPI(APIBaseTest):
     @parameterized.expand(["other_organization", "private_project", "missing_project"])
     def test_create_api_key_rejects_projects_the_account_cannot_access(self, target: str) -> None:
         if target == "other_organization":
-            other, _, team = Organization.objects.bootstrap(self.user, name="Other organization")
-            self.account.join(organization=other)
+            _, _, team = Organization.objects.bootstrap(self.user, name="Other organization")
             team_id = team.id
         elif target == "private_project":
             self.organization.available_product_features = [
