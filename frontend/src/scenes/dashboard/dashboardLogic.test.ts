@@ -4745,6 +4745,44 @@ describe('dashboardLogic', () => {
         })
 
         describe('insight refresh', () => {
+            it.each(['dashboard', 'tile'] as const)(
+                'stops a pending %s refresh when the dashboard unmounts',
+                async (target) => {
+                    await expectLogic(logic).toFinishAllListeners()
+                    const tile = logic.values.insightTiles[0]
+                    let finishRefresh!: (insight: InsightModel) => void
+                    const pendingRefresh = new Promise<InsightModel>((resolve) => {
+                        finishRefresh = resolve
+                    })
+                    const refresh = jest.spyOn(dashboardUtils, 'getInsightWithRetry').mockReturnValue(pendingRefresh)
+                    const capture = jest.spyOn(posthog, 'capture').mockClear()
+                    try {
+                        await expectLogic(logic, () => {
+                            if (target === 'dashboard') {
+                                logic.actions.triggerDashboardRefresh()
+                            } else {
+                                logic.actions.refreshDashboardItem({ tile })
+                            }
+                        }).toDispatchActions(['setRefreshStatus'])
+                        await waitFor(() => expect(refresh).toHaveBeenCalled())
+                        logic.unmount()
+
+                        await expectLogic(logic, () => finishRefresh(tile.insight!)).toFinishAllListeners()
+                        expect(
+                            capture.mock.calls.filter(
+                                ([event]) =>
+                                    event ===
+                                    (target === 'dashboard' ? 'dashboard refreshed' : 'dashboard insight refreshed')
+                            )
+                        ).toEqual([])
+                    } finally {
+                        finishRefresh(tile.insight!)
+                        refresh.mockRestore()
+                        capture.mockRestore()
+                    }
+                }
+            )
+
             it('allows another manual dashboard refresh after five minutes', async () => {
                 await expectLogic(logic).toFinishAllListeners()
                 for (const tile of logic.values.dashboard!.tiles) {
