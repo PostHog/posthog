@@ -8146,6 +8146,56 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
         )
         assert ambiguous_patch.status_code == 400, ambiguous_patch.json()
 
+        # Switching a legacy storage-alias selection `["id", "email"]` (meaning source `Email`) to exact
+        # source column `["id", "email"]` (meaning source `email`, stored at `_email`) submits the same
+        # raw list but MUST still prune `email` (source `Email`) and stamp invalidation.
+        same_raw_switch_table = DataWarehouseTable.objects.create(
+            name="stripe_contacts_aliases_switch",
+            format="DeltaS3Wrapper",
+            team=self.team,
+            url_pattern="https://bucket.s3/contacts_aliases_switch/*",
+            queryable_folder="contacts_aliases_switch__query_1",
+            row_count=5,
+            external_data_source=source,
+            columns={
+                "id": {"clickhouse": "String"},
+                "email": {"clickhouse": "Nullable(String)"},
+                "_email": {"clickhouse": "Nullable(String)"},
+            },
+        )
+        same_raw_switch_schema = ExternalDataSchema.objects.create(
+            name="contacts_aliases_switch",
+            team=self.team,
+            source=source,
+            table=same_raw_switch_table,
+            should_sync=False,
+            enabled_columns=["id", "email"],
+            sync_type=ExternalDataSchema.SyncType.FULL_REFRESH,
+            sync_type_config={
+                "column_source_names": {"id": "id", "email": "Email", "_email": "email"},
+                "schema_metadata": {
+                    "columns": [
+                        {"name": "id", "data_type": "string", "is_nullable": False},
+                        {"name": "email", "data_type": "string", "is_nullable": True},
+                        {"name": "_email", "data_type": "string", "is_nullable": True},
+                    ]
+                },
+            },
+        )
+        switch_response = self.client.patch(
+            f"/api/projects/{self.team.id}/external_data_schemas/{same_raw_switch_schema.id}/",
+            {"enabled_columns": ["id", "email"]},
+            format="json",
+        )
+        assert switch_response.status_code == 200, switch_response.json()
+        same_raw_switch_schema.refresh_from_db()
+        assert same_raw_switch_schema.sync_type_config.get("enabled_columns_are_source_names") is True
+        assert same_raw_switch_schema.sync_type_config.get("materialization_invalidated_at") is not None
+        same_raw_switch_table.refresh_from_db()
+        assert set(same_raw_switch_table.columns or {}) == {"id", "_email"}
+        assert "_email" in same_raw_switch_table.hogql_definition().fields
+        assert "email" not in same_raw_switch_table.hogql_definition().fields
+
         # Submitting exact source identifier `["id", "Email"]` succeeds, marks source-identifier space,
         # and keeps `_email` hidden in HogQL.
         patch_response = self.client.patch(

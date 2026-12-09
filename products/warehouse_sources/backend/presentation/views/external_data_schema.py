@@ -2107,7 +2107,11 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                 raise ValidationError(
                     {"masked_columns": "Masked columns changed while saving. Reload the page and try again."}
                 )
-            if "enabled_columns" in validated_data and locked.enabled_columns != instance.enabled_columns:
+            if "enabled_columns" in validated_data and (
+                locked.enabled_columns != instance.enabled_columns
+                or (locked.sync_type_config or {}).get("enabled_columns_are_source_names")
+                != original_sync_type_config.get("enabled_columns_are_source_names")
+            ):
                 raise ValidationError(
                     {"enabled_columns": "Selected columns changed while saving. Reload the page and try again."}
                 )
@@ -2200,8 +2204,13 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                 raise ValidationError({"copy_access_rules_to_history": str(e)})
         drop_history = validated_data.pop("drop_history_table", False)
 
+        # Resolve any legacy alias-based saved selection before comparing against the incoming exact
+        # source names, so switching e.g. legacy storage alias `email` (source `Email`) to exact
+        # source column `email` still triggers projection pruning and invalidation.
+        previous_enabled_columns = _resolved_saved_enabled_columns(instance)
         enabled_columns_changed = "enabled_columns" in validated_data and (
-            validated_data["enabled_columns"] != instance.enabled_columns
+            validated_data["enabled_columns"] != previous_enabled_columns
+            or validated_data["enabled_columns"] != instance.enabled_columns
         )
 
         if "enabled_columns" in validated_data:
@@ -2237,12 +2246,14 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                 if resolved_input.columns != enabled_columns:
                     enabled_columns = resolved_input.columns
                     validated_data["enabled_columns"] = enabled_columns
-                    enabled_columns_changed = enabled_columns != instance.enabled_columns
+                    enabled_columns_changed = (
+                        enabled_columns != previous_enabled_columns or enabled_columns != instance.enabled_columns
+                    )
                 if known:
                     # Discovery keeps a stored column that left the source when dropping it would empty the
                     # selection, and the column picker sends it back unseen. Drop it here, but never save an
                     # empty selection, which would read every column.
-                    stored = set(_resolved_saved_enabled_columns(instance) or []) | set(instance.enabled_columns or [])
+                    stored = set(previous_enabled_columns or []) | set(instance.enabled_columns or [])
                     stale = [c for c in enabled_columns if c not in known and c in stored]
                     if stale:
                         enabled_columns = [c for c in enabled_columns if c not in stale]
@@ -2252,7 +2263,9 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                                 "Select at least one column to sync."
                             )
                         validated_data["enabled_columns"] = enabled_columns
-                        enabled_columns_changed = enabled_columns != instance.enabled_columns
+                        enabled_columns_changed = (
+                            enabled_columns != previous_enabled_columns or enabled_columns != instance.enabled_columns
+                        )
                     unknown = [c for c in enabled_columns if c not in known]
                     if unknown:
                         raise ValidationError(
@@ -2594,10 +2607,10 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             _refuse_reserved_columns(
                 instance,
                 previous_mode=previous_cdc_table_mode,
-                previous_enabled_columns=instance.enabled_columns,
+                previous_enabled_columns=previous_enabled_columns,
                 previous_primary_keys=original_sync_type_config.get("primary_key_columns"),
                 new_mode=resulting_config.get("cdc_table_mode"),
-                new_enabled_columns=validated_data.get("enabled_columns", instance.enabled_columns),
+                new_enabled_columns=validated_data.get("enabled_columns", previous_enabled_columns),
                 new_primary_keys=resulting_config.get("primary_key_columns"),
                 resulting_config=resulting_config,
                 kept_history=history_mode_before is not None,
