@@ -14,6 +14,7 @@ interface ChatEmptyStateProps {
     reportCount: number
     suggestedPrompts?: string[]
     description?: string
+    showPrompts?: boolean
     onPrompt: (prompt: string) => void
 }
 
@@ -37,6 +38,7 @@ export function ChatEmptyState({
     reportCount,
     suggestedPrompts,
     description,
+    showPrompts = true,
     onPrompt,
 }: ChatEmptyStateProps): ReactElement {
     const colors = useColors()
@@ -62,20 +64,22 @@ export function ChatEmptyState({
             <PostHogLogomark height={28} />
             <Text style={styles.title}>{copy.title}</Text>
             <Text style={[styles.sub, prettyWrap]}>{description ?? copy.sub}</Text>
-            <View style={styles.chips}>
-                {prompts.map((prompt, index) => (
-                    <Pressable44
-                        key={prompt}
-                        onPress={() => pick(prompt, index)}
-                        pressedBackground={colors.background}
-                        style={styles.chip}
-                    >
-                        <Text style={styles.chipText} numberOfLines={2}>
-                            {prompt}
-                        </Text>
-                    </Pressable44>
-                ))}
-            </View>
+            {showPrompts ? (
+                <View style={styles.chips}>
+                    {prompts.map((prompt, index) => (
+                        <Pressable44
+                            key={prompt}
+                            onPress={() => pick(prompt, index)}
+                            pressedBackground={colors.background}
+                            style={styles.chip}
+                        >
+                            <Text style={styles.chipText} numberOfLines={2}>
+                                {prompt}
+                            </Text>
+                        </Pressable44>
+                    ))}
+                </View>
+            ) : null}
         </View>
     )
 }

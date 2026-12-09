@@ -5,17 +5,19 @@ import { track } from '@/lib/analytics'
 import { AiConsentSheet } from './AiConsentSheet'
 import { AiOrgNotice } from './AiOrgNotice'
 import { PRIVACY_POLICY_URL } from './aiAccess'
-import { useChatAccess } from './useChatAccess'
+import { type ChatAccessState, chatBlocked } from './useChatAccess'
 
 interface ChatAccessGateProps {
+    /** From `useChatAccess`, which the screen calls so the rest of the chat can follow the same check. */
+    chatAccess: ChatAccessState
     /** "Not now" on the consent sheet. The chat closes, because it cannot send without consent. */
     onDecline: () => void
     /** The composer and anything else that sends to the agent. */
     children: ReactNode
 }
 
-export function ChatAccessGate({ onDecline, children }: ChatAccessGateProps): ReactElement {
-    const { access, rechecking, accept, checkAgain } = useChatAccess()
+export function ChatAccessGate({ chatAccess, onDecline, children }: ChatAccessGateProps): ReactElement {
+    const { access, rechecking, accept, checkAgain } = chatAccess
     const [declined, setDeclined] = useState(false)
     const kind = access.kind
 
@@ -40,7 +42,7 @@ export function ChatAccessGate({ onDecline, children }: ChatAccessGateProps): Re
         onDecline()
     }
 
-    if (access.kind === 'org_blocked' || access.kind === 'org_unknown') {
+    if (chatBlocked(access)) {
         const settingsUrl = access.kind === 'org_blocked' ? access.settingsUrl : null
         return (
             <AiOrgNotice

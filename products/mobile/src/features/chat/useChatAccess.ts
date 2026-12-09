@@ -10,6 +10,11 @@ import { aiConsentKey, useAiConsentHydrated, useAiConsentStore } from './aiConse
 
 export type ChatAccess = AiAccess | { kind: 'checking' }
 
+/** The organization has not allowed AI, or the app could not check, so the chat shows a notice instead of a composer. */
+export function chatBlocked(access: ChatAccess): boolean {
+    return access.kind === 'org_blocked' || access.kind === 'org_unknown'
+}
+
 export interface ChatAccessState {
     access: ChatAccess
     rechecking: boolean

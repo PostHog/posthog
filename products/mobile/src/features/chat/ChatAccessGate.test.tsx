@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen } from '@testing-library/react-native'
-import { type ReactElement, useState } from 'react'
+import { type ReactElement, type ReactNode, useState } from 'react'
 import { ActivityIndicator, AppState, Linking, TextInput } from 'react-native'
 
 import { fetchOrganization } from '@/api/users'
@@ -9,6 +9,7 @@ import { OverlayHost } from '@/ui/OverlayPortal'
 
 import { aiConsentKey, useAiConsentStore } from './aiConsentStore'
 import { ChatAccessGate } from './ChatAccessGate'
+import { useChatAccess } from './useChatAccess'
 
 jest.mock('@/api/users', () => ({ fetchOrganization: jest.fn() }))
 
@@ -49,11 +50,19 @@ function DraftComposer(): ReactElement {
     return <TextInput testID="composer" value={text} onChangeText={setText} />
 }
 
+function Gate({ onDecline, children }: { onDecline: () => void; children: ReactNode }): ReactElement {
+    return (
+        <ChatAccessGate chatAccess={useChatAccess()} onDecline={onDecline}>
+            {children}
+        </ChatAccessGate>
+    )
+}
+
 async function renderGate(onDecline: () => void = jest.fn()): Promise<void> {
     render(
-        <ChatAccessGate onDecline={onDecline}>
+        <Gate onDecline={onDecline}>
             <DraftComposer />
-        </ChatAccessGate>,
+        </Gate>,
         { wrapper: OverlayHost }
     )
     // Lets the persisted demo and consent stores finish loading.
