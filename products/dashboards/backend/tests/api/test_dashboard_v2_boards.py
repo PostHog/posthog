@@ -353,7 +353,7 @@ class TestDashboardV2Boards(APIBaseTest):
     def test_access_settings_name_no_board_outside_the_preview(self) -> None:
         board = self._create(_board("Roadmap")).json()
         self.client.force_login(self._member())
-        search = f"/api/projects/{self.team.pk}/access_control_object_search?resource=dashboard_v2_board&search=road"
+        search = "/api/projects/@current/access_control_object_search?resource=dashboard_v2_board&search=road"
 
         assert [row["id"] for row in self.client.get(search).json()["results"]] == [board["id"]]
         self.flag_on = False
