@@ -448,14 +448,16 @@ class WorkloadTrustPolicySerializer(WorkloadConditionsSerializerMixin, serialize
             clash = clash.exclude(pk=self.instance.pk)
         if clash.exists():
             raise serializers.ValidationError(DUPLICATE_POLICY_MESSAGE)
-        # Last, because it fetches from the issuer. Any edit to what the policy trusts or grants fetches too, and
-        # so does enabling it, so a key the issuer removed stops verifying once the save succeeds.
+        # Last, because it fetches from the issuer. An edit to what the policy trusts fetches too, and so do
+        # enabling it and adding a scope, so a key the issuer removed stops verifying once the save succeeds.
+        # Removing scopes doesn't fetch, so an admin can narrow a policy while its issuer is down.
         reads_issuer = (
             self.instance is None
             or any(
                 attrs.get(field, getattr(self.instance, field)) != getattr(self.instance, field)
-                for field in ("issuer", "subject", "conditions", "scopes")
+                for field in ("issuer", "subject", "conditions")
             )
+            or not set(attrs.get("scopes", self.instance.scopes)) <= set(self.instance.scopes)
             or (attrs.get("enabled") is True and not self.instance.enabled)
         )
         # The read follows the exchange, which checks the plan and the rollout for the policy's author, not for
