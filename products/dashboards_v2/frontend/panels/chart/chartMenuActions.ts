@@ -26,9 +26,8 @@ function optionActions(
     { panel, setConfig, disabledReason }: PanelMenuContext<ChartConfig>
 ): MenuAction[] {
     const options = vizOptionsOf(panel.config)
-    // Grouped options are set in the Edit panel only, so the menu stays short.
-    const fields = chartOptionFields(viz, options).filter((field) => field.group === DEFAULT_OPTION_GROUP)
-    return fields.flatMap((field): MenuAction[] => {
+    const fields = chartOptionFields(viz, options)
+    const fieldActions = (field: (typeof fields)[number], inGroup = false): MenuAction[] => {
         const { key, label } = field
         const dataAttr = `dashboard-v2-chart-option-${optionSlug(key)}`
         const value = optionAt(options, key)
@@ -40,6 +39,23 @@ function optionActions(
             return [{ key, label, dataAttr, disabledReason, checked, onSelect: () => setOption(!checked) }]
         }
         if (field.control === 'choice') {
+            const choices = field.choices.map((choice) => ({
+                key: choice,
+                label: choiceLabel(choice, field.labels),
+                dataAttr: `${dataAttr}-${choice}`,
+                disabledReason,
+                checked: shown === choice,
+                onSelect: () => setOption(choice),
+            }))
+            // A group is already a submenu, so its choices sit in it under a heading instead of one level deeper.
+            if (inGroup) {
+                return choices.map((choice) => ({
+                    ...choice,
+                    key: `${key}-${choice.key}`,
+                    section: label,
+                    exclusive: true,
+                }))
+            }
             return [
                 {
                     key,
@@ -47,14 +63,7 @@ function optionActions(
                     dataAttr,
                     disabledReason,
                     choice: true,
-                    submenu: field.choices.map((choice) => ({
-                        key: choice,
-                        label: choiceLabel(choice, field.labels),
-                        dataAttr: `${dataAttr}-${choice}`,
-                        disabledReason,
-                        checked: shown === choice,
-                        onSelect: () => setOption(choice),
-                    })),
+                    submenu: choices,
                 },
             ]
         }
@@ -64,7 +73,21 @@ function optionActions(
         }
         const inlineForm = createElement(Editor, { value, onChange: setOption, disabledReason })
         return [{ key, label, dataAttr, disabledReason, inlineForm }]
+    }
+    // Ungrouped options sit in the menu directly; each group, like Legend or Axes, gets its own submenu.
+    const ungrouped = fields
+        .filter((field) => field.group === DEFAULT_OPTION_GROUP)
+        .flatMap((field) => fieldActions(field))
+    const groups = [...new Set(fields.map((field) => field.group))].filter((group) => group !== DEFAULT_OPTION_GROUP)
+    const grouped = groups.flatMap((group): MenuAction[] => {
+        const submenu = fields.filter((field) => field.group === group).flatMap((field) => fieldActions(field, true))
+        if (submenu.length === 0) {
+            return []
+        }
+        const dataAttr = `dashboard-v2-chart-option-group-${group.toLowerCase().replace(/\s+/g, '-')}`
+        return [{ key: `group-${group}`, label: group, dataAttr, disabledReason, submenu }]
     })
+    return [...ungrouped, ...grouped]
 }
 
 /**

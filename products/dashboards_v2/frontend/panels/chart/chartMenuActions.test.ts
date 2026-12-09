@@ -62,17 +62,32 @@ describe('chartMenuActions', () => {
         expect(select({ type: 'chart', config: { query, viz } }, path)).toEqual({ query, viz: expected })
     })
 
-    test('lists the main options only, and leaves out the ones a horizontal bar chart does not draw with', () => {
-        const optionKeys = (options?: object): string[] | undefined =>
+    test('lists the main options, then a submenu per group, leaving out what a horizontal bar chart does not draw with', () => {
+        const chartOptions = (options?: object): MenuAction[] | undefined =>
             chartMenuActions([barSpec], {
                 panel: { type: 'chart', config: { query, viz: { type: 'bar', options } } },
                 setConfig: () => {},
                 disabledReason: null,
-            })
-                .find((entry) => entry.key === 'chart-options')
-                ?.submenu?.map((entry) => entry.key)
-        expect(optionKeys()).toEqual(['stack', 'orientation', 'valueLabels'])
-        expect(optionKeys({ orientation: 'horizontal' })).toEqual(['orientation'])
+            }).find((entry) => entry.key === 'chart-options')?.submenu
+        const keys = (entries?: MenuAction[]): string[] | undefined => entries?.map((entry) => entry.key)
+        expect(keys(chartOptions())).toEqual([
+            'stack',
+            'orientation',
+            'valueLabels',
+            'group-Legend',
+            'group-Axes',
+            'group-Bars',
+            'group-Hover',
+        ])
+        expect(keys(chartOptions()?.find((entry) => entry.key === 'group-Legend')?.submenu)).toEqual([
+            'legend.show',
+            'legend.position-bottom',
+            'legend.position-top',
+            'legend.position-left',
+            'legend.position-right',
+        ])
+        const horizontal = keys(chartOptions({ orientation: 'horizontal' }))
+        expect(horizontal?.filter((key) => !key.startsWith('group-'))).toEqual(['orientation'])
     })
 
     test('keeps the options when the kind of chart already shown is picked again', () => {
