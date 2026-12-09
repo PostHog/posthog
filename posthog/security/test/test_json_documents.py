@@ -225,7 +225,13 @@ def _answering_server(answer: bytes, certificate: tuple[str, str]) -> Iterator[i
             + b"".join(b"Content-Type: application/json; p%d=%s\r\n" % (number, b"x" * 1000) for number in range(50))
             + b"\r\n{}",
             None,
-            id="repeated_content_types",
+            id="many_conflicting_content_types",
+        ),
+        pytest.param(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Type: application/json\r\n"
+            + b"Content-Type: application/json\r\n\r\n{}",
+            None,
+            id="repeated_identical_content_type",
         ),
         pytest.param(
             b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n-ffffffffffffffffffffffffffffffff\r\n",
@@ -253,7 +259,7 @@ def test_a_hostile_answer_is_refused_or_read_without_side_effects(
                     timeout_seconds=FETCH_TIMEOUT_SECONDS,
                     user_agent="test",
                 )
-                assert len(response.headers.get("Content-Type", "")) < 1100
+                assert response.headers.get("Content-Type") in (None, "application/json")
 
     assert not session.cookies
 
