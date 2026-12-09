@@ -2202,13 +2202,19 @@ def scout_schedule_for_product(*, team_id: int, skill_name: str) -> ScoutSchedul
             "run_interval_minutes",
             "run_cron_schedule",
             "background_backoff_level",
+            "inactivity_backoff_level",
         )
         .first()
     )
     if config is None:
         return None
     checks = [moment for moment in (config.last_run_at, config.last_precheck_at) if moment is not None]
-    on_plain_interval = config.enabled and not config.run_cron_schedule and not config.background_backoff_level
+    on_plain_interval = (
+        config.enabled
+        and not config.run_cron_schedule
+        and not config.background_backoff_level
+        and not config.inactivity_backoff_level
+    )
     next_check_at = (
         config.last_run_at + timedelta(minutes=config.run_interval_minutes)
         if on_plain_interval and config.last_run_at is not None

@@ -4,6 +4,8 @@ FIELD_EXCLUSIONS = {
         # rides along with a real change (belt-and-suspenders with signal_exclusions above).
         "last_run_at",
         "consecutive_failure_count",
+        "inactivity_backoff_level",
+        "inactivity_backoff_changed_at",
         # Companion bookkeeping that rides along with every logged `status` change; the
         # activity log entry itself already carries who and when.
         "status_changed_at",

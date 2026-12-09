@@ -5208,6 +5208,9 @@ class SignalScoutConfigUpdateSerializer(_ScoutConfigCapabilityFieldsMixin, seria
         # both of which re-check the enabled-scout cap — an unrelated edit must not sidestep that.
         if validated_data and instance.consecutive_failure_count:
             validated_data["consecutive_failure_count"] = 0
+        if validated_data and instance.inactivity_backoff_level:
+            validated_data["inactivity_backoff_level"] = None
+            validated_data["inactivity_backoff_changed_at"] = timezone.now()
         # A person who edits a background-managed scout takes it over, so the background coordinator
         # must not change or remove it after this. An empty write is not an edit.
         if validated_data and instance.managed_by == SignalScoutConfig.ManagedBy.BACKGROUND:
