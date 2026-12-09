@@ -79,9 +79,9 @@ const SURVEY_WRITE_RECOVERY_HINT = [
 const SURVEY_WRITE_URL_RE = /\/surveys\/(?:[^/]+\/)?$/
 
 const CONFLICT_RECOVERY_HINT = [
-    'This request conflicts with the current state in PostHog. Sending it again unchanged will fail the same way.',
+    'This request conflicts with the current state in PostHog, so sending it again unchanged will fail the same way.',
     '',
-    'Read the reason and any current state below (such as `current_version` or `updated_at`), or read the item again. Then change the request to match it, or stop and tell the user.',
+    'Use the reason and any state fields in the detail below, or fetch the resource again to see its current state. Then change the request to fit that state, or stop and tell the user.',
 ].join('\n')
 
 interface RecoveryHintInput {

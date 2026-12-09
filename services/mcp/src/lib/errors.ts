@@ -688,18 +688,30 @@ const API_ERROR_ATTR_PATTERN = /^[A-Za-z][A-Za-z0-9_]{0,127}$/
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const ISO_DATETIME_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/
 
-export interface ConflictState {
-    code?: string
-    current_version?: number
-    current_item_id?: string
-    updated_at?: string | null
+export type ConflictStateValue = string | number | boolean | null
+
+const CONFLICT_REASON_KEYS = new Set(['detail', 'message', 'error'])
+const MAX_CONFLICT_STATE_FIELDS = 10
+
+function isConflictStateValue(value: unknown): value is ConflictStateValue {
+    if (value === null || typeof value === 'boolean') {
+        return true
+    }
+    if (typeof value === 'number') {
+        return Number.isSafeInteger(value)
+    }
+    return (
+        typeof value === 'string' &&
+        (API_ERROR_CODE_PATTERN.test(value) || UUID_PATTERN.test(value) || ISO_DATETIME_PATTERN.test(value))
+    )
 }
 
 /**
- * The stored state a 409 reports, so an agent can retry from it instead of resending the same request.
- * Only identifier-shaped values are kept, never free text. `updated_at: null` means no entry exists.
+ * The state a 409 body reports next to its reason, so an agent can retry from it instead of resending
+ * the same request. Any top-level field is kept when its name is snake_case and its value is shaped
+ * like an identifier (a code, integer, UUID, ISO timestamp, boolean or null), never free text.
  */
-export function conflictStateOf(error: unknown): ConflictState | undefined {
+export function conflictStateOf(error: unknown): Record<string, ConflictStateValue> | undefined {
     const apiError = findRecoverableApiError(error)
     if (!(apiError instanceof PostHogApiError) || apiError.status !== 409) {
         return undefined
@@ -713,22 +725,14 @@ export function conflictStateOf(error: unknown): ConflictState | undefined {
     if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
         return undefined
     }
-    const body = parsed as Record<string, unknown>
-    const state: ConflictState = {}
-    if (typeof body.code === 'string' && API_ERROR_CODE_PATTERN.test(body.code)) {
-        state.code = body.code
-    }
-    if (typeof body.current_version === 'number' && Number.isSafeInteger(body.current_version)) {
-        state.current_version = body.current_version
-    }
-    if (typeof body.current_item_id === 'string' && UUID_PATTERN.test(body.current_item_id)) {
-        state.current_item_id = body.current_item_id
-    }
-    if (
-        body.updated_at === null ||
-        (typeof body.updated_at === 'string' && ISO_DATETIME_PATTERN.test(body.updated_at))
-    ) {
-        state.updated_at = body.updated_at
+    const state: Record<string, ConflictStateValue> = {}
+    for (const [key, value] of Object.entries(parsed)) {
+        if (Object.keys(state).length >= MAX_CONFLICT_STATE_FIELDS) {
+            break
+        }
+        if (!CONFLICT_REASON_KEYS.has(key) && API_ERROR_CODE_PATTERN.test(key) && isConflictStateValue(value)) {
+            state[key] = value
+        }
     }
     return Object.keys(state).length ? state : undefined
 }
