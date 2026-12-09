@@ -13504,7 +13504,7 @@ Note: Coverage of the flat top-level collections is complete — every un-pagina
 
 ## Shortio — **thin**
 
-Today (8): `domains`, `links`, `link_clicks`, `last_clicks`, `link_by_interval`, `domain_by_interval`, `domain_top`, `link_top`
+Today (9): `domains`, `links`, `tags`, `link_clicks`, `last_clicks`, `link_by_interval`, `domain_by_interval`, `domain_top`, `link_top`
 
 Diffed against: <https://api.short.io/openapi.json>
 
@@ -13516,9 +13516,9 @@ Diffed against: <https://api.short.io/openapi.json>
 - [x] `statistics/domain/{domainId}/top (POST, statistics.short.io)` — breakdown dimensions (country, referrer, device, browser) ordered by clicks (medium)
 - [x] `statistics/link/{linkId}/top (POST, statistics.short.io)` — same breakdown dimensions scoped to a single link (medium)
 - [ ] `links/folders/{domainId} (GET)` — lookup resolving the folder a link belongs to (medium) Skipped: the spec and the official SDK publish no response schema, so the row shape and key are unknown.
-- [ ] `tags/{domainId} (GET)` — lookup for link tags used to group campaign links (medium)
-- [ ] `statistics/domain/{domainId}/paths (GET, statistics.short.io)` — most popular link paths in a time window (low)
-- [ ] `links/bundle/{id}/links (GET)` — link-in-bio bundle membership (low)
+- [x] `tags/{domainId} (GET)` — lookup for link tags used to group campaign links (medium)
+- [ ] `statistics/domain/{domainId}/paths (GET, statistics.short.io)` — most popular link paths in a time window (low) Skipped: deprecated in the Statistics API reference, and `domain_top` already ranks the `path` dimension.
+- [ ] `links/bundle/{id}/links (GET)` — link-in-bio bundle membership (low) Skipped: the API has no endpoint that lists bundles, so a sync cannot find the bundle ids.
 
 Verified on 2026-11-06 against the management spec and the official statistics reference pages: [link clicks](https://developers.short.io/reference/getdomaindomainidlink_clicks), [raw clicks](https://developers.short.io/reference/postdomaindomainidlast_clicks), and [link intervals](https://developers.short.io/reference/postlinklinkidby_interval).
 Short.io splits its API across api.short.io and statistics.short.io.
