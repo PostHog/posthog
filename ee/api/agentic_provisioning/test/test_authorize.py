@@ -800,7 +800,13 @@ class TestAgenticAuthorizeConfirmCommit(NonAtomicAPIBaseTest):
             _provisioning_config=provisioning_config(active=True, pays_for_customers=True),
         )
         pending = {"email": self.user.email, "scopes": ["project:read"], "partner_id": str(partner.id), "region": "US"}
-        cache.set(f"{PENDING_AUTH_CACHE_PREFIX}state_hook_fails", pending, timeout=600)
+        set_signed_record(
+            provisioning_cache,
+            ProvisioningRecordType.AGENTIC_PENDING_CONSENT,
+            f"{PENDING_AUTH_CACHE_PREFIX}state_hook_fails",
+            pending,
+            timeout=600,
+        )
 
         with (
             patch("posthog.models.organization.is_cloud", return_value=True),
