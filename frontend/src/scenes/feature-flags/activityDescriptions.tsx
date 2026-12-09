@@ -66,7 +66,9 @@ const getRuntimeLabel = (runtime: string): string => {
 
 const rolloutLabel = (rollout: number): JSX.Element => <strong className="tabular-nums">{rollout}%</strong>
 
-const conditionSetLabel = (group: FeatureFlagGroupType): JSX.Element => {
+type ProjectId = number | null | undefined
+
+const conditionSetLabel = (group: FeatureFlagGroupType, projectId: ProjectId): JSX.Element => {
     if (group.description) {
         return <strong>"{group.description}"</strong>
     }
@@ -76,7 +78,7 @@ const conditionSetLabel = (group: FeatureFlagGroupType): JSX.Element => {
     }
     return (
         <>
-            <PropertyFilterButton item={properties[0]} />
+            <PropertyFilterButton item={properties[0]} projectId={projectId} />
             {properties.length > 1 && (
                 <span className="text-muted">
                     {' '}
@@ -126,7 +128,7 @@ const variantChangeFragment = (set: ConditionSetChange): JSX.Element => (
 interface AspectWording {
     verb: string
     noun: string
-    subject: (set: ConditionSetChange) => JSX.Element
+    subject: (set: ConditionSetChange, projectId: ProjectId) => JSX.Element
     fragment?: (set: ConditionSetChange) => JSX.Element
 }
 
@@ -135,18 +137,18 @@ const ASPECT_WORDING: Record<ConditionSetAspect, AspectWording> = {
     criteria: {
         verb: 'changed the criteria for',
         noun: 'criteria',
-        subject: (set) => conditionSetLabel(set.group),
+        subject: (set, projectId) => conditionSetLabel(set.group, projectId),
     },
     rollout: {
         verb: 'changed the rollout for',
         noun: 'rollout',
-        subject: (set) => conditionSetLabel(set.group),
+        subject: (set, projectId) => conditionSetLabel(set.group, projectId),
         fragment: rolloutChangeFragment,
     },
     variant: {
         verb: 'changed the variant for',
         noun: 'variant',
-        subject: (set) => conditionSetLabel(set.group),
+        subject: (set, projectId) => conditionSetLabel(set.group, projectId),
         fragment: variantChangeFragment,
     },
     description: {
@@ -156,20 +158,20 @@ const ASPECT_WORDING: Record<ConditionSetAspect, AspectWording> = {
     },
 }
 
-const aspectDetail = (set: ConditionSetChange, aspect: ConditionSetAspect): JSX.Element => {
+const aspectDetail = (set: ConditionSetChange, aspect: ConditionSetAspect, projectId: ProjectId): JSX.Element => {
     const { subject, fragment } = ASPECT_WORDING[aspect]
     return fragment ? (
         <>
-            {subject(set)} {fragment(set)}
+            {subject(set, projectId)} {fragment(set)}
         </>
     ) : (
-        subject(set)
+        subject(set, projectId)
     )
 }
 
-const aspectHeadClause = (set: ConditionSetChange, aspect: ConditionSetAspect): JSX.Element => (
+const aspectHeadClause = (set: ConditionSetChange, aspect: ConditionSetAspect, projectId: ProjectId): JSX.Element => (
     <>
-        {ASPECT_WORDING[aspect].verb} {aspectDetail(set, aspect)}
+        {ASPECT_WORDING[aspect].verb} {aspectDetail(set, aspect, projectId)}
     </>
 )
 
@@ -184,14 +186,15 @@ const aspectTailClause = (set: ConditionSetChange, aspect: ConditionSetAspect): 
     )
 }
 
-const conditionSetClause = (set: ConditionSetChange): JSX.Element => {
+const conditionSetClause = (set: ConditionSetChange, projectId: ProjectId): JSX.Element => {
     const [head, ...rest] = describedAspects(set)
-    return joinInline([aspectHeadClause(set, head), ...rest.map((aspect) => aspectTailClause(set, aspect))])
+    return joinInline([aspectHeadClause(set, head, projectId), ...rest.map((aspect) => aspectTailClause(set, aspect))])
 }
 
 const describeConditionSetChanges = (
     filtersBefore: FeatureFlagFilters | undefined,
-    filtersAfter: FeatureFlagFilters
+    filtersAfter: FeatureFlagFilters,
+    projectId: ProjectId
 ): Description[] => {
     const diff = diffReleaseConditionSets(filtersBefore, filtersAfter)
     const added = diff.sets.filter((set) => set.status === 'added')
@@ -218,16 +221,20 @@ const describeConditionSetChanges = (
                 {verbs.detail} {joinInline(sets.map(detail))}
             </>
         )
-    const labelOf = (set: ConditionSetChange): JSX.Element => conditionSetLabel(set.group)
+    const labelOf = (set: ConditionSetChange): JSX.Element => conditionSetLabel(set.group, projectId)
 
     const parts: Description[] = []
     DESCRIBED_ASPECTS.forEach((aspect) => {
         const sets = withAspect(aspect)
         if (sets.length) {
-            parts.push(listOrCount(sets, { detail: ASPECT_WORDING[aspect].verb }, (set) => aspectDetail(set, aspect)))
+            parts.push(
+                listOrCount(sets, { detail: ASPECT_WORDING[aspect].verb }, (set) =>
+                    aspectDetail(set, aspect, projectId)
+                )
+            )
         }
     })
-    parts.push(...multiAspect.map(conditionSetClause))
+    parts.push(...multiAspect.map((set) => conditionSetClause(set, projectId)))
     if (added.length) {
         const verbs = {
             detail: added.length === 1 ? 'added a condition set for' : 'added condition sets for',
@@ -244,7 +251,7 @@ const describeConditionSetChanges = (
     if (diff.removed.length) {
         parts.push(
             diff.removed.length === 1 && !summarize ? (
-                <>removed the condition set for {conditionSetLabel(diff.removed[0].group)}</>
+                <>removed the condition set for {conditionSetLabel(diff.removed[0].group, projectId)}</>
             ) : (
                 <>removed {conditionSetsNoun(diff.removed.length)}</>
             )
@@ -302,7 +309,7 @@ const featureFlagActionsMapping: Record<
                     changes.push(<SentenceList listParts={[changedPayload]} prefix="changed payload to" />)
                 })
             }
-            const setChanges = describeConditionSetChanges(filtersBefore, filtersAfter)
+            const setChanges = describeConditionSetChanges(filtersBefore, filtersAfter, logItem?.team_id)
             changes.push(...setChanges)
             if (setChanges.length > 0) {
                 // The expanded view tags what moved between the two condition set lists, so it has

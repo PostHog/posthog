@@ -8,11 +8,9 @@ The command writes with `QuerySet.update`, so no flag version changes, no activi
 signal fires. The flags caches keep the label until the team's next flag change or until the scheduled
 verify-and-fix task rewrites the entry as a field mismatch. They need no earlier refresh for access, because
 the SDK definitions payload carries the key of every flag in the project.
-
-Run this command before `strip_flag_keys_from_activity_log`. A save of a flag that still stores a label logs
-that label as the previous value of `filters`, and only the activity log command removes it there.
 """
 
+import argparse
 from typing import Any
 
 from django.core.management.base import BaseCommand, CommandParser
@@ -22,13 +20,22 @@ from django.db.models.functions import Cast
 from products.feature_flags.backend.dependency_labels import without_flag_dependency_labels
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 
+WRITE_ATTEMPTS = 3
+
+
+def _positive_int(value: str) -> int:
+    parsed = int(value)
+    if parsed < 1:
+        raise argparse.ArgumentTypeError(f"{value!r} is not a positive integer")
+    return parsed
+
 
 class Command(BaseCommand):
     help = "Remove the label from each flag dependency stored in feature flag filters."
 
     def add_arguments(self, parser: CommandParser) -> None:
         parser.add_argument("--dry-run", action="store_true", help="Count the flags to change without writing.")
-        parser.add_argument("--batch-size", type=int, default=1000, help="Flags to read per query.")
+        parser.add_argument("--batch-size", type=_positive_int, default=1000, help="Flags to read per query.")
         parser.add_argument("--start-after-id", type=int, default=0, help="Resume after this flag id.")
 
     def handle(self, *args: Any, dry_run: bool, batch_size: int, start_after_id: int, **options: Any) -> None:
@@ -45,13 +52,16 @@ class Command(BaseCommand):
             if not rows:
                 break
             for flag_id, filters in rows:
-                stripped = without_flag_dependency_labels(filters)
-                if stripped == filters:
-                    continue
-                # The filter on the read value skips a row that a user saved after the read.
-                # That save went through FeatureFlag.save(), which already dropped the label.
-                if dry_run or flags.filter(id=flag_id, filters=filters).update(filters=stripped):
-                    changed += 1
+                for _ in range(WRITE_ATTEMPTS):
+                    stripped = without_flag_dependency_labels(filters)
+                    if stripped == filters:
+                        break
+                    # The filter on the read value leaves alone a row that another writer changed after the read.
+                    if dry_run or flags.filter(id=flag_id, filters=filters).update(filters=stripped):
+                        changed += 1
+                        break
+                    # A writer that does not call FeatureFlag.save() keeps the label, so the row is read again.
+                    filters = flags.filter(id=flag_id).values_list("filters", flat=True).first()
                 else:
                     skipped += 1
             scanned += len(rows)

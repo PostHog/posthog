@@ -45,6 +45,7 @@ from posthog.models.activity_logging.activity_log import Change, Detail, LogActi
 from posthog.models.activity_logging.utils import activity_storage
 
 from products.cohorts.backend.models.cohort import Cohort, CohortOrEmpty
+from products.feature_flags.backend.dependency_labels import without_flag_dependency_labels
 from products.feature_flags.backend.facade.config import ConfigFormatError, decode_config
 from products.feature_flags.backend.facade.references import references
 from products.feature_flags.backend.field_snapshots import capture_fields_before_save, snapshot_if_changed
@@ -115,6 +116,10 @@ def capture_flag_definition_before_save(
         update_fields=update_fields,
         raw=raw,
     )
+    before = getattr(instance, _DEFINITION_BEFORE_SAVE_ATTR)
+    if before and "filters" in before:
+        # FeatureFlag.save() drops dependency labels, and no dependent reads them.
+        before["filters"] = without_flag_dependency_labels(before["filters"])
 
 
 @receiver(post_save, sender=Cohort)

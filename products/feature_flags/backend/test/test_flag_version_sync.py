@@ -348,6 +348,20 @@ class TestFlagDependencyVersionSync(BaseTest):
         assert entry.detail["trigger"]["payload"] == {"flag_id": base.pk}
         assert _updated_entries(unreadable) == []
 
+    def test_save_that_only_drops_a_stored_dependency_label_bumps_no_dependent(self):
+        base, dependent, transitive = self._create_chain()
+        labeled = _flag_dependency_filters(base.pk)
+        labeled["groups"][0]["properties"][0]["label"] = "base"
+        FeatureFlag.objects.filter(pk=dependent.pk).update(filters=labeled)
+        dependent.refresh_from_db()
+
+        dependent.name = "described"
+        dependent.save()
+
+        transitive.refresh_from_db()
+        assert transitive.version == 1
+        assert _updated_entries(transitive) == []
+
     def test_flag_definition_change_bumps_versions_of_flags_depending_on_it(self):
         base, dependent, transitive = self._create_chain()
         # dependent also depends on transitive, so the walk revisits an already-bumped

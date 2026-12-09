@@ -1,6 +1,9 @@
-from posthog.models.activity_logging.activity_log import Detail, Trigger, changes_between, log_activity
+import dataclasses
+
+from posthog.models.activity_logging.activity_log import Change, Detail, Trigger, changes_between, log_activity
 from posthog.models.signals import model_activity_signal, mutable_receiver
 
+from products.feature_flags.backend.dependency_labels import without_flag_dependency_labels
 from products.feature_flags.backend.facade.enums import SCHEDULED_CHANGE_JOB_TYPE
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 
@@ -8,6 +11,16 @@ from products.feature_flags.backend.models.feature_flag import FeatureFlag
 # viewset (which pulls scipy via the dashboard -> error-tracking query runners cross-import) onto the
 # django.setup() path. Flags are mutated outside web requests (cohort recalculation, scheduled
 # changes), so the audit log must connect in every process.
+
+
+def _without_dependency_labels(change: Change) -> Change:
+    if change.field != "filters":
+        return change
+    return dataclasses.replace(
+        change,
+        before=without_flag_dependency_labels(change.before),
+        after=without_flag_dependency_labels(change.after),
+    )
 
 
 @mutable_receiver(model_activity_signal, sender=FeatureFlag)
@@ -37,7 +50,14 @@ def handle_feature_flag_change(
             payload={"scheduled_change_id": scheduled_change_id},
         )
 
-    changes = changes_between(scope, previous=before_update, current=after_update)
+    # A save that leaves filters out of update_fields does not drop the labels of the instance it saves.
+    changes = [
+        change
+        for change in map(
+            _without_dependency_labels, changes_between(scope, previous=before_update, current=after_update)
+        )
+        if change.field != "filters" or change.before != change.after
+    ]
     resolved_activity = activity
     deleted_change = next((change for change in changes if change.field == "deleted"), None)
     if deleted_change:

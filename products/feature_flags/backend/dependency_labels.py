@@ -3,6 +3,7 @@ from typing import Any
 
 from pydantic import JsonValue
 
+from products.feature_flags.backend.facade.config import detect_config_format
 from products.feature_flags.backend.types import PropertyFilterType
 
 TARGETING_CONDITION_KEYS = ("groups", "super_groups", "holdout_groups")
@@ -12,25 +13,27 @@ def without_flag_dependency_labels(filters: JsonValue) -> JsonValue:
     """``filters`` without the ``label`` of any flag dependency in its release conditions.
 
     A flag dependency's label holds the depended-on flag's key, and a reader denied that flag must not
-    see it. Only the property lists of v1 conditions and v2 rule targeting can hold a flag dependency.
-    Payloads and flag values are customer data, so a mapping there keeps its ``label`` even when its
-    ``type`` is ``"flag"``.
+    see it. Only the rule targeting of a v2 document and the condition property lists of any other
+    document can hold a flag dependency. Every other field is customer data, so a mapping there keeps
+    its ``label`` even when its ``type`` is ``"flag"``.
     """
     if not isinstance(filters, Mapping):
         return filters
     result: dict[str, Any] = dict(filters)
+    if detect_config_format(filters).kind == "v2":
+        rules = filters.get("rules")
+        if isinstance(rules, list):
+            result["rules"] = [
+                {**rule, "targeting": _condition_without_labels(rule["targeting"])}
+                if isinstance(rule, Mapping) and "targeting" in rule
+                else rule
+                for rule in rules
+            ]
+        return result
     for key in TARGETING_CONDITION_KEYS:
         conditions = filters.get(key)
         if isinstance(conditions, list):
             result[key] = [_condition_without_labels(condition) for condition in conditions]
-    rules = filters.get("rules")
-    if isinstance(rules, list):
-        result["rules"] = [
-            {**rule, "targeting": _condition_without_labels(rule["targeting"])}
-            if isinstance(rule, Mapping) and "targeting" in rule
-            else rule
-            for rule in rules
-        ]
     return result
 
 

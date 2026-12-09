@@ -8,13 +8,13 @@ control denies the flag it depends on. Two parts of an entry can hold that other
   change.
 
 The activity description resolves the key from the flag id, so a reader who may see the flag still sees
-its current key. Run `strip_flag_dependency_labels` first, because a save of a flag that still stores a
-label logs that label again.
+its current key.
 
 The command walks each team's flag entries by flag id on the (team_id, scope, item_id) index. The
 created_at indexes leave out system and impersonated entries, which include dependency version bumps.
 """
 
+from collections.abc import Iterable, Iterator
 from itertools import batched
 from typing import Any
 
@@ -24,7 +24,6 @@ from django.db.models.functions import Cast
 
 from pydantic import JsonValue
 
-from posthog.models import Team
 from posthog.models.activity_logging.activity_log import ActivityLog
 
 from products.feature_flags.backend.dependency_labels import without_flag_dependency_labels
@@ -60,6 +59,19 @@ def _filters_change_without_labels(change: JsonValue) -> JsonValue:
     }
 
 
+def _team_ids_with_flag_entries(start_after: int) -> Iterator[int]:
+    # An entry outlives its team, so the ids come from the entries and not from Team rows.
+    last = start_after
+    while (
+        team_id := ActivityLog.objects.filter(scope=SCOPE, team_id__gt=last)
+        .order_by("team_id")
+        .values_list("team_id", flat=True)
+        .first()
+    ) is not None:
+        yield team_id
+        last = team_id
+
+
 class Command(BaseCommand):
     help = "Remove the keys of depended-on flags from the activity log entries of feature flags."
 
@@ -80,11 +92,13 @@ class Command(BaseCommand):
         rows_per_query: int,
         **options: Any,
     ) -> None:
-        teams = Team.objects.filter(id__gt=start_after_team_id).order_by("id")
-        if team_ids:
-            teams = teams.filter(id__in=team_ids)
+        walked: Iterable[int] = (
+            sorted(team_id for team_id in team_ids if team_id > start_after_team_id)
+            if team_ids
+            else _team_ids_with_flag_entries(start_after_team_id)
+        )
         scanned = changed = 0
-        for team_id in teams.values_list("id", flat=True).iterator():
+        for team_id in walked:
             entries = ActivityLog.objects.filter(team_id=team_id, scope=SCOPE)
             item_ids = sorted(
                 item_id for item_id in entries.values_list("item_id", flat=True).distinct() if item_id is not None

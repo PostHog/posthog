@@ -57,6 +57,14 @@ class TestWithoutFlagDependencyLabels:
         [
             ("v1_payload", {"groups": [], "payloads": {"true": PAYLOAD_SHAPED_LIKE_DEPENDENCY}}),
             (
+                "v1_field_named_like_v2_rules",
+                {"groups": [], "rules": [{"targeting": {"properties": [PAYLOAD_SHAPED_LIKE_DEPENDENCY]}}]},
+            ),
+            (
+                "v2_field_named_like_v1_groups",
+                {**_v2_document([]), "groups": [{"properties": [PAYLOAD_SHAPED_LIKE_DEPENDENCY]}]},
+            ),
+            (
                 "v2_values",
                 {
                     **_v2_document([]),

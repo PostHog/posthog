@@ -161,7 +161,7 @@ from products.feature_flags.backend.dependency_formats import (
     parse_flag_reference,
     validate_dependency_formats,
 )
-from products.feature_flags.backend.dependency_labels import TARGETING_CONDITION_KEYS
+from products.feature_flags.backend.dependency_labels import TARGETING_CONDITION_KEYS, without_flag_dependency_labels
 from products.feature_flags.backend.encrypted_flag_payloads import (
     REDACTED_PAYLOAD_VALUE,
     apply_approved_encrypted_payloads,
@@ -379,7 +379,10 @@ def _stale_check_comparable(field: str, value: object) -> object:
     Tags, evaluation contexts and dashboard links are sets, so a reordered list is not a change. Tag and
     context names are compared the way they are stored, so a change of case alone is not a change either.
     ``original_flag`` is client JSON, so a value of another type is returned unchanged and compares unequal.
+    A save drops the labels of flag dependencies, so filters are compared without them.
     """
+    if field == "filters":
+        return without_flag_dependency_labels(value)
     if not isinstance(value, list):
         return value
     if field == "tags":

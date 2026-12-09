@@ -68,6 +68,24 @@ class TestStripFlagKeysFromActivityLog(BaseTest):
         entry.refresh_from_db()
         assert entry.detail == expected
 
+    @parameterized.expand([("every_team", False), ("named_team", True)])
+    def test_strips_entries_of_a_team_that_has_no_row(self, _name: str, by_team_id: bool):
+        team_id = self.team.id + 1000
+        entry = ActivityLog.objects.create(
+            organization_id=self.organization.id,
+            team_id=team_id,
+            scope="FeatureFlag",
+            item_id="432",
+            activity="updated",
+            detail={"name": "dependent", "trigger": _trigger({"flag_id": 431, "flag_key": "upstream"})},
+        )
+
+        args = [f"--team-ids={team_id}"] if by_team_id else []
+        call_command("strip_flag_keys_from_activity_log", *args, stdout=StringIO())
+
+        entry.refresh_from_db()
+        assert entry.detail == {"name": "dependent", "trigger": _trigger({"flag_id": 431})}
+
     def test_dry_run_and_other_scopes_write_nothing(self):
         dependency_bump = {"name": "dependent", "trigger": _trigger({"flag_id": 431, "flag_key": "upstream"})}
         flag_entry = self._entry(dependency_bump)

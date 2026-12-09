@@ -9844,6 +9844,31 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
             self.assertIn("dependent", response.content.decode())
             self.assertNotIn(upstream.key, response.content.decode())
 
+    def test_stale_filters_change_merges_after_another_save_dropped_a_stored_dependency_label(self) -> None:
+        upstream = FeatureFlag.objects.create(team=self.team, created_by=self.user, key="upstream")
+        dependency = {"key": str(upstream.id), "type": "flag", "value": True, "operator": "flag_evaluates_to"}
+        flag = FeatureFlag.objects.create(team=self.team, created_by=self.user, key="dependent", name="original name")
+        FeatureFlag.objects.filter(id=flag.id).update(
+            filters={"groups": [{"properties": [{**dependency, "label": "upstream"}], "rollout_percentage": 100}]}
+        )
+        url = f"/api/projects/{self.team.pk}/feature_flags/{flag.id}"
+        original_flag = self.client.get(url).json()
+
+        response = self.client.patch(url, {"name": "described", "version": original_flag["version"]}, format="json")
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.json())
+
+        filters = {"groups": [{**original_flag["filters"]["groups"][0], "rollout_percentage": 50}]}
+        response = self.client.patch(
+            url,
+            {"filters": filters, "version": original_flag["version"], "original_flag": original_flag},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.json())
+        flag.refresh_from_db()
+        self.assertEqual(flag.name, "described")
+        self.assertEqual(flag.filters["groups"][0]["rollout_percentage"], 50)
+
 
 # Wiring guards for #50084 phase 3 enforcement. The validation rule matrix lives in
 # test_filters_schema.py and test_filters_validation.py; these prove the endpoint is wired

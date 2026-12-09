@@ -4,7 +4,7 @@ from typing import Any
 from posthog.test.base import BaseTest
 from unittest.mock import patch
 
-from django.core.management import call_command
+from django.core.management import CommandError, call_command
 
 from parameterized import parameterized
 
@@ -41,23 +41,45 @@ class TestStripFlagDependencyLabels(BaseTest):
             assert flag.version == 1
         assert ActivityLog.objects.count() == activity_before
 
-    def test_skips_a_flag_saved_after_the_read(self):
+    @parameterized.expand([("write_without_the_label", None), ("write_that_keeps_the_label", "upstream")])
+    def test_reads_again_a_flag_written_after_the_read(self, _name: str, written_label: str | None):
         dependency = {"key": "7", "type": "flag", "value": True, "operator": "flag_evaluates_to"}
+        person = {"key": "email", "type": "person", "value": "a@example.com"}
         dependent = FeatureFlag.objects.create(team=self.team, key="dependent", filters=_filters(dependency))
         FeatureFlag.objects.filter(id=dependent.id).update(filters=_filters({**dependency, "label": "upstream"}))
-        user_filters = _filters(dependency, {"key": "email", "type": "person", "value": "a@example.com"})
+        written = _filters({**dependency, "label": written_label} if written_label else dependency, person)
+        writes = iter([written])
 
-        def save_during_the_command(filters: Any) -> Any:
-            FeatureFlag.objects.filter(id=dependent.id).update(filters=user_filters)
+        def write_during_the_command(filters: Any) -> Any:
+            for concurrent_filters in writes:
+                FeatureFlag.objects.filter(id=dependent.id).update(filters=concurrent_filters)
             return without_flag_dependency_labels(filters)
 
         out = StringIO()
         with patch(
             "products.feature_flags.backend.management.commands.strip_flag_dependency_labels.without_flag_dependency_labels",
-            side_effect=save_during_the_command,
+            side_effect=write_during_the_command,
         ):
             call_command("strip_flag_dependency_labels", stdout=out)
 
         dependent.refresh_from_db()
-        assert dependent.filters == user_filters
-        assert "skipped=1" in out.getvalue()
+        assert dependent.filters == _filters(dependency, person)
+        assert "skipped=0" in out.getvalue()
+
+    def test_partial_save_of_a_flag_loaded_before_the_command_logs_no_label(self):
+        dependency = {"key": "7", "type": "flag", "value": True, "operator": "flag_evaluates_to"}
+        dependent = FeatureFlag.objects.create(team=self.team, key="dependent", filters=_filters(dependency))
+        FeatureFlag.objects.filter(id=dependent.id).update(filters=_filters({**dependency, "label": "upstream-key"}))
+        loaded_before = FeatureFlag.objects.get(id=dependent.id)
+        call_command("strip_flag_dependency_labels", stdout=StringIO())
+
+        loaded_before.name = "renamed"
+        loaded_before.save(update_fields=["name"])
+
+        entry = ActivityLog.objects.filter(scope="FeatureFlag", item_id=str(dependent.id)).latest("created_at")
+        assert entry.detail is not None
+        assert [change["field"] for change in entry.detail["changes"]] == ["name"]
+
+    def test_rejects_a_batch_size_that_reads_no_flags(self):
+        with self.assertRaises(CommandError):
+            call_command("strip_flag_dependency_labels", "--batch-size=0", stdout=StringIO())

@@ -2,6 +2,9 @@ import '@testing-library/jest-dom'
 
 import { render, waitFor } from '@testing-library/react'
 import { Provider } from 'kea'
+import { expectLogic } from 'kea-test-utils'
+
+import { flagSelectorLogic } from 'lib/components/flagSelectorLogic'
 
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
@@ -98,12 +101,16 @@ describe('PropertyFilterButton', () => {
     })
 
     it.each([
-        ['labels a flag dependency with the key of a flag the viewer may read', 200, 'checkout-redesign'],
-        ['labels a flag dependency with the flag id when the lookup is denied', 403, '7'],
-    ])('%s', async (_name: string, status: number, expectedLabel: string) => {
+        ['labels a flag dependency with the key of a flag the viewer may read', 200, undefined, 'checkout-redesign'],
+        ['labels a flag dependency with the flag id when the lookup is denied', 403, undefined, '7'],
+        ['reads the flag of a dependency from the project it is given', 200, 22, 'checkout-redesign'],
+    ])('%s', async (_name: string, status: number, projectId: number | undefined, expectedLabel: string) => {
         useMocks({
             get: {
-                '/api/projects/:team_id/feature_flags/:id/': () => [status, { id: 7, key: 'checkout-redesign' }],
+                '/api/projects/:team_id/feature_flags/:id/': (req) =>
+                    projectId === undefined || req.params.team_id === String(projectId)
+                        ? [status, { id: 7, key: 'checkout-redesign' }]
+                        : [404, {}],
             },
         })
         const item = {
@@ -114,10 +121,14 @@ describe('PropertyFilterButton', () => {
         }
         const { container } = render(
             <Provider>
-                <PropertyFilterButton item={item as AnyPropertyFilter} />
+                <PropertyFilterButton item={item as AnyPropertyFilter} projectId={projectId} />
             </Provider>
         )
 
+        // The button shows the flag id while the lookup runs, so the label is read after the lookup ends.
+        await expectLogic(flagSelectorLogic({ id: 7, projectId })).toDispatchActions([
+            status === 200 ? 'loadFlagKeySuccess' : 'loadFlagKeyFailure',
+        ])
         await waitFor(() => expect(contentTitle(container)).toEqual(`${expectedLabel} = evaluates to true`))
     })
 })

@@ -18,6 +18,7 @@ import { v4 as uuidv4 } from 'uuid'
 
 import api from 'lib/api'
 import { ApiError, CLICKHOUSE_MEMORY_LIMIT_ERROR_CODE } from 'lib/api-error'
+import { parseFlagReference } from 'lib/components/flagSelectorLogic'
 import { isEmptyProperty, isPropertyFilterWithOperator } from 'lib/components/PropertyFilters/utils'
 import { TaxonomicFilterGroupType, TaxonomicFilterProps } from 'lib/components/TaxonomicFilter/types'
 import { objectsEqual } from 'lib/utils/objects'
@@ -917,8 +918,8 @@ export const featureFlagReleaseConditionsLogic = kea<featureFlagReleaseCondition
             try {
                 const validIds = uncachedIds
                     .map((id: string) => {
-                        const parsed = parseInt(id, 10)
-                        if (!isNaN(parsed)) {
+                        const parsed = parseFlagReference(id)
+                        if (parsed !== undefined) {
                             return parsed
                         }
                         // This should pretty much never happen, but we'll log it just in case
@@ -944,11 +945,13 @@ export const featureFlagReleaseConditionsLogic = kea<featureFlagReleaseCondition
                 })
                 // For any IDs that weren't returned (not found), use the ID as fallback
                 uncachedIds.forEach((id: string) => {
-                    if (!keys[id]) {
+                    // The response names each flag by its id, which a stored reference may spell another way.
+                    const key = keys[String(parseFlagReference(id))]
+                    if (!key) {
                         // This should rarely happen.
                         console.warn(`Flag with ID ${id} not found. Using ID as fallback key.`)
-                        flagKeyMapping[id] = id
                     }
+                    flagKeyMapping[id] = key || id
                 })
 
                 // Update the entire cache at once

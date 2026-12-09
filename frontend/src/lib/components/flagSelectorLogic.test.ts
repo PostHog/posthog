@@ -5,7 +5,7 @@ import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 
-import { flagSelectorLogic } from './flagSelectorLogic'
+import { flagSelectorLogic, parseFlagReference } from './flagSelectorLogic'
 
 jest.mock('lib/lemon-ui/LemonToast/LemonToast', () => ({
     lemonToast: { error: jest.fn() },
@@ -30,6 +30,19 @@ describe('flagSelectorLogic', () => {
         expect(lemonToast.error).not.toHaveBeenCalled()
 
         logic.unmount()
+    })
+
+    test.each([
+        ['7', 7],
+        ['007', 7],
+        ['+7', 7],
+        ['1e2', undefined],
+        ['0x10', undefined],
+        [' 7', undefined],
+        ['', undefined],
+        ['beta-banner', undefined],
+    ])('reads the stored reference %p as the flag id %p', (reference: string, expected: number | undefined) => {
+        expect(parseFlagReference(reference)).toEqual(expected)
     })
 
     test('reads the flag from the project it is given', async () => {

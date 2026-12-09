@@ -7,7 +7,7 @@ import React, { useEffect } from 'react'
 import { IconX } from '@posthog/icons'
 import { LemonButton, PopoverReferenceContext, Tooltip } from '@posthog/lemon-ui'
 
-import { flagSelectorLogic } from 'lib/components/flagSelectorLogic'
+import { flagSelectorLogic, parseFlagReference } from 'lib/components/flagSelectorLogic'
 import { PropertyFilterIcon } from 'lib/components/PropertyFilters/components/PropertyFilterIcon'
 import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { fullNameOrEmail, midEllipsis } from 'lib/utils/strings'
@@ -37,6 +37,8 @@ export interface PropertyFilterButtonProps {
     compact?: boolean
     /** Props from a quill popover trigger, applied to the pill's main button */
     triggerProps?: PropertyFilterTriggerProps
+    /** The project a flag dependency belongs to, when it may differ from the current project */
+    projectId?: number | null
 }
 
 const PropertyFilterButtonBase = React.forwardRef<HTMLElement, PropertyFilterButtonProps>(
@@ -208,7 +210,9 @@ const PropertyFilterButtonBase = React.forwardRef<HTMLElement, PropertyFilterBut
 
 const FlagDependencyPropertyFilterButton = React.forwardRef<HTMLElement, PropertyFilterButtonProps>(
     function FlagDependencyPropertyFilterButton(props, ref): JSX.Element {
-        const { flagKey } = useValues(flagSelectorLogic({ id: Number(props.item.key) || undefined }))
+        const { flagKey } = useValues(
+            flagSelectorLogic({ id: parseFlagReference(props.item.key ?? '') || undefined, projectId: props.projectId })
+        )
         const item = flagKey ? { ...props.item, label: flagKey } : props.item
         return <PropertyFilterButtonBase {...props} item={item} ref={ref} />
     }

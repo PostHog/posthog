@@ -23,9 +23,9 @@ const flagDependencyFilter: FlagPropertyFilter = {
     value: true,
 }
 
-function buildFilters(): FeatureFlagFilters {
+function buildFilters(reference: string = flagDependencyFilter.key): FeatureFlagFilters {
     const group: FeatureFlagGroupType = {
-        properties: [flagDependencyFilter],
+        properties: [{ ...flagDependencyFilter, key: reference }],
         rollout_percentage: 100,
         variant: null,
         sort_key: 'group-1',
@@ -60,16 +60,19 @@ describe('feature flag release conditions flag dependency label', () => {
         expect(document.body.textContent).not.toMatch(/\b42\b/)
     })
 
-    it('shows the resolved flag key, not the raw ID, in the collapsed condition summary', async () => {
-        render(
-            <Provider>
-                <FeatureFlagReleaseConditionsCollapsible id="1234" filters={buildFilters()} readOnly />
-            </Provider>
-        )
+    it.each(['42', '042', '+42'])(
+        'shows the resolved flag key, not the raw ID, in the collapsed condition summary for the reference %s',
+        async (reference: string) => {
+            render(
+                <Provider>
+                    <FeatureFlagReleaseConditionsCollapsible id="1234" filters={buildFilters(reference)} readOnly />
+                </Provider>
+            )
 
-        await waitFor(() => {
-            expect(document.body).toHaveTextContent('beta-banner')
-        })
-        expect(document.body.textContent).not.toMatch(/\b42\b/)
-    })
+            await waitFor(() => {
+                expect(document.body).toHaveTextContent('beta-banner')
+            })
+            expect(document.body.textContent).not.toMatch(/\b42\b/)
+        }
+    )
 })
