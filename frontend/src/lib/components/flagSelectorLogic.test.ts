@@ -31,4 +31,21 @@ describe('flagSelectorLogic', () => {
 
         logic.unmount()
     })
+
+    test('reads the flag from the project it is given', async () => {
+        useMocks({
+            get: {
+                '/api/projects/:team_id/feature_flags/:id/': (req) =>
+                    req.params.team_id === '99' ? [200, { id: 7, key: 'other-project-flag' }] : [404, {}],
+            },
+        })
+        initKeaTests()
+        const logic = flagSelectorLogic({ id: 7, projectId: 99 })
+        logic.mount()
+
+        await expectLogic(logic).toFinishAllListeners()
+        expect(logic.values.flagKey).toEqual('other-project-flag')
+
+        logic.unmount()
+    })
 })

@@ -71,6 +71,7 @@ class TestStripFlagKeysFromActivityLog(BaseTest):
     def test_dry_run_and_other_scopes_write_nothing(self):
         dependency_bump = {"name": "dependent", "trigger": _trigger({"flag_id": 431, "flag_key": "upstream"})}
         flag_entry = self._entry(dependency_bump)
+        second_bump = self._entry(dependency_bump)
         other_scope = self._entry(
             {"name": "x", "changes": _filters_change({}, _filters({**DEPENDENCY, "label": "a"}))}, scope="Experiment"
         )
@@ -84,10 +85,14 @@ class TestStripFlagKeysFromActivityLog(BaseTest):
             team_id=other_team.id, scope="FeatureFlag", item_id="433", activity="updated", detail=dependency_bump
         )
 
-        call_command("strip_flag_keys_from_activity_log", f"--team-ids={self.team.id}", stdout=StringIO())
+        call_command(
+            "strip_flag_keys_from_activity_log", f"--team-ids={self.team.id}", "--rows-per-query=1", stdout=StringIO()
+        )
         flag_entry.refresh_from_db()
+        second_bump.refresh_from_db()
         other_scope.refresh_from_db()
         other_team_entry.refresh_from_db()
         assert flag_entry.detail["trigger"]["payload"] == {"flag_id": 431}
+        assert second_bump.detail["trigger"]["payload"] == {"flag_id": 431}
         assert other_scope.detail["changes"][0]["after"]["groups"][0]["properties"][0]["label"] == "a"
         assert other_team_entry.detail == dependency_bump

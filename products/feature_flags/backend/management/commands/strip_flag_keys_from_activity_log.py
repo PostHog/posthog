@@ -68,6 +68,7 @@ class Command(BaseCommand):
         parser.add_argument("--team-ids", type=int, nargs="+", help="Only these teams.")
         parser.add_argument("--start-after-team-id", type=int, default=0, help="Resume after this team id.")
         parser.add_argument("--flags-per-query", type=int, default=100, help="Flag ids to read entries for at once.")
+        parser.add_argument("--rows-per-query", type=int, default=500, help="Entries to read per query.")
 
     def handle(
         self,
@@ -76,6 +77,7 @@ class Command(BaseCommand):
         team_ids: list[int] | None,
         start_after_team_id: int,
         flags_per_query: int,
+        rows_per_query: int,
         **options: Any,
     ) -> None:
         teams = Team.objects.filter(id__gt=start_after_team_id).order_by("id")
@@ -95,16 +97,21 @@ class Command(BaseCommand):
                     entries.filter(item_id__in=chunk)
                     .annotate(detail_text=Cast("detail", TextField()))
                     .filter(Q(detail_text__contains='"type": "flag"') | Q(detail_text__contains='"flag_key"'))
+                    .order_by("id")
                     .values_list("id", "detail")
                 )
-                for entry_id, detail in rows:
-                    scanned += 1
-                    stripped = without_dependency_flag_keys(detail)
-                    if stripped == detail:
-                        continue
-                    if not dry_run:
-                        ActivityLog.objects.filter(id=entry_id).update(detail=stripped)
-                    team_changed += 1
+                # PgBouncer rules out a server-side cursor. The read pages by id to bound memory.
+                page = list(rows[:rows_per_query])
+                while page:
+                    for entry_id, detail in page:
+                        scanned += 1
+                        stripped = without_dependency_flag_keys(detail)
+                        if stripped == detail:
+                            continue
+                        if not dry_run:
+                            ActivityLog.objects.filter(id=entry_id).update(detail=stripped)
+                        team_changed += 1
+                    page = list(rows.filter(id__gt=page[-1][0])[:rows_per_query])
             changed += team_changed
             if team_changed:
                 self.stdout.write(f"team_id={team_id} changed={team_changed}")

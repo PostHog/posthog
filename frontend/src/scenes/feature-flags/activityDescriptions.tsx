@@ -24,9 +24,16 @@ import { Link } from 'lib/lemon-ui/Link'
 import { pluralize } from 'lib/utils/strings'
 import { urls } from 'scenes/urls'
 
-import { FeatureFlagEvaluationRuntime, FeatureFlagFilters, FeatureFlagGroupType, FeatureFlagType } from '~/types'
+import {
+    FeatureFlagEvaluationRuntime,
+    FeatureFlagFilters,
+    FeatureFlagGroupType,
+    FeatureFlagType,
+    PropertyFilterType,
+} from '~/types'
 
 import { FeatureFlagReleaseConditionsChange } from 'products/feature_flags/frontend/FeatureFlagReleaseConditionsChange'
+import { FlagDependencyFilterButton } from 'products/feature_flags/frontend/FlagDependencyFilterButton'
 import { LinkedFlagLink } from 'products/feature_flags/frontend/LinkedFlagLink'
 import {
     ConditionSetAspect,
@@ -76,7 +83,11 @@ const conditionSetLabel = (group: FeatureFlagGroupType): JSX.Element => {
     }
     return (
         <>
-            <PropertyFilterButton item={properties[0]} />
+            {properties[0].type === PropertyFilterType.Flag ? (
+                <FlagDependencyFilterButton property={properties[0]} />
+            ) : (
+                <PropertyFilterButton item={properties[0]} />
+            )}
             {properties.length > 1 && (
                 <span className="text-muted">
                     {' '}
@@ -570,7 +581,10 @@ function describeLinkedFlagUpdate(logItem: ActivityLogItem, asNotification?: boo
     return {
         summary: activityLogSummary(
             logItem,
-            <>Changed the definition of linked flag {flagId ? <LinkedFlagLink flagId={flagId} /> : 'unknown'}</>,
+            <>
+                Changed the definition of linked flag{' '}
+                {flagId ? <LinkedFlagLink flagId={flagId} projectId={logItem.team_id} /> : 'unknown'}
+            </>,
             nameOrLinkToFlag(logItem.item_id, logItem.detail.name),
             undefined,
             getActorName(logItem)
@@ -580,7 +594,7 @@ function describeLinkedFlagUpdate(logItem: ActivityLogItem, asNotification?: boo
                 listParts={[
                     <Fragment key="flag-dependency-updated">
                         changed the definition of linked flag{' '}
-                        {flagId ? <LinkedFlagLink flagId={flagId} /> : <span>unknown</span>}
+                        {flagId ? <LinkedFlagLink flagId={flagId} projectId={logItem.team_id} /> : <span>unknown</span>}
                     </Fragment>,
                 ]}
                 prefix={getActorName(logItem)}
