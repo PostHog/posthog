@@ -425,9 +425,21 @@ def drop_history_table(
         locked = ExternalDataSchema.objects.select_for_update().get(id=schema.id, team_id=schema.team_id)
         assert_history_table_droppable(locked, keeps_history=locked.keeps_history and not rebuilding)
         _delete_history_files(schema, folder_name, staging_folder_name)
-        config = locked.sync_type_config or {}
+        config = dict(locked.sync_type_config or {})
+        cleared_history_pending = False
+        raw_by_table = config.get("history_pending_masks_by_table_id")
+        if isinstance(raw_by_table, dict) and str(table.id) in raw_by_table:
+            updated_by_table = dict(raw_by_table)
+            updated_by_table.pop(str(table.id), None)
+            if updated_by_table:
+                config["history_pending_masks_by_table_id"] = updated_by_table
+            else:
+                config.pop("history_pending_masks_by_table_id", None)
+            cleared_history_pending = True
         if not keep:
             config.pop(HISTORY_NAMING_OPTION, None)
+            if config.get("history_table_id") == str(table.id):
+                config.pop("history_table_id", None)
         states = config.get(QUERY_FOLDER_STATE_KEY)
         if isinstance(states, dict):
             states.pop(query_folder_prefix, None)
@@ -442,6 +454,12 @@ def drop_history_table(
         locked.save(update_fields=update_fields, skip_activity_log=True)
         if not keep:
             table.soft_delete()
+        if cleared_history_pending:
+            from functools import partial
+
+            from products.warehouse_sources.backend.facade.api import invalidate_team_warehouse_projection_revision
+
+            transaction.on_commit(partial(invalidate_team_warehouse_projection_revision, locked.team_id))
         # As the table view logs a deleted table: the name only, because a reader may be denied the table.
         log_activity(
             organization_id=table.team.organization_id,

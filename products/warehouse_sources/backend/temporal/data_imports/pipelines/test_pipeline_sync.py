@@ -1551,3 +1551,61 @@ class TestSnapshotHandoverHoldsTheRowLock(NonAtomicBaseTest):
         assert row_free_during_purge == [False]
         schema.refresh_from_db()
         assert schema.sync_type_config["cdc_mode"] == "streaming"
+
+    def test_inflight_sync_re_reads_enabled_columns_before_persisting(self) -> None:
+        source = ExternalDataSource.objects.create(
+            team=self.team,
+            source_id=str(uuid.uuid4()),
+            connection_id=str(uuid.uuid4()),
+            status="Completed",
+            source_type="Stripe",
+        )
+        table = DataWarehouseTable.objects.create(
+            name="stripe_customer",
+            format=DataWarehouseTableFormat.DeltaS3Wrapper,
+            team=self.team,
+            url_pattern="https://bucket.s3/customer/*",
+            queryable_folder="customer__query_1",
+            row_count=5,
+            external_data_source=source,
+            columns={"id": {"clickhouse": "String"}, "email": {"clickhouse": "Nullable(String)"}},
+        )
+        schema = ExternalDataSchema.objects.create(
+            team_id=self.team.pk,
+            source=source,
+            name="Customer",
+            table=table,
+            should_sync=True,
+            enabled_columns=None,
+            sync_type="full_refresh",
+        )
+        job = ExternalDataJob.objects.create(
+            team=self.team,
+            pipeline=source,
+            schema=schema,
+            status=ExternalDataJobStatus.RUNNING,
+            workflow_id="wf-inflight-enabled",
+        )
+
+        # Simulate a concurrent column deselection landing while get_columns() is in flight.
+        def _get_columns_while_deselecting(*_args, **_kwargs) -> dict[str, dict[str, object]]:
+            ExternalDataSchema.objects.filter(id=schema.id).update(enabled_columns=["id"])
+            return {
+                "id": {"clickhouse": "String", "hogql": "StringDatabaseField", "valid": True},
+                "email": {"clickhouse": "Nullable(String)", "hogql": "StringDatabaseField", "valid": True},
+            }
+
+        with patch.object(DataWarehouseTable, "get_columns", side_effect=_get_columns_while_deselecting):
+            async_to_sync(validate_schema_and_update_table)(
+                run_id=str(job.id),
+                team_id=self.team.pk,
+                schema_id=schema.id,
+                row_count=5,
+                table_format=DataWarehouseTableFormat.DeltaS3Wrapper,
+                queryable_folder="customer__query_2",
+                table_schema_dict={"id": "String", "email": "Nullable(String)"},
+                primary_keys=["id"],
+            )
+
+        table.refresh_from_db()
+        assert list((table.columns or {}).keys()) == ["id"]

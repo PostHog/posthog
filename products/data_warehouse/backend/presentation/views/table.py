@@ -467,6 +467,8 @@ class TableSerializer(UserAccessControlSerializerMixin, serializers.ModelSeriali
     def validate_name(self, name: str) -> str:
         if self.instance and self.instance.name == name:
             return name
+        if self.instance is not None and self.instance.is_history_table:
+            raise serializers.ValidationError("History tables can't be renamed.")
         is_direct = (
             self.instance is not None
             and self.instance.external_data_source_id is not None
@@ -898,6 +900,10 @@ class TableViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, viewsets.M
     @action(methods=["POST"], detail=True, required_scopes=["warehouse_table:write"])
     def refresh_schema(self, request: request.Request, *args: Any, **kwargs: Any) -> response.Response:
         table: DataWarehouseTable = self.get_object()
+        if table.external_data_source_id is not None:
+            return response.Response(
+                status=status.HTTP_400_BAD_REQUEST, data={"message": "The table must be a manually linked table"}
+            )
         self._refuse_endpoint_backing_table(table)
         before = snapshot_table(table)
 

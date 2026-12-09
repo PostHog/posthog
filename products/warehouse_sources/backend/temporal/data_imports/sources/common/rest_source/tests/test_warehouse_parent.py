@@ -241,6 +241,29 @@ def test_resolve_raises_when_parent_has_no_synced_table(tmp_path: Path) -> None:
         _patched_resolve(str(tmp_path / "does_not_exist"))
 
 
+def test_resolve_raises_when_parent_required_column_is_masked(tmp_path: Path) -> None:
+    uri = _write_parent_table(tmp_path)
+    parent_schema = SimpleNamespace(
+        id="parent-id",
+        normalized_s3_folder_name="issues",
+        folder_path=lambda: "team_1_sentry_x",
+        masked_columns=["last_seen"],
+    )
+    with (
+        patch.object(warehouse_parent, "get_schema_if_exists", return_value=parent_schema),
+        patch.object(warehouse_parent, "build_delta_table_uri", return_value=uri),
+        patch.object(warehouse_parent, "delta_storage_options", return_value={}),
+        patch.object(warehouse_parent, "_snapshot_pin_as_of", return_value=None),
+    ):
+        with pytest.raises(WarehouseParentTableNotFoundError, match="masks required column"):
+            resolve_parent_table_ref(
+                1,
+                "00000000-0000-0000-0000-000000000000",
+                "issues",
+                required_columns=["id", "lastSeen"],
+            )
+
+
 def test_resolve_pins_to_last_completed_snapshot_while_parent_is_syncing() -> None:
     snapshot_committed_at = datetime(2026, 3, 1, 12, 0, tzinfo=UTC)
     delta_table = Mock()

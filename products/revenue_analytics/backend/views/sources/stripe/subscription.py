@@ -47,7 +47,10 @@ def build(handle: SourceHandle) -> BuiltQuery:
             ast.Alias(alias="status", expr=ast.Field(chain=["status"])),
             ast.Alias(alias="started_at", expr=ast.Field(chain=["created_at"])),
             ast.Alias(alias="ended_at", expr=ast.Field(chain=["ended_at"])),
-            ast.Alias(alias="metadata", expr=ast.Field(chain=["metadata"])),
+            ast.Alias(
+                alias="metadata",
+                expr=ast.Field(chain=["metadata"]) if table.has_column("metadata") else ast.Constant(value=None),
+            ),
         ],
         select_from=ast.JoinExpr(table=ast.Field(chain=[table.name])),
     )

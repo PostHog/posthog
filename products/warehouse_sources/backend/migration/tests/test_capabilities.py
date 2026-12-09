@@ -13,8 +13,8 @@ class TestSourceCapabilities(SimpleTestCase):
             ("hubspot", ExternalDataSourceType.HUBSPOT, False, False, frozenset(), frozenset()),
             ("instagram", ExternalDataSourceType.INSTAGRAM, False, False, frozenset(), frozenset({"dwh-instagram"})),
             ("postgres", ExternalDataSourceType.POSTGRES, True, False, frozenset({"ssh_tunnel"}), frozenset()),
-            # Its HogQL tables read fixed columns, so no column can ever be turned off.
-            ("stripe", ExternalDataSourceType.STRIPE, False, True, frozenset(), frozenset()),
+            # Discovery lists no columns before first sync; columns can be turned off after syncing.
+            ("stripe", ExternalDataSourceType.STRIPE, False, False, frozenset(), frozenset()),
         ]
     )
     def test_capabilities(

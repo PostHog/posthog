@@ -549,19 +549,45 @@ def _append_debug_column_to_pyarrows_table(table: pa.Table, load_id: int) -> pa.
 
 
 UNNAMED_COLUMN_NAME = "unnamed_column"
+INTERNAL_COLUMN_NAMES = frozenset({"_ph_debug", PARTITION_KEY, "_dlt_id", "_dlt_load_id"})
 
 
-def normalize_table_column_names(table: pa.Table) -> pa.Table:
-    used_names = set()
+def normalize_table_column_names(
+    table: pa.Table,
+    *,
+    preferred_storage_names: Mapping[str, str] | None = None,
+    reserved_storage_names: Collection[str] | None = None,
+) -> pa.Table:
+    used_names: set[str] = set()
+    reserved = set(reserved_storage_names or ())
 
     for column_name in table.column_names:
+        if column_name in INTERNAL_COLUMN_NAMES:
+            used_names.add(column_name)
+            continue
         # A JSON key or Parquet field can be empty, which the naming convention rejects. A fixed
         # name, rather than one from the column's position, stays the same when key order changes
         # between batches.
-        temp_name = normalize_column_name(column_name) if column_name.strip() else UNNAMED_COLUMN_NAME
+        preferred = preferred_storage_names.get(column_name) if preferred_storage_names else None
+        temp_name = (
+            preferred
+            if isinstance(preferred, str) and preferred
+            else (normalize_column_name(column_name) if column_name.strip() else UNNAMED_COLUMN_NAME)
+        )
+        reserved_for_others = reserved - ({preferred} if isinstance(preferred, str) and preferred else set())
 
-        if temp_name != column_name:
-            while temp_name in used_names or temp_name in table.column_names:
+        if (
+            temp_name != column_name
+            or temp_name in used_names
+            or temp_name in reserved_for_others
+            or temp_name in INTERNAL_COLUMN_NAMES
+        ):
+            while (
+                temp_name in used_names
+                or temp_name in table.column_names
+                or temp_name in reserved_for_others
+                or temp_name in INTERNAL_COLUMN_NAMES
+            ):
                 temp_name = "_" + temp_name
 
             table = table.set_column(
@@ -570,11 +596,10 @@ def normalize_table_column_names(table: pa.Table) -> pa.Table:
                 table.column(column_name),
             )
             used_names.add(temp_name)
+        else:
+            used_names.add(column_name)
 
     return table
-
-
-INTERNAL_COLUMN_NAMES = frozenset({"_ph_debug", PARTITION_KEY, "_dlt_id", "_dlt_load_id"})
 
 
 def drop_internal_columns(table: pa.Table) -> pa.Table:
@@ -593,39 +618,59 @@ def apply_enabled_columns_projection(
     primary_keys: list[str] | None,
     incremental_field: str | None,
     partition_keys: list[str] | None,
+    protected_columns: Collection[str] | None = None,
+    *,
+    column_source_names: Mapping[str, str] | None = None,
+    known_source_columns: Collection[str] | None = None,
 ) -> tuple[pa.Table, list[str]]:
     """Drop table columns not selected in `enabled_columns`. Returns `(table, dropped_names)`.
 
     Delta-write-side counterpart of the SQL sources' SELECT projection, for sources that can't
     push the projection into the fetch. `None` means all columns sync. Primary keys, the active
-    incremental field, partition-key source columns, and the pipeline's own internal columns
-    (`INTERNAL_COLUMN_NAMES`) are always retained — matched by exact name, not prefix, so an
-    upstream source can't smuggle a deselected column past the projection by naming it e.g.
-    `_ph_secret` or `_dlt_secret`. Both sides are folded through the dlt naming convention: the table has already been
-    through `normalize_table_column_names` while `enabled_columns`/primary keys arrive in the
-    source namespace, so a raw comparison would drop every non-lowercase column. If the
-    projection would drop every user-facing column, the table is returned unchanged (mirrors the
-    empty-projection fallback in `filter_dwh_columns_by_enabled_columns`) — an empty table is
-    never the intended result of a column selection.
+    incremental field, partition-key source columns, protected columns (such as Revenue Analytics
+    dependencies), and the pipeline's own internal columns (`INTERNAL_COLUMN_NAMES`) are always
+    retained, matched by exact name rather than prefix so an upstream source can't smuggle a
+    deselected column past the projection by naming it e.g. `_ph_secret` or `_dlt_secret`. When
+    `column_source_names` is provided, matching runs against each column's original source name so
+    colliding source fields (e.g. `email` vs `Email`) cannot leak deselected values across batches.
     """
     if enabled_columns is None:
         return table, []
 
-    retained = {fold_column_name(name) for name in enabled_columns}
+    retained_raw: set[str] = set(enabled_columns)
     for primary_key in primary_keys or []:
-        retained.add(fold_column_name(primary_key))
+        retained_raw.add(primary_key)
     if incremental_field:
-        retained.add(fold_column_name(incremental_field))
+        retained_raw.add(incremental_field)
     for partition_key in partition_keys or []:
-        retained.add(fold_column_name(partition_key))
+        retained_raw.add(partition_key)
+    for protected in protected_columns or ():
+        retained_raw.add(protected)
+    retained_folded = {fold_column_name(name) for name in retained_raw}
 
-    kept_names = [
-        name for name in table.column_names if name in INTERNAL_COLUMN_NAMES or fold_column_name(name) in retained
-    ]
+    known_groups: dict[str, set[str]] = {}
+    for source_name in known_source_columns or ():
+        known_groups.setdefault(fold_column_name(source_name), set()).add(source_name)
+    for source_name in (column_source_names or {}).values():
+        known_groups.setdefault(fold_column_name(source_name), set()).add(source_name)
+    colliding_folded = {folded for folded, group in known_groups.items() if len(group) > 1}
+
+    kept_names: list[str] = []
+    for name in table.column_names:
+        if name in INTERNAL_COLUMN_NAMES:
+            kept_names.append(name)
+            continue
+        if column_source_names is not None and name in column_source_names:
+            origin = column_source_names[name]
+            origin_folded = fold_column_name(origin)
+            if origin in retained_raw or (origin_folded not in colliding_folded and origin_folded in retained_folded):
+                kept_names.append(name)
+            continue
+        if fold_column_name(name) in retained_folded:
+            kept_names.append(name)
+
     dropped_names = [name for name in table.column_names if name not in set(kept_names)]
     if not dropped_names:
-        return table, []
-    if all(name in INTERNAL_COLUMN_NAMES for name in kept_names):
         return table, []
     return table.select(kept_names), dropped_names
 
@@ -639,18 +684,30 @@ async def observe_and_project_table(
     observed_columns: dict[str, dict[str, Any]],
     logger: FilteringBoundLogger,
     log_message: str,
+    *,
+    protected_columns: Collection[str] | None = None,
+    column_source_names: Mapping[str, str] | None = None,
+    known_source_columns: Collection[str] | None = None,
 ) -> pa.Table:
     """Shared observe-then-project step for `_uses_delta_write_column_selection` pipelines.
 
-    Unions the batch's columns into `observed_columns` (for the column picker) before dropping
-    non-enabled ones, so a pinned selection never hides a column from the picker. `log_message`
-    is logged with the dropped column names appended, letting each pipeline keep its own wording.
+    Unions the batch's source columns into `observed_columns` (for the column picker) before
+    dropping non-enabled ones, so a pinned selection never hides a column from the picker.
+    `log_message` is logged with the dropped column names appended, letting each pipeline keep its
+    own wording.
     """
-    for observed_column in observed_schema_metadata_columns(table.schema):
+    for observed_column in observed_schema_metadata_columns(table.schema, column_source_names=column_source_names):
         observed_columns[observed_column["name"]] = observed_column
 
     table, dropped_names = apply_enabled_columns_projection(
-        table, enabled_columns, primary_keys, incremental_field, partition_keys
+        table,
+        enabled_columns,
+        primary_keys,
+        incremental_field,
+        partition_keys,
+        protected_columns=protected_columns,
+        column_source_names=column_source_names,
+        known_source_columns=known_source_columns,
     )
     if dropped_names:
         await logger.adebug(f"{log_message}: {dropped_names}")
@@ -661,12 +718,8 @@ def source_uses_delta_write_column_selection(source_type: str) -> bool:
     """True when the pipeline applies `enabled_columns` by dropping columns before the Delta
     write (and captures the observed columns into `schema_metadata`).
 
-    False for:
-    - SQL sources — they project `enabled_columns` into their SELECT and own
-      `schema_metadata["columns"]` via schema introspection;
-    - managed-schema sources (Stripe/Paddle/Zendesk) — column selection is disabled for them
-      (their canonical HogQL schema needs the full physical column set), so the pipeline must
-      never drop their columns even if a stale `enabled_columns` is still persisted.
+    False for SQL sources, which project `enabled_columns` into their SELECT and own
+    `schema_metadata["columns"]` via schema introspection, and for unknown source types.
     """
     # Imported lazily: the registry pulls in every source's (often heavy) dependencies on first use.
     from products.warehouse_sources.backend.temporal.data_imports.sources.common.registry import (
@@ -677,24 +730,40 @@ def source_uses_delta_write_column_selection(source_type: str) -> bool:
         source = SourceRegistry.get_source(source_type)
     except Exception:
         return False
-    return not source.supports_column_selection and not source.has_managed_hogql_schema
+    return not source.supports_column_selection
 
 
-def observed_schema_metadata_columns(schema: pa.Schema) -> list[dict[str, Any]]:
+def observed_schema_metadata_columns(
+    schema: pa.Schema,
+    *,
+    column_source_names: Mapping[str, str] | None = None,
+) -> list[dict[str, Any]]:
     """`schema_metadata["columns"]`-shaped entries from a pre-projection arrow schema.
 
     Captured before `apply_enabled_columns_projection` so the persisted catalog keeps listing
     columns the source returns even while they're being dropped — otherwise a pinned selection
     would make deselected (and newly-added upstream) columns invisible to the column picker.
+    Records exact source identifiers as ``name`` when ``column_source_names`` is provided,
+    keeping any distinct normalized storage name as ``storage_name`` for display labels.
     """
-    return [
-        {"name": field.name, "data_type": str(field.type), "is_nullable": field.nullable}
-        for field in schema
-        if field.name not in INTERNAL_COLUMN_NAMES
-    ]
+    result: list[dict[str, Any]] = []
+    for field in schema:
+        if field.name in INTERNAL_COLUMN_NAMES:
+            continue
+        source_name = column_source_names.get(field.name, field.name) if column_source_names else field.name
+        entry: dict[str, Any] = {"name": source_name, "data_type": str(field.type), "is_nullable": field.nullable}
+        if source_name != field.name:
+            entry["storage_name"] = field.name
+        result.append(entry)
+    return result
 
 
-def merge_observed_columns_into_schema_metadata(config: dict[str, Any], observed_columns: list[dict[str, Any]]) -> None:
+def merge_observed_columns_into_schema_metadata(
+    config: dict[str, Any],
+    observed_columns: list[dict[str, Any]],
+    *,
+    has_saved_enabled_columns: bool = False,
+) -> None:
     """Union observed column entries into `sync_type_config["schema_metadata"]["columns"]` in place.
 
     Existing entries keep their position and are refreshed with the observed type/nullability;
@@ -702,6 +771,10 @@ def merge_observed_columns_into_schema_metadata(config: dict[str, Any], observed
     projection or an upstream removal never shrinks the picker. Designed as a `mutate` callback
     for `update_sync_type_config_keys`.
     """
+    from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql.projection import (
+        metadata_uses_storage_aliases,
+    )
+
     metadata = config.get("schema_metadata")
     if not isinstance(metadata, dict):
         metadata = {}
@@ -710,16 +783,68 @@ def merge_observed_columns_into_schema_metadata(config: dict[str, Any], observed
     if not isinstance(columns, list):
         columns = []
     metadata["columns"] = columns
+
+    raw_prior_map = config.get("column_source_names")
+    prior_map = (
+        {k: v for k, v in raw_prior_map.items() if isinstance(k, str) and isinstance(v, str)}
+        if isinstance(raw_prior_map, dict)
+        else None
+    )
+    was_legacy_alias_catalog = metadata_uses_storage_aliases(metadata, prior_map)
+    if was_legacy_alias_catalog and has_saved_enabled_columns and not config.get("enabled_columns_are_source_names"):
+        # Preserve the snapshot mapping that any legacy alias-based `enabled_columns` came from
+        # before upgrading `schema_metadata` to exact source identifiers.
+        if prior_map is not None:
+            config.setdefault("legacy_enabled_columns_mapping", dict(prior_map))
+        raw_prior_ambig = config.get("ambiguous_storage_columns")
+        if isinstance(raw_prior_ambig, list):
+            config.setdefault("legacy_enabled_columns_ambiguous", [c for c in raw_prior_ambig if isinstance(c, str)])
+
+    observed_source_names = {
+        obs["name"] for obs in observed_columns if isinstance(obs, dict) and isinstance(obs.get("name"), str)
+    }
+    observed_renamed_storage = {
+        obs["storage_name"]
+        for obs in observed_columns
+        if isinstance(obs, dict)
+        and isinstance(obs.get("storage_name"), str)
+        and obs.get("storage_name") != obs.get("name")
+    }
+    if was_legacy_alias_catalog and prior_map:
+        observed_renamed_storage.update(
+            storage_name for storage_name, source_name in prior_map.items() if storage_name != source_name
+        )
+    if was_legacy_alias_catalog and observed_renamed_storage:
+        known_real_source_names = set(observed_source_names)
+        if prior_map:
+            known_real_source_names.update(prior_map.values())
+        # Drop stale legacy storage-alias entries (e.g. `_email`) that are not themselves real source names.
+        columns[:] = [
+            col
+            for col in columns
+            if not (
+                isinstance(col, dict)
+                and isinstance(col.get("name"), str)
+                and col["name"] in observed_renamed_storage
+                and col["name"] not in known_real_source_names
+            )
+        ]
+
+    metadata["observed_source_names"] = True
     entries_by_name = {
         column.get("name"): column for column in columns if isinstance(column, dict) and column.get("name")
     }
     for observed in observed_columns:
         existing = entries_by_name.get(observed["name"])
         if existing is None:
-            columns.append(observed)
+            columns.append(dict(observed))
         else:
             existing["data_type"] = observed["data_type"]
             existing["is_nullable"] = observed["is_nullable"]
+            if "storage_name" in observed:
+                existing["storage_name"] = observed["storage_name"]
+            else:
+                existing.pop("storage_name", None)
 
 
 BINARY_ID_COLUMN_NAMES = {"id", "uuid", "guid"}

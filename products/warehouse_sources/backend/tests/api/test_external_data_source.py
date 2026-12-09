@@ -4476,6 +4476,8 @@ class TestExternalDataSource(APIBaseTest):
                     "row_filter_columns": None,
                     "resync_history_limit_days": None,
                     "available_columns": [],
+                    "revenue_analytics_protected_columns": [],
+                    "required_columns": [],
                     "source_column_metadata_available": False,
                     "history_table_name": None,
                     "registered_history_table_name": None,
@@ -6236,7 +6238,7 @@ class TestExternalDataSource(APIBaseTest):
                 "validity_column_in_enabled_columns_that_hold_a_non_string",
                 [("id", "uuid", False), ("_ph_valid_to", "timestamp", True)],
                 {"tracking_link": ["id"]},
-                "_ph_valid_to",
+                "enabled_columns",
                 "cdc_only",
                 ["id", "_ph_valid_to", {}],
                 None,
@@ -6771,14 +6773,109 @@ class TestExternalDataSource(APIBaseTest):
 
     @parameterized.expand(
         [
+            (
+                "exclude_required_charge_column",
+                "Charge",
+                {"enabled_columns": ["id"]},
+                status.HTTP_400_BAD_REQUEST,
+                "amount_captured",
+            ),
+            (
+                "mask_required_charge_column",
+                "Charge",
+                {"masked_columns": ["amount_captured"]},
+                status.HTTP_400_BAD_REQUEST,
+                "required by Revenue analytics",
+            ),
+            (
+                "exclude_optional_customer_pii",
+                "Customer",
+                {"enabled_columns": ["id", "created"]},
+                status.HTTP_201_CREATED,
+                None,
+            ),
+            ("mask_optional_customer_pii", "Customer", {"masked_columns": ["email"]}, status.HTTP_201_CREATED, None),
+        ]
+    )
+    def test_create_stripe_enforces_revenue_analytics_column_locks(
+        self,
+        _name: str,
+        schema_name: str,
+        schema_overrides: dict[str, Any],
+        expected_status: int,
+        expected_error: str | None,
+    ) -> None:
+        from products.warehouse_sources.backend.temporal.data_imports.sources.stripe.source import StripeSource
+
+        payload = {"auth_method": {"selection": "api_key", "stripe_secret_key": "sk_test_123"}}
+        discovered_schemas = [
+            SourceSchema(
+                name="Charge",
+                supports_incremental=True,
+                supports_append=True,
+                columns=[
+                    ("id", "text", False),
+                    ("created", "bigint", False),
+                    ("customer", "text", True),
+                    ("invoice", "text", True),
+                    ("currency", "text", True),
+                    ("amount_captured", "bigint", True),
+                    ("status", "text", True),
+                ],
+                foreign_keys=[],
+                detected_primary_keys=["id"],
+            ),
+            SourceSchema(
+                name="Customer",
+                supports_incremental=True,
+                supports_append=True,
+                columns=[
+                    ("id", "text", False),
+                    ("created", "bigint", False),
+                    ("email", "text", True),
+                ],
+                foreign_keys=[],
+                detected_primary_keys=["id"],
+            ),
+        ]
+
+        with (
+            patch.object(StripeSource, "validate_credentials", return_value=(True, None)),
+            patch.object(StripeSource, "get_schemas", return_value=discovered_schemas),
+        ):
+            response = self.client.post(
+                f"/api/environments/{self.team.pk}/external_data_sources/",
+                data={
+                    "source_type": "Stripe",
+                    "payload": {
+                        **payload,
+                        "schemas": [
+                            {
+                                "name": schema_name,
+                                "should_sync": False,
+                                "sync_type": None,
+                                **schema_overrides,
+                            }
+                        ],
+                    },
+                },
+            )
+
+        assert response.status_code == expected_status, response.content
+        schemas = ExternalDataSchema.objects.filter(team_id=self.team.pk, name=schema_name)
+        if expected_status == status.HTTP_201_CREATED:
+            assert schemas.exists()
+        else:
+            assert expected_error is not None and expected_error in response.json()["message"]
+            assert not schemas.exists()
+            assert not ExternalDataSource.objects.filter(team_id=self.team.pk).exclude(deleted=True).exists()
+
+    @parameterized.expand(
+        [
             # Field omitted -> None: sync everything (default).
             ("omitted_means_sync_all", "omitted", None),
             # Explicit null -> None: also sync everything.
             ("null_means_sync_all", None, None),
-            # Explicit empty list -> []: sync only PKs + incremental field. Critical:
-            # this must NOT collapse to None, since `[]` and `None` carry different
-            # semantics downstream (`build_select_clause`, `filter_columns_by_*`).
-            ("empty_list_means_pks_only", [], []),
             # Subset list passes through verbatim.
             ("subset_passes_through", ["email", "name"], ["email", "name"]),
         ]
@@ -6839,6 +6936,74 @@ class TestExternalDataSource(APIBaseTest):
         assert response.status_code == status.HTTP_201_CREATED, response.content
         schema = ExternalDataSchema.objects.get(team_id=self.team.pk, name="events")
         assert schema.enabled_columns == expected_persisted
+
+    @parameterized.expand(
+        [
+            ("bare_string", "id"),
+            ("empty_list", []),
+            ("non_string_entry", ["id", 123]),
+            ("empty_string_entry", [""]),
+            ("dict_value", {"id": True}),
+        ]
+    )
+    @patch("products.warehouse_sources.backend.presentation.views.external_data_source.base.SourceRegistry.get_source")
+    def test_create_postgres_rejects_malformed_enabled_columns_payload(
+        self,
+        _name: str,
+        payload_value: t.Any,
+        mock_get_source,
+    ):
+        _configure_source_mock_versioning(mock_get_source)
+        source_mock = mock_get_source.return_value
+        source_mock.validate_config.return_value = (True, [])
+        parsed_config = Mock()
+        parsed_config.schema = "public"
+        parsed_config.to_dict.return_value = {
+            "host": "localhost",
+            "port": 5432,
+            "database": "app",
+            "user": "user",
+            "password": "pass",
+            "schema": "public",
+        }
+        source_mock.parse_config.return_value = parsed_config
+        source_mock.validate_credentials.return_value = (True, None)
+        source_mock.get_schemas.return_value = [
+            SourceSchema(
+                name="events",
+                supports_incremental=False,
+                supports_append=False,
+                columns=[("id", "integer", False), ("email", "text", True)],
+                foreign_keys=[],
+            ),
+        ]
+
+        response = self.client.post(
+            f"/api/environments/{self.team.pk}/external_data_sources/",
+            data={
+                "source_type": "Postgres",
+                "payload": {
+                    "host": "localhost",
+                    "port": 5432,
+                    "database": "app",
+                    "user": "user",
+                    "password": "pass",
+                    "schema": "public",
+                    "schemas": [
+                        {
+                            "name": "events",
+                            "should_sync": True,
+                            "sync_type": None,
+                            "enabled_columns": payload_value,
+                        }
+                    ],
+                },
+            },
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
+        assert "enabled_columns" in response.json()["message"]
+        assert ExternalDataSource.objects.filter(team_id=self.team.pk).count() == 0
 
     @patch("products.warehouse_sources.backend.presentation.views.external_data_source.base.SourceRegistry")
     def test_refresh_schemas_renames_legacy_direct_query_rows(self, mock_source_registry):
@@ -10716,6 +10881,108 @@ class TestExternalDataSource(APIBaseTest):
 
         assert not DataWarehouseJoin.objects.filter(team=self.team, source_table_name=view_name, deleted=False).exists()
         assert DataWarehouseJoin.objects.filter(team=self.team, source_table_name=view_name, deleted=True).exists()
+
+    def test_enabling_revenue_analytics_rejected_when_required_columns_excluded_or_masked(self) -> None:
+        source = self._create_external_data_source()
+        source.revenue_analytics_config_safe.enabled = False
+        source.revenue_analytics_config_safe.save()
+
+        charge_table = DataWarehouseTable.objects.create(
+            name=f"{source.prefix or ''}stripe_charge",
+            format="DeltaS3Wrapper",
+            team=self.team,
+            url_pattern="https://bucket.s3/data/*",
+            external_data_source=source,
+            columns={
+                "id": {"clickhouse": "String"},
+                "created": {"clickhouse": "Int64"},
+                "customer": {"clickhouse": "Nullable(String)"},
+                "invoice": {"clickhouse": "Nullable(String)"},
+                "currency": {"clickhouse": "String"},
+                "status": {"clickhouse": "String"},
+            },
+        )
+        charge = ExternalDataSchema.objects.create(
+            team=self.team,
+            source=source,
+            name="Charge",
+            table=charge_table,
+            enabled_columns=["id", "created", "customer", "invoice", "currency", "status"],
+            masked_columns=["currency"],
+            sync_type_config={
+                "schema_metadata": {
+                    "columns": [
+                        {"name": col, "data_type": "string", "is_nullable": True}
+                        for col in ("id", "created", "customer", "invoice", "currency", "amount_captured", "status")
+                    ]
+                }
+            },
+        )
+
+        blocked = self.client.patch(
+            f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/revenue_analytics_config/",
+            data={"enabled": True},
+        )
+        assert blocked.status_code == 400
+        body = str(blocked.json())
+        assert "Charge" in body
+        assert "amount_captured" in body
+        assert "currency" in body
+        source.revenue_analytics_config.refresh_from_db()
+        assert source.revenue_analytics_config.enabled is False
+
+        charge.enabled_columns = None
+        charge.masked_columns = []
+        charge.sync_type_config = {**charge.sync_type_config, "reset_pipeline": True}
+        charge.save(update_fields=["enabled_columns", "masked_columns", "sync_type_config"])
+
+        still_unsynced = self.client.patch(
+            f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/revenue_analytics_config/",
+            data={"enabled": True},
+        )
+        assert still_unsynced.status_code == 400
+        unsynced_body = str(still_unsynced.json())
+        assert "not yet synced: amount_captured" in unsynced_body
+        assert "resync pending" in unsynced_body
+
+        charge_table.columns = {
+            **(charge_table.columns or {}),
+            "amount_captured": {"clickhouse": "Int64"},
+        }
+        charge_table.save(update_fields=["columns"])
+        charge.sync_type_config = {k: v for k, v in charge.sync_type_config.items() if k != "reset_pipeline"}
+        charge.status = ExternalDataSchema.Status.RUNNING
+        charge.initial_sync_complete = False
+        charge.save(update_fields=["sync_type_config", "status", "initial_sync_complete"])
+
+        still_rebuilding = self.client.patch(
+            f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/revenue_analytics_config/",
+            data={"enabled": True},
+        )
+        assert still_rebuilding.status_code == 400
+        assert "resync in progress" in str(still_rebuilding.json())
+
+        charge.status = ExternalDataSchema.Status.FAILED
+        charge.save(update_fields=["status"])
+
+        failed_rebuild = self.client.patch(
+            f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/revenue_analytics_config/",
+            data={"enabled": True},
+        )
+        assert failed_rebuild.status_code == 400
+        assert "resync failed" in str(failed_rebuild.json())
+
+        charge.status = ExternalDataSchema.Status.COMPLETED
+        charge.initial_sync_complete = True
+        charge.save(update_fields=["status", "initial_sync_complete"])
+
+        allowed = self.client.patch(
+            f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/revenue_analytics_config/",
+            data={"enabled": True},
+        )
+        assert allowed.status_code == 200, allowed.json()
+        source.revenue_analytics_config.refresh_from_db()
+        assert source.revenue_analytics_config.enabled is True
 
     def test_create_external_data_source_rejects_invalid_prefix(self):
         invalid_prefixes = [

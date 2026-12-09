@@ -1,10 +1,11 @@
 import uuid
 import datetime as dt
 import functools
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from typing import Any, Optional, cast
 
 from django.db import transaction
+from django.db.models import QuerySet
 
 import structlog
 import temporalio
@@ -21,6 +22,7 @@ from posthog.hogql.database.database import Database
 from posthog.api.log_entries import LogEntryPagination, LogEntryRequestSerializer, log_entries_response
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.utils import action
+from posthog.dataclasses import frozen
 from posthog.exceptions_capture import capture_exception
 from posthog.models.user import User
 from posthog.permissions import AccessControlPermission, is_service_auth, scopes_caller_lacks
@@ -73,12 +75,15 @@ from products.warehouse_sources.backend.facade.models import (
     ExternalDataSource,
     UnsupportedSyncTypeError,
     clear_masked_column_bounds,
+    delete_stale_column_statistics,
     discovered_schema_finder,
+    get_hogql_column_name_mapping,
     is_pinned_schema,
     mark_schema_running_unless_halted,
     request_manual_runs,
     resolve_destinations,
     resolve_sync_type,
+    revenue_analytics_required_columns,
     self_managed_table_ref,
     sync_frequency_interval_to_sync_frequency,
     sync_frequency_to_sync_frequency_interval,
@@ -101,6 +106,7 @@ from products.warehouse_sources.backend.facade.source_management import (
     add_table_failure_message,
     ambiguous_masked_columns,
     assert_history_table_droppable,
+    canonical_source_column_names,
     check_access_rules_copy,
     collision_alias_masked_columns,
     drop_history_table,
@@ -115,12 +121,12 @@ from products.warehouse_sources.backend.facade.source_management import (
     history_table_name,
     incremental_history_naming_unless_taken,
     incremental_history_refusal,
-    incremental_history_table,
     is_another_schemas_history_table,
     is_history_table_mode,
     is_incremental_history_enabled_for_team,
     known_source_key,
     masking_key_unavailable,
+    metadata_uses_storage_aliases,
     new_history_naming,
     pin_history_naming,
     pinned_history_naming,
@@ -134,6 +140,7 @@ from products.warehouse_sources.backend.facade.source_management import (
     reserved_column_collisions,
     reserved_column_names,
     resnapshot_stays_in_buffer,
+    resolve_column_selection_to_source_names,
     source_type_supports_cdc,
     stage_access_rules_copy,
     stage_handed_over_reset,
@@ -168,17 +175,122 @@ logger = structlog.get_logger(__name__)
 
 def source_supports_column_selection(source_type: str) -> bool:
     """Column selection is available for every registered source: SQL sources project the
-    selection into their SELECT, everything else is projected generically just before the
-    Delta write. Unknown source types stay False so the UI fails closed.
-
-    Excludes managed-schema sources (Stripe, Paddle, Zendesk): their HogQL tables expose a
-    fixed canonical schema, so dropping a referenced column breaks the query."""
+    selection into their SELECT, and every other source projects generically before the
+    Delta write. Unknown source types stay False so the UI fails closed."""
     try:
-        source = SourceRegistry.get_source(source_type)
+        SourceRegistry.get_source(source_type)
     except Exception as e:
         capture_exception(e)
         return False
-    return not source.has_managed_hogql_schema
+    return True
+
+
+def revenue_analytics_protected_columns(schema: ExternalDataSchema) -> list[str]:
+    """Raw column names that must stay synced and unmasked while Revenue Analytics is enabled."""
+    return list(
+        revenue_analytics_required_columns(
+            schema.source.source_type,
+            schema.name,
+            revenue_analytics_enabled=schema.source.is_revenue_analytics_enabled,
+        )
+    )
+
+
+def connector_declared_required_columns(source_type: str, schema_name: str) -> tuple[str, ...]:
+    """Raw column names declared by the connector itself (primary keys, partition keys) that
+    the worker always retains during sync."""
+    try:
+        source = SourceRegistry.get_source(source_type)
+    except Exception:
+        return ()
+    return source.declared_required_columns(schema_name)
+
+
+def schema_required_columns(
+    schema: ExternalDataSchema,
+    *,
+    primary_key_columns: Sequence[str] | None = None,
+    incremental_field: str | None = None,
+    use_overrides: bool = False,
+    include_revenue_analytics: bool = True,
+) -> list[str]:
+    """Column names the worker always retains during sync: saved keys, incremental cursor,
+    partition keys, connector-declared keys, and Revenue Analytics dependencies."""
+    ordered: list[str] = []
+    seen: set[str] = set()
+
+    def _add(column: str | None) -> None:
+        if column and column not in seen:
+            seen.add(column)
+            ordered.append(column)
+
+    effective_pks = primary_key_columns if use_overrides else schema.primary_key_columns
+    effective_inc = incremental_field if use_overrides else schema.incremental_field
+    for pk in effective_pks or ():
+        _add(pk)
+    _add(effective_inc)
+    for partition_key in schema.partitioning_keys_override or ():
+        _add(partition_key)
+    for partition_key in schema.partitioning_keys or ():
+        _add(partition_key)
+    for declared in connector_declared_required_columns(schema.source.source_type, schema.name):
+        _add(declared)
+    if include_revenue_analytics:
+        for protected in revenue_analytics_protected_columns(schema):
+            _add(protected)
+    return ordered
+
+
+def required_columns_excluded_error(
+    enabled_columns: Sequence[str],
+    required_columns: Sequence[str],
+    known_columns: Collection[str],
+) -> str | None:
+    if not required_columns:
+        return None
+    known_folded = {fold_column_name(column) for column in known_columns}
+    applicable = [col for col in required_columns if not known_folded or fold_column_name(col) in known_folded]
+    enabled_folded = {fold_column_name(column) for column in enabled_columns}
+    missing = [col for col in applicable if fold_column_name(col) not in enabled_folded]
+    if missing:
+        cols = ", ".join(missing)
+        return f"Columns required for syncing cannot be excluded: {cols}."
+    return None
+
+
+def revenue_analytics_excluded_columns_error(
+    enabled_columns: Sequence[str],
+    required_columns: Sequence[str],
+    known_columns: Collection[str],
+) -> str | None:
+    if not required_columns:
+        return None
+    known_folded = {fold_column_name(column) for column in known_columns}
+    applicable = [col for col in required_columns if not known_folded or fold_column_name(col) in known_folded]
+    enabled_folded = {fold_column_name(column) for column in enabled_columns}
+    missing = [col for col in applicable if fold_column_name(col) not in enabled_folded]
+    if missing:
+        return (
+            "These columns are required by Revenue analytics and can't be deselected while Revenue analytics is "
+            f"enabled: {sorted(missing)}. Turn off Revenue analytics on this source to exclude them."
+        )
+    return None
+
+
+def revenue_analytics_masked_columns_error(
+    masked_columns: Sequence[str],
+    required_columns: Sequence[str],
+) -> str | None:
+    if not required_columns:
+        return None
+    required_folded = {fold_column_name(column) for column in required_columns}
+    conflicting = [col for col in masked_columns if fold_column_name(col) in required_folded]
+    if conflicting:
+        return (
+            "These columns are required by Revenue analytics and can't be masked while Revenue analytics is "
+            f"enabled: {sorted(conflicting)}. Turn off Revenue analytics on this source to mask them."
+        )
+    return None
 
 
 def source_supports_row_filters(source_type: str) -> bool:
@@ -831,13 +943,114 @@ def _apply_primary_key_columns(
         )
 
 
+@frozen
+class _SchemaSnapshotMapping:
+    column_source_names: dict[str, str] | None
+    ambiguous_storage_columns: set[str]
+
+
+def _schema_snapshot_mapping(schema: ExternalDataSchema) -> _SchemaSnapshotMapping:
+    """Resolve the active snapshot's server-owned storage-to-source mapping for a schema."""
+    config = schema.sync_type_config if isinstance(schema.sync_type_config, dict) else {}
+    table = schema.table
+    if table is not None:
+        table_key = str(table.id)
+        if table.queryable_folder:
+            raw_by_folder = config.get("snapshot_column_mappings_by_folder")
+            folder_entry = (
+                raw_by_folder.get(f"{table_key}:{table.queryable_folder}") if isinstance(raw_by_folder, dict) else None
+            )
+            if isinstance(folder_entry, dict) and isinstance(folder_entry.get("mapping"), dict):
+                raw_ambig = folder_entry.get("ambiguous")
+                return _SchemaSnapshotMapping(
+                    column_source_names={
+                        k: v for k, v in folder_entry["mapping"].items() if isinstance(k, str) and isinstance(v, str)
+                    },
+                    ambiguous_storage_columns={c for c in raw_ambig if isinstance(c, str)}
+                    if isinstance(raw_ambig, list)
+                    else set(),
+                )
+        raw_folders = config.get("column_source_names_folder_by_table_id")
+        recorded_folder = raw_folders.get(table_key) if isinstance(raw_folders, dict) else None
+        if isinstance(recorded_folder, str) and recorded_folder and table.queryable_folder != recorded_folder:
+            raw_ambig_by_table = config.get("ambiguous_storage_columns_by_table_id")
+            raw_table_ambig = raw_ambig_by_table.get(table_key) if isinstance(raw_ambig_by_table, dict) else None
+            return _SchemaSnapshotMapping(
+                column_source_names=None,
+                ambiguous_storage_columns={c for c in raw_table_ambig if isinstance(c, str)}
+                if isinstance(raw_table_ambig, list)
+                else set(),
+            )
+        raw_by_table = config.get("column_source_names_by_table_id")
+        raw_table_map = raw_by_table.get(table_key) if isinstance(raw_by_table, dict) else None
+        if isinstance(raw_table_map, dict):
+            raw_ambig_by_table = config.get("ambiguous_storage_columns_by_table_id")
+            raw_table_ambig = raw_ambig_by_table.get(table_key) if isinstance(raw_ambig_by_table, dict) else None
+            return _SchemaSnapshotMapping(
+                column_source_names={
+                    k: v for k, v in raw_table_map.items() if isinstance(k, str) and isinstance(v, str)
+                },
+                ambiguous_storage_columns={c for c in raw_table_ambig if isinstance(c, str)}
+                if isinstance(raw_table_ambig, list)
+                else set(),
+            )
+    raw_map = config.get("column_source_names")
+    raw_ambig = config.get("ambiguous_storage_columns")
+    return _SchemaSnapshotMapping(
+        column_source_names={k: v for k, v in raw_map.items() if isinstance(k, str) and isinstance(v, str)}
+        if isinstance(raw_map, dict)
+        else None,
+        ambiguous_storage_columns={c for c in raw_ambig if isinstance(c, str)}
+        if isinstance(raw_ambig, list)
+        else set(),
+    )
+
+
+def _resolved_saved_enabled_columns(schema: ExternalDataSchema) -> list[str] | None:
+    """Resolve any legacy alias-based `schema.enabled_columns` into exact source identifiers."""
+    if schema.enabled_columns is None:
+        return None
+    enabled = [c for c in schema.enabled_columns if isinstance(c, str)]
+    config = schema.sync_type_config if isinstance(schema.sync_type_config, dict) else {}
+    if config.get("enabled_columns_are_source_names") is True:
+        return enabled
+    snapshot = _schema_snapshot_mapping(schema)
+    metadata = schema.schema_metadata if isinstance(schema.schema_metadata, dict) else None
+    raw_legacy_map = config.get("legacy_enabled_columns_mapping")
+    raw_legacy_ambig = config.get("legacy_enabled_columns_ambiguous")
+    if isinstance(raw_legacy_map, dict):
+        selection_mapping: dict[str, str] | None = {
+            k: v for k, v in raw_legacy_map.items() if isinstance(k, str) and isinstance(v, str)
+        }
+        selection_ambiguous: set[str] = (
+            {c for c in raw_legacy_ambig if isinstance(c, str)} if isinstance(raw_legacy_ambig, list) else set()
+        )
+        uses_aliases = True
+    else:
+        selection_mapping = snapshot.column_source_names
+        selection_ambiguous = snapshot.ambiguous_storage_columns
+        uses_aliases = metadata_uses_storage_aliases(metadata, selection_mapping)
+    known = canonical_source_column_names(metadata, snapshot.column_source_names, snapshot.ambiguous_storage_columns)
+    resolved = resolve_column_selection_to_source_names(
+        enabled,
+        column_source_names=selection_mapping,
+        known_source_columns=known,
+        ambiguous_storage_columns=selection_ambiguous,
+        selection_uses_storage_aliases=uses_aliases,
+    )
+    return resolved.columns
+
+
 def _source_column_names(instance: ExternalDataSchema) -> set[str]:
     """The columns discovery recorded, which are the source's own."""
-    metadata = instance.schema_metadata or {}
-    columns = metadata.get("columns") if isinstance(metadata, dict) else None
-    if not isinstance(columns, list):
-        return set()
-    return {column["name"] for column in columns if isinstance(column, dict) and isinstance(column.get("name"), str)}
+    snapshot = _schema_snapshot_mapping(instance)
+    return set(
+        canonical_source_column_names(
+            instance.schema_metadata if isinstance(instance.schema_metadata, dict) else None,
+            snapshot.column_source_names,
+            snapshot.ambiguous_storage_columns,
+        )
+    )
 
 
 SENSITIVITY_SCHEMA = {
@@ -872,6 +1085,15 @@ def masked_key_conflict_error(
     return None
 
 
+WEBHOOK_ONLY_MASKING_ERROR = (
+    "Column masking isn't supported for webhook-only tables because previously synced rows can't be re-synced "
+    "from the source."
+)
+WEBHOOK_ONLY_MASKING_UNCONFIRMED_ERROR = (
+    "Couldn't verify whether this table can be re-synced from the source. Check the source connection and try again."
+)
+
+
 def masked_columns_error(
     masked_columns: list[str],
     *,
@@ -881,12 +1103,14 @@ def masked_columns_error(
     primary_key_columns: Iterable[str] | None,
     incremental_fields: Iterable[str | None],
     partition_keys: Iterable[str] = (),
+    is_webhook_only: bool = False,
 ) -> str | None:
     """Why this mask cannot be saved, or None. `source_columns` is empty when no columns are known yet."""
     # A direct query source never syncs, so a saved mask would protect nothing.
     if is_direct_query:
         return "Column masking is not supported for direct query sources."
-    # A managed-schema source declares fixed column types, which a string digest breaks.
+    if is_webhook_only:
+        return WEBHOOK_ONLY_MASKING_ERROR
     if not source_supports_column_selection(source_type):
         return "Column masking is not supported for this source type."
     if masking_key_unavailable():
@@ -919,15 +1143,102 @@ def canonical_masked_columns(masked_columns: list[str], source_columns: Iterable
     return list(dict.fromkeys(by_folded.get(fold_column_name(column), column) for column in masked_columns))
 
 
-def _stage_mask_rebuild(config: dict[str, Any]) -> None:
+def _bump_column_selection_generation(config: dict[str, Any]) -> None:
+    current = config.get("column_selection_generation")
+    config["column_selection_generation"] = (
+        current if isinstance(current, int) and not isinstance(current, bool) else 0
+    ) + 1
+
+
+def _bump_mask_rebuild_generation(
+    config: dict[str, Any],
+    *,
+    previous_masked_columns: Iterable[str] | None = None,
+    new_masked_columns: Iterable[str] | None = None,
+    retained_table_ids: Iterable[uuid.UUID] = (),
+) -> None:
+    current = config.get("mask_rebuild_generation")
+    config["mask_rebuild_generation"] = (current if isinstance(current, int) else 0) + 1
+    raw_prior_pending = config.get("pending_masked_columns")
+    prior_pending = (
+        raw_prior_pending if config.get("mask_rebuild_pending") is True and isinstance(raw_prior_pending, list) else []
+    )
+    previous_folded = {fold_column_name(c) for c in (previous_masked_columns or []) if isinstance(c, str)}
+    new_list = [c for c in (new_masked_columns or []) if isinstance(c, str)]
+    new_folded = {fold_column_name(c) for c in new_list}
+    pending_folded = {fold_column_name(c) for c in prior_pending if isinstance(c, str)} & new_folded
+    pending_folded |= new_folded - previous_folded
+    pending_columns = [c for c in new_list if fold_column_name(c) in pending_folded]
+    config["pending_masked_columns"] = pending_columns
+    retained_ids = list(dict.fromkeys(retained_table_ids))
+    if retained_ids and pending_columns:
+        raw_by_table = config.get("history_pending_masks_by_table_id")
+        by_table: dict[str, list[str]] = (
+            {
+                key: [c for c in value if isinstance(c, str)]
+                for key, value in raw_by_table.items()
+                if isinstance(key, str) and isinstance(value, list)
+            }
+            if isinstance(raw_by_table, dict)
+            else {}
+        )
+        for table_id in retained_ids:
+            table_key = str(table_id)
+            by_table[table_key] = list(dict.fromkeys([*by_table.get(table_key, []), *pending_columns]))
+        config["history_pending_masks_by_table_id"] = by_table
+    config["mask_rebuild_pending"] = True
+    config["materialization_invalidated_at"] = dt.datetime.now(dt.UTC).isoformat()
+
+
+def _stage_mask_rebuild(
+    config: dict[str, Any],
+    *,
+    previous_masked_columns: Iterable[str] | None = None,
+    new_masked_columns: Iterable[str] | None = None,
+    retained_table_ids: Iterable[uuid.UUID] = (),
+) -> None:
     config["reset_pipeline"] = True
+    _bump_mask_rebuild_generation(
+        config,
+        previous_masked_columns=previous_masked_columns,
+        new_masked_columns=new_masked_columns,
+        retained_table_ids=retained_table_ids,
+    )
 
 
-def _stage_disabled_cdc_mask_snapshot(config: dict[str, Any]) -> None:
+def _stage_disabled_cdc_mask_snapshot(
+    config: dict[str, Any],
+    *,
+    previous_masked_columns: Iterable[str] | None = None,
+    new_masked_columns: Iterable[str] | None = None,
+    retained_table_ids: Iterable[uuid.UUID] = (),
+) -> None:
     config["cdc_mode"] = "snapshot"
     config["reset_pipeline"] = True
+    _bump_mask_rebuild_generation(
+        config,
+        previous_masked_columns=previous_masked_columns,
+        new_masked_columns=new_masked_columns,
+        retained_table_ids=retained_table_ids,
+    )
     config.pop(CDC_SNAPSHOT_LANE_KEY, None)
     config.pop(CDC_RESET_PENDING_KEY, None)
+
+
+def _stage_handed_over_mask_reset(
+    config: dict[str, Any],
+    *,
+    previous_masked_columns: Iterable[str] | None = None,
+    new_masked_columns: Iterable[str] | None = None,
+    retained_table_ids: Iterable[uuid.UUID] = (),
+) -> None:
+    stage_handed_over_reset(config)
+    _bump_mask_rebuild_generation(
+        config,
+        previous_masked_columns=previous_masked_columns,
+        new_masked_columns=new_masked_columns,
+        retained_table_ids=retained_table_ids,
+    )
 
 
 def _validate_masked_columns(
@@ -946,7 +1257,7 @@ def _validate_masked_columns(
             if isinstance(column, dict) and isinstance(name := column.get("name"), str)
         ]
         synced_columns = (
-            [column["name"] for column in instance.table.get_user_facing_columns()]
+            [column["name"] for column in instance.table.get_user_facing_columns(raw_names=True)]
             if instance.table is not None
             else []
         )
@@ -960,7 +1271,12 @@ def _validate_masked_columns(
                 f"Can't mask {sorted(aliases)}: the column was renamed because two source columns share its "
                 "name. Rename one of the source columns, then mask it."
             )
-        primary_key_columns = [*(data.get("primary_key_columns") or []), *(instance.primary_key_columns or [])]
+        declared_required = list(connector_declared_required_columns(instance.source.source_type, instance.name))
+        primary_key_columns = [
+            *(data.get("primary_key_columns") or []),
+            *(instance.primary_key_columns or []),
+            *declared_required,
+        ]
         # Without a stored key, a sync merges and partitions on `id` when the table has one.
         if not primary_key_columns:
             primary_key_columns = [name for name in source_columns if name.lower() == "id"][:1]
@@ -988,6 +1304,10 @@ def _validate_masked_columns(
             if new_masks
             else None
         ) or masked_key_conflict_error(masked_columns, primary_key_columns, incremental_fields, partition_keys)
+        if not error and mask_in_request:
+            error = revenue_analytics_masked_columns_error(
+                masked_columns, revenue_analytics_protected_columns(instance)
+            )
         if error:
             raise ValidationError(error)
         if mask_in_request:
@@ -1259,7 +1579,7 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         ),
     )
     enabled_columns = serializers.ListField(
-        child=serializers.CharField(),
+        child=serializers.CharField(trim_whitespace=False),
         required=False,
         allow_null=True,
         help_text=(
@@ -1269,7 +1589,7 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         ),
     )
     masked_columns = serializers.ListField(
-        child=serializers.CharField(),
+        child=serializers.CharField(trim_whitespace=False),
         required=False,
         allow_null=True,
         help_text=(
@@ -1331,6 +1651,19 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         help_text="Column metadata (name, data type, nullable) for this schema. For SQL sources this is the "
         "source-side schema discovered via `refresh_schemas`; for other sources (and once synced) it falls back "
         "to the synced table's columns. Empty only before the first successful sync/refresh.",
+    )
+    revenue_analytics_protected_columns = serializers.SerializerMethodField(
+        read_only=True,
+        help_text=(
+            "Raw column names that must stay synced and unmasked while Revenue Analytics is enabled on this source."
+        ),
+    )
+    required_columns = serializers.SerializerMethodField(
+        read_only=True,
+        help_text=(
+            "Raw column names the worker always retains during sync (saved keys, incremental cursor, "
+            "partition keys, connector-declared keys, and Revenue Analytics dependencies)."
+        ),
     )
     source_column_metadata_available = serializers.SerializerMethodField(
         read_only=True,
@@ -1412,6 +1745,8 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             "row_filter_columns",
             "resync_history_limit_days",
             "available_columns",
+            "revenue_analytics_protected_columns",
+            "required_columns",
             "source_column_metadata_available",
             "history_table_name",
             "drop_history_table",
@@ -1442,6 +1777,8 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             "row_filter_columns",
             "resync_history_limit_days",
             "available_columns",
+            "revenue_analytics_protected_columns",
+            "required_columns",
             "source_column_metadata_available",
             "history_table_name",
             "registered_history_table_name",
@@ -1468,6 +1805,7 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                 "type": "object",
                 "properties": {
                     "name": {"type": "string"},
+                    "hogql_name": {"type": "string", "nullable": True},
                     "data_type": {"type": "string"},
                     "is_nullable": {"type": "boolean"},
                     "sensitivity": SENSITIVITY_SCHEMA,
@@ -1477,19 +1815,65 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         }
     )
     def get_available_columns(self, schema: ExternalDataSchema) -> list[dict[str, Any]]:
+        table = schema.table
+        table_name_without_prefix = (
+            table.table_name_without_prefix()
+            if table is not None
+            else f"{schema.source.source_type.lower()}_{schema.name.lower()}"
+        )
+        hogql_by_raw = get_hogql_column_name_mapping(table_name_without_prefix)
+        snapshot = _schema_snapshot_mapping(schema)
+        storage_to_source = snapshot.column_source_names or {}
+        ambiguous_storage = snapshot.ambiguous_storage_columns
+        source_to_storage: dict[str, str] = {}
+        for storage_name, source_name in storage_to_source.items():
+            if storage_name not in ambiguous_storage:
+                source_to_storage.setdefault(source_name, storage_name)
+
+        def _with_hogql_name(entry: dict[str, Any], *, storage_name: str | None = None) -> dict[str, Any]:
+            mapped = hogql_by_raw.get(entry["name"]) or storage_name or source_to_storage.get(entry["name"])
+            if mapped and mapped != entry["name"]:
+                return {**entry, "hogql_name": mapped}
+            return entry
+
         metadata = schema.schema_metadata or {}
         columns = metadata.get("columns") if isinstance(metadata, dict) else None
         if isinstance(columns, list):
-            sql_columns = [
-                {
-                    "name": column["name"],
-                    "data_type": column.get("data_type"),
-                    "is_nullable": column.get("is_nullable"),
-                    "sensitivity": classify_column_sensitivity(column["name"], column.get("data_type")),
-                }
-                for column in columns
-                if isinstance(column, dict) and isinstance(column.get("name"), str)
-            ]
+            uses_aliases = metadata_uses_storage_aliases(
+                metadata if isinstance(metadata, dict) else None, snapshot.column_source_names
+            )
+            sql_columns: list[dict[str, Any]] = []
+            seen_names: set[str] = set()
+            for column in columns:
+                if not isinstance(column, dict):
+                    continue
+                raw_name = column.get("name")
+                if not isinstance(raw_name, str):
+                    continue
+                label_storage: str | None
+                if uses_aliases:
+                    if raw_name in ambiguous_storage:
+                        continue
+                    source_name = storage_to_source.get(raw_name, raw_name)
+                    label_storage = raw_name if raw_name != source_name else None
+                else:
+                    source_name = raw_name
+                    raw_storage = column.get("storage_name")
+                    label_storage = raw_storage if isinstance(raw_storage, str) and raw_storage != source_name else None
+                if source_name in seen_names:
+                    continue
+                seen_names.add(source_name)
+                sql_columns.append(
+                    _with_hogql_name(
+                        {
+                            "name": source_name,
+                            "data_type": column.get("data_type"),
+                            "is_nullable": column.get("is_nullable"),
+                            "sensitivity": classify_column_sensitivity(source_name, column.get("data_type")),
+                        },
+                        storage_name=label_storage,
+                    )
+                )
             if sql_columns:
                 return sql_columns
         # `schema_metadata` is only written on source creation and explicit schema reload
@@ -1497,11 +1881,35 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         # non-SQL sources. So it's empty for non-SQL sources and for SQL schemas discovered/added later
         # or not yet reloaded. Fall back to the synced table's universal column store so the Descriptions
         # UI can still list columns (and surface their existing annotations) and let users edit them.
-        table = schema.table
-        return [
-            {**column, "sensitivity": classify_column_sensitivity(column["name"], column.get("data_type"))}
-            for column in (table.get_user_facing_columns() if table is not None else [])
-        ]
+        fallback_columns: list[dict[str, Any]] = []
+        seen_fallback: set[str] = set()
+        for column in table.get_user_facing_columns(raw_names=True) if table is not None else []:
+            storage_name = column["name"]
+            if storage_name in ambiguous_storage:
+                continue
+            source_name = storage_to_source.get(storage_name, storage_name)
+            if source_name in seen_fallback:
+                continue
+            seen_fallback.add(source_name)
+            fallback_columns.append(
+                _with_hogql_name(
+                    {
+                        **column,
+                        "name": source_name,
+                        "sensitivity": classify_column_sensitivity(source_name, column.get("data_type")),
+                    },
+                    storage_name=storage_name if storage_name != source_name else None,
+                )
+            )
+        return fallback_columns
+
+    @extend_schema_field(serializers.ListField(child=serializers.CharField()))
+    def get_revenue_analytics_protected_columns(self, schema: ExternalDataSchema) -> list[str]:
+        return revenue_analytics_protected_columns(schema)
+
+    @extend_schema_field(serializers.ListField(child=serializers.CharField()))
+    def get_required_columns(self, schema: ExternalDataSchema) -> list[str]:
+        return schema_required_columns(schema)
 
     def get_source_column_metadata_available(self, schema: ExternalDataSchema) -> bool:
         metadata = schema.schema_metadata or {}
@@ -1681,8 +2089,15 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
     def get_table(self, schema: ExternalDataSchema) -> Optional[dict]:
         from products.data_warehouse.backend.presentation.views.table import SimpleTableSerializer
 
-        if schema.table and schema.table.deleted:
+        if schema.table is None or schema.table.deleted:
             return None
+
+        if "_active_external_data_schemas" not in schema.table.__dict__:
+            by_table = self.context.get("schemas_by_table_id")
+            active_schemas = by_table.get(schema.table.id) if isinstance(by_table, dict) else None
+            schema.table.__dict__["_active_external_data_schemas"] = (
+                active_schemas if active_schemas is not None else ([] if schema.deleted else [schema])
+            )
 
         # Serializing table columns requires the full HogQL Database, which is expensive to build.
         # Callers that don't need columns (e.g. the source list) set include_columns=False so we skip it.
@@ -1727,6 +2142,8 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             else "consolidated"
         )
         ret["latest_error"] = redact_schema_error(instance, self.context)
+        if ret.get("enabled_columns") is not None:
+            ret["enabled_columns"] = _resolved_saved_enabled_columns(instance)
         return ret
 
     def _run_temporal_side_effect(self, callback: Callable[[], None]) -> None:
@@ -1742,7 +2159,7 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         instance: ExternalDataSchema,
         validated_data: dict[str, Any],
         original_sync_type_config: dict[str, Any],
-        mutate_locked_config: Callable[[dict[str, Any]], None] | None = None,
+        mutate_locked_config: Callable[[dict[str, Any], ExternalDataSchema], None] | None = None,
     ) -> ExternalDataSchema:
         """Persist the update onto a freshly-locked row, writing only the fields this request changed.
 
@@ -1762,6 +2179,11 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         }
         removed = [key for key in original_sync_type_config if key not in intended]
         with transaction.atomic():
+            locked_source: ExternalDataSource | None = None
+            if "enabled_columns" in validated_data or "masked_columns" in validated_data:
+                # Lock parent source before schema (same order as `revenue_analytics_config`) so
+                # concurrent Revenue Analytics toggles and column edits cannot both commit a conflict.
+                locked_source = ExternalDataSource.objects.select_for_update(of=("self",)).get(pk=instance.source_id)
             locked = ExternalDataSchema.objects.select_for_update().get(pk=instance.pk)
             if (
                 validated_data.get("live_query_enabled") is True
@@ -1772,12 +2194,51 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                 raise ValidationError(
                     {"live_query_enabled": "This table changed while saving. Reload the page and try again."}
                 )
+            if "masked_columns" in validated_data and locked.masked_columns != instance.masked_columns:
+                # A concurrent edit changed masks after this request computed its diff/rebuild plan.
+                raise ValidationError(
+                    {"masked_columns": "Masked columns changed while saving. Reload the page and try again."}
+                )
+            if "enabled_columns" in validated_data and (
+                locked.enabled_columns != instance.enabled_columns
+                or (locked.sync_type_config or {}).get("enabled_columns_are_source_names")
+                != original_sync_type_config.get("enabled_columns_are_source_names")
+            ):
+                raise ValidationError(
+                    {"enabled_columns": "Selected columns changed while saving. Reload the page and try again."}
+                )
+            if locked_source is not None and locked_source.is_revenue_analytics_enabled:
+                ra_required = revenue_analytics_required_columns(
+                    locked_source.source_type, locked.name, revenue_analytics_enabled=True
+                )
+                if ra_required:
+                    metadata = locked.schema_metadata or {}
+                    meta_cols = metadata.get("columns") if isinstance(metadata, dict) else None
+                    known_for_ra: set[str] = (
+                        {col["name"] for col in meta_cols if isinstance(col, dict) and isinstance(col.get("name"), str)}
+                        if isinstance(meta_cols, list)
+                        else set()
+                    )
+                    if not known_for_ra and locked.table is not None:
+                        known_for_ra = {
+                            column["name"] for column in locked.table.get_user_facing_columns(raw_names=True)
+                        }
+                    if "enabled_columns" in validated_data and validated_data["enabled_columns"] is not None:
+                        if ra_error := revenue_analytics_excluded_columns_error(
+                            validated_data["enabled_columns"], ra_required, known_for_ra
+                        ):
+                            raise ValidationError(ra_error)
+                    if validated_data.get("masked_columns"):
+                        if ra_mask_error := revenue_analytics_masked_columns_error(
+                            validated_data["masked_columns"], ra_required
+                        ):
+                            raise ValidationError(ra_mask_error)
             merged = locked.sync_type_config or {}
             merged.update(changed)
             for key in removed:
                 merged.pop(key, None)
             if mutate_locked_config is not None:
-                mutate_locked_config(merged)
+                mutate_locked_config(merged, locked)
             validated_data["sync_type_config"] = merged
             # Apply to the locked row rather than the request's copy. The copy still holds whatever
             # the other writer replaced, and activity logging diffs the stored row against the
@@ -1861,31 +2322,56 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                 raise ValidationError({"copy_access_rules_to_history": str(e)})
         drop_history = validated_data.pop("drop_history_table", False)
 
+        # Resolve any legacy alias-based saved selection before comparing against the incoming exact
+        # source names, so switching e.g. legacy storage alias `email` (source `Email`) to exact
+        # source column `email` still triggers projection pruning and invalidation.
+        previous_enabled_columns = _resolved_saved_enabled_columns(instance)
         enabled_columns_changed = "enabled_columns" in validated_data and (
-            validated_data["enabled_columns"] != instance.enabled_columns
+            validated_data["enabled_columns"] != previous_enabled_columns
+            or validated_data["enabled_columns"] != instance.enabled_columns
         )
 
         if "enabled_columns" in validated_data:
             enabled_columns = validated_data["enabled_columns"]
             if enabled_columns is not None:
-                # Managed-schema sources expose a fixed canonical HogQL schema; dropping a
-                # referenced column breaks the query, so column selection isn't offered for them.
                 if not source_supports_column_selection(instance.source.source_type):
                     raise ValidationError("Column selection is not supported for this source type.")
                 if not isinstance(enabled_columns, list) or not all(isinstance(c, str) for c in enabled_columns):
                     raise ValidationError("enabled_columns must be a list of column-name strings or null.")
-                metadata = instance.schema_metadata or {}
-                metadata_columns = metadata.get("columns") if isinstance(metadata, dict) else None
-                known = (
-                    {col.get("name") for col in metadata_columns if isinstance(col, dict)}
-                    if isinstance(metadata_columns, list)
-                    else set()
+                if not enabled_columns:
+                    raise ValidationError(
+                        "Select at least one column to sync, or set enabled_columns to null to sync all columns."
+                    )
+                snapshot = _schema_snapshot_mapping(instance)
+                metadata = instance.schema_metadata if isinstance(instance.schema_metadata, dict) else None
+                known = set(
+                    canonical_source_column_names(
+                        metadata, snapshot.column_source_names, snapshot.ambiguous_storage_columns
+                    )
                 )
+                resolved_input = resolve_column_selection_to_source_names(
+                    enabled_columns,
+                    column_source_names=snapshot.column_source_names,
+                    known_source_columns=known,
+                    ambiguous_storage_columns=snapshot.ambiguous_storage_columns,
+                    selection_uses_storage_aliases=False,
+                )
+                if resolved_input.rejected_ambiguous:
+                    raise ValidationError(
+                        f"Ambiguous columns in enabled_columns: {sorted(resolved_input.rejected_ambiguous)}. "
+                        "Select columns using their exact source names."
+                    )
+                if resolved_input.columns != enabled_columns:
+                    enabled_columns = resolved_input.columns
+                    validated_data["enabled_columns"] = enabled_columns
+                    enabled_columns_changed = (
+                        enabled_columns != previous_enabled_columns or enabled_columns != instance.enabled_columns
+                    )
                 if known:
                     # Discovery keeps a stored column that left the source when dropping it would empty the
                     # selection, and the column picker sends it back unseen. Drop it here, but never save an
                     # empty selection, which would read every column.
-                    stored = set(instance.enabled_columns or [])
+                    stored = set(previous_enabled_columns or []) | set(instance.enabled_columns or [])
                     stale = [c for c in enabled_columns if c not in known and c in stored]
                     if stale:
                         enabled_columns = [c for c in enabled_columns if c not in stale]
@@ -1895,7 +2381,9 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                                 "Select at least one column to sync."
                             )
                         validated_data["enabled_columns"] = enabled_columns
-                        enabled_columns_changed = enabled_columns != instance.enabled_columns
+                        enabled_columns_changed = (
+                            enabled_columns != previous_enabled_columns or enabled_columns != instance.enabled_columns
+                        )
                     unknown = [c for c in enabled_columns if c not in known]
                     if unknown:
                         raise ValidationError(
@@ -1910,8 +2398,42 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                     raise ValidationError(
                         "Column metadata is unavailable. Run `Pull new schemas` before selecting source columns."
                     )
+                known_for_ra: set[str] = {name for name in known if isinstance(name, str)}
+                if not known_for_ra and instance.table is not None:
+                    known_for_ra = {column["name"] for column in instance.table.get_user_facing_columns(raw_names=True)}
+                if ra_error := revenue_analytics_excluded_columns_error(
+                    enabled_columns, revenue_analytics_protected_columns(instance), known_for_ra
+                ):
+                    raise ValidationError(ra_error)
+                effective_pks = (
+                    data.get("primary_key_columns") if "primary_key_columns" in data else instance.primary_key_columns
+                )
+                effective_inc = (
+                    data.get("incremental_field") if "incremental_field" in data else instance.incremental_field
+                )
+                non_ra_required = schema_required_columns(
+                    instance,
+                    primary_key_columns=effective_pks if isinstance(effective_pks, list) else None,
+                    incremental_field=effective_inc if isinstance(effective_inc, str) else None,
+                    use_overrides=True,
+                    include_revenue_analytics=False,
+                )
+                if req_error := required_columns_excluded_error(enabled_columns, non_ra_required, known_for_ra):
+                    raise ValidationError(req_error)
+            updated_config = dict(validated_data.get("sync_type_config") or instance.sync_type_config or {})
+            updated_config["enabled_columns_are_source_names"] = True
+            updated_config.pop("legacy_enabled_columns_mapping", None)
+            updated_config.pop("legacy_enabled_columns_ambiguous", None)
+            instance.sync_type_config = updated_config
+            validated_data["sync_type_config"] = updated_config
 
         masked_columns_changed = _validate_masked_columns(instance, validated_data, data)
+        if masked_columns_changed:
+            webhook_only_probe = self._probe_webhook_only_schema_cached(instance)
+            if webhook_only_probe is True:
+                raise ValidationError(WEBHOOK_ONLY_MASKING_ERROR)
+            if webhook_only_probe is None:
+                raise ValidationError(WEBHOOK_ONLY_MASKING_UNCONFIRMED_ERROR)
         # A masking rebuild leaves the history table's past values readable. Only a CDC table that keeps history
         # reseeds it; elsewhere the request must delete it with `drop_history_table`.
         stored_masks = {fold_column_name(column) for column in instance.masked_columns or []}
@@ -2218,10 +2740,10 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             _refuse_reserved_columns(
                 instance,
                 previous_mode=previous_cdc_table_mode,
-                previous_enabled_columns=instance.enabled_columns,
+                previous_enabled_columns=previous_enabled_columns,
                 previous_primary_keys=original_sync_type_config.get("primary_key_columns"),
                 new_mode=resulting_config.get("cdc_table_mode"),
-                new_enabled_columns=validated_data.get("enabled_columns", instance.enabled_columns),
+                new_enabled_columns=validated_data.get("enabled_columns", previous_enabled_columns),
                 new_primary_keys=resulting_config.get("primary_key_columns"),
                 resulting_config=resulting_config,
                 kept_history=history_mode_before is not None,
@@ -2408,24 +2930,100 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         # type and text, so a mask change rebuilds the table. CDC takes a new snapshot further down.
         # The rebuild is staged on the locked row: a run can clear an earlier reset, or repair can stage
         # one, between this request's read and its save.
-        stage_locked_config: Callable[[dict[str, Any]], None] | None = None
+        if masked_columns_changed:
+            view = self.context.get("view")
+            if adds_a_mask and reseeds_history:
+                history_for_mask = registered_history_table(instance)
+                if history_for_mask is not None and history_for_mask.id != instance.table_id:
+                    require_companion_table_editor(request, view, history_for_mask)
+            for retained_table in DataWarehouseTable.retained_unlinked_tables_for_schema(instance):
+                if retained_table.id != instance.table_id:
+                    require_companion_table_editor(request, view, retained_table)
+
+        stage_locked_config: Callable[[dict[str, Any], ExternalDataSchema], None] | None = None
         if masked_columns_changed:
             will_sync = should_sync if should_sync is not None else instance.should_sync
+            requested_masked_columns = validated_data.get("masked_columns")
+
+            def _retained_mask_table_ids(locked: ExternalDataSchema) -> list[uuid.UUID]:
+                if not adds_a_mask:
+                    return []
+                ids: list[uuid.UUID] = [
+                    table.id for table in DataWarehouseTable.retained_unlinked_tables_for_schema(locked)
+                ]
+                if reseeds_history:
+                    history = registered_history_table(locked)
+                    if history is not None:
+                        ids.append(history.id)
+                return ids
+
             if not is_cdc:
                 validated_data.setdefault("sync_type_config", instance.sync_type_config)
-                stage_locked_config = _stage_mask_rebuild
+
+                def _stage_non_cdc(config: dict[str, Any], locked: ExternalDataSchema) -> None:
+                    _stage_mask_rebuild(
+                        config,
+                        previous_masked_columns=locked.masked_columns,
+                        new_masked_columns=requested_masked_columns,
+                        retained_table_ids=_retained_mask_table_ids(locked),
+                    )
+
+                stage_locked_config = _stage_non_cdc
                 if will_sync:
                     trigger_refresh = True
             elif will_sync:
                 # Staged in this save, so capture still finishes the reset if the hand-over after it fails.
-                stage_locked_config = stage_handed_over_reset
+                def _stage_handed_over(config: dict[str, Any], locked: ExternalDataSchema) -> None:
+                    _stage_handed_over_mask_reset(
+                        config,
+                        previous_masked_columns=locked.masked_columns,
+                        new_masked_columns=requested_masked_columns,
+                        retained_table_ids=_retained_mask_table_ids(locked),
+                    )
+
+                stage_locked_config = _stage_handed_over
             else:
                 # Capture does not read a table that does not sync, so the new snapshot is staged in this
                 # save. A self-managed publication takes no snapshot of its own when the table is turned on.
-                stage_locked_config = _stage_disabled_cdc_mask_snapshot
+                def _stage_disabled_cdc(config: dict[str, Any], locked: ExternalDataSchema) -> None:
+                    _stage_disabled_cdc_mask_snapshot(
+                        config,
+                        previous_masked_columns=locked.masked_columns,
+                        new_masked_columns=requested_masked_columns,
+                        retained_table_ids=_retained_mask_table_ids(locked),
+                    )
+
+                stage_locked_config = _stage_disabled_cdc
                 instance.initial_sync_complete = False
                 validated_data["initial_sync_complete"] = False
 
+        effective_enabled_columns = (
+            validated_data["enabled_columns"]
+            if "enabled_columns" in validated_data
+            else _resolved_saved_enabled_columns(instance)
+        )
+        previous_incremental_field = original_sync_type_config.get("incremental_field")
+        resulting_incremental_field = (instance.sync_type_config or {}).get("incremental_field")
+        previous_primary_keys = original_sync_type_config.get("primary_key_columns")
+        resulting_primary_keys = (instance.sync_type_config or {}).get("primary_key_columns")
+        projection_inputs_changed = enabled_columns_changed or (
+            effective_enabled_columns is not None
+            and (
+                resulting_incremental_field != previous_incremental_field
+                or resulting_primary_keys != previous_primary_keys
+            )
+        )
+        if projection_inputs_changed:
+            previous_stage_locked = stage_locked_config
+
+            def _stage_with_selection_generation(config: dict[str, Any], locked: ExternalDataSchema) -> None:
+                if previous_stage_locked is not None:
+                    previous_stage_locked(config, locked)
+                _bump_column_selection_generation(config)
+
+            stage_locked_config = _stage_with_selection_generation
+
+        projection_removed_table_ids: set[uuid.UUID] = set()
         if source.is_direct_query:
             direct_engine_adapter = get_direct_query_engine(source.direct_engine)
             # Direct-mode lifecycle hooks that need a fresh DataWarehouseTable projection:
@@ -2434,40 +3032,123 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             newly_exposed = should_sync is True and instance.should_sync is False
             projection_needs_refresh = enabled_columns_changed and instance.table is not None and instance.should_sync
             if direct_engine_adapter is not None and (newly_exposed or projection_needs_refresh):
-                validated_data["table"] = direct_engine_adapter.reproject_table(
+                previous_columns = set((instance.table.columns or {}).keys()) if instance.table is not None else set()
+                reprojected_table = direct_engine_adapter.reproject_table(
                     instance,
                     source=source,
                     enabled_columns=validated_data.get("enabled_columns", instance.enabled_columns),
                 )
+                validated_data["table"] = reprojected_table
+                if projection_needs_refresh:
+                    new_columns = (
+                        set((reprojected_table.columns or {}).keys()) if reprojected_table is not None else set()
+                    )
+                    if previous_columns - new_columns:
+                        if instance.table is not None:
+                            projection_removed_table_ids.add(instance.table.id)
+                        if reprojected_table is not None:
+                            projection_removed_table_ids.add(reprojected_table.id)
 
             if direct_engine_adapter is not None and should_sync is False and instance.should_sync is True:
                 direct_engine_adapter.hide_table(instance.table)
-        elif enabled_columns_changed and instance.table is not None and instance.should_sync:
+        elif projection_inputs_changed:
             # Warehouse mode: hide newly-disabled columns from HogQL immediately. Restoration
             # (reset to None or re-enabling a column) is deferred to the next sync — Delta may
             # not contain the column yet, so exposing it now would surface all-NULL queries.
-            tables = [instance.table]
-            # A history table stays queryable after the schema stops writing it, so unselected columns are hidden there too.
-            history_table = incremental_history_table(instance)
-            if history_table is not None and history_table.id != instance.table.id:
-                tables.append(history_table)
-            for table in tables:
+            tables_by_id: dict[uuid.UUID, DataWarehouseTable] = {}
+            if instance.table is not None:
+                tables_by_id[instance.table.id] = instance.table
+            # Companion history tables and unlinked former consolidated tables stay queryable alongside
+            # or after mode switches, so unselected columns are pruned and invalidated there too.
+            history_table = registered_history_table(instance)
+            if history_table is not None:
+                tables_by_id.setdefault(history_table.id, history_table)
+            for retained_table in DataWarehouseTable.retained_unlinked_tables_for_schema(instance):
+                tables_by_id.setdefault(retained_table.id, retained_table)
+            # Check editor access on every companion/retained table before mutating any table's columns.
+            view = self.context.get("view")
+            for table in tables_by_id.values():
+                if table.id != instance.table_id:
+                    require_companion_table_editor(request, view, table)
+            raw_source_map = (instance.sync_type_config or {}).get("column_source_names")
+            column_source_names = (
+                {k: v for k, v in raw_source_map.items() if isinstance(k, str) and isinstance(v, str)}
+                if isinstance(raw_source_map, dict)
+                else None
+            )
+            raw_ambiguous = (instance.sync_type_config or {}).get("ambiguous_storage_columns")
+            ambiguous_storage_columns = (
+                [col for col in raw_ambiguous if isinstance(col, str)] if isinstance(raw_ambiguous, list) else None
+            )
+            raw_by_table = (instance.sync_type_config or {}).get("column_source_names_by_table_id")
+            raw_ambig_by_table = (instance.sync_type_config or {}).get("ambiguous_storage_columns_by_table_id")
+            schema_metadata = instance.schema_metadata if isinstance(instance.schema_metadata, dict) else None
+            for table in tables_by_id.values():
                 current_columns = table.columns or {}
+                table_key = str(table.id)
+                raw_table_source_map = raw_by_table.get(table_key) if isinstance(raw_by_table, dict) else None
+                has_table_map = isinstance(raw_table_source_map, dict)
+                effective_source_map = (
+                    {k: v for k, v in raw_table_source_map.items() if isinstance(k, str) and isinstance(v, str)}
+                    if isinstance(raw_table_source_map, dict)
+                    else column_source_names
+                )
+                if isinstance(raw_ambig_by_table, dict) and table_key in raw_ambig_by_table:
+                    raw_table_ambiguous = raw_ambig_by_table.get(table_key)
+                    effective_ambiguous = (
+                        [col for col in raw_table_ambiguous if isinstance(col, str)]
+                        if isinstance(raw_table_ambiguous, list)
+                        else None
+                    )
+                elif has_table_map:
+                    effective_ambiguous = None
+                else:
+                    effective_ambiguous = ambiguous_storage_columns
+                known_source_columns = (
+                    canonical_source_column_names(schema_metadata, effective_source_map, effective_ambiguous) or None
+                )
                 # A history table also carries its validity and partition columns, which no source column selects.
-                project = (
-                    registered_history_columns
-                    if history_table is not None and table.id == history_table.id
-                    else _filter_dwh_columns_by_enabled_columns
-                )
-                projected_columns = project(
-                    current_columns,
-                    validated_data["enabled_columns"],
-                    instance.primary_key_columns,
-                    instance.incremental_field,
-                )
+                # Use strict projection (fall_back_to_all_columns=False) so replacing the only synced column with
+                # an unsynced column still prunes metadata, drops stale stats, and invalidates downstream models.
+                if table.is_history_table:
+                    projected_columns = registered_history_columns(
+                        current_columns,
+                        effective_enabled_columns,
+                        instance.primary_key_columns,
+                        instance.incremental_field,
+                        ph_naming=table.has_ph_history_naming,
+                        fall_back_to_all_columns=False,
+                        known_source_columns=known_source_columns,
+                        column_source_names=effective_source_map,
+                        ambiguous_storage_columns=effective_ambiguous,
+                    )
+                else:
+                    projected_columns = _filter_dwh_columns_by_enabled_columns(
+                        current_columns,
+                        effective_enabled_columns,
+                        instance.primary_key_columns,
+                        instance.incremental_field,
+                        fall_back_to_all_columns=False,
+                        known_source_columns=known_source_columns,
+                        column_source_names=effective_source_map,
+                        ambiguous_storage_columns=effective_ambiguous,
+                    )
                 if projected_columns != current_columns:
+                    removed_columns = set(current_columns) - set(projected_columns)
                     table.columns = projected_columns
                     table.save(update_fields=["columns"])
+                    delete_stale_column_statistics(
+                        instance.team_id,
+                        table.id,
+                        projected_columns.keys(),
+                        removed_columns=removed_columns,
+                    )
+                    projection_removed_table_ids.add(table.id)
+
+        if projection_removed_table_ids:
+            validated_data.setdefault("sync_type_config", instance.sync_type_config)[
+                "materialization_invalidated_at"
+            ] = dt.datetime.now(dt.UTC).isoformat()
 
         # CDC publication management: add/remove table when toggling should_sync
         # A reset handed to capture paused the schedule, and capture only finishes a reset for a CDC table,
@@ -2503,6 +3184,35 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             # on again without the copy does.
             stage_access_rules_copy(instance, None, keeps_history=resulting_keeps_history)
 
+        # Dropping a history table soft-deletes its DataWarehouseJoin links, so resolve models that
+        # depend on it (including join-only models) before the drop removes those links, and persist
+        # a per-model cutoff so in-flight runs cannot publish or relink stale unmasked rows afterward.
+        pre_resolved_history_model_ids: set[uuid.UUID] = set()
+        if history_table_to_drop is not None and (
+            masked_columns_changed or history_table_to_drop.id in projection_removed_table_ids
+        ):
+            pre_resolved_history_model_ids = data_modeling_api.downstream_saved_queries_for_warehouse_table(
+                instance.team_id, history_table_to_drop.id
+            )
+            if pre_resolved_history_model_ids:
+                prior_stage_locked = stage_locked_config
+
+                def _stage_with_history_model_cutoffs(config: dict[str, Any], locked: ExternalDataSchema) -> None:
+                    if prior_stage_locked is not None:
+                        prior_stage_locked(config, locked)
+                    cutoff_iso = dt.datetime.now(dt.UTC).isoformat()
+                    raw_cutoffs = config.get("invalidated_saved_query_cutoffs")
+                    cutoffs: dict[str, str] = (
+                        {k: v for k, v in raw_cutoffs.items() if isinstance(k, str) and isinstance(v, str)}
+                        if isinstance(raw_cutoffs, dict)
+                        else {}
+                    )
+                    for model_id in pre_resolved_history_model_ids:
+                        cutoffs[str(model_id)] = cutoff_iso
+                    config["invalidated_saved_query_cutoffs"] = cutoffs
+
+                stage_locked_config = _stage_with_history_model_cutoffs
+
         if history_table_to_drop is not None and masks_rebuild_history:
             self._empty_history_table_for_mask(instance, keep_record=resulting_keeps_history)
         elif adds_a_mask:
@@ -2528,22 +3238,78 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             else None
         )
 
-        # Persist under a row lock, replaying only the sync_type_config keys this request changed
-        # so a concurrent CDC extract activity's writes aren't reverted by the full-instance save.
-        updated_instance = self._save_merging_sync_type_config(
-            instance, validated_data, original_sync_type_config, stage_locked_config
-        )
+        # Persist the schema update, mask bound cleanup, and downstream model unlinks in one
+        # transaction so no concurrent HogQL read can observe the post-mask cache revision while
+        # a downstream model still points at a stale plaintext backing table.
+        with transaction.atomic():
+            updated_instance = self._save_merging_sync_type_config(
+                instance, validated_data, original_sync_type_config, stage_locked_config
+            )
+            tables_to_invalidate_materializations: set[uuid.UUID] = set(projection_removed_table_ids)
+            if masked_columns_changed:
+                # Profiles computed before the mask hold plaintext bounds, and the profiler recomputes them only daily.
+                history_table = registered_history_table(updated_instance) or history_table_to_drop
+                raw_source_map = (updated_instance.sync_type_config or {}).get("column_source_names")
+                mask_column_source_names = (
+                    {k: v for k, v in raw_source_map.items() if isinstance(k, str) and isinstance(v, str)}
+                    if isinstance(raw_source_map, dict)
+                    else None
+                )
+                raw_meta_cols = (updated_instance.schema_metadata or {}).get("columns")
+                mask_known_source_columns = (
+                    [col["name"] for col in raw_meta_cols if isinstance(col, dict) and isinstance(col.get("name"), str)]
+                    if isinstance(raw_meta_cols, list)
+                    else None
+                )
+                mask_tables_by_id: dict[uuid.UUID, DataWarehouseTable] = {}
+                if updated_instance.table is not None:
+                    mask_tables_by_id[updated_instance.table.id] = updated_instance.table
+                if history_table is not None:
+                    mask_tables_by_id.setdefault(history_table.id, history_table)
+                for retained_table in DataWarehouseTable.retained_unlinked_tables_for_schema(updated_instance):
+                    mask_tables_by_id.setdefault(retained_table.id, retained_table)
+                raw_mask_by_table = (updated_instance.sync_type_config or {}).get("column_source_names_by_table_id")
+                for table_id in {updated_instance.table_id, *mask_tables_by_id.keys()}:
+                    raw_table_map = (
+                        raw_mask_by_table.get(str(table_id))
+                        if table_id is not None and isinstance(raw_mask_by_table, dict)
+                        else None
+                    )
+                    table_mask_source_map = (
+                        {k: v for k, v in raw_table_map.items() if isinstance(k, str) and isinstance(v, str)}
+                        if isinstance(raw_table_map, dict)
+                        else mask_column_source_names
+                    )
+                    clear_masked_column_bounds(
+                        updated_instance.team_id,
+                        table_id,
+                        updated_instance.masked_columns,
+                        column_source_names=table_mask_source_map,
+                        known_source_columns=mask_known_source_columns,
+                    )
+                    if table_id is not None:
+                        tables_to_invalidate_materializations.add(table_id)
+            for table_id in tables_to_invalidate_materializations:
+                data_modeling_api.invalidate_materializations_for_warehouse_table(updated_instance.team_id, table_id)
+            if pre_resolved_history_model_ids:
+                data_modeling_api.invalidate_materializations_for_saved_queries(
+                    updated_instance.team_id, pre_resolved_history_model_ids
+                )
+            if masked_columns_changed or projection_inputs_changed:
+                from products.warehouse_sources.backend.facade.api import invalidate_team_warehouse_projection_revision
+
+                transaction.on_commit(
+                    functools.partial(invalidate_team_warehouse_projection_revision, updated_instance.team_id)
+                )
+        if masked_columns_changed or projection_inputs_changed:
+            from products.warehouse_sources.backend.facade.api import invalidate_team_warehouse_projection_revision
+
+            invalidate_team_warehouse_projection_revision(updated_instance.team_id)
         if publication_removal is not None:
             self._run_temporal_side_effect(publication_removal)
         # Ahead of the side effects below, because a sync they start would block the drop.
         if history_table_to_drop is not None and not masks_rebuild_history:
             self._run_temporal_side_effect(lambda: self._drop_history_table_after_mode_change(updated_instance))
-
-        if masked_columns_changed:
-            # Profiles computed before the mask hold plaintext bounds, and the profiler recomputes them only daily.
-            history_table = registered_history_table(updated_instance) or history_table_to_drop
-            for table_id in {updated_instance.table_id, history_table.id if history_table else None}:
-                clear_masked_column_bounds(updated_instance.team_id, table_id, updated_instance.masked_columns)
 
         # A version repin invalidates any in-flight import: retried/resumed activities re-resolve
         # the version from the DB, so letting the run finish would mix two vendor API versions in
@@ -2798,22 +3564,34 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             return incoming or schema.source.api_version
         return schema.api_version or schema.source.api_version
 
-    def _is_webhook_only_schema(self, schema: ExternalDataSchema) -> bool:
+    def _probe_webhook_only_schema(self, schema: ExternalDataSchema) -> bool | None:
         source = schema.source
-        try:
-            source_inputs = SourceInputsStore.load(source)
-        except UnreadableSourceInputsError:
-            return False
-        if not source_inputs:
-            return False
         try:
             source_type = known_source_key(source.source_type)
             source_impl = SourceRegistry.get_source(source_type)
         except Exception:
-            return False
+            return None
         # Only a webhook source reports webhook-only tables, so other sources skip the discovery call.
         if not isinstance(source_impl, WebhookSource):
             return False
+        api_version = source_impl.resolve_api_version(self._effective_probe_api_version(schema, source_impl))
+        if source_impl.lists_tables_without_credentials:
+            try:
+                source_schemas = source_impl.get_schemas(
+                    source_impl._placeholder_config(),
+                    team_id=schema.team_id,
+                    names=[schema.name],
+                    api_version=api_version,
+                )
+                return any(s.name == schema.name and s.webhook_only for s in source_schemas)
+            except Exception:
+                pass
+        try:
+            source_inputs = SourceInputsStore.load(source)
+        except UnreadableSourceInputsError:
+            return None
+        if not source_inputs:
+            return None
         try:
             config = source_impl.parse_config(source_inputs)
             source_schemas = discover_existing_schema(
@@ -2821,11 +3599,17 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                 source_type,
                 config,
                 schema,
-                api_version=source_impl.resolve_api_version(self._effective_probe_api_version(schema, source_impl)),
+                api_version=api_version,
             )
         except Exception:
-            return False
-        return any(s.name == schema.name and s.webhook_only for s in source_schemas)
+            return None
+        matched = [s for s in source_schemas if s.name == schema.name]
+        if not matched:
+            return None
+        return any(s.webhook_only for s in matched)
+
+    def _is_webhook_only_schema(self, schema: ExternalDataSchema) -> bool:
+        return self._probe_webhook_only_schema(schema) is True
 
     def xmin_check_applies(self) -> bool:
         # A table already on xmin passed this check when it switched, and the frontend re-sends the
@@ -2910,6 +3694,7 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
     def seed_webhook_only_check(self, webhook_only: bool) -> None:
         """Pre-fill the webhook-only cache when the caller already discovered this table (e.g.
         bulk sync-defaults filling), so warm_webhook_only_check doesn't re-probe the source."""
+        self.__dict__["_webhook_only_probe_result"] = webhook_only
         self.__dict__["_webhook_only_result"] = webhook_only
 
     def _webhook_only_check_applies(self) -> bool:
@@ -2917,11 +3702,22 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         # pre-transaction warm step can't drift apart and push the network call back into the
         # transaction. Reads `initial_data` (the raw request payload), like update() does.
         data = self.initial_data if isinstance(self.initial_data, dict) else {}
-        return "sync_type" in data and data.get("sync_type") != ExternalDataSchema.SyncType.WEBHOOK
+        if "sync_type" in data and data.get("sync_type") != ExternalDataSchema.SyncType.WEBHOOK:
+            return True
+        if "masked_columns" in data:
+            incoming = data.get("masked_columns") or []
+            current = (self.instance.masked_columns or []) if self.instance is not None else []
+            return incoming != current
+        return False
+
+    def _probe_webhook_only_schema_cached(self, schema: ExternalDataSchema) -> bool | None:
+        if "_webhook_only_probe_result" not in self.__dict__:
+            self.__dict__["_webhook_only_probe_result"] = self._probe_webhook_only_schema(schema)
+        return self.__dict__["_webhook_only_probe_result"]
 
     def _is_webhook_only_schema_cached(self, schema: ExternalDataSchema) -> bool:
         if "_webhook_only_result" not in self.__dict__:
-            self.__dict__["_webhook_only_result"] = self._is_webhook_only_schema(schema)
+            self.__dict__["_webhook_only_result"] = self._probe_webhook_only_schema_cached(schema) is True
         return self.__dict__["_webhook_only_result"]
 
     def _webhook_support_check_applies(self) -> bool:
@@ -3258,6 +4054,8 @@ class ExternalDataSchemaListSerializer(serializers.ModelSerializer):
     def to_representation(self, instance: ExternalDataSchema) -> dict[str, Any]:
         ret = super().to_representation(instance)
         ret["latest_error"] = redact_schema_error(instance, self.context)
+        if ret.get("enabled_columns") is not None:
+            ret["enabled_columns"] = _resolved_saved_enabled_columns(instance)
         return ret
 
 
@@ -3369,6 +4167,37 @@ def require_history_table_editor(request: Request | None, view: Any, table: Data
     level = user_access_control.get_user_access_level(table)
     if level is None or not access_level_satisfied_for_resource("warehouse_table", level, "editor"):
         raise PermissionDenied("You do not have editor access to this table's history table.")
+
+
+def require_companion_table_editor(request: Request | None, view: Any, table: DataWarehouseTable) -> None:
+    """Require editor access on a companion history or retained table before a schema edit mutates it."""
+    if table.is_history_table:
+        require_history_table_editor(request, view, table)
+        return
+    if request is None or is_service_auth(request):
+        return
+    user_access_control = getattr(view, "user_access_control", None)
+    if user_access_control is None:
+        return
+    from products.authorization.backend.facade import api as authorization
+    from products.authorization.backend.facade.contracts import Parent, Resource, Subject
+    from products.authorization.backend.facade.enums import Action, ResourceType
+
+    authorization.reuse_current_rules(user_access_control)
+    user_id = getattr(request.user, "id", None)
+    subject = Subject(user_id=user_id) if user_id is not None else None
+    resource = Resource(
+        type=ResourceType.WAREHOUSE_TABLE,
+        id=str(table.id),
+        project_id=table.team_id,
+        created_by_id=table.created_by_id,
+        parent=Parent(
+            type=ResourceType.EXTERNAL_DATA_SOURCE,
+            id=str(table.external_data_source_id) if table.external_data_source_id is not None else None,
+        ),
+    )
+    if not authorization.check(resource=resource, action=Action.EDIT, subject=subject):
+        raise PermissionDenied("You do not have editor access to a table affected by this change.")
 
 
 class WarehouseTableAccessPermission(AccessControlPermission):
@@ -3506,14 +4335,14 @@ class ExternalDataSchemaViewset(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         context["include_history_table"] = self.action in ("retrieve", "update", "partial_update")
         return context
 
-    def safely_get_queryset(self, queryset):
+    def safely_get_queryset(self, queryset: QuerySet[ExternalDataSchema]) -> QuerySet[ExternalDataSchema]:
         # `table__external_data_source` is read on every schema serialization (SimpleTableSerializer
         # derives the dotted HogQL name from it), and `source` by `get_api_version_deprecation` for
         # any schema carrying a version override — join both for all actions to avoid per-row queries.
         queryset = (
             queryset.exclude(deleted=True)
             .prefetch_related("created_by")
-            .select_related("source", "table__external_data_source")
+            .select_related("source__revenue_analytics_config", "table__external_data_source")
         )
         if self.action == "retrieve":
             # retrieve additionally embeds the table credential.

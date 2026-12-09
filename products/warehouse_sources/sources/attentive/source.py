@@ -211,6 +211,7 @@ class AttentiveSource(
                 supports_incremental=False,
                 supports_append=False,
                 supports_webhooks=True,
+                webhook_only=True,
                 incremental_fields=[],
             )
             for name in ATTENTIVE_WEBHOOK_SCHEMA_NAMES

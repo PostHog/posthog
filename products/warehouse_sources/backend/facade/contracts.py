@@ -224,6 +224,14 @@ class PersonPropertySyncProgress:
 class RevenueSourceTable:
     id: UUID
     name: str
+    columns: frozenset[str] | None = None
+    masked_columns: frozenset[str] = field(default_factory=frozenset)
+
+    def has_column(self, name: str) -> bool:
+        return self.columns is None or name in self.columns
+
+    def has_unmasked_column(self, name: str) -> bool:
+        return self.has_column(name) and name not in self.masked_columns
 
 
 @dataclass(frozen=True)
@@ -471,6 +479,24 @@ class ColumnStatistics:
     null_fraction: float | None
     min_value: str | None
     max_value: str | None
+
+
+@frozen
+class ColumnStatisticsRow:
+    """Minimal statistics row metadata needed to classify column visibility and mask redaction."""
+
+    table_id: UUID
+    column_name: str
+    computed_at: datetime | None = None
+    full_scan_at: datetime | None = None
+
+
+@frozen
+class ColumnStatisticsVisibility:
+    """Classification of stored column statistics rows into hidden and bound-redacted pairs."""
+
+    excluded_pairs: set[tuple[UUID, str]]
+    masked_pairs: set[tuple[UUID, str]]
 
 
 # --- Credential (read-only metadata; secrets are never exposed) ---
@@ -881,3 +907,11 @@ class SchemaReenableResult:
 class DestinationReferencingIntegration:
     id: UUID
     name: str
+
+
+@frozen
+class TableMaskRebuildState:
+    schema_id: UUID
+    table_id: UUID
+    pending: bool
+    rebuilt_at: datetime | None

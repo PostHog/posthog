@@ -39,6 +39,7 @@ from products.warehouse_sources.backend.facade.models import (
     SERIALIZED_FIELD_TO_CLICKHOUSE_MAPPING,
     DataWarehouseCredential,
     DataWarehouseTable,
+    ExternalDataSchema,
     ExternalDataSource,
     postgres_column_to_dwh_column,
 )
@@ -716,6 +717,40 @@ class TestTable(BaseTest):
         assert {column["name"] for column in table.get_user_facing_columns()} == expected_visible
         # A hidden column must still resolve, so a query saved before it was hidden keeps running.
         assert set(capture_columns) <= set(fields)
+
+    def test_hogql_definition_degrades_masked_curated_fields_and_omits_dropped_ones(self):
+        source = ExternalDataSource.objects.create(
+            team=self.team, source_type=ExternalDataSourceType.STRIPE, status="Completed"
+        )
+        table = DataWarehouseTable.objects.create(
+            name="stripe_customer",
+            url_pattern="https://bucket.s3.amazonaws.com/stripe_customer",
+            format=DataWarehouseTable.TableFormat.DeltaS3Wrapper,
+            team=self.team,
+            external_data_source=source,
+            columns={
+                "id": {"clickhouse": "String", "hogql": "StringDatabaseField"},
+                "created": {"clickhouse": "Int64", "hogql": "IntegerDatabaseField"},
+                "balance": {"clickhouse": "Nullable(String)", "hogql": "StringDatabaseField"},
+                "address": {"clickhouse": "Nullable(String)", "hogql": "StringDatabaseField"},
+            },
+        )
+        ExternalDataSchema.objects.create(
+            name="Customer",
+            team=self.team,
+            source=source,
+            table=table,
+            masked_columns=["address", "balance"],
+        )
+
+        _preload_active_external_data_schemas([table])
+        with self.assertNumQueries(0):
+            fields = table.hogql_definition().fields
+
+        assert type(fields["address"]) is StringDatabaseField
+        assert type(fields["balance"]) is StringDatabaseField
+        assert "created_at" in fields
+        assert "email" not in fields
 
     def test_hogql_definition_new_style(self):
         credential = DataWarehouseCredential.objects.create(access_key="test", access_secret="test", team=self.team)

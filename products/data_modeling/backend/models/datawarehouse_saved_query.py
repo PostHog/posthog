@@ -581,7 +581,7 @@ class DataWarehouseSavedQuery(CreatedMetaFields, UUIDTModel, UpdatedMetaFields, 
         node = parse_select(self.sql)
         resolved_node = resolve_types(node, context, dialect="clickhouse")
 
-        table_collector = S3TableVisitor()
+        table_collector = S3TableVisitor(context)
         table_collector.visit(resolved_node)
 
         return list(table_collector.tables)

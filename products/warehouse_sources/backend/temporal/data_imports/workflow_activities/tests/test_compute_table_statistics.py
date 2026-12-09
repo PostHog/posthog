@@ -838,6 +838,61 @@ class TestComputeTableStatisticsSync:
         assert stats["email"].has_min_max is False
         assert (stats["amount"].min_value, stats["amount"].max_value) == ("2", "9")
 
+    @pytest.mark.parametrize(
+        "changed_during",
+        [
+            pytest.param("_aggregate_add_action_stats", id="rebuild_landed_during_scan"),
+            pytest.param("_upsert_statistics", id="rebuild_landed_during_write"),
+        ],
+    )
+    def test_discards_stale_profile_when_snapshot_or_column_mapping_changes(self, changed_during: str) -> None:
+        team = self._team()
+        schema, table, _ = self._schema_table_job(
+            team, columns={"amount": {"clickhouse": "Nullable(Int64)"}, "email": {"clickhouse": "Nullable(String)"}}
+        )
+        add_actions = pa.table(
+            {
+                "num_records": [10],
+                "null_count.amount": [0],
+                "min.amount": [2],
+                "max.amount": [9],
+                "null_count.email": [1],
+                "min.email": ["plain_a@example.com"],
+                "max.email": ["plain_z@example.com"],
+            }
+        )
+        original = getattr(comp, changed_during)
+
+        def rebuild_remaps_email(*args: Any) -> Any:
+            # Simulates a concurrent mask rebuild moving masked `Email` from `email` to `_email`
+            # after the source introduced a distinct lowercase `email` column.
+            ExternalDataSchema.objects.filter(id=schema.id).update(
+                masked_columns=["Email"],
+                sync_type_config={
+                    "column_source_names": {"amount": "amount", "email": "email", "_email": "Email"},
+                    "column_source_names_by_table_id": {
+                        str(table.id): {"amount": "amount", "email": "email", "_email": "Email"}
+                    },
+                },
+            )
+            DataWarehouseTable.raw_objects.filter(id=table.id).update(queryable_folder="orders__query_2")
+            return original(*args)
+
+        with (
+            patch(DELTA_HELPER_PATH, return_value=self._mock_delta(add_actions)),
+            patch.object(comp, changed_during, rebuild_remaps_email),
+        ):
+            result = compute_table_statistics_sync(team.id, schema.id)
+
+        assert result["status"] == "skipped"
+        assert result["reason"] == "snapshot_changed"
+        email_stat = (
+            WarehouseColumnStatistics.objects.for_team(team.id).filter(table_id=table.id, column_name="email").first()
+        )
+        assert email_stat is None or (
+            email_stat.min_value is None and email_stat.max_value is None and email_stat.has_min_max is False
+        )
+
     def test_recovers_from_stale_connection_during_write(self) -> None:
         # The Delta-log read can run long enough for the pooled connection opened by the earlier
         # metadata queries to go stale before the write loop runs, raising OperationalError on the

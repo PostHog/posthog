@@ -1892,6 +1892,7 @@ def _register_through_trino(
     deadline_monotonic: float | None = None,
     canary: bool = False,
     declared_columns: tuple[DeclaredColumn, ...] = (),
+    enforce_declared_columns: bool = False,
 ) -> trino_module.TrinoRegistrationResult:
     connect = MagicMock(return_value=contextlib.nullcontext(fake))
     monkeypatch.setattr(trino_module, "connect_managed_warehouse_trino", connect)
@@ -1911,6 +1912,7 @@ def _register_through_trino(
         deadline_monotonic=deadline_monotonic,
         canary=canary,
         declared_columns=declared_columns,
+        enforce_declared_columns=enforce_declared_columns,
     )
 
 
@@ -1995,6 +1997,62 @@ def test_trino_registration_runs_the_expected_statements(
     )
 
 
+def test_trino_registration_drops_deselected_file_columns_before_publish(monkeypatch, tmp_path) -> None:
+    historical_table = pa.table(
+        {
+            "id": pa.array([1, 2], pa.int64()),
+            "email": pa.array(["a@example.com", "b@example.com"]),
+            "created": pa.array([MINTED_AT] * 2, pa.timestamp("us", tz="UTC")),
+        }
+    )
+    declared = (
+        DeclaredColumn(name="id", clickhouse_type="Int64"),
+        DeclaredColumn(name="created", clickhouse_type="DateTime64(6, 'UTC')"),
+    )
+
+    enforced_fake = _FakeTrino(row_count=2)
+    result = _register_through_trino(
+        monkeypatch,
+        enforced_fake,
+        tmp_path / "enforced",
+        {"part-0.parquet": historical_table},
+        declared_columns=declared,
+        enforce_declared_columns=True,
+    )
+    assert result == trino_module.TrinoRegistrationResult(published=True, row_count=2)
+    drops = enforced_fake.statements_matching("DROP COLUMN")
+    assert drops == [f'ALTER TABLE "lake"."schema_a"."{SHADOW_NAME}" DROP COLUMN IF EXISTS "email"']
+    assert (
+        enforced_fake.statements.index(enforced_fake.statements_matching("SELECT count(*)")[0])
+        < enforced_fake.statements.index(drops[0])
+        < enforced_fake.statements.index(enforced_fake.statements_matching("publish_as")[0])
+    )
+
+    unenforced_fake = _FakeTrino(row_count=2)
+    _register_through_trino(
+        monkeypatch,
+        unenforced_fake,
+        tmp_path / "unenforced",
+        {"part-0.parquet": historical_table},
+        declared_columns=declared,
+        enforce_declared_columns=False,
+    )
+    assert unenforced_fake.statements_matching("DROP COLUMN") == []
+
+    empty_fake = _FakeTrino(row_count=2)
+    with pytest.raises(ApplicationError) as empty_exc:
+        _register_through_trino(
+            monkeypatch,
+            empty_fake,
+            tmp_path / "empty_projection",
+            {"part-0.parquet": historical_table},
+            declared_columns=(),
+            enforce_declared_columns=True,
+        )
+    assert empty_exc.value.non_retryable is True
+    assert empty_fake.statements_matching("publish_as") == []
+
+
 def test_trino_registration_replays_finished_batches_on_a_second_attempt(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(trino_module, "add_files_batches", partial(trino_module.add_files_batches, max_files=1))
     tables = {f"part-{index}.parquet": _rows(2) for index in range(3)}
@@ -2017,6 +2075,158 @@ def test_trino_registration_skips_publish_for_a_stale_generation(monkeypatch, tm
 
     assert result.published is False
     assert fake.statements_matching("publish_as") == []
+
+
+@pytest.mark.django_db
+def test_should_publish_rejects_in_flight_run_when_projection_revision_changes() -> None:
+    from posthog.models import Organization, Team
+
+    org = Organization.objects.create(name="proj-rev-org")
+    team = Team.objects.create(organization=org, name="proj-rev-team")
+    source = ExternalDataSource.objects.create(team=team, source_type="Stripe")
+    table = DataWarehouseTable.objects.create(
+        name="stripe_customer",
+        format="DeltaS3Wrapper",
+        team=team,
+        url_pattern="https://bucket.s3/customer/*",
+        queryable_folder="customer__query_1",
+        external_data_source=source,
+        columns={"id": {"clickhouse": "String"}, "email": {"clickhouse": "Nullable(String)"}},
+    )
+    schema = ExternalDataSchema.objects.create(
+        name="Customer",
+        team=team,
+        source=source,
+        table=table,
+        should_sync=True,
+        enabled_columns=None,
+    )
+    prepared_revision = registration_module._schema_projection_revision(schema)
+    base = _activity_inputs()
+    inputs = dataclasses.replace(
+        base,
+        team_id=team.pk,
+        metadata=dataclasses.replace(
+            base.metadata,
+            source_schema_id=str(schema.id),
+            prepared_queryable_folder="customer__query_1",
+            projection_revision=prepared_revision,
+        ),
+    )
+
+    assert registration_module._should_publish_prepared_generation(inputs) is True
+
+    schema.enabled_columns = ["id"]
+    schema.save(update_fields=["enabled_columns"])
+    table.columns = {"id": {"clickhouse": "String"}}
+    table.save(update_fields=["columns"])
+
+    assert registration_module._should_publish_prepared_generation(inputs) is False
+
+
+@pytest.mark.django_db(transaction=True)
+def test_should_publish_rejects_case_distinct_selection_and_selection_generation_bump() -> None:
+    from posthog.models import Organization, Team
+
+    org = Organization.objects.create(name="case-proj-rev-org")
+    team = Team.objects.create(organization=org, name="case-proj-rev-team")
+    source = ExternalDataSource.objects.create(team=team, source_type="Postgres")
+    table = DataWarehouseTable.objects.create(
+        name="postgres_contacts",
+        format="DeltaS3Wrapper",
+        team=team,
+        url_pattern="https://bucket.s3/contacts/*",
+        queryable_folder="contacts__query_1",
+        external_data_source=source,
+        columns={"id": {"clickhouse": "String"}, "email": {"clickhouse": "Nullable(String)"}},
+    )
+    schema = ExternalDataSchema.objects.create(
+        name="contacts",
+        team=team,
+        source=source,
+        table=table,
+        should_sync=True,
+        enabled_columns=["id", "Email"],
+        sync_type_config={"column_selection_generation": 1},
+    )
+    prepared_revision = registration_module._schema_projection_revision(schema)
+    base = _activity_inputs()
+    inputs = dataclasses.replace(
+        base,
+        team_id=team.pk,
+        metadata=dataclasses.replace(
+            base.metadata,
+            source_schema_id=str(schema.id),
+            prepared_queryable_folder="contacts__query_1",
+            projection_revision=prepared_revision,
+        ),
+    )
+
+    assert registration_module._should_publish_prepared_generation(inputs) is True
+
+    # Switching from "Email" to "email" with identical storage column `email` must invalidate the revision.
+    schema.enabled_columns = ["id", "email"]
+    schema.save(update_fields=["enabled_columns"])
+    assert registration_module._should_publish_prepared_generation(inputs) is False
+
+    # Restoring "Email" while bumping `column_selection_generation` must also reject the older revision.
+    schema.enabled_columns = ["id", "Email"]
+    schema.sync_type_config = {"column_selection_generation": 2}
+    schema.save(update_fields=["enabled_columns", "sync_type_config"])
+    assert registration_module._should_publish_prepared_generation(inputs) is False
+
+
+@pytest.mark.django_db(transaction=True)
+def test_prepare_and_publish_block_registration_while_mask_rebuild_is_pending() -> None:
+    import asyncio
+
+    from posthog.models import Organization, Team
+
+    org = Organization.objects.create(name="mask-pending-reg-org")
+    team = Team.objects.create(organization=org, name="mask-pending-reg-team")
+    source = ExternalDataSource.objects.create(team=team, source_type="Stripe")
+    table = DataWarehouseTable.objects.create(
+        name="stripe_customer",
+        format="DeltaS3Wrapper",
+        team=team,
+        url_pattern="https://bucket.s3/customer/*",
+        queryable_folder="customer__query_1",
+        external_data_source=source,
+        columns={"id": {"clickhouse": "String"}, "email": {"clickhouse": "Nullable(String)"}},
+    )
+    schema = ExternalDataSchema.objects.create(
+        name="Customer",
+        team=team,
+        source=source,
+        table=table,
+        should_sync=True,
+        masked_columns=["email"],
+        sync_type_config={"mask_rebuild_pending": True, "mask_rebuild_generation": 1},
+    )
+
+    prepare_inputs = registration_module.DuckLakeRegisterDataImportsInputs(
+        team_id=team.pk,
+        schema_id=schema.id,
+        job_id="job-pre-mask",
+        prepared_queryable_folder="customer__query_1",
+    )
+    prepared = asyncio.run(registration_module.prepare_ducklake_data_imports_registration_activity(prepare_inputs))
+    assert prepared is None
+
+    # Even if a run somehow captured a revision while mask_rebuild_pending=True, publication must refuse it.
+    pending_revision = registration_module._schema_projection_revision(schema)
+    base = _activity_inputs()
+    publish_inputs = dataclasses.replace(
+        base,
+        team_id=team.pk,
+        metadata=dataclasses.replace(
+            base.metadata,
+            source_schema_id=str(schema.id),
+            prepared_queryable_folder="customer__query_1",
+            projection_revision=pending_revision,
+        ),
+    )
+    assert registration_module._should_publish_prepared_generation(publish_inputs) is False
 
 
 @pytest.mark.parametrize(

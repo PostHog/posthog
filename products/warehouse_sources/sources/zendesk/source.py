@@ -265,6 +265,19 @@ class ZendeskSource(ResumableSource[ZendeskSourceConfig, ZendeskResumeConfig]):
             ),
         )
 
+    def declared_required_columns(self, schema_name: str) -> tuple[str, ...]:
+        endpoint_config = ZENDESK_ENDPOINTS.get(schema_name)
+        known_support_names = {name for name, *_ in SUPPORT_ENDPOINTS}
+        if endpoint_config is None and schema_name not in BASE_ENDPOINTS and schema_name not in known_support_names:
+            return ()
+        cols = list(endpoint_config.primary_key if endpoint_config else ["id"])
+        partition_key = PARTITION_FIELDS.get(schema_name)
+        if partition_key is None and endpoint_config is not None:
+            partition_key = endpoint_config.partition_key
+        if partition_key and partition_key not in cols:
+            cols.append(partition_key)
+        return tuple(cols)
+
     def get_resumable_source_manager(self, inputs: SourceInputs) -> ResumableSourceManager[ZendeskResumeConfig]:
         return ResumableSourceManager[ZendeskResumeConfig](inputs, ZendeskResumeConfig)
 

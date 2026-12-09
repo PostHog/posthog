@@ -1,6 +1,9 @@
+from dataclasses import replace
+
 from products.revenue_analytics.backend.views.schemas.subscription import SCHEMA as SUBSCRIPTION_SCHEMA
 from products.revenue_analytics.backend.views.sources.stripe.subscription import build
 from products.revenue_analytics.backend.views.sources.test.stripe.base import StripeSourceBaseTest
+from products.warehouse_sources.backend.facade.contracts import RevenueSource, RevenueSourceSchema, RevenueSourceTable
 from products.warehouse_sources.backend.facade.sources import SUBSCRIPTION_RESOURCE_NAME
 
 
@@ -74,3 +77,30 @@ class TestSubscriptionStripeBuilder(StripeSourceBaseTest):
 
         expected_prefix = f"stripe.{self.external_data_source.prefix}"
         self.assertIn(f"'{expected_prefix}'", query_sql)
+
+    def test_subscription_query_falls_back_to_null_when_metadata_dropped(self) -> None:
+        self.setup_stripe_external_data_source(schemas=[SUBSCRIPTION_RESOURCE_NAME])
+        subscription_table = self.get_stripe_table_by_schema_name(SUBSCRIPTION_RESOURCE_NAME)
+        assert self.stripe_handle.source is not None
+        restricted_source = RevenueSource(
+            id=self.stripe_handle.source.id,
+            source_type=self.stripe_handle.source.source_type,
+            prefix=self.stripe_handle.source.prefix,
+            enabled=True,
+            include_invoiceless_charges=True,
+            schemas=(
+                RevenueSourceSchema(
+                    name=SUBSCRIPTION_RESOURCE_NAME,
+                    table=RevenueSourceTable(
+                        id=subscription_table.id,
+                        name=subscription_table.name,
+                        columns=frozenset({"id", "created", "customer", "status", "plan", "ended_at"}),
+                    ),
+                ),
+            ),
+        )
+        handle = replace(self.stripe_handle, source=restricted_source)
+
+        query = build(handle)
+        self.assertQueryContainsFields(query.query, SUBSCRIPTION_SCHEMA)
+        self.assertIn("NULL AS metadata", query.query.to_hogql())

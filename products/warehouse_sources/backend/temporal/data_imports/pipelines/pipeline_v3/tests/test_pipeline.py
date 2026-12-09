@@ -149,7 +149,13 @@ def _make_pipeline() -> PipelineV3:
     pipeline._shutdown_monitor = MagicMock()
     pipeline._attempt = 1
     pipeline._uses_delta_write_column_selection = False
+    pipeline._revenue_analytics_protected_columns = ()
     pipeline._observed_columns = {}
+    pipeline._column_source_names = {}
+    pipeline._run_ambiguous_storage_columns = set()
+    pipeline._known_source_columns = set()
+    pipeline._preferred_storage_names = {}
+    pipeline._reserved_storage_names = set()
     pipeline._continues_incremental_handoff = False
     pipeline._resumed_incremental_run_uuid = None
     pipeline._sent_resumed_run_finalization = False
@@ -490,8 +496,8 @@ class TestReplaceScopeHandOff:
 
         projected: list[pa.Table] = []
 
-        async def project(*args: Any) -> pa.Table:
-            projected.append(await _real_observe_and_project_table(*args))
+        async def project(*args: Any, **kwargs: Any) -> pa.Table:
+            projected.append(await _real_observe_and_project_table(*args, **kwargs))
             raise _Stop
 
         with patch(f"{_PIPELINE}.observe_and_project_table", side_effect=project), pytest.raises(_Stop):
@@ -500,6 +506,254 @@ class TestReplaceScopeHandOff:
         [result] = projected
         assert "_file_name" in result.column_names
         assert "other" not in result.column_names
+
+    @pytest.mark.asyncio
+    async def test_column_selection_rejects_excluded_revenue_analytics_column_instead_of_widening(self) -> None:
+        from products.warehouse_sources.backend.temporal.data_imports.util import NonRetryableException
+
+        pipeline = _make_pipeline()
+        pipeline._uses_delta_write_column_selection = True
+        pipeline._revenue_analytics_protected_columns = ("id", "lines")
+        schema = cast(Any, pipeline._schema)
+        schema.enabled_columns = ["id"]
+        schema.incremental_field = None
+        schema.partitioning_keys_override = None
+        schema.partitioning_keys = None
+        schema.sync_type_config = {"enabled_columns_are_source_names": True}
+        pipeline._resource.primary_keys = ["id"]
+        pipeline._resource.partition_keys = None
+        pipeline._resource.replace_scope = None
+        table = pa.table({"id": ["in_1"], "lines": ["[{...}]"]})
+
+        with pytest.raises(NonRetryableException, match="lines"):
+            await pipeline._process_batch(pa_table=table, batch_index=0, row_count=1)
+
+    @pytest.mark.asyncio
+    async def test_column_selection_drops_deselected_hinted_columns_and_observes_them(self) -> None:
+        pipeline = _make_pipeline()
+        pipeline._uses_delta_write_column_selection = True
+        schema = cast(Any, pipeline._schema)
+        schema.enabled_columns = ["id", "currency"]
+        schema.incremental_field = "created"
+        schema.partitioning_keys_override = None
+        schema.partitioning_keys = None
+        schema.masked_columns = None
+        pipeline._resource.primary_keys = ["id"]
+        pipeline._resource.partition_keys = None
+        pipeline._resource.replace_scope = None
+        pipeline._resource.column_hints = {
+            "id": "text",
+            "created": "bigint",
+            "currency": "text",
+            "receipt_email": "text",
+            "description": "text",
+        }
+        table = pa.table(
+            {"id": ["ch_1"], "created": [1700000000], "currency": ["usd"], "receipt_email": ["a@example.com"]}
+        )
+
+        staged: list[pa.Table] = []
+
+        async def capture_stage(pa_table: pa.Table, _batch_index: int, _row_count: int) -> int:
+            staged.append(pa_table)
+            raise _Stop
+
+        class _Stop(Exception):
+            pass
+
+        with patch.object(pipeline, "_stage_batch", side_effect=capture_stage), pytest.raises(_Stop):
+            await pipeline._process_batch(pa_table=table, batch_index=0, row_count=1)
+
+        [result] = staged
+        assert set(result.column_names) == {"id", "created", "currency", "_ph_debug"}
+        assert {"id", "created", "currency", "receipt_email", "description"} <= set(pipeline._observed_columns)
+
+    @pytest.mark.asyncio
+    async def test_append_renamed_masked_field_hashes_aliased_storage_column(self) -> None:
+        from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.masking import mask_value
+
+        pipeline = _make_pipeline()
+        pipeline._uses_delta_write_column_selection = False
+        pipeline._preferred_storage_names = {"email": "email"}
+        pipeline._reserved_storage_names = {"email"}
+        schema = cast(Any, pipeline._schema)
+        schema.team_id = 3
+        schema.enabled_columns = None
+        schema.masked_columns = ["email"]
+        schema.incremental_field = None
+        schema.should_use_incremental_field = False
+        schema.is_cdc = False
+        schema.partitioning_keys_override = None
+        schema.partitioning_keys = None
+        pipeline._resource.primary_keys = ["id"]
+        pipeline._resource.partition_keys = None
+        pipeline._resource.replace_scope = None
+        pipeline._resource.preserve_column_names = False
+        pipeline._resource.cdc_write_mode = None
+        pipeline._resource.column_hints = None
+        table = pa.table({"id": ["1"], "Email": ["secret@example.com"]})
+
+        staged: list[pa.Table] = []
+
+        class _Stop(Exception):
+            pass
+
+        async def capture_stage(pa_table: pa.Table, _batch_index: int, _row_count: int) -> int:
+            staged.append(pa_table)
+            raise _Stop
+
+        with patch.object(pipeline, "_stage_batch", side_effect=capture_stage), pytest.raises(_Stop):
+            await pipeline._process_batch(pa_table=table, batch_index=0, row_count=1)
+
+        [result] = staged
+        assert "_email" in result.column_names
+        assert result.column("_email").to_pylist() == [mask_value(3, "secret@example.com")]
+
+    @pytest.mark.asyncio
+    async def test_full_refresh_across_batches_drops_deselected_colliding_field_and_reserves_storage_names(
+        self,
+    ) -> None:
+        pipeline = _make_pipeline()
+        pipeline._uses_delta_write_column_selection = True
+        pipeline._known_source_columns = {"id", "email", "Email"}
+        schema = cast(Any, pipeline._schema)
+        schema.enabled_columns = ["id", "email"]
+        schema.masked_columns = None
+        schema.incremental_field = None
+        schema.partitioning_keys_override = None
+        schema.partitioning_keys = None
+        pipeline._resource.primary_keys = ["id"]
+        pipeline._resource.partition_keys = None
+        pipeline._resource.replace_scope = None
+        pipeline._resource.preserve_column_names = False
+        pipeline._resource.cdc_write_mode = None
+        pipeline._resource.column_hints = None
+
+        staged: list[pa.Table] = []
+
+        class _Stop(Exception):
+            pass
+
+        async def capture_stage(pa_table: pa.Table, _batch_index: int, _row_count: int) -> int:
+            staged.append(pa_table)
+            raise _Stop
+
+        with patch.object(pipeline, "_stage_batch", side_effect=capture_stage):
+            with pytest.raises(_Stop):
+                await pipeline._process_batch(
+                    pa_table=pa.table({"id": ["1"], "Email": ["deselected@example.com"]}),
+                    batch_index=0,
+                    row_count=1,
+                )
+            with pytest.raises(_Stop):
+                await pipeline._process_batch(
+                    pa_table=pa.table({"id": ["2"], "email": ["selected@example.com"]}),
+                    batch_index=1,
+                    row_count=1,
+                )
+
+        assert "email" not in staged[0].column_names
+        assert "_email" not in staged[0].column_names
+        assert staged[1].column("email").to_pylist() == ["selected@example.com"]
+        assert pipeline._column_source_names == {"id": "id", "email": "email"}
+
+        # When both fields are selected across separate batches of a full refresh, batch 0 reserves
+        # `email` so batch 1's distinct source field writes to `_email` instead of mixing values.
+        pipeline_both = _make_pipeline()
+        pipeline_both._uses_delta_write_column_selection = True
+        schema_both = cast(Any, pipeline_both._schema)
+        schema_both.enabled_columns = None
+        schema_both.masked_columns = None
+        schema_both.incremental_field = None
+        schema_both.partitioning_keys_override = None
+        schema_both.partitioning_keys = None
+        pipeline_both._resource.primary_keys = ["id"]
+        pipeline_both._resource.partition_keys = None
+        pipeline_both._resource.replace_scope = None
+        pipeline_both._resource.preserve_column_names = False
+        pipeline_both._resource.cdc_write_mode = None
+        pipeline_both._resource.column_hints = None
+
+        staged_both: list[pa.Table] = []
+
+        async def capture_both(pa_table: pa.Table, _batch_index: int, _row_count: int) -> int:
+            staged_both.append(pa_table)
+            raise _Stop
+
+        with patch.object(pipeline_both, "_stage_batch", side_effect=capture_both):
+            with pytest.raises(_Stop):
+                await pipeline_both._process_batch(
+                    pa_table=pa.table({"id": ["1"], "Email": ["upper@example.com"]}),
+                    batch_index=0,
+                    row_count=1,
+                )
+            with pytest.raises(_Stop):
+                await pipeline_both._process_batch(
+                    pa_table=pa.table({"id": ["2"], "email": ["lower@example.com"]}),
+                    batch_index=1,
+                    row_count=1,
+                )
+
+        assert staged_both[0].column("email").to_pylist() == ["upper@example.com"]
+        assert staged_both[1].column("_email").to_pylist() == ["lower@example.com"]
+        assert pipeline_both._column_source_names == {"id": "id", "email": "Email", "_email": "email"}
+        # Picker metadata records exact source identifiers (`Email` and `email`), never normalized storage aliases.
+        assert set(pipeline_both._observed_columns) == {"id", "Email", "email"}
+        assert pipeline_both._observed_columns["Email"]["storage_name"] == "email"
+        assert pipeline_both._observed_columns["email"]["storage_name"] == "_email"
+
+        # A legacy saved selection created from normalized Arrow names (`["id", "email"]` after deselecting
+        # `_email`) resolves against the snapshot mapping it came from: keeps source `Email`, drops source `email`.
+        pipeline_legacy = _make_pipeline()
+        pipeline_legacy._uses_delta_write_column_selection = True
+        pipeline_legacy._known_source_columns = {"id", "Email", "email"}
+        schema_legacy = cast(Any, pipeline_legacy._schema)
+        schema_legacy.enabled_columns = ["id", "email"]
+        schema_legacy.masked_columns = None
+        schema_legacy.incremental_field = None
+        schema_legacy.partitioning_keys_override = None
+        schema_legacy.partitioning_keys = None
+        schema_legacy.sync_type_config = {
+            "column_source_names": {"id": "id", "email": "Email", "_email": "email"},
+        }
+        schema_legacy.schema_metadata = {
+            "columns": [
+                {"name": "id", "data_type": "string", "is_nullable": False},
+                {"name": "email", "data_type": "string", "is_nullable": True},
+                {"name": "_email", "data_type": "string", "is_nullable": True},
+            ]
+        }
+        pipeline_legacy._resource.primary_keys = ["id"]
+        pipeline_legacy._resource.partition_keys = None
+        pipeline_legacy._resource.replace_scope = None
+        pipeline_legacy._resource.preserve_column_names = False
+        pipeline_legacy._resource.cdc_write_mode = None
+        pipeline_legacy._resource.column_hints = None
+
+        staged_legacy: list[pa.Table] = []
+
+        async def capture_legacy(pa_table: pa.Table, _batch_index: int, _row_count: int) -> int:
+            staged_legacy.append(pa_table)
+            raise _Stop
+
+        with patch.object(pipeline_legacy, "_stage_batch", side_effect=capture_legacy):
+            with pytest.raises(_Stop):
+                await pipeline_legacy._process_batch(
+                    pa_table=pa.table({"id": ["1"], "Email": ["kept@example.com"]}),
+                    batch_index=0,
+                    row_count=1,
+                )
+            with pytest.raises(_Stop):
+                await pipeline_legacy._process_batch(
+                    pa_table=pa.table({"id": ["2"], "email": ["dropped@example.com"]}),
+                    batch_index=1,
+                    row_count=1,
+                )
+
+        assert staged_legacy[0].column("email").to_pylist() == ["kept@example.com"]
+        assert staged_legacy[1].column("email").to_pylist() == [None]
+        assert "_email" not in staged_legacy[1].column_names
+        assert pipeline_legacy._column_source_names == {"id": "id", "email": "Email"}
 
 
 class TestPreWriteMaintenanceBeforeAnAppendRestore:

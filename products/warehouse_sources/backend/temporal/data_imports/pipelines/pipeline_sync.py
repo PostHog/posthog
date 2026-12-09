@@ -97,6 +97,278 @@ def _record_query_folder_pointer(
 # `sync_type_config` key holding the fingerprint of the inputs the table's `columns` were last built
 # from, so a sync whose inputs match can skip introspecting the table again.
 REGISTERED_SCHEMA_FINGERPRINT_KEY = "registered_schema_fingerprint"
+# Extract stages each run's source-to-storage mapping under this key so live readers keep using the
+# active snapshot's mapping until load switches `queryable_folder` and promotes the mapping atomically.
+PENDING_COLUMN_SOURCE_NAMES_KEY = "pending_column_source_names_by_run_id"
+SNAPSHOT_COLUMN_MAPPINGS_KEY = "snapshot_column_mappings_by_folder"
+COLUMN_MAPPING_FOLDER_BY_TABLE_KEY = "column_source_names_folder_by_table_id"
+_MAX_PENDING_COLUMN_MAPPINGS = 8
+_MAX_SNAPSHOT_MAPPINGS_PER_TABLE = 4
+
+
+def apply_column_source_names_update(
+    target: dict[str, Any],
+    *,
+    batch_mapping: dict[str, str],
+    run_ambiguous: list[str],
+    is_full_replace: bool,
+) -> bool:
+    has_renamed = any(source_name != storage_name for storage_name, source_name in batch_mapping.items())
+    if (
+        not has_renamed
+        and not run_ambiguous
+        and "column_source_names" not in target
+        and "ambiguous_storage_columns" not in target
+    ):
+        return False
+    if is_full_replace:
+        target["column_source_names"] = dict(batch_mapping)
+        if run_ambiguous:
+            target["ambiguous_storage_columns"] = list(run_ambiguous)
+        else:
+            target.pop("ambiguous_storage_columns", None)
+        return True
+    existing = target.get("column_source_names")
+    merged = dict(existing) if isinstance(existing, dict) else {}
+    raw_ambiguous = target.get("ambiguous_storage_columns")
+    ambiguous = [name for name in raw_ambiguous if isinstance(name, str)] if isinstance(raw_ambiguous, list) else []
+    ambiguous_set = set(ambiguous)
+    for storage_name in run_ambiguous:
+        merged.pop(storage_name, None)
+        if storage_name not in ambiguous_set:
+            ambiguous.append(storage_name)
+            ambiguous_set.add(storage_name)
+    for storage_name, source_name in batch_mapping.items():
+        previous_source = merged.get(storage_name)
+        if storage_name in ambiguous_set or (previous_source is not None and previous_source != source_name):
+            merged.pop(storage_name, None)
+            if storage_name not in ambiguous_set:
+                ambiguous.append(storage_name)
+                ambiguous_set.add(storage_name)
+        else:
+            merged[storage_name] = source_name
+    target["column_source_names"] = merged
+    if ambiguous:
+        target["ambiguous_storage_columns"] = ambiguous
+    return True
+
+
+def _record_snapshot_column_mapping(
+    schema_config: dict[str, Any],
+    table_key: str,
+    queryable_folder: str | None,
+    mapping: dict[str, str] | None,
+    ambiguous: list[str] | None,
+    *,
+    previous_queryable_folder: str | None = None,
+    previous_mapping: dict[str, str] | None = None,
+    previous_ambiguous: list[str] | None = None,
+) -> None:
+    if not queryable_folder:
+        return
+    raw_by_folder = schema_config.get(SNAPSHOT_COLUMN_MAPPINGS_KEY)
+    by_folder = dict(raw_by_folder) if isinstance(raw_by_folder, dict) else {}
+    prefix = f"{table_key}:"
+    if (
+        previous_queryable_folder
+        and previous_queryable_folder != queryable_folder
+        and previous_mapping is not None
+        and f"{prefix}{previous_queryable_folder}" not in by_folder
+    ):
+        by_folder[f"{prefix}{previous_queryable_folder}"] = {
+            "mapping": dict(previous_mapping),
+            "ambiguous": list(previous_ambiguous or ()),
+        }
+    if mapping is not None:
+        folder_key = f"{prefix}{queryable_folder}"
+        by_folder.pop(folder_key, None)
+        by_folder[folder_key] = {
+            "mapping": dict(mapping),
+            "ambiguous": list(ambiguous or ()),
+        }
+        table_keys = [k for k in by_folder if isinstance(k, str) and k.startswith(prefix)]
+        for stale_key in table_keys[:-_MAX_SNAPSHOT_MAPPINGS_PER_TABLE]:
+            by_folder.pop(stale_key, None)
+        schema_config[SNAPSHOT_COLUMN_MAPPINGS_KEY] = by_folder
+        raw_folders = schema_config.get(COLUMN_MAPPING_FOLDER_BY_TABLE_KEY)
+        folders = dict(raw_folders) if isinstance(raw_folders, dict) else {}
+        folders[table_key] = queryable_folder
+        schema_config[COLUMN_MAPPING_FOLDER_BY_TABLE_KEY] = folders
+        schema_config["snapshot_mapping_updated_at"] = timezone.now().isoformat()
+
+
+def promote_pending_column_source_names(
+    schema_config: dict[str, Any],
+    table_id: uuid.UUID,
+    run_id: str,
+    *,
+    queryable_folder: str | None = None,
+    previous_queryable_folder: str | None = None,
+    update_schema_config: bool = True,
+) -> bool:
+    """Promote staged column mapping for `run_id` into server-owned `schema_config` keyed by `table_id` and `queryable_folder`.
+
+    Returns whether `schema_config` was modified.
+    """
+    table_key = str(table_id)
+    raw_by_table = schema_config.get("column_source_names_by_table_id")
+    by_table = dict(raw_by_table) if isinstance(raw_by_table, dict) else {}
+    raw_ambig_by_table = schema_config.get("ambiguous_storage_columns_by_table_id")
+    ambig_by_table = dict(raw_ambig_by_table) if isinstance(raw_ambig_by_table, dict) else {}
+
+    prior_table_map = (
+        {k: v for k, v in by_table[table_key].items() if isinstance(k, str) and isinstance(v, str)}
+        if isinstance(by_table.get(table_key), dict)
+        else (
+            {k: v for k, v in schema_config["column_source_names"].items() if isinstance(k, str) and isinstance(v, str)}
+            if isinstance(schema_config.get("column_source_names"), dict)
+            else None
+        )
+    )
+    prior_table_ambig = (
+        [name for name in ambig_by_table[table_key] if isinstance(name, str)]
+        if isinstance(ambig_by_table.get(table_key), list)
+        else (
+            [name for name in schema_config["ambiguous_storage_columns"] if isinstance(name, str)]
+            if isinstance(schema_config.get("ambiguous_storage_columns"), list)
+            else None
+        )
+    )
+
+    table_target: dict[str, Any] = {}
+    if isinstance(by_table.get(table_key), dict):
+        table_target["column_source_names"] = dict(by_table[table_key])
+    if isinstance(ambig_by_table.get(table_key), list):
+        table_target["ambiguous_storage_columns"] = list(ambig_by_table[table_key])
+
+    raw_pending = schema_config.get(PENDING_COLUMN_SOURCE_NAMES_KEY)
+    entry = raw_pending.get(run_id) if isinstance(raw_pending, dict) else None
+    if isinstance(entry, dict):
+        raw_map = entry.get("mapping")
+        batch_mapping = (
+            {k: v for k, v in raw_map.items() if isinstance(k, str) and isinstance(v, str)}
+            if isinstance(raw_map, dict)
+            else {}
+        )
+        raw_ambiguous = entry.get("ambiguous")
+        run_ambiguous = (
+            [name for name in raw_ambiguous if isinstance(name, str)] if isinstance(raw_ambiguous, list) else []
+        )
+        is_full_replace = bool(entry.get("is_full_replace"))
+        changed = False
+        if apply_column_source_names_update(
+            table_target,
+            batch_mapping=batch_mapping,
+            run_ambiguous=run_ambiguous,
+            is_full_replace=is_full_replace,
+        ):
+            if "column_source_names" in table_target:
+                by_table[table_key] = table_target["column_source_names"]
+                schema_config["column_source_names_by_table_id"] = by_table
+            if "ambiguous_storage_columns" in table_target:
+                ambig_by_table[table_key] = table_target["ambiguous_storage_columns"]
+                schema_config["ambiguous_storage_columns_by_table_id"] = ambig_by_table
+            elif table_key in ambig_by_table:
+                ambig_by_table.pop(table_key, None)
+                if ambig_by_table:
+                    schema_config["ambiguous_storage_columns_by_table_id"] = ambig_by_table
+                else:
+                    schema_config.pop("ambiguous_storage_columns_by_table_id", None)
+            _record_snapshot_column_mapping(
+                schema_config,
+                table_key,
+                queryable_folder,
+                table_target.get("column_source_names"),
+                table_target.get("ambiguous_storage_columns"),
+                previous_queryable_folder=previous_queryable_folder,
+                previous_mapping=prior_table_map,
+                previous_ambiguous=prior_table_ambig,
+            )
+            changed = True
+        if update_schema_config:
+            apply_column_source_names_update(
+                schema_config,
+                batch_mapping=batch_mapping,
+                run_ambiguous=run_ambiguous,
+                is_full_replace=is_full_replace,
+            )
+            remaining = {k: v for k, v in raw_pending.items() if k != run_id} if isinstance(raw_pending, dict) else {}
+            if remaining:
+                schema_config[PENDING_COLUMN_SOURCE_NAMES_KEY] = remaining
+            else:
+                schema_config.pop(PENDING_COLUMN_SOURCE_NAMES_KEY, None)
+            changed = True
+        return changed
+
+    if not update_schema_config:
+        # CDC companion seeding in `both` mode runs after the main table already promoted `pending[run_id]`;
+        # copy the promoted snapshot mapping onto the companion table entry so it tracks its own files.
+        raw_schema_map = schema_config.get("column_source_names")
+        raw_schema_ambiguous = schema_config.get("ambiguous_storage_columns")
+        changed = False
+        copied_map: dict[str, str] | None = None
+        copied_ambig: list[str] | None = None
+        if isinstance(raw_schema_map, dict):
+            copied_map = {k: v for k, v in raw_schema_map.items() if isinstance(k, str) and isinstance(v, str)}
+            if by_table.get(table_key) != copied_map:
+                by_table[table_key] = copied_map
+                schema_config["column_source_names_by_table_id"] = by_table
+                changed = True
+        if isinstance(raw_schema_ambiguous, list):
+            copied_ambig = [name for name in raw_schema_ambiguous if isinstance(name, str)]
+            if ambig_by_table.get(table_key) != copied_ambig:
+                ambig_by_table[table_key] = copied_ambig
+                schema_config["ambiguous_storage_columns_by_table_id"] = ambig_by_table
+                changed = True
+        elif table_key in ambig_by_table:
+            ambig_by_table.pop(table_key, None)
+            if ambig_by_table:
+                schema_config["ambiguous_storage_columns_by_table_id"] = ambig_by_table
+            else:
+                schema_config.pop("ambiguous_storage_columns_by_table_id", None)
+            changed = True
+        if copied_map is not None and queryable_folder:
+            _record_snapshot_column_mapping(
+                schema_config,
+                table_key,
+                queryable_folder,
+                copied_map,
+                copied_ambig,
+                previous_queryable_folder=previous_queryable_folder,
+                previous_mapping=prior_table_map,
+                previous_ambiguous=prior_table_ambig,
+            )
+            changed = True
+        return changed
+
+    return False
+
+
+def _schema_column_mapping_for_table(
+    schema_config: Any, table_id: uuid.UUID
+) -> tuple[dict[str, str] | None, list[str] | None]:
+    cfg = schema_config if isinstance(schema_config, dict) else {}
+    table_key = str(table_id)
+    raw_by_table = cfg.get("column_source_names_by_table_id")
+    raw_table_map = raw_by_table.get(table_key) if isinstance(raw_by_table, dict) else None
+    has_table_map = isinstance(raw_table_map, dict)
+    raw_source_map = raw_table_map if has_table_map else cfg.get("column_source_names")
+    column_source_names = (
+        {k: v for k, v in raw_source_map.items() if isinstance(k, str) and isinstance(v, str)}
+        if isinstance(raw_source_map, dict)
+        else None
+    )
+    raw_ambig_by_table = cfg.get("ambiguous_storage_columns_by_table_id")
+    if isinstance(raw_ambig_by_table, dict) and table_key in raw_ambig_by_table:
+        raw_ambiguous = raw_ambig_by_table.get(table_key)
+    elif has_table_map:
+        raw_ambiguous = None
+    else:
+        raw_ambiguous = cfg.get("ambiguous_storage_columns")
+    ambiguous_storage_columns = (
+        [col for col in raw_ambiguous if isinstance(col, str)] if isinstance(raw_ambiguous, list) else None
+    )
+    return column_source_names, ambiguous_storage_columns
 
 
 def registered_schema_fingerprint(
@@ -534,9 +806,28 @@ async def validate_schema_and_update_table(
                 if live_size_mib is not None:
                     table.size_in_s3_mib = live_size_mib
                     update_fields.append("size_in_s3_mib")
-                retry_on_db_connection_drop(
-                    lambda: table.save(update_fields=update_fields, internally_computed_url_pattern=True)
-                )
+
+                def _publish_pointer_and_mapping() -> None:
+                    with transaction.atomic():
+                        DataWarehouseTable.raw_objects.select_for_update().get(id=table.id)
+                        locked_schema = ExternalDataSchema.objects.select_for_update(of=("self",)).get(
+                            id=_schema_id, team_id=team_id
+                        )
+                        config = dict(locked_schema.sync_type_config or {})
+                        if promote_pending_column_source_names(
+                            config,
+                            table.id,
+                            run_id,
+                            queryable_folder=queryable_folder,
+                            previous_queryable_folder=previous_queryable_folder,
+                            update_schema_config=True,
+                        ):
+                            locked_schema.sync_type_config = config
+                            locked_schema.save(update_fields=["sync_type_config", "updated_at"], skip_activity_log=True)
+                            external_data_schema.sync_type_config = config
+                        table.save(update_fields=update_fields, internally_computed_url_pattern=True)
+
+                retry_on_db_connection_drop(_publish_pointer_and_mapping)
                 _record_storage_delta(job, storage_delta_mib)
                 _record_query_folder_pointer(
                     _schema_id, team_id, previous_queryable_folder, queryable_folder, run_id, logger
@@ -544,12 +835,32 @@ async def validate_schema_and_update_table(
 
             else:
                 logger.debug(f"Creating table for schema: {str(schema_id)}")
-                table = DataWarehouseTable.objects.create(
-                    external_data_source_id=job.pipeline.id,
-                    created_via=DataWarehouseTableCreatedVia.SOURCE,
-                    size_in_s3_mib=live_size_mib,
-                    **table_params,
-                )
+
+                def _create_table_and_promote_mapping() -> DataWarehouseTable:
+                    with transaction.atomic():
+                        locked_schema = ExternalDataSchema.objects.select_for_update(of=("self",)).get(
+                            id=_schema_id, team_id=team_id
+                        )
+                        created = DataWarehouseTable.objects.create(
+                            external_data_source_id=job.pipeline.id,
+                            created_via=DataWarehouseTableCreatedVia.SOURCE,
+                            size_in_s3_mib=live_size_mib,
+                            **table_params,
+                        )
+                        config = dict(locked_schema.sync_type_config or {})
+                        if promote_pending_column_source_names(
+                            config,
+                            created.id,
+                            run_id,
+                            queryable_folder=queryable_folder,
+                            update_schema_config=True,
+                        ):
+                            locked_schema.sync_type_config = config
+                            locked_schema.save(update_fields=["sync_type_config", "updated_at"], skip_activity_log=True)
+                            external_data_schema.sync_type_config = config
+                        return created
+
+                table = retry_on_db_connection_drop(_create_table_and_promote_mapping)
                 _record_storage_delta(job, _storage_delta_mib(None, live_size_mib))
                 _record_query_folder_pointer(_schema_id, team_id, None, queryable_folder, run_id, logger)
                 table_created = table
@@ -584,7 +895,10 @@ async def validate_schema_and_update_table(
             raw_db_columns = table_created.get_columns(safe_expose_ch_error=False)
             db_columns = {key: str(column.get("clickhouse", "")) for key, column in raw_db_columns.items()}
 
+            selection_changed = False
+
             def _persist_columns() -> None:
+                nonlocal selection_changed
                 with transaction.atomic():
                     # select_for_update prevents two concurrent sync operations from
                     # causing a lost-update: both would read the current columns,
@@ -592,28 +906,69 @@ async def validate_schema_and_update_table(
                     # Use raw_objects to skip the default manager's select_related —
                     # its nullable LEFT JOINs are rejected by Postgres under FOR UPDATE.
                     table_for_update = DataWarehouseTable.raw_objects.select_for_update().get(id=table_created.id)
+                    # schema could have been deleted or had its column selection edited while get_columns() ran
+                    schema_model = (
+                        ExternalDataSchema.objects.select_for_update(of=("self",))
+                        .prefetch_related("source")
+                        .exclude(deleted=True)
+                        .get(id=_schema_id, team_id=team_id)
+                    )
+                    selection_changed = schema_model.enabled_columns != external_data_schema.enabled_columns
+                    current_primary_keys = primary_keys or schema_model.primary_key_columns
                     existing_columns = table_for_update.columns or {}
                     columns = merge_columns(db_columns, table_schema_dict or {}, existing_columns)
-                    # Project to enabled_columns so disabled columns the user already deselected don't
-                    # creep back into HogQL via the Delta schema (which still contains them historically).
+                    # Project to the latest enabled_columns so disabled columns the user already deselected
+                    # don't creep back into HogQL via the Delta schema or a stale pre-edit snapshot.
+                    raw_meta_cols = (schema_model.schema_metadata or {}).get("columns")
+                    known_source_columns = (
+                        [
+                            col["name"]
+                            for col in raw_meta_cols
+                            if isinstance(col, dict) and isinstance(col.get("name"), str)
+                        ]
+                        if isinstance(raw_meta_cols, list)
+                        else None
+                    )
+                    column_source_names, ambiguous_storage_columns = _schema_column_mapping_for_table(
+                        schema_model.sync_type_config, table_for_update.id
+                    )
                     columns = filter_dwh_columns_by_enabled_columns(
                         columns,
-                        external_data_schema.enabled_columns,
-                        effective_primary_keys,
-                        external_data_schema.incremental_field,
+                        schema_model.enabled_columns,
+                        current_primary_keys,
+                        schema_model.incremental_field,
+                        fall_back_to_all_columns=False,
+                        known_source_columns=known_source_columns,
+                        column_source_names=column_source_names,
+                        ambiguous_storage_columns=ambiguous_storage_columns,
                     )
                     table_for_update.set_columns(columns)
                     table_for_update.save(update_fields=["columns", "column_order"])
                     # Keep local reference in sync
                     table_created.set_columns(columns)
 
-                    # schema could have been deleted by this point
-                    schema_model = (
-                        ExternalDataSchema.objects.prefetch_related("source")
-                        .exclude(deleted=True)
-                        .get(id=_schema_id, team_id=team_id)
-                    )
-
+                    config = dict(schema_model.sync_type_config or {})
+                    config_changed = False
+                    if schema_model.table_id is not None and schema_model.table_id != table_created.id:
+                        raw_retained = config.get("retained_table_ids")
+                        retained = (
+                            [r for r in raw_retained if isinstance(r, str)] if isinstance(raw_retained, list) else []
+                        )
+                        if str(schema_model.table_id) not in retained:
+                            config["retained_table_ids"] = [*retained, str(schema_model.table_id)]
+                            config_changed = True
+                    raw_retained = config.get("retained_table_ids")
+                    if isinstance(raw_retained, list) and str(table_created.id) in raw_retained:
+                        updated_retained = [
+                            r for r in raw_retained if isinstance(r, str) and r != str(table_created.id)
+                        ]
+                        if updated_retained:
+                            config["retained_table_ids"] = updated_retained
+                        else:
+                            config.pop("retained_table_ids", None)
+                        config_changed = True
+                    if config_changed:
+                        schema_model.sync_type_config = config
                     schema_model.table = table_created
                     schema_model.save()
 
@@ -622,7 +977,7 @@ async def validate_schema_and_update_table(
             # stale. A dropped connection mid-atomic-block rolls the block back, so retrying it whole
             # is safe.
             retry_on_db_connection_drop(_persist_columns)
-            if fingerprint is not None:
+            if fingerprint is not None and not selection_changed:
                 _record_registered_schema_fingerprint(_schema_id, team_id, fingerprint, logger)
 
         except ServerException as err:
@@ -735,14 +1090,38 @@ async def register_cdc_companion_table(
                 if live_size_mib is not None:
                     table.size_in_s3_mib = live_size_mib
                     update_fields.append("size_in_s3_mib")
-                retry_on_db_connection_drop(
-                    lambda: table.save(update_fields=update_fields, internally_computed_url_pattern=True)
-                )
+
+                def _publish_companion_pointer_and_mapping() -> None:
+                    with transaction.atomic():
+                        DataWarehouseTable.raw_objects.select_for_update().get(id=table.id)
+                        locked_schema = (
+                            ExternalDataSchema.objects.select_for_update(of=("self",))
+                            .filter(id=schema_id, team_id=team_id)
+                            .first()
+                        )
+                        if locked_schema is not None:
+                            config = dict(locked_schema.sync_type_config or {})
+                            if promote_pending_column_source_names(
+                                config,
+                                table.id,
+                                run_id,
+                                queryable_folder=queryable_folder,
+                                previous_queryable_folder=previous_queryable_folder,
+                                update_schema_config=set_as_schema_table,
+                            ):
+                                locked_schema.sync_type_config = config
+                                locked_schema.save(
+                                    update_fields=["sync_type_config", "updated_at"], skip_activity_log=True
+                                )
+                        table.save(update_fields=update_fields, internally_computed_url_pattern=True)
+
+                retry_on_db_connection_drop(_publish_companion_pointer_and_mapping)
                 run_pending_access_rules_copy(schema_id, team_id, table)
             else:
                 # The table and the access rules it waits for commit together, so it is never readable without them.
                 with transaction.atomic():
                     lock_schema_for_history_registration(schema_id, team_id)
+                    locked_schema = ExternalDataSchema.objects.filter(id=schema_id, team_id=team_id).first()
                     # A registration that overlapped this one may have created the table while this one waited.
                     registered = not_another_schemas_table(
                         DataWarehouseTable.objects.filter(
@@ -778,6 +1157,18 @@ async def register_cdc_companion_table(
                             update_fields=["format", "url_pattern", "queryable_folder", "options"],
                             internally_computed_url_pattern=True,
                         )
+                    if locked_schema is not None:
+                        config = dict(locked_schema.sync_type_config or {})
+                        if promote_pending_column_source_names(
+                            config,
+                            companion_table.id,
+                            run_id,
+                            queryable_folder=queryable_folder,
+                            previous_queryable_folder=previous_queryable_folder,
+                            update_schema_config=set_as_schema_table,
+                        ):
+                            locked_schema.sync_type_config = config
+                            locked_schema.save(update_fields=["sync_type_config", "updated_at"], skip_activity_log=True)
                     run_pending_access_rules_copy(schema_id, team_id, companion_table)
             _record_storage_delta(job, storage_delta_mib)
             _record_query_folder_pointer(
@@ -786,18 +1177,78 @@ async def register_cdc_companion_table(
 
             raw_db_columns = companion_table.get_columns()
             db_columns = {key: str(column.get("clickhouse", "")) for key, column in raw_db_columns.items()}
-            existing_columns = companion_table.columns or {}
-            columns = merge_columns(db_columns, table_schema_dict or {}, existing_columns)
-            if project_columns is not None:
-                columns = project_columns(columns)
 
             def _persist_columns() -> None:
-                with transaction.atomic():
-                    companion_table.set_columns(columns)
-                    companion_table.save(update_fields=["columns", "column_order"])
+                from products.warehouse_sources.backend.temporal.data_imports.incremental_history import (
+                    registered_history_columns,
+                )
 
-                    if set_as_schema_table:
-                        ExternalDataSchema.objects.filter(id=schema_id, team_id=team_id).update(table=companion_table)
+                with transaction.atomic():
+                    table_for_update = DataWarehouseTable.raw_objects.select_for_update().get(id=companion_table.id)
+                    schema_model = (
+                        ExternalDataSchema.objects.select_for_update(of=("self",))
+                        .exclude(deleted=True)
+                        .filter(id=schema_id, team_id=team_id)
+                        .first()
+                    )
+                    existing_columns = table_for_update.columns or {}
+                    columns = merge_columns(db_columns, table_schema_dict or {}, existing_columns)
+                    if project_columns is not None:
+                        columns = project_columns(columns)
+                    if schema_model is not None and schema_model.enabled_columns is not None:
+                        raw_meta_cols = (schema_model.schema_metadata or {}).get("columns")
+                        known_source_columns = (
+                            [
+                                col["name"]
+                                for col in raw_meta_cols
+                                if isinstance(col, dict) and isinstance(col.get("name"), str)
+                            ]
+                            if isinstance(raw_meta_cols, list)
+                            else None
+                        )
+                        column_source_names, ambiguous_storage_columns = _schema_column_mapping_for_table(
+                            schema_model.sync_type_config, table_for_update.id
+                        )
+                        columns = registered_history_columns(
+                            columns,
+                            schema_model.enabled_columns,
+                            schema_model.primary_key_columns,
+                            schema_model.incremental_field,
+                            ph_naming=table_for_update.has_ph_history_naming,
+                            fall_back_to_all_columns=False,
+                            known_source_columns=known_source_columns,
+                            column_source_names=column_source_names,
+                            ambiguous_storage_columns=ambiguous_storage_columns,
+                        )
+                    table_for_update.set_columns(columns)
+                    table_for_update.save(update_fields=["columns", "column_order"])
+                    companion_table.set_columns(columns)
+
+                    if schema_model is not None:
+                        schema_update_fields: list[str] = []
+                        config = dict(schema_model.sync_type_config or {})
+                        config_changed = False
+                        if config.get("history_table_id") != str(table_for_update.id):
+                            config["history_table_id"] = str(table_for_update.id)
+                            config_changed = True
+                        if set_as_schema_table and schema_model.table_id != table_for_update.id:
+                            if schema_model.table_id is not None:
+                                raw_retained = config.get("retained_table_ids")
+                                retained = (
+                                    [r for r in raw_retained if isinstance(r, str)]
+                                    if isinstance(raw_retained, list)
+                                    else []
+                                )
+                                if str(schema_model.table_id) not in retained:
+                                    config["retained_table_ids"] = [*retained, str(schema_model.table_id)]
+                                    config_changed = True
+                            schema_model.table = table_for_update
+                            schema_update_fields.append("table")
+                        if config_changed:
+                            schema_model.sync_type_config = config
+                            schema_update_fields.append("sync_type_config")
+                        if schema_update_fields:
+                            schema_model.save(update_fields=[*schema_update_fields, "updated_at"])
 
             # get_columns() above retries against ClickHouse the same way and can also block for
             # minutes, long enough for the pooled connection to go stale. A dropped connection rolls

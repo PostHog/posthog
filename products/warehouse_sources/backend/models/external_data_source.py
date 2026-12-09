@@ -339,6 +339,14 @@ class ExternalDataSource(ModelActivityMixin, CreatedMetaFields, UpdatedMetaField
         return not self.is_direct_query
 
     @property
+    def is_revenue_analytics_enabled(self) -> bool:
+        """Whether Revenue Analytics is enabled on this source, without creating a config row on read."""
+        if self.source_type != ExternalDataSourceType.STRIPE:
+            return False
+        config = getattr(self, "revenue_analytics_config", None)
+        return config.enabled if config is not None else True
+
+    @property
     def revenue_analytics_config_safe(self):
         """
         Safely access revenue_analytics_config with automatic creation fallback.
@@ -361,6 +369,15 @@ class ExternalDataSource(ModelActivityMixin, CreatedMetaFields, UpdatedMetaField
         self.deleted = True
         self.deleted_at = timezone.now()
         self.save()
+
+        from functools import partial
+
+        from django.db import transaction
+
+        from products.warehouse_sources.backend.facade.api import invalidate_team_warehouse_projection_revision
+
+        invalidate_team_warehouse_projection_revision(self.team_id)
+        transaction.on_commit(partial(invalidate_team_warehouse_projection_revision, self.team_id))
 
         # Sources are not in the file system, so nothing else removes the stars that point at one,
         # and every user who starred it would keep a sidebar link to a deleted source.

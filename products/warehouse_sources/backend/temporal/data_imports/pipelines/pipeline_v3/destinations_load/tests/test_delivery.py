@@ -149,6 +149,8 @@ class DeliveryTestCase(BaseTest):
         schema_id: str | None = None,
         primary_keys: list[str] | None = None,
         job_id: str | None = None,
+        mask_rebuild_generation: int | None = None,
+        column_selection_generation: int | None = None,
     ) -> ExportSignalMessage:
         return ExportSignalMessage(
             team_id=self.team.pk,
@@ -169,6 +171,8 @@ class DeliveryTestCase(BaseTest):
             schema_path=None,
             primary_keys=["id"] if primary_keys is None else primary_keys,
             destination_ids=destination_ids,
+            mask_rebuild_generation=mask_rebuild_generation,
+            column_selection_generation=column_selection_generation,
         )
 
     @staticmethod
@@ -418,6 +422,131 @@ class TestDelivery(DeliveryTestCase):
 
         assert not self._writes()
 
+    def test_stale_mask_generation_skips_destination_write_and_publish(self) -> None:
+        source = ExternalDataSource.objects.create(
+            team=self.team, source_id="src-mask", connection_id="conn-mask", source_type="Stripe"
+        )
+        schema = ExternalDataSchema.objects.create(
+            team=self.team,
+            source=source,
+            name="Customer",
+            sync_type=ExternalDataSchema.SyncType.FULL_REFRESH,
+            sync_type_config={"mask_rebuild_generation": 2},
+        )
+        dest = self._destination("customer redshift")
+
+        stale_signal = self._signal([str(dest.id)], is_final=True, schema_id=str(schema.id), mask_rebuild_generation=1)
+        assert delivery.deliver_batch_to_destinations(stale_signal) == 0
+        assert RecordingWriter.calls == []
+
+        unmasked_signal = self._signal(
+            [str(dest.id)], is_final=True, schema_id=str(schema.id), mask_rebuild_generation=None
+        )
+        assert delivery.deliver_batch_to_destinations(unmasked_signal) == 0
+        assert RecordingWriter.calls == []
+
+        current_signal = self._signal(
+            [str(dest.id)], is_final=True, schema_id=str(schema.id), mask_rebuild_generation=2
+        )
+        assert delivery.deliver_batch_to_destinations(current_signal) == 1
+        assert RecordingWriter.calls == [("write", "customer redshift", 0), ("finalize", "customer redshift", -1)]
+
+    def test_mask_generation_bumped_mid_write_skips_publish_and_aborts(self) -> None:
+        source = ExternalDataSource.objects.create(
+            team=self.team, source_id="src-mask-mid", connection_id="conn-mask-mid", source_type="Stripe"
+        )
+        schema = ExternalDataSchema.objects.create(
+            team=self.team,
+            source=source,
+            name="Customer",
+            sync_type=ExternalDataSchema.SyncType.FULL_REFRESH,
+            sync_type_config={"mask_rebuild_generation": 1},
+        )
+        first = self._destination("warehouse a")
+        second = self._destination("warehouse b", ExternalDataDestination.Type.SNOWFLAKE)
+
+        original_write = RecordingWriter.write_batch
+
+        async def bump_generation_during_write(writer_self, batches, batch_ctx):
+            outcome = await original_write(writer_self, batches, batch_ctx)
+            schema.sync_type_config = {"mask_rebuild_generation": 2}
+            await sync_to_async(schema.save)(update_fields=["sync_type_config"])
+            return outcome
+
+        signal = self._signal(
+            [str(first.id), str(second.id)], is_final=True, schema_id=str(schema.id), mask_rebuild_generation=1
+        )
+        with mock.patch.object(RecordingWriter, "write_batch", bump_generation_during_write):
+            delivery.deliver_batch_to_destinations(signal)
+
+        assert ("finalize", "warehouse a", -1) not in RecordingWriter.calls
+        assert ("abort", "warehouse a", -1) in RecordingWriter.calls
+        assert ("write", "warehouse b", 0) not in RecordingWriter.calls
+
+    def test_stale_column_selection_generation_skips_destination_write_and_publish(self) -> None:
+        source = ExternalDataSource.objects.create(
+            team=self.team, source_id="src-sel", connection_id="conn-sel", source_type="Stripe"
+        )
+        schema = ExternalDataSchema.objects.create(
+            team=self.team,
+            source=source,
+            name="Customer",
+            sync_type=ExternalDataSchema.SyncType.FULL_REFRESH,
+            enabled_columns=["id", "created"],
+            sync_type_config={"column_selection_generation": 2},
+        )
+        dest = self._destination("customer redshift")
+
+        stale_signal = self._signal(
+            [str(dest.id)], is_final=True, schema_id=str(schema.id), column_selection_generation=1
+        )
+        assert delivery.deliver_batch_to_destinations(stale_signal) == 0
+        assert RecordingWriter.calls == []
+
+        unversioned_signal = self._signal(
+            [str(dest.id)], is_final=True, schema_id=str(schema.id), column_selection_generation=None
+        )
+        assert delivery.deliver_batch_to_destinations(unversioned_signal) == 0
+        assert RecordingWriter.calls == []
+
+        current_signal = self._signal(
+            [str(dest.id)], is_final=True, schema_id=str(schema.id), column_selection_generation=2
+        )
+        assert delivery.deliver_batch_to_destinations(current_signal) == 1
+        assert RecordingWriter.calls == [("write", "customer redshift", 0), ("finalize", "customer redshift", -1)]
+
+    def test_column_selection_generation_bumped_mid_write_skips_publish_and_aborts(self) -> None:
+        source = ExternalDataSource.objects.create(
+            team=self.team, source_id="src-sel-mid", connection_id="conn-sel-mid", source_type="Stripe"
+        )
+        schema = ExternalDataSchema.objects.create(
+            team=self.team,
+            source=source,
+            name="Customer",
+            sync_type=ExternalDataSchema.SyncType.FULL_REFRESH,
+            sync_type_config={"column_selection_generation": 1},
+        )
+        first = self._destination("warehouse a")
+        second = self._destination("warehouse b", ExternalDataDestination.Type.SNOWFLAKE)
+
+        original_write = RecordingWriter.write_batch
+
+        async def bump_selection_during_write(writer_self, batches, batch_ctx):
+            outcome = await original_write(writer_self, batches, batch_ctx)
+            schema.sync_type_config = {"column_selection_generation": 2}
+            await sync_to_async(schema.save)(update_fields=["sync_type_config"])
+            return outcome
+
+        signal = self._signal(
+            [str(first.id), str(second.id)], is_final=True, schema_id=str(schema.id), column_selection_generation=1
+        )
+        with mock.patch.object(RecordingWriter, "write_batch", bump_selection_during_write):
+            delivery.deliver_batch_to_destinations(signal)
+
+        assert ("finalize", "warehouse a", -1) not in RecordingWriter.calls
+        assert ("abort", "warehouse a", -1) in RecordingWriter.calls
+        assert ("write", "warehouse b", 0) not in RecordingWriter.calls
+
 
 class TestExternalOnlyRunCompletion(DeliveryTestCase):
     def setUp(self) -> None:
@@ -487,6 +616,19 @@ class TestExternalOnlyRunCompletion(DeliveryTestCase):
         self.schema.refresh_from_db()
         self.job.refresh_from_db()
         assert self.job.status == ExternalDataJob.Status.FAILED
+        assert self.schema.initial_sync_complete is False
+        assert self.schema.last_synced_at is None
+
+    def test_stale_mask_generation_leaves_external_only_schema_unsynced(self) -> None:
+        self.schema.sync_type_config = {"mask_rebuild_generation": 2}
+        self.schema.save(update_fields=["sync_type_config"])
+
+        self._process_final_batch()
+
+        self.schema.refresh_from_db()
+        self.job.refresh_from_db()
+        assert RecordingWriter.calls == []
+        assert self.job.status == ExternalDataJob.Status.RUNNING
         assert self.schema.initial_sync_complete is False
         assert self.schema.last_synced_at is None
 

@@ -119,22 +119,51 @@ class CDPProducer:
     table: CDPTriggerTable
     job_id: str
     logger: FilteringBoundLogger
+    mask_rebuild_generation: int | None
+    column_selection_generation: int | None
     _should_run_cache: bool | None
     _table_name_cache: str | None
     _fs_cache: pa_fs.S3FileSystem | None
 
-    def __init__(self, team_id: int, table: CDPTriggerTable, job_id: str, logger: FilteringBoundLogger) -> None:
+    def __init__(
+        self,
+        team_id: int,
+        table: CDPTriggerTable,
+        job_id: str,
+        logger: FilteringBoundLogger,
+        *,
+        mask_rebuild_generation: int | None = None,
+        column_selection_generation: int | None = None,
+    ) -> None:
         self.team_id = team_id
         self.table = table
         self.job_id = job_id
         self.logger = logger
+        self.mask_rebuild_generation = mask_rebuild_generation
+        self.column_selection_generation = column_selection_generation
         self._should_run_cache = None
         self._table_name_cache = None
         self._fs_cache = None
 
     @classmethod
-    def for_source(cls, *, team_id: int, schema_id: str, job_id: str, logger: FilteringBoundLogger) -> "CDPProducer":
-        return cls(team_id, CDPTriggerTable(kind="source", id=schema_id), job_id, logger)
+    def for_source(
+        cls,
+        *,
+        team_id: int,
+        schema_id: str,
+        job_id: str,
+        logger: FilteringBoundLogger,
+        mask_rebuild_generation: int | None = None,
+        column_selection_generation: int | None = None,
+    ) -> "CDPProducer":
+        return cls(
+            team_id,
+            CDPTriggerTable(kind="source", id=schema_id),
+            job_id,
+            logger,
+            mask_rebuild_generation=mask_rebuild_generation,
+            column_selection_generation=column_selection_generation,
+        )
 
     @classmethod
     def for_view(cls, *, team_id: int, saved_query_id: str, job_id: str, logger: FilteringBoundLogger) -> "CDPProducer":
@@ -349,6 +378,34 @@ class CDPProducer:
         key = emitted_rows_key(self.team_id, self.table.id) if self.table.kind == "view" else None
         return EmittedRowStore(key, self.logger, job_id=self.job_id)
 
+    async def _is_source_schema_stale(self) -> bool:
+        """Whether a newer mask rebuild or column selection has superseded this source sync's staged files."""
+        if self.table.kind != "source":
+            return False
+
+        @database_sync_to_async_pool
+        def _check() -> bool:
+            sync_type_config = (
+                ExternalDataSchema.objects.filter(id=self.table.id, team_id=self.team_id)
+                .values_list("sync_type_config", flat=True)
+                .first()
+            )
+            if not isinstance(sync_type_config, dict):
+                return False
+            current_mask = sync_type_config.get("mask_rebuild_generation")
+            current_mask_gen = (
+                current_mask if isinstance(current_mask, int) and not isinstance(current_mask, bool) else None
+            )
+            if current_mask_gen is not None and self.mask_rebuild_generation != current_mask_gen:
+                return True
+            current_sel = sync_type_config.get("column_selection_generation")
+            current_sel_gen = (
+                current_sel if isinstance(current_sel, int) and not isinstance(current_sel, bool) else None
+            )
+            return current_sel_gen is not None and self.column_selection_generation != current_sel_gen
+
+        return await _check()
+
     async def produce_to_kafka_from_s3(
         self,
         *,
@@ -356,6 +413,17 @@ class CDPProducer:
         on_checkpoint: Callable[[ProduceCheckpoint], None] | None = None,
         throttle: RowThrottle | None = None,
     ) -> None:
+        if await self._is_source_schema_stale():
+            await self.logger.ainfo(
+                "Skipping CDP production because mask or column selection changed since staging",
+                schema_id=self.table.id,
+                job_id=self.job_id,
+                mask_rebuild_generation=self.mask_rebuild_generation,
+                column_selection_generation=self.column_selection_generation,
+            )
+            await self.clear()
+            return
+
         fs = self._get_fs()
 
         await self.logger.adebug(f"Producing CDP data to Kafka from S3 path prefix {self._get_path_prefix()}")
@@ -389,7 +457,11 @@ class CDPProducer:
                     on_checkpoint(ProduceCheckpoint(file_path=file_path, rows_done=row_offset))
                 return time.monotonic()
 
+            aborted_for_stale_schema = False
             for file_path in files_to_produce:
+                if await self._is_source_schema_stale():
+                    aborted_for_stale_schema = True
+                    break
                 await self.logger.adebug(f"Producing file {file_path} to Kafka")
 
                 row_index = 0
@@ -412,6 +484,9 @@ class CDPProducer:
                                 pf = pq.ParquetFile(f)
 
                                 for batch in pf.iter_batches(batch_size=10_000):
+                                    if await self._is_source_schema_stale():
+                                        aborted_for_stale_schema = True
+                                        break
                                     if row_offset + batch.num_rows <= skip:
                                         row_offset += batch.num_rows
                                         continue
@@ -458,6 +533,11 @@ class CDPProducer:
                             )
                             await asyncio.sleep(2**read_attempt)
 
+                    if aborted_for_stale_schema:
+                        if window_futures:
+                            await checkpoint(file_path, row_offset, window_futures)
+                        break
+
                     await checkpoint(file_path, row_offset, window_futures)
                     await self.logger.adebug(f"Deleting file {file_path}")
 
@@ -480,7 +560,20 @@ class CDPProducer:
                         CDP_PRODUCER_ROWS_TOTAL.labels(team_id=str(self.team_id)).inc(row_index)
                     await self.logger.adebug(f"Produced {row_index} rows")
 
-            await self.logger.adebug("Finished producing all CDP data to Kafka")
+            if aborted_for_stale_schema:
+                await self.logger.ainfo(
+                    "Stopping CDP production mid-run because mask or column selection changed since staging",
+                    schema_id=self.table.id,
+                    job_id=self.job_id,
+                    mask_rebuild_generation=self.mask_rebuild_generation,
+                    column_selection_generation=self.column_selection_generation,
+                )
+            else:
+                await self.logger.adebug("Finished producing all CDP data to Kafka")
+
+        if aborted_for_stale_schema:
+            await self.clear()
+            return
 
         if suppressed_rows:
             CDP_PRODUCER_ROWS_SUPPRESSED_TOTAL.labels(team_id=str(self.team_id)).inc(suppressed_rows)

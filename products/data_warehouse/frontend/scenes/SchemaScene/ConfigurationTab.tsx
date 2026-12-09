@@ -946,9 +946,12 @@ function ColumnsAndRowFiltersSection({
         JSON.stringify(schema.masked_columns ?? []),
     ])
 
+    const availableNames = new Set(available.map((column) => column.name))
     const alwaysRetained = new Set<string>([
         ...(schema.primary_key_columns ?? []),
         ...(schema.incremental_field ? [schema.incremental_field] : []),
+        ...(schema.revenue_analytics_protected_columns ?? []).filter((column) => availableNames.has(column)),
+        ...(schema.required_columns ?? []).filter((column) => availableNames.has(column)),
     ])
     const syncedCount = draftColumns ? new Set([...draftColumns, ...alwaysRetained]).size : available.length
     const columnsSummary = !draftColumns
@@ -1875,7 +1878,7 @@ function DescriptionsSectionContent({
     disabledReason,
 }: {
     tableId: string
-    columns: { name: string; data_type?: string; is_nullable?: boolean }[]
+    columns: { name: string; hogql_name?: string | null; data_type?: string; is_nullable?: boolean }[]
     disabledReason?: string
 }): JSX.Element {
     const logic = columnAnnotationsLogic({ tableId })
@@ -1906,16 +1909,17 @@ function DescriptionsSectionContent({
                     <div className="text-muted text-sm mt-2">No columns discovered yet for this schema.</div>
                 ) : (
                     columns.map((column) => {
-                        const annotation = annotationByColumn[column.name]
+                        const annotationName = column.hogql_name ?? column.name
+                        const annotation = annotationByColumn[annotationName]
                         return (
                             <DescriptionRow
-                                key={column.name}
-                                columnName={column.name}
-                                label={column.name}
+                                key={annotationName}
+                                columnName={annotationName}
+                                label={annotationName}
                                 dataType={column.data_type}
                                 description={annotation?.description ?? ''}
                                 source={annotation?.description_source}
-                                saving={savingColumn === column.name}
+                                saving={savingColumn === annotationName}
                                 onSave={saveDescription}
                                 disabledReason={disabledReason}
                             />

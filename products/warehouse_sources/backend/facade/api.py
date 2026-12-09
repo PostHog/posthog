@@ -80,6 +80,7 @@ from products.warehouse_sources.backend.models.util import (
     validate_warehouse_table_url_pattern,
 )
 from products.warehouse_sources.backend.source_status import effective_source_status, latest_source_error
+from products.warehouse_sources.backend.temporal.data_imports.naming_convention import fold_column_name
 from products.warehouse_sources.backend.temporal.data_imports.query_folder_state import query_folder_staged_at
 from products.warehouse_sources.backend.types import ExternalDataSourceType, WarehouseColumnAnnotationDescriptionSource
 from products.warehouse_sources.backend.view_consumers import saved_queries_feeding_consumers
@@ -116,6 +117,8 @@ __all__ = [
     "team_has_had_direct_query_source",
     "discard_backing_table",
     "publish_backing_table",
+    "warehouse_table_lookup_names",
+    "warehouse_table_ids_with_mask_rebuild_state",
     "record_table_row_count",
     "allowed_table_ids",
     "allowed_table_ids_for",
@@ -162,7 +165,15 @@ __all__ = [
     "build_file_upload_s3_key",
     "build_file_upload_s3_path",
     "build_file_upload_url_pattern",
+    "compute_schema_projection_revision",
+    "folded_stat_column_names",
     "hosted_upload_s3_path",
+    "invalidate_team_warehouse_projection_revision",
+    "invalidated_saved_query_cutoffs",
+    "masked_stat_columns_by_table",
+    "schema_projection_revision",
+    "team_warehouse_projection_revision",
+    "visible_stat_columns_by_table",
 ]
 
 # GitHub multi-repo source helpers live in ``github_warehouse_repos`` and pull the source
@@ -218,7 +229,20 @@ def _to_revenue_source(source: _ExternalDataSource) -> contracts.RevenueSource:
             contracts.RevenueSourceSchema(
                 name=schema.name,
                 table=(
-                    contracts.RevenueSourceTable(id=schema.table.id, name=schema.table.name)
+                    contracts.RevenueSourceTable(
+                        id=schema.table.id,
+                        name=schema.table.name,
+                        columns=(
+                            frozenset(schema.table.columns.keys())
+                            if isinstance(schema.table.columns, dict) and schema.table.columns
+                            else None
+                        ),
+                        masked_columns=frozenset(
+                            fold_column_name(column)
+                            for column in (schema.masked_columns or ())
+                            if isinstance(column, str)
+                        ),
+                    )
                     if schema.table is not None and schema.table.team_id == schema.team_id
                     else None
                 ),
@@ -1114,19 +1138,43 @@ def import_started_before(
 
 def list_column_statistics(team_id: int) -> list[contracts.ColumnStatistics]:
     """Every column profile for a team, for describing warehouse tables in a query schema."""
-    qs = _WarehouseColumnStatistics.objects.for_team(team_id).values_list(
-        "table_id", "column_name", "null_fraction", "min_value", "max_value"
-    )
-    return [
-        contracts.ColumnStatistics(
-            table_id=table_id,
-            column_name=column_name,
-            null_fraction=null_fraction,
-            min_value=min_value,
-            max_value=max_value,
+    rows = list(
+        _WarehouseColumnStatistics.objects.for_team(team_id).values_list(
+            "table_id", "column_name", "null_fraction", "min_value", "max_value", "computed_at", "full_scan_at"
         )
-        for table_id, column_name, null_fraction, min_value, max_value in qs
-    ]
+    )
+    if not rows:
+        return []
+
+    visibility = visible_stat_columns_by_table(
+        team_id,
+        [
+            contracts.ColumnStatisticsRow(
+                table_id=table_id,
+                column_name=column_name,
+                computed_at=computed_at,
+                full_scan_at=full_scan_at,
+            )
+            for table_id, column_name, _, _, _, computed_at, full_scan_at in rows
+        ],
+    )
+    result: list[contracts.ColumnStatistics] = []
+    for table_id, column_name, null_fraction, min_value, max_value, _computed_at, _full_scan_at in rows:
+        if (table_id, column_name) in visibility.excluded_pairs:
+            continue
+        if (table_id, column_name) in visibility.masked_pairs:
+            min_value = None
+            max_value = None
+        result.append(
+            contracts.ColumnStatistics(
+                table_id=table_id,
+                column_name=column_name,
+                null_fraction=null_fraction,
+                min_value=min_value,
+                max_value=max_value,
+            )
+        )
+    return result
 
 
 def _history_table_ref(
@@ -1184,3 +1232,383 @@ def copy_access_rules_to_history_table(
         raise contracts.NoHistoryTableError("This table has no history table.")
     copy_access_rules_now(User.objects.get(id=user_id), table, history_table)
     return _history_table_ref(history_table, user_access_control)
+
+
+def warehouse_table_lookup_names(team_id: int, table_id: UUID) -> set[str]:
+    """Raw and HogQL names that downstream views and DAG nodes use to reference a warehouse table."""
+    from posthog.hogql.database.database import get_data_warehouse_table_name
+
+    table = (
+        _DataWarehouseTable.objects.filter(team_id=team_id, id=table_id).select_related("external_data_source").first()
+    )
+    if table is None:
+        return set()
+    return {table.name, get_data_warehouse_table_name(table.external_data_source, table.name)}
+
+
+def invalidated_saved_query_cutoffs(team_id: int) -> dict[UUID, datetime]:
+    """Per-saved-query invalidation cutoffs recorded before dropping history links."""
+    schemas = _ExternalDataSchema.objects.filter(
+        team_id=team_id,
+        sync_type_config__has_key="invalidated_saved_query_cutoffs",
+    ).values_list("sync_type_config", flat=True)
+    cutoffs: dict[UUID, datetime] = {}
+    for config in schemas:
+        if not isinstance(config, dict):
+            continue
+        raw_map = config.get("invalidated_saved_query_cutoffs")
+        if not isinstance(raw_map, dict):
+            continue
+        for raw_id, raw_ts in raw_map.items():
+            if not isinstance(raw_id, str) or not isinstance(raw_ts, str):
+                continue
+            try:
+                sq_id = UUID(raw_id)
+                ts = datetime.fromisoformat(raw_ts)
+            except ValueError:
+                continue
+            existing = cutoffs.get(sq_id)
+            if existing is None or ts > existing:
+                cutoffs[sq_id] = ts
+    return cutoffs
+
+
+def warehouse_table_ids_with_mask_rebuild_state(team_id: int) -> list[contracts.TableMaskRebuildState]:
+    """Tables (including surviving CDC history and retained tables after schema deletion) with pending masks or invalidation timestamps."""
+    from products.warehouse_sources.backend.temporal.data_imports.cdc.history_table import registered_history_table
+
+    schemas = list(
+        _ExternalDataSchema.objects.filter(
+            team_id=team_id,
+            sync_type_config__has_any_keys=[
+                "mask_rebuild_pending",
+                "history_pending_masks_by_table_id",
+                "last_mask_rebuild_at",
+                "materialization_invalidated_at",
+            ],
+        )
+        .select_related("source")
+        .only("id", "team_id", "name", "deleted", "table_id", "sync_type_config", "source")
+    )
+
+    pending_entries: list[tuple[UUID, bool, dict[UUID, bool], datetime | None]] = []
+    deleted_candidate_table_ids: set[UUID] = set()
+    for schema in schemas:
+        config = schema.sync_type_config
+        if not isinstance(config, dict):
+            continue
+        pending = bool(config.get("mask_rebuild_pending"))
+        raw_by_table = config.get("history_pending_masks_by_table_id")
+        pending_history_table_ids: set[UUID] = set()
+        if isinstance(raw_by_table, dict):
+            for raw_id, cols in raw_by_table.items():
+                if not isinstance(raw_id, str) or not (isinstance(cols, list) and cols):
+                    continue
+                try:
+                    pending_history_table_ids.add(UUID(raw_id))
+                except ValueError:
+                    continue
+        rebuilt_at: datetime | None = None
+        for key in ("last_mask_rebuild_at", "materialization_invalidated_at"):
+            raw = config.get(key)
+            if isinstance(raw, str):
+                try:
+                    parsed = datetime.fromisoformat(raw)
+                except ValueError:
+                    continue
+                if rebuilt_at is None or parsed > rebuilt_at:
+                    rebuilt_at = parsed
+        if not (pending or pending_history_table_ids or rebuilt_at is not None):
+            continue
+        history_table = registered_history_table(schema)
+        table_entries: dict[UUID, bool] = {}
+        if schema.table_id is not None:
+            table_entries[schema.table_id] = pending or schema.table_id in pending_history_table_ids
+        raw_history_id = config.get("history_table_id")
+        if isinstance(raw_history_id, str):
+            try:
+                parsed_history_id = UUID(raw_history_id)
+            except ValueError:
+                parsed_history_id = None
+            if parsed_history_id is not None:
+                table_entries[parsed_history_id] = (
+                    table_entries.get(parsed_history_id, False)
+                    or pending
+                    or parsed_history_id in pending_history_table_ids
+                )
+        if history_table is not None:
+            table_entries[history_table.id] = (
+                table_entries.get(history_table.id, False) or pending or history_table.id in pending_history_table_ids
+            )
+        raw_retained = config.get("retained_table_ids")
+        if isinstance(raw_retained, list):
+            for raw_id in raw_retained:
+                if not isinstance(raw_id, str):
+                    continue
+                try:
+                    retained_id = UUID(raw_id)
+                except ValueError:
+                    continue
+                table_entries[retained_id] = (
+                    table_entries.get(retained_id, False) or pending or retained_id in pending_history_table_ids
+                )
+        for pending_table_id in pending_history_table_ids:
+            table_entries[pending_table_id] = True
+        is_deleted = bool(schema.deleted)
+        if is_deleted:
+            deleted_candidate_table_ids.update(table_entries.keys())
+        pending_entries.append((schema.id, is_deleted, table_entries, rebuilt_at))
+
+    live_deleted_table_ids: set[UUID] = (
+        set(
+            _DataWarehouseTable.objects.filter(team_id=team_id, id__in=deleted_candidate_table_ids)
+            .exclude(deleted=True)
+            .values_list("id", flat=True)
+        )
+        if deleted_candidate_table_ids
+        else set()
+    )
+
+    result: list[contracts.TableMaskRebuildState] = []
+    seen_pairs: set[tuple[UUID, UUID]] = set()
+    for schema_id, is_deleted, table_entries, rebuilt_at in pending_entries:
+        for table_id, table_pending in table_entries.items():
+            if is_deleted and table_id not in live_deleted_table_ids:
+                continue
+            pair = (schema_id, table_id)
+            if pair not in seen_pairs:
+                seen_pairs.add(pair)
+                result.append(
+                    contracts.TableMaskRebuildState(
+                        schema_id=schema_id, table_id=table_id, pending=table_pending, rebuilt_at=rebuilt_at
+                    )
+                )
+    return result
+
+
+def compute_schema_projection_revision(
+    *,
+    enabled_columns: Sequence[str] | None,
+    table_column_names: Collection[str],
+    mask_rebuild_generation: int | None,
+    mask_rebuild_pending: bool,
+    column_selection_generation: int | None = None,
+) -> str:
+    """Stable digest of a schema's column projection and mask rebuild state."""
+    import json
+    import hashlib
+
+    exact_table_columns = sorted(name for name in table_column_names if isinstance(name, str))
+    exact_enabled = (
+        sorted(name for name in enabled_columns if isinstance(name, str))
+        if isinstance(enabled_columns, list | tuple)
+        else None
+    )
+    payload = {
+        "enabled_columns": exact_enabled,
+        "table_columns": exact_table_columns,
+        "mask_rebuild_generation": mask_rebuild_generation,
+        "mask_rebuild_pending": mask_rebuild_pending,
+        "column_selection_generation": column_selection_generation,
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()[:16]
+
+
+def schema_projection_revision(team_id: int, schema_id: str | UUID) -> str | None:
+    """Current projection/mask revision digest for a schema, or None if missing or mid mask rebuild."""
+    row = (
+        _ExternalDataSchema.objects.filter(team_id=team_id, id=schema_id)
+        .values_list("table_id", "enabled_columns", "table__columns", "sync_type_config")
+        .first()
+    )
+    if row is None:
+        return None
+    table_id, enabled_columns, table_columns, sync_type_config = row
+    config = sync_type_config if isinstance(sync_type_config, dict) else {}
+    if bool(config.get("mask_rebuild_pending")):
+        return None
+    if table_id is not None:
+        raw_by_table = config.get("history_pending_masks_by_table_id")
+        if isinstance(raw_by_table, dict) and bool(raw_by_table.get(str(table_id))):
+            return None
+    raw_generation = config.get("mask_rebuild_generation")
+    raw_selection_generation = config.get("column_selection_generation")
+    return compute_schema_projection_revision(
+        enabled_columns=enabled_columns if isinstance(enabled_columns, list) else None,
+        table_column_names=list(table_columns.keys()) if isinstance(table_columns, dict) else (),
+        mask_rebuild_generation=(
+            raw_generation if isinstance(raw_generation, int) and not isinstance(raw_generation, bool) else None
+        ),
+        mask_rebuild_pending=False,
+        column_selection_generation=(
+            raw_selection_generation
+            if isinstance(raw_selection_generation, int) and not isinstance(raw_selection_generation, bool)
+            else None
+        ),
+    )
+
+
+def folded_stat_column_names(names: Collection[str]) -> set[str]:
+    """Folded raw and 400-char normalized column names matching WarehouseColumnStatistics storage."""
+    from products.warehouse_sources.backend.models.column_statistics import (
+        folded_stat_column_names as _folded_stat_column_names,
+    )
+
+    return _folded_stat_column_names(names)
+
+
+def masked_stat_columns_by_table(team_id: int, table_ids: Collection[UUID]) -> dict[UUID, set[str]]:
+    """Folded stat column names currently masked (or pending mask) per table ID."""
+    from products.warehouse_sources.backend.models.column_statistics import (
+        masked_stat_columns_by_table as _masked_stat_columns_by_table,
+    )
+
+    return _masked_stat_columns_by_table(team_id, table_ids)
+
+
+def visible_stat_columns_by_table(
+    team_id: int,
+    stat_rows: Sequence[contracts.ColumnStatisticsRow],
+) -> contracts.ColumnStatisticsVisibility:
+    """Classify stored column statistics into hidden and bound-redacted ``(table_id, column_name)`` pairs."""
+    from products.warehouse_sources.backend.models.column_statistics import (
+        visible_stat_columns_by_table as _visible_stat_columns_by_table,
+    )
+
+    return _visible_stat_columns_by_table(team_id, stat_rows)
+
+
+_TEAM_PROJECTION_REVISION_CACHE_TTL_SECONDS = 3600
+_TEAM_PROJECTION_EPOCH_CACHE_TTL_SECONDS = 86400
+
+
+def _team_projection_epoch_cache_key(team_id: int) -> str:
+    return f"warehouse_projection_revision_epoch:{team_id}"
+
+
+def _team_projection_revision_cache_key(team_id: int, epoch: str) -> str:
+    return f"warehouse_projection_revision:{team_id}:{epoch}"
+
+
+def invalidate_team_warehouse_projection_revision(team_id: int) -> None:
+    """Advance the team's warehouse projection epoch so in-flight DB reads cannot pin a stale digest."""
+    import uuid
+
+    from django.core.cache import cache
+
+    cache.set(
+        _team_projection_epoch_cache_key(team_id),
+        uuid.uuid4().hex,
+        _TEAM_PROJECTION_EPOCH_CACHE_TTL_SECONDS,
+    )
+
+
+def team_warehouse_projection_revision(team_id: int) -> str | None:
+    """Digest of a team's active or soft-deleted column selections and masks for query cache partitioning."""
+    import json
+    import uuid
+    import hashlib
+
+    from django.core.cache import cache
+
+    epoch_key = _team_projection_epoch_cache_key(team_id)
+    epoch = cache.get(epoch_key)
+    if not isinstance(epoch, str) or not epoch:
+        candidate = uuid.uuid4().hex
+        cache.add(epoch_key, candidate, _TEAM_PROJECTION_EPOCH_CACHE_TTL_SECONDS)
+        stored = cache.get(epoch_key)
+        epoch = stored if isinstance(stored, str) and stored else None
+
+    cache_key = _team_projection_revision_cache_key(team_id, epoch) if epoch is not None else None
+    if cache_key is not None:
+        cached = cache.get(cache_key)
+        if isinstance(cached, str):
+            return cached or None
+
+    rows = (
+        _ExternalDataSchema.objects.filter(team_id=team_id)
+        .filter(
+            Q(enabled_columns__isnull=False)
+            | Q(masked_columns__isnull=False)
+            | Q(
+                sync_type_config__has_any_keys=[
+                    "mask_rebuild_pending",
+                    "history_pending_masks_by_table_id",
+                    "last_mask_rebuild_at",
+                    "materialization_invalidated_at",
+                ]
+            )
+        )
+        .order_by("id")
+        .values_list("id", "deleted", "enabled_columns", "masked_columns", "table__columns", "sync_type_config")
+    )
+
+    entries: list[dict[str, object]] = []
+    for schema_id, deleted, enabled_columns, masked_columns, table_columns, sync_type_config in rows:
+        config = sync_type_config if isinstance(sync_type_config, dict) else {}
+        has_masks = isinstance(masked_columns, list) and len(masked_columns) > 0
+        has_rebuild_state = any(
+            config.get(key) is not None
+            for key in (
+                "mask_rebuild_pending",
+                "history_pending_masks_by_table_id",
+                "last_mask_rebuild_at",
+                "materialization_invalidated_at",
+            )
+        )
+        if enabled_columns is None and not has_masks and not has_rebuild_state:
+            continue
+        raw_history_by_table = config.get("history_pending_masks_by_table_id")
+        history_pending_by_table = (
+            {
+                key: sorted(name for name in value if isinstance(name, str))
+                for key, value in raw_history_by_table.items()
+                if isinstance(key, str) and isinstance(value, list)
+            }
+            if isinstance(raw_history_by_table, dict)
+            else None
+        )
+        raw_inc = config.get("incremental_field")
+        entries.append(
+            {
+                "id": str(schema_id),
+                "deleted": bool(deleted),
+                "enabled": sorted(name for name in enabled_columns if isinstance(name, str))
+                if isinstance(enabled_columns, list)
+                else None,
+                "enabled_source_space": bool(config.get("enabled_columns_are_source_names")),
+                "primary_keys": sorted(
+                    name for name in (config.get("primary_key_columns") or []) if isinstance(name, str)
+                )
+                if isinstance(enabled_columns, list) and isinstance(config.get("primary_key_columns"), list)
+                else None,
+                "incremental_field": raw_inc
+                if isinstance(enabled_columns, list) and isinstance(raw_inc, str)
+                else None,
+                "masked": sorted(name for name in masked_columns if isinstance(name, str))
+                if isinstance(masked_columns, list)
+                else [],
+                "table_columns": sorted(name for name in table_columns if isinstance(name, str))
+                if isinstance(table_columns, dict)
+                else [],
+                "mask_generation": config.get("mask_rebuild_generation"),
+                "mask_pending": bool(config.get("mask_rebuild_pending")),
+                "pending_masked": sorted(
+                    name for name in (config.get("pending_masked_columns") or []) if isinstance(name, str)
+                )
+                if isinstance(config.get("pending_masked_columns"), list)
+                else None,
+                "history_pending_by_table": history_pending_by_table,
+                "last_mask_rebuild_at": config.get("last_mask_rebuild_at"),
+                "materialization_invalidated_at": config.get("materialization_invalidated_at"),
+            }
+        )
+
+    digest = (
+        hashlib.sha256(json.dumps(entries, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()[:16]
+        if entries
+        else None
+    )
+    if cache_key is not None and cache.get(epoch_key) == epoch:
+        cache.set(cache_key, digest or "", _TEAM_PROJECTION_REVISION_CACHE_TTL_SECONDS)
+    return digest

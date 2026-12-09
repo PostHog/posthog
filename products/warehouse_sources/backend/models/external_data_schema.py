@@ -1568,6 +1568,14 @@ class ExternalDataSchema(  # nosemgrep: semgrep.rules.security.prefer-uuid7-djan
         self.deleted = True
         self.deleted_at = timezone.now()
         self.save()
+        from functools import partial
+
+        from django.db import transaction
+
+        from products.warehouse_sources.backend.facade.api import invalidate_team_warehouse_projection_revision
+
+        invalidate_team_warehouse_projection_revision(self.team_id)
+        transaction.on_commit(partial(invalidate_team_warehouse_projection_revision, self.team_id))
 
     def delete_table(self):
         # s3fs/boto3 at module scope would load at app population — only this method needs them
@@ -1595,6 +1603,14 @@ class ExternalDataSchema(  # nosemgrep: semgrep.rules.security.prefer-uuid7-djan
             self.save()
 
             self.update_sync_type_config_for_reset_pipeline()
+            from functools import partial
+
+            from django.db import transaction
+
+            from products.warehouse_sources.backend.facade.api import invalidate_team_warehouse_projection_revision
+
+            invalidate_team_warehouse_projection_revision(self.team_id)
+            transaction.on_commit(partial(invalidate_team_warehouse_projection_revision, self.team_id))
 
 
 # JS `Date.prototype.toString()` output (e.g. "Sun Mar 15 2026 16:59:47 GMT+0000 (Coordinated

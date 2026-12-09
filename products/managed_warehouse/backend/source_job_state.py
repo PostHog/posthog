@@ -5,7 +5,7 @@ from uuid import UUID
 
 from django.db import transaction
 from django.db.models import Count, Max, Q
-from django.db.models.functions import TruncDate
+from django.db.models.functions import Coalesce, TruncDate
 
 from products.managed_warehouse.backend.facade.contracts import (
     ManagedWarehouseSourceJobDayCount,
@@ -107,3 +107,22 @@ def count_finished_source_jobs_by_day(
         ManagedWarehouseSourceJobDayCount(day=row["day"], completed=row["completed"], failed=row["failed"])
         for row in rows
     ]
+
+
+def source_schema_trino_ready_at(*, team_id: int, schema_id: UUID, after: datetime) -> datetime | None:
+    """When the earliest completed managed-warehouse source sync starting at/after `after` landed in Trino."""
+    row = (
+        ManagedWarehouseSourceJob.objects.for_team(team_id)
+        .filter(
+            environment_id=team_id,
+            schema_id=schema_id,
+            status=ManagedWarehouseSourceJob.Status.COMPLETED,
+            started_at__gte=after,
+        )
+        .exclude(workflow_type=ManagedWarehouseSourceJob.WorkflowType.REGISTER_GIGAHOG)
+        .annotate(completed_at=Coalesce("finished_at", "started_at"))
+        .order_by("completed_at", "started_at")
+        .values_list("completed_at", flat=True)
+        .first()
+    )
+    return row

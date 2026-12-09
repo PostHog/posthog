@@ -45,6 +45,27 @@ _ENRICHED_METADATA_EXPR = parse_expr(
     },
 )
 
+_RESOLVED_ONLY_METADATA_EXPR = parse_expr(
+    """
+    if(
+        resolved_distinct_id != '',
+        toJSONString(map(
+            {distinct_id_key}, resolved_distinct_id,
+            {source_key}, resolved_source
+        )),
+        NULL
+    )
+    """,
+    placeholders={
+        "distinct_id_key": ast.Constant(value=POSTHOG_PERSON_DISTINCT_ID_METADATA_KEY),
+        "source_key": ast.Constant(value=POSTHOG_PERSON_DISTINCT_ID_SOURCE_METADATA_KEY),
+    },
+)
+
+
+def _optional_field(table: RevenueSourceTable, column: str) -> ast.Expr:
+    return ast.Field(chain=[column]) if table.has_column(column) else ast.Constant(value=None)
+
 
 def build(handle: SourceHandle) -> BuiltQuery:
     source = handle.source
@@ -77,19 +98,26 @@ def build(handle: SourceHandle) -> BuiltQuery:
     subscription_table = _get_table(schemas, STRIPE_SUBSCRIPTION_RESOURCE_NAME)
     charge_table = _get_table(schemas, STRIPE_CHARGE_RESOURCE_NAME)
 
+    has_customer_metadata = customer_table.has_column("metadata")
+    has_unmasked_customer_metadata = customer_table.has_unmasked_column("metadata")
+
     query = ast.SelectQuery(
         select=[
             ast.Alias(alias="id", expr=ast.Field(chain=["outer", "id"])),
             ast.Alias(alias="source_label", expr=ast.Constant(value=prefix)),
             ast.Alias(alias="timestamp", expr=ast.Field(chain=["outer", "created_at"])),
-            ast.Alias(alias="name", expr=ast.Field(chain=["name"])),
-            ast.Alias(alias="email", expr=ast.Field(chain=["email"])),
-            ast.Alias(alias="phone", expr=ast.Field(chain=["phone"])),
-            ast.Alias(alias="address", expr=ast.Field(chain=["address"])),
-            ast.Alias(alias="metadata", expr=ast.Field(chain=["metadata"])),
+            ast.Alias(alias="name", expr=_optional_field(customer_table, "name")),
+            ast.Alias(alias="email", expr=_optional_field(customer_table, "email")),
+            ast.Alias(alias="phone", expr=_optional_field(customer_table, "phone")),
+            ast.Alias(alias="address", expr=_optional_field(customer_table, "address")),
+            ast.Alias(alias="metadata", expr=_optional_field(customer_table, "metadata")),
             ast.Alias(
                 alias="country",
-                expr=extract_json_string("address", "country"),
+                expr=(
+                    extract_json_string("address", "country")
+                    if customer_table.has_unmasked_column("address")
+                    else ast.Constant(value=None)
+                ),
             ),
             ast.Alias(alias="cohort", expr=ast.Constant(value=None)),
             ast.Alias(alias="initial_coupon", expr=ast.Constant(value=None)),
@@ -170,15 +198,19 @@ def build(handle: SourceHandle) -> BuiltQuery:
             )
 
     child_tables: list[tuple[str, RevenueSourceTable]] = []
-    if subscription_table is not None:
+    if subscription_table is not None and subscription_table.has_unmasked_column("metadata"):
         child_tables.append(("subscription", subscription_table))
-    if charge_table is not None:
+    if charge_table is not None and charge_table.has_unmasked_column("metadata"):
         child_tables.append(("charge", charge_table))
-    if invoice_table is not None:
+    if invoice_table is not None and invoice_table.has_unmasked_column("metadata"):
         child_tables.append(("invoice", invoice_table))
 
-    if child_tables:
-        query = _build_resolved_distinct_id_query(child_tables=child_tables, query=query)
+    if child_tables and (has_unmasked_customer_metadata or not has_customer_metadata):
+        query = _build_resolved_distinct_id_query(
+            child_tables=child_tables,
+            query=query,
+            metadata_expr=_ENRICHED_METADATA_EXPR if has_unmasked_customer_metadata else _RESOLVED_ONLY_METADATA_EXPR,
+        )
 
     query.order_by = [ast.OrderExpr(expr=ast.Field(chain=["timestamp"]), order="DESC")]
     query.limit_by = ast.LimitByExpr(n=ast.Constant(value=1), exprs=[ast.Field(chain=["id"])])
@@ -195,7 +227,10 @@ def _get_table(schemas: tuple[RevenueSourceSchema, ...], schema_name: str) -> Re
 
 
 def _build_resolved_distinct_id_query(
-    child_tables: list[tuple[str, RevenueSourceTable]], query: SelectQuery
+    child_tables: list[tuple[str, RevenueSourceTable]],
+    query: SelectQuery,
+    *,
+    metadata_expr: ast.Expr = _ENRICHED_METADATA_EXPR,
 ) -> SelectQuery:
     resolved_subquery = _build_resolved_subquery(child_tables)
 
@@ -243,7 +278,7 @@ def _build_resolved_distinct_id_query(
             ast.Alias(alias="email", expr=ast.Field(chain=["email"])),
             ast.Alias(alias="phone", expr=ast.Field(chain=["phone"])),
             ast.Alias(alias="address", expr=ast.Field(chain=["address"])),
-            ast.Alias(alias="metadata", expr=_ENRICHED_METADATA_EXPR),
+            ast.Alias(alias="metadata", expr=metadata_expr),
             ast.Alias(alias="country", expr=ast.Field(chain=["country"])),
             ast.Alias(alias="cohort", expr=ast.Field(chain=["cohort"])),
             ast.Alias(alias="initial_coupon", expr=ast.Field(chain=["initial_coupon"])),

@@ -2,6 +2,8 @@ import sys
 import asyncio
 import decimal
 import functools
+from contextvars import ContextVar
+from enum import Enum
 from typing import TYPE_CHECKING, Any, Literal, Optional, Protocol
 
 from django.db.models import F
@@ -531,7 +533,7 @@ async def _run_cdc_post_load(
     is_cdc_companion: bool,
     is_initial_load: bool,
     logger: FilteringBoundLogger,
-) -> None:
+) -> bool:
     from products.warehouse_sources.backend.temporal.data_imports.incremental_history import registered_history_columns
     from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_sync import (
         register_cdc_companion_table,
@@ -565,14 +567,18 @@ async def _run_cdc_post_load(
                 ),
             )
         logger.debug("Finished registering CDC companion table")
-        return
+        return False
 
     # After the initial snapshot load for a CDC schema, seed the companion _cdc table
     # with the snapshot rows as synthetic INSERT events. Seeding resets the companion, so
     # it must happen only on the initial load: a missing cdc_write_mode alone does not mean
     # "initial" — a redelivered final batch reaches post-load without one, and re-seeding
     # there throws away every SCD2 version the stream has accumulated since.
-    should_seed = is_initial_load and cdc_write_mode is None and schema.cdc_table_mode in ("cdc_only", "both")
+    should_seed = (
+        (is_initial_load or _mask_rebuild_requires_history_reseed(schema.sync_type_config))
+        and cdc_write_mode is None
+        and schema.cdc_table_mode in ("cdc_only", "both")
+    )
     logger.info(
         "cdc_seed_check",
         should_seed=should_seed,
@@ -591,6 +597,8 @@ async def _run_cdc_post_load(
             logger=logger,
         )
         logger.info("Finished seeding CDC companion table from snapshot")
+        return True
+    return False
 
 
 class PostLoadStep(Protocol):
@@ -604,6 +612,241 @@ class PostLoadStep(Protocol):
         is_cdc_companion: bool,
         logger: FilteringBoundLogger,
     ) -> None: ...
+
+
+class _Unset(Enum):
+    TOKEN = "unset"
+
+
+_UNSET = _Unset.TOKEN
+_EXPECTED_MASK_GENERATION: ContextVar[int | None | _Unset] = ContextVar("_expected_mask_generation", default=_UNSET)
+_CDC_HISTORY_RESEEDED: ContextVar[bool] = ContextVar("_cdc_history_reseeded", default=False)
+
+
+def _mask_rebuild_requires_history_reseed(config: Any) -> bool:
+    if not isinstance(config, dict) or config.get("mask_rebuild_pending") is not True:
+        return False
+    pending = config.get("pending_masked_columns")
+    if isinstance(pending, list):
+        return len(pending) > 0
+    return True
+
+
+def _mask_generation_matches(config: dict[str, Any], expected_mask_generation: int | None | _Unset) -> bool:
+    if expected_mask_generation is _UNSET:
+        return True
+    current = config.get("mask_rebuild_generation")
+    current_gen = current if isinstance(current, int) else None
+    return current_gen is None or expected_mask_generation == current_gen
+
+
+def _clear_history_pending_masks_for_table(config: dict[str, Any], table_id: Any) -> bool:
+    if table_id is None:
+        return False
+    raw_by_table = config.get("history_pending_masks_by_table_id")
+    if not isinstance(raw_by_table, dict):
+        return False
+    table_key = str(table_id)
+    if table_key not in raw_by_table:
+        return False
+    updated = dict(raw_by_table)
+    updated.pop(table_key, None)
+    if updated:
+        config["history_pending_masks_by_table_id"] = updated
+    else:
+        config.pop("history_pending_masks_by_table_id", None)
+    return True
+
+
+def _invalidate_masked_materializations_for_schema(
+    schema: ExternalDataSchema,
+    *,
+    expected_mask_generation: int | None | _Unset = _UNSET,
+    history_reseeded: bool = False,
+) -> None:
+    from django.db import transaction
+    from django.utils import timezone
+
+    from products.data_modeling.backend.facade import api as data_modeling_api
+
+    rebuilt_at = timezone.now().isoformat()
+    with transaction.atomic():
+        locked = (
+            ExternalDataSchema.objects.select_for_update(of=("self",))
+            .select_related("table")
+            .get(id=schema.id, team_id=schema.team_id)
+        )
+        config = dict(locked.sync_type_config or {})
+        if config.get("mask_rebuild_pending") is not True:
+            return
+        if not _mask_generation_matches(config, expected_mask_generation):
+            return
+        if (
+            locked.sync_type == ExternalDataSchema.SyncType.CDC
+            and locked.cdc_table_mode in ("cdc_only", "both")
+            and _mask_rebuild_requires_history_reseed(config)
+            and not history_reseeded
+        ):
+            return
+        data_modeling_api.invalidate_materializations_for_warehouse_table(locked.team_id, locked.table_id)
+        if history_reseeded:
+            from products.warehouse_sources.backend.temporal.data_imports.cdc.history_table import (
+                registered_history_table,
+            )
+
+            history_table = registered_history_table(locked)
+            _clear_history_pending_masks_for_table(config, history_table.id if history_table is not None else None)
+        if locked.table is not None and not locked.table.is_history_table:
+            _clear_history_pending_masks_for_table(config, locked.table.id)
+        config.pop("mask_rebuild_pending", None)
+        config.pop("pending_masked_columns", None)
+        config["last_mask_rebuild_at"] = rebuilt_at
+        config["materialization_invalidated_at"] = rebuilt_at
+        locked.sync_type_config = config
+        locked.save(update_fields=["sync_type_config", "updated_at"], skip_activity_log=True)
+
+    schema.sync_type_config = locked.sync_type_config
+    from products.warehouse_sources.backend.facade.api import invalidate_team_warehouse_projection_revision
+
+    invalidate_team_warehouse_projection_revision(locked.team_id)
+
+
+def _delete_queryable_snapshot_folders(
+    schema: ExternalDataSchema, resource_name: str, existing_queryable_folder: str | None
+) -> None:
+    from django.conf import settings
+
+    from products.data_warehouse.backend.facade.api import get_s3_client
+
+    folder_name = NamingConvention.normalize_identifier(resource_name)
+    query_prefix = f"{folder_name}__query"
+    s3 = get_s3_client()
+    s3.invalidate_cache()
+    try:
+        entries = s3.ls(f"{settings.BUCKET_URL}/{schema.folder_path()}", detail=False)
+    except FileNotFoundError:
+        return
+
+    targets = [
+        entry
+        for entry in entries
+        if (leaf := entry.rstrip("/").rsplit("/", 1)[-1]) == folder_name
+        or leaf.startswith(query_prefix)
+        or (existing_queryable_folder is not None and leaf == existing_queryable_folder)
+    ]
+    if targets:
+        s3.rm(targets, recursive=True)
+
+
+def retire_table_for_empty_mask_rebuild(
+    schema: ExternalDataSchema,
+    resource_name: str,
+    *,
+    expected_mask_generation: int | None | _Unset = _UNSET,
+) -> None:
+    """Remove pre-mask S3 snapshots when a mask rebuild extracts zero rows, preserving table identity and ACLs."""
+    if not (isinstance(schema.sync_type_config, dict) and schema.sync_type_config.get("mask_rebuild_pending") is True):
+        return
+
+    from django.db import transaction
+    from django.utils import timezone
+
+    from products.data_modeling.backend.facade import api as data_modeling_api
+    from products.warehouse_sources.backend.models.column_statistics import delete_stale_column_statistics
+    from products.warehouse_sources.backend.temporal.data_imports.query_folder_state import QUERY_FOLDER_STATE_KEY
+
+    rebuilt_at = timezone.now().isoformat()
+    query_folder_key = f"{NamingConvention.normalize_identifier(resource_name)}__query"
+    with transaction.atomic():
+        locked = (
+            ExternalDataSchema.objects.select_for_update(of=("self",))
+            .select_related("table")
+            .get(id=schema.id, team_id=schema.team_id)
+        )
+        config = dict(locked.sync_type_config or {})
+        if config.get("mask_rebuild_pending") is not True:
+            return
+        if not _mask_generation_matches(config, expected_mask_generation):
+            return
+
+        from products.warehouse_sources.backend.temporal.data_imports.cdc.batcher import companion_resource_name
+        from products.warehouse_sources.backend.temporal.data_imports.cdc.history_table import _registered_history
+
+        table = locked.table
+        existing_queryable_folder = table.queryable_folder if table is not None else None
+        _delete_queryable_snapshot_folders(locked, resource_name, existing_queryable_folder)
+
+        tables_to_retire: list[tuple[DataWarehouseTable, str]] = []
+        if table is not None:
+            tables_to_retire.append((table, query_folder_key))
+
+        should_retire_history = (
+            locked.sync_type == ExternalDataSchema.SyncType.CDC
+            and locked.cdc_table_mode in ("cdc_only", "both")
+            and _mask_rebuild_requires_history_reseed(config)
+        )
+        history_entry = _registered_history(locked) if should_retire_history else None
+        if history_entry is not None:
+            history_table, history_naming = history_entry
+            if table is None or history_table.id != table.id:
+                history_resource_name = companion_resource_name(locked.name, history_naming)
+                _delete_queryable_snapshot_folders(locked, history_resource_name, history_table.queryable_folder)
+                tables_to_retire.append(
+                    (history_table, f"{NamingConvention.normalize_identifier(history_resource_name)}__query")
+                )
+
+        states = config.get(QUERY_FOLDER_STATE_KEY)
+        updated_states = dict(states) if isinstance(states, dict) else None
+        for retire_table, retire_folder_key in tables_to_retire:
+            data_modeling_api.invalidate_materializations_for_warehouse_table(locked.team_id, retire_table.id)
+            delete_stale_column_statistics(locked.team_id, retire_table.id, ())
+            retire_table.queryable_folder = None
+            retire_table.row_count = 0
+            retire_table.size_in_s3_mib = None
+            retire_table.save(update_fields=["queryable_folder", "row_count", "size_in_s3_mib", "updated_at"])
+            if updated_states is not None:
+                updated_states.pop(retire_folder_key, None)
+        for retire_table, _retire_folder_key in tables_to_retire:
+            _clear_history_pending_masks_for_table(config, retire_table.id)
+        config.pop("mask_rebuild_pending", None)
+        config.pop("pending_masked_columns", None)
+        config["last_mask_rebuild_at"] = rebuilt_at
+        config["materialization_invalidated_at"] = rebuilt_at
+        if updated_states is not None:
+            updated_states.pop(query_folder_key, None)
+            config[QUERY_FOLDER_STATE_KEY] = updated_states
+        locked.sync_type_config = config
+        locked.save(update_fields=["sync_type_config", "updated_at"], skip_activity_log=True)
+
+    schema.sync_type_config = locked.sync_type_config
+    from products.warehouse_sources.backend.facade.api import invalidate_team_warehouse_projection_revision
+
+    invalidate_team_warehouse_projection_revision(locked.team_id)
+
+
+async def _invalidate_masked_materializations_step(
+    *,
+    job: ExternalDataJob,
+    schema: ExternalDataSchema,
+    source: "ExternalDataSource",
+    delta_table_ref: "Optional[DeltaTableRef]",
+    is_cdc_companion: bool,
+    logger: FilteringBoundLogger,
+) -> None:
+    if is_cdc_companion or not (
+        isinstance(schema.sync_type_config, dict) and schema.sync_type_config.get("mask_rebuild_pending") is True
+    ):
+        return
+
+    expected_mask_generation = _EXPECTED_MASK_GENERATION.get()
+    history_reseeded = _CDC_HISTORY_RESEEDED.get()
+    await database_sync_to_async_pool(
+        functools.partial(
+            _invalidate_masked_materializations_for_schema,
+            expected_mask_generation=expected_mask_generation,
+            history_reseeded=history_reseeded,
+        )
+    )(schema)
 
 
 async def _notify_revenue_analytics_step(
@@ -673,6 +916,7 @@ async def _maybe_flag_repartition_step(
 # signature so other products can eventually register theirs here instead of editing this module
 # (see external_product_hooks.py for the registry pattern).
 POST_LOAD_STEPS: tuple[PostLoadStep, ...] = (
+    _invalidate_masked_materializations_step,
     _notify_revenue_analytics_step,
     _sync_revenue_analytics_views_step,
     _sync_engineering_analytics_views_step,
@@ -717,6 +961,7 @@ async def run_post_load_operations(
     last_incremental_field_value: Any = None,
     resource: "Optional[SourceResponse]" = None,
     cdc_write_mode: Optional[str] = None,
+    mask_rebuild_generation: int | None | _Unset = _UNSET,
 ) -> PostLoadResult:
     """
     Orchestrator that runs all post-load operations, in order:
@@ -738,6 +983,18 @@ async def run_post_load_operations(
         # initial-synced" on every subsequent run.
         logger.debug("No deltalake table; finalizing bookkeeping for a zero-row run")
         await finalize_sync_bookkeeping(job, schema, resource, last_incremental_field_value, logger)
+        if (
+            cdc_write_mode != "scd2_append"
+            and not (resource is not None and resource.webhook_only)
+            and isinstance(schema.sync_type_config, dict)
+            and schema.sync_type_config.get("mask_rebuild_pending") is True
+        ):
+            await database_sync_to_async_pool(
+                functools.partial(
+                    retire_table_for_empty_mask_rebuild,
+                    expected_mask_generation=mask_rebuild_generation,
+                )
+            )(schema, resource_name)
         return PostLoadResult(queryable_folder=None)
 
     # Detect CDC companion writes — scd2_append writes always go to the companion _cdc resource.
@@ -768,8 +1025,9 @@ async def run_post_load_operations(
             job, schema, delta_table_ref, row_count, table_schema_dict, resource, queryable_folder, logger
         )
 
+    history_reseeded = False
     if is_cdc_companion or is_cdc_schema:
-        await _run_cdc_post_load(
+        history_reseeded = await _run_cdc_post_load(
             job=job,
             schema=schema,
             source=source,
@@ -784,6 +1042,12 @@ async def run_post_load_operations(
             logger=logger,
         )
 
-    await _run_post_load_steps(job, schema, source, delta_table_ref, is_cdc_companion, logger)
+    token = _EXPECTED_MASK_GENERATION.set(mask_rebuild_generation)
+    reseed_token = _CDC_HISTORY_RESEEDED.set(history_reseeded)
+    try:
+        await _run_post_load_steps(job, schema, source, delta_table_ref, is_cdc_companion, logger)
+    finally:
+        _EXPECTED_MASK_GENERATION.reset(token)
+        _CDC_HISTORY_RESEEDED.reset(reseed_token)
 
     return PostLoadResult(queryable_folder=queryable_folder, table_size_written=table_size_written)

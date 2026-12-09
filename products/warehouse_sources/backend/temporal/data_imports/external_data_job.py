@@ -1418,7 +1418,11 @@ class ExternalDataJobWorkflow(PostHogWorkflow):
                     workflow="dwh-cdp-producer-job",
                     arg=dataclasses.asdict(
                         CDPProducerWorkflowInputs(
-                            team_id=inputs.team_id, schema_id=str(inputs.external_data_schema_id), job_id=job_id
+                            team_id=inputs.team_id,
+                            schema_id=str(inputs.external_data_schema_id),
+                            job_id=job_id,
+                            mask_rebuild_generation=pipeline_result.get("mask_rebuild_generation"),
+                            column_selection_generation=pipeline_result.get("column_selection_generation"),
                         )
                     ),
                     id=f"dwh-cdp-producer-job-{job_id}",

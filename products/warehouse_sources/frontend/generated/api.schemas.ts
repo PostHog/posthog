@@ -531,6 +531,8 @@ export type ExternalDataSchemaApiRowFiltersItem = {
 
 export type ExternalDataSchemaApiAvailableColumnsItem = {
     name: string
+    /** @nullable */
+    hogql_name?: string | null
     data_type?: string
     is_nullable?: boolean
     /**
@@ -718,6 +720,10 @@ export interface ExternalDataSchemaApi {
     readonly resync_history_limit_days: number | null
     /** Column metadata (name, data type, nullable) for this schema. For SQL sources this is the source-side schema discovered via `refresh_schemas`; for other sources (and once synced) it falls back to the synced table's columns. Empty only before the first successful sync/refresh. */
     readonly available_columns: readonly ExternalDataSchemaApiAvailableColumnsItem[]
+    /** Raw column names that must stay synced and unmasked while Revenue Analytics is enabled on this source. */
+    readonly revenue_analytics_protected_columns: readonly string[]
+    /** Raw column names the worker always retains during sync (saved keys, incremental cursor, partition keys, connector-declared keys, and Revenue Analytics dependencies). */
+    readonly required_columns: readonly string[]
     /** Whether exact source-side column metadata is available for safe source-query projection. */
     readonly source_column_metadata_available: boolean
     /**
@@ -796,6 +802,8 @@ export const PatchedExternalDataSchemaApiAvailableColumnsItemSensitivity = {
 
 export type PatchedExternalDataSchemaApiAvailableColumnsItem = {
     name: string
+    /** @nullable */
+    hogql_name?: string | null
     data_type?: string
     is_nullable?: boolean
     /**
@@ -983,6 +991,10 @@ export interface PatchedExternalDataSchemaApi {
     readonly resync_history_limit_days?: number | null
     /** Column metadata (name, data type, nullable) for this schema. For SQL sources this is the source-side schema discovered via `refresh_schemas`; for other sources (and once synced) it falls back to the synced table's columns. Empty only before the first successful sync/refresh. */
     readonly available_columns?: readonly PatchedExternalDataSchemaApiAvailableColumnsItem[]
+    /** Raw column names that must stay synced and unmasked while Revenue Analytics is enabled on this source. */
+    readonly revenue_analytics_protected_columns?: readonly string[]
+    /** Raw column names the worker always retains during sync (saved keys, incremental cursor, partition keys, connector-declared keys, and Revenue Analytics dependencies). */
+    readonly required_columns?: readonly string[]
     /** Whether exact source-side column metadata is available for safe source-query projection. */
     readonly source_column_metadata_available?: boolean
     /**

@@ -5,7 +5,7 @@ from posthog.test.base import BaseTest, ClickhouseTestMixin
 from parameterized import parameterized
 
 from posthog.hogql import ast
-from posthog.hogql.database.models import DatabaseField
+from posthog.hogql.database.models import DatabaseField, StringDatabaseField
 from posthog.hogql.functions.mapping import find_hogql_function
 from posthog.hogql.query import execute_hogql_query
 from posthog.hogql.visitor import CloningVisitor, TraversingVisitor
@@ -16,7 +16,9 @@ from products.warehouse_sources.backend.models.external_table_definitions import
     external_tables,
     get_hogql_column_name_mapping,
     resolve_external_table_fields,
+    revenue_analytics_required_columns,
 )
+from products.warehouse_sources.backend.types import ExternalDataSourceType
 
 
 def _plain_columns(table: str) -> set[str]:
@@ -100,6 +102,96 @@ class TestResolveExternalTableFields:
 
     def test_unknown_table_has_no_curated_fields(self) -> None:
         assert resolve_external_table_fields("some_postgres_table", []) is None
+
+    @parameterized.expand(
+        [
+            ("stripe_int_column", "stripe_customer", "balance", "balance"),
+            ("stripe_bool_column", "stripe_customer", "livemode", "livemode"),
+            ("stripe_json_column", "stripe_customer", "address", "address"),
+            ("zendesk_renamed_bool_column", "zendesk_groups", "deleted", "is_deleted"),
+            ("paddle_json_column", "paddle_customers", "custom_data", "custom_data"),
+        ]
+    )
+    def test_degrades_masked_plain_field_to_string(
+        self, _name: str, table: str, raw_column: str, field_key: str
+    ) -> None:
+        resolved = resolve_external_table_fields(table, _plain_columns(table), masked_columns=[raw_column])
+        assert resolved is not None
+        assert type(resolved[field_key]) is StringDatabaseField
+        assert resolved[field_key].name == raw_column
+
+    @parameterized.expand(
+        [
+            ("stripe_epoch_expression", "stripe_account", "created", "created_at", "__created"),
+            (
+                "zendesk_string_timestamp_expression",
+                "zendesk_users",
+                "last_login_at",
+                "last_login_at",
+                "__last_login_at",
+            ),
+            ("paddle_string_timestamp_expression", "paddle_discounts", "expires_at", "expires_at", "__expires_at"),
+        ]
+    )
+    def test_drops_expression_field_when_underlying_column_is_masked(
+        self, _name: str, table: str, raw_column: str, expr_key: str, hidden_key: str
+    ) -> None:
+        resolved = resolve_external_table_fields(table, _plain_columns(table), masked_columns=[raw_column])
+        assert resolved is not None
+        assert expr_key not in resolved
+        assert type(resolved[hidden_key]) is StringDatabaseField
+
+    def test_skips_moved_column_override_when_referenced_column_is_masked(self) -> None:
+        columns = _plain_columns("stripe_invoice")
+
+        parent_masked = resolve_external_table_fields("stripe_invoice", columns, masked_columns=["parent"])
+        assert parent_masked is not None
+        assert type(parent_masked["parent"]) is StringDatabaseField
+        assert not isinstance(parent_masked["subscription_id"], ast.ExpressionField)
+        assert parent_masked["subscription_id"].name == "subscription"
+
+        subscription_masked = resolve_external_table_fields("stripe_invoice", columns, masked_columns=["subscription"])
+        assert subscription_masked is not None
+        assert type(subscription_masked["subscription_id"]) is StringDatabaseField
+        assert subscription_masked["subscription_id"].name == "subscription"
+
+    def test_unmasked_timestamp_expression_survives_for_all_null_columns(self) -> None:
+        columns = _plain_columns("stripe_subscription")
+        resolved = resolve_external_table_fields("stripe_subscription", columns)
+        assert resolved is not None
+        assert isinstance(resolved["ended_at"], ast.ExpressionField)
+
+        masked = resolve_external_table_fields("stripe_subscription", columns, masked_columns=["ended_at"])
+        assert masked is not None
+        assert "ended_at" not in masked
+        assert type(masked["__ended_at"]) is StringDatabaseField
+
+
+class TestRevenueAnalyticsRequiredColumns:
+    @parameterized.expand(
+        [
+            ("stripe_charge_enabled", ExternalDataSourceType.STRIPE.value, "Charge", True, True),
+            ("stripe_charge_disabled", ExternalDataSourceType.STRIPE.value, "Charge", False, False),
+            ("stripe_customer_enabled", ExternalDataSourceType.STRIPE.value, "customer", True, True),
+            ("stripe_payout_enabled", ExternalDataSourceType.STRIPE.value, "Payout", True, False),
+            ("paddle_customers_enabled", ExternalDataSourceType.PADDLE.value, "customers", True, False),
+            ("zendesk_tickets_enabled", ExternalDataSourceType.ZENDESK.value, "tickets", True, False),
+        ]
+    )
+    def test_returns_required_columns_only_for_enabled_stripe_revenue_tables(
+        self, _name: str, source_type: str, schema_name: str, enabled: bool, expect_non_empty: bool
+    ) -> None:
+        required = revenue_analytics_required_columns(source_type, schema_name, revenue_analytics_enabled=enabled)
+        assert bool(required) is expect_non_empty
+
+    def test_stripe_customer_pii_and_metadata_are_not_locked(self) -> None:
+        required = set(
+            revenue_analytics_required_columns(
+                ExternalDataSourceType.STRIPE.value, "Customer", revenue_analytics_enabled=True
+            )
+        )
+        assert required == {"id", "created"}
+        assert required.isdisjoint({"name", "email", "phone", "address", "metadata"})
 
 
 class _CallNameCollector(TraversingVisitor):

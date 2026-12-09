@@ -271,6 +271,7 @@ class TestPostLoadTableSize:
 
 
 _STEP_PHASES = [
+    "invalidate_masked_materializations",
     "notify_revenue_analytics",
     "sync_revenue_analytics_views",
     "sync_engineering_analytics_views",

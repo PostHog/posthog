@@ -734,6 +734,51 @@ def test_normalize_table_column_names(source_columns: list[str], expected_column
         assert normalized_table.column(normalized_name).to_pylist() == [f"value of {source_name!r}"]
 
 
+@pytest.mark.parametrize(
+    "source_columns,preferred_storage_names,reserved_storage_names,expected_columns",
+    [
+        # Projected incremental batch omits deselected lowercase `email`; `"Email"` must stay in `_email`.
+        (
+            ["id", "Email"],
+            {"id": "id", "email": "email", "Email": "_email"},
+            {"id", "email", "_email"},
+            {"id": "id", "_email": "Email"},
+        ),
+        # Even without a preferred mapping (legacy snapshot), reserving `email` keeps `"Email"` out of `email`.
+        (
+            ["id", "Email"],
+            {"email": "email"},
+            {"email"},
+            {"id": "id", "_email": "Email"},
+        ),
+        # A newly introduced source column named `_email` must not overwrite `_email` reserved for `"Email"`.
+        (
+            ["id", "_email"],
+            {"id": "id", "Email": "_email"},
+            {"id", "_email"},
+            {"id": "id", "__email": "_email"},
+        ),
+    ],
+)
+def test_normalize_table_column_names_respects_preferred_and_reserved_storage_names(
+    source_columns: list[str],
+    preferred_storage_names: dict[str, str],
+    reserved_storage_names: set[str],
+    expected_columns: dict[str, str],
+) -> None:
+    table = pa.table([pa.array([f"value of {name!r}"]) for name in source_columns], names=source_columns)
+
+    normalized_table = normalize_table_column_names(
+        table,
+        preferred_storage_names=preferred_storage_names,
+        reserved_storage_names=reserved_storage_names,
+    )
+
+    assert sorted(normalized_table.column_names) == sorted(expected_columns)
+    for normalized_name, source_name in expected_columns.items():
+        assert normalized_table.column(normalized_name).to_pylist() == [f"value of {source_name!r}"]
+
+
 def test_table_from_py_list_with_rescaling_decimal_data_loss_error():
     # Very restrictive type, and the large_decimal value is too large for the schema
     schema = pa.schema({"column": pa.decimal128(5, 1)})
@@ -1817,10 +1862,13 @@ def _projection_input_table() -> pa.Table:
         (["NAME"], ["ID"], None, None, ["id", "name", "_ph_debug"]),
         # stale enabled names are ignored, not fatal
         (["name", "dropped_upstream"], None, None, None, ["name", "_ph_debug"]),
-        # a projection that would empty the table falls back to all columns
-        (["dropped_upstream"], None, None, None, ["id", "name", "amount", "updated_at", "_ph_debug"]),
+        # a non-empty selection matching no source column fails closed rather than syncing all columns
+        (["dropped_upstream"], None, None, None, ["_ph_debug"]),
+        (["zzz"], None, None, None, ["_ph_debug"]),
         # [] keeps only the always-retained set
         ([], ["id"], "updated_at", None, ["id", "updated_at", "_ph_debug"]),
+        # [] with no keys/incremental/partition/protected columns fails closed rather than syncing all columns
+        ([], None, None, None, ["_ph_debug"]),
         # partition-key source columns retained
         (["name"], None, None, ["amount"], ["name", "amount", "_ph_debug"]),
     ],
@@ -1834,6 +1882,20 @@ def test_apply_enabled_columns_projection(
 
     assert table.column_names == expected_columns
     assert sorted(dropped) == sorted(set(_projection_input_table().column_names) - set(expected_columns))
+
+
+def test_apply_enabled_columns_projection_retains_protected_columns():
+    table, dropped = apply_enabled_columns_projection(
+        _projection_input_table(),
+        enabled_columns=["name"],
+        primary_keys=["id"],
+        incremental_field=None,
+        partition_keys=None,
+        protected_columns=["amount"],
+    )
+
+    assert table.column_names == ["id", "name", "amount", "_ph_debug"]
+    assert dropped == ["updated_at"]
 
 
 def test_apply_enabled_columns_projection_drops_spoofed_internal_lookalikes():
@@ -1894,6 +1956,60 @@ def test_observed_schema_metadata_columns_excludes_internal_columns():
     ]
 
 
+def test_observed_schema_metadata_columns_records_source_names_and_storage_labels():
+    schema = pa.schema(
+        [
+            pa.field("id", pa.string(), nullable=False),
+            pa.field("email", pa.string()),
+            pa.field("_email", pa.string()),
+        ]
+    )
+
+    observed = observed_schema_metadata_columns(
+        schema,
+        column_source_names={"id": "id", "email": "Email", "_email": "email"},
+    )
+    assert observed == [
+        {"name": "id", "data_type": "string", "is_nullable": False},
+        {"name": "Email", "data_type": "string", "is_nullable": True, "storage_name": "email"},
+        {"name": "email", "data_type": "string", "is_nullable": True, "storage_name": "_email"},
+    ]
+
+    # Upgrading a legacy storage-alias schema_metadata preserves the legacy mapping for saved selections
+    # and drops stale storage-alias entries like `_email`.
+    config: dict[str, Any] = {
+        "column_source_names": {"id": "id", "email": "Email", "_email": "email"},
+        "schema_metadata": {
+            "columns": [
+                {"name": "id", "data_type": "string", "is_nullable": False},
+                {"name": "email", "data_type": "string", "is_nullable": True},
+                {"name": "_email", "data_type": "string", "is_nullable": True},
+            ]
+        },
+    }
+    merge_observed_columns_into_schema_metadata(config, observed, has_saved_enabled_columns=True)
+    assert config["schema_metadata"]["observed_source_names"] is True
+    assert [col["name"] for col in config["schema_metadata"]["columns"]] == ["id", "email", "Email"]
+    assert config["legacy_enabled_columns_mapping"] == {"id": "id", "email": "Email", "_email": "email"}
+
+    # Once the catalog uses exact source names, a refresh that observes only `Email` (with storage
+    # label `email`) must NOT delete the distinct `email` entry from the catalog.
+    partial_observed = observed_schema_metadata_columns(
+        pa.schema([pa.field("id", pa.string(), nullable=False), pa.field("email", pa.string())]),
+        column_source_names={"id": "id", "email": "Email"},
+    )
+    merge_observed_columns_into_schema_metadata(config, partial_observed, has_saved_enabled_columns=True)
+    assert [col["name"] for col in config["schema_metadata"]["columns"]] == ["id", "email", "Email"]
+
+
+def test_normalize_table_column_names_skips_internal_names_for_source_aliases():
+    table = pa.table({"id": ["1"], "DLT_ID": ["secret"], "_DLT_LOAD_ID": ["other"], "_ph_debug": ["{}"]})
+
+    normalized = normalize_table_column_names(table, reserved_storage_names={"dlt_id"})
+
+    assert normalized.column_names == ["id", "__dlt_id", "__dlt_load_id", "_ph_debug"]
+
+
 def test_merge_observed_columns_creates_schema_metadata_from_empty_config():
     config: dict[str, Any] = {}
 
@@ -1936,11 +2052,10 @@ def test_merge_observed_columns_unions_and_refreshes():
     [
         # SQL sources project enabled_columns in their SELECT — no Delta-write drop.
         ("Postgres", False),
-        # Managed-schema sources must never drop columns (canonical HogQL schema needs them all),
-        # even if a stale enabled_columns is still persisted.
-        ("Stripe", False),
-        ("Zendesk", False),
-        # Generic API sources get the generic Delta-write drop.
+        # Managed-schema and generic API sources get the generic Delta-write drop.
+        ("Stripe", True),
+        ("Paddle", True),
+        ("Zendesk", True),
         ("Hubspot", True),
         # Unknown source types fail closed.
         ("NotARealSource", False),

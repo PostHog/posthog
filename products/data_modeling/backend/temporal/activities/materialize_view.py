@@ -83,6 +83,7 @@ from products.data_modeling.backend.facade.api import (
     record_incremental_history,
     rename_described_columns,
     resolve_write_plan,
+    saved_query_blocked_by_mask_rebuild,
     set_incremental_state,
     wrap_with_incremental_guard,
 )
@@ -1246,8 +1247,9 @@ async def _materialize_fully(
     # on the full-refresh path.
     if plan.config is not None and plan.fingerprint is not None and watermark is not None:
         progress.enter("saving the watermark")
-        await database_sync_to_async_pool(set_incremental_state)(
+        await database_sync_to_async_pool(_save_incremental_state_if_unblocked)(
             objects.saved_query,
+            job_id=str(objects.job.id),
             watermark=watermark,
             fingerprint=plan.fingerprint,
             mode="full_refresh",
@@ -1317,6 +1319,9 @@ async def _materialize_incrementally(
             batch_index += 1
 
             progress.enter("upserting into Delta")
+            await database_sync_to_async_pool(_assert_not_blocked_by_mask_rebuild)(
+                objects.saved_query, str(objects.job.id)
+            )
             with _batch_span("materialize_view.upsert_batch", batch):
                 stats = await asyncio.to_thread(
                     upsert_batch,
@@ -1354,8 +1359,9 @@ async def _materialize_incrementally(
 
     if watermark is not None:
         progress.enter("saving the watermark")
-        await database_sync_to_async_pool(set_incremental_state)(
+        await database_sync_to_async_pool(_save_incremental_state_if_unblocked)(
             objects.saved_query,
+            job_id=str(objects.job.id),
             watermark=watermark,
             fingerprint=plan.fingerprint,
             mode="incremental",
@@ -2092,8 +2098,9 @@ async def _materialize_in_windows(
 
             if written.watermark is not None:
                 progress.enter("saving the watermark")
-                await database_sync_to_async_pool(set_incremental_state)(
+                await database_sync_to_async_pool(_save_incremental_state_if_unblocked)(
                     objects.saved_query,
+                    job_id=str(objects.job.id),
                     watermark=written.watermark,
                     fingerprint=plan.fingerprint,
                     mode=mode,
@@ -2190,6 +2197,37 @@ async def clear_cdp_staging_activity(inputs: ClearCDPStagingInputs) -> None:
     await producer.clear()
 
 
+def _assert_not_blocked_by_mask_rebuild(saved_query: DataWarehouseSavedQuery, job_id: str) -> None:
+    if saved_query_blocked_by_mask_rebuild(saved_query.team_id, saved_query.id, job_id):
+        clear_incremental_state(saved_query)
+        raise ApplicationError(
+            "Upstream warehouse table was invalidated by a mask or column selection change",
+            type="StaleMaskRebuildError",
+            non_retryable=True,
+        )
+
+
+def _save_incremental_state_if_unblocked(
+    saved_query: DataWarehouseSavedQuery,
+    *,
+    job_id: str,
+    watermark: IncrementalKeyValue,
+    fingerprint: str | None,
+    mode: str,
+    table_uri: str | None = None,
+    progress_job_id: str | None = None,
+) -> None:
+    _assert_not_blocked_by_mask_rebuild(saved_query, job_id)
+    set_incremental_state(
+        saved_query,
+        watermark=watermark,
+        fingerprint=fingerprint,
+        mode=mode,
+        table_uri=table_uri,
+        progress_job_id=progress_job_id,
+    )
+
+
 def _watermark_table_uri(objects: MatviewInputObjects) -> str:
     """The table location that the saved watermark describes."""
     recorded = get_incremental_state(objects.saved_query).table_uri
@@ -2213,6 +2251,7 @@ async def materialize_view_activity(inputs: MaterializeViewInputs) -> Materializ
     activity_span = trace.get_current_span()
     activity_span.set_attributes({"team_id": inputs.team_id, "saved_query_id": str(objects.saved_query.id)})
     await logger.ainfo(f"Starting materialization for node {objects.node.name}")
+    await database_sync_to_async_pool(_assert_not_blocked_by_mask_rebuild)(objects.saved_query, inputs.job_id)
     progress = _AttemptProgress(job_id=inputs.job_id, attempt=activity.info().attempt)
 
     table_uri = _build_model_table_uri(objects.team.pk, objects.saved_query.id.hex, objects.saved_query.storage_name)

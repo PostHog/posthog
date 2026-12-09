@@ -6,14 +6,18 @@ from django.db import transaction
 import deltalake
 from opentelemetry import trace
 from structlog import get_logger
+from structlog.typing import FilteringBoundLogger
 from temporalio import activity
+from temporalio.exceptions import ApplicationError
 
 from posthog.dataclasses import frozen
 from posthog.sync import database_sync_to_async_pool
 
 from products.data_modeling.backend.facade.api import (
+    clear_incremental_state,
     link_table_if_materializing,
     promote_view_nodes_to_matview,
+    saved_query_blocked_by_mask_rebuild,
     unlink_table,
 )
 from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
@@ -66,12 +70,40 @@ def _get_saved_query_with_table(inputs: PrepareQueryableTableInputs) -> DataWare
     return saved_query
 
 
-def _link_or_discard_table(saved_query: DataWarehouseSavedQuery, saved_query_table: DataWarehouseTable) -> bool:
+def _reject_if_blocked_by_mask_rebuild(saved_query: DataWarehouseSavedQuery, job_id: str | None) -> bool:
+    if not saved_query_blocked_by_mask_rebuild(saved_query.team_id, saved_query.id, job_id):
+        return False
+    clear_incremental_state(saved_query)
+    return True
+
+
+def _link_or_discard_table(
+    saved_query: DataWarehouseSavedQuery, saved_query_table: DataWarehouseTable, *, job_id: str | None = None
+) -> bool:
+    rejected_for_mask_rebuild = False
     with transaction.atomic():
-        if link_table_if_materializing(saved_query.team_id, saved_query.id, saved_query_table.id):
+        if saved_query_blocked_by_mask_rebuild(saved_query.team_id, saved_query.id, job_id):
+            clear_incremental_state(saved_query)
+            unlink_table(saved_query.team_id, saved_query.id, saved_query_table.id)
+            discard_backing_table(saved_query.team_id, saved_query_table.id)
+            rejected_for_mask_rebuild = True
+        elif link_table_if_materializing(saved_query.team_id, saved_query.id, saved_query_table.id):
             return True
-        unlink_table(saved_query.team_id, saved_query.id, saved_query_table.id)
-        discard_backing_table(saved_query.team_id, saved_query_table.id)
+        else:
+            unlink_table(saved_query.team_id, saved_query.id, saved_query_table.id)
+            discard_backing_table(saved_query.team_id, saved_query_table.id)
+    if rejected_for_mask_rebuild:
+        LOGGER.info(
+            "discarded_table_published_during_mask_rebuild",
+            team_id=saved_query.team_id,
+            saved_query_id=str(saved_query.id),
+            table_id=str(saved_query_table.id),
+        )
+        raise ApplicationError(
+            "Upstream warehouse table was invalidated by a mask or column selection change",
+            type="StaleMaskRebuildError",
+            non_retryable=True,
+        )
     LOGGER.info(
         "discarded_table_published_after_revert",
         team_id=saved_query.team_id,
@@ -82,8 +114,10 @@ def _link_or_discard_table(saved_query: DataWarehouseSavedQuery, saved_query_tab
 
 
 @database_sync_to_async_pool
-def _update_saved_query_with_table(saved_query: DataWarehouseSavedQuery, saved_query_table: DataWarehouseTable):
-    if not _link_or_discard_table(saved_query, saved_query_table):
+def _update_saved_query_with_table(
+    saved_query: DataWarehouseSavedQuery, saved_query_table: DataWarehouseTable, job_id: str | None = None
+) -> None:
+    if not _link_or_discard_table(saved_query, saved_query_table, job_id=job_id):
         return
 
     # Every other materialization entry point can leave a stale node type behind, so repair it here.
@@ -160,8 +194,20 @@ async def _publish_table(
     inputs: PrepareQueryableTableInputs,
     saved_query: DataWarehouseSavedQuery,
     staged: StageQueryableFilesResult,
-    logger,
+    logger: FilteringBoundLogger,
 ) -> PrepareQueryableTableResult:
+    if await database_sync_to_async_pool(_reject_if_blocked_by_mask_rebuild)(saved_query, inputs.job_id):
+        await logger.ainfo(
+            "skipped_publish_during_mask_rebuild",
+            team_id=saved_query.team_id,
+            saved_query_id=str(saved_query.id),
+            job_id=inputs.job_id,
+        )
+        raise ApplicationError(
+            "Upstream warehouse table was invalidated by a mask or column selection change",
+            type="StaleMaskRebuildError",
+            non_retryable=True,
+        )
     await logger.ainfo("Preparing table for querying")
     folder_path = staged.staged_folder_path
     create_result = await create_table_from_saved_query(
@@ -181,7 +227,7 @@ async def _publish_table(
         )
 
     with tracer.start_as_current_span("prepare_queryable_table.link_table"):
-        await _update_saved_query_with_table(saved_query, create_result.table)
+        await _update_saved_query_with_table(saved_query, create_result.table, inputs.job_id)
     await logger.ainfo(f"Updated saved query row count: id={saved_query.id} row_count={inputs.row_count}")
 
     return PrepareQueryableTableResult(

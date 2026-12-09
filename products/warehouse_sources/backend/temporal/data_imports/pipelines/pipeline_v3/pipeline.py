@@ -4,7 +4,7 @@ import decimal
 import datetime
 import functools
 import contextlib
-from collections.abc import AsyncGenerator, AsyncIterator, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Collection
 from typing import TYPE_CHECKING, Any, Generic
 
 from django.conf import settings
@@ -30,6 +30,7 @@ from products.warehouse_sources.backend.models.external_data_schema import (
     update_sync_type_config_keys,
 )
 from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
+from products.warehouse_sources.backend.models.external_table_definitions import revenue_analytics_required_columns
 from products.warehouse_sources.backend.temporal.data_imports.cdc.load_resolution import SCD2_APPEND_MODE
 from products.warehouse_sources.backend.temporal.data_imports.import_attempt import (
     current_import_attempt,
@@ -39,6 +40,7 @@ from products.warehouse_sources.backend.temporal.data_imports.metrics import (
     get_import_finished_during_shutdown_metric,
     get_shutdown_handoff_delay_metric,
 )
+from products.warehouse_sources.backend.temporal.data_imports.naming_convention import fold_column_name
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.common.extract import (
     cleanup_memory,
     commit_source_cursor,
@@ -75,6 +77,7 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.common.s
     source_items_are_framework_output,
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.arrow_utils import (
+    INTERNAL_COLUMN_NAMES,
     _append_debug_column_to_pyarrows_table,
     _handle_null_columns_with_definitions,
     drop_internal_columns,
@@ -138,6 +141,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.typ
     ResumableData,
     SourceResponse,
 )
+from products.warehouse_sources.backend.temporal.data_imports.util import NonRetryableException
 
 if TYPE_CHECKING:
     from products.warehouse_sources.backend.temporal.data_imports.workflow_activities.import_data_sync import (
@@ -232,6 +236,7 @@ class PipelineV3(Generic[ResumableData]):
     _kept_rows_synced: int | None = None
     # Set once the run handed its replace scope to the loader.
     _replace_scope_ref: ReplaceScopeRef | None = None
+    _revenue_analytics_protected_columns: tuple[str, ...] = ()
     _clock: Callable[[], float] = staticmethod(time.monotonic)
 
     def __init__(
@@ -318,10 +323,64 @@ class PipelineV3(Generic[ResumableData]):
         is_first_ever_sync = self._schema.table is None and not self._continues_incremental_handoff
 
         # SQL sources project enabled_columns in their SELECT and own schema_metadata via
-        # introspection; managed-schema sources don't allow selection. Everything else gets the
-        # write-side drop plus observed-columns capture so the column picker has a catalog.
+        # introspection. Every other source gets the write-side drop plus observed-columns capture
+        # so the column picker has a catalog.
         self._uses_delta_write_column_selection = source_uses_delta_write_column_selection(models.source.source_type)
+        self._revenue_analytics_protected_columns = revenue_analytics_required_columns(
+            models.source.source_type,
+            models.schema.name,
+            revenue_analytics_enabled=bool(getattr(models.source, "is_revenue_analytics_enabled", False)),
+        )
         self._observed_columns: dict[str, dict[str, Any]] = {}
+        self._column_source_names: dict[str, str] = {}
+        self._run_ambiguous_storage_columns: set[str] = set()
+        self._known_source_columns: set[str] = set()
+        self._preferred_storage_names: dict[str, str] = {}
+        self._reserved_storage_names: set[str] = set()
+        config = models.schema.sync_type_config if isinstance(models.schema.sync_type_config, dict) else {}
+        raw_prior_source_map = config.get("column_source_names")
+        prior_source_map = (
+            {k: v for k, v in raw_prior_source_map.items() if isinstance(k, str) and isinstance(v, str)}
+            if isinstance(raw_prior_source_map, dict)
+            else None
+        )
+        raw_prior_ambiguous = config.get("ambiguous_storage_columns")
+        prior_ambiguous = (
+            {name for name in raw_prior_ambiguous if isinstance(name, str)}
+            if isinstance(raw_prior_ambiguous, list)
+            else set()
+        )
+        from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql.projection import (
+            canonical_source_column_names,
+        )
+
+        for col_name in canonical_source_column_names(models.schema.schema_metadata, prior_source_map, prior_ambiguous):
+            if col_name.strip():
+                self._known_source_columns.add(col_name)
+        if prior_source_map:
+            for source_name in prior_source_map.values():
+                if source_name.strip():
+                    self._known_source_columns.add(source_name)
+        preserves_prior_rows = (
+            self._is_incremental or models.schema.is_append or source_response.replace_scope is not None
+        ) and not self._reset_pipeline
+        if preserves_prior_rows:
+            if prior_source_map:
+                for storage_name, source_name in prior_source_map.items():
+                    self._reserved_storage_names.add(storage_name)
+                    if storage_name not in prior_ambiguous:
+                        self._preferred_storage_names.setdefault(source_name, storage_name)
+            self._reserved_storage_names.update(prior_ambiguous)
+            for col_name in canonical_source_column_names(
+                models.schema.schema_metadata, prior_source_map, prior_ambiguous
+            ):
+                if col_name.strip():
+                    try:
+                        if normalize_column_name(col_name) == col_name:
+                            self._reserved_storage_names.add(col_name)
+                            self._preferred_storage_names.setdefault(col_name, col_name)
+                    except ValueError:
+                        continue
 
         self._source_resume_manager = resumable_source_manager
         self._resumable_source_manager = resolve_resume_manager(resumable_source_manager, self._resource)
@@ -404,6 +463,24 @@ class PipelineV3(Generic[ResumableData]):
         # Resolved in `_get_models`, not here: the pipeline is built inside an async activity,
         # so the query that tells the warehouse from an external destination cannot run here.
         self._external_destination_ids: list[str] = list(models.external_destination_ids)
+        raw_mask_gen = (
+            models.schema.sync_type_config.get("mask_rebuild_generation")
+            if isinstance(models.schema.sync_type_config, dict)
+            else None
+        )
+        self._mask_rebuild_generation: int | None = (
+            raw_mask_gen if isinstance(raw_mask_gen, int) and not isinstance(raw_mask_gen, bool) else None
+        )
+        raw_selection_gen = (
+            models.schema.sync_type_config.get("column_selection_generation")
+            if isinstance(models.schema.sync_type_config, dict)
+            else None
+        )
+        self._column_selection_generation: int | None = (
+            raw_selection_gen
+            if isinstance(raw_selection_gen, int) and not isinstance(raw_selection_gen, bool)
+            else None
+        )
 
         self._producer_kwargs: dict[str, Any] = {
             "sync_type": sync_type,
@@ -415,6 +492,8 @@ class PipelineV3(Generic[ResumableData]):
             "partition_mode": partition_mode,
             "is_first_ever_sync": is_first_ever_sync,
             "continued_job_ids": list(continued_job_ids),
+            "mask_rebuild_generation": self._mask_rebuild_generation,
+            "column_selection_generation": self._column_selection_generation,
         }
         self._pg_producer = self._build_producer(
             self._s3_batch_writer, resource_name=self._resource_name, cdc_write_mode=self._resource.cdc_write_mode
@@ -943,7 +1022,12 @@ class PipelineV3(Generic[ResumableData]):
             # Before the reset below deletes the table: a full-refresh table stores no key, so the API
             # can accept a mask on the key that only this run resolves.
             if self._resource.cdc_write_mode is None:
-                raise_if_masked_key_columns(self._schema, self._resource)
+                raise_if_masked_key_columns(
+                    self._schema,
+                    self._resource,
+                    extra_protected_columns=self._revenue_analytics_protected_columns,
+                )
+            self._raise_if_excluded_revenue_analytics_columns()
 
             await persist_primary_keys(self._schema, self._resource, self._is_incremental, self._logger)
 
@@ -1196,6 +1280,8 @@ class PipelineV3(Generic[ResumableData]):
             result = PipelineResult(
                 should_trigger_cdp_producer=await self._sinks.cdp_producer.should_run(),
                 consumer_manages_job_status=consumer_will_hear_about_this_run,
+                mask_rebuild_generation=self._mask_rebuild_generation,
+                column_selection_generation=self._column_selection_generation,
             )
             if self._resource.on_complete is not None:
                 try:
@@ -1249,18 +1335,105 @@ class PipelineV3(Generic[ResumableData]):
 
             cleanup_memory(pa_memory_pool, py_table if "py_table" in locals() else None)
 
+    def _resolved_enabled_columns(self):
+        from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql.projection import (
+            metadata_uses_storage_aliases,
+            resolve_column_selection_to_source_names,
+        )
+
+        raw_enabled = self._schema.enabled_columns
+        if raw_enabled is None:
+            return None
+        enabled = [col for col in raw_enabled if isinstance(col, str)]
+        config = self._schema.sync_type_config if isinstance(self._schema.sync_type_config, dict) else {}
+        is_source_space = config.get("enabled_columns_are_source_names") is True
+        raw_legacy_map = config.get("legacy_enabled_columns_mapping")
+        raw_legacy_ambig = config.get("legacy_enabled_columns_ambiguous")
+        if not is_source_space and isinstance(raw_legacy_map, dict):
+            selection_mapping: dict[str, str] | None = {
+                k: v for k, v in raw_legacy_map.items() if isinstance(k, str) and isinstance(v, str)
+            }
+            selection_ambiguous: list[str] | None = (
+                [c for c in raw_legacy_ambig if isinstance(c, str)] if isinstance(raw_legacy_ambig, list) else None
+            )
+            uses_aliases = True
+        else:
+            raw_map = config.get("column_source_names")
+            selection_mapping = (
+                {k: v for k, v in raw_map.items() if isinstance(k, str) and isinstance(v, str)}
+                if isinstance(raw_map, dict)
+                else None
+            )
+            raw_ambig = config.get("ambiguous_storage_columns")
+            selection_ambiguous = [c for c in raw_ambig if isinstance(c, str)] if isinstance(raw_ambig, list) else None
+            raw_metadata = self._schema.schema_metadata
+            uses_aliases = (not is_source_space) and metadata_uses_storage_aliases(
+                raw_metadata if isinstance(raw_metadata, dict) else None, selection_mapping
+            )
+        return resolve_column_selection_to_source_names(
+            enabled,
+            column_source_names=selection_mapping,
+            known_source_columns=self._known_source_columns,
+            ambiguous_storage_columns=selection_ambiguous,
+            selection_uses_storage_aliases=uses_aliases,
+        )
+
+    def _raise_if_excluded_revenue_analytics_columns(self, batch_source_columns: Collection[str] | None = None) -> None:
+        """Fail closed when Revenue Analytics requires a column excluded from `enabled_columns`.
+
+        Rather than silently widening the saved allowlist (which would export excluded columns
+        to external destinations), reject the conflicting configuration cleanly.
+        """
+        if not self._revenue_analytics_protected_columns or self._schema.enabled_columns is None:
+            return
+        resolved = self._resolved_enabled_columns()
+        if resolved is None:
+            return
+        known = set(self._known_source_columns)
+        if batch_source_columns is not None:
+            known.update(batch_source_columns)
+        known_folded = {fold_column_name(col) for col in known}
+        applicable = [
+            col
+            for col in self._revenue_analytics_protected_columns
+            if not known_folded or fold_column_name(col) in known_folded
+        ]
+        enabled_folded = {fold_column_name(col) for col in resolved.columns}
+        missing = sorted(col for col in applicable if fold_column_name(col) not in enabled_folded)
+        if missing:
+            raise NonRetryableException(
+                f"Columns required by Revenue Analytics are excluded from enabled_columns: {', '.join(missing)}. "
+                "Re-enable those columns or disable Revenue Analytics on this source."
+            )
+
     async def _process_batch(self, pa_table: pa.Table, batch_index: int, row_count: int) -> None:
         pa_table = _append_debug_column_to_pyarrows_table(drop_internal_columns(pa_table), self._load_id)
         source_column_names = pa_table.column_names
         if not self._resource.preserve_column_names:
-            pa_table = normalize_table_column_names(pa_table)
+            pa_table = normalize_table_column_names(
+                pa_table,
+                preferred_storage_names=self._preferred_storage_names or None,
+                reserved_storage_names=self._reserved_storage_names or None,
+            )
+        batch_column_source_names = {
+            storage_name: source_name
+            for source_name, storage_name in zip(source_column_names, pa_table.column_names)
+            if storage_name not in INTERNAL_COLUMN_NAMES
+        }
+        self._known_source_columns.update(batch_column_source_names.values())
+
+        # Backfill hinted columns before observing and projecting so hints appear in the column
+        # picker and deselected hinted columns are dropped rather than re-added as nulls.
+        pa_table = _handle_null_columns_with_definitions(pa_table, self._resource)
 
         if self._uses_delta_write_column_selection:
+            self._raise_if_excluded_revenue_analytics_columns(batch_column_source_names.values())
             # The loader deletes rows by the replace scope's column, so a column selection must keep it.
             replace_scope = self._resource.replace_scope
+            resolved_selection = self._resolved_enabled_columns()
             pa_table = await observe_and_project_table(
                 pa_table,
-                self._schema.enabled_columns,
+                resolved_selection.columns if resolved_selection is not None else None,
                 [*(self._resource.primary_keys or []), *([replace_scope.column] if replace_scope else [])],
                 self._schema.incremental_field,
                 [
@@ -1273,14 +1446,38 @@ class PipelineV3(Generic[ResumableData]):
                 self._observed_columns,
                 self._logger,
                 "V3 Pipeline: Dropped non-enabled columns before write",
+                column_source_names=batch_column_source_names,
+                known_source_columns=self._known_source_columns,
             )
 
+        # Reserve storage names across all batches of this run (including full refreshes) so distinct
+        # source fields arriving in different batches never merge into the same storage column.
+        for storage_name in pa_table.column_names:
+            if storage_name not in batch_column_source_names:
+                continue
+            source_name = batch_column_source_names[storage_name]
+            self._reserved_storage_names.add(storage_name)
+            self._preferred_storage_names.setdefault(source_name, storage_name)
+            previous_source = self._column_source_names.get(storage_name)
+            if storage_name in self._run_ambiguous_storage_columns or (
+                previous_source is not None and previous_source != source_name
+            ):
+                self._run_ambiguous_storage_columns.add(storage_name)
+                self._column_source_names.pop(storage_name, None)
+            else:
+                self._column_source_names[storage_name] = source_name
+
         pa_table = evolve_pyarrow_schema(pa_table, None)
-        pa_table = _handle_null_columns_with_definitions(pa_table, self._resource)
-        # After the null-column backfill, so a masked column the batch lacked is typed as text too.
         # Capture masks a change before it writes the change buffer, so a buffered batch is masked already.
         if self._resource.cdc_write_mode is None:
-            pa_table = await mask_table_if_configured(pa_table, self._schema, self._resource, source_column_names)
+            pa_table = await mask_table_if_configured(
+                pa_table,
+                self._schema,
+                self._resource,
+                source_column_names,
+                extra_protected_columns=self._revenue_analytics_protected_columns,
+                column_source_names=batch_column_source_names,
+            )
 
         # Converge this batch onto the column types earlier batches in this run already used,
         # and backfill columns they had that this one doesn't. The cursor column is named both
@@ -1343,14 +1540,64 @@ class PipelineV3(Generic[ResumableData]):
         # Column-picker bookkeeping — a failure here must not fail an otherwise successful sync.
         if self._observed_columns:
             observed = list(self._observed_columns.values())
+            has_saved_enabled_columns = self._schema.enabled_columns is not None
             try:
                 await database_sync_to_async_pool(update_sync_type_config_keys)(
                     self._schema.id,
                     self._job.team_id,
-                    mutate=lambda config: merge_observed_columns_into_schema_metadata(config, observed),
+                    mutate=lambda config: merge_observed_columns_into_schema_metadata(
+                        config, observed, has_saved_enabled_columns=has_saved_enabled_columns
+                    ),
                 )
             except Exception:
                 await self._logger.aexception("V3 Pipeline: Failed to persist observed columns into schema_metadata")
+
+        if self._column_source_names or self._run_ambiguous_storage_columns:
+            from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_sync import (
+                _MAX_PENDING_COLUMN_MAPPINGS,
+                PENDING_COLUMN_SOURCE_NAMES_KEY,
+            )
+
+            batch_mapping = dict(self._column_source_names)
+            run_ambiguous = sorted(self._run_ambiguous_storage_columns)
+            is_full_replace = self._reset_pipeline or (
+                not self._is_incremental and not self._schema.is_append and self._resource.replace_scope is None
+            )
+            run_id_key = str(self._job.id)
+
+            def _stage_pending_column_source_names(config: dict[str, Any]) -> None:
+                has_renamed = any(source_name != storage_name for storage_name, source_name in batch_mapping.items())
+                if (
+                    not has_renamed
+                    and not run_ambiguous
+                    and "column_source_names" not in config
+                    and "ambiguous_storage_columns" not in config
+                    and PENDING_COLUMN_SOURCE_NAMES_KEY not in config
+                ):
+                    return
+                # Stage under this run's ID rather than overwriting live `column_source_names` early:
+                # the load step promotes it atomically with `DataWarehouseTable.queryable_folder` so
+                # readers always resolve masks against the mapping for the snapshot they query.
+                existing_pending = config.get(PENDING_COLUMN_SOURCE_NAMES_KEY)
+                pending_by_run = dict(existing_pending) if isinstance(existing_pending, dict) else {}
+                pending_by_run.pop(run_id_key, None)
+                pending_by_run[run_id_key] = {
+                    "mapping": batch_mapping,
+                    "ambiguous": run_ambiguous,
+                    "is_full_replace": is_full_replace,
+                }
+                while len(pending_by_run) > _MAX_PENDING_COLUMN_MAPPINGS:
+                    pending_by_run.pop(next(iter(pending_by_run)))
+                config[PENDING_COLUMN_SOURCE_NAMES_KEY] = pending_by_run
+
+            try:
+                await database_sync_to_async_pool(update_sync_type_config_keys)(
+                    self._schema.id,
+                    self._job.team_id,
+                    mutate=_stage_pending_column_source_names,
+                )
+            except Exception:
+                await self._logger.aexception("V3 Pipeline: Failed to stage pending column_source_names")
 
         total_batches = self._total_batches()
 
@@ -1369,6 +1616,21 @@ class PipelineV3(Generic[ResumableData]):
             # no batches the load consumer is never notified. Without this a v3 schema whose
             # source stays quiet could never satisfy `_fast_return_eligible`.
             await self._stamp_full_run()
+            if (
+                self._resource.cdc_write_mode != "scd2_append"
+                and not self._resource.webhook_only
+                and isinstance(self._schema.sync_type_config, dict)
+                and self._schema.sync_type_config.get("mask_rebuild_pending") is True
+            ):
+                from products.warehouse_sources.backend.temporal.data_imports.pipelines.common.load import (
+                    retire_table_for_empty_mask_rebuild,
+                )
+
+                await database_sync_to_async_pool(retire_table_for_empty_mask_rebuild)(
+                    self._schema,
+                    self._resource_name,
+                    expected_mask_generation=self._mask_rebuild_generation,
+                )
             # No batch reaches the loader, so nothing would promote a staged cursor. With no rows
             # outstanding the cursor is already safe to store.
             await commit_source_cursor(

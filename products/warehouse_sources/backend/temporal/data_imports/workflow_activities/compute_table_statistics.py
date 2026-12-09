@@ -46,15 +46,13 @@ from posthog.temporal.common.heartbeat import LivenessHeartbeater as Heartbeater
 from products.warehouse_sources.backend.models.column_statistics import (
     WarehouseColumnStatistics,
     clear_masked_column_bounds,
+    delete_stale_column_statistics,
+    stat_column_storage_key,
 )
 from products.warehouse_sources.backend.models.external_data_job import ExternalDataJob
 from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
 from products.warehouse_sources.backend.models.table import DataWarehouseTable
 from products.warehouse_sources.backend.models.util import clean_type
-from products.warehouse_sources.backend.temporal.data_imports.naming_convention import (
-    NamingConvention,
-    fold_column_name,
-)
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.common.db_retry import (
     retry_on_operational_error,
 )
@@ -557,6 +555,8 @@ def compute_table_statistics_sync(team_id: int, schema_id: uuid.UUID) -> dict[st
         return {"status": "skipped", "reason": "no_table"}
     event_props["table_id"] = str(table.id)
     columns = table.columns or {}
+    scanned_queryable_folder = table.queryable_folder
+    scanned_column_mapping = _snapshot_column_mapping(schema.sync_type_config, table.id, scanned_queryable_folder)
 
     existing = {
         stat.column_name: stat for stat in WarehouseColumnStatistics.objects.for_team(team_id).filter(table_id=table.id)
@@ -670,7 +670,17 @@ def compute_table_statistics_sync(team_id: int, schema_id: uuid.UUID) -> dict[st
         basis = "full"
 
     try:
-        _write_statistics(team, table, schema.id, row_count, stats_by_column, delta_version, basis)
+        wrote = _write_statistics(
+            team,
+            table,
+            schema.id,
+            row_count,
+            stats_by_column,
+            delta_version,
+            basis,
+            expected_queryable_folder=scanned_queryable_folder,
+            expected_column_mapping=scanned_column_mapping,
+        )
     except (OperationalError, InterfaceError):
         # The Delta-log read above can run long enough for the Postgres connection opened by the
         # earlier metadata queries (team/schema/existing-stats) to go stale — server restart, proxy
@@ -680,7 +690,22 @@ def compute_table_statistics_sync(team_id: int, schema_id: uuid.UUID) -> dict[st
         # Delta-log read just to redo a handful of upserts.
         if not settings.TEST:
             close_old_connections()
-        _write_statistics(team, table, schema.id, row_count, stats_by_column, delta_version, basis)
+        wrote = _write_statistics(
+            team,
+            table,
+            schema.id,
+            row_count,
+            stats_by_column,
+            delta_version,
+            basis,
+            expected_queryable_folder=scanned_queryable_folder,
+            expected_column_mapping=scanned_column_mapping,
+        )
+
+    if not wrote:
+        log.info("warehouse_statistics.skipped", reason="snapshot_changed", target_columns=len(columns))
+        emit_completed("skipped", reason="snapshot_changed", delta_version=delta_version)
+        return {"status": "skipped", "reason": "snapshot_changed"}
 
     log.info(
         "warehouse_statistics.done",
@@ -785,6 +810,41 @@ def _fold_since_stored_version(
         return None
 
 
+_SNAPSHOT_UNSET = object()
+
+
+def _snapshot_column_mapping(
+    raw_config: Any, table_id: uuid.UUID, queryable_folder: str | None = None
+) -> dict[str, str] | None:
+    config = raw_config if isinstance(raw_config, dict) else {}
+    table_key = str(table_id)
+    if queryable_folder:
+        raw_by_folder = config.get("snapshot_column_mappings_by_folder")
+        folder_entry = raw_by_folder.get(f"{table_key}:{queryable_folder}") if isinstance(raw_by_folder, dict) else None
+        if isinstance(folder_entry, dict) and isinstance(folder_entry.get("mapping"), dict):
+            return {k: v for k, v in folder_entry["mapping"].items() if isinstance(k, str) and isinstance(v, str)}
+    raw_folders = config.get("column_source_names_folder_by_table_id")
+    recorded_folder = raw_folders.get(table_key) if isinstance(raw_folders, dict) else None
+    if isinstance(recorded_folder, str) and recorded_folder and queryable_folder != recorded_folder:
+        return None
+    raw_by_table = config.get("column_source_names_by_table_id")
+    raw_table_map = raw_by_table.get(table_key) if isinstance(raw_by_table, dict) else None
+    raw_source_map = raw_table_map if isinstance(raw_table_map, dict) else config.get("column_source_names")
+    return (
+        {k: v for k, v in raw_source_map.items() if isinstance(k, str) and isinstance(v, str)}
+        if isinstance(raw_source_map, dict)
+        else None
+    )
+
+
+@frozen
+class _StatisticsPublishState:
+    queryable_folder: str | None
+    masked_columns: list[str] | None
+    column_mapping: dict[str, str] | None
+    known_source_columns: list[str] | None
+
+
 def _write_statistics(
     team: Team,
     table: DataWarehouseTable,
@@ -793,25 +853,103 @@ def _write_statistics(
     stats_by_column: dict[str, _ColumnStat],
     delta_version: int,
     basis: str,
-) -> None:
-    """Persist every column's stats, with no bounds for a column masked at write time."""
+    *,
+    expected_queryable_folder: Any = _SNAPSHOT_UNSET,
+    expected_column_mapping: Any = _SNAPSHOT_UNSET,
+) -> bool:
+    """Persist every column's stats, with no bounds for a column masked at write time.
 
-    def masked_columns() -> list[str] | None:
-        return (
-            ExternalDataSchema.objects.filter(team_id=team.id, id=schema_id)
-            .values_list("masked_columns", flat=True)
+    Returns False without publishing if the table's snapshot or column mapping changed since the scan.
+    """
+    from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql.projection import (
+        expand_masked_storage_names,
+        is_storage_column_masked,
+    )
+
+    def current_state() -> _StatisticsPublishState:
+        current_folder = (
+            DataWarehouseTable.raw_objects.filter(team_id=team.id, id=table.id)
+            .values_list("queryable_folder", flat=True)
             .first()
         )
+        row = (
+            ExternalDataSchema.objects.filter(team_id=team.id, id=schema_id)
+            .values_list("masked_columns", "sync_type_config")
+            .first()
+        )
+        if row is None:
+            return _StatisticsPublishState(
+                queryable_folder=current_folder,
+                masked_columns=None,
+                column_mapping=None,
+                known_source_columns=None,
+            )
+        raw_masked, raw_config = row
+        config = raw_config if isinstance(raw_config, dict) else {}
+        source_map = _snapshot_column_mapping(config, table.id, current_folder)
+        raw_metadata = config.get("schema_metadata")
+        raw_meta_cols = raw_metadata.get("columns") if isinstance(raw_metadata, dict) else None
+        known_cols = (
+            [col["name"] for col in raw_meta_cols if isinstance(col, dict) and isinstance(col.get("name"), str)]
+            if isinstance(raw_meta_cols, list)
+            else None
+        )
+        return _StatisticsPublishState(
+            queryable_folder=current_folder,
+            masked_columns=raw_masked,
+            column_mapping=source_map,
+            known_source_columns=known_cols,
+        )
 
-    masked = {fold_column_name(column) for column in masked_columns() or []}
+    def snapshot_drifted(state: _StatisticsPublishState) -> bool:
+        if expected_queryable_folder is not _SNAPSHOT_UNSET and state.queryable_folder != expected_queryable_folder:
+            return True
+        if expected_column_mapping is not _SNAPSHOT_UNSET and state.column_mapping != expected_column_mapping:
+            return True
+        return False
+
+    initial_state = current_state()
+    if snapshot_drifted(initial_state):
+        return False
+    # Always resolve masks using the column mapping that belonged to the scanned snapshot.
+    scanned_mapping = (
+        initial_state.column_mapping if expected_column_mapping is _SNAPSHOT_UNSET else expected_column_mapping
+    )
+    resolved_masks = expand_masked_storage_names(
+        initial_state.masked_columns or (), scanned_mapping, initial_state.known_source_columns
+    )
+    columns_by_key: dict[str, list[str]] = {}
+    for column_name in stats_by_column:
+        columns_by_key.setdefault(stat_column_storage_key(column_name), []).append(column_name)
+    colliding_keys = {key for key, cols in columns_by_key.items() if len(cols) > 1}
+    written_columns: list[str] = []
     for column_name, stat in stats_by_column.items():
-        if fold_column_name(column_name) in masked:
+        if stat_column_storage_key(column_name) in colliding_keys:
+            # Two distinct physical columns share one shortened storage key; skip writing an ambiguous row.
+            continue
+        if is_storage_column_masked(column_name, resolved_masks.mapped_exact, resolved_masks.unmapped_folded):
             # A masked column's bounds are plaintext until its rebuild lands, and digests after it.
             stat = dataclasses.replace(stat, min_value=None, max_value=None, has_min_max=False)
         _upsert_statistics(team, table, column_name, row_count, stat, delta_version, basis)
-    # A mask saved during the writes clears the bounds after its commit. This second read covers a mask
-    # saved before that point, so no lock on the schema row is needed.
-    clear_masked_column_bounds(team.id, table.id, masked_columns())
+        written_columns.append(column_name)
+    # A mask or snapshot switch saved during the writes clears stale bounds after its commit.
+    post_state = current_state()
+    if snapshot_drifted(post_state):
+        written_keys = [stat_column_storage_key(col) for col in written_columns]
+        if written_keys:
+            WarehouseColumnStatistics.objects.for_team(team.id).filter(
+                table_id=table.id, column_name__in=written_keys
+            ).update(min_value=None, max_value=None, has_min_max=False)
+        return False
+    clear_masked_column_bounds(
+        team.id,
+        table.id,
+        post_state.masked_columns,
+        column_source_names=scanned_mapping,
+        known_source_columns=post_state.known_source_columns,
+    )
+    delete_stale_column_statistics(team.id, table.id, written_columns)
+    return True
 
 
 def _upsert_statistics(
@@ -850,7 +988,7 @@ def _upsert_statistics(
         defaults["full_scan_at"] = now
     WarehouseColumnStatistics.objects.for_team(team.id).update_or_create(
         table=table,
-        column_name=NamingConvention.normalize_identifier(column_name, max_length=COLUMN_NAME_DB_MAX_LENGTH),
+        column_name=stat_column_storage_key(column_name),
         defaults=defaults,
     )
 

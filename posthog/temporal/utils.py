@@ -36,6 +36,8 @@ class CDPProducerWorkflowInputs:
     job_id: str
     schema_id: str | None = None
     saved_query_id: str | None = None
+    mask_rebuild_generation: int | None = None
+    column_selection_generation: int | None = None
 
     @property
     def properties_to_log(self) -> dict[str, typing.Any]:
@@ -44,4 +46,6 @@ class CDPProducerWorkflowInputs:
             "schema_id": self.schema_id,
             "saved_query_id": self.saved_query_id,
             "job_id": self.job_id,
+            "mask_rebuild_generation": self.mask_rebuild_generation,
+            "column_selection_generation": self.column_selection_generation,
         }

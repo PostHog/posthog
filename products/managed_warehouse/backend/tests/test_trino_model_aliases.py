@@ -198,3 +198,25 @@ def test_targeted_refresh_reads_only_requested_metadata_and_leaves_other_aliases
     assert (
         result == ModelAliasReconciliation(unchanged=1) if exists else result == ModelAliasReconciliation(published=1)
     )
+
+
+def test_drops_alias_and_physical_table_for_invalidated_models() -> None:
+    cursor = MagicMock()
+    cursor.fetchall.side_effect = [
+        [(TABLE, "BASE TABLE"), ("daily_revenue", "VIEW")],
+        [("daily_revenue", published_comment())],
+        [(TABLE, "amount", "bigint")],
+        [],
+        [],
+    ]
+    result = ModelAliasPublisher(cursor, "catalog", 42, lambda: None).reconcile(
+        [alias()],
+        invalidated_ids={MODEL_ID},
+    )
+    statements = [call.args[0] for call in cursor.execute.call_args_list[3:]]
+    assert statements == [
+        f'DROP VIEW IF EXISTS {SCHEMA}."daily_revenue"',
+        f'DROP TABLE IF EXISTS {SCHEMA}."{TABLE}"',
+    ]
+    assert result.published == 0
+    assert result.removed == 2

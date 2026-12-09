@@ -132,4 +132,113 @@ describe('ColumnSelectionPicker', () => {
             expect(screen.queryByText('Mask suggested columns')).not.toBeInTheDocument()
         }
     )
+
+    test('locks Revenue analytics protected columns from deselection, masking, and sensitivity suggestions', () => {
+        let latestSelected: string[] | null = null
+        render(
+            <ColumnSelectionPicker
+                hideActions
+                enableMasking
+                schema={{
+                    id: 'stripe-charge',
+                    primary_key_columns: ['id'],
+                    available_columns: [
+                        { name: 'id', data_type: 'text', sensitivity: null },
+                        { name: 'amount_captured', data_type: 'bigint', sensitivity: null },
+                        { name: 'receipt_email', data_type: 'text', sensitivity: 'email' },
+                    ],
+                    revenue_analytics_protected_columns: ['id', 'amount_captured'],
+                }}
+                onChange={(selected) => {
+                    latestSelected = selected
+                }}
+            />
+        )
+
+        const protectedRow = rowFor('amount_captured')
+        expect(within(protectedRow).getByText('Revenue analytics')).toBeInTheDocument()
+        expect(within(protectedRow).getByRole('checkbox')).toBeDisabled()
+        expect(within(protectedRow).getByText('Mask').closest('button')).toHaveAttribute('aria-disabled', 'true')
+
+        fireEvent.click(within(rowFor('receipt_email')).getByRole('checkbox'))
+        expect(latestSelected).toEqual(['id', 'amount_captured'])
+    })
+
+    test('displays storage names as labels while submitting exact source identifiers', () => {
+        let latestSelected: string[] | null = null
+        render(
+            <ColumnSelectionPicker
+                hideActions
+                schema={{
+                    id: 'contacts',
+                    primary_key_columns: ['id'],
+                    available_columns: [
+                        { name: 'id', data_type: 'string', sensitivity: null },
+                        { name: 'Email', hogql_name: 'email', data_type: 'string', sensitivity: 'email' },
+                        { name: 'email', hogql_name: '_email', data_type: 'string', sensitivity: 'email' },
+                    ],
+                }}
+                onChange={(selected) => {
+                    latestSelected = selected
+                }}
+            />
+        )
+
+        expect(within(rowFor('Email')).getByText('(email)')).toBeInTheDocument()
+        expect(within(rowFor('email')).getByText('(_email)')).toBeInTheDocument()
+
+        // Deselecting source `email` (stored as `_email`) submits exact source identifier `Email`, not `email`.
+        fireEvent.click(within(rowFor('email')).getByRole('checkbox'))
+        expect(latestSelected).toEqual(['id', 'Email'])
+    })
+
+    test('disables saving when all columns are unchecked on a keyless schema', () => {
+        const onSave = jest.fn()
+        render(
+            <ColumnSelectionPicker
+                schema={{
+                    id: 'keyless',
+                    available_columns: [{ name: 'email', data_type: 'string', sensitivity: 'email' }],
+                }}
+                onSave={onSave}
+            />
+        )
+
+        expect(screen.getByText('Save').closest('button')).not.toHaveAttribute('aria-disabled', 'true')
+
+        fireEvent.click(within(rowFor('email')).getByRole('checkbox'))
+        expect(screen.getByText('Save').closest('button')).toHaveAttribute('aria-disabled', 'true')
+    })
+
+    test('locks connector-declared required columns even without saved primary keys', () => {
+        let latestSelected: string[] | null = null
+        render(
+            <ColumnSelectionPicker
+                hideActions
+                enableMasking
+                schema={{
+                    id: 'paddle-credit-balances',
+                    primary_key_columns: null,
+                    available_columns: [
+                        { name: 'customer_id', data_type: 'string', sensitivity: null },
+                        { name: 'currency_code', data_type: 'string', sensitivity: null },
+                        { name: 'balance', data_type: 'string', sensitivity: null },
+                    ],
+                    required_columns: ['customer_id', 'currency_code'],
+                }}
+                onChange={(selected) => {
+                    latestSelected = selected
+                }}
+            />
+        )
+
+        const customerIdRow = rowFor('customer_id')
+        expect(within(customerIdRow).getByText('required')).toBeInTheDocument()
+        expect(within(customerIdRow).getByRole('checkbox')).toBeDisabled()
+        expect(within(customerIdRow).getByRole('checkbox')).toBeChecked()
+        expect(within(customerIdRow).getByText('Mask').closest('button')).toHaveAttribute('aria-disabled', 'true')
+
+        fireEvent.click(within(rowFor('balance')).getByRole('checkbox'))
+        expect(latestSelected).toEqual(['customer_id', 'currency_code'])
+    })
 })

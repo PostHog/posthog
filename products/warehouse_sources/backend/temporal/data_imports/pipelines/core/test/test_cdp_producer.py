@@ -881,6 +881,7 @@ async def test_produce_to_kafka_from_s3_resumes(resume_file: str, seconds_per_ro
     on_checkpoint = mock.Mock()
     with (
         patch.object(producer, "_get_fs", return_value=fs),
+        patch.object(producer, "_is_source_schema_stale", new=mock.AsyncMock(return_value=False)),
         patch(
             "products.warehouse_sources.backend.temporal.data_imports.pipelines.core.cdp_producer.aget_s3_client"
         ) as get_s3_client,
@@ -959,6 +960,7 @@ async def test_produce_to_kafka_from_s3_resumes_a_read_that_breaks_mid_file(
     on_checkpoint = mock.Mock()
     with (
         patch.object(producer, "_get_fs", return_value=fs),
+        patch.object(producer, "_is_source_schema_stale", new=mock.AsyncMock(return_value=False)),
         patch(
             "products.warehouse_sources.backend.temporal.data_imports.pipelines.core.cdp_producer.aget_s3_client"
         ) as get_s3_client,
@@ -1616,6 +1618,7 @@ def test_staging_paths_never_collide_between_a_schema_and_a_view_of_the_same_id(
 def _producer_with_known_table_name(producer: CDPProducer) -> CDPProducer:
     """Prime the table-name cache so a produce cycle needs no database."""
     producer._table_name_cache = "my_view"
+    producer._is_source_schema_stale = mock.AsyncMock(return_value=False)  # type: ignore[method-assign]
     return producer
 
 
@@ -1854,3 +1857,162 @@ def test_the_emitted_rows_key_and_its_scratch_key_share_a_cluster_slot():
     key = emitted_rows_key(1, "01a0d0f3-b1c8-0000-1589-739b4a75582c")
 
     assert key_slot(key.encode()) == key_slot(f"{key}:writing".encode())
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_produce_to_kafka_from_s3_skips_and_clears_when_mask_generation_is_stale(team):
+    source = await sync_to_async(ExternalDataSource.objects.create)(
+        team=team, source_type=ExternalDataSourceType.STRIPE
+    )
+    table = await sync_to_async(DataWarehouseTable.objects.create)(
+        team=team, name="stripe_customer", external_data_source=source
+    )
+    schema = await sync_to_async(ExternalDataSchema.objects.create)(
+        team=team,
+        name="Customer",
+        source=source,
+        table=table,
+        sync_type_config={"mask_rebuild_generation": 2},
+    )
+
+    buffer = BytesIO()
+    pq.write_table(pa.table({"id": ["cus_1"], "email": ["alice@example.com"]}), buffer)
+
+    for stale_gen in (None, 1):
+        producer = CDPProducer.for_source(
+            team_id=team.id,
+            schema_id=str(schema.id),
+            job_id="job-stale",
+            logger=mock.AsyncMock(),
+            mask_rebuild_generation=stale_gen,
+        )
+        kafka = MagicMock(produce=_successful_produce_mock(), flush=mock.AsyncMock())
+        with (
+            patch.object(producer, "clear", new=mock.AsyncMock()) as mock_clear,
+            _patch_async_producer_scope(kafka),
+        ):
+            await producer.produce_to_kafka_from_s3()
+        assert kafka.produce.call_count == 0
+        mock_clear.assert_awaited_once()
+
+    fresh_producer = CDPProducer.for_source(
+        team_id=team.id,
+        schema_id=str(schema.id),
+        job_id="job-fresh",
+        logger=mock.AsyncMock(),
+        mask_rebuild_generation=2,
+    )
+    buffer.seek(0)
+    fs = MagicMock()
+    fs.open_input_file.return_value = buffer
+    s3_client = MagicMock()
+    s3_client._ls = mock.AsyncMock(return_value=[{"Key": "path/chunk_0.parquet", "type": "file"}])
+    kafka = MagicMock(produce=_successful_produce_mock(), flush=mock.AsyncMock())
+    with (
+        patch.object(fresh_producer, "_get_fs", return_value=fs),
+        patch(
+            "products.warehouse_sources.backend.temporal.data_imports.pipelines.core.cdp_producer.aget_s3_client"
+        ) as get_s3_client,
+        _patch_async_producer_scope(kafka),
+    ):
+        get_s3_client.return_value.__aenter__ = mock.AsyncMock(return_value=s3_client)
+        await fresh_producer.produce_to_kafka_from_s3()
+    assert kafka.produce.call_count == 1
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_produce_to_kafka_from_s3_stops_mid_run_when_mask_saved_between_files(team):
+    source = await sync_to_async(ExternalDataSource.objects.create)(
+        team=team, source_type=ExternalDataSourceType.STRIPE
+    )
+    table = await sync_to_async(DataWarehouseTable.objects.create)(
+        team=team, name="stripe_customer", external_data_source=source
+    )
+    schema = await sync_to_async(ExternalDataSchema.objects.create)(
+        team=team,
+        name="Customer",
+        source=source,
+        table=table,
+        sync_type_config={"mask_rebuild_generation": 1},
+    )
+
+    buffers = []
+    for row_id in ("cus_1", "cus_2"):
+        buf = BytesIO()
+        pq.write_table(pa.table({"id": [row_id], "email": [f"{row_id}@example.com"]}), buf)
+        buf.seek(0)
+        buffers.append(buf)
+
+    producer = CDPProducer.for_source(
+        team_id=team.id,
+        schema_id=str(schema.id),
+        job_id="job-mid",
+        logger=mock.AsyncMock(),
+        mask_rebuild_generation=1,
+    )
+    fs = MagicMock()
+    fs.open_input_file.side_effect = buffers
+
+    def bump_mask_on_delete(_path: str) -> None:
+        schema.sync_type_config = {"mask_rebuild_generation": 2}
+        schema.save(update_fields=["sync_type_config"])
+
+    fs.delete_file.side_effect = bump_mask_on_delete
+    s3_client = MagicMock()
+    s3_client._ls = mock.AsyncMock(
+        return_value=[
+            {"Key": "path/chunk_0.parquet", "type": "file"},
+            {"Key": "path/chunk_1.parquet", "type": "file"},
+        ]
+    )
+    kafka = MagicMock(produce=_successful_produce_mock(), flush=mock.AsyncMock())
+    with (
+        patch.object(producer, "_get_fs", return_value=fs),
+        patch.object(producer, "clear", new=mock.AsyncMock()) as mock_clear,
+        patch(
+            "products.warehouse_sources.backend.temporal.data_imports.pipelines.core.cdp_producer.aget_s3_client"
+        ) as get_s3_client,
+        _patch_async_producer_scope(kafka),
+    ):
+        get_s3_client.return_value.__aenter__ = mock.AsyncMock(return_value=s3_client)
+        await producer.produce_to_kafka_from_s3()
+
+    assert [call.kwargs["data"]["properties"]["id"] for call in kafka.produce.call_args_list] == ["cus_1"]
+    mock_clear.assert_awaited_once()
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_produce_to_kafka_from_s3_skips_when_column_selection_generation_is_stale(team):
+    source = await sync_to_async(ExternalDataSource.objects.create)(
+        team=team, source_type=ExternalDataSourceType.STRIPE
+    )
+    table = await sync_to_async(DataWarehouseTable.objects.create)(
+        team=team, name="stripe_customer", external_data_source=source
+    )
+    schema = await sync_to_async(ExternalDataSchema.objects.create)(
+        team=team,
+        name="Customer",
+        source=source,
+        table=table,
+        enabled_columns=["id", "created"],
+        sync_type_config={"column_selection_generation": 2},
+    )
+
+    producer = CDPProducer.for_source(
+        team_id=team.id,
+        schema_id=str(schema.id),
+        job_id="job-stale-sel",
+        logger=mock.AsyncMock(),
+        column_selection_generation=1,
+    )
+    kafka = MagicMock(produce=_successful_produce_mock(), flush=mock.AsyncMock())
+    with (
+        patch.object(producer, "clear", new=mock.AsyncMock()) as mock_clear,
+        _patch_async_producer_scope(kafka),
+    ):
+        await producer.produce_to_kafka_from_s3()
+    assert kafka.produce.call_count == 0
+    mock_clear.assert_awaited_once()

@@ -304,10 +304,8 @@ class _BaseSource(ABC, Generic[ConfigType]):
     detects_primary_keys: bool = False
 
     # `True` for sources whose HogQL tables use a PostHog-managed canonical schema
-    # (`external_table_definitions`) — Stripe, Paddle, Zendesk. Their query exposes a fixed
-    # field set (and powers revenue analytics), so the physical column set must stay complete.
-    # Column selection is disabled for these: dropping a canonically-referenced column makes the
-    # generated s3() structure miss it and the query fails to resolve the field.
+    # (`external_table_definitions`) — Stripe, Paddle, Zendesk. `resolve_external_table_fields`
+    # adapts those curated definitions to dropped and masked columns at query time.
     has_managed_hogql_schema: bool = False
 
     # Opt-in: set `True` only on sources whose `get_schemas` iterates a static endpoint
@@ -375,6 +373,14 @@ class _BaseSource(ABC, Generic[ConfigType]):
     # Makes the wizard send users to the app's new-source form even when every field could be typed in
     # a terminal. Sources whose fields need OAuth, a file upload or an account picker go there anyway.
     setup_requires_ui: bool = False
+
+    def declared_required_columns(self, schema_name: str) -> tuple[str, ...]:
+        """Column names this connector always retains during sync (primary keys, partition keys, etc.).
+
+        Override on connectors that declare fixed keys in `source_for_pipeline` so the schema API
+        and column picker lock the same columns the worker keeps.
+        """
+        return ()
 
     def history_lookback_for_schema(
         self, schema_name: str, config: ConfigType | None = None

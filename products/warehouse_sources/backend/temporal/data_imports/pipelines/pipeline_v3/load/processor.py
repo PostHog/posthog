@@ -249,6 +249,9 @@ def _load_batches(
     if _belongs_to_replaced_attempt(batch, append_runs):
         return
 
+    if _has_stale_mask_generation(batch):
+        return
+
     already_processed = _is_already_processed(batch)
 
     # The warehouse having this batch says nothing about the other destinations, so
@@ -387,13 +390,38 @@ def _process_external_destinations_only(batch: BatchContext) -> None:
 
     from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.destinations_load.delivery import (  # noqa: PLC0415
         deliver_batch_to_destinations,
+        is_export_signal_stale,
     )
 
     export_signal = batch.signal
+    if is_export_signal_stale(export_signal):
+        logger.info(
+            "external_destination_batch_stale_generation_skipped",
+            team_id=export_signal.team_id,
+            external_data_schema_id=export_signal.schema_id,
+            run_uuid=export_signal.run_uuid,
+            batch_index=export_signal.batch_index,
+            signal_mask_generation=export_signal.mask_rebuild_generation,
+            signal_selection_generation=export_signal.column_selection_generation,
+        )
+        return
+
     report_phase("deliver")
     deliver_batch_to_destinations(export_signal)
 
     if not export_signal.is_final_batch:
+        return
+
+    if is_export_signal_stale(export_signal):
+        logger.info(
+            "external_destination_finalize_stale_generation_skipped",
+            team_id=export_signal.team_id,
+            external_data_schema_id=export_signal.schema_id,
+            run_uuid=export_signal.run_uuid,
+            batch_index=export_signal.batch_index,
+            signal_mask_generation=export_signal.mask_rebuild_generation,
+            signal_selection_generation=export_signal.column_selection_generation,
+        )
         return
 
     # Minutes may have passed, so re-check ownership before completion promotes the cursor.
@@ -436,6 +464,38 @@ def _belongs_to_replaced_attempt(batch: BatchContext, append_runs: UnfinishedApp
         external_data_schema_id=export_signal.schema_id,
         run_uuid=export_signal.run_uuid,
         batch_index=export_signal.batch_index,
+    )
+    return True
+
+
+def _has_stale_mask_generation(batch: BatchContext) -> bool:
+    """Whether any batch in the set belongs to a superseded mask or column-selection generation.
+
+    A coalesced set raises `CoalescingDeclined` instead, so its members load one at a time.
+    """
+    from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema  # noqa: PLC0415
+    from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.destinations_load.delivery import (  # noqa: PLC0415
+        is_export_signal_stale_for_config,
+    )
+
+    export_signal = batch.signal
+    sync_type_config = (
+        ExternalDataSchema.objects.filter(id=export_signal.schema_id, team_id=export_signal.team_id)
+        .values_list("sync_type_config", flat=True)
+        .first()
+    )
+    if not any(is_export_signal_stale_for_config(sync_type_config, signal) for signal in batch.batches.constituents):
+        return False
+    if batch.batches.coalesced:
+        raise CoalescingDeclined("a batch belongs to a superseded mask or column-selection generation")
+    logger.info(
+        "batch_of_stale_generation_skipped",
+        team_id=export_signal.team_id,
+        external_data_schema_id=export_signal.schema_id,
+        run_uuid=export_signal.run_uuid,
+        batch_index=export_signal.batch_index,
+        signal_mask_generation=export_signal.mask_rebuild_generation,
+        signal_selection_generation=export_signal.column_selection_generation,
     )
     return True
 

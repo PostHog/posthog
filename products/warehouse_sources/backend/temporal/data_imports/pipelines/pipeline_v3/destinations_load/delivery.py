@@ -187,6 +187,48 @@ def _fail_for_unresolved_destinations(
     raise DestinationDeliveryError(names, LookupError("destination deleted after the run started"))
 
 
+def is_mask_generation_stale_for_config(sync_type_config: object, signal_mask_generation: int | None) -> bool:
+    """Whether `signal_mask_generation` predates the schema's current `mask_rebuild_generation`."""
+    if not isinstance(sync_type_config, dict):
+        return False
+    current = sync_type_config.get("mask_rebuild_generation")
+    current_gen = current if isinstance(current, int) and not isinstance(current, bool) else None
+    return current_gen is not None and signal_mask_generation != current_gen
+
+
+def is_column_selection_generation_stale_for_config(
+    sync_type_config: object, signal_selection_generation: int | None
+) -> bool:
+    """Whether `signal_selection_generation` predates the schema's current `column_selection_generation`."""
+    if not isinstance(sync_type_config, dict):
+        return False
+    current = sync_type_config.get("column_selection_generation")
+    current_gen = current if isinstance(current, int) and not isinstance(current, bool) else None
+    return current_gen is not None and signal_selection_generation != current_gen
+
+
+def is_export_signal_stale_for_config(sync_type_config: object, export_signal: ExportSignalMessage) -> bool:
+    """Whether a newer mask or column-selection generation has superseded `export_signal`."""
+    return is_mask_generation_stale_for_config(
+        sync_type_config, export_signal.mask_rebuild_generation
+    ) or is_column_selection_generation_stale_for_config(sync_type_config, export_signal.column_selection_generation)
+
+
+def is_export_signal_stale(export_signal: ExportSignalMessage) -> bool:
+    """Whether a newer mask rebuild or column selection generation has superseded this batch's signal.
+
+    Reads the live `sync_type_config` from Postgres so a mask or column deselection saved after
+    extraction staged the batch (or mid-write before destination publication) stops stale rows
+    from being written or published.
+    """
+    sync_type_config = (
+        ExternalDataSchema.objects.filter(id=export_signal.schema_id, team_id=export_signal.team_id)
+        .values_list("sync_type_config", flat=True)
+        .first()
+    )
+    return is_export_signal_stale_for_config(sync_type_config, export_signal)
+
+
 def deliver_batch_to_destinations(
     export_signal: ExportSignalMessage,
     destinations: Iterable[ExternalDataDestination] | None = None,
@@ -211,9 +253,35 @@ def deliver_batch_to_destinations(
     if not pending:
         return 0
 
+    if is_export_signal_stale(export_signal):
+        logger.info(
+            "destination_batch_stale_generation_skipped",
+            team_id=export_signal.team_id,
+            external_data_schema_id=export_signal.schema_id,
+            run_uuid=export_signal.run_uuid,
+            batch_index=export_signal.batch_index,
+            signal_mask_generation=export_signal.mask_rebuild_generation,
+            signal_selection_generation=export_signal.column_selection_generation,
+        )
+        return 0
+
     run_started_at = _run_started_at(export_signal)
     written = 0
     for destination in pending:
+        if is_export_signal_stale(export_signal):
+            logger.info(
+                "destination_batch_stale_generation_skipped",
+                team_id=export_signal.team_id,
+                external_data_schema_id=export_signal.schema_id,
+                destination_name=destination.name,
+                destination_type=destination.type,
+                run_uuid=export_signal.run_uuid,
+                batch_index=export_signal.batch_index,
+                signal_mask_generation=export_signal.mask_rebuild_generation,
+                signal_selection_generation=export_signal.column_selection_generation,
+            )
+            return written
+
         destination_id = str(destination.id)
 
         already_written = is_batch_already_processed(
@@ -282,6 +350,27 @@ def deliver_batch_to_destinations(
                 written += 1
                 _record_delivery(export_signal, destination, outcome)
             if export_signal.is_final_batch:
+                if is_export_signal_stale(export_signal):
+                    logger.info(
+                        "destination_run_publish_stale_generation_skipped",
+                        team_id=export_signal.team_id,
+                        external_data_schema_id=export_signal.schema_id,
+                        destination_name=destination.name,
+                        destination_type=destination.type,
+                        table_name=run_ctx.table_name,
+                        run_uuid=export_signal.run_uuid,
+                        signal_mask_generation=export_signal.mask_rebuild_generation,
+                        signal_selection_generation=export_signal.column_selection_generation,
+                    )
+                    try:
+                        async_to_sync(writer.abort_run)(run_ctx)
+                    except Exception as abort_error:
+                        logger.warning(
+                            "destination_abort_failed",
+                            destination_type=destination.type,
+                            error=str(abort_error),
+                        )
+                    return written
                 async_to_sync(writer.finalize_run)(run_ctx)
                 logger.info(
                     "destination_run_published",

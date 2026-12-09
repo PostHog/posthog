@@ -297,6 +297,10 @@ class DuckLakeRegisterDataImportsMetadata:
     # The columns of the table record. Histories recorded before this field have none, which registers the file
     # columns only.
     declared_columns: list[DeclaredColumn] = dataclasses.field(default_factory=list)
+    # When True, drop file columns absent from `declared_columns` before publishing to Trino so deselected columns
+    # carried by older incremental Parquet files are not exposed in Trino.
+    enforce_declared_columns: bool = False
+    projection_revision: str | None = None
     destination: typing.Literal["gigahog"] | None = None
 
 
@@ -530,7 +534,11 @@ async def prepare_ducklake_data_imports_registration_activity(
             id=inputs.schema_id,
             team_id=inputs.team_id,
         )
-        if schema.table is None or schema.table.queryable_folder != inputs.prepared_queryable_folder:
+        if (
+            schema.table is None
+            or schema.table.queryable_folder != inputs.prepared_queryable_folder
+            or _schema_has_pending_mask_rebuild(schema)
+        ):
             timer.set_status("STALE")
             get_ducklake_register_data_imports_stale_metric(
                 team_id=inputs.team_id, schema_id=schema_id, stage="prepare", **_metric_destination(inputs.destination)
@@ -614,7 +622,9 @@ async def prepare_ducklake_data_imports_registration_activity(
             ducklake_table_name=ducklake_table_name,
             engine=engine,
             trino_canary=trino_canary,
-            declared_columns=declared_columns(schema.table.columns),
+            declared_columns=_enforced_declared_columns(schema),
+            enforce_declared_columns=schema.enabled_columns is not None,
+            projection_revision=_schema_projection_revision(schema),
         )
 
 
@@ -653,6 +663,9 @@ async def _prepare_gigahog_registration(
         ducklake_schema_name=hoglake_schema(inputs.team_id),
         ducklake_table_name=table_name,
         engine=ENGINE_GIGAHOG,
+        declared_columns=_enforced_declared_columns(schema),
+        enforce_declared_columns=schema.enabled_columns is not None,
+        projection_revision=_schema_projection_revision(schema),
         destination=inputs.destination,
     )
 
@@ -930,6 +943,8 @@ def _copy_and_register_in_gigahog(
                     should_publish=lambda: _should_publish_prepared_generation(inputs),
                     before_commit=mark_commit_started,
                     client=client,
+                    declared_columns=metadata.declared_columns,
+                    enforce_declared_columns=metadata.enforce_declared_columns,
                 )
         except Exception as error:
             # No table references this execution's files before the commit or after Gigahog refuses it, and no other
@@ -1041,6 +1056,7 @@ def _copy_and_register_through_trino(
                     deadline_monotonic=None if cancel_delay is None else time.monotonic() + cancel_delay,
                     canary=metadata.trino_canary,
                     declared_columns=metadata.declared_columns,
+                    enforce_declared_columns=metadata.enforce_declared_columns,
                 )
         except Exception:
             # No table can reference this execution's files before it adds them, and no other execution writes
@@ -1304,7 +1320,64 @@ def _register_completed_for_generation(
     )
 
 
+def _enforced_declared_columns(schema: ExternalDataSchema) -> list[DeclaredColumn]:
+    assert schema.table is not None
+    all_declared = declared_columns(schema.table.columns)
+    if schema.enabled_columns is None:
+        return all_declared
+    allowed = {name.lower() for name in schema.enabled_columns if isinstance(name, str)}
+    allowed.update(name.lower() for name in (schema.primary_key_columns or ()) if isinstance(name, str))
+    if schema.incremental_field:
+        allowed.add(schema.incremental_field.lower())
+    return [column for column in all_declared if column.name.lower() in allowed]
+
+
+def _schema_has_pending_mask_rebuild(schema: ExternalDataSchema) -> bool:
+    config = schema.sync_type_config if isinstance(schema.sync_type_config, dict) else {}
+    if bool(config.get("mask_rebuild_pending")):
+        return True
+    if schema.table_id is not None:
+        raw_by_table = config.get("history_pending_masks_by_table_id")
+        if isinstance(raw_by_table, dict) and bool(raw_by_table.get(str(schema.table_id))):
+            return True
+    return False
+
+
+def _schema_projection_revision(schema: ExternalDataSchema) -> str:
+    from products.warehouse_sources.backend.facade.api import compute_schema_projection_revision
+
+    config = schema.sync_type_config if isinstance(schema.sync_type_config, dict) else {}
+    raw_generation = config.get("mask_rebuild_generation")
+    raw_selection_generation = config.get("column_selection_generation")
+    table_columns = schema.table.columns if schema.table is not None and isinstance(schema.table.columns, dict) else {}
+    return compute_schema_projection_revision(
+        enabled_columns=schema.enabled_columns if isinstance(schema.enabled_columns, list) else None,
+        table_column_names=list(table_columns.keys()),
+        mask_rebuild_generation=(
+            raw_generation if isinstance(raw_generation, int) and not isinstance(raw_generation, bool) else None
+        ),
+        mask_rebuild_pending=bool(config.get("mask_rebuild_pending")),
+        column_selection_generation=(
+            raw_selection_generation
+            if isinstance(raw_selection_generation, int) and not isinstance(raw_selection_generation, bool)
+            else None
+        ),
+    )
+
+
+def _projection_revision_matches(inputs: DuckLakeRegisterDataImportsActivityInputs) -> bool:
+    expected = inputs.metadata.projection_revision
+    if expected is None:
+        return True
+    from products.warehouse_sources.backend.facade.api import schema_projection_revision
+
+    current = schema_projection_revision(inputs.team_id, inputs.metadata.source_schema_id)
+    return current is not None and current == expected
+
+
 def _should_publish_prepared_generation(inputs: DuckLakeRegisterDataImportsActivityInputs) -> bool:
+    if not _projection_revision_matches(inputs):
+        return False
     # A newer folder appearing mid-run is the common case for large generations.
     # Aborting after ducklake_add_data_files leaves the live table unchanged and
     # the next run can lose the same race. Publish this verified snapshot unless
@@ -1456,6 +1529,49 @@ def _add_declared_columns_missing_from_files(
             )
 
 
+def _drop_undeclared_columns_from_duckgres_shadow(
+    conn: psycopg.Connection,
+    schema_name: str,
+    table_name: str,
+    declared: Sequence[DeclaredColumn],
+    partition_columns: Sequence[str],
+    *,
+    cancel_requested: threading.Event | None,
+) -> None:
+    """Drop file columns absent from `declared` before publishing a projected table to DuckLake."""
+    if not declared:
+        raise ApplicationError(
+            f"No declared columns match the column selection for DuckLake table {schema_name}.{table_name}",
+            non_retryable=True,
+        )
+    _raise_if_duckgres_cancel_requested(cancel_requested)
+    cursor = conn.execute(
+        psql.SQL("SELECT * FROM {}.{} LIMIT 0").format(psql.Identifier(schema_name), psql.Identifier(table_name))
+    )
+    allowed = {column.name.lower() for column in declared}
+    partitions = {name.lower() for name in partition_columns}
+    present = [column.name for column in (cursor.description or ())]
+    remaining = [name for name in present if name.lower() in allowed or name.lower() in partitions]
+    if not remaining:
+        raise ApplicationError(
+            f"None of the selected columns exist in the prepared files for DuckLake table {schema_name}.{table_name}",
+            non_retryable=True,
+        )
+    to_drop = [name for name in present if name.lower() not in allowed and name.lower() not in partitions]
+    if not to_drop:
+        return
+    with conn.transaction():
+        for column_name in to_drop:
+            _raise_if_duckgres_cancel_requested(cancel_requested)
+            conn.execute(
+                psql.SQL("ALTER TABLE {}.{} DROP COLUMN IF EXISTS {}").format(
+                    psql.Identifier(schema_name),
+                    psql.Identifier(table_name),
+                    psql.Identifier(column_name),
+                )
+            )
+
+
 def _register_prepared_parquet_files(
     inputs: DuckLakeRegisterDataImportsActivityInputs,
     conn: psycopg.Connection,
@@ -1552,6 +1668,15 @@ def _register_prepared_parquet_files(
             _raise_if_duckgres_cancel_requested(cancel_requested)
             if _should_publish_prepared_generation(inputs):
                 _raise_if_duckgres_cancel_requested(cancel_requested)
+                if inputs.metadata.enforce_declared_columns:
+                    _drop_undeclared_columns_from_duckgres_shadow(
+                        conn,
+                        schema_name,
+                        registration_names.shadow_name,
+                        inputs.metadata.declared_columns,
+                        partition_columns,
+                        cancel_requested=cancel_requested,
+                    )
                 publish_attempted = True
                 # Keep this transaction limited to publication. DuckLake flushes staged file
                 # metadata at commit, so including registration makes the catalog commit expensive.
