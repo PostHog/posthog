@@ -154,6 +154,16 @@ pub fn datadog_log_to_kafka_row(
     log: DatadogLog,
     query_params: &DatadogQueryParams,
 ) -> (KafkaLogRow, bool) {
+    let query_tags = parse_datadog_tags(query_params.ddtags.as_deref());
+    datadog_log_to_kafka_row_with_query_tags(log, query_params, &query_tags)
+}
+
+/// Parsing the query tags once per request keeps per-row work to what the budget charges.
+pub fn datadog_log_to_kafka_row_with_query_tags(
+    log: DatadogLog,
+    query_params: &DatadogQueryParams,
+    query_tags: &HashMap<String, String>,
+) -> (KafkaLogRow, bool) {
     // Body values take precedence over query params
     let status = log.status.as_deref().or(query_params.status.as_deref());
     let (severity_text, severity_number) = normalize_datadog_severity(status);
@@ -178,8 +188,7 @@ pub fn datadog_log_to_kafka_row(
     }
 
     // Add query param ddtags to resource_attributes
-    let query_tags = parse_datadog_tags(query_params.ddtags.as_deref());
-    resource_attributes.extend(query_tags);
+    resource_attributes.extend(query_tags.iter().map(|(k, v)| (k.clone(), v.clone())));
 
     // Add body ddtags to resource_attributes (takes precedence)
     let body_tags = parse_datadog_tags(log.ddtags.as_deref());
@@ -305,8 +314,10 @@ pub async fn export_datadog_logs_http(
     let mut rows: Vec<KafkaLogRow> = Vec::with_capacity(logs.len());
     let mut timestamps_overridden: u64 = 0;
     let mut expanded_bytes: usize = 0;
+    let query_tags = parse_datadog_tags(query_params.ddtags.as_deref());
     for log in logs {
-        let (row, overridden) = datadog_log_to_kafka_row(log, &query_params);
+        let (row, overridden) =
+            datadog_log_to_kafka_row_with_query_tags(log, &query_params, &query_tags);
         expanded_bytes += log_row_expanded_bytes(&row);
         if expanded_bytes > service.max_expanded_request_bytes {
             return Err(expansion_rejection(service.max_expanded_request_bytes));

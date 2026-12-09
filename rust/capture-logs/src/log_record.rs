@@ -111,6 +111,21 @@ impl KafkaLogRow {
         scope: Option<InstrumentationScope>,
         max_past: TimeDelta,
     ) -> Result<(Self, bool)> {
+        Self::from_converted(
+            record,
+            extract_resource_attributes(resource),
+            instrumentation_scope_name(scope.as_ref()),
+            max_past,
+        )
+    }
+
+    /// Converting once per resource and scope keeps per-row work to what the budget charges.
+    pub fn from_converted(
+        record: LogRecord,
+        resource_attributes: HashMap<String, String>,
+        instrumentation_scope: String,
+        max_past: TimeDelta,
+    ) -> Result<(Self, bool)> {
         // Extract body - convert any AnyValue type to JSON string
         let body = match record.body {
             Some(body) => match body.value {
@@ -136,8 +151,6 @@ impl KafkaLogRow {
             (severity_text, severity_number)
         };
 
-        let resource_attributes = extract_resource_attributes(resource);
-
         let mut attributes: HashMap<String, String> = record
             .attributes
             .into_iter()
@@ -150,11 +163,6 @@ impl KafkaLogRow {
                 )
             })
             .collect();
-
-        let instrumentation_scope = match scope {
-            Some(s) => format!("{}@{}", s.name, s.version),
-            None => "".to_string(),
-        };
 
         let event_name = record.event_name;
         let service_name = extract_string_from_map(&resource_attributes, "service.name");
@@ -365,6 +373,10 @@ fn convert_severity_number_to_text(severity_number: i32) -> String {
         24 => "fatal".to_string(),
         _ => "unknown".to_string(),
     }
+}
+
+pub fn instrumentation_scope_name(scope: Option<&InstrumentationScope>) -> String {
+    scope.map_or_else(String::new, |s| format!("{}@{}", s.name, s.version))
 }
 
 pub fn extract_resource_attributes(resource: Option<Resource>) -> HashMap<String, String> {

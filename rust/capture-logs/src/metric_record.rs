@@ -22,7 +22,9 @@ use siphasher::sip::SipHasher13;
 use tracing::debug;
 use uuid::Uuid;
 
-use crate::log_record::{extract_span_id, extract_trace_id, override_timestamp};
+use crate::log_record::{
+    extract_span_id, extract_trace_id, instrumentation_scope_name, override_timestamp,
+};
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct KafkaMetricRow {
@@ -81,14 +83,22 @@ pub fn flatten_metric(
     resource: Option<&Resource>,
     scope: Option<&InstrumentationScope>,
 ) -> Result<(Vec<KafkaMetricRow>, u64)> {
+    flatten_metric_converted(
+        metric,
+        &extract_resource_attributes(resource),
+        &instrumentation_scope_name(scope),
+    )
+}
+
+/// Converting once per resource and scope keeps per-row work to what the budget charges.
+pub fn flatten_metric_converted(
+    metric: Metric,
+    resource_attributes: &HashMap<String, String>,
+    instrumentation_scope: &str,
+) -> Result<(Vec<KafkaMetricRow>, u64)> {
     let metric_name = metric.name;
     let unit = metric.unit;
-    let resource_attributes = extract_resource_attributes(resource);
-    let service_name = extract_string_from_map(&resource_attributes, "service.name");
-    let instrumentation_scope = match scope {
-        Some(s) => format!("{}@{}", s.name, s.version),
-        None => String::new(),
-    };
+    let service_name = extract_string_from_map(resource_attributes, "service.name");
 
     let mut rows = Vec::new();
     let mut timestamps_overridden: u64 = 0;
@@ -104,9 +114,9 @@ pub fn flatten_metric(
                     &metric_name,
                     "gauge",
                     &unit,
-                    &resource_attributes,
+                    resource_attributes,
                     &service_name,
-                    &instrumentation_scope,
+                    instrumentation_scope,
                     dp.time_unix_nano,
                     dp.start_time_unix_nano,
                     &dp.attributes,
@@ -130,9 +140,9 @@ pub fn flatten_metric(
                     &metric_name,
                     "sum",
                     &unit,
-                    &resource_attributes,
+                    resource_attributes,
                     &service_name,
-                    &instrumentation_scope,
+                    instrumentation_scope,
                     dp.time_unix_nano,
                     dp.start_time_unix_nano,
                     &dp.attributes,
@@ -164,9 +174,9 @@ pub fn flatten_metric(
                     &metric_name,
                     "histogram",
                     &unit,
-                    &resource_attributes,
+                    resource_attributes,
                     &service_name,
-                    &instrumentation_scope,
+                    instrumentation_scope,
                     dp.time_unix_nano,
                     dp.start_time_unix_nano,
                     &dp.attributes,
@@ -202,9 +212,9 @@ pub fn flatten_metric(
                     &metric_name,
                     "exponential_histogram",
                     &unit,
-                    &resource_attributes,
+                    resource_attributes,
                     &service_name,
-                    &instrumentation_scope,
+                    instrumentation_scope,
                     dp.time_unix_nano,
                     dp.start_time_unix_nano,
                     &dp.attributes,
@@ -239,9 +249,9 @@ pub fn flatten_metric(
                     &metric_name,
                     "summary",
                     &unit,
-                    &resource_attributes,
+                    resource_attributes,
                     &service_name,
-                    &instrumentation_scope,
+                    instrumentation_scope,
                     dp.time_unix_nano,
                     dp.start_time_unix_nano,
                     &dp.attributes,
@@ -514,7 +524,7 @@ fn extract_string_from_map(attributes: &HashMap<String, String>, key: &str) -> S
     }
 }
 
-pub(crate) fn extract_resource_attributes(resource: Option<&Resource>) -> HashMap<String, String> {
+pub fn extract_resource_attributes(resource: Option<&Resource>) -> HashMap<String, String> {
     let Some(resource) = resource else {
         return HashMap::new();
     };

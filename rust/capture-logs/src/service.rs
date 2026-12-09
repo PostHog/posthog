@@ -1,6 +1,6 @@
 use crate::authorizer::{Authorizer, Signal};
-use crate::log_record::{default_max_past, KafkaLogRow};
-use crate::metric_record::{extract_resource_attributes, flatten_metric, KafkaMetricRow};
+use crate::log_record::{self, default_max_past, instrumentation_scope_name, KafkaLogRow};
+use crate::metric_record::{extract_resource_attributes, flatten_metric_converted, KafkaMetricRow};
 use crate::trace_record::KafkaTraceRow;
 use axum::{
     extract::Query,
@@ -15,11 +15,10 @@ use opentelemetry_proto::tonic::collector::logs::v1::ExportLogsServiceRequest;
 use opentelemetry_proto::tonic::collector::metrics::v1::ExportMetricsServiceRequest;
 use opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceRequest;
 use opentelemetry_proto::tonic::metrics::v1::{metric::Data, Metric};
-use opentelemetry_proto::tonic::resource::v1::Resource;
 use prost::Message;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::Write;
 use std::mem::size_of;
@@ -412,24 +411,6 @@ pub(crate) fn log_row_expanded_bytes(row: &KafkaLogRow) -> usize {
         + (row.resource_attributes.len() + row.attributes.len()) * ATTRIBUTE_OVERHEAD_BYTES
 }
 
-/// Every row converts its resource again, and a repeated key keeps only its last value, so drop
-/// the earlier copies once per request. Otherwise a large value that a later copy overwrites is
-/// converted for every row but never charged to the expansion budget.
-pub fn dedupe_resource_attributes(resource: &mut Option<Resource>) {
-    let Some(resource) = resource else {
-        return;
-    };
-    let mut seen = HashSet::new();
-    let mut kept: Vec<_> = resource
-        .attributes
-        .drain(..)
-        .rev()
-        .filter(|kv| seen.insert(kv.key.clone()))
-        .collect();
-    kept.reverse();
-    resource.attributes = kept;
-}
-
 fn data_point_count(metric: &Metric) -> usize {
     match &metric.data {
         Some(Data::Gauge(d)) => d.data_points.len(),
@@ -588,7 +569,7 @@ pub async fn export_logs_http(
 
     // Try to decode as Protobuf, if this fails, try JSON.
     // We do this over relying on Content-Type headers to be as permissive as possible in what we accept.
-    let mut export_request = match ExportLogsServiceRequest::decode(body.as_ref()) {
+    let export_request = match ExportLogsServiceRequest::decode(body.as_ref()) {
         Ok(request) => request,
         Err(proto_err) => match parse_otel_message(&body) {
             Ok(request) => request,
@@ -619,16 +600,15 @@ pub async fn export_logs_http(
     let mut rows: Vec<KafkaLogRow> = Vec::new();
     let mut timestamps_overridden: u64 = 0;
     let mut expanded_bytes: usize = 0;
-    for resource_logs in &mut export_request.resource_logs {
-        dedupe_resource_attributes(&mut resource_logs.resource);
-    }
     for resource_logs in export_request.resource_logs {
+        let resource_attributes = log_record::extract_resource_attributes(resource_logs.resource);
         for scope_logs in resource_logs.scope_logs {
+            let instrumentation_scope = instrumentation_scope_name(scope_logs.scope.as_ref());
             for log_record in scope_logs.log_records {
-                let (row, was_overridden) = match KafkaLogRow::new(
+                let (row, was_overridden) = match KafkaLogRow::from_converted(
                     log_record,
-                    resource_logs.resource.clone(),
-                    scope_logs.scope.clone(),
+                    resource_attributes.clone(),
+                    instrumentation_scope.clone(),
                     max_past,
                 ) {
                     Ok(result) => result,
@@ -752,7 +732,7 @@ pub async fn export_traces_http(
 
     let body = decode_body_if_gzip_magic(body, service.max_request_body_size_bytes)?;
 
-    let mut export_request = match ExportTraceServiceRequest::decode(body.as_ref()) {
+    let export_request = match ExportTraceServiceRequest::decode(body.as_ref()) {
         Ok(request) => request,
         Err(proto_err) => match parse_otel_traces_message(&body) {
             Ok(request) => request,
@@ -782,16 +762,15 @@ pub async fn export_traces_http(
     let mut rows: Vec<KafkaTraceRow> = Vec::new();
     let mut timestamps_overridden: u64 = 0;
     let mut expanded_bytes: usize = 0;
-    for resource_spans in &mut export_request.resource_spans {
-        dedupe_resource_attributes(&mut resource_spans.resource);
-    }
     for resource_spans in export_request.resource_spans {
+        let resource_attributes = log_record::extract_resource_attributes(resource_spans.resource);
         for scope_spans in resource_spans.scope_spans {
+            let instrumentation_scope = instrumentation_scope_name(scope_spans.scope.as_ref());
             for span in scope_spans.spans {
-                let (row, was_overridden) = match KafkaTraceRow::new(
+                let (row, was_overridden) = match KafkaTraceRow::from_converted(
                     span,
-                    resource_spans.resource.clone(),
-                    scope_spans.scope.clone(),
+                    resource_attributes.clone(),
+                    instrumentation_scope.clone(),
                 ) {
                     Ok(result) => result,
                     Err(e) => {
@@ -901,7 +880,7 @@ pub async fn export_metrics_http(
 
     let body = decode_body_if_gzip_magic(body, service.max_request_body_size_bytes)?;
 
-    let mut export_request = match ExportMetricsServiceRequest::decode(body.as_ref()) {
+    let export_request = match ExportMetricsServiceRequest::decode(body.as_ref()) {
         Ok(request) => request,
         Err(proto_err) => match parse_otel_metrics_message(&body) {
             Ok(request) => request,
@@ -928,21 +907,20 @@ pub async fn export_metrics_http(
         },
     };
 
-    for resource_metrics in &mut export_request.resource_metrics {
-        dedupe_resource_attributes(&mut resource_metrics.resource);
-    }
     check_metrics_expansion(&export_request, service.max_expanded_request_bytes)?;
 
     let mut rows: Vec<KafkaMetricRow> = Vec::new();
     let mut timestamps_overridden: u64 = 0;
 
     for resource_metrics in &export_request.resource_metrics {
+        let resource_attributes = extract_resource_attributes(resource_metrics.resource.as_ref());
         for scope_metrics in &resource_metrics.scope_metrics {
+            let instrumentation_scope = instrumentation_scope_name(scope_metrics.scope.as_ref());
             for metric in &scope_metrics.metrics {
-                let (metric_rows, overridden) = match flatten_metric(
+                let (metric_rows, overridden) = match flatten_metric_converted(
                     metric.clone(),
-                    resource_metrics.resource.as_ref(),
-                    scope_metrics.scope.as_ref(),
+                    &resource_attributes,
+                    &instrumentation_scope,
                 ) {
                     Ok(result) => result,
                     Err(e) => {
@@ -1107,33 +1085,6 @@ mod tests {
 
             assert_eq!(internal_logs_signature(&headers), expected, "{case}");
         }
-    }
-
-    #[test]
-    fn dedupe_resource_attributes_keeps_the_last_value_of_each_key() {
-        use opentelemetry_proto::tonic::common::v1::{any_value, AnyValue, KeyValue};
-
-        let attribute = |key: &str, value: &str| KeyValue {
-            key: key.to_string(),
-            value: Some(AnyValue {
-                value: Some(any_value::Value::StringValue(value.to_string())),
-            }),
-        };
-        let mut resource = Some(Resource {
-            attributes: vec![
-                attribute("a", &"x".repeat(1_000_000)),
-                attribute("b", "1"),
-                attribute("a", "small"),
-            ],
-            ..Default::default()
-        });
-
-        dedupe_resource_attributes(&mut resource);
-
-        assert_eq!(
-            resource.unwrap().attributes,
-            vec![attribute("b", "1"), attribute("a", "small")]
-        );
     }
 
     #[test]
