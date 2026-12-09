@@ -22,6 +22,8 @@ export interface OnboardingStepDescriptor {
     role: 'primary' | 'secondary'
     /** Returns the React element to render for this step. */
     render: () => React.ReactElement
+    /** Widens the onboarding card so a product's setup screen fits its preview beside the copy. */
+    wide?: boolean
     /**
      * If set, advancing past this step ticks the matching task in PRODUCT_SETUP_REGISTRY
      * (via globalSetupLogic). Bridges onboarding completion into the post-onboarding setup checklist.
