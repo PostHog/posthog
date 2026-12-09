@@ -34,6 +34,7 @@ export const HIGHLIGHTS_FIRST_POLL_MS = 400
 export const HIGHLIGHTS_POLL_MS = 2_000
 const MAX_HIDDEN_PULSE_NUMBERS = 50
 const HIGHLIGHTS_WAIT_MS = 2_000
+export const HIGHLIGHTS_RETRY_MS = [1_000, 2_000, 4_000]
 const PULSE_SEARCH_DEBOUNCE_MS = 200
 const PINS_LOAD_RETRY_MS = 5_000
 const PINS_LOAD_RETRIES = 3
@@ -81,6 +82,13 @@ function pulseLoadOutcome(
         return null
     }
     return pinsSettled ? 'empty' : null
+}
+
+function retryableHighlightsError(error: unknown): boolean {
+    if (!(error instanceof ApiError) || error.status === undefined) {
+        return true
+    }
+    return error.status === 408 || error.status === 429 || error.status >= 500
 }
 
 function capturePulseLoad(
@@ -236,6 +244,8 @@ export interface todayHighlightsLogicValues {
     highlightsHiddenNow: string[]
     highlightsLoading: boolean
     highlightsPending: boolean
+    highlightsRetryCount: number
+    highlightsRetrying: boolean
     highlightsWaitOver: boolean
     pulseHidden: HiddenPulseNumberApi[]
     pulseHideUnavailableReason: string | null
@@ -285,6 +295,12 @@ export interface todayHighlightsLogicActions {
     ) => {
         item: HighlightItemApi
         position: number
+    }
+    highlightsLoadGaveUp: () => {
+        value: true
+    }
+    highlightsRetryScheduled: () => {
+        value: true
     }
     loadHighlights: (refresh?: boolean) => boolean
     loadHighlightsFailure: (
@@ -460,9 +476,11 @@ export interface todayHighlightsLogicMeta {
             hiddenPulseMetrics: Record<string, true>,
             currentProjectId: number | string
         ) => PulsePinApi[]
+        highlightsRetrying: (highlightsRetryCount: number) => boolean
         highlightsPending: (
             highlights: HighlightsApi | null,
             highlightsLoading: boolean,
+            highlightsRetrying: boolean,
             highlightsFailed: boolean
         ) => boolean
         pulsePending: (
@@ -507,6 +525,8 @@ export const todayHighlightsLogic = kea<todayHighlightsLogicType>([
         unhideHighlight: (item: HighlightItemApi, position: number) => ({ item, position }),
         setHiddenHighlights: (hidden: Record<string, string>) => ({ hidden }),
         stopWaitingForHighlights: true,
+        highlightsRetryScheduled: true,
+        highlightsLoadGaveUp: true,
         hidePulseMetric: (metric: HighlightMetricApi, position: number) => ({ metric, position }),
         unhidePulseMetric: (metric: HighlightMetricApi, position: number) => ({ metric, position }),
         setHiddenPulseMetrics: (hidden: Record<string, true>) => ({ hidden }),
@@ -628,7 +648,15 @@ export const todayHighlightsLogic = kea<todayHighlightsLogicType>([
             false,
             {
                 loadHighlights: () => false,
-                loadHighlightsFailure: () => true,
+                highlightsLoadGaveUp: () => true,
+            },
+        ],
+        highlightsRetryCount: [
+            0,
+            {
+                highlightsRetryScheduled: (count) => count + 1,
+                loadHighlightsSuccess: () => 0,
+                highlightsLoadGaveUp: () => 0,
             },
         ],
         highlights: {
@@ -736,13 +764,22 @@ export const todayHighlightsLogic = kea<todayHighlightsLogicType>([
                     )
                     .map((metric) => ({ key: metric.key, name: metric.name, dashboard_id: metric.dashboard_id })),
         ],
+        highlightsRetrying: [
+            (s) => [s.highlightsRetryCount],
+            (highlightsRetryCount: number): boolean => highlightsRetryCount > 0,
+        ],
         highlightsPending: [
-            (s) => [s.highlights, s.highlightsLoading, s.highlightsFailed],
-            (highlights: HighlightsApi | null, highlightsLoading: boolean, highlightsFailed: boolean): boolean =>
+            (s) => [s.highlights, s.highlightsLoading, s.highlightsRetrying, s.highlightsFailed],
+            (
+                highlights: HighlightsApi | null,
+                highlightsLoading: boolean,
+                highlightsRetrying: boolean,
+                highlightsFailed: boolean
+            ): boolean =>
                 !highlightsFailed &&
                 (highlights
                     ? highlights.status === 'computing' && highlights.generated_at === null
-                    : highlightsLoading),
+                    : highlightsLoading || highlightsRetrying),
         ],
         pulsePending: [
             (s) => [s.highlights, s.highlightsPending, s.pulseSlots, s.highlightsFailed, s.pulsePinsSettled],
@@ -900,18 +937,30 @@ export const todayHighlightsLogic = kea<todayHighlightsLogicType>([
             }
             delete cache.pulseLoad
         },
-        loadHighlights: () => {
+        loadHighlights: (refresh) => {
             cache.highlightsUnavailable = false
+            cache.highlightsRefresh = refresh === true
             const load = cache.pulseLoad as PulseLoad | undefined
             if (load && !load.finished) {
                 load.requestCount += 1
             }
         },
-        loadHighlightsFailure: () => {
+        loadHighlightsFailure: ({ errorObject }) => {
             const load = cache.pulseLoad as PulseLoad | undefined
             if (load && !load.finished) {
                 load.errorCount += 1
             }
+            const retries = values.highlightsRetryCount
+            if (retries >= HIGHLIGHTS_RETRY_MS.length || !retryableHighlightsError(errorObject)) {
+                actions.highlightsLoadGaveUp()
+                return
+            }
+            const refresh: boolean = cache.highlightsRefresh
+            actions.highlightsRetryScheduled()
+            cache.disposables.add(() => {
+                const retry = window.setTimeout(() => actions.loadHighlights(refresh), HIGHLIGHTS_RETRY_MS[retries])
+                return () => clearTimeout(retry)
+            }, 'highlightsRetry')
         },
         setPinnedPulseKeys: async ({ metrics }, breakpoint) => {
             actions.setPulsePlaces(values.pulsePlacement.places)
@@ -1124,6 +1173,7 @@ export const todayHighlightsLogic = kea<todayHighlightsLogicType>([
         },
         retryPulse: () => {
             if (!values.highlightsLoading && (values.highlightsFailed || values.highlights?.status !== 'computing')) {
+                cache.disposables.dispose('highlightsRetry')
                 actions.loadHighlights(true)
             }
         },

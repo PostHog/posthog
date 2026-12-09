@@ -10,6 +10,7 @@ import { todayHomeEditLogic } from './todayHomeEditLogic'
 import { TodayHomeHeading } from './TodayHomeHeading'
 import { TodayPulse } from './TodayPulse'
 import { TodayPulseEditor } from './TodayPulseEditor'
+import { TodayPulseError } from './TodayPulseError'
 
 function TodayPulseSkeleton(): JSX.Element {
     return (
@@ -33,12 +34,13 @@ function TodayPulseSkeleton(): JSX.Element {
     )
 }
 
-type PulseView = 'loading' | 'numbers' | 'empty' | null
+type PulseView = 'loading' | 'numbers' | 'error' | 'empty' | null
 
 function pulseView(
     pulsePending: boolean,
     highlights: HighlightsApi | null,
-    pulseSlots: PulseSlotApi[] | undefined
+    pulseSlots: PulseSlotApi[] | undefined,
+    highlightsFailed: boolean
 ): PulseView {
     if (pulsePending) {
         return 'loading'
@@ -46,14 +48,18 @@ function pulseView(
     if (highlights && pulseSlots && pulseSlots.length > 0) {
         return 'numbers'
     }
+    if (highlightsFailed) {
+        return 'error'
+    }
     return highlights?.status === 'ready' ? 'empty' : null
 }
 
 export function TodayPulseSection(): JSX.Element | null {
-    const { highlights, pulsePending, pulseTiles, pulseSlots, pulsePinsLoaded } = useValues(todayHighlightsLogic)
+    const { highlights, highlightsFailed, pulsePending, pulseTiles, pulseSlots, pulsePinsLoaded } =
+        useValues(todayHighlightsLogic)
     const { homeEditing } = useValues(todayHomeEditLogic)
     const titleId = useId()
-    const view = pulseView(pulsePending, highlights, pulseSlots)
+    const view = pulseView(pulsePending, highlights, pulseSlots, highlightsFailed)
     const canEdit = !pulsePending && !!highlights && pulsePinsLoaded
     if (view === null && !canEdit) {
         return null
@@ -66,6 +72,7 @@ export function TodayPulseSection(): JSX.Element | null {
             </div>
             {view === 'loading' ? <TodayPulseSkeleton /> : null}
             {view === 'numbers' ? <TodayPulse metrics={pulseTiles} slots={pulseSlots} /> : null}
+            {view === 'error' ? <TodayPulseError /> : null}
             {view === 'empty' ? (
                 <Text size="sm" variant="muted" render={<p />} className="m-0">
                     Key numbers show here when you or your team open a few trend insights.

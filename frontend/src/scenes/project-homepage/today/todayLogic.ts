@@ -197,6 +197,7 @@ export interface todayLogicValues {
     highlightsFailed: boolean // todayHighlightsLogic
     highlightsLoading: boolean // todayHighlightsLogic
     highlightsPending: boolean // todayHighlightsLogic
+    highlightsRetrying: boolean // todayHighlightsLogic
     highlightsWaitOver: boolean // todayHighlightsLogic
     reportStateOverrides: Record<string, TodayReportState> // todayVerdictLogic
     user: UserType | null // userLogic
@@ -506,6 +507,7 @@ export const todayLogic = kea<todayLogicType>([
                 'highlightsLoading',
                 'highlightsFailed',
                 'highlightsPending',
+                'highlightsRetrying',
                 'highlightsWaitOver',
                 'forYouHighlights',
                 'doneHighlightKeys',
@@ -1065,8 +1067,9 @@ export const todayLogic = kea<todayLogicType>([
                 })
             },
             tick: () => {
-                const { now, highlights } = values
-                if (highlights && !values.highlightsLoading && now >= Date.parse(highlights.refresh_at)) {
+                const { now, highlights, highlightsLoading, highlightsRetrying, highlightsFailed } = values
+                const canRefresh = !highlightsLoading && !highlightsRetrying && !highlightsFailed
+                if (highlights && canRefresh && now >= Date.parse(highlights.refresh_at)) {
                     actions.loadHighlights()
                 }
             },

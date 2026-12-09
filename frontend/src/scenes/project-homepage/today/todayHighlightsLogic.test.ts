@@ -8,7 +8,12 @@ import { initKeaTests } from '~/test/init'
 
 import * as todayApi from 'products/today/frontend/generated/api'
 
-import { HIGHLIGHTS_FIRST_POLL_MS, HIGHLIGHTS_POLL_MS, todayHighlightsLogic } from './todayHighlightsLogic'
+import {
+    HIGHLIGHTS_FIRST_POLL_MS,
+    HIGHLIGHTS_POLL_MS,
+    HIGHLIGHTS_RETRY_MS,
+    todayHighlightsLogic,
+} from './todayHighlightsLogic'
 import { makeHighlightItem, makeHighlights, makePulseMetric } from './todayTestFixtures'
 
 describe('todayHighlightsLogic', () => {
@@ -228,17 +233,39 @@ describe('todayHighlightsLogic', () => {
         expect(logic.values.pulseSlots.map((slot) => slot.status)).toEqual(['ready', 'error', 'ready', 'ready'])
     })
 
-    it.each([404, 500])('reports a %s from highlights without waiting for access', async (status) => {
-        jest.useFakeTimers()
-        highlightResponses = [[status, { detail: 'Error' }]]
-        const logic = todayHighlightsLogic()
-        logic.mount()
+    it.each([
+        { name: 'a 404 at once', responses: [[404, { detail: 'Error' }]], failed: true, calls: 1 },
+        {
+            name: 'a repeated 500 after its retries',
+            responses: [[500, { detail: 'Error' }]],
+            failed: true,
+            calls: 1 + HIGHLIGHTS_RETRY_MS.length,
+        },
+        {
+            name: 'nothing when a retry succeeds',
+            responses: [
+                [500, { detail: 'Error' }],
+                [200, makeHighlights()],
+            ],
+            failed: false,
+            calls: 2,
+        },
+    ] as { name: string; responses: [number, any][]; failed: boolean; calls: number }[])(
+        'reports $name from highlights',
+        async ({ responses, failed, calls }) => {
+            jest.useFakeTimers()
+            const retrying = responses[0][0] >= 500
+            highlightResponses = [...responses]
+            const logic = todayHighlightsLogic()
+            logic.mount()
 
-        await jest.advanceTimersByTimeAsync(0)
-        expect(logic.values).toMatchObject({ highlights: null, highlightsFailed: true, highlightsPending: false })
-        await jest.advanceTimersByTimeAsync(120_000)
-        expect(highlightCalls).toBe(1)
-    })
+            await jest.advanceTimersByTimeAsync(0)
+            expect(logic.values).toMatchObject({ highlightsFailed: !retrying, highlightsPending: retrying })
+            await jest.advanceTimersByTimeAsync(120_000)
+            expect(logic.values).toMatchObject({ highlightsFailed: failed, highlightsPending: false })
+            expect(highlightCalls).toBe(calls)
+        }
+    )
 
     it.each(['highlights', 'pulse_pins'])('loads %s on a new attempt after access is granted', async (endpoint) => {
         jest.useFakeTimers()
@@ -416,7 +443,6 @@ describe('todayHighlightsLogic', () => {
         { status: 200, body: makeHighlights(), outcome: 'empty' },
         { status: 200, body: makeHighlights({ status: 'failed' }), outcome: 'failed' },
         { status: 404, body: {}, outcome: 'request_error' },
-        { status: 500, body: {}, outcome: 'request_error' },
     ])('records a terminal $outcome without inventing a first-number time', async ({ status, body, outcome }) => {
         jest.useFakeTimers()
         const capture = jest.spyOn(posthog, 'capture').mockImplementation(() => undefined)
@@ -643,7 +669,8 @@ describe('todayHighlightsLogic', () => {
         logic.actions.pulseViewUnmounted()
     })
 
-    it('keeps ready values and stops pending loaders when a poll fails', async () => {
+    it('keeps ready values and stops pending loaders only when a failing poll runs out of retries', async () => {
+        jest.useFakeTimers()
         const metric = makePulseMetric()
         const partial = makeHighlights({
             status: 'computing',
@@ -656,8 +683,12 @@ describe('todayHighlightsLogic', () => {
         highlightResponses = [[200, partial]]
         const logic = todayHighlightsLogic()
         logic.mount()
-        await expectLogic(logic).toFinishAllListeners()
-        logic.actions.loadHighlightsFailure('Request failed')
+        await jest.advanceTimersByTimeAsync(0)
+        highlightResponses = [[500, { detail: 'Request failed' }]]
+        await jest.advanceTimersByTimeAsync(HIGHLIGHTS_FIRST_POLL_MS)
+        expect(logic.values.pulseSlots[1].status).toBe('pending')
+
+        await jest.advanceTimersByTimeAsync(120_000)
         expect(logic.values.pulseTiles).toEqual([metric])
         expect(logic.values.pulseSlots[1].status).toBe('error')
         expect(logic.values.pulsePending).toBe(false)

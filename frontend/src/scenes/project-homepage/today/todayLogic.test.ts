@@ -601,19 +601,18 @@ describe('todayLogic', () => {
             })
     })
 
-    it('stops the For you loader when a poll fails before any rows arrive', async () => {
+    it('stops the For you loader when a failing poll runs out of retries before any rows arrive', async () => {
+        jest.useFakeTimers()
         const pending = makeHighlights({ status: 'computing', generated_at: null, items: [], pulse: [] })
         highlightResponses = [[200, pending]]
         const logic = todayLogic()
         logic.mount()
-        await expectLogic(logic).toFinishAllListeners()
+        await jest.advanceTimersByTimeAsync(0)
         expect(logic.values.forYouReady).toBe(false)
         expect(logic.values.forYouRows.rows).toEqual([])
 
         highlightResponses = [[500, { detail: 'Request failed' }]]
-        await expectLogic(todayHighlightsLogic(), () => {
-            todayHighlightsLogic.actions.loadHighlights()
-        }).toDispatchActions(['loadHighlightsFailure'])
+        await jest.advanceTimersByTimeAsync(120_000)
 
         expect(todayHighlightsLogic.values.highlights).toEqual(pending)
         expect(todayHighlightsLogic.values.highlightsPending).toBe(false)
