@@ -1523,7 +1523,7 @@ def team_warehouse_projection_revision(team_id: int) -> str | None:
         raw_history_by_table = config.get("history_pending_masks_by_table_id")
         history_pending_by_table = (
             {
-                key: sorted(name.lower() for name in value if isinstance(name, str))
+                key: sorted(name for name in value if isinstance(name, str))
                 for key, value in raw_history_by_table.items()
                 if isinstance(key, str) and isinstance(value, list)
             }
@@ -1535,27 +1535,28 @@ def team_warehouse_projection_revision(team_id: int) -> str | None:
             {
                 "id": str(schema_id),
                 "deleted": bool(deleted),
-                "enabled": sorted(name.lower() for name in enabled_columns if isinstance(name, str))
+                "enabled": sorted(name for name in enabled_columns if isinstance(name, str))
                 if isinstance(enabled_columns, list)
                 else None,
+                "enabled_source_space": bool(config.get("enabled_columns_are_source_names")),
                 "primary_keys": sorted(
-                    name.lower() for name in (config.get("primary_key_columns") or []) if isinstance(name, str)
+                    name for name in (config.get("primary_key_columns") or []) if isinstance(name, str)
                 )
                 if isinstance(enabled_columns, list) and isinstance(config.get("primary_key_columns"), list)
                 else None,
-                "incremental_field": raw_inc.lower()
+                "incremental_field": raw_inc
                 if isinstance(enabled_columns, list) and isinstance(raw_inc, str)
                 else None,
-                "masked": sorted(name.lower() for name in masked_columns if isinstance(name, str))
+                "masked": sorted(name for name in masked_columns if isinstance(name, str))
                 if isinstance(masked_columns, list)
                 else [],
-                "table_columns": sorted(name.lower() for name in table_columns if isinstance(name, str))
+                "table_columns": sorted(name for name in table_columns if isinstance(name, str))
                 if isinstance(table_columns, dict)
                 else [],
                 "mask_generation": config.get("mask_rebuild_generation"),
                 "mask_pending": bool(config.get("mask_rebuild_pending")),
                 "pending_masked": sorted(
-                    name.lower() for name in (config.get("pending_masked_columns") or []) if isinstance(name, str)
+                    name for name in (config.get("pending_masked_columns") or []) if isinstance(name, str)
                 )
                 if isinstance(config.get("pending_masked_columns"), list)
                 else None,

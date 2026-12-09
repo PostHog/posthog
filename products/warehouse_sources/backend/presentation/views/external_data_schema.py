@@ -3137,6 +3137,16 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             # on again without the copy does.
             stage_access_rules_copy(instance, None, keeps_history=resulting_keeps_history)
 
+        # Dropping a history table soft-deletes its DataWarehouseJoin links, so resolve models that
+        # depend on it (including join-only models) before the drop removes those links.
+        pre_resolved_history_model_ids: set[uuid.UUID] = set()
+        if history_table_to_drop is not None and (
+            masked_columns_changed or history_table_to_drop.id in projection_removed_table_ids
+        ):
+            pre_resolved_history_model_ids = data_modeling_api.downstream_saved_queries_for_warehouse_table(
+                instance.team_id, history_table_to_drop.id
+            )
+
         if history_table_to_drop is not None and masks_rebuild_history:
             self._empty_history_table_for_mask(instance, keep_record=resulting_keeps_history)
         elif adds_a_mask:
@@ -3226,6 +3236,10 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                     tables_to_invalidate_materializations.add(table_id)
         for table_id in tables_to_invalidate_materializations:
             data_modeling_api.invalidate_materializations_for_warehouse_table(updated_instance.team_id, table_id)
+        if pre_resolved_history_model_ids:
+            data_modeling_api.invalidate_materializations_for_saved_queries(
+                updated_instance.team_id, pre_resolved_history_model_ids
+            )
 
         # A version repin invalidates any in-flight import: retried/resumed activities re-resolve
         # the version from the DB, so letting the run finish would mix two vendor API versions in

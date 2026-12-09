@@ -8053,6 +8053,139 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
         after_rev = team_warehouse_projection_revision(self.team.pk)
         assert after_rev is not None and after_rev != before_rev
 
+    def test_live_only_case_distinct_column_selection_changes_projection_revision(self) -> None:
+        from products.warehouse_sources.backend.facade.api import team_warehouse_projection_revision
+
+        source = ExternalDataSource.objects.create(team=self.team, source_type=ExternalDataSourceType.POSTGRES)
+        schema = ExternalDataSchema.objects.create(
+            name="live_contacts",
+            team=self.team,
+            source=source,
+            table=None,
+            should_sync=False,
+            live_query_enabled=True,
+            enabled_columns=["id", "Email"],
+            sync_type=ExternalDataSchema.SyncType.FULL_REFRESH,
+            sync_type_config={
+                "enabled_columns_are_source_names": True,
+                "schema_metadata": {
+                    "columns": [
+                        {"name": "id", "data_type": "integer", "is_nullable": False},
+                        {"name": "Email", "data_type": "text", "is_nullable": True},
+                        {"name": "email", "data_type": "text", "is_nullable": True},
+                    ]
+                },
+            },
+        )
+
+        before_rev = team_warehouse_projection_revision(self.team.pk)
+        assert before_rev is not None
+
+        response = self.client.patch(
+            f"/api/environments/{self.team.pk}/external_data_schemas/{schema.id}",
+            data={"enabled_columns": ["id", "email"]},
+        )
+        assert response.status_code == 200, response.json()
+
+        after_rev = team_warehouse_projection_revision(self.team.pk)
+        assert after_rev is not None
+        assert after_rev != before_rev
+
+    def test_mask_dropping_history_table_invalidates_join_linked_materialized_model(self) -> None:
+        from django.utils import timezone
+
+        from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
+        from products.data_tools.backend.facade.models import DataWarehouseJoin
+
+        source = ExternalDataSource.objects.create(team=self.team, source_type=ExternalDataSourceType.POSTGRES)
+        consolidated = DataWarehouseTable.objects.create(
+            name="postgres_customers",
+            format="DeltaS3Wrapper",
+            team=self.team,
+            url_pattern="https://bucket.s3/customers/*",
+            queryable_folder="customers__query_1",
+            row_count=5,
+            external_data_source=source,
+            columns={"id": {"clickhouse": "String"}, "email": {"clickhouse": "Nullable(String)"}},
+        )
+        history_table = DataWarehouseTable.objects.create(
+            name="postgres_customers_cdc",
+            format="DeltaS3Wrapper",
+            team=self.team,
+            url_pattern="https://bucket.s3/customers_cdc/*",
+            queryable_folder="customers_cdc__query_1",
+            row_count=5,
+            external_data_source=source,
+            columns={"id": {"clickhouse": "String"}, "email": {"clickhouse": "Nullable(String)"}},
+        )
+        history_table.mark_as_history_table(ph_naming=False)
+        history_table.save(update_fields=["options"])
+
+        schema = ExternalDataSchema.objects.create(
+            name="customers",
+            team=self.team,
+            source=source,
+            table=consolidated,
+            should_sync=False,
+            sync_type=ExternalDataSchema.SyncType.FULL_REFRESH,
+            sync_type_config={
+                "history_table_id": str(history_table.id),
+                "schema_metadata": {
+                    "columns": [
+                        {"name": "id", "data_type": "text", "is_nullable": False},
+                        {"name": "email", "data_type": "text", "is_nullable": True},
+                    ]
+                },
+            },
+        )
+        join = DataWarehouseJoin.objects.create(
+            team=self.team,
+            source_table_name="events",
+            source_table_key="distinct_id",
+            joining_table_name="postgres_customers_cdc",
+            joining_table_key="id",
+            field_name="customer_history",
+        )
+        backing_table = DataWarehouseTable.objects.create(
+            name="events_with_customer_history",
+            format="DeltaS3Wrapper",
+            team=self.team,
+            url_pattern="https://bucket.s3/events_with_customer_history/*",
+            columns={"email": {"clickhouse": "Nullable(String)"}},
+        )
+        saved_query = DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="events_with_customer_history",
+            query={"kind": "HogQLQuery", "query": "SELECT e.customer_history.email FROM events AS e"},
+            external_tables=[],
+            is_materialized=True,
+            table=backing_table,
+            last_run_at=timezone.now(),
+        )
+
+        with (
+            mock.patch(
+                "products.warehouse_sources.backend.temporal.data_imports.cdc.history_table._delete_history_files"
+            ),
+            mock.patch(
+                "products.warehouse_sources.backend.presentation.views.external_data_schema.trigger_external_data_workflow"
+            ),
+        ):
+            response = self.client.patch(
+                f"/api/environments/{self.team.pk}/external_data_schemas/{schema.id}",
+                data={"masked_columns": ["email"], "drop_history_table": True},
+            )
+        assert response.status_code == 200, response.json()
+
+        join.refresh_from_db()
+        history_table.refresh_from_db()
+        saved_query.refresh_from_db()
+        backing_table.refresh_from_db()
+        assert join.deleted is True
+        assert history_table.deleted is True
+        assert saved_query.table_id is None
+        assert backing_table.deleted is True
+
     def test_colliding_column_normalization_uses_source_mapping_and_fails_closed_without_it(self) -> None:
         source = ExternalDataSource.objects.create(team=self.team, source_type=ExternalDataSourceType.POSTGRES)
         table = DataWarehouseTable.objects.create(

@@ -669,16 +669,19 @@ def _schedule_trino_alias_invalidation(team_id: int) -> None:
         )
 
 
-def invalidate_materializations_for_warehouse_table(team_id: int, table_id: UUID | None) -> int:
-    """Drop stale materialized backing tables downstream of a warehouse table whose masks changed.
+def downstream_saved_queries_for_warehouse_table(team_id: int, table_id: UUID | None) -> set[UUID]:
+    """Return saved-query IDs that depend on `table_id`, including via warehouse joins."""
+    if table_id is None:
+        return set()
+    return _downstream_saved_queries_for_warehouse_table(team_id, table_id)
+
+
+def invalidate_materializations_for_saved_queries(team_id: int, saved_query_ids: Collection[UUID]) -> int:
+    """Drop stale materialized backing tables for the given saved-query IDs.
 
     Leaves `is_materialized` and the DAG cadence intact so HogQL falls back to live query evaluation
-    over the upstream table immediately and the next scheduled run rebuilds the materialized table
-    from the masked data.
+    immediately and the next scheduled run rebuilds the materialized table from the updated upstream.
     """
-    if table_id is None:
-        return 0
-    saved_query_ids = _downstream_saved_queries_for_warehouse_table(team_id, table_id)
     if not saved_query_ids:
         return 0
 
@@ -711,6 +714,18 @@ def invalidate_materializations_for_warehouse_table(team_id: int, table_id: UUID
     if has_materialized_downstream:
         _schedule_trino_alias_invalidation(team_id)
     return invalidated
+
+
+def invalidate_materializations_for_warehouse_table(team_id: int, table_id: UUID | None) -> int:
+    """Drop stale materialized backing tables downstream of a warehouse table whose masks changed.
+
+    Leaves `is_materialized` and the DAG cadence intact so HogQL falls back to live query evaluation
+    over the upstream table immediately and the next scheduled run rebuilds the materialized table
+    from the masked data.
+    """
+    return invalidate_materializations_for_saved_queries(
+        team_id, downstream_saved_queries_for_warehouse_table(team_id, table_id)
+    )
 
 
 def saved_query_blocked_by_mask_rebuild(team_id: int, saved_query_id: UUID, job_id: str | None) -> bool:

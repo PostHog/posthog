@@ -95,6 +95,8 @@ _LAZY = {
     "SchedulingUnavailableError": "facade.contracts",
     "enable_saved_query_materialization": "logic.saved_query_materialization",
     "disable_saved_query_materialization": "logic.saved_query_materialization",
+    "downstream_saved_queries_for_warehouse_table": "logic.saved_query_materialization",
+    "invalidate_materializations_for_saved_queries": "logic.saved_query_materialization",
     "invalidate_materializations_for_warehouse_table": "logic.saved_query_materialization",
     "saved_query_blocked_by_mask_rebuild": "logic.saved_query_materialization",
     "saved_query_blocked_for_trino_by_mask_rebuild": "logic.saved_query_materialization",
