@@ -14,34 +14,47 @@ import secrets
 _NO_HOST = "connector-gateway.invalid"
 
 # A variable whose name holds one of these parts configures a store, its address or its credentials.
-# `PERSONS_DB_*` and `PRODUCT_DB_*` hold connection URLs that raw clients open without Django's settings.
 _STORE_NAME_PARTS = (
     "REDIS",
     "KAFKA",
     "CLICKHOUSE",
     "POSTGRES",
     "DATABASE_URL",
+    "PERSONS_DB",
+    "PRODUCT_DB",
     "TEMPORAL",
     "PERSONHOG",
     "DYNAMODB",
-    "PERSONS_DB",
-    "PRODUCT_DB",
+    "CELERY_BROKER",
+    "CELERY_RESULT_BACKEND",
+    "DUCKGRES",
+    "QUERYSERVICE",
+    "SNUFFLE",
 )
-_STORE_NAMES = frozenset({"POSTHOG_DB_NAME", "POSTHOG_DB_USER", "POSTHOG_DB_PASSWORD"})
-# libpq reads every `PG*` variable (PGHOST, PGHOSTADDR, PGSERVICE, PGPASSFILE and the rest) as a connection default.
-_LIBPQ_PREFIX = "PG"
+_STORE_NAMES = frozenset(
+    {
+        "POSTHOG_DB_NAME",
+        "POSTHOG_DB_USER",
+        "POSTHOG_DB_PASSWORD",
+        "AI_RESEARCH_REPLAY_KEY_TABLE",
+        "AI_RESEARCH_V4_KEY_TABLE",
+    }
+)
 
 STORE_DEFAULTS = {
     "DATABASE_URL": f"postgres://none@db.{_NO_HOST}:1/none",
+    "PERSONS_DB_WRITER_URL": f"postgres://none@persons-db.{_NO_HOST}:1/none",
     "REDIS_URL": f"redis://redis.{_NO_HOST}:1/",
     "CLICKHOUSE_HOST": f"clickhouse.{_NO_HOST}",
+    "CLICKHOUSE_LOGS_CLUSTER_HOST": f"clickhouse-logs.{_NO_HOST}",
     "KAFKA_HOSTS": f"kafka.{_NO_HOST}:1",
     "TEMPORAL_HOST": f"temporal.{_NO_HOST}",
 }
 
 
 def is_store_variable(name: str) -> bool:
-    return name in _STORE_NAMES or name.startswith(_LIBPQ_PREFIX) or any(part in name for part in _STORE_NAME_PARTS)
+    # libpq reads every PG* variable (PGPASSFILE, PGSERVICEFILE, PGSSLKEY, ...) as connection defaults.
+    return name.startswith("PG") or name in _STORE_NAMES or any(part in name for part in _STORE_NAME_PARTS)
 
 
 def set_environment_defaults() -> None:
@@ -50,4 +63,4 @@ def set_environment_defaults() -> None:
     os.environ.update(STORE_DEFAULTS)
     # The worker signs nothing with it. A random key passes the base settings' check for the default key.
     os.environ.setdefault("SECRET_KEY", secrets.token_urlsafe(50))
-    os.environ.setdefault("OPT_OUT_CAPTURE", "1")
+    os.environ["OPT_OUT_CAPTURE"] = "1"

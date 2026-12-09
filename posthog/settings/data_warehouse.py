@@ -47,6 +47,11 @@ WAREHOUSE_COLUMN_MASKING_KEY = os.getenv("WAREHOUSE_COLUMN_MASKING_KEY", "")
 # source loading.
 PREWARM_WAREHOUSE_SOURCE_REGISTRY = get_from_env("PREWARM_WAREHOUSE_SOURCE_REGISTRY", False, type_cast=str_to_bool)
 
+# The connector gateway router, as a plaintext gRPC URL inside the cluster: `grpc://<router-service>:8815`. Empty keeps
+# every source connection call in this process. With a URL and CONNECTOR_GATEWAY_JWT_SECRETS (below), the
+# `connector-gateway-web` flag picks the teams whose calls go to the gateway.
+CONNECTOR_GATEWAY_URL = get_from_env("CONNECTOR_GATEWAY_URL", "")
+
 # Default (connect, read) timeout in seconds for an HTTP request that an import source sends with no
 # timeout of its own. The read value is the longest silence between two socket reads, not a limit on
 # the whole response. A source that needs more passes its own timeout, which always wins.
@@ -324,4 +329,6 @@ WAREHOUSE_QUEUE_SCHEDULER_FIRING_ENABLED: bool = get_from_env(
 # Keys that sign the token Django sends with each connector gateway call. Comma-separated, newest first: the first
 # key signs, and the gateway verifies against every key, so a key rotates without a coordinated deploy. Empty
 # disables the gateway: minting a token raises.
-CONNECTOR_GATEWAY_JWT_SECRETS: list[str] = get_list(os.getenv("CONNECTOR_GATEWAY_JWT_SECRETS", ""))
+CONNECTOR_GATEWAY_JWT_SECRETS: list[str] = [
+    secret for secret in get_list(os.getenv("CONNECTOR_GATEWAY_JWT_SECRETS", "")) if secret
+]
