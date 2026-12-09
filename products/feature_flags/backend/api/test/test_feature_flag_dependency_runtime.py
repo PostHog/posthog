@@ -425,6 +425,18 @@ class TestFeatureFlagDependencyRuntime(APIBaseTest):
         dependent.refresh_from_db()
         assert (dependent.active, dependent.deleted) == (restoring, restoring)
 
+    def test_enabling_while_replacing_a_stored_flag_key_with_its_id_succeeds(self) -> None:
+        target = self._flag("target_key", "all")
+        filters = _depends_on(target.id)
+        filters["groups"][0]["properties"][0]["key"] = target.key
+        dependent = self._flag("dependent", "all", filters=filters, active=False)
+
+        response = self._patch(dependent, {"active": True, "filters": _depends_on(target.id)})
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        dependent.refresh_from_db()
+        assert dependent.active
+
     @parameterized.expand(
         [
             ("space", " {id}", None),

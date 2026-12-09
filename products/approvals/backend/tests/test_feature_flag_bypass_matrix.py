@@ -489,18 +489,28 @@ class TestBypassMatrixControls(FeatureFlagBypassMatrixBase):
         assert FeatureFlag.objects.filter(team=self.team, key="born-disabled", active=False).exists()
         assert ChangeRequest.objects.count() == 0
 
-    def test_enable_with_a_stored_flag_key_dependency_is_rejected_without_a_change_request(self, _mock_enabled):
+    @parameterized.expand([("enable_only", False), ("enable_with_filters_keeping_the_key", True)])
+    def test_enable_with_a_stored_flag_key_dependency_is_rejected_without_a_change_request(
+        self, _mock_enabled, _name, send_filters
+    ):
         _enable_policy_for(self, "feature_flag.enable")
         target = self._flag(active=True, key="target")
         flag = self._flag(active=False)
-        flag.filters = {
-            "groups": [{"properties": [{"key": target.key, "type": "flag", "value": "true"}], "rollout_percentage": 50}]
+        filters = {
+            "groups": [
+                {
+                    "properties": [
+                        {"key": target.key, "type": "flag", "value": "true", "operator": "flag_evaluates_to"}
+                    ],
+                    "rollout_percentage": 50,
+                }
+            ]
         }
+        flag.filters = filters
         flag.save()
+        body: dict[str, Any] = {"active": True, "filters": filters} if send_filters else {"active": True}
 
-        response = self.client.patch(
-            f"/api/projects/{self.team.id}/feature_flags/{flag.id}/", {"active": True}, format="json"
-        )
+        response = self.client.patch(f"/api/projects/{self.team.id}/feature_flags/{flag.id}/", body, format="json")
 
         assert response.status_code == 400, response.json()
         flag.refresh_from_db()
