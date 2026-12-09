@@ -42,7 +42,6 @@ from posthog.sync import database_sync_to_async_pool
 from products.warehouse_sources.backend.facade.contracts import WAREHOUSE_SOURCE_USAGE_TYPE, SharedCredentialsError
 from products.warehouse_sources.backend.logic.credential_auth_types import credentials_accessor
 from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
-from products.warehouse_sources.backend.types import ExternalDataSourceType
 
 logger = structlog.get_logger(__name__)
 
@@ -287,9 +286,10 @@ def _identity(source_type: str, fields: Mapping[str, Any]) -> str:
     # The registry loads every source, so keep it off this module's import path.
     from products.warehouse_sources.backend.temporal.data_imports.sources.common.registry import (  # noqa: PLC0415 — heavy import
         SourceRegistry,
+        known_source_key,
     )
 
-    source = SourceRegistry.get_source(ExternalDataSourceType(source_type))
+    source = SourceRegistry.get_source(known_source_key(source_type))
     fields = comparable_connection_fields(source_type, fields)
     return json.dumps(_identity_parts(fields, source.credential_identity_fields), sort_keys=True)
 
@@ -408,9 +408,10 @@ def comparable_connection_fields(source_type: str, fields: Mapping[str, Any]) ->
     )
     from products.warehouse_sources.backend.temporal.data_imports.sources.common.registry import (  # noqa: PLC0415 — as above
         SourceRegistry,
+        known_source_key,
     )
 
-    source = SourceRegistry.get_source(ExternalDataSourceType(source_type))
+    source = SourceRegistry.get_source(known_source_key(source_type))
     return nest_flat_select_containers(dict(fields), source.get_source_config.fields, source.flat_stored_selects)
 
 

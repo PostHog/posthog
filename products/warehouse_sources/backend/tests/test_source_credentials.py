@@ -591,6 +591,34 @@ class TestWarehouseSourceCredentialsStore(BaseTest):
         assert self._fields_of_row(pk, source_type) == fields
         assert WarehouseSourceCredentialsStore.get(source) == new_fields
 
+    @parameterized.expand(
+        [
+            ("rotate_secret", False, {"admin_secret": "rotated"}, "in_place"),
+            ("rotate_secret_of_shared_row", True, {"admin_secret": "rotated"}, "conflict"),
+            ("change_host_of_shared_row", True, {"graphql_url": "https://other.example.com/v1/graphql"}, "new_row"),
+        ]
+    )
+    def test_update_of_a_plugin_key_source(
+        self, _name: str, shared: bool, change: dict[str, Any], outcome: str
+    ) -> None:
+        # Hasura has no ExternalDataSourceType member, so this runs the store's lookup by plugin key.
+        hasura = cast(ExternalDataSourceType, "Hasura")
+        fields = {"graphql_url": "https://hasura.example.com/v1/graphql", "admin_secret": "fake-secret"}
+        source = self._source(hasura)
+        pk = self._create(source, fields)
+        if shared:
+            self._referencing(pk, hasura)
+        new_fields = {**fields, **change}
+
+        if outcome == "conflict":
+            with self.assertRaises(SharedCredentialsError):
+                WarehouseSourceCredentialsStore.update(source, new_fields)
+            assert WarehouseSourceCredentialsStore.get(source) == fields
+            return
+        new_pk = WarehouseSourceCredentialsStore.update(source, new_fields).legacy_id
+        assert (new_pk == pk) == (outcome == "in_place")
+        assert WarehouseSourceCredentialsStore.get(source) == new_fields
+
     def test_update_of_a_row_of_another_kind_raises(self) -> None:
         stripe = self._source(ExternalDataSourceType.STRIPE)
         stripe_pk = self._create(stripe, STRIPE_FIELDS)
