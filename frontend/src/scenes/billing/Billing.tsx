@@ -63,6 +63,7 @@ export function Billing(): JSX.Element {
         billingManagedByPartnerNotice,
         billingManagedByVercelNotice,
         isBillingManagedByVercel,
+        canDowngradeToFree,
     } = useValues(billingLogic)
     const { reportBillingShown } = useActions(billingLogic)
     const { preflight, isCloudOrDev } = useValues(preflightLogic)
@@ -289,7 +290,7 @@ export function Billing(): JSX.Element {
                 ))}
 
             <div>
-                {billing?.subscription_level == 'paid' && !!platformAndSupportProduct && !isBillingManagedByVercel ? (
+                {canDowngradeToFree && !!platformAndSupportProduct && !isBillingManagedByVercel ? (
                     <>
                         <LemonDivider />
                         <UnsubscribeCard product={platformAndSupportProduct} />

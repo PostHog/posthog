@@ -45,7 +45,7 @@ export const UnsubscribeCard = ({ product }: { product: BillingProductV2Type }):
                     size="small"
                     onClick={() => {
                         setSurveyResponse('$survey_response_1', product.type)
-                        reportSurveyShown(UNSUBSCRIBE_SURVEY_ID, product.type)
+                        reportSurveyShown(UNSUBSCRIBE_SURVEY_ID, product.type, true)
                     }}
                 >
                     Downgrade to free plan

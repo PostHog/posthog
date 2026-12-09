@@ -159,6 +159,7 @@ export interface billingProductLogicValues {
         upgradePlan: BillingPlanType
     }
     customLimitUsd: number | null
+    downgradesWholeOrg: boolean
     eventsRetentionPlansAfterUnsubscribe: (BillingPlanType | null)[] | null
     freeTier: number
     hasCustomLimitSet: boolean
@@ -170,6 +171,7 @@ export interface billingProductLogicValues {
     isDataPipelinesDeprecated: boolean
     isEditingBillingLimit: boolean
     isLowerTierThanCurrentAddon: boolean
+    isOrgWideDowngrade: boolean
     isPlanComparisonModalOpen: boolean
     isPricingModalOpen: boolean
     isProductWithVariants: boolean
@@ -319,8 +321,10 @@ export interface billingProductLogicActions {
     }
     reportSurveyShown: (
         surveyID: string,
-        productType: string
+        productType: string,
+        orgWide?: boolean
     ) => {
+        orgWide: boolean
         productType: string
         surveyID: string
     }
@@ -495,8 +499,9 @@ export interface billingProductLogicMeta {
             billing: BillingType | null,
             product: BillingProductV2AddonType | BillingProductV2Type
         ) => boolean
+        downgradesWholeOrg: (billing: BillingType | null, isOrgWideDowngrade: boolean) => boolean
         productsToDeactivate: (
-            billing: BillingType | null,
+            downgradesWholeOrg: boolean,
             isAddonProduct: boolean,
             product: BillingProductV2AddonType | BillingProductV2Type
         ) => string
@@ -656,7 +661,11 @@ export const billingProductLogic = kea<billingProductLogicType>([
         toggleIsPlanComparisonModalOpen: (highlightedFeatureKey?: string) => ({ highlightedFeatureKey }),
         setSurveyResponse: (key: string, value: string | string[]) => ({ key, value }),
         toggleSurveyReason: (reason: string) => ({ reason }),
-        reportSurveyShown: (surveyID: string, productType: string) => ({ surveyID, productType }),
+        reportSurveyShown: (surveyID: string, productType: string, orgWide: boolean = false) => ({
+            surveyID,
+            productType,
+            orgWide,
+        }),
         reportSurveySent: (surveyID: string, surveyResponse: Record<string, string | string[]>) => ({
             surveyID,
             surveyResponse,
@@ -807,6 +816,12 @@ export const billingProductLogic = kea<billingProductLogicType>([
             false as boolean,
             {
                 setHedgehogSatisfied: (_, { satisfied }) => satisfied,
+            },
+        ],
+        isOrgWideDowngrade: [
+            false as boolean,
+            {
+                reportSurveyShown: (_, { orgWide }) => orgWide,
             },
         ],
         confirmUpgradeModalOpen: [
@@ -1063,13 +1078,18 @@ export const billingProductLogic = kea<billingProductLogicType>([
             (billing: BillingType | null, product: BillingProductV2AddonType | BillingProductV2Type): boolean =>
                 !!billing?.products?.some((p) => p.addons?.some((addon) => addon.type === product?.type)),
         ],
+        downgradesWholeOrg: [
+            (s) => [s.billing, s.isOrgWideDowngrade],
+            (billing: BillingType | null, isOrgWideDowngrade: boolean): boolean =>
+                billing?.subscription_level === 'paid' || isOrgWideDowngrade,
+        ],
         productsToDeactivate: [
-            (s, p) => [s.billing, s.isAddonProduct, p.product],
+            (s, p) => [s.downgradesWholeOrg, s.isAddonProduct, p.product],
             (
-                billing: BillingType | null,
+                downgradesWholeOrg: boolean,
                 isAddonProduct: boolean,
                 product: BillingProductV2AddonType | BillingProductV2Type
-            ): string => (billing?.subscription_level === 'paid' && !isAddonProduct ? 'all_products' : product.type),
+            ): string => (downgradesWholeOrg && !isAddonProduct ? 'all_products' : product.type),
         ],
         eventsRetentionPlansAfterUnsubscribe: [
             (s, p) => [
