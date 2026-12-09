@@ -406,7 +406,7 @@ pub fn run_trace_filter(
     let timeout_ms = options
         .and_then(|o| o.timeout_ms)
         .unwrap_or(filters::DEFAULT_FILTER_TIMEOUT_MS);
-    let globals = globals()?;
+    let globals = catching_panics(globals).and_then(|converted| converted)?;
     catching_panics(|| filters::trace_filter(get_registered(handle), globals, start, timeout_ms))
 }
 
@@ -737,8 +737,13 @@ mod tests {
             },
         )
         .expect("no panic");
+        let unconvertible = run_trace_filter(handle, None, || panic!("todo: BigInt"));
         release_program(handle);
 
+        assert!(
+            unconvertible.is_err(),
+            "a conversion panic is an error, not an abort"
+        );
         assert_eq!(timed_out.stop, "timeout");
         assert_eq!(capped.stop, "trace_limit");
         assert_eq!(capped.steps.len(), filters::MAX_TRACED_STEPS);
