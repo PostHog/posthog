@@ -509,10 +509,7 @@ def test_plan_scanner_schedule_ops_caps_each_list_and_puts_missing_before_drifte
     missing = [uuid.uuid4() for _ in range(2)]
     drifted = uuid.uuid4()
     orphans = [uuid.uuid4() for _ in range(3)]
-    with (
-        patch(f"{_ACTIVITIES}.RECONCILE_MAX_SCHEDULE_UPSERTS_PER_TICK", 2),
-        patch(f"{_ACTIVITIES}.RECONCILE_MAX_SCHEDULE_DELETES_PER_TICK", 2),
-    ):
+    with patch(f"{_ACTIVITIES}.RECONCILE_MAX_SCHEDULE_OPS_PER_TICK", 2):
         plan = plan_scanner_schedule_ops(
             _enabled(*((sid, 1, fp) for sid in [*missing, drifted])),
             _existing((drifted, "stale"), *((sid, fp) for sid in orphans)),
@@ -525,7 +522,7 @@ def test_plan_scanner_schedule_ops_caps_each_list_and_puts_missing_before_drifte
 def test_plan_scanner_schedule_ops_varies_which_capped_scanners_go_first() -> None:
     fp = compute_schedule_fingerprint({})
     missing = [uuid.uuid4() for _ in range(20)]
-    with patch(f"{_ACTIVITIES}.RECONCILE_MAX_SCHEDULE_UPSERTS_PER_TICK", 2):
+    with patch(f"{_ACTIVITIES}.RECONCILE_MAX_SCHEDULE_OPS_PER_TICK", 2):
         picks = {
             frozenset(
                 op.scanner_id

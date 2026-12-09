@@ -4,7 +4,6 @@ import asyncio
 import datetime as dt
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
-from uuid import UUID
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy
@@ -37,7 +36,6 @@ from products.replay_vision.backend.temporal.reconciler_types import (
     DeleteScannerScheduleActivityInputs,
     ReconcileScannerSchedulesInputs,
     ReconcileScannerSchedulesResult,
-    UpsertScannerScheduleActivityInputs,
 )
 
 if TYPE_CHECKING:
@@ -91,53 +89,49 @@ class ReconcileScannerSchedulesWorkflow(PostHogWorkflow):
     async def _run_reapers(self, *, concurrently: bool) -> None:
         # Each reaper is best-effort and isolated: one failure must not stop the others, and none of
         # them may stop schedule sync.
-        reapers: list[tuple[str, Callable[[], Awaitable[None]]]] = [
-            (
+        async def isolated(failure_event: str, reaper: Awaitable[None]) -> None:
+            try:
+                await reaper
+            except Exception:
+                workflow.logger.exception(failure_event)
+
+        reapers = [
+            isolated(
                 "replay_vision.reap_orphaned_observations_failed",
-                lambda: self._run_reaper(
-                    reap_orphaned_observations_activity,
-                    heartbeat_timeout=REAP_ORPHANED_OBSERVATIONS_HEARTBEAT_TIMEOUT,
+                self._run_reaper(
+                    reap_orphaned_observations_activity, heartbeat_timeout=REAP_ORPHANED_OBSERVATIONS_HEARTBEAT_TIMEOUT
                 ),
             ),
-            (
+            isolated(
                 "replay_vision.reap_childless_inline_scanners_failed",
-                lambda: self._run_reaper(reap_childless_inline_scanners_activity),
+                self._run_reaper(reap_childless_inline_scanners_activity),
             ),
-            (
+            isolated(
                 "replay_vision.reap_backfill_schedules_failed",
                 # A full schedule listing outlives the short reaper attempt, so this one keeps a long
                 # attempt and leans on heartbeats to detect a dead worker.
-                lambda: self._run_reaper(
+                self._run_reaper(
                     reap_backfill_schedules_activity,
                     heartbeat_timeout=REAP_BACKFILL_SCHEDULES_HEARTBEAT_TIMEOUT,
                     start_to_close_timeout=REAP_BACKFILL_SCHEDULES_TIMEOUT,
                     schedule_to_close_timeout=REAP_BACKFILL_SCHEDULES_SCHEDULE_TO_CLOSE,
                 ),
             ),
-            (
-                "replay_vision.start_launched_scanners_failed",
-                lambda: self._run_reaper(start_launched_scanners_activity),
+            isolated(
+                "replay_vision.start_launched_scanners_failed", self._run_reaper(start_launched_scanners_activity)
             ),
-            (
+            isolated(
                 "replay_vision.complete_observation_requests_failed",
-                lambda: self._run_reaper(
-                    complete_observation_requests_activity,
-                    start_to_close_timeout=COMPLETE_OBSERVATION_REQUESTS_TIMEOUT,
+                self._run_reaper(
+                    complete_observation_requests_activity, start_to_close_timeout=COMPLETE_OBSERVATION_REQUESTS_TIMEOUT
                 ),
             ),
         ]
-
-        async def isolated(failure_event: str, run_reaper: Callable[[], Awaitable[None]]) -> None:
-            try:
-                await run_reaper()
-            except Exception:
-                workflow.logger.exception(failure_event)
-
         if concurrently:
-            await asyncio.gather(*(isolated(event, run_reaper) for event, run_reaper in reapers))
+            await asyncio.gather(*reapers)
         else:
-            for event, run_reaper in reapers:
-                await isolated(event, run_reaper)
+            for reaper in reapers:
+                await reaper
 
     async def _sync_schedules(self) -> tuple[ReconcileScannerSchedulesResult, ApplicationError | None]:
         """Converge per-scanner schedules with the table. Returns the result plus a systemic failure to
@@ -158,32 +152,18 @@ class ReconcileScannerSchedulesWorkflow(PostHogWorkflow):
             return ReconcileScannerSchedulesResult(), ApplicationError(
                 f"reconciler: planning failed: {err.cause or err}"
             )
-        upsert_team_ids = {op.scanner_id: op.team_id for op in plan.upserts}
-        to_upsert = list(upsert_team_ids)
+        to_upsert = [op.scanner_id for op in plan.upserts]
         to_delete = plan.deletes
 
         upsert_results, delete_results = await asyncio.gather(
+            self._fan_out([self._schedule_op(upsert_scanner_schedule_activity, op) for op in plan.upserts]),
             self._fan_out(
-                to_upsert,
-                lambda sid: workflow.execute_activity(
-                    upsert_scanner_schedule_activity,
-                    UpsertScannerScheduleActivityInputs(scanner_id=sid, team_id=upsert_team_ids[sid]),
-                    start_to_close_timeout=RECONCILE_SCHEDULE_OP_TIMEOUT,
-                    schedule_to_close_timeout=RECONCILE_SCHEDULE_OP_SCHEDULE_TO_CLOSE,
-                    retry_policy=RetryPolicy(maximum_attempts=3),
-                    priority=RECONCILER_ACTIVITY_PRIORITY,
-                ),
-            ),
-            self._fan_out(
-                to_delete,
-                lambda sid: workflow.execute_activity(
-                    delete_scanner_schedule_activity,
-                    DeleteScannerScheduleActivityInputs(scanner_id=sid),
-                    start_to_close_timeout=RECONCILE_SCHEDULE_OP_TIMEOUT,
-                    schedule_to_close_timeout=RECONCILE_SCHEDULE_OP_SCHEDULE_TO_CLOSE,
-                    retry_policy=RetryPolicy(maximum_attempts=3),
-                    priority=RECONCILER_ACTIVITY_PRIORITY,
-                ),
+                [
+                    self._schedule_op(
+                        delete_scanner_schedule_activity, DeleteScannerScheduleActivityInputs(scanner_id=sid)
+                    )
+                    for sid in to_delete
+                ]
             ),
         )
         result = ReconcileScannerSchedulesResult(
@@ -224,11 +204,21 @@ class ReconcileScannerSchedulesWorkflow(PostHogWorkflow):
             priority=RECONCILER_ACTIVITY_PRIORITY,
         )
 
-    async def _fan_out(self, scanner_ids: list[UUID], make_coro: Callable[[UUID], Awaitable[None]]) -> list[bool]:
-        if not scanner_ids:
+    def _schedule_op(self, schedule_activity: Callable[[Any], Awaitable[None]], inputs: Any) -> Awaitable[None]:
+        return workflow.execute_activity(
+            schedule_activity,
+            inputs,
+            start_to_close_timeout=RECONCILE_SCHEDULE_OP_TIMEOUT,
+            schedule_to_close_timeout=RECONCILE_SCHEDULE_OP_SCHEDULE_TO_CLOSE,
+            retry_policy=RetryPolicy(maximum_attempts=3),
+            priority=RECONCILER_ACTIVITY_PRIORITY,
+        )
+
+    async def _fan_out(self, ops: list[Awaitable[None]]) -> list[bool]:
+        if not ops:
             return []
         # return_exceptions so one scanner's failure doesn't block the others.
-        results = await asyncio.gather(*(make_coro(sid) for sid in scanner_ids), return_exceptions=True)
+        results = await asyncio.gather(*ops, return_exceptions=True)
         return [not isinstance(r, BaseException) for r in results]
 
 

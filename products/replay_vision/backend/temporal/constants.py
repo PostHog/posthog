@@ -132,8 +132,7 @@ RECONCILE_SCHEDULE_OP_TIMEOUT = dt.timedelta(seconds=60)
 # With the plan's budget, keeps a tick whose operations keep failing inside the execution timeout.
 RECONCILE_SCHEDULE_OP_SCHEDULE_TO_CLOSE = dt.timedelta(seconds=120)
 # Together well under Temporal's 2,000 pending activities per workflow, so a fleet-wide change rolls out over ticks.
-RECONCILE_MAX_SCHEDULE_UPSERTS_PER_TICK = 500
-RECONCILE_MAX_SCHEDULE_DELETES_PER_TICK = 500
+RECONCILE_MAX_SCHEDULE_OPS_PER_TICK = 500
 
 # Short attempts so one stranded on a dying worker reruns on a live one instead of holding the tick.
 REAPER_OP_TIMEOUT = dt.timedelta(seconds=45)

@@ -11,8 +11,7 @@ from posthog.temporal.common.search_attributes import POSTHOG_SCHEDULE_FINGERPRI
 
 from products.replay_vision.backend.temporal.constants import (
     LIST_ENABLED_SCANNERS_TIMEOUT,
-    RECONCILE_MAX_SCHEDULE_DELETES_PER_TICK,
-    RECONCILE_MAX_SCHEDULE_UPSERTS_PER_TICK,
+    RECONCILE_MAX_SCHEDULE_OPS_PER_TICK,
     SCANNER_SCHEDULE_ID_PREFIX,
     SCANNER_SCHEDULE_TYPE,
     SWEEP_SCANNER_WORKFLOW_NAME,
@@ -110,9 +109,9 @@ def plan_scanner_schedule_ops(
     return ScannerScheduleOpsPlan(
         upserts=[
             UpsertScannerScheduleActivityInputs(scanner_id=sid, team_id=enabled[sid].team_id)
-            for sid in to_upsert[:RECONCILE_MAX_SCHEDULE_UPSERTS_PER_TICK]
+            for sid in to_upsert[:RECONCILE_MAX_SCHEDULE_OPS_PER_TICK]
         ],
-        deletes=to_delete[:RECONCILE_MAX_SCHEDULE_DELETES_PER_TICK],
+        deletes=to_delete[:RECONCILE_MAX_SCHEDULE_OPS_PER_TICK],
     )
 
 
