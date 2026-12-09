@@ -1590,6 +1590,10 @@ class LogsViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet):
         if isinstance(exc, ConcurrencyLimitExceeded):
             logger.warning("logs_query_concurrency_limit_exceeded", team_id=self.team_id, detail=str(exc))
             exc = Throttled(wait=CONCURRENCY_LIMIT_RETRY_AFTER_SECONDS, detail=CONCURRENCY_LIMIT_USER_MESSAGE)
+        # Filters compile into HogQL on every read action, so a filter the caller got wrong (such as a
+        # message regex RE2 cannot compile) is a 400 everywhere, not a 500 reported to error tracking.
+        if isinstance(exc, QueryError | ExposedCHQueryError):
+            return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return super().handle_exception(exc)
 
     @staticmethod
