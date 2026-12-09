@@ -26,7 +26,7 @@ import preflightJson from '~/mocks/fixtures/_preflight.json'
 import { useMocks } from '~/mocks/jest'
 import { ProductKey } from '~/queries/schema/schema-general'
 import { initKeaTests } from '~/test/init'
-import { BillingProductV2Type, BillingProvider, BillingType, StartupProgramLabel } from '~/types'
+import { BillingPlan, BillingProductV2Type, BillingProvider, BillingType, StartupProgramLabel } from '~/types'
 
 const creditOverviewResponse = {
     eligible: false,
@@ -487,6 +487,64 @@ describe('billingLogic', () => {
             answer: [
                 200,
                 { ...billingJson, billing_provider: BillingProvider.PostHog, has_active_subscription: false },
+            ],
+            expected: {
+                isBillingManagedByVercel: false,
+                billingManagedByVercelNotice: null,
+                billingManagedByVercelDisabledReason: null,
+                showBillingHero: true,
+            },
+        },
+        {
+            name: 'PostHog with an annual pay-as-you-go plan',
+            answer: [
+                200,
+                {
+                    ...billingJson,
+                    billing_provider: BillingProvider.PostHog,
+                    has_active_subscription: true,
+                    is_annual_plan_customer: true,
+                    billing_plan: BillingPlan.Paid,
+                },
+            ],
+            expected: {
+                isBillingManagedByVercel: false,
+                billingManagedByVercelNotice: null,
+                billingManagedByVercelDisabledReason: null,
+                showBillingHero: false,
+            },
+        },
+        {
+            name: 'PostHog with an annual Enterprise plan',
+            answer: [
+                200,
+                {
+                    ...billingJson,
+                    billing_provider: BillingProvider.PostHog,
+                    has_active_subscription: true,
+                    is_annual_plan_customer: true,
+                    billing_plan: BillingPlan.Enterprise,
+                },
+            ],
+            expected: {
+                isBillingManagedByVercel: false,
+                billingManagedByVercelNotice: null,
+                billingManagedByVercelDisabledReason: null,
+                showBillingHero: true,
+            },
+        },
+        {
+            name: 'PostHog with an annual plan and a startup program',
+            answer: [
+                200,
+                {
+                    ...billingJson,
+                    billing_provider: BillingProvider.PostHog,
+                    has_active_subscription: true,
+                    is_annual_plan_customer: true,
+                    billing_plan: BillingPlan.Paid,
+                    startup_program_label: StartupProgramLabel.Startup,
+                },
             ],
             expected: {
                 isBillingManagedByVercel: false,
