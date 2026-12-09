@@ -111,6 +111,21 @@ impl KafkaLogRow {
         scope: Option<InstrumentationScope>,
         max_past: TimeDelta,
     ) -> Result<(Self, bool)> {
+        Self::from_converted(
+            record,
+            extract_resource_attributes(resource),
+            instrumentation_scope_name(scope.as_ref()),
+            max_past,
+        )
+    }
+
+    /// Converting once per resource and scope keeps per-row work to what the budget charges.
+    pub fn from_converted(
+        record: LogRecord,
+        resource_attributes: HashMap<String, String>,
+        instrumentation_scope: String,
+        max_past: TimeDelta,
+    ) -> Result<(Self, bool)> {
         // Extract body - convert any AnyValue type to JSON string
         let body = match record.body {
             Some(body) => match body.value {
@@ -136,8 +151,6 @@ impl KafkaLogRow {
             (severity_text, severity_number)
         };
 
-        let resource_attributes = extract_resource_attributes(resource);
-
         let mut attributes: HashMap<String, String> = record
             .attributes
             .into_iter()
@@ -150,11 +163,6 @@ impl KafkaLogRow {
                 )
             })
             .collect();
-
-        let instrumentation_scope = match scope {
-            Some(s) => format!("{}@{}", s.name, s.version),
-            None => "".to_string(),
-        };
 
         let event_name = record.event_name;
         let service_name = extract_string_from_map(&resource_attributes, "service.name");
@@ -175,6 +183,9 @@ impl KafkaLogRow {
             apply_timestamp_override_with_past_limit(raw_timestamp, &mut attributes, max_past);
 
         let observed_timestamp = Utc::now();
+
+        // Repeated keys leave room for every copy sent, which the expansion budget does not charge.
+        attributes.shrink_to_fit();
 
         let log_row = Self {
             uuid: Uuid::now_v7().to_string(),
@@ -367,12 +378,16 @@ fn convert_severity_number_to_text(severity_number: i32) -> String {
     }
 }
 
+pub fn instrumentation_scope_name(scope: Option<&InstrumentationScope>) -> String {
+    scope.map_or_else(String::new, |s| format!("{}@{}", s.name, s.version))
+}
+
 pub fn extract_resource_attributes(resource: Option<Resource>) -> HashMap<String, String> {
     let Some(resource) = resource else {
         return HashMap::new();
     };
 
-    resource
+    let mut attributes: HashMap<String, String> = resource
         .attributes
         .into_iter()
         .map(|kv| {
@@ -383,7 +398,11 @@ pub fn extract_resource_attributes(resource: Option<Resource>) -> HashMap<String
                 })),
             )
         })
-        .collect()
+        .collect();
+    // Repeated keys collapse into one entry, but the map keeps capacity for every key sent, and
+    // every row clones that capacity. Shrinking keeps each row's copy the size of what it holds.
+    attributes.shrink_to_fit();
+    attributes
 }
 
 // TODO - pull this from PG
@@ -457,6 +476,43 @@ pub fn any_value_to_string(value: AnyValue) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_record_attribute_keys_leave_no_spare_capacity() {
+        let record = LogRecord {
+            attributes: vec![
+                opentelemetry_proto::tonic::common::v1::KeyValue {
+                    key: "k".to_string(),
+                    value: None,
+                };
+                100_000
+            ],
+            ..Default::default()
+        };
+
+        let (row, _) = KafkaLogRow::new(record, None, None, default_max_past()).unwrap();
+
+        assert!(row.attributes.capacity() < 16);
+    }
+
+    #[test]
+    fn test_repeated_resource_keys_leave_no_spare_capacity() {
+        let resource = Resource {
+            attributes: vec![
+                opentelemetry_proto::tonic::common::v1::KeyValue {
+                    key: "k".to_string(),
+                    value: None,
+                };
+                100_000
+            ],
+            ..Default::default()
+        };
+
+        let attributes = extract_resource_attributes(Some(resource));
+
+        assert_eq!(attributes.len(), 1);
+        assert!(attributes.clone().capacity() < 16);
+    }
     use apache_avro::{Codec, Reader, Schema, Writer};
 
     use crate::avro_schema::AVRO_SCHEMA;

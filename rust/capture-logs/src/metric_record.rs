@@ -22,7 +22,9 @@ use siphasher::sip::SipHasher13;
 use tracing::debug;
 use uuid::Uuid;
 
-use crate::log_record::{extract_span_id, extract_trace_id, override_timestamp};
+use crate::log_record::{
+    extract_span_id, extract_trace_id, instrumentation_scope_name, override_timestamp,
+};
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct KafkaMetricRow {
@@ -81,14 +83,22 @@ pub fn flatten_metric(
     resource: Option<&Resource>,
     scope: Option<&InstrumentationScope>,
 ) -> Result<(Vec<KafkaMetricRow>, u64)> {
+    flatten_metric_converted(
+        metric,
+        &extract_resource_attributes(resource),
+        &instrumentation_scope_name(scope),
+    )
+}
+
+/// Converting once per resource and scope keeps per-row work to what the budget charges.
+pub fn flatten_metric_converted(
+    metric: Metric,
+    resource_attributes: &HashMap<String, String>,
+    instrumentation_scope: &str,
+) -> Result<(Vec<KafkaMetricRow>, u64)> {
     let metric_name = metric.name;
     let unit = metric.unit;
-    let resource_attributes = extract_resource_attributes(resource);
-    let service_name = extract_string_from_map(&resource_attributes, "service.name");
-    let instrumentation_scope = match scope {
-        Some(s) => format!("{}@{}", s.name, s.version),
-        None => String::new(),
-    };
+    let service_name = extract_string_from_map(resource_attributes, "service.name");
 
     let mut rows = Vec::new();
     let mut timestamps_overridden: u64 = 0;
@@ -104,9 +114,9 @@ pub fn flatten_metric(
                     &metric_name,
                     "gauge",
                     &unit,
-                    &resource_attributes,
+                    resource_attributes,
                     &service_name,
-                    &instrumentation_scope,
+                    instrumentation_scope,
                     dp.time_unix_nano,
                     dp.start_time_unix_nano,
                     &dp.attributes,
@@ -130,9 +140,9 @@ pub fn flatten_metric(
                     &metric_name,
                     "sum",
                     &unit,
-                    &resource_attributes,
+                    resource_attributes,
                     &service_name,
-                    &instrumentation_scope,
+                    instrumentation_scope,
                     dp.time_unix_nano,
                     dp.start_time_unix_nano,
                     &dp.attributes,
@@ -164,9 +174,9 @@ pub fn flatten_metric(
                     &metric_name,
                     "histogram",
                     &unit,
-                    &resource_attributes,
+                    resource_attributes,
                     &service_name,
-                    &instrumentation_scope,
+                    instrumentation_scope,
                     dp.time_unix_nano,
                     dp.start_time_unix_nano,
                     &dp.attributes,
@@ -202,9 +212,9 @@ pub fn flatten_metric(
                     &metric_name,
                     "exponential_histogram",
                     &unit,
-                    &resource_attributes,
+                    resource_attributes,
                     &service_name,
-                    &instrumentation_scope,
+                    instrumentation_scope,
                     dp.time_unix_nano,
                     dp.start_time_unix_nano,
                     &dp.attributes,
@@ -239,9 +249,9 @@ pub fn flatten_metric(
                     &metric_name,
                     "summary",
                     &unit,
-                    &resource_attributes,
+                    resource_attributes,
                     &service_name,
-                    &instrumentation_scope,
+                    instrumentation_scope,
                     dp.time_unix_nano,
                     dp.start_time_unix_nano,
                     &dp.attributes,
@@ -341,6 +351,9 @@ fn build_number_row(
     }
 
     let observed_timestamp = Utc::now();
+
+    // Repeated keys leave room for every copy sent, which the expansion budget does not charge.
+    attributes.shrink_to_fit();
 
     let row = KafkaMetricRow {
         uuid: Uuid::now_v7().to_string(),
@@ -514,12 +527,12 @@ fn extract_string_from_map(attributes: &HashMap<String, String>, key: &str) -> S
     }
 }
 
-pub(crate) fn extract_resource_attributes(resource: Option<&Resource>) -> HashMap<String, String> {
+pub fn extract_resource_attributes(resource: Option<&Resource>) -> HashMap<String, String> {
     let Some(resource) = resource else {
         return HashMap::new();
     };
 
-    resource
+    let mut attributes: HashMap<String, String> = resource
         .attributes
         .iter()
         .map(|kv| {
@@ -530,7 +543,11 @@ pub(crate) fn extract_resource_attributes(resource: Option<&Resource>) -> HashMa
                 })),
             )
         })
-        .collect()
+        .collect();
+    // Repeated keys collapse into one entry, but the map keeps capacity for every key sent, and
+    // every row clones that capacity. Shrinking keeps each row's copy the size of what it holds.
+    attributes.shrink_to_fit();
+    attributes
 }
 
 fn any_value_to_json(value: AnyValue) -> JsonValue {
@@ -571,6 +588,25 @@ fn any_value_to_string(value: AnyValue) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_repeated_resource_keys_leave_no_spare_capacity() {
+        let resource = Resource {
+            attributes: vec![
+                opentelemetry_proto::tonic::common::v1::KeyValue {
+                    key: "k".to_string(),
+                    value: None,
+                };
+                100_000
+            ],
+            ..Default::default()
+        };
+
+        let attributes = extract_resource_attributes(Some(&resource));
+
+        assert_eq!(attributes.len(), 1);
+        assert!(attributes.clone().capacity() < 16);
+    }
     use chrono::TimeDelta;
 
     #[test]
@@ -614,6 +650,37 @@ mod tests {
             span_id,
             trace_id,
         }
+    }
+
+    #[test]
+    fn test_repeated_data_point_attribute_keys_leave_no_spare_capacity() {
+        let attributes = vec![
+            KeyValue {
+                key: "k".to_string(),
+                value: None,
+            };
+            100_000
+        ];
+
+        let (row, _) = build_number_row(
+            "m",
+            "gauge",
+            "",
+            &HashMap::new(),
+            "",
+            "",
+            1_700_000_000_000_000_000,
+            0,
+            &attributes,
+            1.0,
+            None,
+            None,
+            &[],
+            0,
+        )
+        .unwrap();
+
+        assert!(row.attributes.capacity() < 16);
     }
 
     fn build_test_row(exemplars: &[Exemplar]) -> KafkaMetricRow {

@@ -1,6 +1,6 @@
 use crate::authorizer::{Authorizer, Signal};
-use crate::log_record::{default_max_past, KafkaLogRow};
-use crate::metric_record::{extract_resource_attributes, flatten_metric, KafkaMetricRow};
+use crate::log_record::{self, default_max_past, instrumentation_scope_name, KafkaLogRow};
+use crate::metric_record::{extract_resource_attributes, flatten_metric_converted, KafkaMetricRow};
 use crate::trace_record::KafkaTraceRow;
 use axum::{
     extract::Query,
@@ -601,12 +601,14 @@ pub async fn export_logs_http(
     let mut timestamps_overridden: u64 = 0;
     let mut expanded_bytes: usize = 0;
     for resource_logs in export_request.resource_logs {
+        let resource_attributes = log_record::extract_resource_attributes(resource_logs.resource);
         for scope_logs in resource_logs.scope_logs {
+            let instrumentation_scope = instrumentation_scope_name(scope_logs.scope.as_ref());
             for log_record in scope_logs.log_records {
-                let (row, was_overridden) = match KafkaLogRow::new(
+                let (row, was_overridden) = match KafkaLogRow::from_converted(
                     log_record,
-                    resource_logs.resource.clone(),
-                    scope_logs.scope.clone(),
+                    resource_attributes.clone(),
+                    instrumentation_scope.clone(),
                     max_past,
                 ) {
                     Ok(result) => result,
@@ -761,12 +763,14 @@ pub async fn export_traces_http(
     let mut timestamps_overridden: u64 = 0;
     let mut expanded_bytes: usize = 0;
     for resource_spans in export_request.resource_spans {
+        let resource_attributes = log_record::extract_resource_attributes(resource_spans.resource);
         for scope_spans in resource_spans.scope_spans {
+            let instrumentation_scope = instrumentation_scope_name(scope_spans.scope.as_ref());
             for span in scope_spans.spans {
-                let (row, was_overridden) = match KafkaTraceRow::new(
+                let (row, was_overridden) = match KafkaTraceRow::from_converted(
                     span,
-                    resource_spans.resource.clone(),
-                    scope_spans.scope.clone(),
+                    resource_attributes.clone(),
+                    instrumentation_scope.clone(),
                 ) {
                     Ok(result) => result,
                     Err(e) => {
@@ -909,12 +913,14 @@ pub async fn export_metrics_http(
     let mut timestamps_overridden: u64 = 0;
 
     for resource_metrics in &export_request.resource_metrics {
+        let resource_attributes = extract_resource_attributes(resource_metrics.resource.as_ref());
         for scope_metrics in &resource_metrics.scope_metrics {
+            let instrumentation_scope = instrumentation_scope_name(scope_metrics.scope.as_ref());
             for metric in &scope_metrics.metrics {
-                let (metric_rows, overridden) = match flatten_metric(
+                let (metric_rows, overridden) = match flatten_metric_converted(
                     metric.clone(),
-                    resource_metrics.resource.as_ref(),
-                    scope_metrics.scope.as_ref(),
+                    &resource_attributes,
+                    &instrumentation_scope,
                 ) {
                     Ok(result) => result,
                     Err(e) => {

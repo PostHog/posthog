@@ -16,7 +16,11 @@ use axum::{
 use bytes::Bytes;
 use capture_logs::authorizer::{Authorizer, Signal};
 use capture_logs::kafka::KafkaSink;
-use capture_logs::metric_record::{flatten_metric, sum_kafka_metric_row_bytes, KafkaMetricRow};
+use capture_logs::log_record::instrumentation_scope_name;
+use capture_logs::metric_record::{
+    extract_resource_attributes, flatten_metric_converted, sum_kafka_metric_row_bytes,
+    KafkaMetricRow,
+};
 use capture_logs::service::{
     check_metrics_expansion, export_success_response, parse_otel_metrics_message,
 };
@@ -165,12 +169,14 @@ pub async fn export_metrics_http(
     let mut timestamps_overridden: u64 = 0;
 
     for resource_metrics in &export_request.resource_metrics {
+        let resource_attributes = extract_resource_attributes(resource_metrics.resource.as_ref());
         for scope_metrics in &resource_metrics.scope_metrics {
+            let instrumentation_scope = instrumentation_scope_name(scope_metrics.scope.as_ref());
             for metric in &scope_metrics.metrics {
-                let (metric_rows, overridden) = match flatten_metric(
+                let (metric_rows, overridden) = match flatten_metric_converted(
                     metric.clone(),
-                    resource_metrics.resource.as_ref(),
-                    scope_metrics.scope.as_ref(),
+                    &resource_attributes,
+                    &instrumentation_scope,
                 ) {
                     Ok(result) => result,
                     Err(e) => {

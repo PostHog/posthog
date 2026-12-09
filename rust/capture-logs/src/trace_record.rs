@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 use crate::log_record::{
     any_value_to_string, extract_resource_attributes, extract_span_id, extract_trace_id,
-    override_timestamp,
+    instrumentation_scope_name, override_timestamp,
 };
 
 #[derive(Row, Debug, Serialize, Deserialize)]
@@ -97,11 +97,23 @@ impl KafkaTraceRow {
         resource: Option<Resource>,
         scope: Option<InstrumentationScope>,
     ) -> Result<(Self, bool)> {
+        Self::from_converted(
+            span,
+            extract_resource_attributes(resource),
+            instrumentation_scope_name(scope.as_ref()),
+        )
+    }
+
+    /// Converting once per resource and scope keeps per-row work to what the budget charges.
+    pub fn from_converted(
+        span: Span,
+        resource_attributes: HashMap<String, String>,
+        instrumentation_scope: String,
+    ) -> Result<(Self, bool)> {
         let trace_id = BASE64_STANDARD.encode(extract_trace_id(&span.trace_id));
         let span_id = BASE64_STANDARD.encode(extract_span_id(&span.span_id));
         let parent_span_id = BASE64_STANDARD.encode(extract_span_id(&span.parent_span_id));
 
-        let resource_attributes = extract_resource_attributes(resource);
         let service_name = extract_string_from_resource(&resource_attributes, "service.name");
 
         let mut attributes: HashMap<String, String> = span
@@ -120,11 +132,6 @@ impl KafkaTraceRow {
                 )
             })
             .collect();
-
-        let instrumentation_scope = match scope {
-            Some(s) => format!("{}@{}", s.name, s.version),
-            None => "".to_string(),
-        };
 
         let raw_timestamp = match span.start_time_unix_nano {
             0 => Utc::now(),
@@ -205,6 +212,9 @@ impl KafkaTraceRow {
             .map(|s| s.message.clone())
             .unwrap_or_default();
 
+        // Repeated keys leave room for every copy sent, which the expansion budget does not charge.
+        attributes.shrink_to_fit();
+
         let row = Self {
             uuid: Uuid::now_v7().to_string(),
             trace_id,
@@ -263,6 +273,24 @@ mod tests {
     };
 
     use crate::traces_avro_schema::TRACES_AVRO_SCHEMA;
+
+    #[test]
+    fn repeated_span_attribute_keys_leave_no_spare_capacity() {
+        let span = Span {
+            attributes: vec![
+                opentelemetry_proto::tonic::common::v1::KeyValue {
+                    key: "k".to_string(),
+                    value: None,
+                };
+                100_000
+            ],
+            ..make_span()
+        };
+
+        let (row, _) = KafkaTraceRow::new(span, None, None).unwrap();
+
+        assert!(row.attributes.capacity() < 16);
+    }
 
     fn make_span() -> Span {
         let now_nanos = Utc::now().timestamp_nanos_opt().unwrap() as u64;
