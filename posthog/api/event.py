@@ -634,7 +634,7 @@ class EventViewSet(
             limit=ast.Constant(value=10),
         )
 
-        result = execute_hogql_query(query, team=query_params.team)
+        result = execute_hogql_query(query, team=query_params.team, user=cast(User, self.request.user))
 
         values = []
         for row in result.results:
@@ -772,7 +772,7 @@ class EventViewSet(
             order_by=[ast.OrderExpr(expr=ast.Field(chain=["event"]), order="ASC")],
         )
 
-        result = execute_hogql_query(query, team=query_params.team)
+        result = execute_hogql_query(query, team=query_params.team, user=cast(User, self.request.user))
 
         return self._return_with_short_cache([{"name": event[0]} for event in result.results], refreshing=False)
 

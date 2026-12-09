@@ -259,6 +259,7 @@ def _join_match_stats(
         stats_response = execute_hogql_query(
             query=stats_query,
             team=team,
+            user=user,
             context=HogQLContext(database=database, user=user),
             settings=HogQLGlobalSettings(max_execution_time=MATCH_RATE_MAX_EXECUTION_TIME),
         )
@@ -386,6 +387,7 @@ class ViewLinkViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, viewset
             query_response = execute_hogql_query(
                 query=validation_query,
                 team=self.team,
+                user=user,
                 context=HogQLContext(database=database, user=user),
             )
             response_data["hogql"] = query_response.hogql

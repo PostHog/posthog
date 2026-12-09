@@ -21,12 +21,16 @@ from parameterized import parameterized
 from rest_framework import status
 from rest_framework.response import Response
 
+from posthog.constants import AvailableFeature
 from posthog.kafka_client.client import ClickhouseProducer
 from posthog.kafka_client.topics import KAFKA_CLICKHOUSE_SESSION_REPLAY_EVENTS
 from posthog.models import Organization, Team
 from posthog.models.event.util import format_clickhouse_timestamp
 from posthog.models.team.team_heatmap_config import TeamHeatmapConfig
 
+from products.access_control.backend.facade.api import PropertyAccessLevel
+from products.access_control.backend.facade.testing import create_property_access_control
+from products.event_definitions.backend.models import PropertyDefinition
 from products.web_analytics.backend.api.heatmaps_api import HeatmapsRequestSerializer
 from products.web_analytics.backend.models.heatmap_capture_config_version import HeatmapCaptureConfigVersion
 
@@ -942,6 +946,41 @@ class TestSessionRecordings(APIBaseTest, ClickhouseTestMixin, QueryMatchingTest)
             response = self.client.get(f"/api/heatmap/events/?date_from=2023-03-08&points={points}&events={events}")
             assert response.status_code == status.HTTP_200_OK, response.data
             assert [result["session_id"] for result in response.data["results"]] == ["session_1"]
+
+    @time_machine.travel("2025-03-31", tick=False)
+    def test_event_filter_cannot_match_a_property_the_member_cannot_read(self) -> None:
+        self.organization.available_product_features = [
+            {"name": AvailableFeature.PROPERTY_ACCESS_CONTROL, "key": AvailableFeature.PROPERTY_ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        plan = PropertyDefinition.objects.create(
+            team=self.team, name="plan", property_type="String", type=PropertyDefinition.Type.EVENT
+        )
+        create_property_access_control(
+            team_id=self.team.pk,
+            property_definition_id=plan.id,
+            organization_member_id=self.organization_membership.id,
+            access_level=PropertyAccessLevel.NONE.value,
+        )
+        self._create_heatmap_event("session_1", "click", "2023-03-08T09:00:00", viewport_width=100, x=5, y=10)
+        self.create_event(
+            session_id="session_1", timestamp="2023-03-08T09:00:00", event_name="purchase", properties={"plan": "pro"}
+        )
+
+        events = self._events_param(
+            [
+                {
+                    "id": "purchase",
+                    "properties": [{"key": "plan", "value": "pro", "operator": "exact", "type": "event"}],
+                }
+            ]
+        )
+        points = quote(dumps([{"x": 0.0, "y": 16, "target_fixed": True}]), safe="")
+        with self._event_filter_flag(True):
+            assert self._heatmap_x_positions({"date_from": "2023-03-08", "events": events}) == []
+            response = self.client.get(f"/api/heatmap/events/?date_from=2023-03-08&points={points}&events={events}")
+            assert response.status_code == status.HTTP_200_OK, response.data
+            assert response.data["results"] == []
 
     @parameterized.expand(
         [

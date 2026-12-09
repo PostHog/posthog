@@ -1020,6 +1020,7 @@ class GroupsViewSet(TeamAndOrgViewSetMixin, mixins.ListModelMixin, mixins.Create
             rows = execute_hogql_query(
                 query,
                 team=self.team,
+                user=cast(User, request.user),
                 context=HogQLContext(
                     team_id=self.team.pk,
                     restricted_properties=self._restricted_properties_for_group_type(request, int(group_type_index)),

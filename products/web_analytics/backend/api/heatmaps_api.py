@@ -874,7 +874,13 @@ class HeatmapViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         stmt = parse_select(raw_query, query_placeholders)
         context = HogQLContext(team_id=self.team.pk, limit_top_select=False)
         tag_queries(product=ProductKey.HEATMAPS, feature=Feature.QUERY)
-        results = execute_hogql_query(query=stmt, team=self.team, limit_context=LimitContext.HEATMAPS, context=context)
+        results = execute_hogql_query(
+            query=stmt,
+            team=self.team,
+            limit_context=LimitContext.HEATMAPS,
+            context=context,
+            user=cast(User, self.request.user),
+        )
 
         if is_scrolldepth_query:
             return self._return_scroll_depth_response(results)
@@ -927,7 +933,13 @@ class HeatmapViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     def _compute_fold_summary(self, exprs: List[ast.Expr]) -> dict[str, Any]:  # noqa: UP006
         stmt = parse_select(FOLD_SUMMARY_QUERY, {"predicates": ast.And(exprs=exprs)})
         context = HogQLContext(team_id=self.team.pk, limit_top_select=False)
-        result = execute_hogql_query(query=stmt, team=self.team, limit_context=LimitContext.HEATMAPS, context=context)
+        result = execute_hogql_query(
+            query=stmt,
+            team=self.team,
+            limit_context=LimitContext.HEATMAPS,
+            context=context,
+            user=cast(User, self.request.user),
+        )
         row = result.results[0] if result.results else None
         return parse_fold_summary_row(row)
 
@@ -1198,7 +1210,11 @@ class HeatmapViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         context = HogQLContext(team_id=self.team.pk, limit_top_select=False)
         tag_queries(product=ProductKey.HEATMAPS, feature=Feature.QUERY)
         count_result = execute_hogql_query(
-            query=count_stmt, team=self.team, limit_context=LimitContext.HEATMAPS, context=context
+            query=count_stmt,
+            team=self.team,
+            limit_context=LimitContext.HEATMAPS,
+            context=context,
+            user=cast(User, self.request.user),
         )
         total_count = count_result.results[0][0] if count_result.results else 0
 
@@ -1207,7 +1223,13 @@ class HeatmapViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             EVENTS_QUERY,
             {"predicates": ast.And(exprs=exprs), "limit": Constant(value=limit), "offset": Constant(value=offset)},
         )
-        results = execute_hogql_query(query=stmt, team=self.team, limit_context=LimitContext.HEATMAPS, context=context)
+        results = execute_hogql_query(
+            query=stmt,
+            team=self.team,
+            limit_context=LimitContext.HEATMAPS,
+            context=context,
+            user=cast(User, self.request.user),
+        )
 
         data = [
             {
