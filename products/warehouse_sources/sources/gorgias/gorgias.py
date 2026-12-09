@@ -309,7 +309,9 @@ def get_rows(
         # sort stable. The docs list `cursor` and `order_by` as coexisting params (no
         # mutual exclusion); dropping order_by on follow-up pages could reset to the
         # endpoint default and corrupt the newest-first order incremental relies on.
-        params: dict[str, Any] = {"limit": PAGE_SIZE, **variant_params, **filter_params}
+        params: dict[str, Any] = {**variant_params, **filter_params}
+        if config.accepts_limit:
+            params["limit"] = PAGE_SIZE
         if order_by:
             params["order_by"] = order_by
         if request_cursor:
@@ -459,11 +461,11 @@ def gorgias_source(
             db_incremental_field_last_value=db_incremental_field_last_value,
         ),
         primary_keys=list(config.primary_keys),
-        partition_count=1,
-        partition_size=1,
-        partition_mode="datetime",
-        partition_format="month",
-        partition_keys=[config.partition_key],
+        partition_count=1 if config.partition_key else None,
+        partition_size=1 if config.partition_key else None,
+        partition_mode="datetime" if config.partition_key else None,
+        partition_format="month" if config.partition_key else None,
+        partition_keys=[config.partition_key] if config.partition_key else None,
         # Incremental without a server-side filter returns newest-first; everything else is
         # ascending. sort_mode must match the order rows actually arrive in.
         sort_mode="desc" if newest_first else "asc",

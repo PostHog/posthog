@@ -6811,9 +6811,9 @@ Re-audited 2026-11-19 against: <https://developers.gorgias.com/llms.txt>
 
 - [x] `Integrations (GET /api/integrations)` — lookup for integration IDs on tickets and messages, so users can split volume by channel or store (high)
 - [x] `Rules (GET /api/rules)` — automation rules, to see which rules touch tickets (medium)
-- [ ] `Jobs (GET /api/jobs)` — bulk action jobs such as mass close or tag, which explain sudden ticket changes (low)
+- [x] `Jobs (GET /api/jobs)` — bulk action jobs such as mass close or tag, which explain sudden ticket changes (low)
 - [x] `Widgets (GET /api/widgets)` — helpdesk sidebar widget definitions (low)
-- [ ] `Account settings (GET /api/account/settings)` — account level settings such as business hours (low)
+- [x] `Account settings (GET /api/account/settings)` — account level settings such as business hours (low)
 
 Note (2026-11-19): Read the llms.txt index and confirmed each path in the matching reference page. Everything with a list form that carries data is synced except these. Previous audit skipped statistics, so I did not repeat it. Gorgias uses cursor pagination on these list routes.
 

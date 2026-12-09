@@ -292,4 +292,33 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             uri="API URI of the widget.",
         ),
     },
+    "jobs": {
+        "description": "A long-running background task, such as a mass ticket update, a macro applied to many tickets, or a ticket export.",
+        "docs_url": "https://developers.gorgias.com/reference/the-job-object",
+        "columns": _columns(
+            type="Type of the job, e.g. applyMacro, updateTicket, deleteTicket, or exportTicket.",
+            status="Status of the job: scheduled, pending, running, done, errored, fatal_errored, cancel_requested, or canceled.",
+            params="Parameters of the job, such as the ticket IDs, view, or updates it applies.",
+            info="Progress data of the job, such as how many objects it has processed.",
+            meta="Key-value metadata that the job creator stored on the job.",
+            user_id="ID of the user who created the job. Joins to the users table.",
+            scheduled_datetime="Time at which the job was scheduled to start.",
+            started_datetime="Time at which the job started.",
+            locked_datetime="Time at which the job was locked. A job is locked only while it runs.",
+            ended_datetime="Time at which the job ended.",
+            failed_datetime="Time at which the job failed.",
+            cancel_requested_datetime="Time at which a cancellation of the job was requested.",
+            cancelled_datetime="Time at which the job was canceled.",
+            uri="API URI of the job.",
+        ),
+    },
+    "account_settings": {
+        "description": "A helpdesk-wide setting of the Gorgias account, such as business hours, ticket assignment, or satisfaction surveys. One row per setting type.",
+        "docs_url": "https://developers.gorgias.com/reference/list-account-settings",
+        "columns": {
+            "id": "Unique identifier for the setting.",
+            "type": "Type of the setting, e.g. business-hours, ticket-assignment, satisfaction-surveys, or auto-merge.",
+            "data": "Values of the setting. The shape depends on the setting type.",
+        },
+    },
 }

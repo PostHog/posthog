@@ -147,19 +147,23 @@ class TestTopLevelRows:
 class TestParamVariants:
     @parameterized.expand(
         [
-            ("voice_calls", "phone/voice-calls"),
-            ("voice_call_events", "phone/voice-call-events"),
-            ("voice_call_recordings", "phone/voice-call-recordings"),
+            ("voice_calls", "phone/voice-calls", "100"),
+            ("voice_call_events", "phone/voice-call-events", "100"),
+            ("voice_call_recordings", "phone/voice-call-recordings", "100"),
+            # Documents only a `type` filter, and returns one unpaged `data` list with no `meta`.
+            ("account_settings", "account/settings", None),
         ]
     )
-    def test_voice_endpoints_send_no_order_by(self, endpoint: str, path: str) -> None:
-        result = _driver().run(endpoint, [_page([])])
+    def test_endpoints_send_no_order_by(self, endpoint: str, path: str, expected_limit: str | None) -> None:
+        rows = [{"id": 1, "type": "business-hours", "data": {"timezone": "UTC"}}]
+        result = _driver().run(endpoint, [ScriptedResponse(json={"data": rows})])
 
         assert result.raised is None
         assert result.paths == [f"/api/{path}"]
         assert result.requests[0].origin == "https://acme.gorgias.com"
-        assert result.params("limit") == ["100"]
+        assert result.params("limit") == [expected_limit]
         assert result.params("order_by") == [None]
+        assert result.rows == rows
 
 
 class TestTicketChildTables:
@@ -440,6 +444,8 @@ DOCUMENTED_ORDER_BY_DATETIME_FIELDS: dict[str, set[str]] = {
     "integrations": {"created_datetime"},
     "rules": {"created_datetime"},
     "widgets": {"created_datetime"},
+    "jobs": {"created_datetime"},
+    "account_settings": set(),  # accepts no order_by
 }
 DOCUMENTED_NON_DATETIME_ORDER_BY: dict[str, set[str]] = {
     "custom_fields": {"priority:asc", "priority:desc"},
@@ -505,8 +511,9 @@ class TestGorgiasSource:
         assert response is not None
         assert response.name == endpoint
         assert response.primary_keys == list(GORGIAS_ENDPOINTS[endpoint].primary_keys)
-        assert response.partition_mode == "datetime"
-        assert response.partition_keys == [GORGIAS_ENDPOINTS[endpoint].partition_key]
+        partition_key = GORGIAS_ENDPOINTS[endpoint].partition_key
+        assert response.partition_mode == ("datetime" if partition_key else None)
+        assert response.partition_keys == ([partition_key] if partition_key else None)
         assert response.sort_mode == "asc"
 
     @parameterized.expand(
@@ -529,5 +536,10 @@ class TestGorgiasSource:
 
     def test_every_endpoint_partitions_on_created_datetime(self) -> None:
         for config in GORGIAS_ENDPOINTS.values():
-            assert config.partition_key in ("created_datetime", "ticket_created_datetime", "customer_created_datetime")
-            assert "updated" not in config.partition_key
+            # Only account settings has no datetime to partition on.
+            assert config.partition_key in (
+                "created_datetime",
+                "ticket_created_datetime",
+                "customer_created_datetime",
+                None if config.name == "account_settings" else "created_datetime",
+            )

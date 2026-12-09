@@ -23,7 +23,8 @@ class GorgiasEndpointConfig:
     # Stable creation-time field used for datetime partitioning. Gorgias exposes
     # `created_datetime` on every list resource and it never changes once set —
     # never partition on `updated_datetime`, which rewrites partitions on each sync.
-    partition_key: str = CREATED
+    # None for the one list with no datetime at all (account settings).
+    partition_key: str | None = CREATED
     # Explicit ascending sort on the stable creation field keeps page boundaries
     # stable across a full-refresh sync even if rows are inserted while we paginate.
     # Most list endpoints accept `created_datetime:asc` (verified against the docs).
@@ -68,6 +69,8 @@ class GorgiasEndpointConfig:
     paged_child_path: str | None = None
     # Fields (`name` or `parent.name`) removed from each row before it is yielded.
     dropped_fields: tuple[str, ...] = ()
+    # Whether the list accepts `limit`. The account settings list documents only a `type` filter.
+    accepts_limit: bool = True
 
 
 GORGIAS_ENDPOINTS: dict[str, GorgiasEndpointConfig] = {
@@ -221,6 +224,22 @@ GORGIAS_ENDPOINTS: dict[str, GorgiasEndpointConfig] = {
         name="widgets",
         path="/widgets",
         sortable_datetime_fields=frozenset({CREATED}),
+    ),
+    # A job's status and end times change after creation, and the list sorts only on
+    # `created_datetime`, so it stays full refresh.
+    "jobs": GorgiasEndpointConfig(
+        name="jobs",
+        path="/jobs",
+        sortable_datetime_fields=frozenset({CREATED}),
+    ),
+    # One row per setting type. The list is unpaged and its rows carry no datetime.
+    "account_settings": GorgiasEndpointConfig(
+        name="account_settings",
+        path="/account/settings",
+        partition_key=None,
+        order_by=None,
+        sortable_datetime_fields=frozenset(),
+        accepts_limit=False,
     ),
 }
 
