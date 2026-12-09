@@ -850,6 +850,14 @@ def _runtime_supports_dependency(dependent_runtime: str | None, dependency_runti
     return dependency == "all" or dependency == _runtime(dependent_runtime)
 
 
+@frozen
+class _DependencyEdge:
+    flag_id: int
+    flag_key: str
+    # False when the flag is hidden from the caller or reached only through a hidden flag.
+    checked: bool
+
+
 def _missing_dependency_error(flag_id: int) -> serializers.ValidationError:
     # A flag the caller cannot read raises this error too, so both cases must produce the same message.
     return serializers.ValidationError(f"Flag dependency references non-existent flag with ID {flag_id}")
@@ -3862,11 +3870,11 @@ class FeatureFlagSerializer(
         if current_flag_id in flag_dependencies:
             raise serializers.ValidationError(f"Feature flag '{current_flag_key}' cannot depend on itself")
 
-        def edges(checked_deps: dict[int, str], unchecked_deps: dict[int, str]) -> Iterator[tuple[int, str, bool]]:
+        def edges(checked_deps: dict[int, str], unchecked_deps: dict[int, str]) -> Iterator[_DependencyEdge]:
             return iter(
                 [
-                    *((dep_id, dep_key, True) for dep_id, dep_key in checked_deps.items()),
-                    *((dep_id, dep_key, False) for dep_id, dep_key in unchecked_deps.items()),
+                    *(_DependencyEdge(flag_id=i, flag_key=k, checked=True) for i, k in checked_deps.items()),
+                    *(_DependencyEdge(flag_id=i, flag_key=k, checked=False) for i, k in unchecked_deps.items()),
                 ]
             )
 
@@ -3880,7 +3888,7 @@ class FeatureFlagSerializer(
                 stack.pop()
                 path.popitem()
                 continue
-            flag_id, flag_key, checked = edge
+            flag_id, flag_key, checked = edge.flag_id, edge.flag_key, edge.checked
             if flag_id in path:
                 if not checked:
                     raise serializers.ValidationError(
