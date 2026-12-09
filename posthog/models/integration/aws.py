@@ -1,13 +1,11 @@
-"""AWS role/credential-based integrations (S3, Redshift, Kinesis, S3-compatible endpoints)."""
+"""AWS role/credential-based integrations (S3, Redshift, S3-compatible endpoints)."""
 
 import re
 import json
-import secrets
 from collections.abc import Mapping
 from typing import Any, ClassVar, Literal
 
 from django.conf import settings
-from django.db import transaction
 
 import structlog
 from rest_framework.exceptions import ValidationError
@@ -16,18 +14,18 @@ from posthog.credentials import AWSKeyPair
 from posthog.credentials_service.callers import CredentialsCaller
 from posthog.credentials_service.settings_fallback import get_or_settings
 from posthog.dataclasses import frozen
-from posthog.integrations.contracts import IntegrationRecord
+from posthog.integrations.contracts import IntegrationConflict, IntegrationRecord
 from posthog.models.user import User
-from posthog.models.utils import IntegrityError
+from posthog.models.utils import UUIDT
 from posthog.security.url_validation import is_url_allowed
 
-from . import common, model
+from . import common, model, row_writes
 from .postgres import RedshiftIntegration
 
 _AWSKindType = Literal[
-    model.Integration.IntegrationKind.AWS_KINESIS,
     model.Integration.IntegrationKind.AWS_REDSHIFT,
     model.Integration.IntegrationKind.AWS_S3,
+    model.Integration.IntegrationKind.AWS_WAREHOUSE_SOURCES,
 ]
 
 LOGGER = structlog.get_logger(__name__)
@@ -53,7 +51,7 @@ def _create_unique_aws_integration(
     credentials: AWSKeyPair,
     created_by: "User | None",
     **extra,
-) -> model.Integration:
+) -> IntegrationRecord:
     """Create an AWS integration from credentials and an account."""
     return _create_unique_named_integration(
         team_id=team_id,
@@ -80,7 +78,7 @@ def _create_unique_named_integration(
     config: dict[str, str],
     sensitive_config: dict[str, str],
     created_by: "User | None",
-) -> model.Integration:
+) -> IntegrationRecord:
     """Create an integration, rejecting a name already taken for this team and kind.
 
     Unlike most integrations, `name` is a free-form user-supplied identifier rather than one derived
@@ -88,18 +86,15 @@ def _create_unique_named_integration(
     rather than upsert and raise a 400 error, on conflicts.
     """
     try:
-        # Savepoint so the unique-constraint IntegrityError aborts only this INSERT, not the
-        # surrounding transaction (e.g. the test wrapper, or any outer atomic block).
-        with transaction.atomic():
-            return model.Integration.objects.create(
-                team_id=team_id,
-                kind=kind,
-                integration_id=name,
-                config=config,
-                sensitive_config=sensitive_config,
-                created_by=created_by,
-            )
-    except IntegrityError:
+        # The SDK creates the row in a savepoint, so a conflict does not abort the surrounding transaction.
+        return row_writes.creator_accessor(kind).create(
+            team_id,
+            external_id=name,
+            config=config,
+            sensitive_config=sensitive_config,
+            created_by_id=created_by.id if created_by else None,
+        )
+    except IntegrationConflict:
         raise DuplicateNameError(f"An integration named '{name}' already exists")
 
 
@@ -120,7 +115,7 @@ def is_unique_aws_role_by_organization_id(aws_role_arn: str, organization_id: st
             kind__in=(
                 model.Integration.IntegrationKind.AWS_S3,
                 model.Integration.IntegrationKind.AWS_REDSHIFT,
-                model.Integration.IntegrationKind.AWS_KINESIS,
+                model.Integration.IntegrationKind.AWS_WAREHOUSE_SOURCES,
             ),
             config__aws_role_arn=aws_role_arn,
         )
@@ -138,6 +133,27 @@ def _return_non_empty_str_from_config_for_aws(config: Mapping, key: str, friendl
 
 
 AWS_ROLE_ARN_RE = re.compile(r"^arn:aws(-[a-z-]+)?:iam::\d{12}:role/.+")
+
+
+def _assume_role_is_allowed(sts: Any, aws_role_arn: str, **kwargs: str) -> bool:
+    """Whether STS lets us assume the role. Only an AccessDenied counts as a refusal."""
+    from botocore.exceptions import (  # noqa: PLC0415 — keeps botocore off the module import path (startup time)
+        BotoCoreError,
+        ClientError,
+    )
+
+    try:
+        sts.assume_role(RoleArn=aws_role_arn, RoleSessionName="PostHog-validate-aws-role-arn", **kwargs)
+    except ClientError as e:
+        if e.response.get("Error", {}).get("Code") == "AccessDenied":
+            return False
+        LOGGER.exception("Assume role probe failed")
+        raise common.IntegrationError("Could not validate AWS role ARN due to an internal error. Try again later.")
+    except BotoCoreError:
+        # A timeout says nothing about the trust policy, so it must not pass as a refusal.
+        LOGGER.exception("Assume role probe failed")
+        raise common.IntegrationError("Could not validate AWS role ARN due to an internal error. Try again later.")
+    return True
 
 
 def validate_aws_role_arn(aws_role_arn: str, our_aws_role_arn: str, external_id: str) -> None:
@@ -158,11 +174,6 @@ def validate_aws_role_arn(aws_role_arn: str, our_aws_role_arn: str, external_id:
 
     if not AWS_ROLE_ARN_RE.match(aws_role_arn):
         raise common.IntegrationError("AWS role ARN is not valid")
-
-    if not our_aws_role_arn:
-        raise common.IntegrationError(
-            "Connecting with an IAM role is not available on this PostHog instance. Connect with access keys instead."
-        )
 
     config = Config(connect_timeout=5, read_timeout=5, retries={"max_attempts": 1})
     sts = boto3.client("sts", config=config)
@@ -198,41 +209,23 @@ def validate_aws_role_arn(aws_role_arn: str, our_aws_role_arn: str, external_id:
 
     # These two tests are required to test both that an external id is
     # required and that it's not set to wildcard.
-    try:
-        _ = external_sts.assume_role(
-            RoleArn=aws_role_arn,
-            RoleSessionName="PostHog-validate-aws-role-arn",
-            ExternalId=f"posthog-{secrets.token_hex(67)}",
-        )
-    except Exception:
-        pass
-    else:
+    # Generated the way organization IDs are, so a wildcard that matches organization IDs also lets this one through.
+    if _assume_role_is_allowed(external_sts, aws_role_arn, ExternalId=f"posthog-{UUIDT()}"):
         raise common.IntegrationError(
             f"The provided role '{aws_role_arn}' allows access without a required external id condition. Update the role's policy with a condition to match '{external_id}' as a external id."
         )
 
-    try:
-        _ = external_sts.assume_role(
-            RoleArn=aws_role_arn,
-            RoleSessionName="PostHog-validate-aws-role-arn",
-        )
-    except Exception:
-        pass
-    else:
+    if _assume_role_is_allowed(external_sts, aws_role_arn):
         raise common.IntegrationError(
             f"The provided role '{aws_role_arn}' allows access without a required external id condition. Update the role's policy with a condition to match '{external_id}' as a external id."
         )
 
-    try:
-        _ = external_sts.assume_role(
-            RoleArn=aws_role_arn,
-            RoleSessionName="PostHog-validate-aws-role-arn",
-            ExternalId=external_id,
+    if not _assume_role_is_allowed(external_sts, aws_role_arn, ExternalId=external_id):
+        raise common.IntegrationError(
+            f"AWS didn't let PostHog assume the role '{aws_role_arn}'. Check that its trust policy allows "
+            f"'{our_aws_role_arn}' to assume it, with an sts:ExternalId condition equal to '{external_id}', "
+            "and that the ARN matches the role in IAM."
         )
-    except ClientError:
-        raise common.IntegrationError("AWS role ARN is not valid")
-    except BotoCoreError:
-        raise common.IntegrationError("Could not validate AWS role ARN")
 
 
 def validate_aws_credentials(aws_access_key_id: str, aws_secret_access_key: str) -> str:
@@ -299,7 +292,7 @@ class AWSRoleBasedIntegration:
         organization_id: str,
         created_by: "User | None" = None,
         **config,
-    ) -> model.Integration:
+    ) -> IntegrationRecord:
         name = _return_non_empty_str_from_config_for_aws(config, "name", "A name")
         aws_role_arn = _return_non_empty_str_from_config_for_aws(config, "aws_role_arn", "A valid role ARN")
 
@@ -323,19 +316,15 @@ class AWSRoleBasedIntegration:
             created_by=created_by,
         )
 
+    @classmethod
+    def our_aws_role_arn(cls) -> str:
+        """The PostHog role that assumes the customer's role."""
+        return get_or_settings("BATCH_EXPORT_S3_EXTERNAL_ROLE_ARN", CredentialsCaller.INTEGRATIONS)
+
     @staticmethod
     def read_extra_configuration_parameters(**config) -> dict[str, Any]:
         """Subclasses can override this to do further processing on the configuration."""
         return {}
-
-    @staticmethod
-    def our_aws_role_arn() -> str:
-        """The PostHog role that assumes the customer's role, which the customer's trust policy must name.
-
-        Each subclass names its own setting. A product that adopts this integration then chooses its
-        PostHog role explicitly, instead of inheriting the role of another product.
-        """
-        raise NotImplementedError
 
 
 class AWSS3RoleBasedIntegration(AWSRoleBasedIntegration):
@@ -345,21 +334,19 @@ class AWSS3RoleBasedIntegration(AWSRoleBasedIntegration):
         model.Integration.IntegrationKind.AWS_S3
     )
 
-    @staticmethod
-    def our_aws_role_arn() -> str:
-        return get_or_settings("BATCH_EXPORT_S3_EXTERNAL_ROLE_ARN", CredentialsCaller.INTEGRATIONS)
 
+class AWSWarehouseSourcesRoleBasedIntegration(AWSRoleBasedIntegration):
+    """A customer's AWS role that data warehouse sources read with, through the warehouse sources PostHog role."""
 
-class AWSKinesisRoleBasedIntegration(AWSRoleBasedIntegration):
-    """An AWS Kinesis integration storing a customer's AWS role."""
-
-    integration_kind: ClassVar[Literal[model.Integration.IntegrationKind.AWS_KINESIS]] = (
-        model.Integration.IntegrationKind.AWS_KINESIS
+    integration_kind: ClassVar[Literal[model.Integration.IntegrationKind.AWS_WAREHOUSE_SOURCES]] = (
+        model.Integration.IntegrationKind.AWS_WAREHOUSE_SOURCES
     )
 
-    @staticmethod
-    def our_aws_role_arn() -> str:
-        return settings.CDP_AWS_EXTERNAL_ROLE_ARN
+    @classmethod
+    def our_aws_role_arn(cls) -> str:
+        if not settings.WAREHOUSE_SOURCES_AWS_ROLE_ARN:
+            raise common.IntegrationError("Connecting with an AWS role is not available on this PostHog instance.")
+        return settings.WAREHOUSE_SOURCES_AWS_ROLE_ARN
 
 
 def _return_redshift_groups(**config) -> list[str] | None:
@@ -495,10 +482,6 @@ class AWSRedshiftRoleBasedIntegration(AWSRoleBasedIntegration):
     def read_extra_configuration_parameters(**config) -> dict[str, Any]:
         return _return_extra_redshift_configuration(**config)
 
-    @staticmethod
-    def our_aws_role_arn() -> str:
-        return get_or_settings("BATCH_EXPORT_S3_EXTERNAL_ROLE_ARN", CredentialsCaller.INTEGRATIONS)
-
 
 class AWSCredentialsIntegration:
     """AWS integration for any service that requires storing long-lived AWS credentials.
@@ -540,7 +523,7 @@ class AWSCredentialsIntegration:
         team_id: int,
         created_by: "User | None" = None,
         **config,
-    ) -> model.Integration:
+    ) -> IntegrationRecord:
         name = _return_non_empty_str_from_config_for_aws(config, "name", "A name")
         aws_access_key_id = _return_non_empty_str_from_config_for_aws(
             config,
@@ -588,18 +571,6 @@ class AWSS3Integration(AWSCredentialsIntegration):
 
     integration_kind: ClassVar[Literal[model.Integration.IntegrationKind.AWS_S3]] = (
         model.Integration.IntegrationKind.AWS_S3
-    )
-
-
-class AWSKinesisIntegration(AWSCredentialsIntegration):
-    """An AWS Kinesis integration storing reusable AWS credentials.
-
-    Holds only credentials. The stream name and region stay on the destination inputs, so one
-    credential can serve many streams.
-    """
-
-    integration_kind: ClassVar[Literal[model.Integration.IntegrationKind.AWS_KINESIS]] = (
-        model.Integration.IntegrationKind.AWS_KINESIS
     )
 
 
@@ -677,7 +648,7 @@ class S3CompatibleIntegration:
         team_id: int,
         created_by: "User | None" = None,
         **config,
-    ) -> model.Integration:
+    ) -> IntegrationRecord:
         name = _return_non_empty_str_from_config_for_s3_compatible(
             config,
             "name",

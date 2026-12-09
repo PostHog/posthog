@@ -3,13 +3,13 @@ import { urls } from 'scenes/urls'
 
 import { registerIntegrationSetup } from './integrationSetupRegistry'
 
-const AwsKinesisSetupModal = lazyWithRetry(() =>
-    import('scenes/integrations/aws-kinesis/AwsKinesisSetupModal').then((module) => ({
-        default: module.AwsKinesisSetupModal,
-    }))
-)
 const AwsS3SetupModal = lazyWithRetry(() =>
     import('scenes/integrations/aws-s3/AwsS3SetupModal').then((module) => ({ default: module.AwsS3SetupModal }))
+)
+const AwsWarehouseSourcesSetupModal = lazyWithRetry(() =>
+    import('scenes/integrations/aws-warehouse-sources/AwsWarehouseSourcesSetupModal').then((module) => ({
+        default: module.AwsWarehouseSourcesSetupModal,
+    }))
 )
 const AzureBlobSetupModal = lazyWithRetry(() =>
     import('scenes/integrations/azure-blob/AzureBlobSetupModal').then((module) => ({
@@ -40,6 +40,11 @@ const RedshiftSetupModal = lazyWithRetry(() =>
 const S3CompatibleSetupModal = lazyWithRetry(() =>
     import('scenes/integrations/s3-compatible/S3CompatibleSetupModal').then((module) => ({
         default: module.S3CompatibleSetupModal,
+    }))
+)
+const MotherDuckSetupModal = lazyWithRetry(() =>
+    import('scenes/integrations/motherduck/MotherDuckSetupModal').then((module) => ({
+        default: module.MotherDuckSetupModal,
     }))
 )
 const SnowflakeSetupModal = lazyWithRetry(() =>
@@ -106,9 +111,10 @@ registerIntegrationSetup({
         label: 'Configure new PostgreSQL connection',
         onClick: () => openModal('postgresql'),
     }),
-    SetupModal: ({ isOpen, integration, onComplete }) => (
-        <PostgreSQLSetupModal isOpen={isOpen} integration={integration} onComplete={onComplete} />
+    SetupModal: ({ isOpen, integration, locked, onComplete }) => (
+        <PostgreSQLSetupModal isOpen={isOpen} integration={integration} locked={locked} onComplete={onComplete} />
     ),
+    vendorConfigKeys: { host: 'host', port: 'port', user: 'user' },
 })
 
 registerIntegrationSetup({
@@ -154,14 +160,12 @@ registerIntegrationSetup({
 })
 
 registerIntegrationSetup({
-    kind: 'aws-kinesis',
+    kind: 'aws-warehouse-sources',
     menuItem: ({ openModal }) => ({
-        label: 'Configure new AWS Kinesis connection',
-        onClick: () => openModal('aws-kinesis'),
+        label: 'Configure new AWS role connection',
+        onClick: () => openModal('aws-warehouse-sources'),
     }),
-    SetupModal: ({ isOpen, integration, onComplete }) => (
-        <AwsKinesisSetupModal isOpen={isOpen} integration={integration} onComplete={onComplete} />
-    ),
+    SetupModal: ({ isOpen, onComplete }) => <AwsWarehouseSourcesSetupModal isOpen={isOpen} onComplete={onComplete} />,
 })
 
 registerIntegrationSetup({
@@ -194,5 +198,16 @@ registerIntegrationSetup({
     }),
     SetupModal: ({ isOpen, integration, onComplete }) => (
         <SnowflakeSetupModal isOpen={isOpen} integration={integration} onComplete={onComplete} />
+    ),
+})
+
+registerIntegrationSetup({
+    kind: 'motherduck',
+    menuItem: ({ openModal }) => ({
+        label: 'Configure new MotherDuck connection',
+        onClick: () => openModal('motherduck'),
+    }),
+    SetupModal: ({ isOpen, integration, onComplete }) => (
+        <MotherDuckSetupModal isOpen={isOpen} integration={integration} onComplete={onComplete} />
     ),
 })
