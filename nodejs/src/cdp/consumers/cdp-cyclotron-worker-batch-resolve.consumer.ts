@@ -24,6 +24,7 @@ import {
 import { hasSensitiveMessageStep } from '../services/hogflows/hogflow-sensitivity'
 import { RealtimeCohortAudienceService } from '../services/hogflows/realtime-cohort-audience.service'
 import { invocationToV2JobInit } from '../services/job-queue/job-queue-postgres-v2'
+import { MaskingResult } from '../services/monitoring/hog-masker.service'
 import { AdmissionStage, DEACTIVATED_RUN_CANCELED } from '../services/organization-admission'
 import { CyclotronJobInvocationHogFlow } from '../types'
 import {
@@ -218,6 +219,11 @@ export class CdpCyclotronWorkerBatchResolve extends CdpConsumerBase<PluginsServe
                     // picks it up and another worker can retry.
                     await job.reschedule({ scheduledAt: new Date(Date.now() + RETRY_BACKOFF_MS) })
                 }
+                return
+            }
+
+            // Before any wait is rescheduled or the audience is requested, so a deactivated organization's job ends.
+            if (await this.canceledForDeactivatedOrganization(job, state.teamId)) {
                 return
             }
 
@@ -419,9 +425,6 @@ export class CdpCyclotronWorkerBatchResolve extends CdpConsumerBase<PluginsServe
      * is preserved in state so the page replays cleanly.
      */
     private async processOnePage(job: CyclotronV2DequeuedJob, state: BatchResolverState): Promise<void> {
-        if (await this.canceledForDeactivatedOrganization(job, state.teamId)) {
-            return
-        }
         const [team, hogFlow] = await Promise.all([
             this.deps.teamManager.getTeam(state.teamId),
             this.hogFlowManager.getHogFlowCheckingPrimaryOnMiss(state.hogFlowId),
@@ -592,7 +595,12 @@ export class CdpCyclotronWorkerBatchResolve extends CdpConsumerBase<PluginsServe
         // Batch-built invocations skip the event-triggered pipeline entirely, so
         // trigger_masking has to be applied here explicitly — otherwise a workflow
         // with a masking TTL re-enrolls the same audience on every scheduled run.
-        const { masked, notMasked, release } = await this.hogMasker.filterByMasking(builtInvocations)
+        const masking = await this.maskUnlessDeactivated(team.id, builtInvocations)
+        if (!masking) {
+            await this.cancelResolverJob(job, DEACTIVATED_RUN_CANCELED)
+            return
+        }
+        const { masked, notMasked, release } = masking
 
         // Only the unmasked runs get a lifecycle row: a masked one is never enqueued, so a
         // `running` row for it would sit in the invocations list forever with no terminal row.
@@ -698,6 +706,33 @@ export class CdpCyclotronWorkerBatchResolve extends CdpConsumerBase<PluginsServe
             '📝',
             `${this.name} - processed page for batch ${state.batchJobId}: ${children.length} ${isAccountAudience ? 'accounts' : 'persons'} enqueued, ${masked.length} masked (${newState.totalEnqueued} total resolved, ${newState.pagesProcessed} pages)`
         )
+    }
+
+    /**
+     * The masking program runs once per recipient and can wait for the VM, so a deactivation in that time returns
+     * undefined before any child is queued, with no mask claim left behind.
+     */
+    private async maskUnlessDeactivated(
+        teamId: number,
+        invocations: CyclotronJobInvocationHogFlow[]
+    ): Promise<MaskingResult<CyclotronJobInvocationHogFlow> | undefined> {
+        const admission = this.organizationAdmission.watch(teamId, ADMISSION_STAGE)
+        let masking: MaskingResult<CyclotronJobInvocationHogFlow>
+        try {
+            masking = await this.hogMasker.filterByMasking(invocations, admission.signal)
+        } catch (error) {
+            if (admission.signal.aborted) {
+                return undefined
+            }
+            throw error
+        } finally {
+            admission.release()
+        }
+        if (admission.signal.aborted) {
+            await masking.release()
+            return undefined
+        }
+        return masking
     }
 
     private async canceledForDeactivatedOrganization(job: CyclotronV2DequeuedJob, teamId: number): Promise<boolean> {

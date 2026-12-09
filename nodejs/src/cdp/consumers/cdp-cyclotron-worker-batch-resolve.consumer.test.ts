@@ -3,6 +3,7 @@ import { register } from 'prom-client'
 
 import { HogFlow } from '~/cdp/schema/hogflow'
 import { IngestionOutputs } from '~/common/outputs/ingestion-outputs'
+import { RedisV2 } from '~/common/redis/redis-v2'
 import { PostgresRouter } from '~/common/utils/db/postgres'
 import { parseJSON } from '~/common/utils/json-parse'
 import { Team } from '~/types'
@@ -21,12 +22,14 @@ import {
     HogInvocationResultRow,
     HogInvocationResultsService,
 } from '../services/monitoring/hog-invocation-results.service'
+import { HogMaskerService } from '../services/monitoring/hog-masker.service'
 import {
     DEACTIVATED_RUN_CANCELED,
     DeactivatedOrganizationsMode,
     OrganizationAdmission,
 } from '../services/organization-admission'
 import { CyclotronJobInvocationHogFlow } from '../types'
+import * as hogExec from '../utils/hog-exec'
 import {
     CdpCyclotronWorkerBatchResolve,
     buildAccountHogFlowInvocation,
@@ -220,6 +223,47 @@ describe('CdpCyclotronWorkerBatchResolve', () => {
                         }),
                 } as unknown as PostgresRouter)
 
+            const queueLogs = jest.fn()
+            const cancel = jest.fn()
+            const reschedule = jest.fn()
+            const canceledAsDeactivated = (): boolean =>
+                cancel.mock.calls.length > 0 &&
+                queueLogs.mock.calls
+                    .flatMap(([logs]) => logs.map((log: any) => log.message))
+                    .includes(DEACTIVATED_RUN_CANCELED)
+
+            const runResolverJob = async (
+                admission: OrganizationAdmission,
+                jobState: BatchResolverState = state
+            ): Promise<void> => {
+                Object.assign(consumer, {
+                    hogFunctionMonitoringService: {
+                        queueAppMetrics,
+                        queueLogs,
+                        flush: jest.fn().mockResolvedValue(undefined),
+                    },
+                    organizationAdmission: admission,
+                })
+                await (consumer as any).processResolverJob({
+                    id: 'job-deactivated',
+                    teamId: team.id,
+                    functionId: hogFlow.id,
+                    parentRunId: BATCH_JOB_ID,
+                    cancelRequestedAt: null,
+                    state: serializeResolverState(jobState),
+                    heartbeat: jest.fn().mockResolvedValue(undefined),
+                    bulkCreateAndCheckIn,
+                    reschedule,
+                    cancel,
+                })
+            }
+
+            beforeEach(() => {
+                queueLogs.mockReset()
+                cancel.mockReset().mockResolvedValue(undefined)
+                reschedule.mockReset().mockResolvedValue(undefined)
+            })
+
             it.each<
                 [
                     string,
@@ -258,7 +302,6 @@ describe('CdpCyclotronWorkerBatchResolve', () => {
                     }
                     return { users_affected: ['person-1'], cursor: null, has_more: false }
                 })
-                const queueLogs = jest.fn()
                 Object.assign(consumer, {
                     deps: {
                         teamManager: {
@@ -268,28 +311,10 @@ describe('CdpCyclotronWorkerBatchResolve', () => {
                         },
                     },
                     hogFlowBatchPersonQueryService: { getAudienceSnapshotPage },
-                    hogFunctionMonitoringService: {
-                        queueAppMetrics,
-                        queueLogs,
-                        flush: jest.fn().mockResolvedValue(undefined),
-                    },
-                    organizationAdmission: admission,
                 })
-                const cancel = jest.fn().mockResolvedValue(undefined)
                 const countBefore = await deactivatedWorkCount()
 
-                await (consumer as any).processResolverJob({
-                    id: 'job-deactivated',
-                    teamId: team.id,
-                    functionId: hogFlow.id,
-                    parentRunId: BATCH_JOB_ID,
-                    cancelRequestedAt: null,
-                    state: serializeResolverState(state),
-                    heartbeat: jest.fn().mockResolvedValue(undefined),
-                    bulkCreateAndCheckIn,
-                    reschedule: jest.fn().mockResolvedValue(undefined),
-                    cancel,
-                })
+                await runResolverJob(admission)
 
                 expect({
                     fetched: getAudienceSnapshotPage.mock.calls.length > 0,
@@ -298,9 +323,119 @@ describe('CdpCyclotronWorkerBatchResolve', () => {
                     counted: (await deactivatedWorkCount()) - countBefore,
                 }).toEqual(expected)
                 expect(bulkCreateAndCheckIn.mock.calls.length > 0).toBe(!expected.canceled)
-                const messages = queueLogs.mock.calls.flatMap(([logs]) => logs.map((log: any) => log.message))
-                expect(messages.includes(DEACTIVATED_RUN_CANCELED)).toBe(expected.canceled)
+                expect(canceledAsDeactivated()).toBe(expected.canceled)
             })
+
+            it.each<[string, Partial<BatchResolverState>]>([
+                [
+                    'its realtime cohort',
+                    {
+                        audienceSnapshot: undefined,
+                        realtimeCohort: { id: 7, teamId: team.id, waitUntil: '2999-01-01T00:00:00.000Z' },
+                    },
+                ],
+                ['its audience snapshot', { audienceSnapshot: { waitUntil: '2999-01-01T00:00:00.000Z' } }],
+            ])(
+                'in enforce mode, cancels a job that waits on %s once its organization is deactivated, without waiting again or asking for the audience',
+                async (_name, waiting) => {
+                    const admission = admissionDeactivating('enforce', [team.id])
+                    await admission.refreshSnapshot()
+                    const requestAudienceSnapshot = jest.fn().mockResolvedValue({ ready: false })
+                    Object.assign(consumer, { hogFlowBatchPersonQueryService: { requestAudienceSnapshot } })
+
+                    await runResolverJob(admission, { ...state, ...waiting })
+
+                    expect({
+                        canceled: canceledAsDeactivated(),
+                        rescheduled: reschedule.mock.calls.length,
+                        audienceRequested: requestAudienceSnapshot.mock.calls.length,
+                    }).toEqual({ canceled: true, rescheduled: 0, audienceRequested: 0 })
+                }
+            )
+
+            // Each recipient's masking program waits for the VM, the only wait between two recipients.
+            it.each<
+                [
+                    (
+                        | "the first recipient's masking program waits for the VM"
+                        | "the second recipient's masking program waits for the VM"
+                        | 'the mask claims are written'
+                    ),
+                    { maskingRuns: boolean[]; claimWrites: number },
+                ]
+            >([
+                ["the first recipient's masking program waits for the VM", { maskingRuns: [false], claimWrites: 0 }],
+                [
+                    "the second recipient's masking program waits for the VM",
+                    { maskingRuns: [true, false], claimWrites: 0 },
+                ],
+                ['the mask claims are written', { maskingRuns: [true, true], claimWrites: 2 }],
+            ])(
+                'in enforce mode, stops masking and queues nothing once the organization is deactivated while %s',
+                async (when, expected) => {
+                    const deactivatedTeamIds: number[] = []
+                    const admission = admissionDeactivating('enforce', deactivatedTeamIds)
+                    await admission.refreshSnapshot()
+                    const deactivate = async (): Promise<void> => {
+                        deactivatedTeamIds.push(team.id)
+                        await admission.refreshSnapshot()
+                    }
+                    const usePipeline = jest.fn(async () => {
+                        if (when === 'the mask claims are written' && usePipeline.mock.calls.length === 1) {
+                            await deactivate()
+                        }
+                        return null
+                    })
+                    const maskStore = { usePipeline } as unknown as RedisV2
+                    const realExecHog = hogExec.execHog
+                    const maskingRuns: boolean[] = []
+                    const deactivateBeforeRun: Partial<Record<typeof when, number>> = {
+                        "the first recipient's masking program waits for the VM": 0,
+                        "the second recipient's masking program waits for the VM": 1,
+                    }
+                    const execHog = jest.spyOn(hogExec, 'execHog').mockImplementation(async (...args) => {
+                        if (maskingRuns.length === deactivateBeforeRun[when]) {
+                            await deactivate()
+                        }
+                        const outcome = await realExecHog(...args)
+                        maskingRuns.push(outcome.execResult !== undefined)
+                        return outcome
+                    })
+                    Object.assign(consumer, {
+                        hogFlowManager: {
+                            getHogFlowCheckingPrimaryOnMiss: jest
+                                .fn()
+                                .mockResolvedValue(
+                                    new FixtureHogFlowBuilder()
+                                        .withTeamId(team.id)
+                                        .withTriggerMasking(HOG_FLOW_MASK_EXAMPLES.everyTime.trigger_masking)
+                                        .build()
+                                ),
+                        },
+                        hogFlowBatchPersonQueryService: {
+                            getAudienceSnapshotPage: jest.fn().mockResolvedValue({
+                                users_affected: ['person-1', 'person-2'],
+                                cursor: null,
+                                has_more: false,
+                            }),
+                        },
+                        hogMasker: new HogMaskerService(maskStore, maskStore),
+                    })
+
+                    try {
+                        await runResolverJob(admission)
+                    } finally {
+                        execHog.mockRestore()
+                    }
+
+                    expect({
+                        maskingRuns,
+                        claimWrites: usePipeline.mock.calls.length,
+                        queued: bulkCreateAndCheckIn.mock.calls.length,
+                        canceled: canceledAsDeactivated(),
+                    }).toEqual({ ...expected, queued: 0, canceled: true })
+                }
+            )
         })
 
         it('pages a realtime cohort audience from realtime membership, not the Django audience query', async () => {

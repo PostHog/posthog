@@ -105,6 +105,20 @@ function getTtl(invocation: CyclotronJobInvocation, maskingConfig: HogFunctionMa
     return Math.max(MASKER_MIN_TTL, Math.min(maxTtl, maskingConfig.ttl ?? maxTtl))
 }
 
+export type MaskingResult<T> = {
+    masked: T[]
+    notMasked: T[]
+    /**
+     * Undoes the Redis increments this call made. The claims are written before the
+     * caller persists the invocations, so if that persistence fails, the caller must
+     * release the claims — otherwise a replay of the same batch sees every invocation
+     * as already-masked and silently drops it.
+     *
+     * Pass the invocations that did persist to keep their claims, so a replay does not run them twice.
+     */
+    release: (persisted?: CyclotronJobInvocation[]) => Promise<void>
+}
+
 /**
  * HogMaskerService
  *
@@ -119,20 +133,9 @@ export class HogMaskerService {
     ) {}
 
     public async filterByMasking<T extends CyclotronJobInvocation>(
-        invocations: T[]
-    ): Promise<{
-        masked: T[]
-        notMasked: T[]
-        /**
-         * Undoes the Redis increments this call made. The claims are written before the
-         * caller persists the invocations, so if that persistence fails, the caller must
-         * release the claims — otherwise a replay of the same batch sees every invocation
-         * as already-masked and silently drops it.
-         *
-         * Pass the invocations that did persist to keep their claims, so a replay does not run them twice.
-         */
-        release: (persisted?: CyclotronJobInvocation[]) => Promise<void>
-    }> {
+        invocations: T[],
+        signal?: AbortSignal
+    ): Promise<MaskingResult<T>> {
         const invocationsWithMasker: GenericHogInvocationWithMasker[] = [...invocations]
         const masks: Record<string, MaskContext> = {}
 
@@ -143,10 +146,8 @@ export class HogMaskerService {
                 const globals = extractGlobals(item)
 
                 // TODO: Catch errors
-                const execHogResult = await execHog(maskingConfig.bytecode, {
-                    globals,
-                    timeout: 50,
-                })
+                const execHogResult = await execHog(maskingConfig.bytecode, { globals, timeout: 50 }, signal)
+                signal?.throwIfAborted()
 
                 if (!execHogResult.execResult?.result) {
                     continue

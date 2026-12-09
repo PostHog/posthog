@@ -3,7 +3,7 @@ import { logger } from '~/common/utils/logger'
 import { PluginsServerConfig } from '../../../types'
 import { HogFlow } from '../../schema/hogflow'
 import { CyclotronJobInvocationHogFlow, CyclotronJobInvocationHogFunction, CyclotronPerson } from '../../types'
-import { throwIfDeadlinePassed } from '../../utils/deadline'
+import { deadlineAlsoAbortedBy, throwIfDeadlinePassed } from '../../utils/deadline'
 import { isHogLimitError, isHogVMError } from '../../utils/hog-error-classification'
 import { EMAIL_BODY_TAG_LIMIT, countLiquidTags } from '../../utils/liquid'
 import { GroupsManagerService, GroupsMap } from '../managers/groups-manager.service'
@@ -12,7 +12,7 @@ import { MessageBodies, MessageBodySizing, SendRefusal } from '../messaging/atta
 import { utmTagsFor } from '../messaging/helpers/email-html'
 import { sesHtmlMaxBytes } from '../messaging/helpers/ses-html-max-bytes'
 import { UTM_VALUE_LIMIT_CHARS, utmValueOverLimit } from '../messaging/helpers/utm'
-import { OrganizationAdmission } from '../organization-admission'
+import { AdmissionStage, OrganizationAdmission } from '../organization-admission'
 import { EmailStep } from './files-workflow-shape'
 import { HogFlowFunctionsService } from './hogflow-functions.service'
 import { hogFlowPersonLookup, loadHogFlowPerson } from './hogflow-person'
@@ -67,6 +67,8 @@ const liquidTagsInStep = (emailStep: EmailStep): number =>
         return total + liquidTagsIn(rendered)
     }, 0)
 
+const ADMISSION_STAGE: AdmissionStage = 'hog_flow_trigger'
+
 type WorkerRenderContext = { person: CyclotronPerson | undefined; groups: GroupsMap }
 
 const sendBodies = (invocation: CyclotronJobInvocationHogFlow): MessageBodies => {
@@ -86,17 +88,36 @@ export class TransactionalEmailBodySizing {
         private organizationAdmission: OrganizationAdmission
     ) {}
 
+    // Nothing of a deactivated organization's step renders here. The send goes on to the queue, where the run is
+    // canceled before it dispatches, like a send without files.
     async messageBodyBytes(
         invocation: CyclotronJobInvocationHogFlow,
         emailStep: EmailStep,
         deadline: AbortSignal
     ): Promise<MessageBodySizing> {
-        const { hogFlow } = invocation
-        if (!this.organizationAdmission.admitted([invocation.teamId], (teamId) => teamId, 'hog_flow_trigger').length) {
-            // Nothing of the tenant's step renders here. The send goes on to the queue, where the run is canceled
-            // before it dispatches, like a send without files.
+        if (!this.organizationAdmission.admitted([invocation.teamId], (teamId) => teamId, ADMISSION_STAGE).length) {
             return sendBodies(invocation)
         }
+        // The lookups and the VM can wait, so every render start checks the admission again through the deadline.
+        const admission = this.organizationAdmission.watch(invocation.teamId, ADMISSION_STAGE)
+        try {
+            return await this.sizeEmailStep(invocation, emailStep, deadlineAlsoAbortedBy(deadline, admission.signal))
+        } catch (error) {
+            if (admission.signal.aborted) {
+                return sendBodies(invocation)
+            }
+            throw error
+        } finally {
+            admission.release()
+        }
+    }
+
+    private async sizeEmailStep(
+        invocation: CyclotronJobInvocationHogFlow,
+        emailStep: EmailStep,
+        deadline: AbortSignal
+    ): Promise<MessageBodySizing> {
+        const { hogFlow } = invocation
         const longUtmValue = emailStep.config.utm_tags_enabled
             ? utmValueOverLimit(emailStep.config.utm_params)
             : undefined

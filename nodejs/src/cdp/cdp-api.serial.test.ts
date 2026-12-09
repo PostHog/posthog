@@ -5293,15 +5293,28 @@ describe('CDP API', () => {
             it.each<
                 [
                     DeactivatedOrganizationsMode,
-                    'a deactivated' | 'an active',
+                    (
+                        | 'a deactivated organization'
+                        | 'an active organization'
+                        | 'an organization deactivated while its person loads'
+                    ),
                     { status: number; error?: string; counted: number },
                 ]
             >([
-                ['enforce', 'a deactivated', { status: 202, counted: 1 }],
-                ['enforce', 'an active', { status: 400, error: 'email_render_limit_exceeded', counted: 0 }],
-                ['shadow', 'a deactivated', { status: 400, error: 'email_render_limit_exceeded', counted: 1 }],
+                ['enforce', 'a deactivated organization', { status: 202, counted: 1 }],
+                [
+                    'enforce',
+                    'an active organization',
+                    { status: 400, error: 'email_render_limit_exceeded', counted: 0 },
+                ],
+                ['enforce', 'an organization deactivated while its person loads', { status: 202, counted: 1 }],
+                [
+                    'shadow',
+                    'a deactivated organization',
+                    { status: 400, error: 'email_render_limit_exceeded', counted: 1 },
+                ],
             ])(
-                'in %s mode, sizes a send with files of %s organization, rendering its email step only when enforce mode admits it',
+                'in %s mode, sizes a send with files of %s, rendering its email step only when enforce mode admits it',
                 async (mode, organization, expected) => {
                     const setOrganizationActive = (isActive: boolean) =>
                         hub.postgres.query(
@@ -5315,13 +5328,22 @@ describe('CDP API', () => {
                         const values = (await metric?.get())?.values
                         return values?.find((v) => v.labels.stage === 'hog_flow_trigger')?.value ?? 0
                     }
-                    await setOrganizationActive(organization === 'an active')
+                    await setOrganizationActive(organization !== 'a deactivated organization')
                     try {
                         const app = await servedForOneTest({ CDP_DEACTIVATED_ORGANIZATIONS_MODE: mode })
                         const admission = apisOfOneTest[apisOfOneTest.length - 1].cdpApi['organizationAdmission']
                         await admission.refreshSnapshot()
                         // Rendering this body runs into the render limit, so only a send whose step renders is refused.
                         const options = await storedTemplateRendering({ html: renderThatOutlastsTheLiquidLimit }, 'x')
+                        if (organization === 'an organization deactivated while its person loads') {
+                            const distinctId = await aPersonWithTheDistinctId()
+                            void personsDb.hold(queriesFor(distinctId)).then(async (held) => {
+                                await setOrganizationActive(false)
+                                await admission.refreshSnapshot()
+                                held.release()
+                            })
+                            Object.assign(options, { distinctId })
+                        }
                         const countBefore = await workCount()
 
                         const res = await sendWithFiles(newKey(), [reference(invoice)], { ...options, app })

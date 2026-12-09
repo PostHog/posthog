@@ -6,6 +6,16 @@ export function deadlineAfter(ms: number): AbortSignal {
     return signal
 }
 
+/** The deadline, also aborted when `other` aborts, keeping the deadline's expiry for the synchronous checks. */
+export function deadlineAlsoAbortedBy(deadline: AbortSignal, other: AbortSignal): AbortSignal {
+    const signal = AbortSignal.any([deadline, other])
+    const at = expiresAt.get(deadline)
+    if (at !== undefined) {
+        expiresAt.set(signal, at)
+    }
+    return signal
+}
+
 export function deadlineError(signal: AbortSignal | undefined): unknown {
     if (!signal) {
         return undefined

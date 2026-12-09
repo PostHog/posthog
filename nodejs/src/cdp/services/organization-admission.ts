@@ -46,6 +46,15 @@ export const SNAPSHOT_MAX_AGE_MS = 5_000
 export const SNAPSHOT_REFRESH_MS = 2_000
 export const DEACTIVATED_RUN_CANCELED = 'Run canceled: the organization is deactivated'
 
+export class DeactivatedOrganizationError extends Error {
+    constructor() {
+        super(DEACTIVATED_RUN_CANCELED)
+        this.name = 'DeactivatedOrganizationError'
+    }
+}
+
+type Watcher = { teamId: number; stage: AdmissionStage; controller: AbortController }
+
 export function parseLookupTimeoutMs(value: string): number {
     if (!/^\d+$/.test(value.trim())) {
         throw new Error(lookupTimeoutError(value))
@@ -75,6 +84,7 @@ export class OrganizationAdmission {
     private snapshot: { deactivatedTeamIds: Set<number>; takenAt: number } | undefined
     private refreshing: Promise<void> | undefined
     private refreshTimer: NodeJS.Timeout | undefined
+    private watchers = new Set<Watcher>()
 
     constructor(
         public readonly mode: DeactivatedOrganizationsMode,
@@ -148,6 +158,35 @@ export class OrganizationAdmission {
             invocation.hogFunction.type === 'warehouse_source_webhook' &&
             stage === 'hog_function_dispatch'
         return warehouseWritesOnly ? { warehouseWritesOnly } : { canceled, warehouseWritesOnly }
+    }
+
+    /**
+     * A signal that aborts with a DeactivatedOrganizationError once a snapshot shows the team deactivated, so work
+     * that waits on lookups or the VM sees a deactivation at the checks it already makes for its deadline. It never
+     * aborts outside enforce mode. Release it when the work ends.
+     */
+    public watch(teamId: number, stage: AdmissionStage): { signal: AbortSignal; release: () => void } {
+        const controller = new AbortController()
+        if (this.mode !== 'enforce') {
+            return { signal: controller.signal, release: () => undefined }
+        }
+        if (this.cancels(teamId, stage)) {
+            controller.abort(new DeactivatedOrganizationError())
+            return { signal: controller.signal, release: () => undefined }
+        }
+        const watcher = { teamId, stage, controller }
+        this.watchers.add(watcher)
+        return { signal: controller.signal, release: () => this.watchers.delete(watcher) }
+    }
+
+    private abortDeactivatedWatchers(deactivatedTeamIds: Set<number>): void {
+        for (const watcher of this.watchers) {
+            if (deactivatedTeamIds.has(watcher.teamId)) {
+                this.watchers.delete(watcher)
+                this.skips(true, watcher.stage)
+                watcher.controller.abort(new DeactivatedOrganizationError())
+            }
+        }
     }
 
     private skips(deactivated: boolean, stage: AdmissionStage): boolean {
@@ -225,6 +264,7 @@ export class OrganizationAdmission {
                  WHERE t.organization_id = ANY(ARRAY(SELECT o.id FROM posthog_organization o WHERE NOT o.is_active))`
             )
             this.snapshot = { deactivatedTeamIds: new Set(rows.map((row) => row.id)), takenAt }
+            this.abortDeactivatedWatchers(this.snapshot.deactivatedTeamIds)
         } catch (error) {
             logger.warn('⚠️', 'Could not load the teams of deactivated organizations', { error: String(error) })
         }
