@@ -1057,6 +1057,7 @@ class TestScheduledChangeGating(APIBaseTest):
         else:
             assert bound_cr.state == ChangeRequestState.EXPIRED
             notify.assert_called_once()
+        assert bound_cr.updated_at is not None and updated_at_before_the_sweep is not None
         assert bound_cr.updated_at > updated_at_before_the_sweep
         replacement = self._gate(flag, {"operation": "update_status", "value": True})
         assert replacement is not None

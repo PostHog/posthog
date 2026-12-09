@@ -462,11 +462,9 @@ class TestProcessScheduledChanges(APIBaseTest, QueryMatchingTest):
 
         process_scheduled_changes()
 
-        enable.refresh_from_db()
-        disable.refresh_from_db()
         flag.refresh_from_db()
-        assert enable.executed_at is not None
-        assert disable.executed_at is not None
+        assert ScheduledChange.objects.get(pk=enable.pk).executed_at is not None
+        assert ScheduledChange.objects.get(pk=disable.pk).executed_at is not None
         assert flag.active is False
 
     @parameterized.expand(
