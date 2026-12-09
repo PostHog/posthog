@@ -17,12 +17,15 @@ from posthog.schema import LogsQueryResponse, RecordingOrder, RecordingOrderDire
 from posthog.api.test.dashboards import DashboardAPI
 from posthog.clickhouse.client.execute import UntaggedQueryError
 from posthog.clickhouse.query_tagging import Feature, Product, get_query_tags
+from posthog.constants import AvailableFeature
 from posthog.models import Team
+from posthog.models.organization import OrganizationMembership
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.scopes.catalog import APIScopeObject
 from posthog.slo.types import SloOperation, SloOutcome
 
+from products.access_control.backend.facade.testing import create_access_control
 from products.access_control.backend.facade.user_access_control import AccessControlLevel, UserAccessControl
 from products.dashboards.backend.constants import (
     ACTIVITY_EVENTS_DEFAULT_LIMIT,
@@ -972,14 +975,25 @@ class TestDashboardRunWidgets(APIBaseTest):
         # No None leaks into session_ids — the legacy null-recording item is skipped.
         assert query.session_ids == ["session-a"]
 
-    @patch("products.session_replay.backend.facade.api.collection_session_ids", return_value=None)
     @patch("products.dashboards.backend.widgets.session_replay_list.session_replay_api.list_recordings_payload")
     def test_session_replay_widget_skips_collection_without_object_access(
-        self, mock_list_recordings: MagicMock, _mock_collection_session_ids: MagicMock
+        self, mock_list_recordings: MagicMock
     ) -> None:
         mock_list_recordings.return_value = _empty_listing_result()
-        # The user lacks object-level viewer access to the collection.
         collection = self._collection_with_recordings(self.team, ["session-a"])
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+        ]
+        self.organization.save()
+        create_access_control(
+            team_id=self.team.id,
+            resource="session_recording_playlist",
+            resource_id=str(collection.id),
+            access_level="none",
+            organization_member_id=OrganizationMembership.objects.get(
+                user=self.user, organization=self.organization
+            ).id,
+        )
 
         run_session_replay_list_widget(
             self.team,

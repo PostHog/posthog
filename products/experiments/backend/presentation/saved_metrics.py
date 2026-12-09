@@ -1,4 +1,4 @@
-from typing import Any, Literal, cast
+from typing import Any, cast
 
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema, extend_schema_field
@@ -11,15 +11,17 @@ from posthog.api.routing import PathParameter, TeamAndOrgViewSetMixin
 from posthog.api.shared import UserBasicSerializer
 from posthog.models import User
 from posthog.paging import Page, PageRequest
-from posthog.permissions import is_service_auth
+from posthog.permissions import is_service_auth, request_subject
 
 from products.access_control.backend.facade.contracts import ObjectAccessRef
-from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.access_control.backend.presentation.access_control import (
     AccessControlViewSetMixin,
     UserAccessControlSerializerMixin,
 )
-from products.experiments.backend.facade import saved_metrics as saved_metrics_facade
+from products.experiments.backend.facade import (
+    experiments as experiments_facade,
+    saved_metrics as saved_metrics_facade,
+)
 from products.experiments.backend.facade.contracts import (
     ListAccess,
     SavedMetric,
@@ -39,24 +41,6 @@ def _saved_metric_access_ref(saved_metric: SavedMetric, team_id: int) -> ObjectA
         id=str(saved_metric.id),
         team_id=team_id,
         created_by_id=saved_metric.created_by_id,
-    )
-
-
-def list_access(
-    user_access_control: UserAccessControl,
-    resource: Literal["experiment", "experiment_saved_metric"],
-    *,
-    viewer_id: int,
-    include_all_if_admin: bool = False,
-) -> ListAccess | None:
-    access = user_access_control.list_access_filter(resource, include_all_if_admin=include_all_if_admin)
-    if access is None:
-        return None
-    return ListAccess(
-        viewer_id=viewer_id,
-        only_allowed=access.only_allowed,
-        allowed_ids=access.allowed_ids,
-        blocked_ids=access.blocked_ids,
     )
 
 
@@ -140,10 +124,13 @@ class ExperimentSavedMetricSerializer(UserAccessControlSerializerMixin, serializ
         if view is None or getattr(view, "action", None) != "retrieve":
             return []
         # Experiments carry object-level access controls; drop the ones this user cannot view
-        user_access_control = self.user_access_control
         access = (
-            list_access(user_access_control, "experiment", viewer_id=self.context["request"].user.id)
-            if user_access_control
+            experiments_facade.list_access(
+                "experiment",
+                team_id=self.context["get_team"]().id,
+                subject=request_subject(self.context["request"]),
+            )
+            if self.user_access_control
             else None
         )
         experiments = saved_metrics_facade.list_linked_experiments(
@@ -200,10 +187,10 @@ class ExperimentSavedMetricViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetM
         """The access control narrowing a queryset list gets from TeamAndOrgViewSetMixin, with the same gates."""
         if is_service_auth(self.request):
             return None
-        return list_access(
-            self.user_access_control,
+        return experiments_facade.list_access(
             "experiment_saved_metric",
-            viewer_id=cast(User, self.request.user).id,
+            team_id=self.team.pk,
+            subject=request_subject(self.request),
             include_all_if_admin=self.request.GET.get("admin_include_all") == "true",
         )
 

@@ -828,21 +828,23 @@ class BillingManager:
         if not self.license:  # mypy
             raise Exception("No license found")
 
-        license_modified = False
+        changed_fields: list[str] = []
 
         data = billing_status["license"]
 
         if not self.license.valid_until or self.license.valid_until < datetime.now(UTC) + timedelta(days=29):
             # NOTE: License validity is a legacy concept. For now we always extend the license validity by 30 days.
             self.license.valid_until = datetime.now(UTC) + timedelta(days=30)
-            license_modified = True
+            changed_fields.append("valid_until")
 
         if self.license.plan != data["type"]:
             self.license.plan = data["type"]
-            license_modified = True
+            changed_fields.append("plan")
 
-        if license_modified:
-            self.license.save()
+        if changed_fields:
+            # The license object is cached for the life of the process, so a full save can write a stale key back.
+            # License activation passes an unsaved license, which needs a full insert.
+            self.license.save(update_fields=changed_fields if self.license.pk else None)
 
         return self.license
 

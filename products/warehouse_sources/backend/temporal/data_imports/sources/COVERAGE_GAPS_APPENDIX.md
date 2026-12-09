@@ -6291,7 +6291,7 @@ Note: Parsed the official combined OpenAPI file and checked identity.json, tenan
 
 ## Fulcrum — gaps
 
-Today (17): `audio`, `audit_logs`, `changesets`, `choice_lists`, `classification_sets`, `form_history`, `forms`, `groups`, `memberships`, `photos`, `projects`, `records`, `records_history`, `roles`, `signatures`, `videos`, `webhooks`
+Today (19): `audio`, `audit_logs`, `changesets`, `choice_lists`, `classification_sets`, `form_history`, `forms`, `groups`, `layers`, `memberships`, `photos`, `projects`, `records`, `records_history`, `roles`, `signatures`, `sketches`, `videos`, `webhooks`
 
 Diffed against: <https://docs.fulcrumapp.com/reference/records-intro>
 
@@ -6299,9 +6299,9 @@ Diffed against: <https://docs.fulcrumapp.com/reference/records-intro>
 - [x] `groups (+ group resources)` — lookup that resolves the group ID carried on the memberships and projects already synced (high). Synced with `associations=true`, which returns each group's member, layer, project and form ids on the group row; the per-resource `groups/{id}/{resource}` endpoint only re-lists rows the `memberships`, `projects` and `forms` tables already hold.
 - [x] `audit_logs` — account-wide activity trail: who did what to which form, record or membership (medium)
 - [x] `forms/{id}/history` — form schema versions, needed to interpret older records collected under a prior form definition (medium)
-- [ ] `sketches` — the one media type not synced alongside photos, audio, video and signatures — leaves media coverage inconsistent (low)
-- [ ] `attachments` — arbitrary file attachments linked to records, with metadata for completeness checks (low)
-- [ ] `layers` — reference data layers that records join against for spatial context (low)
+- [x] `sketches` — the one media type not synced alongside photos, audio, video and signatures — leaves media coverage inconsistent (low)
+- [ ] `attachments` — arbitrary file attachments linked to records, with metadata for completeness checks (low). Skipped: record attachments list only with a `record_id`, so a table needs one request per record, and the endpoint documents no paging.
+- [x] `layers` — reference data layers that records join against for spatial context (low)
 
 Note: Fulcrum's REST reference nav lists 182 pages. PostHog covers nearly every top-level collection with a get-all; the misses are mostly history and grouping resources.
 
@@ -10085,16 +10085,16 @@ Note: Compared the official SDK protobuf service and its documented read methods
 
 ## MoEngage — **thin**
 
-Today (6): `campaign_report`, `campaigns`, `daily_campaign_report`, `flows`, `segments`, `subscription_categories`
+Today (7): `campaign_report`, `campaigns`, `coupon_lists`, `daily_campaign_report`, `flows`, `segments`, `subscription_categories`
 
 Diffed against: <https://moengage.com/docs/llms-full.txt>
 
 - [x] `Search Flows (POST /v5/flows/search; GET /v5/flows/{flow_id})` — resolve flow_id on synced child campaigns and analyze journey stages, versions, and lifecycle states (high)
 - [x] `List Segments (GET /v3/custom-segments)` — resolve custom segment references in campaign audience filters and compare targeting definitions (high)
 - [x] `Get Subscription Categories (GET /v5/subscription-categories)` — resolve subscription_category values on email campaigns to display names, groups, and descriptions (high)
-- [ ] `Get Query Results (GET /v5/analytics/query/{request_id}/results)` — import retention, funnel conversion, behavior, and acquisition results that campaign statistics cannot provide (high)
-- [ ] `Dashboard charts and chart data (GET /v5/analytics/dashboards; GET /v5/analytics/dashboards/{dashboard_id}/charts; GET /v5/analytics/dashboards/{dashboard_id}/charts/{chart_id})` — reproduce existing dashboard metrics and compare campaign performance with the underlying customer behavior (medium)
-- [ ] `Fetch All Coupon Lists (GET /v1/coupon-list)` — track available and issued coupon counts, expiry dates, and campaign incentive availability (medium)
+- [ ] `Get Query Results (GET /v5/analytics/query/{request_id}/results)` — import retention, funnel conversion, behavior, and acquisition results that campaign statistics cannot provide (high) Skipped: results exist only for a query the user registers first with an analysis POST, so there is no fixed catalog to sync.
+- [ ] `Dashboard charts and chart data (GET /v5/analytics/dashboards; GET /v5/analytics/dashboards/{dashboard_id}/charts; GET /v5/analytics/dashboards/{dashboard_id}/charts/{chart_id})` — reproduce existing dashboard metrics and compare campaign performance with the underlying customer behavior (medium) Skipped: the dashboard APIs take only a new Dashboard & Analyze API key, not the Campaign report key the source collects, and chart rows change shape with each chart analysis type.
+- [x] `Fetch All Coupon Lists (GET /v1/coupon-list)` — track available and issued coupon counts, expiry dates, and campaign incentive availability (medium)
 
 Note: Compared operations in the full official reference and parsed the corresponding OpenAPI files. Campaign search already includes child and archived campaigns, so execution listings are duplicate coverage. Chart imports need dashboard enumeration; analytics queries need registration, polling, and result schemas selected by users. Flow endpoints have early access restrictions; excluded write operations, template configuration, and streaming ingestion.
 
@@ -10649,10 +10649,10 @@ Diffed against: <https://docs.omni.co/sitemap.xml>
 - [x] `user-model-roles and user-group-model-roles (retrieve endpoints)` — Per-model permission grants for users and groups — governance reporting over models (medium)
 - [x] `user-attributes (list-user-attributes)` — Lookup for the attribute keys used in row-level access controls referenced on users (medium)
 - [x] `folder-permissions (get-folder-permissions)` — Folder-level access grants, the inherited layer above document permissions on the Folders table we sync (medium)
-- [ ] `document-favorites (list-document-favoriters)` — Per-document favorite counts and favoriters — an engagement signal on content (medium)
-- [ ] `embed users and email-only users (list-embed-users, list-email-only-users)` — Two user populations excluded from the main Users table, so seat and delivery counts are understated (medium)
-- [ ] `document drafts (list-document-drafts)` — Unpublished drafts per document, useful for content lifecycle and staleness analysis (low)
-- [ ] `dbt environments and exposures (list-dbt-environments, get-dbt-exposures)` — Links Omni content to upstream dbt models for lineage (low)
+- [x] `document-favorites (list-document-favoriters)` — Per-document favorite counts and favoriters — an engagement signal on content (medium)
+- [x] `embed users and email-only users (list-embed-users, list-email-only-users)` — Two user populations excluded from the main Users table, so seat and delivery counts are understated (medium)
+- [x] `document drafts (list-document-drafts)` — Unpublished drafts per document, useful for content lifecycle and staleness analysis (low)
+- [ ] `dbt environments and exposures (list-dbt-environments, get-dbt-exposures)` — Links Omni content to upstream dbt models for lineage (low) Skipped: environments are connection config that carries dbt variable values, and exposures are dbt YAML generated on demand per model for CI pipelines, not stored records.
 
 Note: Diffed against every https://docs.omni.co/api/\* page in the docs sitemap (the site has no public OpenAPI JSON — /api/openapi.json 404s). Excluded as config/plumbing: api-tokens, connection-environments, model-git-configuration, content-migration import/export, uploads, images, jobs, schema-refresh-schedules, ai-credit-controls.
 
@@ -11051,10 +11051,10 @@ Note: Diffed against the official Orb SDK API surface (orbcorp/orb-node api.md),
 
 Re-audited 2026-11-19 against: <https://raw.githubusercontent.com/orbcorp/orb-node/main/api.md>
 
-- [ ] `License types (GET /license_types)` — lookup for the license types referenced by licenses on seat-based plans (medium)
-- [ ] `Licenses (GET /licenses)` — seat or license assignments per subscription (subscription_id is a required filter), for seat-based billing analysis (medium)
-- [ ] `Customer credit top-ups (GET /customers/{customer_id}/credits/top_ups)` — auto top-up rules per customer, explains why credit blocks in CreditBlocks appear (low)
-- [ ] `Coupon subscriptions (GET /coupons/{coupon_id}/subscriptions)` — which subscriptions redeemed each synced coupon, for discount analysis (low)
+- [x] `License types (GET /license_types)` — lookup for the license types referenced by licenses on seat-based plans (medium)
+- [x] `Licenses (GET /licenses)` — seat or license assignments per subscription (subscription_id is a required filter), for seat-based billing analysis (medium)
+- [x] `Customer credit top-ups (GET /customers/{customer_id}/credits/top_ups)` — auto top-up rules per customer, explains why credit blocks in CreditBlocks appear (low)
+- [x] `Coupon subscriptions (GET /coupons/{coupon_id}/subscriptions)` — which subscriptions redeemed each synced coupon, for discount analysis (low)
 
 Note (2026-11-19): Diffed the orb-node SDK api.md and the resource sources for paths. Earlier gaps are all built. New items come from the licenses feature and sub-resources not seen before. Licenses need a subscription_id filter, so fan out under subscriptions. Excluded: alerts, event backfills, plan migrations, events/volume (already skipped), invoice summaries (covered by Invoices).
 
