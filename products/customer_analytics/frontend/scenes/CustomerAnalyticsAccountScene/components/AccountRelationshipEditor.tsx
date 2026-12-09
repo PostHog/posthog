@@ -25,7 +25,7 @@ export function AccountRelationshipEditor({
     onSave,
     onCancel,
 }: AccountRelationshipEditorProps): JSX.Element {
-    const [draftMemberIds, setDraftMemberIds] = useState<number[]>(members.map((member) => member.id))
+    const [draftMemberIds, setDraftMemberIds] = useState<number[]>(() => members.map((member) => member.id))
 
     const confirmClear = (): void => {
         LemonDialog.open({

@@ -31,7 +31,7 @@ Person profiles power many PostHog products:
 
 ## System overview
 
-Events flow through several systems before they're queryable:
+Events flow through several systems before they're queryable. Persons are owned by [PersonHog](#3-personhog-rust), a group of Rust services that ingestion calls for every person read and write. PersonHog produces the person topics itself.
 
 ```text
 ┌─────────────────────────────────────────────────────────────────────────────────┐
@@ -65,10 +65,9 @@ Events flow through several systems before they're queryable:
                                   ▼
 ┌─────────────────────────────────────────────────────────────────────────────────┐
 │                                                                                 │
-│   Ingestion Pipeline (Node.js) - formerly called Plugin Server                                  │
-│   - Person processing (creates/updates/merges persons in PostgreSQL)            │
-│   - Property updates ($set, $set_once, $unset)                                  │
-│   - Produces person updates to Kafka                                            │
+│   Ingestion pipeline                                                            │
+│   - A Rust consumer reads Kafka and sends events to Node.js workers             │
+│   - The workers process each event and ask PersonHog for its person             │
 │   - Produces processed events to Kafka                                          │
 │                                                                                 │
 └─────────────────────────────────┬───────────────────────────────────────────────┘
@@ -121,7 +120,7 @@ A distinct ID must be associated with exactly one user, so it'd be invalid to us
 Every person has a single UUID, generated deterministically from `(team_id, distinct_id)` at creation time using UUIDv5.
 
 ```typescript
-// nodejs/src/worker/ingestion/person-uuid.ts
+// nodejs/src/ingestion/common/persons/person-uuid.ts
 function uuidFromDistinctId(teamId: number, distinctId: string): string {
   return uuidv5(`${teamId}:${distinctId}`, PERSON_UUIDV5_NAMESPACE)
 }
@@ -182,7 +181,7 @@ The result: queries stay fast because they only join with a small table, and tha
 
 #### Why do personless events exist?
 
-Much of the per-event cost of ingestion comes from person processing - looking up persons in PostgreSQL, creating/updating records, handling merges, and producing to multiple Kafka topics. By skipping person processing for some events, we can offer significantly lower pricing.
+Much of the per-event cost of ingestion comes from person processing - looking up persons, creating and updating them, handling merges, and producing to multiple Kafka topics. By skipping person processing for some events, we can offer significantly lower pricing.
 
 The typical use case: most of your traffic is logged-out users browsing your site. You don't need person profiles for these users - you just want to count pageviews and track basic analytics. But when a user logs in, makes a purchase, or does something valuable, you want full person tracking so you can analyze their journey, target them with feature flags, etc.
 
@@ -193,7 +192,7 @@ We put significant engineering effort into making the transition from personless
 By default, every event creates or updates a person profile. Personless mode (`$process_person_profile: false`) skips this:
 
 - Events are ingested with a deterministic "fake" person UUID (computed from the distinct_id)
-- No person record is created in PostgreSQL
+- No person record is created
 - No person properties are stored or available
 - Ingestion is faster and uses fewer resources
 
@@ -239,72 +238,47 @@ The Kafka partition key for most events is `<token>:<distinct_id>`:
 - Events with **different** distinct_ids may go to **different** partitions → no ordering guarantee
 - Note: Unfortunately this means an anonymous event and its corresponding `$identify` event (which has a different distinct_id) can be processed in parallel by different workers, the ingestion pipeline code is careful to avoid race conditions here.
 
-### 2. Ingestion pipeline (Node.js)
+### 2. Ingestion pipeline (Rust and Node.js)
 
-**Location**: `nodejs/src/worker/ingestion/`
+**Location**: `rust/ingestion-consumer/` and `nodejs/src/ingestion/`
 
-The ingestion pipeline processes events in batches. For person processing:
+A Rust consumer reads events from Kafka and sends them to Node.js workers, keeping the order of each key. The workers process events in batches. For person processing:
 
 #### 2.1 Prefetch step
 
-**Location**: `nodejs/src/worker/ingestion/event-pipeline/prefetchPersonsStep.ts`
+**Location**: `nodejs/src/ingestion/pipelines/analytics/steps/prefetchPersonsStep.ts`
 
-- Batch-fetches persons for all distinct_ids in the batch
-- Populates a cache to avoid repeated database lookups
+- Starts fetching the persons for all distinct_ids in a chunk of events
+- Fills the batch's person cache, so later steps don't look the same person up again
 
-#### 2.2 Personless batch step
+#### 2.2 Personless step
 
-**Location**: `nodejs/src/worker/ingestion/event-pipeline/processPersonlessDistinctIdsBatchStep.ts`
+**Location**: `nodejs/src/ingestion/common/steps/event-processing/process-personless-step.ts`
 
 For events with `$process_person_profile: false`:
 
-- Batch-inserts into `posthog_personlessdistinctid` table
-- Checks and caches whether the distinct_id was already merged (`is_merged` flag)
-
-```sql
--- nodejs/src/worker/ingestion/persons/repositories/postgres-person-repository.ts
-INSERT INTO posthog_personlessdistinctid (team_id, distinct_id, is_merged, created_at)
-VALUES ($1, $2, false, now())
-ON CONFLICT (team_id, distinct_id) DO UPDATE
-SET is_merged = posthog_personlessdistinctid.is_merged
-RETURNING is_merged
-```
-
-#### 2.3 Person processing step
-
-**Location**: `nodejs/src/worker/ingestion/event-pipeline/processPersonsStep.ts`
-
-Two branches based on `$process_person_profile`:
-
-**If `$process_person_profile: false` (personless mode)**:
-
 1. Check if a real person exists for this distinct_id
-2. If yes, use that person, and treat this like an identified event as long as the person was created more than one minute earlier (to avoid race conditions with identify).
+2. If yes, use that person, and treat this like an identified event as long as the event happened more than one minute after the person was created (to avoid race conditions with identify).
 3. If no, create a "fake" person with deterministic UUID
 4. Event gets the fake person's UUID
 
-**If `$process_person_profile: true` (or not set)**:
+#### 2.3 Person processing step
 
-1. Check if person exists for this distinct_id
-2. If not, create a new person
+**Location**: `nodejs/src/ingestion/common/steps/event-processing/process-persons-step.ts`
+
+For every other event:
+
+1. If this is an `$identify`, `$create_alias` or `$merge_dangerously` event, handle the merge
+2. Find the person for this distinct_id, or create it
 3. Apply property updates ($set, $set_once, $unset)
-4. If this is an `$identify` event, handle the merge
+
+Property updates are folded per person and sent to PersonHog when the batch ends, so a person with many events in one batch usually costs one write.
 
 #### 2.4 Merge handling
 
-**Location**: `nodejs/src/worker/ingestion/persons/person-merge-service.ts`
+**Location**: `nodejs/src/ingestion/common/persons/person-merge-service.ts`
 
-When `$identify` is called with `$anon_distinct_id`:
-
-```typescript
-// nodejs/src/worker/ingestion/persons/person-merge-service.ts
-async mergeDistinctIds(
-    otherPersonDistinctId: string,    // e.g., "anon-123"
-    mergeIntoDistinctId: string,      // e.g., "user@example.com"
-    teamId: number,
-    timestamp: DateTime
-)
-```
+When `$identify` is called with `$anon_distinct_id`, ingestion asks PersonHog to merge the person of the anonymous distinct_id into the person of the identified one.
 
 **Three cases**:
 
@@ -312,16 +286,34 @@ async mergeDistinctIds(
 2. **Both persons exist**: Merge them (move all distinct_ids, merge properties, delete source person)
 3. **Neither exists**: Create a new person with both distinct_ids
 
+**Merge limit**: One merge moves at most `PERSON_MERGE_MOVE_DISTINCT_ID_LIMIT` distinct_ids from the source person (10,000 by default). Above the limit nothing is merged, the event goes to the dead-letter queue, and the project gets a `merge_move_limit_exceeded` ingestion warning.
+
 **When are overrides created?**
 
 An override is needed when events exist in ClickHouse with a person_id that's now incorrect (because of a merge). The `version` field in `posthog_persondistinctid` controls this:
 
-- `version = 0`: No override - this distinct_id's events already have the correct person_id (e.g. the first `$identify` for a user, due to the deterministic UUID v5)
-- `version >= 1`: Override created - events exist with an old person_id that needs rewriting
+- `version = 0`: No override. This is the distinct_id the person's UUID was derived from, so its events already have the correct person_id
+- `version >= 1`: Override created. Every other distinct_id of a person gets one, because earlier events may carry a different person_id
+
+### 3. PersonHog (Rust)
+
+**Location**: `rust/personhog-*`
+
+PersonHog owns persons. Ingestion reads and writes them over gRPC and never touches the person tables.
+
+| Service                     | Role                                                                                                       |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `personhog-identity`        | Maps distinct_ids to persons, creates persons and runs merges, in PostgreSQL                               |
+| `personhog-leader`          | Owns person properties. Holds them in memory, decides which updates to write, and logs them to a changelog |
+| `personhog-router`          | Sends each request to the right service, and each person's writes to the leader that owns that person      |
+| `personhog-replica`         | Answers reads that can be slightly behind, from PostgreSQL                                                 |
+| `personhog-writer`          | Applies the changelog to `posthog_person`                                                                  |
+| `personhog-changelog-relay` | Turns the changelog into the ClickHouse person topic                                                       |
+| `personhog-publisher`       | Produces distinct_id changes and merge events from the outbox that `personhog-identity` writes             |
 
 ### 4. PostgreSQL tables
 
-**`posthog_person`**: The source of truth for person data
+**`posthog_person`**: One row per person. `personhog-writer` applies property updates a moment after the leader accepts them, so the properties here can be slightly behind
 
 - `id`: Internal integer ID
 - `uuid`: The person's UUID (deterministic from primary distinct_id)
@@ -335,21 +327,15 @@ An override is needed when events exist in ClickHouse with a person_id that's no
 - `distinct_id`: The distinct ID string
 - `person_id`: FK to posthog_person
 - `team_id`: Which team
-- `version`: 0 for primary, >=1 for merged (triggers override)
-
-**`posthog_personlessdistinctid`**: Tracks distinct_ids used in personless mode
-
-- `distinct_id`: The distinct ID
-- `team_id`: Which team
-- `is_merged`: Whether this has been merged into a real person
-- Used to determine if an override is needed when merging
+- `version`: 0 for the distinct_id the person was created with, >=1 for every other one (triggers override)
 
 ### 5. Kafka (person updates)
 
-After person processing, updates are produced to Kafka:
+PersonHog produces person changes to Kafka:
 
-- `KAFKA_PERSON`: Person creates/updates/deletes
-- `KAFKA_PERSON_DISTINCT_ID`: Distinct ID mapping changes
+- `clickhouse_person`: Person creates/updates/deletes, from `personhog-changelog-relay`
+- `clickhouse_person_distinct_id`: Distinct ID mapping changes, from `personhog-publisher`
+- `person_merge_events`: One message per merged person, from `personhog-publisher`. Real-time cohorts use it to move a person's state
 
 ### 6. ClickHouse tables
 
@@ -461,22 +447,14 @@ SELECT * FROM person_distinct_id2
 WHERE team_id = X AND distinct_id IN ('anon-123', 'user@example.com')
 ```
 
-### Check if distinct_id was used in personless mode
-
-```sql
--- Run against PostgreSQL
-SELECT * FROM posthog_personlessdistinctid
-WHERE team_id = X AND distinct_id = 'anon-123'
-```
-
 ### Check person version
 
 ```sql
 -- Run against PostgreSQL
 SELECT * FROM posthog_persondistinctid
 WHERE team_id = X AND distinct_id = 'anon-123'
--- version = 0 means primary, no override
--- version >= 1 means override should exist
+-- version = 0 means the person was created with this distinct_id, no override
+-- version >= 1 means override should exist, until squashing removes it
 ```
 
 ---
@@ -492,21 +470,28 @@ WHERE team_id = X AND distinct_id = 'anon-123'
 
 ### Ingestion pipeline (Node.js)
 
-| File                                                                                  | Purpose                                         |
-| ------------------------------------------------------------------------------------- | ----------------------------------------------- |
-| `nodejs/src/worker/ingestion/person-uuid.ts`                                          | Deterministic UUID generation                   |
-| `nodejs/src/worker/ingestion/event-pipeline/processPersonsStep.ts`                    | Entry point for person processing               |
-| `nodejs/src/worker/ingestion/event-pipeline/processPersonlessStep.ts`                 | Personless event handling                       |
-| `nodejs/src/worker/ingestion/event-pipeline/processPersonlessDistinctIdsBatchStep.ts` | Batch personless tracking                       |
-| `nodejs/src/worker/ingestion/persons/person-merge-service.ts`                         | Merge/identify handling, override version logic |
-| `nodejs/src/worker/ingestion/persons/person-create-service.ts`                        | Person creation                                 |
-| `nodejs/src/worker/ingestion/persons/repositories/postgres-person-repository.ts`      | PostgreSQL queries for person operations        |
+| File                                                                            | Purpose                                                    |
+| ------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| `nodejs/src/ingestion/common/persons/person-uuid.ts`                            | Deterministic UUID generation                              |
+| `nodejs/src/ingestion/common/steps/event-processing/process-persons-step.ts`    | Entry point for person processing                          |
+| `nodejs/src/ingestion/common/steps/event-processing/process-personless-step.ts` | Personless event handling                                  |
+| `nodejs/src/ingestion/common/persons/person-merge-service.ts`                   | Merge/identify handling                                    |
+| `nodejs/src/ingestion/common/persons/person-property-service.ts`                | Person creation and property updates                       |
+| `nodejs/src/ingestion/common/persons/personhog-persons-store.ts`                | Batch cache, and every PersonHog call that ingestion makes |
+
+### PersonHog (Rust)
+
+| File                                         | Purpose                                                |
+| -------------------------------------------- | ------------------------------------------------------ |
+| `rust/personhog-identity/README.md`          | How creates and merges work                            |
+| `rust/personhog-leader/src/person_update.rs` | Which property updates the leader applies and writes   |
+| `rust/personhog-identity/src/publish/mod.rs` | How distinct_id changes and merge events are published |
 
 ### PostgreSQL schema (Python/Django)
 
-| File                              | Purpose                                                       |
-| --------------------------------- | ------------------------------------------------------------- |
-| `posthog/models/person/person.py` | Django models: Person, PersonDistinctId, PersonlessDistinctId |
+| File                              | Purpose                                 |
+| --------------------------------- | --------------------------------------- |
+| `posthog/models/person/person.py` | Django models: Person, PersonDistinctId |
 
 ### ClickHouse schema (Python)
 

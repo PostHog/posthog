@@ -20,7 +20,7 @@ export default defineCommand({
     options: { ...SELECTION_OPTIONS, ...UPLOAD_OPTIONS, ...RELEASE_OPTIONS, ...DRY_RUN_OPTION },
     scopes: UPLOAD_SCOPES,
     notes: [
-        "hog finds the artifacts in each path and detects their type from the files. A file it can't place, or one that two types could claim, is an error that names --kind.",
+        "hog finds the artifacts in each path and detects their type from the files. A file it can't place, or one that two types could claim, is an error that names --kind. A JavaScript bundle without a sourcemap is skipped.",
         'Supported: JavaScript bundles with sourcemaps, maps the Hermes compiler composed, ProGuard or R8 mappings (mapping.txt), dSYM bundles, ELF or Mach-O files with debug info, and JVM source bundles.',
         'JavaScript bundles need a chunk ID first: run `hog error-tracking inject`, or use `hog error-tracking process` to do both.',
         'Java and Kotlin sources upload as one bundle: run `hog error-tracking bundle` first, or use `hog error-tracking process` with --kind jvm to do both.',

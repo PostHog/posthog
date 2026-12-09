@@ -39,15 +39,29 @@ class TestGumroadSource:
     def test_get_endpoint_permissions_reports_missing_scope_per_table(self, mock_probe: mock.MagicMock) -> None:
         # A token can hold view_public without view_payouts, and the user needs to see which
         # table that costs them rather than having source creation fail.
-        mock_probe.side_effect = lambda _token, path: path not in ("/v2/payouts", "/v2/earnings")
+        mock_probe.side_effect = lambda _token, path: (
+            path
+            not in (
+                "/v2/payouts",
+                "/v2/earnings",
+                "/v2/offer_codes",
+                "/v2/tax_forms",
+            )
+        )
 
         results = self.source.get_endpoint_permissions(
-            self.config, self.team_id, ["sales", "payouts", "products", "offer_codes", "earnings"]
+            self.config,
+            self.team_id,
+            ["sales", "payouts", "products", "offer_codes", "store_offer_codes", "categories", "earnings", "tax_forms"],
         )
 
         assert results["sales"] is None
         assert results["products"] is None
+        assert results["categories"] is None
+        # Per-product offer codes only need view_public; the store-wide list needs view_sales.
         assert results["offer_codes"] is None
+        assert results["store_offer_codes"] is not None and "view_sales" in results["store_offer_codes"]
         assert results["payouts"] is not None and "view_payouts" in results["payouts"]
-        # A US-only Tax Center also denies earnings, so the message can't blame the scope alone.
+        # A US-only Tax Center also denies earnings and tax forms, so the message can't blame the scope alone.
         assert results["earnings"] is not None and "Tax Center" in results["earnings"]
+        assert results["tax_forms"] is not None and "Tax Center" in results["tax_forms"]

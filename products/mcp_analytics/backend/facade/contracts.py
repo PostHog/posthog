@@ -374,10 +374,11 @@ class ActivityOverview:
 
 @dataclass(frozen=True)
 class WrappedSnapshot:
-    """A project's MCP Wrapped, served only while it is fresh."""
+    """A project's MCP Wrapped, served from when it is computed until mid January of the next year."""
 
     year: int
     generated_at: datetime
     expires_at: datetime
+    pop_up_until: datetime
     # The stored card values, shaped by WrappedCards in products/mcp_analytics/backend/wrapped/cards.py.
     cards: dict[str, Any]

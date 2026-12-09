@@ -13,19 +13,23 @@ import { LemonMarkdown } from 'lib/lemon-ui/LemonMarkdown'
 import { cn } from 'lib/utils/css-classes'
 import { isMac } from 'lib/utils/dom'
 import { urls } from 'scenes/urls'
+import { userLogic } from 'scenes/userLogic'
 
 import { captureInboxPanelViewed } from '../../inboxAnalytics'
 import { inboxTriageLogic } from '../../logics/inboxTriageLogic'
 import { SignalReport } from '../../types'
+import { claimKeyIntent, reportOwnerKind } from '../../utils/reportFacts'
 import {
     deriveHeadline,
     displayConventionalCommitTitle,
     parseConventionalCommitTitle,
 } from '../../utils/reportPresentation'
+import { useSelfDrivingQuillUi } from '../../utils/selfDrivingQuillUi'
 import { SignalReportPriorityBadge } from '../badges/SignalReportPriorityBadge'
 import { ConventionalCommitScopeTag, InboxCardSourceMeta } from '../cards/ReportCard'
 import { ImplementButton } from '../detail/ImplementButton'
 import { DismissOrUnassignButton } from './DismissOrUnassignButton'
+import { QuillInboxTriageView } from './QuillInboxTriageView'
 
 /**
  * Wrap a hotkey so it stays quiet while a dialog (the archive form) is up. The hotkey listener sits
@@ -44,10 +48,6 @@ function outsideDialogs(action: (event: KeyboardEvent) => void): HotkeyInterface
 const IS_MAC = isMac()
 const COMMAND_KEY = IS_MAC ? 'Meta' : 'Control'
 
-function isCommandKeyDown(event: KeyboardEvent): boolean {
-    return IS_MAC ? event.metaKey : event.ctrlKey
-}
-
 export type TriageEnterIntent = 'passthrough' | 'open' | 'toggle'
 
 /**
@@ -55,7 +55,8 @@ export type TriageEnterIntent = 'passthrough' | 'open' | 'toggle'
  * Command/Ctrl+Enter opens the report from anywhere in the view — even when a just-clicked control
  * still holds focus — so the modifier is checked before the plain-button guard. A focused link keeps
  * its own Enter (activate it, or open in a new tab with the modifier), a key inside a dialog belongs
- * to the dialog, and plain Enter on a focused button activates it rather than toggling the card.
+ * to the dialog, and plain Enter on a focused button, or an element with the button role, activates it
+ * rather than toggling the card.
  */
 export function triageEnterIntent(target: HTMLElement | null, hasModifier: boolean): TriageEnterIntent {
     if (target?.closest('a, .LemonModal')) {
@@ -64,7 +65,7 @@ export function triageEnterIntent(target: HTMLElement | null, hasModifier: boole
     if (hasModifier) {
         return 'open'
     }
-    if (target?.closest('button')) {
+    if (target?.closest('button, [role="button"]')) {
         return 'passthrough'
     }
     return 'toggle'
@@ -249,6 +250,8 @@ export function TriageCard({ report, expanded }: { report: SignalReport; expande
  * bottom lists them.
  */
 export function InboxTriageView(): JSX.Element {
+    const quillUi = useSelfDrivingQuillUi()
+    const { user } = useValues(userLogic)
     const {
         reports,
         isLoaded,
@@ -267,10 +270,15 @@ export function InboxTriageView(): JSX.Element {
         dismissCurrent,
         resolveCurrent,
         unassignCurrent,
+        claimCurrent,
+        unclaimCurrent,
         createPrForCurrent,
         openCurrent,
         ensureLoaded,
     } = useActions(inboxTriageLogic)
+
+    const ownerKind = currentReport ? reportOwnerKind(currentReport, user?.uuid ?? null) : 'none'
+    const isClaimedByMe = ownerKind === 'me' || ownerKind === 'my-agent'
 
     useKeyboardHotkeys(
         {
@@ -298,15 +306,27 @@ export function InboxTriageView(): JSX.Element {
             a: { action: outsideDialogs(() => dismissCurrent()) },
             u: {
                 action: outsideDialogs((event) => {
-                    if (!isCommandKeyDown(event) || event.shiftKey || event.altKey) {
+                    const intent = claimKeyIntent(event, IS_MAC, {
+                        canClaim: quillUi,
+                        canUnclaim: !quillUi || isClaimedByMe,
+                    })
+                    if (!intent) {
                         return
                     }
                     // The chord replaces the browser's own ⌘U / Ctrl+U (view page source) in triage.
                     event.preventDefault()
-                    unassignCurrent()
+                    if (intent === 'claim') {
+                        claimCurrent()
+                    } else if (quillUi) {
+                        unclaimCurrent()
+                    } else {
+                        unassignCurrent()
+                    }
                 }),
                 willHandleEvent: true,
             },
+            // The Quill view frees the command chord for the claim, so removing yourself gets its own key.
+            x: { action: outsideDialogs(() => unassignCurrent()), disabled: !quillUi },
             r: { action: outsideDialogs(() => resolveCurrent()) },
             c: { action: outsideDialogs(() => createPrForCurrent()) },
             escape: {
@@ -328,6 +348,10 @@ export function InboxTriageView(): JSX.Element {
             dismissCurrent,
             resolveCurrent,
             unassignCurrent,
+            claimCurrent,
+            unclaimCurrent,
+            isClaimedByMe,
+            quillUi,
             createPrForCurrent,
             openCurrent,
         ]
@@ -342,6 +366,10 @@ export function InboxTriageView(): JSX.Element {
             captureInboxPanelViewed({ panel: 'triage', itemCount: reports.length })
         }
     }, [isLoaded, reports.length])
+
+    if (quillUi) {
+        return <QuillInboxTriageView />
+    }
 
     return (
         // The card is centered in whatever height the scene gives; the 70vh floor keeps it centered

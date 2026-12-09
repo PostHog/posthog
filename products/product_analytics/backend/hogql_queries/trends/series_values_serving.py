@@ -1,18 +1,15 @@
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import replace
+from functools import partial
 from typing import Any, Protocol
-
-from django.conf import settings
-from django.core.cache import cache
 
 import structlog
 import posthoganalytics
-from dateutil.parser import isoparse
 from temporalio.exceptions import CancelledError
 
-from posthog.schema import TrendsQuery
+from posthog.schema import ChartDisplayType, TrendsQuery
 
-from posthog.caching.utils import last_refresh_from_cached_result
 from posthog.dataclasses import frozen
 from posthog.errors import QueryErrorCategory, classify_query_error
 from posthog.exceptions_capture import capture_exception
@@ -20,30 +17,37 @@ from posthog.hogql_queries.apply_dashboard_filters import apply_dashboard_filter
 from posthog.models.team import Team
 
 from products.product_analytics.backend.facade.contracts import (
+    PrecomputedSeriesValues,
+    SeriesValuesAsServed,
     SeriesValuesBlocker as Blocker,
     SeriesValuesFeature as Feature,
     SeriesValuesMode,
     SeriesValuesOutcome,
+    SeriesValuesUnavailable,
 )
 from products.product_analytics.backend.hogql_queries.trends.series_values_rewrite import (
     SeriesValuesRewrite,
+    precomputed_series_values,
     rewriting_series_values,
     series_values_blocker,
 )
-from products.product_analytics.backend.hogql_queries.trends.trends_query_runner import series_values_cache_variant
+from products.product_analytics.backend.hogql_queries.trends.trends_query_runner import (
+    SeriesValuesProvenance,
+    TrendsQueryRunner,
+    series_values_cache_variant,
+    series_values_provenance,
+)
 
 logger = structlog.get_logger(__name__)
 
 SERIES_VALUES_SERVE_FLAG = "series-values-serve"
 SERIES_VALUES_SHADOW_FLAG = "alerts-series-values-precompute"
+PROPOSED_SETTLED_HOURS = 6
 
 
 class _Cacheable(Protocol):
     @property
     def is_cached(self) -> bool: ...
-
-    @property
-    def cache_key(self) -> str | None: ...
 
 
 @frozen
@@ -103,51 +107,36 @@ def _effective_query(team: Team, query: TrendsQuery, filters_override: dict[str,
 
 
 @contextmanager
-def _serving(trust: _Trust) -> Iterator[SeriesValuesRewrite]:
+def _serving(trust: _Trust) -> Iterator[tuple[SeriesValuesRewrite, SeriesValuesProvenance]]:
     variant = series_values_cache_variant.set(f":series_values:{','.join(sorted(trust.kinds))}:{trust.settled_hours:g}")
     try:
         with rewriting_series_values(
             "serve", trusted=trust.kinds, settled_seconds=trust.settled_hours * 3600, build_on_miss=False
         ) as request:
-            yield request
+            provenance = SeriesValuesProvenance(outcome=partial(_outcome_text, request))
+            answering = series_values_provenance.set(provenance)
+            try:
+                yield request, provenance
+            finally:
+                series_values_provenance.reset(answering)
     finally:
         series_values_cache_variant.reset(variant)
 
 
-def _outcome_key(cache_key: str) -> str:
-    return f"series_values_outcome:{cache_key}"
+def _outcome_text(request: SeriesValuesRewrite) -> str:
+    if request.reads_stored_values:
+        return f"served:{request.unstored[0].value}" if request.unstored else "served"
+    return request.declined[0].value if request.declined else ""
 
 
-def _remember_outcome(team: Team, result: _Cacheable, outcome: SeriesValuesOutcome) -> None:
-    calculated_at = last_refresh_from_cached_result(result)
-    if not result.cache_key or calculated_at is None:
-        return
-    remembered = "served" if outcome.mode == "served" else (outcome.reason.value if outcome.reason else "")
-    try:
-        cache.set(
-            _outcome_key(result.cache_key),
-            {"outcome": remembered, "calculated_at": calculated_at.isoformat()},
-            settings.CACHED_RESULTS_TTL,
-        )
-    except Exception as err:
-        if _stops_the_caller(err):
-            raise
-        capture_exception(err, {"feature": "series_values", "phase": "remember_outcome", "team_id": team.pk})
-
-
-def _remembered_outcome(team: Team, result: _Cacheable, unserved: SeriesValuesMode) -> SeriesValuesOutcome:
-    try:
-        remembered = cache.get(_outcome_key(result.cache_key)) if result.cache_key else None
-        calculated_at = last_refresh_from_cached_result(result)
-        if isinstance(remembered, dict) and isoparse(remembered["calculated_at"]) == calculated_at:
-            outcome = remembered["outcome"]
-            if outcome == "served":
-                return SeriesValuesOutcome(mode="served")
-            return SeriesValuesOutcome(mode=unserved, reason=Blocker(outcome) if outcome else None)
-    except Exception as err:
-        if _stops_the_caller(err):
-            raise
-        capture_exception(err, {"feature": "series_values", "phase": "remembered_outcome", "team_id": team.pk})
+def _outcome(text: object, unserved: SeriesValuesMode) -> SeriesValuesOutcome:
+    if isinstance(text, str):
+        served = text == "served" or text.startswith("served:")
+        reason = text.removeprefix("served").removeprefix(":")
+        if not reason or reason in Blocker:
+            return SeriesValuesOutcome(
+                mode="served" if served else unserved, reason=Blocker(reason) if reason else None
+            )
     return SeriesValuesOutcome(mode="live", reason=Blocker.UNKNOWN_OUTCOME)
 
 
@@ -160,7 +149,7 @@ def _replayed(err: Exception) -> bool:
 def _serve[R: _Cacheable](
     team: Team, trust: _Trust, calculate: Callable[[], R], unserved: SeriesValuesMode
 ) -> tuple[R, SeriesValuesOutcome]:
-    with _serving(trust) as request:
+    with _serving(trust) as (request, provenance):
         try:
             result = calculate()
         except Exception as err:
@@ -169,15 +158,8 @@ def _serve[R: _Cacheable](
                 raise
             failure = err
         else:
-            if result.is_cached:
-                return result, _remembered_outcome(team, result, unserved)
-            outcome = (
-                SeriesValuesOutcome(mode="served")
-                if request.reads_stored_values
-                else SeriesValuesOutcome(mode=unserved, reason=request.declined[0] if request.declined else None)
-            )
-            _remember_outcome(team, result, outcome)
-            return result, outcome
+            text = provenance.cached_outcome if result.is_cached else _outcome_text(request)
+            return result, _outcome(text, unserved)
     if not _replayed(failure):
         capture_exception(
             failure,
@@ -188,6 +170,28 @@ def _serve[R: _Cacheable](
 
 def series_values_shadow_enabled(team: Team) -> bool:
     return bool(_flag(team, SERIES_VALUES_SHADOW_FLAG, posthoganalytics.feature_enabled))
+
+
+def compared_series_values(
+    runner: TrendsQueryRunner, *, wait_timeout_seconds: float | None = None
+) -> PrecomputedSeriesValues | SeriesValuesUnavailable:
+    trust = _trust(runner.team)
+    settled_hours = trust.settled_hours if trust is not None else PROPOSED_SETTLED_HOURS
+    compared = precomputed_series_values(
+        runner,
+        wait_timeout_seconds=wait_timeout_seconds,
+        as_served_settled_hours=settled_hours if _served_bucket_by_bucket(runner.query) else None,
+    )
+    if isinstance(compared, PrecomputedSeriesValues) and compared.as_served is not None and not compared.features:
+        return replace(compared, as_served=SeriesValuesAsServed(settled_hours=settled_hours))
+    return compared
+
+
+def _served_bucket_by_bucket(query: TrendsQuery) -> bool:
+    trends_filter = query.trendsFilter
+    cumulative = bool(trends_filter and trends_filter.display == ChartDisplayType.ACTIONS_LINE_GRAPH_CUMULATIVE)
+    smoothed = bool(trends_filter and trends_filter.smoothingIntervals and trends_filter.smoothingIntervals > 1)
+    return not (query.modifiers or cumulative or smoothed)
 
 
 def calculate_with_series_values[R: _Cacheable](

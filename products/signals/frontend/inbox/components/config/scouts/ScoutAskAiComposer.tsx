@@ -23,6 +23,7 @@ export function ScoutAskAiComposer({
     const { isAsking, aiConsentDisabledReason } = useValues(scoutAiLogic)
     const { askScout } = useActions(scoutAiLogic)
     const [draft, setDraft] = useState('')
+    // oxlint-disable-next-line react-doctor/rerender-state-only-in-handlers
     const [starterId, setStarterId] = useState<string | null>(null)
     const focusCapturedRef = useRef(false)
     const inputRef = useRef<HTMLInputElement>(null)

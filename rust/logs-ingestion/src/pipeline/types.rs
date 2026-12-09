@@ -27,6 +27,16 @@ pub struct LogsIngestionMessage {
     pub internal_logs: Option<InternalLogs>,
 }
 
+impl LogsIngestionMessage {
+    /// Node's `sentAsInternalLogs`: the header is present, verified or not.
+    pub fn sent_as_internal_logs(&self) -> bool {
+        self.message
+            .headers
+            .iter()
+            .any(|(k, _)| k == crate::internal_logs::INTERNAL_LOGS_HEADER)
+    }
+}
+
 impl RateLimitedMessage for LogsIngestionMessage {
     fn team_id(&self) -> i64 {
         self.team_id

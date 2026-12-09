@@ -60,7 +60,7 @@ facade-leaves-team-scope = "edge.chain startswith '.objects.unscoped()' or edge.
 [fields]
 package   = { type = "id", required_on = ["**"] }
 tier      = { type = "enum", values = ["core", "product", "leaf", "tool"], required_on = ["**"] }
-role      = { type = "enum", values = ["foundation", "feature"], required_on = ["products/*/**"] }
+role      = { type = "enum", values = ["foundation", "feature", "top"], required_on = ["products/*/**"] }
 zone      = { type = "zone" }
 owners    = { type = "set" }
 stage     = { type = "enum", values = ["proto-product"] }
@@ -116,8 +116,14 @@ set   = { package = "{product}", tier = "product", role = "feature" }
 
 # Foundation products others build on. They never depend on feature products.
 [[assign]]
-match    = ["products/access_control/**", "products/notifications/**", "products/event_definitions/**", "products/highlights/**", "products/board_specs/**"]
+match    = ["products/access_control/**", "products/notifications/**", "products/event_definitions/**", "products/highlights/**", "products/board_specs/**", "products/warehouse_destinations/**"]
 set      = { role = "foundation" }
+override = true
+
+# Top products sit above every other package: nothing imports them (top-direction).
+[[assign]]
+match    = ["products/billing_alerts/**", "products/cross_project_dashboards/**"]
+set      = { role = "top" }
 override = true
 
 # Product code that still lives outside products/ keeps its product id.
@@ -141,7 +147,7 @@ set   = { package = "core", tier = "core" }
 
 [[assign]]
 match    = "posthog/{infra}/**"
-only     = { infra = ["egress", "hogql_client", "ingress", "kafka_client", "personhog_client"] }
+only     = { infra = ["egress", "hogql_client", "ingress", "kafka_client", "personhog_client", "rate_budgets"] }
 set      = { package = "{infra}", zone = "infrastructure" }
 override = true
 
@@ -531,6 +537,14 @@ paths    = [
 audience = "*"
 shape    = "toolkit"
 
+# rate_budgets: the engine's policies and limiter facade; its backend stays inside so the
+# algorithm stays swappable.
+[exports.rate_budgets]
+within   = "posthog/rate_budgets"
+paths    = ["policies.py", "limiter.py"]
+audience = "*"
+shape    = "toolkit"
+
 # ingress: the consumer contracts, the view builder, the signature schemes, each provider and the
 # statement-timeout helper webhook consumers read.
 [exports.ingress]
@@ -556,7 +570,7 @@ temporal-file            = ["temporal_subtree", "subject"]
 
 [rules.public-surface]
 primitive     = "entrypoint"
-doc           = "Other packages name a product only through an export whose audience includes them. A later use of an imported name is judged once, at its import. Migrations are frozen history and are not judged; Django settings may name product paths as strings; a core registration point may name a wiring location; core production code may name a declared permanent interface. A test's patch target is judged like an import; any other dotted path in a test (a constant, a test's data, a loader's string) is not. An object the export hands to the source is facade-bypass's, and core naming a product object is core-internals', except a model a product registers into a core registry."
+doc           = "Other packages name a product only through an export whose audience includes them. A later use of an imported name is judged once, at its import. Migrations are frozen history and are not judged; Django settings may name product paths as strings; a core registration point may name a wiring location; core production code may name a declared permanent interface. A test's patch target is judged like an import; any other dotted path in a test (a constant, a test's data, a loader's string) is not. An object the export hands to the source is facade-bypass's, and core naming a product object is core-internals'. A model handed into another package's hook is model-registrations'."
 why           = "Code outside a product must use the product only through its facade. A name from inside the product makes a coupling that the owners of the product cannot see."
 ways          = [
   { safety = "safe", text = "If the facade of the product exports the same object, import it from the facade." },
@@ -567,7 +581,7 @@ ways          = [
 example       = { finding = "from products.billing.backend.logic.invoices import charge", fixed = "from products.billing.backend.facade.api import charge" }
 kinds         = ["import", "reference", "dotted-path"]
 contexts      = { exclude = ["migration"] }
-select        = "crosses-package and dst.tier == 'product' and src.history != true and not (edge.kind == 'dotted-path' and 'test' in edge.context and edge.role != 'patch-target') and not (src.tier == 'core' and dst.tier == 'product' and edge.shape != 'registered')"
+select        = "crosses-package and dst.tier == 'product' and src.history != true and not (edge.kind == 'dotted-path' and 'test' in edge.context and edge.role != 'patch-target') and not (src.tier == 'core' and dst.tier == 'product') and edge.shape != 'registered'"
 endpoint      = "surface"
 uses_at_import = true
 offered       = false
@@ -593,7 +607,7 @@ removals      = true
 # not touch, for review.
 [rules.facade-bypass]
 primitive     = "entrypoint"
-doc           = "Code outside a package names an object that the export of the object's own package hands to it, through another module: the package's internals, a core module that re-exports it, or another package's export. Judged at the object's origin, whatever module the code named. Migrations are frozen history and are not judged; Django settings may name paths as strings; a core registration point may name a wiring location; core production code may name a declared permanent interface. A test's patch target is judged like an import: patch the name through the export, or where a module of the test's own package looks it up. Any other dotted path in a test (a constant, a test's data, a loader's string) is not judged. A model a product registers into a core registry is the product's act, not this rule's."
+doc           = "Code outside a package names an object that the export of the object's own package hands to it, through another module: the package's internals, a core module that re-exports it, or another package's export. Judged at the object's origin, whatever module the code named. Migrations are frozen history and are not judged; Django settings may name paths as strings; a core registration point may name a wiring location; core production code may name a declared permanent interface. A test's patch target is judged like an import: patch the name through the export, or where a module of the test's own package looks it up. Any other dotted path in a test (a constant, a test's data, a loader's string) is not judged. A model handed into another package's hook is model-registrations'."
 why           = "The export already hands out this object. A second way in couples the code to a module the owners of the package may change, and it is the one fix that needs nobody else."
 ways          = [
   { safety = "safe", text = "Import the name from the export the finding names: it hands out the same object to this module." },
@@ -617,11 +631,11 @@ growth_key    = ["dst.symbol", "src.module", "edge.kind"]
 # core takes no new product internal, its tests included. An object the product's export hands
 # to core is facade-bypass's (`offered = false`): one rule owns each coupling. A model a product
 # registers into a core registry (the shape `registered`) is the product's act, not core reaching
-# in: public-surface and model-crossings show it. The growth key splits tests from production
+# in: model-registrations judges it. The growth key splits tests from production
 # code, so a test's coupling never pays for a new one in production code.
 [rules.core-internals]
 primitive     = "entrypoint"
-doc           = "Core names a product object that no export of the product hands to it, judged at the object's origin, whatever module the code named: the product's own path, a core module that re-exports it, or another product's export. Core tests are judged too, patch targets included (one that names a module of the test's own package is allowed); any other dotted path in a test (a constant, a test's data, a loader's string) is not judged. A model a product registers into a core registry is not core's use: public-surface reports it. An object the product's export hands to core is facade-bypass's."
+doc           = "Core names a product object that no export of the product hands to it, judged at the object's origin, whatever module the code named: the product's own path, a core module that re-exports it, or another product's export. Core tests are judged too, patch targets included (one that names a module of the test's own package is allowed); any other dotted path in a test (a constant, a test's data, a loader's string) is not judged. A model a product registers into a core registry is not core's use: model-registrations judges it. An object the product's export hands to core is facade-bypass's."
 why           = "Core code that uses a product's internals depends on code the owners of the product can change at any time. A core module that re-exports the object hides the coupling but does not remove it."
 ways          = [
   { safety = "care", text = "Add a function to the product's facade in this change that does what this code needs, in contract types, and call it. For a query or a write on a model, exporting the model is no fix." },
@@ -644,10 +658,10 @@ growth_key    = ["dst.symbol", "edge.kind", "src.package", "src.testcode"]
 # module is a new leak, and the caller fixes it in its own code.
 [rules.core-package-surface]
 primitive      = "entrypoint"
-doc            = "Other packages import posthog.egress and posthog.ingress only through their public modules; tests may import any module. A later use of an imported name is judged once, at its import. Migrations are frozen history and are not judged."
-why            = "The module is inside posthog.egress or posthog.ingress and is not one of the package's public modules. Its owners change it freely, and code that calls it can skip the pacing and recording that the public modules do."
+doc            = "Other packages import posthog.egress, posthog.ingress and posthog.rate_budgets only through their public modules; tests may import any module. A later use of an imported name is judged once, at its import. Migrations are frozen history and are not judged."
+why            = "The module is inside posthog.egress, posthog.ingress or posthog.rate_budgets and is not one of the package's public modules. Its owners change it freely, and code that calls it can skip the pacing and recording that the public modules do."
 ways           = [
-  { safety = "safe", text = "Import it from one of the package's public modules. posthog.egress: each vendor package (posthog.egress.<vendor>) and its transport, client and async_client modules, each vendor's limiter module, posthog.egress.limiter.policies and posthog.egress.limiter.outbound. posthog.ingress: contracts, views, verify.schemes, each <provider>.provider and dispatch.database." },
+  { safety = "safe", text = "Import it from one of the package's public modules. posthog.egress: each vendor package (posthog.egress.<vendor>) and its transport, client and async_client modules, each vendor's limiter module, posthog.egress.limiter.policies and posthog.egress.limiter.outbound. posthog.ingress: contracts, views, verify.schemes, each <provider>.provider and dispatch.database. posthog.rate_budgets: policies and limiter." },
   { safety = "person", text = "If the name you need is not there, ask the package's owners to add it." },
 ]
 example        = { finding = "from posthog.egress.slack.observability import record_slack_api_response", fixed = "from posthog.egress.slack import SlackWebClient" }
@@ -990,7 +1004,7 @@ ways         = [
 ]
 example      = { finding = "Invoice.objects.filter(team_id=team_id).count()  # outside the billing product", fixed = "billing_api.count_invoices(team_id)" }
 kinds        = ["reference"]
-select       = "dst.kind == 'model' and dst.tier == 'product' and crosses-package and edge.shape != none"
+select       = "dst.kind == 'model' and dst.tier == 'product' and crosses-package and edge.shape != none and edge.shape != 'registered'"
 endpoint     = "origin"
 allow_shapes = [
   "annotation", "exception", "nested-class-attr", "_meta", "scalar-chain", "subquery", "sender",
@@ -1004,6 +1018,29 @@ counted      = true
 growth_key   = ["dst.symbol", "edge.label", "src.package"]
 # Blocks with a ledger, apart from public-surface: a new query or write on the tables of another
 # product is a new coupling, and a facade function of that product is the way out.
+
+# A model handed into another package's hook (the shape `registered`), by class or by Django label
+# (`app_label`/`model_name` of a hook in hoglint.toml). The hook's package then works with the
+# product's tables, and no import shows it. Blocks with a ledger: the existing registrations are
+# debt, and a new one has a way out that keeps the model in its product. The two registries keyed
+# by model class that products/architecture.md sanctions ("Wiring couplings") are left out by their
+# hook module: the team-extension registry and the file-system unfiled registry.
+[rules.model-registrations]
+primitive     = "edge"
+doc           = "A model handed into another package's hook, by class or by Django label, is counted. The team-extension registry and the file-system unfiled registry, which products/architecture.md sanctions, are allowed."
+why           = "A model handed into another package's registry lets that package query and change the tables of the model's product. No import shows the coupling, so the owners of the product cannot see it."
+ways          = [
+  { safety = "care", text = "For resource transfer, move the visitor into the product. A visitor registers itself when it subclasses ResourceTransferVisitor, so core never holds the model." },
+  { safety = "care", text = "For a file-system type, register a deleter behavior for the type instead of the model." },
+  { safety = "person", text = "If neither way fits, stop and tell the person." },
+]
+example       = { finding = "register_model(\"Action\", Action)  # in products/actions/backend/apps.py", fixed = "class ActionVisitor(ResourceTransferVisitor, kind=\"Action\")  # in products/actions/backend/" }
+kinds         = ["reference"]
+select        = "edge.shape == 'registered' and crosses-package and src.module != 'posthog.models.team.extensions' and src.module != 'posthog.models.file_system.unfiled_file_saver'"
+contexts      = { exclude = ["test", "migration"] }
+identity      = "crossing"
+counted       = true
+growth_key    = ["dst.symbol", "src.module", "edge.label"]
 
 [rules.get-model]
 primitive  = "edge"
@@ -1226,6 +1263,24 @@ contexts   = { exclude = ["test", "type_only"] }
 on_unresolved = "incomplete"
 identity   = "package-pair"
 growth_key = ["src.package", "dst.package"]
+
+# Django settings name a top product's AppConfig as a string, which is no dependency, so that dotted path
+# is allowed. Only a resolved loader counts, because dynamic-imports already marks a computed one incomplete.
+[rules.top-direction]
+primitive     = "edge"
+doc           = "No product or core code imports a top product, tests and type-only imports included, nor loads it with importlib by a literal name. A top product reaches the rest through the declarations core loads (routes, registries, Temporal). This rule reads Python only: no tool checks frontend imports into a top product yet."
+why           = "No product or core code imports a top product. Reach it through a declaration (route, registry, Temporal) or HTTP, or move the reusable part below it. Frontend code follows the same rule, but no tool checks it yet."
+ways          = [
+  { safety = "care", text = "Reach the top product through a declaration that core loads (a route, a registry or a Temporal declaration) or through HTTP." },
+  { safety = "care", text = "Move the part that other code needs out of the top product, into a product below it." },
+  { safety = "person", text = "If the product should not be top, stop and tell the person. Roles are policy." },
+]
+kinds         = ["import", "reference", "dotted-path", "model-label", "relation", "dynamic-import"]
+select        = "crosses-package and dst.role == 'top' and not (edge.kind == 'dynamic-import' and edge.resolution != 'resolved') and not (edge.kind == 'dotted-path' and 'test' in edge.context and edge.role != 'patch-target') and not (src.settings == true and edge.kind == 'dotted-path')"
+contexts      = { exclude = ["migration"] }
+on_unresolved = "finding"
+identity      = ["dst.symbol", "src.module", "edge.kind"]
+growth_key    = ["dst.symbol", "src.module", "edge.kind"]
 
 [rules.infrastructure-direction]
 primitive  = "edge"

@@ -540,57 +540,50 @@ export function ReplayDataRetentionSettings(): JSX.Element {
 
     const renderOptions = (loading: boolean): LemonSegmentedButtonOption<SessionRecordingRetentionPeriod>[] => {
         const disabledReason = loading ? 'Loading...' : (restrictedReason ?? undefined)
-        const options = [
+        const entitledMonths =
+            retentionFeature?.unit?.startsWith('month') && retentionFeature.limit && retentionFeature.limit > 1
+                ? retentionFeature.limit
+                : 0
+        const reasonFor = (minMonths: number, notEntitledReason: string): string =>
+            entitledMonths >= minMonths ? (disabledReason ?? '') : notEntitledReason
+
+        return [
             {
-                value: '30d' as SessionRecordingRetentionPeriod,
+                value: '30d',
                 icon: <IconClock />,
                 label: '30 days',
                 'data-attr': 'session-recording-retention-button-30d',
                 disabledReason,
             },
             {
-                value: '90d' as SessionRecordingRetentionPeriod,
+                value: '90d',
                 icon: <IconHourglass />,
                 label: '90 days',
-                disabledReason: 'Only available on the pay-as-you-go plan',
+                disabledReason: reasonFor(3, 'Only available on the pay-as-you-go plan'),
                 'data-attr': 'session-recording-retention-button-90d',
             },
             {
-                value: '1y' as SessionRecordingRetentionPeriod,
+                value: '6m',
+                icon: <IconCalendar />,
+                label: '6 months (180 days)',
+                disabledReason: reasonFor(12, 'Only available with the Boost or Scale packages'),
+                'data-attr': 'session-recording-retention-button-6m',
+            },
+            {
+                value: '1y',
                 icon: <IconCalendar />,
                 label: '1 year (365 days)',
-                disabledReason: 'Only available with the Boost or Scale packages',
+                disabledReason: reasonFor(12, 'Only available with the Boost or Scale packages'),
                 'data-attr': 'session-recording-retention-button-1y',
             },
             {
-                value: '5y' as SessionRecordingRetentionPeriod,
+                value: '5y',
                 icon: <IconInfinity />,
                 label: '5 years (1825 days)',
-                disabledReason: 'Only available with the Enterprise package',
+                disabledReason: reasonFor(60, 'Only available with the Enterprise package'),
                 'data-attr': 'session-recording-retention-button-5y',
             },
         ]
-
-        if (
-            retentionFeature &&
-            retentionFeature?.unit?.startsWith('month') &&
-            retentionFeature?.limit &&
-            retentionFeature?.limit > 1
-        ) {
-            if (retentionFeature.limit >= 3) {
-                options[1].disabledReason = disabledReason ?? ''
-            }
-
-            if (retentionFeature.limit >= 12) {
-                options[2].disabledReason = disabledReason ?? ''
-            }
-
-            if (retentionFeature.limit >= 60) {
-                options[3].disabledReason = disabledReason ?? ''
-            }
-        }
-
-        return options
     }
 
     const handleRetentionChange = (retention_period: SessionRecordingRetentionPeriod): void => {

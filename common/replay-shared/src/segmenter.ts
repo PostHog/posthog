@@ -21,6 +21,8 @@ const activeSources = [
 
 const ACTIVITY_THRESHOLD_MS = 5000
 
+const USER_ACTIVITY_TAG = '$user_activity'
+
 // processSnapshot turns a mobile screenshot frame into an attribute mutation of the previous frame's img.
 // Flutter and iOS screenshot recordings carry no touch events, so those frames are their only activity.
 const isScreenshotMutation = (event: eventWithTime): boolean => {
@@ -41,6 +43,7 @@ const isActiveEvent = (event: eventWithTime): boolean => {
         event.type === EventType.FullSnapshot ||
         event.type === EventType.Meta ||
         (event.type === EventType.IncrementalSnapshot && activeSources.includes(event.data?.source)) ||
+        (event.type === EventType.Custom && event.data?.tag === USER_ACTIVITY_TAG) ||
         isScreenshotMutation(event)
     )
 }

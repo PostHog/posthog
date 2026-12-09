@@ -315,7 +315,7 @@ export const sceneConfigurations: Record<Scene | string, SceneConfig> = {
     },
     [Scene.Onboarding]: { projectBased: true, name: 'Onboarding', layout: 'plain' },
     [Scene.OnboardingCoupon]: { projectBased: true, name: 'Claim coupon', layout: 'plain' },
-    [Scene.OnboardingWelcome]: { projectBased: true, name: 'Welcome' },
+    [Scene.OnboardingWelcome]: { projectBased: true, name: 'Welcome', hideProjectNotice: true },
     [Scene.OrganizationCreateFirst]: {
         name: 'Organization creation',
     },

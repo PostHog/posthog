@@ -17,12 +17,9 @@ import type { GitHubRepoApi } from 'products/integrations/frontend/generated/api
 
 import { wizardRegistryList, wizardRunsCreate, wizardRunsList, wizardRunsTasksRetrieve } from '../../generated/api'
 import type { WizardProgramApi, WizardRunApi } from '../../generated/api.schemas'
+import { WIZARD_SPEND_AUDIT_PROGRAM_ID } from '../../lib/wizardPrograms'
 import { wizardRunSyncLogic } from '../../logics/wizardRunSyncLogic'
-import {
-    WIZARD_SPEND_AUDIT_PROGRAM_ID,
-    WIZARD_SPEND_AUDIT_URL_PARAM,
-    wizardSpendAuditLogic,
-} from './wizardSpendAuditLogic'
+import { WIZARD_SPEND_AUDIT_URL_PARAM, wizardSpendAuditLogic } from './wizardSpendAuditLogic'
 
 jest.mock('../../generated/api', () => ({
     wizardRegistryList: jest.fn(),

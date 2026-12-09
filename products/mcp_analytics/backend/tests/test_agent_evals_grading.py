@@ -141,6 +141,7 @@ class TestGradeTrial(SimpleTestCase):
         [
             ("answered_reaches_the_grader", "answered", Verdict(grader="g", passed=True, score=1.0, rationale="ok")),
             ("mcp_error_is_not_gradable", "mcp_error", Verdict(grader="g", passed=None, score=None, rationale="mcp_error: infrastructure failure")),
+            ("model_error_is_not_gradable", "model_error", Verdict(grader="g", passed=None, score=None, rationale="model_error: infrastructure failure")),
             ("turn_limit_fails", "turn_limit", Verdict(grader="g", passed=False, score=None, rationale="turn_limit")),
         ]
     )  # fmt: skip
@@ -153,7 +154,7 @@ class TestGradeTrial(SimpleTestCase):
         [
             ("clean_calls_pass_without_an_answer", "turn_limit", (_call("flag-list"),), True),
             ("an_errored_call_fails_without_an_answer", "truncated", (_call("flag-list", is_error=True),), False),
-            ("no_calls_is_not_graded", "model_error", (), None),
+            ("no_calls_is_not_graded", "refused", (), None),
         ]
     )
     def test_tool_errors_grades_the_calls_whatever_the_outcome(
@@ -281,7 +282,7 @@ class TestSummary(SimpleTestCase):
     def test_pass_rates_errors_and_disagreement_over_answered_trials_only(self) -> None:
         report = GradedReport(
             server_origin="u", model="m", effort="low", trials_per_scenario=2, max_turns=3, max_tokens=10,
-            started_at="t", tool_names=(), scenarios_digest="",
+            started_at="t", tool_names=(), scenarios_digest="", run_digest="",
             grader_models={"expected_tools": "deterministic", "judge": "claude-sonnet-5-5", "jev": "jev-latest"},
             grades=(
                 _grade("a", 1, expected_tools=True, judge=True, jev=False),
@@ -305,7 +306,7 @@ def _report_json(scenario_id: str, scenario: Scenario = SCENARIO) -> str:
         _trial(outcome="turn_limit", scenario_id=scenario_id),
     )
     return AgentRunReport(
-        server_origin="http://x", header_names=(), tool_names=("exec",), scenarios=(scenario,), model="m",
+        suite="flags", server_origin="http://x", header_names=(), tool_names=("exec",), scenarios=(scenario,), model="m",
         effort="low", system_prompt="s", trials_per_scenario=1, max_turns=3, max_tokens=10, started_at="t0",
         finished_at="t1", trials=trials,
     ).to_json()  # fmt: skip

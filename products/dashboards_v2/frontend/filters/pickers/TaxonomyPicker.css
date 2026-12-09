@@ -59,6 +59,11 @@
     color: var(--muted-foreground);
 }
 
+.TaxonomyPicker__tabCountSkeleton {
+    width: 1.25rem;
+    height: 0.625rem;
+}
+
 .TaxonomyPicker__list {
     max-height: 22rem;
     padding: 0.25rem;
@@ -163,6 +168,24 @@
     color: var(--muted-foreground);
 }
 
+.TaxonomyPicker__row--skeleton {
+    cursor: default;
+}
+
+.TaxonomyPicker__skeletonLabel {
+    height: 0.75rem;
+}
+
+.TaxonomyPicker__skeletonShare {
+    flex: none;
+    width: 4.5rem;
+    height: 0.375rem;
+}
+
+.TaxonomyPicker--compact .TaxonomyPicker__skeletonShare {
+    width: 2rem;
+}
+
 .TaxonomyPicker__coverage {
     display: flex;
     flex: none;
@@ -236,27 +259,10 @@
     padding: 0.5rem;
 }
 
-.TaxonomyPicker__skeleton > span {
-    display: block;
-    height: 0.75rem;
-    background: var(--fill-selected, var(--color-bg-fill-button-tertiary-active));
-    border-radius: 0.25rem;
-    animation: TaxonomyPicker__pulse 1.2s ease-in-out infinite;
-}
-
-@keyframes TaxonomyPicker__pulse {
-    50% {
-        opacity: 0.5;
-    }
-}
-
-@media (prefers-reduced-motion: reduce) {
-    .TaxonomyPicker__skeleton > span {
-        animation: none;
-    }
-}
-
 .TaxonomyPicker__footer {
+    display: flex;
+    gap: 0.375rem;
+    align-items: center;
     padding: 0.375rem 0.75rem;
     font-size: var(--text-xs);
     line-height: var(--text-xs--line-height);

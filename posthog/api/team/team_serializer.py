@@ -58,12 +58,12 @@ from products.feature_flags.backend.facade.flags import (
 )
 from products.feature_flags.backend.realtime_targeting import is_realtime_cohort_flag_targeting_enabled
 from products.feature_flags.backend.session_recording_links import locked_replay_gate_write
-from products.session_replay.backend.data_retention import (
-    VALID_RETENTION_PERIODS,
+from products.session_replay.backend.facade.api import (
     parse_feature_to_entitlement,
     retention_violates_entitlement,
     validate_retention_period,
 )
+from products.session_replay.backend.facade.contracts import VALID_RETENTION_PERIODS
 
 from . import (
     conversations_settings,
@@ -481,7 +481,7 @@ class TeamSerializer(serializers.ModelSerializer, UserPermissionsSerializerMixin
         return session_recording_settings.validate_session_recording_trigger_groups(value)
 
     @staticmethod
-    def validate_session_recording_retention_period(value) -> Literal["30d", "90d", "1y", "5y"] | None:
+    def validate_session_recording_retention_period(value: Any) -> Literal["30d", "90d", "6m", "1y", "5y"] | None:
         return session_recording_settings.validate_session_recording_retention_period(value)
 
     @staticmethod

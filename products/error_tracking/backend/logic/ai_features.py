@@ -9,6 +9,7 @@ from enum import StrEnum
 import structlog
 
 from posthog.dataclasses import frozen
+from posthog.models import Team
 
 from products.error_tracking.backend.logic.team_flags import team_flag_enabled
 from products.error_tracking.backend.models import ErrorTrackingSettings
@@ -34,6 +35,13 @@ def ai_feature_flag_enabled(feature: AIFeature, team_id: int) -> bool:
 
 def ai_feature_setting_on(feature: AIFeature, team_id: int) -> bool:
     return ErrorTrackingSettings.objects.filter(team_id=team_id, **{feature.settings_field: True}).exists()
+
+
+def is_ai_data_processing_approved(team_id: int) -> bool:
+    """Fail closed when the team or its organization is missing."""
+    return bool(
+        Team.objects.filter(id=team_id).values_list("organization__is_ai_data_processing_approved", flat=True).first()
+    )
 
 
 def ai_feature_blocked(feature: AIFeature, team_id: int) -> AIFeatureBlock | None:

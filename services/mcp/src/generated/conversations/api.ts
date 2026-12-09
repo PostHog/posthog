@@ -175,6 +175,9 @@ export const ConversationsTicketsRetrieveParams = () => zod.object({
         ),
 })
 
+/**
+ * Mixed into TicketViewSet, so every action checks access to the ticket the same way.
+ */
 export const ConversationsTicketsPartialUpdateParams = () => zod.object({
     id: zod.string().describe("The ticket's UUID or its numeric ticket number."),
     project_id: zod

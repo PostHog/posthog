@@ -3,10 +3,10 @@ import posthog from 'posthog-js'
 import { IconGithub, IconNotebook } from '@posthog/icons'
 import { LemonButton } from '@posthog/lemon-ui'
 
-import { humanFriendlyCurrency } from 'lib/utils/numbers'
 import { urls } from 'scenes/urls'
 
 import type { WizardRunApi, WizardRunArtifactApi, WizardSpendProjectionItemApi } from '../../generated/api.schemas'
+import { formatSpendDollars, formatSpendRange } from '../../lib/wizardSpendDisplay'
 import { WizardSpendAuditCreatedList } from './WizardSpendAuditCreatedList'
 import type { WizardRunNotebookArtifact } from './wizardSpendAuditResultsLogic'
 
@@ -15,17 +15,6 @@ type WizardRunPullRequestArtifact = Extract<WizardRunArtifactApi, { artifact_typ
 
 // The modal shows the largest few; the notebook lists every recommendation.
 const VISIBLE_RECOMMENDATIONS = 3
-
-// Savings are estimates, so cents would claim a precision the audit does not have.
-function formatDollars(amount: number): string {
-    return humanFriendlyCurrency(Math.round(amount), 0)
-}
-
-function formatRange(low: number, high: number): string {
-    const lowText = formatDollars(low)
-    const highText = formatDollars(high)
-    return lowText === highText ? lowText : `${lowText} to ${highText}`
-}
 
 function Headline({ projection }: { projection: WizardRunSpendProjectionArtifact | null }): JSX.Element {
     if (!projection) {
@@ -48,13 +37,13 @@ function Headline({ projection }: { projection: WizardRunSpendProjectionArtifact
     return (
         <>
             <div className="text-base font-semibold">
-                Save about {formatRange(projection.saving_monthly.low, projection.saving_monthly.high)} a month
+                Save about {formatSpendRange(projection.saving_monthly.low, projection.saving_monthly.high)} a month
             </div>
             {baseline > 0 && (
                 <p className="m-0 text-xs text-muted">
                     About {Math.round((projection.saving_monthly.low / baseline) * 100)} to{' '}
                     {Math.round((projection.saving_monthly.high / baseline) * 100)}% of your projected bill of{' '}
-                    {formatDollars(baseline)}
+                    {formatSpendDollars(baseline)}
                 </p>
             )}
         </>
@@ -71,7 +60,7 @@ function Recommendation({ item }: { item: WizardSpendProjectionItemApi }): JSX.E
                 </div>
             </div>
             <span className="shrink-0 text-sm tabular-nums">
-                {formatRange(item.saving_monthly.low, item.saving_monthly.high)}/mo
+                {formatSpendRange(item.saving_monthly.low, item.saving_monthly.high)}/mo
             </span>
         </li>
     )

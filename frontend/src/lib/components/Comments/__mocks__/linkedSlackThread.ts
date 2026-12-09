@@ -37,6 +37,7 @@ export const linkedSlackThread = (importState: LinkedSlackThreadImport): Record<
                 channel_name: 'team-exports',
                 url: 'https://example.slack.com/archives/C0123ABCDEF/p1759914636000000',
                 can_unlink: true,
+                linked_at: '2025-10-09T14:00:00.000Z',
             },
         },
     ],

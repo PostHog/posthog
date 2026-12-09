@@ -59,7 +59,7 @@ class TrinoAsOfJoinLowerer(CloningVisitor):
         bindings = TrinoAnyJoinLowerer()
         predicate = right.constraint.expr
         terms = predicate.exprs if isinstance(predicate, ast.And) else [predicate]
-        equality_terms: list[ast.Expr] = []
+        equality_terms: list[ast.CompareOperation] = []
         nearest: ast.Expr | None = None
         direction: Literal["ASC", "DESC"] = "DESC"
         for term in terms:
@@ -95,7 +95,13 @@ class TrinoAsOfJoinLowerer(CloningVisitor):
             raise TrinoLoweringError(
                 "TRINO_ASOF_CONSTRAINT_UNSUPPORTED", "ASOF needs equality keys and one inequality", right
             )
-        bindings._right_key_expressions(ast.And(exprs=equality_terms), right_alias, right_type)
+        bindings._right_key_expressions(ast.And(exprs=list(equality_terms)), right_alias, right_type)
+        left_keys = [
+            side
+            for term in equality_terms
+            for side in (term.left, term.right)
+            if bindings._expression_uses_only_right_fields(side, left_alias, left_type)
+        ]
         prefix = f"__hogql_asof_{self.index}"
         self.index += 1
         while prefix in {left_alias, right_alias}:
@@ -115,7 +121,14 @@ class TrinoAsOfJoinLowerer(CloningVisitor):
             select=[ast.Field(chain=[left_alias, name]) for name in left_columns]
             + [
                 ast.Alias(
-                    alias=row_name, expr=ast.WindowFunction(name="row_number", exprs=[], over_expr=ast.WindowExpr())
+                    alias=row_name,
+                    expr=ast.WindowFunction(
+                        name="row_number",
+                        exprs=[],
+                        over_expr=ast.WindowExpr(
+                            partition_by=[clone_expr(key, clear_types=False) for key in left_keys]
+                        ),
+                    ),
                 )
             ],
             select_from=source,
@@ -131,7 +144,10 @@ class TrinoAsOfJoinLowerer(CloningVisitor):
                     name="row_number",
                     exprs=[],
                     over_expr=ast.WindowExpr(
-                        partition_by=[ast.Field(chain=[left_alias, row_name])],
+                        partition_by=[
+                            *(clone_expr(key, clear_types=False) for key in left_keys),
+                            ast.Field(chain=[left_alias, row_name]),
+                        ],
                         order_by=[ast.OrderExpr(expr=nearest, order=direction)],
                     ),
                 ),

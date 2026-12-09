@@ -263,6 +263,7 @@ class ExperimentHealthFindingCode(LabeledStrEnum):
     EARLY_SIGNIFICANCE = "early_significance"
     METRICS_NOT_MATURED = "metrics_not_matured"
     RESULT_READY = "result_ready"
+    SECONDARY_SIGNIFICANCE = "secondary_significance"
     FLAG_SHARED = "flag_shared"
     STALE_EXPERIMENT = "stale_experiment"
     EXPOSURE_ROWS_LEFT_OUT = "exposure_rows_left_out"
@@ -335,6 +336,7 @@ class ExperimentHealthCheckKey(LabeledStrEnum):
     EARLY_SIGNIFICANCE = "early_significance"
     METRICS_NOT_MATURED = "metrics_not_matured"
     RESULT_READY = "result_ready"
+    SECONDARY_SIGNIFICANCE = "secondary_significance"
     STALE_EXPERIMENT = "stale_experiment"
     ZERO_EXPOSURES = "zero_exposures"
     TEST_ACCOUNT_FILTER_REMOVES_EXPOSURES = "test_account_filter_removes_exposures"
@@ -421,6 +423,12 @@ class ExperimentHealthValueKey(LabeledStrEnum):
     )
     PRIMARY_METRIC_COUNT = "primary_metric_count", "Primary metrics of the experiment"
     SECONDARY_METRIC_COUNT = "secondary_metric_count", "Secondary metrics of the experiment"
+    SIGNIFICANT_SECONDARY_METRIC_COUNT = (
+        "significant_secondary_metric_count",
+        "Of the secondary metrics, those that show a variant as significant",
+    )
+    STATS_METHOD = "stats_method", "The statistics method of the results: bayesian or frequentist"
+    CONFIDENCE_LEVEL_PERCENTAGE = "confidence_level_percentage", "The confidence level of the results"
     WAITING_METRIC_COUNT = (
         "waiting_metric_count",
         "Of the primary metrics, those whose conversion or retention window hasn't passed for any user yet",
@@ -1605,6 +1613,15 @@ class Experiment:
 
 
 @frozen
+class ExperimentDefinition:
+    """The split and primary metric of one experiment, which a copy of the test it came from starts from."""
+
+    variant_rollouts: dict[str, int]
+    primary_metric: dict[str, Any] | None
+    created_by_id: int | None
+
+
+@frozen
 class ExperimentRef:
     """The fields that an object access check reads from one experiment."""
 
@@ -2162,9 +2179,10 @@ class ListAccess:
     This is the narrowing that `UserAccessControl.filter_queryset_by_access_level` applies to a queryset list.
     With `only_allowed`, the viewer has no resource-level access: the list keeps the allowed ids and the
     viewer's own records. Otherwise it drops the blocked ids, except the viewer's own records.
+    `viewer_id=None` means no record counts as the viewer's own, as for a principal that is not a user.
     """
 
-    viewer_id: int
+    viewer_id: int | None
     only_allowed: bool
     allowed_ids: frozenset[str]
     blocked_ids: frozenset[str]

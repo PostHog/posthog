@@ -9,6 +9,9 @@ process list. An ``Authorization`` header passed with ``--header`` takes precede
 PostHog's own server, pin the project with ``--header 'x-posthog-project-id: <id>'``, because
 PostHog keeps the active project per token, so one trial's project switch moves the others.
 
+Only that credential and an ``X-Api-Key`` header are hidden from the agent when the server quotes
+them back. Any other header is sent as given, so it must not carry a secret.
+
 ``--tool`` offers the agent only the named tools. To run read-only against PostHog's server, pass
 ``--header 'x-posthog-split-writes: true' --tool exec-read``, so the agent has no tool that writes.
 
@@ -86,7 +89,8 @@ class Command(BaseCommand):
         if not all(name.strip() for name in tools):
             raise CommandError("--tool must name a tool")
 
-        scenario_file = load_scenarios(cast(Path, options["scenarios"]))
+        scenarios_path = cast(Path, options["scenarios"])
+        scenario_file = load_scenarios(scenarios_path)
         only = cast(list[str], options["only"])
         unknown = sorted(set(only) - {scenario.id for scenario in scenario_file.scenarios})
         if unknown:
@@ -94,6 +98,7 @@ class Command(BaseCommand):
         scenarios = tuple(scenario for scenario in scenario_file.scenarios if not only or scenario.id in only)
 
         config = RunConfig(
+            suite=scenarios_path.stem,
             url=_url(cast(str, options["url"])),
             headers=_headers(cast(list[str], options["header"]), os.environ.get(TOKEN_ENV)),
             scenarios=scenarios,
@@ -120,8 +125,12 @@ class Command(BaseCommand):
 
 
 def _url(raw: str) -> str:
-    parts = urlsplit(raw)
-    if parts.scheme not in ("http", "https") or not parts.hostname:
+    try:
+        parts = urlsplit(raw)
+        port = parts.port
+    except ValueError as error:
+        raise CommandError("--url must be an http or https URL") from error
+    if parts.scheme not in ("http", "https") or not parts.hostname or port == 0:
         raise CommandError("--url must be an http or https URL")
     if parts.username or parts.password or parts.query or parts.fragment:
         # Credentials travel in a header, which never reaches the report or the logs.
@@ -135,6 +144,9 @@ def _headers(raw_headers: list[str], token: str | None) -> dict[str, str]:
         name, separator, value = raw.partition(":")
         if not separator or not name.strip():
             raise CommandError("--header must look like 'Name: value'")
+        if name.strip().lower() == "cookie":
+            # A server can echo one cookie of several, and a cookie's value can be too short to hide.
+            raise CommandError("--header cannot be a Cookie, because its values cannot be kept from the agent")
         headers[name.strip()] = _header_value(name.strip(), value)
     if token and not any(name.lower() == "authorization" for name in headers):
         headers["Authorization"] = f"Bearer {_header_value(TOKEN_ENV, token)}"

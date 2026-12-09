@@ -359,6 +359,7 @@ export const exportsLogic = kea<exportsLogicType>([
                 // and each raise a completion toast for the same export.
                 cache.notifiedExportIds.add(fresh.id)
                 // The list can be format-filtered (assetFormat), so fetch directly if it's not in it.
+                // oxlint-disable-next-line react-doctor/js-index-maps
                 const listed = exportsList.find((asset) => asset.id === fresh.id)
                 const customFetcher = cache.exportStatusFetchers?.get(fresh.id) as ExportStatusFetcher | undefined
                 const latest = customFetcher

@@ -114,6 +114,19 @@ describe('healthCheckValues', () => {
             ],
         },
         {
+            name: 'the secondary metric count goes with the significant ones, after the confidence level',
+            values: {
+                secondary_metric_count: 6,
+                significant_secondary_metric_count: 3,
+                stats_method: 'bayesian',
+                confidence_level_percentage: 95,
+            },
+            expected: [
+                { label: 'Confidence level', text: '95%, Bayesian' },
+                { label: 'Significant secondary metrics', text: '3 of 6' },
+            ],
+        },
+        {
             name: 'the primary metric count goes with the metrics that wait',
             values: { only_count_matured_users: true, primary_metric_count: 2, waiting_metric_count: 1 },
             expected: [

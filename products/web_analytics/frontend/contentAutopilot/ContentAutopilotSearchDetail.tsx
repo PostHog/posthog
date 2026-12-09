@@ -71,7 +71,7 @@ const SearchDetail = ({
                     Couldn't load this search.
                 </Text>
                 <Button
-                    variant="link"
+                    variant="link-muted"
                     size="inline"
                     onClick={loadDetail}
                     data-attr="content-autopilot-search-detail-retry"

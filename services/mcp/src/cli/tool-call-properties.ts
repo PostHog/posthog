@@ -1,4 +1,4 @@
-import { MCPToolResultError, PostHogValidationError, findRecoverableApiError } from '@/lib/errors'
+import { MCPToolResultError, PostHogRefusalError, PostHogValidationError, findRecoverableApiError } from '@/lib/errors'
 import { AnalyticsEvent, sanitizeErrorToken } from '@/lib/posthog/analytics'
 import { isPrivateScoutTrialTool } from '@/lib/tool-privacy'
 import type { ExecInnerCallProperties } from '@/tools/exec'
@@ -83,18 +83,20 @@ function errorType(properties: ExecInnerCallProperties): MCPToolResultError['err
     if (status === 401 || status === 403) {
         return 'permission'
     }
-    if (status === 429) {
+    if (status === 429 && !(findRecoverableApiError(properties.error) instanceof PostHogRefusalError)) {
         return 'rate_limited'
     }
     return status >= 500 ? 'api_5xx' : 'api_4xx'
 }
 
 function errorCode(error: unknown): string | undefined {
-    const code = error instanceof MCPToolResultError ? error.errorCode : apiValidationErrorCode(error)
+    const code = error instanceof MCPToolResultError ? error.errorCode : apiErrorCode(error)
     return code ? sanitizeErrorToken(code) : undefined
 }
 
-function apiValidationErrorCode(error: unknown): string | undefined {
+function apiErrorCode(error: unknown): string | undefined {
     const apiError = findRecoverableApiError(error)
-    return apiError instanceof PostHogValidationError ? apiError.code : undefined
+    return apiError instanceof PostHogValidationError || apiError instanceof PostHogRefusalError
+        ? apiError.code
+        : undefined
 }

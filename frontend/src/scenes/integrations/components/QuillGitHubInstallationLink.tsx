@@ -1,9 +1,8 @@
 import { IconChevronDown } from '@posthog/icons'
 import { Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@posthog/quill'
 
-import type { GitHubAvailableInstallationApi } from 'products/integrations/frontend/generated/api.schemas'
-
 import { accountLabel, sourceLabel } from './githubInstallationLabels'
+import type { GitHubInstallationLinkProps } from './GitHubInstallationLink'
 
 export function QuillGitHubInstallationLink({
     installations,
@@ -13,15 +12,7 @@ export function QuillGitHubInstallationLink({
     emphasizeInstallation = false,
     personalGithubLogin,
     onVisibilityChange,
-}: {
-    installations: GitHubAvailableInstallationApi[]
-    personalGithubLogin?: string | null
-    onVisibilityChange?: (visible: boolean) => void
-    loading: boolean
-    onLink: (installationId?: string) => void
-    projectName?: string
-    emphasizeInstallation?: boolean
-}): JSX.Element | null {
+}: GitHubInstallationLinkProps): JSX.Element | null {
     if (installations.length === 0) {
         return null
     }

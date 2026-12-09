@@ -2,6 +2,7 @@ import uuid
 import datetime as dt
 import threading
 from collections import Counter
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor, wait
 from typing import Any, NoReturn
 
@@ -18,14 +19,15 @@ from posthog.models.team import Team
 
 from products.aeo.backend import prompt_limit, runner
 from products.aeo.backend.check_keywords import enrich_check_keywords, has_pending_keyword_rows
-from products.aeo.backend.engine_settings import engine_schedule, update_engine_setting
-from products.aeo.backend.engines import AICreditsExhausted, CitationCheck, build_check_fields
+from products.aeo.backend.engine_settings import engine_schedule, list_engine_settings, update_engine_setting
+from products.aeo.backend.engines import ENGINE_SPECS, AICreditsExhausted, CitationCheck, EngineSpec, build_check_fields
 from products.aeo.backend.facade.contracts import (
     BrandKind,
     BrandSource,
     BrandStatus,
     CheckFrequency,
     CheckMode,
+    EngineNotFoundError,
     EngineSettingUpdate,
 )
 from products.aeo.backend.models import (
@@ -38,7 +40,14 @@ from products.aeo.backend.models import (
     AEORun,
     AEORunStat,
 )
-from products.aeo.backend.runner import period_day, run_citation_checks, run_period_day, select_prompts
+from products.aeo.backend.runner import (
+    period_day,
+    revoke_closed_engines,
+    run_citation_checks,
+    run_period_day,
+    seconds_until_gate_check,
+    select_prompts,
+)
 from products.aeo.backend.seeding import PromptCandidate, upsert_prompts
 from products.aeo.backend.test.factories import create_own_brand
 
@@ -255,6 +264,209 @@ def test_a_prompt_every_engine_failed_on_stays_unchecked(team: Team, settings) -
     assert last_checked["q1?"] is None
 
 
+class _BilledFailureEngine(_StubEngine):
+    def run(self, prompt: str, *, trace_id: str, custom_properties: dict[str, str]) -> CitationCheck:
+        self.calls += 1
+        return CitationCheck(engine=self.name, model=self.model, error="no_answer", cost_usd=0.004)
+
+
+def test_a_billed_failure_counts_as_the_days_check(team: Team) -> None:
+    upsert_prompts(team, [PromptCandidate(text="q?", source="imported")])
+    engine = _BilledFailureEngine()
+
+    with time_machine.travel(dt.datetime(2026, 10, 29, 12, 0, tzinfo=dt.UTC), tick=False):
+        run_citation_checks(team, engines=[engine])
+        later, _ = run_citation_checks(team, engines=[engine])
+
+    assert engine.calls == 1
+    assert later.prompts == 0
+    assert list(AEOCitationCheck.objects.for_team(team.id).values_list("check_failed", "cost_usd")) == [(True, 0.004)]
+
+
+FLAG = "aeo-test-flagged-engine"
+
+
+class _FlaggedStubEngine(_StubEngine):
+    name = "flagged-engine"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.revoked = False
+
+    def revoke(self) -> None:
+        self.revoked = True
+
+
+@pytest.fixture
+def flagged_engine() -> Iterator[_FlaggedStubEngine]:
+    engine = _FlaggedStubEngine()
+    spec = EngineSpec(
+        engine=engine.name,
+        mode=CheckMode.WEB_SEARCH,
+        default_enabled=False,
+        build=lambda: engine,
+        is_configured=lambda: True,
+        feature_flag=FLAG,
+    )
+    with (
+        patch("products.aeo.backend.engine_settings.ENGINE_SPECS", (*ENGINE_SPECS, spec)),
+        patch.dict("products.aeo.backend.engine_settings.ENGINE_SPECS_BY_ID", {spec.engine: spec}),
+        patch("products.aeo.backend.engines.resolve_ai_gateway_config", return_value=None),
+    ):
+        yield engine
+
+
+def _in_flag(on: bool):
+    return patch("products.aeo.backend.engine_settings.feature_enabled_or_false", return_value=on)
+
+
+@pytest.mark.parametrize(
+    "flag_on, engine_on, calls",
+    [
+        pytest.param(False, True, 0, id="flag_off_with_the_engine_turned_on_before"),
+        pytest.param(True, None, 0, id="flag_on_with_the_engine_left_at_its_default"),
+        pytest.param(True, False, 0, id="flag_on_with_the_engine_turned_off"),
+        pytest.param(True, True, 1, id="flag_on_with_the_engine_turned_on"),
+    ],
+)
+def test_a_run_calls_a_flagged_engine_only_when_turned_on_inside_its_flag(
+    team: Team, flagged_engine: _FlaggedStubEngine, flag_on: bool, engine_on: bool | None, calls: int
+) -> None:
+    upsert_prompts(team, [PromptCandidate(text="q?", source="imported")])
+    if engine_on is not None:
+        with _in_flag(True):
+            update_engine_setting(team.id, flagged_engine.name, EngineSettingUpdate(enabled=engine_on))
+
+    with _in_flag(flag_on):
+        run_citation_checks(team)
+
+    assert flagged_engine.calls == calls
+
+
+@pytest.mark.parametrize(
+    "flag",
+    [
+        pytest.param({"return_value": False}, id="outside_the_flag"),
+        pytest.param({"side_effect": Exception("flags down")}, id="flag_that_cannot_be_read"),
+    ],
+)
+def test_outside_its_flag_an_engine_is_not_listed_and_cannot_be_turned_on(
+    team: Team, flagged_engine: _FlaggedStubEngine, flag: dict[str, Any]
+) -> None:
+    with patch("products.aeo.backend.engine_settings.feature_enabled_or_false", **flag):
+        listed = {setting.engine for setting in list_engine_settings(team.id)}
+        with pytest.raises(EngineNotFoundError):
+            update_engine_setting(team.id, flagged_engine.name, EngineSettingUpdate(enabled=True))
+    with _in_flag(True):
+        inside = {setting.engine: setting.enabled for setting in list_engine_settings(team.id)}
+
+    assert flagged_engine.name not in listed
+    assert inside[flagged_engine.name] is False
+
+
+@pytest.mark.parametrize("from_child_environment", [False, True], ids=["project", "child_environment"])
+def test_the_flag_is_read_for_the_project_and_its_organization(
+    team: Team, flagged_engine: _FlaggedStubEngine, from_child_environment: bool
+) -> None:
+    caller = (
+        Team.objects.create(organization=team.organization, name="child env", parent_team=team)
+        if from_child_environment
+        else team
+    )
+    with _in_flag(True) as flag:
+        list_engine_settings(caller.id)
+
+    # Other flagged engines read their own flags too, in no fixed order, so find this flag's read.
+    read = next(call for call in flag.call_args_list if call.args[0] == FLAG)
+    assert read.args == (FLAG, str(team.uuid))
+    assert read.kwargs["groups"] == {"organization": str(team.organization_id), "project": str(team.id)}
+
+
+@pytest.mark.parametrize(
+    "flag_on, engine_on, organization, revoked",
+    [
+        pytest.param(True, True, {}, False, id="still_allowed"),
+        pytest.param(False, True, {}, True, id="flag_pulled_during_the_run"),
+        pytest.param(True, False, {}, True, id="engine_turned_off_during_the_run"),
+        pytest.param(True, True, {"is_ai_data_processing_approved": False}, True, id="ai_approval_withdrawn"),
+        pytest.param(True, True, {"is_pending_deletion": True}, True, id="organization_being_deleted"),
+    ],
+)
+def test_a_run_revokes_an_engine_its_gate_closed_on(
+    team: Team,
+    flagged_engine: _FlaggedStubEngine,
+    flag_on: bool,
+    engine_on: bool,
+    organization: dict[str, bool],
+    revoked: bool,
+) -> None:
+    with _in_flag(True):
+        update_engine_setting(team.id, flagged_engine.name, EngineSettingUpdate(enabled=engine_on))
+    for field, value in organization.items():
+        setattr(team.organization, field, value)
+    team.organization.save()
+
+    with _in_flag(flag_on):
+        revoke_closed_engines(team, [flagged_engine])
+
+    assert flagged_engine.revoked is revoked
+
+
+@pytest.mark.parametrize(
+    "organization",
+    [{"is_ai_data_processing_approved": False}, {"is_active": False}, {"is_pending_deletion": True}],
+    ids=["no_ai_approval", "inactive", "being_deleted"],
+)
+def test_a_run_started_by_hand_sends_nothing_the_organization_does_not_allow(
+    team: Team, organization: dict[str, bool]
+) -> None:
+    upsert_prompts(team, [PromptCandidate(text="q?", source="imported")])
+    engine = _StubEngine()
+    for field, value in organization.items():
+        setattr(team.organization, field, value)
+    team.organization.save()
+
+    summary, checks = run_citation_checks(team, engines=[engine], record=False)
+
+    assert engine.calls == 0 and checks == [] and summary.error is not None
+
+
+def test_a_run_revokes_every_engine_when_its_gate_cannot_be_read(
+    team: Team, flagged_engine: _FlaggedStubEngine
+) -> None:
+    with patch("products.aeo.backend.runner.list_engine_settings", side_effect=Exception("database down")):
+        revoke_closed_engines(team, [flagged_engine])
+
+    assert flagged_engine.revoked is True
+
+
+def test_a_flagged_engine_a_run_cannot_revoke_never_runs(team: Team) -> None:
+    engine = _StubEngine()
+    spec = EngineSpec(
+        engine="unrevocable-engine",
+        mode=CheckMode.WEB_SEARCH,
+        default_enabled=True,
+        build=lambda: engine,
+        is_configured=lambda: True,
+        feature_flag=FLAG,
+    )
+    upsert_prompts(team, [PromptCandidate(text="q?", source="imported")])
+    with (
+        patch("products.aeo.backend.engine_settings.ENGINE_SPECS", (spec,)),
+        patch.dict("products.aeo.backend.engine_settings.ENGINE_SPECS_BY_ID", {spec.engine: spec}),
+        _in_flag(True),
+    ):
+        run_citation_checks(team)
+
+    assert engine.calls == 0
+
+
+@pytest.mark.parametrize("elapsed, wait", [(0, 30), (29, 1), (30, 0), (45, 0)])
+def test_a_run_never_waits_past_the_next_gate_check(elapsed: float, wait: float) -> None:
+    with patch("products.aeo.backend.runner.time.monotonic", return_value=1000 + elapsed):
+        assert seconds_until_gate_check(1000) == wait
+
+
 class _BlockingEngine(_StubEngine):
     """Holds every check until the test releases it, so the test decides which prompts are in flight."""
 
@@ -299,6 +511,18 @@ def test_a_stopped_run_records_what_it_paid_for_and_reports_the_stop(
     expected_rows = 0 if isinstance(engine, _DownEngine) else engine.calls
     assert summary.rows_written == expected_rows
     assert AEOCitationCheck.objects.for_team(team.id).count() == expected_rows
+
+
+def test_a_stopped_run_revokes_its_engines_so_no_new_call_starts(
+    team: Team, flagged_engine: _FlaggedStubEngine
+) -> None:
+    upsert_prompts(team, [PromptCandidate(text="q?", source="imported")])
+    stop = threading.Event()
+    stop.set()
+
+    run_citation_checks(team, engines=[flagged_engine], stop=stop)
+
+    assert flagged_engine.revoked is True
 
 
 class _OutOfCreditsAfterFirstEngine(_StubEngine):

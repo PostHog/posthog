@@ -45,6 +45,7 @@ const syncStatusMap: Record<NotebookSyncStatus, { content: React.ReactNode; tool
 export const NotebookSyncInfo = (props: NotebookLogicProps): JSX.Element | null => {
     const { syncStatus } = useValues(notebookLogic(props))
     const [shown, setShown] = useState(false)
+    // oxlint-disable-next-line react-doctor/rerender-state-only-in-handlers
     const [debounceTimeout, setDebounceTimeout] = useState<NodeJS.Timeout | null>(null)
     const [debouncedSyncStatus, setDebouncedSyncStatus] = useState<NotebookSyncStatus | null>(null)
 

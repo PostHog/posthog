@@ -5,7 +5,8 @@ import { type Dashboard, GRID, type TilePlace, type Tile } from '../../dashboard
 import type { TimeRange } from '../../filters/time/timeRangeSchema'
 import { BUILT_IN_VIZ_SPECS, type ChartConfig, type ChartTarget } from '../../panels/chart/chartSpec'
 import type { ContentPanel, SavedPanel } from '../../panels/core/panelSchema'
-import { markdownSpec } from '../../panels/markdown/markdownSpec'
+import { markdownSize } from '../../panels/markdown/markdownSpec'
+import { withOwnTime } from '../../query/panelFilters'
 import type { PanelQuery } from '../../query/querySchema'
 
 export type ImportSource = 'grafana' | 'grafana-v2' | 'newrelic' | 'posthog' | 'dashboards-v2'
@@ -190,7 +191,7 @@ export function chartPanel(
         type: 'chart',
         ...(title ? { title } : {}),
         ...(description ? { description } : {}),
-        config: time ? { ...config, time } : config,
+        config: time ? { ...config, filterOverrides: withOwnTime(config.filterOverrides, time) } : config,
     }
 }
 
@@ -201,18 +202,21 @@ export function isBoardTime(end: string): boolean {
     return end === 'now' || /^now-\d+[smhdwMy]$/.test(end) || (ISO_TIME.test(end) && !Number.isNaN(Date.parse(end)))
 }
 
-const MIN_SIZES: Record<string, { minW: number; minH: number }> = {
-    markdown: markdownSpec.size,
-    ...Object.fromEntries(BUILT_IN_VIZ_SPECS.map((spec) => [spec.type, spec.size])),
-}
+const VIZ_SIZES: Record<string, { minW: number; minH: number }> = Object.fromEntries(
+    BUILT_IN_VIZ_SPECS.map((spec) => [spec.type, spec.size])
+)
 
 /**
  * A tile at least as big as its panel allows, and no taller than a board allows. Growing a tile can make it overlap
  * the next one, which loading the board settles by moving tiles down.
  */
 export function importedTile(id: string, place: TilePlace, panel: Tile['panel']): Tile {
-    const kind = panel.type === 'chart' ? (panel as ContentPanel<ChartConfig>).config.viz.type : panel.type
-    const min = MIN_SIZES[kind]
+    const min =
+        panel.type === 'chart'
+            ? VIZ_SIZES[(panel as ContentPanel<ChartConfig>).config.viz.type]
+            : panel.type === 'markdown'
+              ? markdownSize(panel)
+              : undefined
     if (!min) {
         return { id, place: { ...place, h: Math.min(place.h, MAX_TILE_ROWS) }, panel }
     }

@@ -50,7 +50,8 @@ const ImageLink = Node.create({
 
 /** The extensions that decide what a text tile's Markdown can hold, shared by the editor and its round-trip tests. */
 export const MARKDOWN_EXTENSIONS = [
-    StarterKit.configure({ link: false, underline: false }),
+    // Underline reads and writes `++text++`, as v1 text cards do.
+    StarterKit.configure({ link: false }),
     // Pasting a URL over selected text links it.
     LinkExtension.configure({ openOnClick: false }),
     Table,
@@ -71,7 +72,7 @@ export function markdownContent(text: string): { content: string | JSONContent; 
         : { content: { type: 'doc', content: [{ type: 'paragraph' }] } }
 }
 
-const INLINE_SYNTAX = /[\\`*_[\]~<]/g
+const INLINE_SYNTAX = /[\\`*_[\]~<+]/g
 const BLOCK_START = /^(\s*)([#>+-]|\d+[.)])/
 
 function escapeText(node: JSONContent, startsBlock: boolean): JSONContent {

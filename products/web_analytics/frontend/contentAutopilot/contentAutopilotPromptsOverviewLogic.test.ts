@@ -79,7 +79,7 @@ describe('contentAutopilotPromptsOverviewLogic', () => {
             brand_pattern: '\\b(example)\\b',
         })
         // The legend shows the engine's display name, built into the SQL from the shared label map.
-        expect(logic.values.visibilityQuery?.source.query).toContain("engine = 'claude-web-search', 'Claude'")
+        expect(logic.values.visibilityQuery?.source.query).toContain("engine = 'claude-web-search', 'Anthropic API'")
         expect(logic.values.sourcesQuery?.source).toMatchObject({ values: { window_start: '2026-09-01 00:00:00' } })
     })
 

@@ -1,6 +1,7 @@
 from products.warehouse_sources.sources.sdk import CanonicalDescriptions
 
 _API_REFERENCE = "https://docs.fourthwall.com/api-reference/platform"
+_MEMBERSHIP_API_REFERENCE = "https://docs.fourthwall.com/api-reference/membership"
 
 CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
     "orders": {
@@ -135,6 +136,57 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
         "columns": {
             "id": "Unique identifier of the mailing list entry.",
             "email": "Subscribed email address.",
+        },
+    },
+    "thank_you_contributions": {
+        "description": "An order, donation or other contribution the creator can send a thank you for.",
+        "docs_url": f"{_API_REFERENCE}/thank-yous/list-contributions",
+        "columns": {
+            "id": "Unique identifier of the contribution.",
+            "orderId": "Identifier of the order or contribution being thanked.",
+            "supporter": "The supporter who made the contribution, with their email and full name.",
+            "products": "Products in the contribution, each with its title and thumbnail URL.",
+            "message": "Optional message the supporter left.",
+            "total": "Total value of the contribution, as an amount and a currency.",
+            "state": "Thank-you state: WAITING, SKIPPED, SENT or CANCELLED.",
+            "createdAt": "When the contribution was made.",
+        },
+    },
+    "giveaway_packages": {
+        "description": "A package of giveaway links the shop created.",
+        "docs_url": f"{_API_REFERENCE}/giveaway-links/list-packages",
+        "columns": {
+            "packageId": "Unique identifier of the giveaway package.",
+            "createdAt": "When the giveaway package was created.",
+        },
+    },
+    "membership_posts": {
+        "description": "A post the creator published or scheduled for their members.",
+        "docs_url": f"{_MEMBERSHIP_API_REFERENCE}/posts/list-posts",
+        "columns": {
+            "id": "Unique identifier of the post.",
+            "type": "Post kind: Text, Poll, Image, Audio, Video or VideoEmbed.",
+            "title": "Title of the post.",
+            "description": "Body text of the post.",
+            "liveAt": "When the post goes or went live.",
+            "path": "URL path of the post on the shop's site.",
+            "access": "Who can see the post: the access type, the tiers it is limited to and any price.",
+            "notifications": "Whether members were notified about the post.",
+            "tags": "Identifiers of the tags on the post.",
+            "comments": "Comment statistics for the post.",
+            "likes": "Like statistics for the post.",
+            "purchaseData": "Purchase details for a paid post.",
+            "pinnedAt": "When the post was pinned, if it is pinned.",
+        },
+    },
+    "membership_post_tags": {
+        "description": "A tag the creator uses to group membership posts.",
+        "docs_url": f"{_MEMBERSHIP_API_REFERENCE}/tags/list-post-tags",
+        "columns": {
+            "id": "Unique identifier of the tag.",
+            "name": "Name of the tag.",
+            "postsCount": "Number of posts that carry the tag.",
+            "thumbnail": "Thumbnail image of the tag.",
         },
     },
 }

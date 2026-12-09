@@ -167,7 +167,7 @@ from products.experiments.backend.replay_linkage import (
     resolve_exposure_linkage,
 )
 from products.experiments.backend.session_exposure import never_session_linked_events
-from products.session_replay.backend.queries.session_replay_events import SessionReplayEvents
+from products.session_replay.backend.facade import api as session_replay_api
 
 # Ceiling on the exposed people one comparison covers, most recent first exposure first. Bounds
 # the aggregation state rather than the rows read. The cut is on first exposure time across all
@@ -1733,7 +1733,7 @@ def _recordings_for_cards(
     # is not the same question as "this recording can be opened", and only that helper applies the
     # team's retention period and the deleted flag. A card promising a recording that expired or was
     # deleted is the one failure the whole shelf is built to avoid.
-    exists_by_id = SessionReplayEvents().batch_exists(all_session_ids, setup.team)
+    exists_by_id = session_replay_api.batch_session_exists(setup.team, all_session_ids)
     recorded = {session_id for session_id in all_session_ids if exists_by_id.get(session_id)}
 
     found = {}

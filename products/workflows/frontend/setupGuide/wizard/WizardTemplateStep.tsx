@@ -11,6 +11,7 @@ import { WorkflowTemplateCard } from '../../Workflows/templates/WorkflowTemplate
 import { WorkflowTemplateMeta } from '../../Workflows/templates/WorkflowTemplateMeta'
 import { WorkflowTemplateSteps } from '../../Workflows/templates/WorkflowTemplateSteps'
 import { BLANK_START_ID } from './onboardingWizardSteps'
+import { WizardAiEntry } from './WizardAiEntry'
 import { WizardSuggestionsStep } from './WizardSuggestionsStep'
 import { workflowsOnboardingWizardLogic } from './workflowsOnboardingWizardLogic'
 
@@ -23,16 +24,9 @@ export function WizardTemplateStep(): JSX.Element {
         startsBlank,
         offersSuggestions,
         suggestionsFirst,
+        aiEntryShown,
     } = useValues(workflowsOnboardingWizardLogic)
     const { selectTemplate, setTemplatesShown } = useActions(workflowsOnboardingWizardLogic)
-
-    if (workflowTemplatesLoading && templates.length === 0) {
-        return (
-            <div className="flex justify-center py-6">
-                <Spinner className="text-3xl" />
-            </div>
-        )
-    }
 
     const templateGrid = (
         <div className="WorkflowTemplateChooser">
@@ -63,26 +57,36 @@ export function WizardTemplateStep(): JSX.Element {
         </div>
     )
 
-    if (suggestionsFirst) {
-        return <WizardSuggestionsStep fallback={templateGrid} />
-    }
-    if (!offersSuggestions) {
-        return templateGrid
-    }
     return (
-        <div className="flex flex-col gap-3">
-            <div>
-                <LemonButton
-                    type="tertiary"
-                    size="small"
-                    icon={<IconArrowLeft />}
-                    onClick={() => setTemplatesShown(false)}
-                    data-attr="workflows-onboarding-wizard-show-suggestions"
-                >
-                    Back to suggestions from your data
-                </LemonButton>
+        <div className="flex flex-col gap-6">
+            {aiEntryShown && <WizardAiEntry />}
+            <div className="flex flex-col gap-2">
+                {aiEntryShown && <h4 className="m-0 text-sm font-semibold text-secondary">Or pick a starting point</h4>}
+                {workflowTemplatesLoading && templates.length === 0 ? (
+                    <div className="flex justify-center py-6">
+                        <Spinner className="text-3xl" />
+                    </div>
+                ) : suggestionsFirst ? (
+                    <WizardSuggestionsStep fallback={templateGrid} />
+                ) : offersSuggestions ? (
+                    <>
+                        <div>
+                            <LemonButton
+                                type="tertiary"
+                                size="small"
+                                icon={<IconArrowLeft />}
+                                onClick={() => setTemplatesShown(false)}
+                                data-attr="workflows-onboarding-wizard-show-suggestions"
+                            >
+                                Back to suggestions from your data
+                            </LemonButton>
+                        </div>
+                        {templateGrid}
+                    </>
+                ) : (
+                    templateGrid
+                )}
             </div>
-            {templateGrid}
         </div>
     )
 }

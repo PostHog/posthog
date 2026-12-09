@@ -20,6 +20,7 @@ export function InsightRetentionBanner({ insightProps }: { insightProps: Insight
         return null
     }
 
+    // oxlint-disable-next-line react-doctor/rendering-hoist-jsx
     const message = <RetentionDeletionMessage subject="This insight includes events" />
 
     if (todayRailNav) {

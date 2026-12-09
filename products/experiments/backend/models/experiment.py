@@ -772,6 +772,12 @@ class ExperimentMetricsRecalculation(TeamScopedRootMixin, UUIDModel):
     class Trigger(models.TextChoices):
         MANUAL = "manual", "Manual"
         AGENT_MCP = "agent_mcp", "Agent (MCP)"
+        # Set by the view for a request that does not use a web session (personal API key, OAuth), so a
+        # client cannot pick a trigger that skips the manual rate limit.
+        API = "api", "API"
+        # Set by the view in place of API when such a request sends a window-reusing trigger, so a retry from an
+        # API client keeps the latest window and only failed or changed metrics recompute.
+        API_RETRY = "api_retry", "API Retry"
         COLD_RUN = "cold_run", "Cold Run"
         # The frontend refreshes results on page load when they stop more than its staleness threshold before the
         # window end, which is now for a running experiment and the end date for a stopped one. Advances the window to
@@ -807,8 +813,9 @@ class ExperimentMetricsRecalculation(TeamScopedRootMixin, UUIDModel):
     class RequestTrigger(models.TextChoices):
         """The subset of Trigger a client may send on POST. Each value must also exist on Trigger.
 
-        The rest are set server side: agent_mcp by the view from the client header, timeseries_sync and
-        scheduled by their workflows. auto_refresh and the deprecated values have no sender.
+        The rest are set server side: agent_mcp, api and api_retry by the view from the client header and the
+        authenticator, timeseries_sync and scheduled by their workflows. auto_refresh and the deprecated values
+        have no sender.
         """
 
         MANUAL = "manual", "Manual"
