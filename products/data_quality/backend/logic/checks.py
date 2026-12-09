@@ -69,10 +69,11 @@ _MAX_EDIT_ATTEMPTS = 3
 _definition_identity = attrgetter("subject_type", "subject_uuid", "fingerprint")
 
 
-def _edits_the_assertion(fields: Iterable[str]) -> bool:
-    """Whether a write proposes a new assertion, rather than only presentation fields."""
-    requested = set(fields)
-    return any(field in requested for field in _ASSERTION_FIELDS)
+def _repeats_the_stored_assertion(check: DataQualityCheck, requested: dict[str, Any]) -> bool:
+    """Whether a write leaves every assertion field as stored, including one that sends none."""
+    stored = {"check_type": check.check_type, "column_name": check.column_name or "", "config": check.config}
+    sent = {**stored, **{field: requested[field] for field in _ASSERTION_FIELDS if field in requested}}
+    return {**sent, "column_name": sent["column_name"] or ""} == stored
 
 
 def subject_filter(subject_type: str, subject_uuid: str | UUID) -> dict[str, Any]:
@@ -335,7 +336,7 @@ def _commit_edit(
 
 
 def _candidate_definition(team: Team, check: DataQualityCheck, requested: dict[str, Any]) -> _CandidateDefinition:
-    if not _edits_the_assertion(requested):
+    if _repeats_the_stored_assertion(check, requested):
         # A presentation-only edit asserts nothing new, so the stored definition is kept as it is
         # rather than revalidated. A subject can stop supporting its check after the check exists (a
         # metric moves off a HogQL definition), and revalidating here would block the very edit that

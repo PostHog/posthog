@@ -946,6 +946,34 @@ class TestDataQualityCheckAPI(APIBaseTest):
         check.refresh_from_db()
         assert check.definition_author == (requester if moves else original_author)
 
+    @parameterized.expand([("unchanged_full_put", "full_put"), ("check_type_patch_with_a_rename", "check_type_patch")])
+    def test_an_unchanged_definition_keeps_its_author_after_its_column_type_becomes_known(
+        self, _name: str, save: str
+    ) -> None:
+        with patch.object(checks_logic, "subject_column_type", return_value=None):
+            check = self._create_check(check_type=CheckType.ACCEPTED_VALUES, config={"values": ["200", "404"]})
+        stored = self.client.get(f"{self.url}/{check.id}/").json()
+        self.client.force_login(self._create_user("saving-member@example.com"))
+
+        with patch.object(checks_logic, "subject_column_type", return_value="Int64"):
+            if save == "full_put":
+                response = self.client.put(
+                    f"{self.url}/{check.id}/",
+                    {key: stored[key] for key in ("check_type", "column_name", "config")},
+                )
+            else:
+                response = self.client.patch(
+                    f"{self.url}/{check.id}/", {"check_type": stored["check_type"], "name": "renamed"}
+                )
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        check.refresh_from_db()
+        assert (check.definition_author, check.config, check.fingerprint) == (
+            self.user,
+            stored["config"],
+            stored["fingerprint"],
+        )
+
     @parameterized.expand(
         [
             ("re_pointed", "re_point"),
