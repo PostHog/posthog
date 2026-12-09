@@ -242,12 +242,9 @@ def _join_probe_sql(source_table_name: str, field_name: str, joining_table_key: 
     joined_field = get_join_field_chain(joining_table_key)
     if joined_field is None:
         raise exceptions.ValidationError(f"Join key {joining_table_key} must be a table field")
-    return parse_select(
-        f"SELECT {{joined}} FROM {{source_table}} AS {JOIN_PROBE_SOURCE_ALIAS}",
-        placeholders={
-            "joined": ast.Field(chain=[JOIN_PROBE_SOURCE_ALIAS, field_name, *joined_field]),
-            "source_table": parse_expr(source_table_name),
-        },
+    return ast.SelectQuery(
+        select=[ast.Field(chain=[JOIN_PROBE_SOURCE_ALIAS, field_name, *joined_field])],
+        select_from=ast.JoinExpr(table=parse_expr(source_table_name), alias=JOIN_PROBE_SOURCE_ALIAS),
     ).to_hogql()
 
 
