@@ -18,7 +18,7 @@ from posthog.models.integration import SlackIntegration
 from posthog.slack.markdown import SLACK_MARKDOWN_TEXT_MAX_LEN, slack_markdown_block
 
 from products.slack_app.backend.analytics import capture_slack_event, slack_session_id
-from products.slack_app.backend.feature_flags import is_slack_app_forking_enabled
+from products.slack_app.backend.feature_flags import is_slack_app_forking_enabled, is_slack_app_stop_button_enabled
 from products.slack_app.backend.logic.feature_tips.offer import TipRequest, offer_feature_tip
 from products.slack_app.backend.logic.fork.menu import fork_menu_actions_block, fork_menu_element
 from products.slack_app.backend.logic.interview_recruitment import FrustrationInviteRequest, offer_frustration_invite
@@ -454,15 +454,20 @@ class SlackThreadHandler:
         return reply_footer_block(footer, configure_url)
 
     def _fork_menu(self) -> dict[str, Any] | None:
-        """The overflow menu for this reply, or `None` when the install lacks the scopes a fork needs.
+        """The overflow menu for this reply, or `None` when it would have no option to offer.
+
+        The fork options need the scopes a fork needs. The stop option needs its flag and a run
+        behind the reply, because a reply with no run has no task to stop.
 
         Only ever asked for once a footer exists, which is what keeps a reply with
         nothing to describe off the integration lookup, the same bargain `_footer_block` makes.
         """
         integration = self._get_integration()
-        if not is_slack_app_forking_enabled(integration):
+        fork = is_slack_app_forking_enabled(integration)
+        stop = bool(self.run_footer.run_id) and is_slack_app_stop_button_enabled(integration)
+        if not (fork or stop):
             return None
-        return fork_menu_element(integration.id)
+        return fork_menu_element(integration.id, fork=fork, stop=stop)
 
     def _feedback_block(self) -> dict[str, Any] | None:
         """The thumbs for this reply, or `None` when there is nothing to rate.

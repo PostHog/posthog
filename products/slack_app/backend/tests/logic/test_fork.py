@@ -471,6 +471,19 @@ class TestForkMenuDispatch(TestCase):
 
     @patch("products.slack_app.backend.api.SlackIntegration.slack_config")
     @patch("products.slack_app.backend.logic.fork.interactivity.sync_connect")
+    @patch("products.slack_app.backend.tasks.stop_slack_thread_task.delay")
+    def test_stop_option_queues_the_stop_and_forks_nothing(self, mock_delay, mock_connect, mock_config):
+        mock_config.return_value = {"SLACK_APP_SIGNING_SECRET": self.signing_secret}
+
+        response = self._click(self.integration.id, target="stop")
+
+        assert response.status_code == 200
+        mock_connect.assert_not_called()
+        payload = mock_delay.call_args.kwargs["payload"]
+        assert (payload["channel"], payload["message"]) == ({"id": "C_SOURCE"}, {"ts": "222.1", "thread_ts": "111.1"})
+
+    @patch("products.slack_app.backend.api.SlackIntegration.slack_config")
+    @patch("products.slack_app.backend.logic.fork.interactivity.sync_connect")
     def test_click_from_an_unknown_workspace_is_not_claimed(self, mock_connect, mock_config):
         mock_config.return_value = {"SLACK_APP_SIGNING_SECRET": self.signing_secret}
 
@@ -481,15 +494,24 @@ class TestForkMenuDispatch(TestCase):
 
 
 class TestForkMenuBlock(SimpleTestCase):
-    def test_menu_is_a_bare_overflow_element_carrying_the_integration(self):
+    @parameterized.expand(
+        [
+            ("fork_only", {}, ["Fork to DM", "Fork to channel"]),
+            ("fork_and_stop", {"stop": True}, ["Fork to DM", "Fork to channel", "Stop task"]),
+            ("stop_only", {"fork": False, "stop": True}, ["Stop task"]),
+        ]
+    )
+    def test_menu_is_a_bare_overflow_element_carrying_the_integration(self, _name, kwargs, labels):
         # Bare, not wrapped in an `actions` block, so it can be the footer's accessory
         # and share its line. The integration in the option value is what lets the
         # cross-region interactivity router claim the click.
         from products.slack_app.backend.logic.fork.menu import FORK_THREAD_ACTION_ID, fork_menu_element
 
-        element = fork_menu_element(42)
+        element = fork_menu_element(42, **kwargs)
 
         assert element["type"] == "overflow"
         assert element["action_id"] == FORK_THREAD_ACTION_ID
-        assert [option["text"]["text"] for option in element["options"]] == ["Fork to DM", "Fork to channel"]
+        assert [option["text"]["text"] for option in element["options"]] == labels
         assert all(json.loads(option["value"])["integration_id"] == 42 for option in element["options"])
+        # Slack caps an overflow option value at 150 characters.
+        assert all(len(option["value"]) <= 150 for option in element["options"])

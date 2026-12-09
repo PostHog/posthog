@@ -26,6 +26,7 @@ from products.slack_app.backend.logic.interview_recruitment import (
     offer_frustration_invite,
 )
 from products.slack_app.backend.logic.missing_scopes_notice import notify_admin_of_missing_scopes
+from products.slack_app.backend.logic.stop_task import stop_thread_task
 from products.slack_app.backend.services.channel_metadata import refresh_channel_metadata
 from products.slack_app.backend.services.workspace_integrations import WorkspaceIntegration, with_teams
 from products.slack_app.backend.slack_link_unfurl import add_artifact_image_to_unfurl, start_unfurl_charts
@@ -52,6 +53,15 @@ def mirror_slack_message_event(
     # The body rides as text because Celery serializes arguments to JSON. Slack signs the raw
     # bytes, and the payload is UTF-8 JSON, so the decode/encode round trip is byte-exact.
     send_region_proxy_request(method="POST", target_url=target_url, headers=headers, body=body.encode("utf-8"))
+
+
+@shared_task(ignore_result=True)
+def stop_slack_thread_task(*, payload: dict[str, Any]) -> None:
+    """Stop the task behind a thread, for a click on "Stop task" in the menu under a reply.
+
+    No retries: the clicker gets an answer either way, and can click again.
+    """
+    stop_thread_task(payload)
 
 
 @shared_task(ignore_result=True, queue=CeleryQueue.LONG_RUNNING.value)

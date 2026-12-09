@@ -62,6 +62,7 @@ SLACK_APP_FRUSTRATION_GIF_FLAG = "slack-app-frustration-gif"
 SLACK_APP_WEB_SETTINGS_FLAG = "slack-app-web-settings"
 WEB_SETTINGS_FLAG_CACHE_SECONDS = 60
 SLACK_APP_CHANNEL_CONTEXT_FLAG = "slack-app-channel-context"
+SLACK_APP_STOP_BUTTON_FLAG = "slack-app-stop-button"
 
 # Reading a channel's topic and purpose is a `conversations.info` call, which needs the read scope.
 CHANNEL_CONTEXT_REQUIRED_SCOPES: frozenset[str] = frozenset({"channels:read"})
@@ -228,6 +229,16 @@ def is_slack_app_channel_context_enabled(integration: IntegrationRecord) -> bool
         SLACK_APP_CHANNEL_CONTEXT_FLAG,
         integration,
         failure_log_key="slack_app_channel_context_feature_flag_check_failed",
+    )
+
+
+def is_slack_app_stop_button_enabled(integration: IntegrationRecord) -> bool:
+    """Gate for the "Stop task" option in the menu under a reply. The menu is built for every reader of
+    the thread, so no distinct ID is passed."""
+    return _workspace_flag_enabled(
+        SLACK_APP_STOP_BUTTON_FLAG,
+        integration,
+        failure_log_key="slack_app_stop_button_feature_flag_check_failed",
     )
 
 
