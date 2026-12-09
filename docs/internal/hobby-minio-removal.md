@@ -103,8 +103,8 @@ Mount it on any host that can still run MinIO, start MinIO against it, and copy 
 
 ## Why the anonymous identity is off in hobby
 
-Dev and CI register an `anonymous` SeaweedFS identity with Admin rights, so unsigned clients keep working.
-Hobby does not, because Caddy proxies `/posthog-files/*` straight to `objectstorage`.
+Dev and CI no longer register an `anonymous` identity either: they sign requests with the shared dev keys, and the host port is published on loopback only.
+Hobby goes further, because Caddy proxies `/posthog-files/*` straight to `objectstorage`.
 An anonymous identity there makes every object readable and writable from the internet.
 Only the `posthog` identity is registered, so SeaweedFS rejects unsigned requests and the presigned URLs Django hands out keep working.
 
