@@ -236,6 +236,7 @@ def list_changes(
     *,
     team_id: int,
     organization_id: UUID,
+    user_id: int,
     user_is_staff: bool,
     window: contracts.ChangeWindow,
     visibility: dict[enums.ChangeKind, contracts.KindVisibility],
@@ -245,6 +246,7 @@ def list_changes(
     return change_feed.list_changes(
         team_id=team_id,
         organization_id=organization_id,
+        user_id=user_id,
         user_is_staff=user_is_staff,
         window=window,
         visibility=visibility,

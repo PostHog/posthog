@@ -48,7 +48,10 @@ class ChangeFeedViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 and scopes_not_covered(key_scopes, [f"{resource}:read"])
             ):
                 continue
-            if kind == ChangeKind.RELEASE:
+            if kind == ChangeKind.FEATURE_FLAG:
+                # `list_changes` applies the flag list's rules, which exempt a flag's creator.
+                visibility[kind] = KindVisibility()
+            elif kind == ChangeKind.RELEASE:
                 # Object-level error tracking rules address issues, not releases.
                 if access.check_access_level_for_resource(resource, "viewer"):
                     visibility[kind] = KindVisibility()
@@ -73,10 +76,12 @@ class ChangeFeedViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         visibility = self._visibility(request)
         if query["kinds"]:
             visibility = {kind: rules for kind, rules in visibility.items() if kind in query["kinds"]}
+        user = cast(User, request.user)
         feed = api.list_changes(
             team_id=self.team_id,
             organization_id=self.team.organization_id,
-            user_is_staff=cast(User, request.user).is_staff,
+            user_id=user.id,
+            user_is_staff=user.is_staff,
             window=ChangeWindow(start=query["date_from"], end=query["date_to"]),
             visibility=visibility,
             limit=query["limit"],

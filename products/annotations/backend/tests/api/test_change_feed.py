@@ -5,7 +5,7 @@ from posthog.test.base import APIBaseTest
 
 from parameterized import parameterized
 
-from posthog.models import User
+from posthog.models import OrganizationMembership, User
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.utils import generate_random_token_personal, hash_key_value
@@ -110,6 +110,54 @@ class TestChangeFeed(APIBaseTest):
         feed = self._list()
 
         assert [change["kind"] for change in feed["results"]] == ["annotation"]
+
+    @parameterized.expand(
+        [
+            ("creator_of_a_private_flag", None, {"mine": "none", "theirs": "none"}, {}),
+            ("no_flag_access_but_one_granted_flag", "none", {}, {"granted": "viewer"}),
+        ]
+    )
+    @time_machine.travel(NOW, tick=False)
+    def test_shows_the_flags_the_flag_list_shows(
+        self,
+        _name: str,
+        resource_level: str | None,
+        everyone_rules: dict[str, str],
+        member_rules: dict[str, str],
+    ) -> None:
+        self.organization.available_product_features = [{"key": "access_control", "name": "Access control"}]
+        self.organization.save()
+        member = User.objects.create_and_join(self.organization, "change-feed-member@example.com", "password")
+        membership = OrganizationMembership.objects.get(user=member, organization=self.organization)
+        flag_ids: dict[str, str] = {}
+        for key, creator in (("mine", member), ("granted", self.user), ("theirs", self.user)):
+            self.client.force_login(creator)
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/feature_flags/",
+                {"key": key, "name": key, "filters": {"groups": [{"rollout_percentage": 100}]}},
+                format="json",
+            )
+            assert response.status_code == 201, response.json()
+            flag_ids[key] = str(response.json()["id"])
+        if resource_level is not None:
+            AccessControl.objects.create(resource="feature_flag", team=self.team, access_level=resource_level)
+        for key, access_level in everyone_rules.items():
+            AccessControl.objects.create(
+                resource="feature_flag", resource_id=flag_ids[key], team=self.team, access_level=access_level
+            )
+        for key, access_level in member_rules.items():
+            AccessControl.objects.create(
+                resource="feature_flag",
+                resource_id=flag_ids[key],
+                team=self.team,
+                organization_member=membership,
+                access_level=access_level,
+            )
+        self.client.force_login(member)
+
+        feed = self._list(kinds="feature_flag")
+
+        assert sorted(change["name"] for change in feed["results"]) == ["granted", "mine"]
 
     @parameterized.expand(
         [

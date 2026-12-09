@@ -4,6 +4,7 @@ from django.db.models import Q
 
 from posthog.models import User
 from posthog.models.activity_logging.activity_log import ActivityLog
+from posthog.models.activity_logging.restrictions import restrict_feature_flag_activity
 from posthog.models.activity_logging.utils import activity_visibility_manager
 
 from products.annotations.backend.facade.contracts import Change, ChangeFeed, ChangeWindow, KindVisibility
@@ -41,7 +42,14 @@ def _changed_fields(detail: dict | None) -> list[str]:
 
 
 def _activity_changes(
-    *, team_id: int, user_is_staff: bool, kind: ChangeKind, window: ChangeWindow, visibility: KindVisibility, limit: int
+    *,
+    team_id: int,
+    user_id: int,
+    user_is_staff: bool,
+    kind: ChangeKind,
+    window: ChangeWindow,
+    visibility: KindVisibility,
+    limit: int,
 ) -> list[Change]:
     queryset = ActivityLog.objects.select_related("user").filter(
         team_id=team_id,
@@ -53,6 +61,8 @@ def _activity_changes(
         # Holdout and shared metric changes also log under this scope, with their own ids as `item_id`.
         # A plain `exclude` also drops rows with no `type` key, because the SQL comparison is NULL there.
         queryset = queryset.filter(Q(detail__type__isnull=True) | ~Q(detail__type__in=["holdout", "shared_metric"]))
+    if kind == ChangeKind.FEATURE_FLAG:
+        queryset = restrict_feature_flag_activity(queryset, team_id, user_id)
     queryset = activity_visibility_manager.apply_to_queryset(queryset, user_is_staff)
     if visibility.allowed_ids is not None:
         queryset = queryset.filter(item_id__in=visibility.allowed_ids)
@@ -129,6 +139,7 @@ def list_changes(
     *,
     team_id: int,
     organization_id: UUID,
+    user_id: int,
     user_is_staff: bool,
     window: ChangeWindow,
     visibility: dict[ChangeKind, KindVisibility],
@@ -136,14 +147,16 @@ def list_changes(
 ) -> ChangeFeed:
     """Merge recent production changes from every source the user may see, newest first.
 
-    A kind missing from `visibility` is left out. Each source reads one row past `limit`,
-    so `has_more` is true when any source has rows past the page.
+    A kind missing from `visibility` is left out. Feature flag changes also follow the flag list's access rules
+    for `user_id`. Each source reads one row past `limit`, so `has_more` is true when any source has rows past
+    the page.
     """
     changes: list[Change] = []
     for kind, kind_visibility in visibility.items():
         if kind in ACTIVITY_SCOPES:
             changes += _activity_changes(
                 team_id=team_id,
+                user_id=user_id,
                 user_is_staff=user_is_staff,
                 kind=kind,
                 window=window,
