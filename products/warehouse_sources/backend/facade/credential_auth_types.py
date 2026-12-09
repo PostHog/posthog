@@ -1020,6 +1020,7 @@ CREDENTIAL_AUTH_TYPES: Mapping[str, str] = {
     "poplar": "token",
     "post-nord": "credentials",
     "postgresql": "credentials",
+    "posthog-billing": "credentials",
     "postmark": "token",
     "postscript": "token",
     "power-bi-admin": "credentials",
