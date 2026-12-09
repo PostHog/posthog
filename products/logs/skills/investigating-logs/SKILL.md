@@ -46,7 +46,7 @@ Follow the `next` field of each response. It holds a prefilled follow-up call.
 
 | Tool                                                                  | Job                                                                                             |
 | --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| `posthog:logs-services-create`                                        | Top-25 services with log_count, error_count, error_rate, sparkline. Orientation.                |
+| `posthog:logs-services-create`                                        | Every service that logged in the window, with error counts and rate. Scope with `serviceNames`. |
 | `posthog:logs-patterns`                                               | Mine one window's message templates, ordered by frequency. "What is this stream saying?"        |
 | `posthog:logs-patterns-diff`                                          | Diff templates between two windows: new / rate-shifted / gone, with first-seen. "What changed?" |
 | `posthog:logs-group-by`                                               | Counts grouped by up to 3 dimensions (service, severity, pattern, attribute).                   |
@@ -66,8 +66,11 @@ Each tool's own description documents its parameters and response shape — read
 The user changed something (deploy, model bump, config, migration) and wants to know the logs still look right.
 
 1. Pin down the change time and the affected service(s). Ask if the user hasn't said; the diff is meaningless without a boundary.
-2. Orient with `posthog:logs-services-create`: is the service still logging at all, and what is its error_rate now?
+2. Orient with `posthog:logs-services-create`, scoped with `serviceNames` (or `serviceNameSearch` for part of a name)
+   and with `compare: "previous_period"`: is the service still logging at all, and what is its error_rate_pct now?
+   Without a scope it returns every service that logged in the window, which is thousands of rows on a large project.
    A service that went silent fails verification just as hard as one that started erroring.
+   It appears with status `silent` only when `compare` is set.
 3. `posthog:logs-patterns-diff` with `query.dateRange` from the change time to now and `baselineDateRange`
    set to a comparable window just before the change, scoped to `serviceNames`.
    New error/fatal templates right after a change are the classic regression signature;
