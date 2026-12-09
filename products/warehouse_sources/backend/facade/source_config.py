@@ -213,6 +213,13 @@ class SourceFieldCredentialAccountSelectConfig(BaseModel):
             " accepts it on the same allowlist."
         ),
     )
+    itemLabel: str | None = Field(
+        default=None,
+        description=(
+            "Plural noun for what the picker lists, used in its search and status text, for example"
+            " `databases`. Defaults to `accounts`."
+        ),
+    )
     label: str
     name: str
     placeholder: str | None = None

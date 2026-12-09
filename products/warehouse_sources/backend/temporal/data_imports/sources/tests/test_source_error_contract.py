@@ -101,6 +101,7 @@ NOT_CHECKABLE: dict[str, str] = {
     "Dynamics365": "no-request",
     "DynamoDB": "schemas",
     "Elasticsearch": "schemas",
+    "FileMaker": "schemas",
     "FileUpload": "no-request",
     "Firebase": "schemas",
     "Framer": "no-request",
