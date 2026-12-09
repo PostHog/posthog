@@ -2093,6 +2093,7 @@ class _Recommender:
         for negative in self.inputs.negative_keywords:
             if (
                 negative.ad_group_id is None
+                and negative.campaign_id in self.campaigns
                 and _fits_keyword(negative.text)
                 and (blocking := _match_words(negative.text))
             ):
