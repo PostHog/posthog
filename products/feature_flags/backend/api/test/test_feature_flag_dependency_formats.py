@@ -362,8 +362,8 @@ class TestFeatureFlagDependencyFormats(APIBaseTest):
         assert not source.active
         assert source.filters == filters
 
-    # The read check on dependencies allows one membership lookup. The HTTP path reuses the view's cached membership,
-    # so the request-level cost is unchanged.
+    # The query bound includes one membership lookup for the read check on dependencies.
+    # The HTTP path reuses the view's cached membership and makes no such lookup.
     @override_settings(FEATURE_FLAG_FILTERS_ENFORCED_RULES=set())
     def test_diamond_preserves_dependency_query_bound(self) -> None:
         leaf = self.make_flag("leaf", filters={"version": 1.0, "groups": []})

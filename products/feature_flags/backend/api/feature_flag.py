@@ -3265,7 +3265,7 @@ class FeatureFlagSerializer(
             )
 
         # The flags service evaluates a flag property in a group-aggregated condition as it does in a
-        # person-aggregated one, so the dependency checks run for every condition.
+        # person-aggregated one. The dependency checks therefore run for every condition.
         self._check_flag_circular_dependencies(merged)
 
         if structurally_valid:
@@ -3773,12 +3773,9 @@ class FeatureFlagSerializer(
             Property dictionaries matching the criteria
         """
         # Stored legacy filters can hold a null or non-dict group or properties value, which the flags service skips.
-        for group in filters.get("groups") or []:
-            if not isinstance(group, dict):
-                continue
-            for prop in group.get("properties") or []:
-                if isinstance(prop, dict) and (property_type is None or prop.get("type") == property_type):
-                    yield prop
+        for located in _iter_flag_filter_properties(filters.get("groups")):
+            if property_type is None or located.prop.get("type") == property_type:
+                yield located.prop
 
     def _get_group_key_properties_from_filters(self, filters: dict):
         """Extract $group_key properties from group-type filters."""
