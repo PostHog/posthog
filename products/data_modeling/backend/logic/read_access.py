@@ -15,7 +15,7 @@ from posthog.hogql import ast
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import Database
 from posthog.hogql.database.models import ExpressionField, LazyJoin
-from posthog.hogql.database.schema.information_schema import reads_catalog_rows
+from posthog.hogql.database.schema.information_schema import reads_information_schema
 from posthog.hogql.database.utils import get_join_field_chain
 from posthog.hogql.errors import ExposedHogQLError, ResolutionError, TransientQueryError
 from posthog.hogql.functions.prompt_jev import is_decision_call
@@ -29,9 +29,6 @@ from posthog.models import Team, User
 from posthog.rbac.query_access import assert_user_can_read_sql
 
 from products.access_control.backend.facade.api import get_restricted_properties_with_group_type_index_for_team
-from products.authorization.backend.facade import api as authorization
-from products.authorization.backend.facade.contracts import Resource, Subject
-from products.authorization.backend.facade.enums import Action
 from products.data_modeling.backend.facade.contracts import MaterializationEngine
 from products.data_modeling.backend.facade.system_tables import DATA_MODELING_ALLOWED_SYSTEM_TABLES
 
@@ -42,7 +39,10 @@ from .saved_query_dag_sync import materializes
 
 PROPERTY_DENIED = "You don't have access to a property this query reads."
 ROWS_DENIED = "You don't have access to some rows this query reads."
-CATALOG_DENIED = "Only organization admins can save or schedule a view that reads system.information_schema."
+INFORMATION_SCHEMA_REFUSAL = (
+    "Materialization can't read system.information_schema, because its rows depend on who runs the query. "
+    "Remove it from the query to materialize."
+)
 JOIN_DEPENDENT_DENIED = "A scheduled view that reads this join would read data you don't have access to."
 EXPRESSION_DEPENDENT_DENIED = "A scheduled view that reads this expression would read data you don't have access to."
 FIELD_DENIED = "You don't have access to a field this query reads."
@@ -323,19 +323,13 @@ def _assert_reads_nothing_hidden_from(
     user_query = _compiled_query(sql, user_context)
     if user_context.access_control_restricted_resources:
         raise exceptions.PermissionDenied(ROWS_DENIED)
-    if reads_catalog_rows(user_context) and not _is_organization_admin(user, team):
-        raise exceptions.PermissionDenied(CATALOG_DENIED)
+    if reads_information_schema(user_context):
+        raise exceptions.PermissionDenied(INFORMATION_SCHEMA_REFUSAL)
     if denied_properties and user_query != _compiled_query(
         sql, _print_context(team.pk, user, database, modifiers, set())
     ):
         raise exceptions.PermissionDenied(PROPERTY_DENIED)
     return user_query
-
-
-def _is_organization_admin(user: User, team: Team) -> bool:
-    return authorization.check(
-        resource=Resource.organization(team.organization_id), action=Action.EDIT, subject=Subject(user_id=user.pk)
-    )
 
 
 def _stored_query_text(saved_query: DataWarehouseSavedQuery) -> str:

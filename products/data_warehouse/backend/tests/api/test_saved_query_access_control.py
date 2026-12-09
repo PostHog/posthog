@@ -1533,19 +1533,17 @@ class TestMaterializationRequiresUnderlyingAccess(WarehouseAccessControlTestMixi
         else:
             assert_user_can_read_saved_query(self.view, self.editor_user)
 
-    @parameterized.expand([("member", False), ("organization_admin", True)])
-    def test_read_check_allows_information_schema_only_to_admins(self, _name, is_admin):
-        if is_admin:
-            membership = OrganizationMembership.objects.get(user=self.editor_user, organization=self.organization)
-            membership.level = OrganizationMembership.Level.ADMIN
-            membership.save()
+    @parameterized.expand(
+        [("member", OrganizationMembership.Level.MEMBER), ("organization_admin", OrganizationMembership.Level.ADMIN)]
+    )
+    def test_read_check_refuses_information_schema_to_every_level(self, _name, level):
+        membership = OrganizationMembership.objects.get(user=self.editor_user, organization=self.organization)
+        membership.level = level
+        membership.save()
         self.view.query = {"kind": "HogQLQuery", "query": "select table_name from system.information_schema.tables"}
 
-        if is_admin:
+        with self.assertRaises(PermissionDenied):
             assert_user_can_read_saved_query(self.view, self.editor_user)
-        else:
-            with self.assertRaises(PermissionDenied):
-                assert_user_can_read_saved_query(self.view, self.editor_user)
 
     def _view_node(self, dag: DAG, name: str, sql: str, *, reads: Node | None = None) -> Node:
         saved_query = DataWarehouseSavedQuery.objects.create(

@@ -463,8 +463,8 @@ class _ExternalDataTable(DANGEROUS_NoTeamIdCheckTable):
 _EXTERNAL_TABLE_PREFIX = "__ph_information_schema_"
 
 
-def reads_catalog_rows(context: "HogQLContext") -> bool:
-    """Whether the printed query carries information_schema rows built from the compiling user's catalog."""
+def reads_information_schema(context: "HogQLContext") -> bool:
+    """Whether a query resolved in `context` read `system.information_schema` rows built from its catalog."""
     return any(name.startswith(_EXTERNAL_TABLE_PREFIX) for name in context.external_tables)
 
 
