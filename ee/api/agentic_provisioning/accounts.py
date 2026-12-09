@@ -18,7 +18,7 @@ from posthog.api.signup import SIGNUP_BLOCKED_DETAIL, signup_refused
 from posthog.event_usage import report_user_signed_up
 from posthog.exceptions_capture import capture_exception
 from posthog.helpers.email_utils import EmailLookupHandler
-from posthog.models.oauth import OAuthApplication
+from posthog.models.oauth import OAuthApplication, create_provisioning_grant
 from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.organization_provisioning import OrganizationProvisioning, get_billing_lock_partner
 from posthog.models.team.team import Team
@@ -79,6 +79,7 @@ def get_callback_url(app: OAuthApplication | None) -> str | None:
     return redirect_uris.split()[0]
 
 
+@transaction.atomic
 def mint_auth_code(
     *,
     user_id: int,
@@ -95,6 +96,13 @@ def mint_auth_code(
     provisioning_cache.set(
         f"{AUTH_CODE_CACHE_PREFIX}{code}",
         {
+            "grant_id": create_provisioning_grant(
+                user_id=user_id,
+                application_id=partner_id,
+                team_id=team_id,
+                scopes=scopes,
+                ttl_seconds=AUTH_CODE_TTL_SECONDS,
+            ),
             "issued_at": timezone.now().isoformat(),
             "user_id": user_id,
             "org_id": org_id,

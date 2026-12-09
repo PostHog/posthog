@@ -7,7 +7,7 @@ from parameterized import parameterized
 from posthog.accessible_teams import AccessibleTeams
 from posthog.constants import AvailableFeature
 from posthog.models.activity_logging.activity_log import ActivityLog
-from posthog.models.oauth import OAuthAccessToken, OAuthApplication
+from posthog.models.oauth import OAuthAccessToken, OAuthApplication, OAuthGrant
 from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.organization_ip_restrictions import OrganizationIPRestrictions
 from posthog.models.personal_api_key import PersonalAPIKey
@@ -986,6 +986,14 @@ class TestProvisioningResourceRemove(ProvisioningTestBase):
             if sibling_is_other_member
             else access_token.user
         )
+        pending_grant = OAuthGrant.objects.create(
+            application=access_token.application,
+            user=sibling_user,
+            code="provisioning:pending",
+            code_challenge_method="S256",
+            expires=access_token.expires,
+            scoped_teams=[self.team.pk],
+        )
         sibling_at = OAuthAccessToken.objects.create(
             application=access_token.application,
             user=sibling_user,
@@ -1045,6 +1053,7 @@ class TestProvisioningResourceRemove(ProvisioningTestBase):
         assert res.status_code == 200, res.json()
         assert res.json()["status"] == "removed"
 
+        assert not OAuthGrant.objects.filter(pk=pending_grant.pk).exists()
         sibling_at.refresh_from_db()
         sibling_rt.refresh_from_db()
         assert self.team.id not in (sibling_at.scoped_teams or [])

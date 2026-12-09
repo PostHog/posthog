@@ -2,7 +2,7 @@ from parameterized import parameterized
 
 from posthog.accessible_teams import AccessibleTeams
 from posthog.models.activity_logging.activity_log import ActivityLog
-from posthog.models.oauth import OAuthAccessToken, OAuthRefreshToken
+from posthog.models.oauth import OAuthAccessToken, OAuthGrant, OAuthRefreshToken
 from posthog.models.organization import Organization
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.team.team_provisioning_config import TeamProvisioningConfig
@@ -118,6 +118,14 @@ class TestRemoveAndRotate(StripeProvisioningTestBase):
         teammate = User.objects.create_and_join(
             organization=self.organization, email="teammate@example.com", password="testpass", first_name="Mate"
         )
+        pending_grant = OAuthGrant.objects.create(
+            application=access_token.application,
+            user=teammate,
+            code="provisioning:pending",
+            code_challenge_method="S256",
+            expires=access_token.expires,
+            scoped_teams=[self.team.pk],
+        )
         teammate_at = OAuthAccessToken.objects.create(
             application=access_token.application,
             user=teammate,
@@ -159,6 +167,7 @@ class TestRemoveAndRotate(StripeProvisioningTestBase):
         # token itself is gone, so further calls are unauthorized.
         detail = self._get_signed_with_bearer(f"{RESOURCES_URL}/{self.team.id}", token=token)
         assert detail.status_code == 401
+        assert not OAuthGrant.objects.filter(pk=pending_grant.pk).exists()
         teammate_at.refresh_from_db()
         teammate_rt.refresh_from_db()
         assert teammate_at.scoped_teams == [99999]

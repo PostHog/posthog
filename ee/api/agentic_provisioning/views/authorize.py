@@ -58,6 +58,7 @@ def _sanitize_state(state: str) -> str:
     return re.sub(r"[^A-Za-z0-9_\-]", "", state)
 
 
+@transaction.atomic
 def _claim_pending_auth_code(
     pending: dict[str, Any], pending_key: str, *, user_id: int, org_id: str, team_id: int
 ) -> str | None:
@@ -68,6 +69,7 @@ def _claim_pending_auth_code(
     if provisioning_cache.delete(pending_key):
         return code
     provisioning_cache.delete(f"{AUTH_CODE_CACHE_PREFIX}{code}")
+    transaction.set_rollback(True)
     return None
 
 

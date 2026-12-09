@@ -29,7 +29,13 @@ from posthog.event_usage import report_user_signed_up
 from posthog.exceptions_capture import capture_exception
 from posthog.helpers.email_utils import EmailLookupHandler, EmailNormalizer
 from posthog.models.activity_logging.personal_api_key_utils import OrganizationAdminKeyActionContext
-from posthog.models.oauth import OAuthAccessToken, OAuthApplication, OAuthRefreshToken, lock_oauth_connection
+from posthog.models.oauth import (
+    OAuthAccessToken,
+    OAuthApplication,
+    OAuthRefreshToken,
+    create_provisioning_grant,
+    lock_oauth_connection,
+)
 from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.organization_provisioning import OrganizationProvisioning
 from posthog.models.personal_api_key import PersonalAPIKey
@@ -111,6 +117,14 @@ def get_stripe_oauth_app() -> OAuthApplication:
     return app
 
 
+def _stripe_app_for_account_request(request_id: str) -> OAuthApplication:
+    try:
+        return get_stripe_oauth_app()
+    except StripeOAuthAppMissingError:
+        capture_provisioning_event("account_request", "error", error_code="oauth_app_missing")
+        raise SpecError("server_error", "OAuth application is not configured", request_id=request_id, status=500)
+
+
 def is_stripe_oauth_app(app: OAuthApplication) -> bool:
     """True when ``app`` is the configured Stripe Projects OAuth app.
 
@@ -178,8 +192,10 @@ def lock_partner_connections_for_team(application_id: Any, team_id: int) -> None
 # ---------------------------------------------------------------------------
 
 
+@transaction.atomic
 def mint_auth_code(
     *,
+    application: OAuthApplication,
     user_id: int,
     org_id: str,
     team_id: int,
@@ -199,6 +215,13 @@ def mint_auth_code(
     provisioning_cache.set(
         f"{AUTH_CODE_CACHE_PREFIX}{code}",
         {
+            "grant_id": create_provisioning_grant(
+                user_id=user_id,
+                application_id=application.pk,
+                team_id=team_id,
+                scopes=scopes or list(STRIPE_CONTRACTED_SCOPES),
+                ttl_seconds=AUTH_CODE_TTL_SECONDS,
+            ),
             "issued_at": timezone.now().isoformat(),
             "user_id": user_id,
             "org_id": org_id,
@@ -312,6 +335,7 @@ def handle_existing_user(
         )
         raise SpecError("forbidden", ACCOUNT_NOT_LINKABLE_MESSAGE, request_id=request_id, status=403)
 
+    stripe_app = _stripe_app_for_account_request(request_id)
     try:
         team = resolve_team_for_existing_user(user, requested_team_id)
     except ProjectCreationRefusedError as refused:
@@ -322,6 +346,7 @@ def handle_existing_user(
         raise SpecError("team_resolution_failed", "Could not resolve a project for this user", request_id=request_id)
 
     code = mint_auth_code(
+        application=stripe_app,
         user_id=user.id,
         org_id=str(team.organization_id),
         team_id=team.id,
@@ -362,11 +387,7 @@ def handle_new_user(
     # (500) where the spec calls for a 400 invalid_request.
     org_name = configuration.get("organization_name") or f"{PARTNER_LABEL} ({email})"
 
-    try:
-        stripe_app = get_stripe_oauth_app()
-    except StripeOAuthAppMissingError:
-        capture_provisioning_event("account_request", "error", error_code="oauth_app_missing")
-        raise SpecError("server_error", "OAuth application is not configured", request_id=request_id, status=500)
+    stripe_app = _stripe_app_for_account_request(request_id)
 
     # The signup access rules do not apply here. Stripe's provisioning spec defines no refusal for a new
     # account, and Stripe keeps a valid card on file for every account it provisions.
@@ -426,6 +447,7 @@ def handle_new_user(
         capture_exception(additional_properties={"user_id": user.id, "step": "provisioning_welcome_email"})
 
     code = mint_auth_code(
+        application=stripe_app,
         user_id=user.id,
         org_id=str(organization.id),
         team_id=team.id,

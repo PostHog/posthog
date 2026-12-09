@@ -2,9 +2,10 @@ import re
 import copy
 import enum
 import uuid
+import secrets
 from collections.abc import Iterable
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlparse
 
 from django.conf import settings
@@ -807,6 +808,10 @@ class OAuthRefreshToken(AbstractRefreshToken):
 
 
 class OAuthGrant(AbstractGrant):
+    @classmethod
+    def provisioning(cls) -> models.QuerySet["OAuthGrant"]:
+        return cls.objects.filter(code__startswith="provisioning:")
+
     class Meta(AbstractGrant.Meta):
         verbose_name = "OAuth Grant"
         verbose_name_plural = "OAuth Grants"
@@ -880,28 +885,6 @@ class OAuthDeviceGrant(AbstractDeviceGrant):
     required_scope: models.TextField = models.TextField(null=True, blank=True)
     scoped_teams: ArrayField = ArrayField(models.IntegerField(), null=True, blank=True)
     created: models.DateTimeField = models.DateTimeField(auto_now_add=True)
-
-
-class OAuthConnectionRevocation(models.Model):
-    """When a user last disconnected an application.
-
-    A provisioning authorization code lives in Redis, where the disconnect cannot delete it, so the
-    code exchange compares the code's issue time with this stamp instead.
-    """
-
-    # Neither foreign key has a database constraint, so the migration locks no hot table and a disconnect takes
-    # no key-share lock on the app row that code exchanges hold FOR UPDATE. The ORM still cascades parent deletes.
-    # The unique constraint's index leads with user_id, so user_id needs no index of its own.
-    user = models.ForeignKey(
-        "posthog.User", on_delete=models.CASCADE, related_name="+", db_constraint=False, db_index=False
-    )
-    application = models.ForeignKey(OAuthApplication, on_delete=models.CASCADE, related_name="+", db_constraint=False)
-    revoked_at: models.DateTimeField = models.DateTimeField()
-
-    class Meta:
-        constraints = [
-            models.UniqueConstraint(fields=["user", "application"], name="unique_oauth_connection_revocation")
-        ]
 
 
 def mint_oauth_access_token(
@@ -1053,11 +1036,6 @@ def lock_oauth_connection(*, user_id: int, application_id: uuid.UUID) -> None:
 
 
 class AuthCodeRevocation(enum.Enum):
-    """A revoke that voids an authorization code kept outside OAuthGrant, where the revoke's sweep cannot delete it.
-
-    The value is the outcome that token-exchange analytics records.
-    """
-
     APPLICATION_SESSIONS = "sessions_revoked"
     CONNECTION = "connection_revoked"
 
@@ -1068,32 +1046,56 @@ class AuthCodeRevocation(enum.Enum):
         return "The connection was revoked; re-authorize."
 
 
-def _revoked_after(revoked_at: datetime | None, issued_at: datetime | None) -> bool:
-    return revoked_at is not None and (issued_at is None or issued_at <= revoked_at)
+def create_provisioning_grant(
+    *, user_id: int, application_id: uuid.UUID | str, team_id: int, scopes: list[str], ttl_seconds: int
+) -> str:
+    with transaction.atomic():
+        lock_oauth_connection(user_id=user_id, application_id=uuid.UUID(str(application_id)))
+        grant = OAuthGrant.objects.create(
+            user_id=user_id,
+            application_id=application_id,
+            scoped_teams=[team_id],
+            scope=" ".join(scopes),
+            expires=timezone.now() + timedelta(seconds=ttl_seconds),
+            # The partner receives a separate Redis code. No client has a verifier for this internal grant.
+            code=f"provisioning:{secrets.token_urlsafe(32)}",
+            code_challenge=secrets.token_urlsafe(32),
+            code_challenge_method=AbstractGrant.CODE_CHALLENGE_S256,
+        )
+    return str(grant.pk)
 
 
-def auth_code_revocation(
-    *, application: OAuthApplication, user_id: int, issued_at: str | None
+def consume_provisioning_grant(
+    *, application: OAuthApplication, user_id: int, team_id: int, code_data: dict[str, Any]
 ) -> AuthCodeRevocation | None:
-    """The revoke, if any, that came after a code issued at `issued_at`, an ISO timestamp.
-
-    A code without `issued_at` counts as issued before every revoke. Call this under
-    `lock_oauth_connection` and the application row lock, and pass the application row read under
-    that lock. Each revoke then either commits before these reads, or waits for the caller's mint
-    and deletes the tokens it created.
-    """
-    issued = datetime.fromisoformat(issued_at) if issued_at else None
-    if _revoked_after(application.sessions_revoked_at, issued):
-        return AuthCodeRevocation.APPLICATION_SESSIONS
-    connection_revoked_at = (
-        OAuthConnectionRevocation.objects.using(router.db_for_write(OAuthConnectionRevocation))
-        .filter(user_id=user_id, application_id=application.pk)
-        .values_list("revoked_at", flat=True)
-        .first()
-    )
-    if _revoked_after(connection_revoked_at, issued):
+    issued_at = code_data.get("issued_at")
+    try:
+        issued = datetime.fromisoformat(issued_at) if issued_at else None
+    except (ValueError, TypeError):
         return AuthCodeRevocation.CONNECTION
-    return None
+    if issued is not None and timezone.is_naive(issued):
+        return AuthCodeRevocation.CONNECTION
+    if application.sessions_revoked_at is not None and (issued is None or issued <= application.sessions_revoked_at):
+        return AuthCodeRevocation.APPLICATION_SESSIONS
+    now = timezone.now()
+    if "grant_id" not in code_data:
+        if (
+            now.timestamp() < settings.PROVISIONING_REDIS_CODE_CUTOVER_AT
+            and issued is not None
+            and timedelta(0) <= now - issued < timedelta(minutes=5)
+        ):
+            return None
+        return AuthCodeRevocation.CONNECTION
+    try:
+        grant_id = uuid.UUID(str(code_data["grant_id"]))
+    except ValueError:
+        return AuthCodeRevocation.CONNECTION
+    deleted, _ = (
+        OAuthGrant.provisioning()
+        .filter(pk=grant_id, user_id=user_id, application=application, scoped_teams=[team_id], expires__gt=now)
+        .delete()
+    )
+    return None if deleted else AuthCodeRevocation.CONNECTION
 
 
 def login_with_live_oauth_connection(
@@ -1118,12 +1120,14 @@ def login_with_live_oauth_connection(
 
 
 def revoke_oauth_session(
-    access_token: OAuthAccessToken | None = None, refresh_token: OAuthRefreshToken | None = None
+    access_token: OAuthAccessToken | None = None,
+    refresh_token: OAuthRefreshToken | None = None,
+    *,
+    grant: OAuthGrant | None = None,
 ) -> None:
     """Revoke all OAuth artifacts for the token's (user, application) pair - every access
     token, every refresh token, every grant, and every personal API key the application
-    provisioned for the user, not just the given one. It also stamps the pair's
-    `OAuthConnectionRevocation`, which voids the provisioning authorization codes issued before it.
+    provisioned for the user, not just the given one.
 
     Use this where the user or client explicitly asked to disconnect the whole app
     (connected_apps.py, RFC 7009 revoke_token) - there, sweeping every session for that
@@ -1135,15 +1139,10 @@ def revoke_oauth_session(
 
     now = timezone.now()
 
-    # Get user and application from whichever token we have
-    if access_token:
-        user = access_token.user
-        application = access_token.application
-    elif refresh_token:
-        user = refresh_token.user
-        application = refresh_token.application
-    else:
+    credential = access_token or refresh_token or grant
+    if credential is None:
         return
+    user, application = credential.user, credential.application
 
     if not user or not application:
         # The user is technically nullable, so it's possible to hit this.
@@ -1160,9 +1159,6 @@ def revoke_oauth_session(
         # mid-way failure can't leave a refresh token live after its access token is gone.
         with transaction.atomic():
             lock_oauth_connection(user_id=user.pk, application_id=application.pk)
-            OAuthConnectionRevocation.objects.update_or_create(
-                user=user, application=application, defaults={"revoked_at": timezone.now()}
-            )
 
             # Delete all grants for this user+application, including approved device grants the
             # client hasn't redeemed yet

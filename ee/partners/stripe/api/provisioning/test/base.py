@@ -12,9 +12,10 @@ from django.utils import timezone
 
 from rest_framework.test import APIClient
 
-from posthog.models.oauth import OAuthApplication
+from posthog.models.oauth import OAuthApplication, create_provisioning_grant
 
 from ee.partners.stripe.api.provisioning import AUTH_CODE_CACHE_PREFIX
+from ee.partners.stripe.api.provisioning.constants import AUTH_CODE_TTL_SECONDS, STRIPE_CONTRACTED_SCOPES
 
 HMAC_SECRET = "test_hmac_secret"
 TEST_STRIPE_OAUTH_CLIENT_ID = "test_stripe_oauth_client_id"
@@ -137,7 +138,14 @@ class StripeProvisioningTestBase(APIBaseTest):
             "region": "US",
             **overrides,
         }
-        cache.set(f"{AUTH_CODE_CACHE_PREFIX}{code}", value, timeout=300)
+        value["grant_id"] = create_provisioning_grant(
+            user_id=value["user_id"],
+            application_id=value.get("partner_id") or self.stripe_app.pk,
+            team_id=value["team_id"],
+            scopes=value["scopes"] or list(STRIPE_CONTRACTED_SCOPES),
+            ttl_seconds=AUTH_CODE_TTL_SECONDS,
+        )
+        cache.set(f"{AUTH_CODE_CACHE_PREFIX}{code}", value, timeout=AUTH_CODE_TTL_SECONDS)
         return value
 
     def _request_bearer_token(self):

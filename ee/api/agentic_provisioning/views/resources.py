@@ -15,7 +15,7 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 
 from posthog.exceptions_capture import capture_exception
-from posthog.models.oauth import OAuthAccessToken
+from posthog.models.oauth import OAuthAccessToken, OAuthGrant
 from posthog.models.team.team import Team
 from posthog.models.team.team_provisioning_config import TeamProvisioningConfig
 from posthog.models.user import User
@@ -251,6 +251,7 @@ class ResourceRemoveView(BearerResourceAPIView):
 
             # After the scope change, so a mint that locked a token before it has committed its key.
             if access_token.application is not None:
+                OAuthGrant.provisioning().filter(application=access_token.application, scoped_teams=[team_id]).delete()
                 delete_provisioned_pats(access_token.application, team_id=team_id)
 
         capture_provisioning_event("resource_removed", "success", team_id=team_id)

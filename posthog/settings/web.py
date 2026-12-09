@@ -1349,6 +1349,7 @@ OIDC_RSA_PRIVATE_KEYS_INACTIVE = [
     key for key in (OIDC_RSA_PRIVATE_KEY_INACTIVE_1, OIDC_RSA_PRIVATE_KEY_INACTIVE_2) if key
 ]
 
+PROVISIONING_REDIS_CODE_CUTOVER_AT: int = get_from_env("PROVISIONING_REDIS_CODE_CUTOVER_AT", 0, type_cast=int)
 OAUTH_EXPIRED_TOKEN_RETENTION_PERIOD = 60 * 60 * 24 * 30  # 30 days
 # The origin of the PostHog instance that issues CIMD verification tokens, for example https://us.posthog.com.
 # Leave it empty on the instance that issues them. One metadata document serves every region and carries one token,

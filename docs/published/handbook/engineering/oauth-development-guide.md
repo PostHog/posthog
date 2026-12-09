@@ -298,6 +298,14 @@ The native `/oauth/userinfo/` endpoint verifies the access token and `openid` sc
 
 If you would like to force the user to pick a single team or an organization you can use the `required_access_level=project` or `required_access_level=organization` query parameter in the authorization url.
 
+### Provisioning authorization codes
+
+Stripe Projects and agentic provisioning keep the partner's one-use code in regional Redis for five minutes. Each new code references an expiring `OAuthGrant` for its user, application and project. The exchange consumes the grant under the same locks used for revocation. Disconnecting an application also removes pending grants. Removing a project removes that project's pending grants for the application.
+
+The default value of `PROVISIONING_REDIS_CODE_CUTOVER_AT` is zero. With that setting, a code issued by an older worker without a grant requires a fresh authorization. Existing access and refresh tokens keep their normal lifetimes.
+
+For a rollout that preserves in-flight sign-ins, set the same fixed Unix timestamp on all workers in a region before deployment. Allow at least five minutes between draining the last old issuer and that timestamp. During this preparation phase, old codes retain their previous behavior until their original Redis expiry, including their previous disconnect behavior. New workers always require the grant for a code carrying a grant reference. At the deadline they reject all Redis-only codes. Verify all issuers and readers have upgraded in both regions before treating the change as active. The setting can then be removed.
+
 ## Testing Your OAuth Application
 
 ### Using the Admin Interface

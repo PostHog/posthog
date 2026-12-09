@@ -35,7 +35,7 @@ from posthog.models.oauth import (
     OAuthApplication,
     OAuthRefreshToken,
     ProvisioningSigning,
-    auth_code_revocation,
+    consume_provisioning_grant,
     lock_oauth_connection,
 )
 from posthog.models.user import User
@@ -237,12 +237,14 @@ class OAuthTokenView(ProvisioningAPIView):
             capture_provisioning_event("token_exchange", "user_not_found", grant_type="authorization_code")
             raise ProvisioningError("invalid_grant", "User not found")
 
-        # Both locks come before the check and the mint; auth_code_revocation says why.
         with transaction.atomic():
             lock_oauth_connection(user_id=user.id, application_id=oauth_app.pk)
             locked_app = lock_application(oauth_app.pk)
-            revocation = auth_code_revocation(
-                application=locked_app or oauth_app, user_id=user.id, issued_at=code_data.get("issued_at")
+            revocation = consume_provisioning_grant(
+                application=locked_app or oauth_app,
+                user_id=user.id,
+                team_id=team_id,
+                code_data=code_data,
             )
             if revocation is not None:
                 capture_provisioning_event("token_exchange", revocation.value, grant_type="authorization_code")

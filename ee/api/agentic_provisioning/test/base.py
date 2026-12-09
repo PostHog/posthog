@@ -16,7 +16,6 @@ from unittest.mock import MagicMock, patch
 from django.conf import settings
 from django.core.cache import caches
 from django.test import override_settings
-from django.utils import timezone
 
 import jwt
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -39,7 +38,8 @@ from posthog.test.lagging_redis_reader import lagging_reader_caches, unique_key_
 
 from products.access_control.backend.models.access_control import AccessControl
 
-from ee.api.agentic_provisioning.constants import AUTH_CODE_CACHE_PREFIX, provisioning_cache
+from ee.api.agentic_provisioning.accounts import mint_auth_code
+from ee.api.agentic_provisioning.constants import provisioning_cache
 
 if TYPE_CHECKING:
     from unittest import TestCase
@@ -308,24 +308,17 @@ class ProvisioningTestBase(APIBaseTest):
     def _mint_auth_code(
         self, scopes: list[str] | None = None, partner: "OAuthApplication | None" = None, team_id: int | None = None
     ) -> tuple[str, str]:
-        """Seed an auth code in the cache for the test partner. Returns (code, code_verifier)."""
         partner = partner or self.partner
         verifier, challenge = self._pkce_pair()
-        code = secrets.token_urlsafe(16)
-        provisioning_cache.set(
-            f"{AUTH_CODE_CACHE_PREFIX}{code}",
-            {
-                "issued_at": timezone.now().isoformat(),
-                "user_id": self.user.id,
-                "org_id": str(self.organization.id),
-                "team_id": team_id if team_id is not None else self.team.id,
-                "partner_id": str(partner.id),
-                "scopes": scopes if scopes is not None else ["query:read"],
-                "region": "US",
-                "code_challenge": challenge,
-                "code_challenge_method": "S256",
-            },
-            timeout=300,
+        code = mint_auth_code(
+            user_id=self.user.id,
+            org_id=str(self.organization.id),
+            team_id=team_id if team_id is not None else self.team.id,
+            partner_id=str(partner.id),
+            scopes=scopes if scopes is not None else ["query:read"],
+            region="US",
+            code_challenge=challenge,
+            code_challenge_method="S256",
         )
         return code, verifier
 

@@ -263,6 +263,31 @@ class TestConnectedAppsViewSet(APIBaseTest):
 
         assert OAuthGrant.objects.filter(user=self.user, application=app).count() == 0
 
+    def test_pending_provisioning_connection(self):
+        app = self._create_app()
+        other_app = self._create_app("Other")
+        for application, code, lifetime in [
+            (app, "provisioning:pending", 300),
+            (other_app, "provisioning:expired", -1),
+            (other_app, "ordinary-code", 300),
+        ]:
+            OAuthGrant.objects.create(
+                user=self.user,
+                application=application,
+                code=code,
+                expires=timezone.now() + timedelta(seconds=lifetime),
+                scope="project:read",
+                code_challenge_method="S256",
+            )
+
+        response = self.client.get("/api/oauth/connected-apps/")
+        assert [(row["id"], row["scopes"]) for row in response.json()] == [(str(app.pk), ["project:read"])]
+
+        response = self.client.post(f"/api/oauth/connected-apps/{app.pk}/revoke/")
+        assert response.status_code == status.HTTP_204_NO_CONTENT
+        assert not OAuthGrant.objects.filter(application=app).exists()
+        assert OAuthGrant.objects.filter(application=other_app).count() == 2
+
     def test_revoke_succeeds_when_only_a_refresh_token_is_live(self):
         app = self._create_app()
         access_token = self._create_token(app, expires_hours=-1)

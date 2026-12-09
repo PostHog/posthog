@@ -38,8 +38,9 @@ from posthog.exceptions_capture import capture_exception
 from posthog.helpers.email_utils import EmailLookupHandler
 from posthog.models.oauth import (
     OAuthAccessToken,
+    OAuthGrant,
     OAuthRefreshToken,
-    auth_code_revocation,
+    consume_provisioning_grant,
     lock_oauth_connection,
     oauth_connection_family,
 )
@@ -377,12 +378,14 @@ class OAuthTokenView(StripeProvisioningAPIView):
             capture_provisioning_event("token_exchange", "non_stripe_app", grant_type="authorization_code")
             raise SpecError("invalid_grant", "Authorization code was not issued for the Stripe Projects app")
 
-        # Both locks come before the check and the mint; auth_code_revocation says why.
         with transaction.atomic():
             lock_oauth_connection(user_id=user.id, application_id=oauth_app.pk)
             locked_app = lock_application(oauth_app.pk) if oauth_app else None
-            revocation = auth_code_revocation(
-                application=locked_app or oauth_app, user_id=user.id, issued_at=code_data.get("issued_at")
+            revocation = consume_provisioning_grant(
+                application=locked_app or oauth_app,
+                user_id=user.id,
+                team_id=team_id,
+                code_data=code_data,
             )
             if revocation is not None:
                 capture_provisioning_event("token_exchange", revocation.value, grant_type="authorization_code")
@@ -987,6 +990,7 @@ class ResourceRemoveView(StripeResourceAPIView):
 
             # After the scope change, so a mint that locked a token before it has committed its key.
             if access_token.application is not None:
+                OAuthGrant.provisioning().filter(application=access_token.application, scoped_teams=[team_id]).delete()
                 delete_provisioned_pats(access_token.application, team_id=team_id)
 
         capture_provisioning_event("resource_removed", "success", team_id=team_id)

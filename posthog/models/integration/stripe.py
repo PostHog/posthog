@@ -19,7 +19,13 @@ from posthog.credentials_service.settings_fallback import get_or_settings
 from posthog.dataclasses import frozen
 from posthog.exceptions_capture import capture_exception
 from posthog.integrations.contracts import IntegrationRecord
-from posthog.models.oauth import OAuthAccessToken, OAuthApplication, OAuthRefreshToken, lock_oauth_connection
+from posthog.models.oauth import (
+    OAuthAccessToken,
+    OAuthApplication,
+    OAuthGrant,
+    OAuthRefreshToken,
+    lock_oauth_connection,
+)
 from posthog.models.user import User
 from posthog.models.utils import generate_random_oauth_access_token, generate_random_oauth_refresh_token
 from posthog.utils import get_instance_region
@@ -115,6 +121,7 @@ def revoke_team_oauth_tokens(applications: list[OAuthApplication], team_id: int)
             token.scoped_teams = [scoped for scoped in token.scoped_teams if scoped != team_id]
             token.save(update_fields=["scoped_teams"])
 
+        OAuthGrant.provisioning().filter(application__in=applications, scoped_teams=[team_id]).delete()
         OAuthRefreshToken.objects.filter(application__in=applications, scoped_teams=[team_id]).delete()
         OAuthAccessToken.objects.filter(application__in=applications, scoped_teams=[team_id]).delete()
 

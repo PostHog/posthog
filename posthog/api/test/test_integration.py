@@ -89,7 +89,7 @@ from posthog.models.integration.github_audit import GitHubAudit, GitHubAuditPayl
 from posthog.models.integration.gitlab import GitLabProject
 from posthog.models.integration.model import integration_model
 from posthog.models.integration.twitter_ads import TwitterAdsIntegration
-from posthog.models.oauth import OAuthAccessToken, OAuthApplication, OAuthRefreshToken
+from posthog.models.oauth import OAuthAccessToken, OAuthApplication, OAuthGrant, OAuthRefreshToken
 from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.organization_ip_restrictions import OrganizationIPRestrictions
 from posthog.models.personal_api_key import PersonalAPIKey
@@ -6498,6 +6498,15 @@ class TestStripeIntegrationOAuthTokens:
             scoped_teams=[self.team.pk],
         )
         other_team = Team.objects.create(organization=self.organization, name="Other Team")
+        for team in (self.team, other_team):
+            OAuthGrant.objects.create(
+                application=self.oauth_app,
+                user=self.user,
+                code=f"provisioning:{team.pk}",
+                code_challenge_method="S256",
+                expires=timezone.now() + timedelta(minutes=5),
+                scoped_teams=[team.pk],
+            )
         partner_key, own_key, other_team_partner_key = (
             mint_personal_api_key(
                 self.user,
@@ -6520,6 +6529,9 @@ class TestStripeIntegrationOAuthTokens:
         assert not OAuthAccessToken.objects.filter(pk=access_token.pk).exists()
         assert not OAuthRefreshToken.objects.filter(pk=refresh_token.pk).exists()
         assert not OAuthRefreshToken.objects.filter(pk=unlinked_refresh_token.pk).exists()
+        assert list(OAuthGrant.objects.filter(application=self.oauth_app).values_list("scoped_teams", flat=True)) == [
+            [other_team.pk]
+        ]
         assert set(PersonalAPIKey.objects.values_list("id", flat=True)) == {own_key.id, other_team_partner_key.id}
         assert not PersonalAPIKey.objects.filter(pk=partner_key.pk).exists()
 

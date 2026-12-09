@@ -2,6 +2,10 @@ import uuid
 from datetime import datetime
 from typing import cast
 
+from django.db import router
+from django.db.models import QuerySet
+from django.utils import timezone
+
 from drf_spectacular.utils import extend_schema
 from rest_framework import serializers, status, viewsets
 from rest_framework.permissions import IsAuthenticated
@@ -12,6 +16,7 @@ from posthog.api.oauth.cimd import is_cimd_client_id
 from posthog.auth import SessionAuthentication
 from posthog.models.oauth import (
     OAuthApplication,
+    OAuthGrant,
     live_oauth_access_tokens,
     live_oauth_refresh_tokens,
     revoke_oauth_session,
@@ -19,6 +24,10 @@ from posthog.models.oauth import (
 from posthog.models.organization_provisioning import OrganizationProvisioning
 from posthog.models.user import User
 from posthog.permissions import TimeSensitiveActionPermission
+
+
+def _pending_provisioning_grants(user: User) -> QuerySet[OAuthGrant]:
+    return OAuthGrant.provisioning().filter(user=user, expires__gt=timezone.now())
 
 
 class ConnectedAppSerializer(serializers.Serializer):
@@ -58,8 +67,8 @@ class ConnectedAppsViewSet(viewsets.ViewSet):
         responses={200: ConnectedAppSerializer(many=True)},
         summary="List connected OAuth applications",
         description=(
-            "Returns all OAuth applications that can currently act as the requesting user, "
-            "whether they hold an unexpired access token or an unrevoked refresh token."
+            "Lists apps with a pending provisioning code, an unexpired access token, "
+            "or an unrevoked refresh token for the requesting user."
         ),
     )
     def list(self, request: Request) -> Response:
@@ -72,6 +81,9 @@ class ConnectedAppsViewSet(viewsets.ViewSet):
                 entry["authorized_at"] = created
             if scope:
                 entry["scopes"].update(scope.split())
+
+        for grant in _pending_provisioning_grants(user).values("application_id", "scope", "created"):
+            record(grant["application_id"], grant["created"], grant["scope"])
 
         for access_token in live_oauth_access_tokens(user).values("application_id", "scope", "created"):
             record(access_token["application_id"], access_token["created"], access_token["scope"])
@@ -123,7 +135,14 @@ class ConnectedAppsViewSet(viewsets.ViewSet):
     def revoke(self, request: Request, pk: str | None = None) -> Response:
         user = cast(User, request.user)
 
-        access_token = live_oauth_access_tokens(user).filter(application_id=pk).first()
+        # Check grants before tokens on the writer so a concurrent exchange is visible in one of the two reads.
+        writer = router.db_for_write(OAuthGrant)
+        grant = _pending_provisioning_grants(user).using(writer).filter(application_id=pk).first()
+        if grant:
+            revoke_oauth_session(grant=grant)
+            return Response(status=status.HTTP_204_NO_CONTENT)
+
+        access_token = live_oauth_access_tokens(user).using(writer).filter(application_id=pk).first()
         if access_token:
             revoke_oauth_session(access_token=access_token)
             return Response(status=status.HTTP_204_NO_CONTENT)
@@ -132,7 +151,7 @@ class ConnectedAppsViewSet(viewsets.ViewSet):
         # can see in the list is un-revocable whenever its access token has lapsed, which is most
         # of the time for a connection that refreshes on demand. Either entry point sweeps the
         # whole (user, application) pair, so the outcome is identical.
-        refresh_token = live_oauth_refresh_tokens(user).filter(application_id=pk).first()
+        refresh_token = live_oauth_refresh_tokens(user).using(writer).filter(application_id=pk).first()
         if refresh_token:
             revoke_oauth_session(refresh_token=refresh_token)
             return Response(status=status.HTTP_204_NO_CONTENT)
