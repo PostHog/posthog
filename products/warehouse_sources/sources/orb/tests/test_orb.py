@@ -173,6 +173,7 @@ class TestOrbSource:
             ("BalanceTransactions", "customers", "balance_transactions", "customer_id", None),
             ("CreditBlocks", "customers", "credits", "customer_id", "true"),
             ("SubscriptionSchedules", "subscriptions", "schedule", "subscription_id", None),
+            ("CreditTopUps", "customers", "credits/top_ups", "customer_id", None),
         ]
     )
     def test_fanout_walks_every_parent_and_tags_rows(
@@ -210,6 +211,63 @@ class TestOrbSource:
             {"id": "entry-1", parent_key: "p_1"},
             {"id": "entry-2", parent_key: "p_1"},
             {"id": "entry-3", parent_key: "p_2"},
+        ]
+
+    @parameterized.expand(
+        [
+            # Orb takes the subscription of a license as a required query param, not a path segment.
+            ("Licenses", "/v1/subscriptions", "/v1/licenses", "/v1/licenses", "subscription_id", None),
+            # Archived coupons keep their redemptions, so the coupon listing must include them.
+            (
+                "CouponSubscriptions",
+                "/v1/coupons",
+                "/v1/coupons/p_1/subscriptions",
+                "/v1/coupons/p_3/subscriptions",
+                "coupon_id",
+                "true",
+            ),
+        ]
+    )
+    def test_fanout_binds_parent_and_follows_both_cursors(
+        self,
+        endpoint: str,
+        parent_path: str,
+        first_child_path: str,
+        last_child_path: str,
+        parent_key: str,
+        show_archived: str | None,
+    ) -> None:
+        result = self._driver().run(
+            endpoint,
+            [
+                self._page([{"id": "p_1"}, {"id": "p_2"}], next_cursor="parent-next"),
+                self._page([{"id": "row-1"}], next_cursor="child-next"),
+                self._page([{"id": "row-2"}]),
+                ScriptedResponse(status=404, json={"title": "Not found"}),
+                self._page([{"id": "p_3"}]),
+                self._page([{"id": "row-3"}]),
+            ],
+        )
+
+        assert result.raised is None
+        assert [result.paths[i] for i in (0, 1, 2, 4, 5)] == [
+            parent_path,
+            first_child_path,
+            first_child_path,
+            parent_path,
+            last_child_path,
+        ]
+        query_bound = parent_key == "subscription_id"
+        assert result.params("subscription_id") == (
+            [None, "p_1", "p_1", "p_2", None, "p_3"] if query_bound else [None] * 6
+        )
+        assert result.params("show_archived") == [show_archived, None, None, None, show_archived, None]
+        assert result.params("cursor") == [None, None, "child-next", None, "parent-next", None]
+        assert result.params("limit") == ["100"] * 6
+        assert result.rows == [
+            {"id": "row-1", parent_key: "p_1"},
+            {"id": "row-2", parent_key: "p_1"},
+            {"id": "row-3", parent_key: "p_3"},
         ]
 
     @parameterized.expand(
