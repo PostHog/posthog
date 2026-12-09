@@ -7,6 +7,8 @@ import { execHogImmediate } from './hog-exec'
 // Short because the Node VM's trace has no length cap, so the deadline also bounds its memory.
 export const TRACE_TIMEOUT_MS = 50
 
+const DESCRIBE_CHUNK = 16 * 1024
+
 // Matched by name because the `Operation` const enum cannot be imported under isolatedModules.
 const PASS_THROUGH_OPS = new Set(['JUMP', 'JUMP_IF_FALSE', 'JUMP_IF_STACK_NOT_NULL', 'RETURN'])
 
@@ -54,7 +56,7 @@ export function traceOnNode(
     // The VM reads its clock every 32 ops and on calls, so a slow last call can finish past the timeout unchecked.
     const inTime = (): boolean => performance.now() - startedAt <= timeoutMs
     if (execResult?.finished === true) {
-        const resultType = inTime() ? describeValue(execResult.result) : undefined
+        const resultType = describeValue(execResult.result, inTime)
         return resultType !== undefined && inTime()
             ? { steps, stop: 'finished', resultType }
             : { steps, stop: 'timeout' }
@@ -108,13 +110,27 @@ export function findDivergence(node: NodeTrace, rust: RustFilterTrace): FilterDi
 }
 
 /** A value's type, and its length when it has one, in the shape the Rust trace uses. Never the value. */
-export function describeValue(value: unknown): string {
+// Counts code points as Rust's chars().count() does, and stops at the deadline because a string can be megabytes long.
+function describeValue(value: unknown, inTime: () => boolean): string | undefined {
+    if (!inTime()) {
+        return undefined
+    }
     if (value === null || value === undefined) {
         return 'Null'
     }
     if (typeof value === 'string') {
         let codePoints = 0
-        for (const _codePoint of value) {
+        for (let i = 0; i < value.length; i++) {
+            if (i % DESCRIBE_CHUNK === 0 && i > 0 && !inTime()) {
+                return undefined
+            }
+            const unit = value.charCodeAt(i)
+            if (unit >= 0xd800 && unit <= 0xdbff) {
+                const next = value.charCodeAt(i + 1)
+                if (next >= 0xdc00 && next <= 0xdfff) {
+                    i++
+                }
+            }
             codePoints++
         }
         return `String(${codePoints})`

@@ -121,6 +121,19 @@ describe('filter-rust-divergence', () => {
         }
     })
 
+    it.each([
+        ['a short result', 'a😀b', { stop: 'finished', resultType: 'String(3)' }],
+        ['a long result past the deadline', 'a'.repeat(100_000), { stop: 'timeout' }],
+    ])('describes %s only within the deadline', (_name, returned, expected) => {
+        let nowMs = 0
+        jest.spyOn(performance, 'now').mockImplementation(() => nowMs++)
+        try {
+            expect(traceOnNode(['_H', 1, 32, returned, 38], globals, 5)).toMatchObject(expected)
+        } finally {
+            jest.restoreAllMocks()
+        }
+    })
+
     it('starts the Rust trace deadline before it converts the globals', () => {
         const handle = addon.registerProgram!(['_H', 1, 29, 38])
         const slowGlobals = {
