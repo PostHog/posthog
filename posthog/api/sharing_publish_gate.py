@@ -291,9 +291,15 @@ def is_publicly_shared(artifact: GatedDashboard | Notebook | Insight) -> bool:
             artifact.short_id in extract_referenced_insight_short_ids(content)
             for content in team_shares.filter(notebook__isnull=False).values_list("notebook__content", flat=True)
         )
-    shared_artifact = {"notebook": artifact} if isinstance(artifact, Notebook) else {"dashboard_id": artifact.id}
+    if isinstance(artifact, Notebook):
+        return SharingConfiguration.objects.filter(
+            SharingConfiguration.tokens_active_q(), team_id=artifact.team_id, notebook=artifact
+        ).exists()
+    # Not scoped to the dashboard's team: a share enabled from another environment of the project
+    # is stored under that environment's team.
+    # nosemgrep: idor-lookup-without-team (the dashboard id alone names one dashboard)
     return SharingConfiguration.objects.filter(
-        SharingConfiguration.tokens_active_q(), team_id=artifact.team_id, **shared_artifact
+        SharingConfiguration.tokens_active_q(), dashboard_id=artifact.id
     ).exists()
 
 

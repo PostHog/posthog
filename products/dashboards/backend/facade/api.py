@@ -785,7 +785,7 @@ def restore_tiles_for_insights(insight_ids: Collection[int], *, user_access_cont
     Tiles removed before the delete may also reappear; acceptable for the immediate-undo case
     this backs.
     """
-    from posthog.api.sharing_publish_gate import insight_add_error
+    from posthog.api.sharing_publish_gate import dashboard_shared_or_subscribed, insight_add_error
 
     candidate_tiles = list(
         DashboardTile.objects_including_soft_deleted.filter(
@@ -793,18 +793,37 @@ def restore_tiles_for_insights(insight_ids: Collection[int], *, user_access_cont
         ).select_related("dashboard", "insight")
     )
     access_by_team = _dashboard_edit_access_by_team([tile.dashboard for tile in candidate_tiles], user_access_control)
+    exposed_dashboard_ids = {
+        dashboard.id
+        for dashboard in {tile.dashboard.id: tile.dashboard for tile in candidate_tiles}.values()
+        if dashboard_shared_or_subscribed(_to_summary(dashboard)) is not None
+    }
+    # Whether the gate refuses an insight depends on the environment its query compiles in, not on
+    # which exposed dashboard shows it, so each insight is checked once per environment.
+    refused: dict[tuple[int, int | None], bool] = {}
+
+    def gate_refuses(tile: DashboardTile) -> bool:
+        if tile.dashboard_id not in exposed_dashboard_ids:
+            return False
+        key = (tile.dashboard.team_id, tile.insight_id)
+        if key not in refused:
+            refused[key] = (
+                insight_add_error(
+                    user_access_control.user,
+                    _to_summary(tile.dashboard),
+                    tile.insight.query if tile.insight else None,
+                    user_access_control,
+                    insight_id=tile.insight_id,
+                )
+                is not None
+            )
+        return refused[key]
+
     restorable_tile_ids = [
         tile.id
         for tile in candidate_tiles
         if access_by_team[tile.dashboard.team_id].check_access_level_for_object(tile.dashboard, "editor")
-        and insight_add_error(
-            user_access_control.user,
-            _to_summary(tile.dashboard),
-            tile.insight.query if tile.insight else None,
-            user_access_control,
-            insight_id=tile.insight_id,
-        )
-        is None
+        and not gate_refuses(tile)
     ]
     if restorable_tile_ids:
         insight_membership_logic.restore_tiles(restorable_tile_ids)

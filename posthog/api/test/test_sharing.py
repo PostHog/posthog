@@ -3262,6 +3262,31 @@ class TestSharedPagesNeedAccessToTheirInsights(APIBaseTest):
             assert response.status_code == status.HTTP_200_OK, response.content
             assert SharingConfiguration.objects.filter(team=self.team, enabled=True).exists()
 
+    @parameterized.expand([("member_without_access", True), ("creator", False)])
+    def test_removing_the_password_of_a_live_share_needs_access_to_every_insight_it_shows(
+        self, publisher: str, blocked: bool
+    ):
+        if publisher == "creator":
+            self.client.force_login(self.owner)
+        dashboard = Dashboard.objects.create(team=self.team, created_by=self.owner)
+        DashboardTile.objects.create(dashboard=dashboard, insight=self.restricted)
+        config = SharingConfiguration.objects.create(
+            team=self.team, dashboard=dashboard, enabled=True, password_required=True
+        )
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/dashboards/{dashboard.id}/sharing", {"password_required": False}
+        )
+
+        config.refresh_from_db()
+        if blocked:
+            assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
+            assert self.restricted.short_id in str(response.json())
+            assert config.password_required
+        else:
+            assert response.status_code == status.HTTP_200_OK, response.content
+            assert not config.password_required
+
     @parameterized.expand([("denied_table", False), ("allowed", True)])
     def test_insight_bulk_restore_keeps_tiles_hidden_on_shared_dashboards_where_the_gate_refuses(
         self, _name: str, tile_restored: bool
@@ -3322,6 +3347,8 @@ class TestSharedPagesNeedAccessToTheirInsights(APIBaseTest):
         [
             ("dashboard", "restricted", True),
             ("subscribed_dashboard", "restricted", True),
+            # A share enabled from another environment of the project is stored under that environment.
+            ("dashboard_shared_from_sibling", "restricted", True),
             # Restoring a dashboard brings back every tile it deleted with it.
             ("restored_dashboard", "restricted", True),
             # The restricted insight is already live on the share, which keeps the rest of it editable.
@@ -3343,12 +3370,15 @@ class TestSharedPagesNeedAccessToTheirInsights(APIBaseTest):
                 DashboardTile.objects.create(dashboard=dashboard, insight=insight, deleted=True)
             SharingConfiguration.objects.create(team=self.team, dashboard=dashboard, enabled=True)
             response = self.client.patch(f"/api/projects/{self.team.id}/dashboards/{dashboard.id}", {"deleted": False})
-        elif kind in ("dashboard", "subscribed_dashboard"):
+        elif kind in ("dashboard", "subscribed_dashboard", "dashboard_shared_from_sibling"):
             dashboard = Dashboard.objects.create(team=self.team, created_by=self.owner)
             DashboardTile.objects.create(dashboard=dashboard, insight=other_insight)
             tile = DashboardTile.objects.create(dashboard=dashboard, insight=added_insight, deleted=True)
             if kind == "dashboard":
                 SharingConfiguration.objects.create(team=self.team, dashboard=dashboard, enabled=True)
+            elif kind == "dashboard_shared_from_sibling":
+                sibling = Team.objects.create(organization=self.organization, project=self.team.project, name="Staging")
+                SharingConfiguration.objects.create(team=sibling, dashboard=dashboard, enabled=True)
             else:
                 create_subscription(team_id=self.team.id, dashboard_id=dashboard.id)
             response = self.client.patch(

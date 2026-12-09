@@ -411,6 +411,16 @@ class SharingConfigurationSerializer(UserAccessControlSerializerMixin, serialize
         return SharePasswordSerializer(obj.share_passwords.filter(is_active=True), many=True).data
 
 
+def _widens_share(data: Any, config: SharingConfiguration | None) -> bool:
+    """Whether the update shows the share to more people: it enables the share, or it removes the
+    password of a live share. With no `config`, whether it can, whatever the share's state."""
+    enables = bool(data.get("enabled")) and (config is None or not config.enabled)
+    removes_password = data.get("password_required") in (False, "false") and (
+        config is None or (config.enabled and config.password_required)
+    )
+    return enables or removes_password
+
+
 def _publish_access_error(user: User, team: Team, config: SharingConfiguration) -> str | None:
     """Why the user may not enable this share, or None when they may. The link serves the shared
     queries and every insight a shared dashboard or notebook shows, so the publisher must be able
@@ -577,11 +587,13 @@ class SharingConfigurationViewSet(
                 )
 
         # Publishing is the access decision for shared links (queries on the public page execute
-        # without warehouse access control), so gate the enable transition: the publisher must have
-        # access to everything the artifact queries, or sharing becomes an escalation channel.
+        # without warehouse access control), so gate every update that widens the audience: the
+        # publisher must have access to everything the artifact queries, or sharing becomes an
+        # escalation channel.
         publish_error: str | None = None
         if (
-            request.data.get("enabled")
+            # The state is read again under the lock below, because a concurrent update can change it.
+            _widens_share(request.data, None)
             and self.team.organization.is_feature_available(AvailableFeature.ACCESS_CONTROL)
             and not self.user_access_control.is_organization_admin
         ):
@@ -595,7 +607,7 @@ class SharingConfigurationViewSet(
 
             instance.lock_resource()
             instance = self._get_sharing_configuration(context, dedupe=True)
-            if publish_error and not instance.enabled:
+            if publish_error and _widens_share(request.data, instance):
                 raise ValidationError(publish_error)
             serializer.instance = instance
             was_enabled = instance.enabled
