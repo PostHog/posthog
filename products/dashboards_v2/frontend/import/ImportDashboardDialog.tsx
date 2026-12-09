@@ -22,6 +22,7 @@ import { type ImportReport, tileCounts } from './core/importReport'
 import { ImportReportSummary } from './ImportReportSummary'
 import { importDashboard } from './service/importDashboard'
 
+// Stages go under `import_step`, not `step`: PostHog's own project types `step` as numeric, so string stages break down as no value.
 const IMPORT_EVENT = 'dashboard v2 import'
 
 function reportProperties(report: ImportReport): Record<string, string | number> {
@@ -92,7 +93,7 @@ export function ImportDashboardDialog({
     useEffect(() => {
         if (open) {
             captured.current.clear()
-            posthog.capture(IMPORT_EVENT, { step: 'opened' })
+            posthog.capture(IMPORT_EVENT, { import_step: 'opened' })
         }
     }, [open])
     useEffect(() => {
@@ -102,7 +103,10 @@ export function ImportDashboardDialog({
         const step = 'report' in result ? 'converted' : 'failed'
         if (!captured.current.has(step)) {
             captured.current.add(step)
-            posthog.capture(IMPORT_EVENT, 'report' in result ? { step, ...reportProperties(result.report) } : { step })
+            posthog.capture(
+                IMPORT_EVENT,
+                'report' in result ? { import_step: step, ...reportProperties(result.report) } : { import_step: step }
+            )
         }
     }, [open, result])
     const close = (): void => {
@@ -180,7 +184,7 @@ export function ImportDashboardDialog({
                         onClick={() => {
                             if (!reading && result && 'dashboard' in result) {
                                 posthog.capture(IMPORT_EVENT, {
-                                    step: 'board opened',
+                                    import_step: 'board opened',
                                     ...reportProperties(result.report),
                                 })
                                 onOpenBoard(result.dashboard)
