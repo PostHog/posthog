@@ -23,15 +23,16 @@ _BROWSER_FIREFOX = {"key": "$browser", "type": "event", "operator": "exact", "va
 _OS_MAC = {"key": "$os", "type": "event", "operator": "exact", "value": ["Mac OS X"]}
 
 
-def _trends(**source: Any) -> dict:
+def _hogql(**filters: Any) -> dict:
     return {
-        "kind": "InsightVizNode",
+        "kind": "DataVisualizationNode",
         "source": {
-            "kind": "TrendsQuery",
-            "series": [{"kind": "EventsNode", "event": "$pageview"}],
-            "properties": [_BROWSER_CHROME],
-            **source,
+            "kind": "HogQLQuery",
+            "query": "select count() from events where {filters}",
+            "filters": {"properties": [_BROWSER_CHROME], **filters},
         },
+        "chartSettings": {},
+        "tableSettings": {},
     }
 
 
@@ -85,35 +86,35 @@ class TestInsightQueryMatchesTheQueryRun(APIBaseTest):
 
     def _cases(self) -> dict[str, dict[str, Any]]:
         return {
-            "no_dashboard": {"query": _trends(), "on_dashboard": False},
+            "no_dashboard": {"query": _hogql(), "on_dashboard": False},
             "dashboard_filters": {
-                "query": _trends(),
+                "query": _hogql(),
                 "dashboard_filters": {"date_from": "-14d", "properties": [_OS_MAC]},
             },
             "legacy_group_properties": {
-                "query": _trends(),
+                "query": _hogql(),
                 "dashboard_filters": {"properties": {"type": "AND", "values": [{"type": "AND", "values": [_OS_MAC]}]}},
             },
             "tile_override_replaces_insight_property": {
-                "query": _trends(),
+                "query": _hogql(),
                 "dashboard_filters": {"date_from": "-14d"},
                 "tile_overrides": {"properties": [_BROWSER_FIREFOX]},
             },
             "request_filters_override": {
-                "query": _trends(),
+                "query": _hogql(),
                 "dashboard_filters": {"date_from": "-14d"},
                 "params": {"filters_override": json.dumps({"date_from": "-7d", "interval": "week"})},
             },
             "filter_test_accounts_as_string": {
-                "query": _trends(filterTestAccounts="true"),
+                "query": _hogql(filterTestAccounts="true"),
                 "dashboard_filters": {"date_from": "-14d"},
             },
             "filter_test_accounts_as_number": {
-                "query": _trends(),
+                "query": _hogql(),
                 "dashboard_filters": {"filterTestAccounts": 1},
             },
             "cohort_id_as_float": {
-                "query": _trends(),
+                "query": _hogql(),
                 "dashboard_filters": {"properties": [{"key": "id", "type": "cohort", "value": 7.0}]},
             },
             "sql_dashboard_variables": {

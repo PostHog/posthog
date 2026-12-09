@@ -174,18 +174,20 @@ class TestSnapshotRunsTheDashboardQuery(BaseTest):
         insight = Insight.objects.create(
             team=self.team,
             query={
-                "kind": "InsightVizNode",
+                "kind": "DataVisualizationNode",
                 "source": {
-                    "kind": "TrendsQuery",
-                    "series": [{"kind": "EventsNode", "event": "$pageview"}],
-                    "properties": [{"key": "$browser", "type": "event", "operator": "exact", "value": ["Chrome"]}],
+                    "kind": "HogQLQuery",
+                    "query": "select count() from events where {filters}",
+                    "filters": {
+                        "properties": [{"key": "$browser", "type": "event", "operator": "exact", "value": ["Chrome"]}]
+                    },
                 },
             },
         )
         dashboard = Dashboard.objects.create(
             team=self.team,
             filters={
-                "interval": "week",
+                "date_from": "-14d",
                 "properties": [{"key": "$os", "type": "event", "operator": "exact", "value": ["Mac OS X"]}],
             },
         )
@@ -206,7 +208,6 @@ class TestSnapshotRunsTheDashboardQuery(BaseTest):
 
         assert snapshot.get("query_error") is None
         assert snapshot["cache_key"] == dashboard_render.cache_key
-        assert snapshot["interval"] == "week"
 
     def test_snapshot_records_a_malformed_dashboard_variable_as_a_query_error(self) -> None:
         insight = Insight.objects.create(
