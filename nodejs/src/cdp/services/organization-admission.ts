@@ -264,7 +264,9 @@ export class OrganizationAdmission {
                  WHERE t.organization_id = ANY(ARRAY(SELECT o.id FROM posthog_organization o WHERE NOT o.is_active))`
             )
             this.snapshot = { deactivatedTeamIds: new Set(rows.map((row) => row.id)), takenAt }
-            this.abortDeactivatedWatchers(this.snapshot.deactivatedTeamIds)
+            if (performance.now() - takenAt <= SNAPSHOT_MAX_AGE_MS) {
+                this.abortDeactivatedWatchers(this.snapshot.deactivatedTeamIds)
+            }
         } catch (error) {
             logger.warn('⚠️', 'Could not load the teams of deactivated organizations', { error: String(error) })
         }

@@ -361,15 +361,12 @@ describe('CdpCyclotronWorkerBatchResolve', () => {
                         | "the second recipient's masking program waits for the VM"
                         | 'the mask claims are written'
                     ),
-                    { maskingRuns: boolean[]; claimWrites: number },
+                    { maskingRuns: boolean[]; claimed: number },
                 ]
             >([
-                ["the first recipient's masking program waits for the VM", { maskingRuns: [false], claimWrites: 0 }],
-                [
-                    "the second recipient's masking program waits for the VM",
-                    { maskingRuns: [true, false], claimWrites: 0 },
-                ],
-                ['the mask claims are written', { maskingRuns: [true, true], claimWrites: 2 }],
+                ["the first recipient's masking program waits for the VM", { maskingRuns: [false], claimed: 0 }],
+                ["the second recipient's masking program waits for the VM", { maskingRuns: [true, false], claimed: 0 }],
+                ['the mask claims are written', { maskingRuns: [true, true], claimed: 4 }],
             ])(
                 'in enforce mode, stops masking and queues nothing once the organization is deactivated while %s',
                 async (when, expected) => {
@@ -380,12 +377,29 @@ describe('CdpCyclotronWorkerBatchResolve', () => {
                         deactivatedTeamIds.push(team.id)
                         await admission.refreshSnapshot()
                     }
-                    const usePipeline = jest.fn(async () => {
-                        if (when === 'the mask claims are written' && usePipeline.mock.calls.length === 1) {
+                    const counters = new Map<string, number>()
+                    let claimed = 0
+                    const usePipeline = async (_options: unknown, build: (pipeline: any) => void): Promise<any> => {
+                        const results: [null, number | null][] = []
+                        build({
+                            incrby: (key: string, by: number) => {
+                                counters.set(key, (counters.get(key) ?? 0) + by)
+                                claimed += by
+                                results.push([null, counters.get(key)!])
+                            },
+                            expire: () => results.push([null, 1]),
+                            eval: (_script: string, _keys: number, key: string, by: number) => {
+                                if (counters.has(key)) {
+                                    counters.set(key, counters.get(key)! - Number(by))
+                                }
+                                results.push([null, counters.get(key) ?? null])
+                            },
+                        })
+                        if (when === 'the mask claims are written' && claimed > 0 && !deactivatedTeamIds.length) {
                             await deactivate()
                         }
-                        return null
-                    })
+                        return results
+                    }
                     const maskStore = { usePipeline } as unknown as RedisV2
                     const realExecHog = hogExec.execHog
                     const maskingRuns: boolean[] = []
@@ -430,10 +444,11 @@ describe('CdpCyclotronWorkerBatchResolve', () => {
 
                     expect({
                         maskingRuns,
-                        claimWrites: usePipeline.mock.calls.length,
+                        claimed,
+                        stillHeld: [...counters.values()].reduce((sum, value) => sum + value, 0),
                         queued: bulkCreateAndCheckIn.mock.calls.length,
                         canceled: canceledAsDeactivated(),
-                    }).toEqual({ ...expected, queued: 0, canceled: true })
+                    }).toEqual({ ...expected, stillHeld: 0, queued: 0, canceled: true })
                 }
             )
         })

@@ -262,6 +262,32 @@ describe('OrganizationAdmission', () => {
             expect(deactivated(teams)).toEqual(teams.map((team) => team.id))
         })
 
+        it.each([
+            ['within', SNAPSHOT_MAX_AGE_MS, true],
+            ['past', SNAPSHOT_MAX_AGE_MS + 1, false],
+        ])(
+            'aborts a watch on a deactivation only when the refresh ends %s the age limit',
+            async (_when, refreshTakes, aborted) => {
+                let clock = 0
+                jest.spyOn(performance, 'now').mockImplementation(() => clock)
+                const team = await teamWithOrganization(true)
+                await admission.start()
+                const watch = admission.watch(team.id, STAGE)
+                await setOrganizationActive(team, false)
+                const query = admission['query'].bind(admission)
+                jest.spyOn(admission as any, 'query').mockImplementation(async (...args: any[]) => {
+                    const rows = await (query as any)(...args)
+                    clock += refreshTakes
+                    return rows
+                })
+
+                await admission.refreshSnapshot()
+                watch.release()
+
+                expect(watch.signal.aborted).toBe(aborted)
+            }
+        )
+
         it('refreshes only on its timer, never from a check', async () => {
             let clock = 0
             jest.spyOn(performance, 'now').mockImplementation(() => clock)
