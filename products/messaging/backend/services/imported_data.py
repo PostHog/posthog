@@ -1,13 +1,14 @@
 """Writes data imported from another messaging tool. Re-importing never undoes a change made in PostHog.
 
 Every writer here adds what is missing and leaves deleted rows alone: someone may have removed that address from the
-list, opted that person back in, or deleted that category on purpose.
+list, opted that person back in, or deleted that category on purpose. A block the other tool made after the address was
+removed here is new, so it applies.
 """
 
 from collections import Counter
 from collections.abc import Iterable, Mapping
-from dataclasses import field
-from datetime import datetime
+from dataclasses import field, replace
+from datetime import UTC, datetime
 
 from django.db import connection, transaction
 from django.db.models.functions import Lower
@@ -16,6 +17,7 @@ from django.utils import timezone
 from posthog.dataclasses import frozen
 from posthog.models.scoping.manager import resolve_effective_team_id
 
+from products.messaging.backend.models.email_hard_bounce import GLOBAL_HARD_BOUNCE_COPY_DIAGNOSTIC
 from products.messaging.backend.models.message_category import MessageCategory, MessageCategoryType
 from products.messaging.backend.models.message_preferences import MessageRecipientPreference, PreferenceStatus
 from products.messaging.backend.models.message_suppression import MessageSuppression, SuppressionSource
@@ -34,12 +36,21 @@ class ImportedSuppression:
     # When the other tool suppressed the address, or None when it doesn't say.
     suppressed_at: datetime | None = None
     diagnostic: str | None = None
+    # The other tool blocked transactional email to the address too. A bounce always does.
+    blocks_transactional: bool = False
+
+    @property
+    def blocks_all_email(self) -> bool:
+        return self.source == SuppressionSource.BOUNCE or self.blocks_transactional
 
 
 @frozen
 class SuppressionImportResult:
     added: Mapping[SuppressionSource, int]
     already_present: int
+    # Removed in PostHog and still blocked in the other tool, which doesn't say it blocked them after the removal. Also
+    # counted in `already_present`.
+    kept_removed: int = 0
 
     @property
     def total_added(self) -> int:
@@ -73,13 +84,20 @@ def import_suppressions(
     """Suppress the addresses that have no row yet, or only a row counting soft bounces.
 
     A bounce blocks every email, because the other tool lists one only for an address that can't receive mail, so it
-    also marks a row that soft bounces suppressed without blocking transactional email. Nothing here writes to the global
-    hard-bounce list: one team's list must not block addresses for every other team. A row someone removed stays
-    removed.
+    also marks a row that soft bounces suppressed without blocking transactional email. A record the other tool blocked
+    transactional email to blocks it here too. Nothing here writes to the global hard-bounce list: one team's list must
+    not block addresses for every other team. A row someone removed stays removed, unless the other tool blocked the
+    address after the removal.
     """
     # bulk_create skips the save() that moves a child environment's rows to its parent project.
     effective_team_id = resolve_effective_team_id(team_id)
-    by_identifier = {record.identifier: record for record in imported}
+    # The send path takes a bounce row with this diagnostic for a copy of a global hold, and releases it with the hold.
+    by_identifier = {
+        record.identifier: replace(record, diagnostic=None)
+        if record.diagnostic == GLOBAL_HARD_BOUNCE_COPY_DIAGNOSTIC
+        else record
+        for record in imported
+    }
     suppressions = MessageSuppression.objects.for_team(effective_team_id, canonical=True)
     with transaction.atomic():
         # The lock stops a bounce PostHog records meanwhile from being overwritten with what this read saw.
@@ -100,7 +118,7 @@ def import_suppressions(
                 suppressed_at=record.suppressed_at or now,
                 last_bounce_at=record.suppressed_at if record.source == SuppressionSource.BOUNCE else None,
                 last_bounce_diagnostic=record.diagnostic,
-                hard_bounced_at=(record.suppressed_at or now) if record.source == SuppressionSource.BOUNCE else None,
+                hard_bounced_at=(record.suppressed_at or now) if record.blocks_all_email else None,
                 created_by_id=created_by_id,
             )
             # Sorted so concurrent imports take the unique-index locks in the same order and can't deadlock.
@@ -110,16 +128,42 @@ def import_suppressions(
         # ignore_conflicts covers an address the bounce feedback inserts between the read above and this write.
         suppressions.bulk_create(new_rows, batch_size=500, ignore_conflicts=True)
         inserted = set(suppressions.filter(pk__in=[row.pk for row in new_rows]).values_list("identifier", flat=True))
+        # Those rows go through the same merge as the ones read above, so a soft bounce written meanwhile still ends up
+        # suppressed.
+        lost = sorted({row.identifier for row in new_rows} - inserted)
+        existing.update(
+            (row.identifier, row)
+            for row in suppressions.filter(identifier__in=lost).order_by("identifier").select_for_update()
+        )
 
         changed = []
         newly_suppressed: list[str] = []
+        kept_removed = 0
         for identifier, row in existing.items():
             record = by_identifier[identifier]
-            # Someone removed the address, or added it by hand and owns that row.
-            if row.deleted or (row.suppressed and row.source == SuppressionSource.MANUAL):
+            if row.deleted:
+                # Removing a row stamps updated_at, so a block from after it is a new one.
+                if record.suppressed_at is None or _aware(record.suppressed_at) <= row.updated_at:
+                    kept_removed += 1
+                    continue
+                row.deleted = False
+                row.updated_at = now
+            # Someone added it by hand and owns its source and reason. A block from the other tool still stops
+            # transactional email to it, as a hard bounce PostHog sees itself does.
+            if row.suppressed and row.source == SuppressionSource.MANUAL:
+                if record.blocks_all_email and row.hard_bounced_at is None:
+                    row.hard_bounced_at = record.suppressed_at or now
+                    changed.append(row)
                 continue
             bounced_at = record.suppressed_at or now
-            if not row.suppressed:
+            # A copy of a global bounce hold goes when the hold lapses, so the imported record replaces it and stays.
+            global_copy = row.source == SuppressionSource.BOUNCE and (
+                row.last_bounce_diagnostic == GLOBAL_HARD_BOUNCE_COPY_DIAGNOSTIC
+            )
+            if global_copy:
+                row.last_bounce_diagnostic = None
+                row.hard_bounced_at = None
+            if not row.suppressed or global_copy:
                 row.suppressed = True
                 row.source = record.source
                 row.reason = record.reason
@@ -129,16 +173,19 @@ def import_suppressions(
                 row.suppressed_at = record.suppressed_at
             # A complaint row keeps its source and reason, but a bounce still stops transactional email to it, as it does
             # when PostHog sees the bounce itself.
-            elif not (record.source == SuppressionSource.BOUNCE and row.hard_bounced_at is None):
+            elif not (record.blocks_all_email and row.hard_bounced_at is None):
                 continue
             if record.source == SuppressionSource.BOUNCE:
                 row.last_bounce_at = record.suppressed_at or row.last_bounce_at
+            if record.blocks_all_email:
                 row.hard_bounced_at = row.hard_bounced_at or bounced_at
             row.last_bounce_diagnostic = row.last_bounce_diagnostic or record.diagnostic
             changed.append(row)
         suppressions.bulk_update(
             changed,
             [
+                "deleted",
+                "updated_at",
                 "suppressed",
                 "source",
                 "reason",
@@ -152,8 +199,14 @@ def import_suppressions(
 
     added = Counter(by_identifier[identifier].source for identifier in [*inserted, *newly_suppressed])
     return SuppressionImportResult(
-        added=added, already_present=len(by_identifier) - len(inserted) - len(newly_suppressed)
+        added=added,
+        already_present=len(by_identifier) - len(inserted) - len(newly_suppressed),
+        kept_removed=kept_removed,
     )
+
+
+def _aware(value: datetime) -> datetime:
+    return value if timezone.is_aware(value) else value.replace(tzinfo=UTC)
 
 
 def import_opt_outs(team_id: int, opt_outs: Mapping[str, Iterable[str]], created_by_id: int | None) -> int:
@@ -177,6 +230,24 @@ def import_opt_outs_changed(team_id: int, opt_outs: Mapping[str, Iterable[str]],
         chunk = {identifier: patches[identifier] for identifier in identifiers[start : start + LOOKUP_CHUNK_SIZE]}
         changed |= _import_opt_out_chunk(team_id, chunk, created_by_id)
     return changed
+
+
+def count_kept_opt_ins(team_id: int, opt_outs: Mapping[str, Iterable[str]]) -> int:
+    """How many of these addresses stay opted in to a category the provider opted them out of, because PostHog keeps a
+    choice it already has."""
+    wanted = {identifier: {str(category_id) for category_id in ids} for identifier, ids in opt_outs.items()}
+    identifiers = sorted(identifier for identifier, ids in wanted.items() if ids)
+    kept = 0
+    for start in range(0, len(identifiers), LOOKUP_CHUNK_SIZE):
+        rows = MessageRecipientPreference.objects.filter(
+            team_id=team_id, identifier__in=identifiers[start : start + LOOKUP_CHUNK_SIZE], deleted=False
+        ).values_list("identifier", "preferences")
+        kept += sum(
+            1
+            for identifier, preferences in rows
+            if any((preferences or {}).get(key) == PreferenceStatus.OPTED_IN.value for key in wanted[identifier])
+        )
+    return kept
 
 
 def _import_opt_out_chunk(team_id: int, patches: Mapping[str, dict[str, str]], created_by_id: int | None) -> set[str]:

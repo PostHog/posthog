@@ -497,8 +497,9 @@ class TestPostmarkImport(BaseTest):
             ("project_denied", "project"),
         ]
     )
-    def test_a_starter_who_lost_access_stops_the_step_before_it_writes(self, _name: str, lost: str) -> None:
+    def test_a_starter_who_lost_access_stops_the_step_before_it_reads_or_writes(self, _name: str, lost: str) -> None:
         run = runs.start_run(self.team.id, "postmark", ["suppressions"], PRODUCTION_TOKEN, self.user.id)
+        self.fake.requests.clear()
         if lost == "is_active":
             self.user.is_active = False
             self.user.save()
@@ -521,6 +522,7 @@ class TestPostmarkImport(BaseTest):
             runs.run_step(self.team.id, run.id, "suppressions", attempt=1)
 
         assert not MessageSuppression.objects.for_team(self.team.id).exists()
+        assert self.fake.requests == []
 
     def test_a_revoked_token_during_a_step_stops_it_without_a_retry(self) -> None:
         self.fake.fail("/templates", 401, body={"ErrorCode": 10, "Message": "Bad token"})
