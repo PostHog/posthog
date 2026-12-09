@@ -78,13 +78,14 @@ def metric_compiler_for(experiment: Experiment, *, user: Any) -> MetricCompiler:
     return MetricCompiler.without_reader(experiment, team_config=team_config)
 
 
-def enforce_metrics_compile(compiler: MetricCompiler, definitions: list[dict[str, Any]]) -> None:
+def enforce_metrics_compile(compiler: MetricCompiler, definitions: list[dict[str, Any]]) -> int:
     """Compile each metric that recalculation runs as the compiler's reader, because recalculation bypasses warehouse
-    access control.
+    access control, and return how many it compiled.
 
     Raise PermissionDenied when the reader can't read a table the query reads, and ValidationError for any other
     compile error.
     """
+    compiled = 0
     for definition in definitions:
         if not is_scheduled_metric(definition) or metric_dict_uses_warehouse_native_source(definition):
             continue
@@ -98,6 +99,7 @@ def enforce_metrics_compile(compiler: MetricCompiler, definitions: list[dict[str
             raise ValidationError(f"{subject} can't be calculated.")
         match outcome:
             case MetricCompileOutcome.COMPILES:
+                compiled += 1
                 continue
             case MetricCompileOutcome.NO_ACCESS:
                 raise PermissionDenied("You don't have access to a data warehouse table that this metric reads.")
@@ -110,3 +112,12 @@ def enforce_metrics_compile(compiler: MetricCompiler, definitions: list[dict[str
                 if kind != ExperimentHealthMetricCompileErrorKind.REJECTED and can_hold_evaluation_rules(definition):
                     raise ValidationError(f"{subject} can't be calculated.")
                 raise ValidationError(f"{subject} can't be calculated: {message}")
+    return compiled
+
+
+def enforce_exposure_compile(compiler: MetricCompiler) -> None:
+    """Compile the exposure query alone as the compiler's reader, for exposure criteria that no metric compile checked,
+    because a metric added later runs them with no access check."""
+    # Only a denied table is refused. Any other failure fails the compile of the first metric that is added.
+    if compiler.compile_exposure() == MetricCompileOutcome.NO_ACCESS:
+        raise PermissionDenied("You don't have access to a data warehouse table that the exposure criteria read.")

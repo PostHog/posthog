@@ -28,7 +28,7 @@ from django.core.cache import cache
 import pydantic
 from rest_framework.exceptions import ValidationError
 
-from posthog.schema import ExperimentQuery
+from posthog.schema import EventsNode, ExperimentMeanMetric, ExperimentQuery
 
 from posthog.hogql.database.database import Database
 from posthog.hogql.errors import (
@@ -209,22 +209,9 @@ class MetricCompiler:
             metric = build_metric(definition)
         except pydantic.ValidationError as error:
             return _failure(ExperimentHealthMetricCompileErrorKind.DEFINITION, _definition_message(error))
-        runner = ExperimentQueryRunner(
-            query=ExperimentQuery(experiment_id=self.experiment.id, metric=metric),
-            team=self.experiment.team,
-            user=self.user,
-            bypass_warehouse_access_control=self._bypass_warehouse_access_control,
-            user_facing=False,
-            error_event_context=None,
-            experiment=self.experiment,
-            team_experiments_config=self._team_config,
-        )
-        if self._database is None:
-            # A compile only validates the query, as editor assist does, so it can read the team's catalog from HogQL's
-            # short-lived cache. HogQL applies the reader's current access on every read.
-            self._database = runner.create_database(runner.query_modifiers(), use_cached_sources=True)
+        runner = self._runner(metric)
         try:
-            runner.compile_query(self._database)
+            runner.compile_query(self._database_for(runner))
         except TableAccessDeniedError:
             return MetricCompileOutcome.NO_ACCESS
         except _CONFIGURATION_ERRORS as error:
@@ -234,6 +221,37 @@ class MetricCompiler:
                 return MetricCompileOutcome.EXPOSURE_QUERY_FAILS
             return _failure(_error_kind(error), _error_message(error))
         return MetricCompileOutcome.COMPILES
+
+    def compile_exposure(self) -> MetricCompileOutcome:
+        """Compiles the exposure query alone, for an experiment that has no metric whose compile includes it."""
+        # The exposure query leaves the metric out, so any metric can build the runner.
+        runner = self._runner(ExperimentMeanMetric(source=EventsNode(event="$pageview")))
+        try:
+            runner.compile_exposure_query(self._database_for(runner))
+        except TableAccessDeniedError:
+            return MetricCompileOutcome.NO_ACCESS
+        except _CONFIGURATION_ERRORS:
+            return MetricCompileOutcome.EXPOSURE_QUERY_FAILS
+        return MetricCompileOutcome.COMPILES
+
+    def _runner(self, metric: Any) -> ExperimentQueryRunner:
+        return ExperimentQueryRunner(
+            query=ExperimentQuery(experiment_id=self.experiment.id, metric=metric),
+            team=self.experiment.team,
+            user=self.user,
+            bypass_warehouse_access_control=self._bypass_warehouse_access_control,
+            user_facing=False,
+            error_event_context=None,
+            experiment=self.experiment,
+            team_experiments_config=self._team_config,
+        )
+
+    def _database_for(self, runner: ExperimentQueryRunner) -> Database:
+        if self._database is None:
+            # A compile only validates the query, as editor assist does, so it can read the team's catalog from HogQL's
+            # short-lived cache. HogQL applies the reader's current access on every read.
+            self._database = runner.create_database(runner.query_modifiers(), use_cached_sources=True)
+        return self._database
 
     def _exposure_query_compiles(self, runner: ExperimentQueryRunner) -> bool:
         assert self._database is not None

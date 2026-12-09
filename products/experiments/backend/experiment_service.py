@@ -142,6 +142,7 @@ from products.experiments.backend.running_time_target import valid_minimum_detec
 from products.experiments.backend.task_profiles import CLEANUP
 from products.experiments.backend.warehouse_access_control import (
     changed_metric_definitions,
+    enforce_exposure_compile,
     enforce_metrics_compile,
     metric_compiler_for,
     validate_warehouse_metrics,
@@ -1113,6 +1114,17 @@ class ExperimentService:
                 raise ValidationError("Saved metric must be an object")
             if "id" not in saved_metric:
                 raise ValidationError("Saved metric must have an id")
+            # The save-time compile finds a link's shared metric by `str(id)`, so another spelling would skip it.
+            saved_metric_id = saved_metric["id"]
+            if isinstance(saved_metric_id, bool) or not (
+                isinstance(saved_metric_id, int)
+                or (
+                    isinstance(saved_metric_id, str)
+                    and saved_metric_id.isdecimal()
+                    and saved_metric_id == str(int(saved_metric_id))
+                )
+            ):
+                raise ValidationError("Saved metric id must be an integer")
             if "metadata" in saved_metric and not isinstance(saved_metric["metadata"], dict):
                 raise ValidationError("Metadata must be an object")
             if "metadata" in saved_metric and "type" not in saved_metric["metadata"]:
@@ -1401,10 +1413,11 @@ class ExperimentService:
             # A shared metric edit waits for this transaction, so it sees the new links and compiles against them.
             self._lock_saved_metrics([link["id"] for link in saved_metrics_ids])
 
-        enforce_metrics_compile(
-            metric_compiler_for(experiment, user=self.user),
-            [metric.definition for metric in get_effective_experiment_metrics(experiment)],
-        )
+        compiler = metric_compiler_for(experiment, user=self.user)
+        if not enforce_metrics_compile(
+            compiler, [metric.definition for metric in get_effective_experiment_metrics(experiment)]
+        ):
+            enforce_exposure_compile(compiler)
 
         # Defer the analytics capture until after commit so create_experiment's @transaction.atomic
         # doesn't hold posthog_experiment / posthog_filesystem locks open across an external SDK call.
@@ -1964,22 +1977,22 @@ class ExperimentService:
                     id__in=[link["id"] for link in saved_metric_links], team_id=self.team.id
                 ).only("query")
             }
-            current += [
-                apply_saved_metric_overrides(queries[str(link["id"])], link.get("metadata"))
-                for link in saved_metric_links
-                if queries.get(str(link["id"]))
-            ]
-        changed = changed_metric_definitions(
-            previous,
-            current,
-            exposure_changed="exposure_criteria" in update_data
-            and update_data["exposure_criteria"] != experiment.exposure_criteria,
+            for link in saved_metric_links:
+                if str(link["id"]) not in queries:
+                    raise ValidationError("Saved metric does not exist or does not belong to this project")
+                if queries[str(link["id"])]:
+                    current.append(apply_saved_metric_overrides(queries[str(link["id"])], link.get("metadata")))
+        exposure_changed = (
+            "exposure_criteria" in update_data and update_data["exposure_criteria"] != experiment.exposure_criteria
         )
-        if changed:
+        changed = changed_metric_definitions(previous, current, exposure_changed=exposure_changed)
+        if changed or exposure_changed:
             candidate = copy(experiment)
             for attr, value in update_data.items():
                 setattr(candidate, attr, value)
-            enforce_metrics_compile(metric_compiler_for(candidate, user=self.user), changed)
+            compiler = metric_compiler_for(candidate, user=self.user)
+            if not enforce_metrics_compile(compiler, changed) and exposure_changed:
+                enforce_exposure_compile(compiler)
         return queries
 
     def _lock_saved_metrics(self, saved_metric_ids: list[Any]) -> dict[str, Any]:

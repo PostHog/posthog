@@ -1,4 +1,5 @@
 import json
+from collections.abc import Callable
 from contextlib import contextmanager
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
@@ -8338,6 +8339,13 @@ class TestExperimentServiceWarehouseMetricAccess(APIBaseTest):
 
     def _restricted_hogql_payloads(self) -> dict[str, dict]:
         pageviews = {"kind": "EventsNode", "event": "$pageview"}
+        restricted_exposure_criteria = {
+            "exposure_config": {
+                "kind": "ExperimentEventExposureConfig",
+                "event": "$pageview",
+                "properties": [{"type": "hogql", "key": f"{self._hogql_reads_table()} > 0"}],
+            }
+        }
         return {
             "dw_node": {"metrics": [self._dw_metric()]},
             "math_hogql": {
@@ -8363,17 +8371,20 @@ class TestExperimentServiceWarehouseMetricAccess(APIBaseTest):
             },
             "exposure_criteria": {
                 "metrics": [{"kind": "ExperimentMetric", "metric_type": "mean", "source": pageviews}],
-                "exposure_criteria": {
-                    "exposure_config": {
-                        "kind": "ExperimentEventExposureConfig",
-                        "event": "$pageview",
-                        "properties": [{"type": "hogql", "key": f"{self._hogql_reads_table()} > 0"}],
-                    }
-                },
+                "exposure_criteria": restricted_exposure_criteria,
             },
+            "exposure_criteria_without_metrics": {"exposure_criteria": restricted_exposure_criteria},
         }
 
-    @parameterized.expand([("dw_node",), ("math_hogql",), ("hogql_property",), ("exposure_criteria",)])
+    @parameterized.expand(
+        [
+            ("dw_node",),
+            ("math_hogql",),
+            ("hogql_property",),
+            ("exposure_criteria",),
+            ("exposure_criteria_without_metrics",),
+        ]
+    )
     def test_create_experiment_reading_restricted_table_is_denied(self, payload_name: str):
         service = ExperimentService(team=self.team, user=self.user)
         with pytest.raises(PermissionDenied):
@@ -8390,6 +8401,7 @@ class TestExperimentServiceWarehouseMetricAccess(APIBaseTest):
             ("math_hogql", False),
             ("hogql_property", False),
             ("exposure_criteria", False),
+            ("exposure_criteria_without_metrics", False),
             ("math_hogql_on_launch", True),
         ]
     )
@@ -8479,8 +8491,17 @@ class TestExperimentServiceWarehouseMetricAccess(APIBaseTest):
         saved_metric.refresh_from_db()
         assert saved_metric.query["source"].get("math") is None
 
-    @parameterized.expand([("integer_id", int), ("string_id", str)])
-    def test_linking_saved_metric_that_reads_restricted_table_on_update_is_denied(self, _name: str, id_type: type):
+    @parameterized.expand(
+        [
+            ("integer_id", int, PermissionDenied),
+            ("string_id", str, PermissionDenied),
+            ("zero_padded_string_id", lambda id: f"0{id}", ValidationError),
+            ("float_id", float, ValidationError),
+        ]
+    )
+    def test_linking_saved_metric_that_reads_restricted_table_on_update_is_denied(
+        self, _name: str, id_type: Callable[[int], Any], error: type[Exception]
+    ):
         saved_metric = ExperimentSavedMetric.objects.create(
             team=self.team,
             created_by=self.user,
@@ -8489,7 +8510,7 @@ class TestExperimentServiceWarehouseMetricAccess(APIBaseTest):
         )
         service = ExperimentService(team=self.team, user=self.user)
         experiment = service.create_experiment(name="E", feature_flag_key="dw-link-update", allow_unknown_events=True)
-        with pytest.raises(PermissionDenied):
+        with pytest.raises(error):
             service.update_experiment(
                 experiment,
                 {"saved_metrics_ids": [{"id": id_type(saved_metric.id), "metadata": {"type": "primary"}}]},
