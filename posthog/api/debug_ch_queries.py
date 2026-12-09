@@ -604,7 +604,9 @@ class DebugCHQueries(viewsets.ViewSet):
         org_id_list = ", ".join(f"'{org_id}'" for org_id in org_ids)
 
         try:
-            # nosemgrep: hogql-fstring-param-audit - org_ids are UUIDs from our own DB
+            # org_ids are UUIDs from our own DB. The query reads PostHog's own internal project, where the
+            # staff requester's property rules do not apply.
+            # nosemgrep: hogql-fstring-param-audit, hogql-query-needs-user
             response = execute_hogql_query(
                 f"""
                 SELECT

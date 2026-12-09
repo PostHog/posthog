@@ -1,0 +1,38 @@
+rules:
+    # Property rules for a member or a role apply only when the query knows who runs it.
+    # A HogQL query with no user applies only the team's default property rules, so a member
+    # whose own rule hides a property can still read or filter on it through that query.
+    - id: hogql-query-needs-user
+      languages: [python]
+      severity: ERROR
+      message: |
+          Pass the requesting user to this HogQL query, for example `execute_hogql_query(..., user=request.user)`.
+          Without a user, the query applies only the team's default property rules, and skips the rules
+          set for the member and for the member's roles.
+          If the query must run without a user, add `# nosemgrep: hogql-query-needs-user` with the reason.
+      paths:
+          include:
+              - '/posthog/api/**/*.py'
+              - '/ee/api/**/*.py'
+              - '/products/*/backend/api/**/*.py'
+              - '/products/*/backend/presentation/**/*.py'
+              - '/products/*/backend/views.py'
+              - '/products/*/backend/views/**/*.py'
+          exclude:
+              - '**/test/**'
+              - '**/tests/**'
+              - '**/test_*.py'
+              - '**/.semgrep/**'
+              # Every query here reads PostHog's own internal project, filtered to the requester's email.
+              # The requester is not a member of that project, so their property rules do not apply.
+              - '/products/ai_observability/backend/api/personal_spend.py'
+      patterns:
+          - pattern-either:
+                - pattern: execute_hogql_query(...)
+                - pattern: $MODULE.execute_hogql_query(...)
+                - pattern: HogQLQueryExecutor(...)
+          - pattern-not: $FUNC(..., user=$USER, ...)
+          - pattern-not: $FUNC(..., **$KWARGS, ...)
+      metadata:
+          category: security
+          confidence: MEDIUM
