@@ -11342,6 +11342,7 @@ export namespace Schemas {
       GoogleCalendar: 'google-calendar',
       GoogleSearchConsole: 'google-search-console',
       GoogleSheets: 'google-sheets',
+      GoogleTagManager: 'google-tag-manager',
       LinkedinAds: 'linkedin-ads',
       Snapchat: 'snapchat',
       Stripe: 'stripe',
@@ -71942,6 +71943,7 @@ export namespace Schemas {
      * * `google-pubsub` - Google Pubsub
      * * `google-search-console` - Google Search Console
      * * `google-sheets` - Google Sheets
+     * * `google-tag-manager` - Google Tag Manager
      * * `helpscout` - Helpscout
      * * `hubspot` - Hubspot
      * * `instagram` - Instagram
@@ -72002,6 +72004,7 @@ export namespace Schemas {
       GooglePubsub: 'google-pubsub',
       GoogleSearchConsole: 'google-search-console',
       GoogleSheets: 'google-sheets',
+      GoogleTagManager: 'google-tag-manager',
       Helpscout: 'helpscout',
       Hubspot: 'hubspot',
       Instagram: 'instagram',
@@ -72062,6 +72065,7 @@ export namespace Schemas {
        * * `google-pubsub` - Google Pubsub
        * * `google-search-console` - Google Search Console
        * * `google-sheets` - Google Sheets
+       * * `google-tag-manager` - Google Tag Manager
        * * `helpscout` - Helpscout
        * * `hubspot` - Hubspot
        * * `instagram` - Instagram
@@ -72233,6 +72237,7 @@ export namespace Schemas {
        * * `google-pubsub` - Google Pubsub
        * * `google-search-console` - Google Search Console
        * * `google-sheets` - Google Sheets
+       * * `google-tag-manager` - Google Tag Manager
        * * `helpscout` - Helpscout
        * * `hubspot` - Hubspot
        * * `instagram` - Instagram
@@ -158106,6 +158111,7 @@ export namespace Schemas {
      * * `google-pubsub` - Google Pubsub
      * * `google-search-console` - Google Search Console
      * * `google-sheets` - Google Sheets
+     * * `google-tag-manager` - Google Tag Manager
      * * `helpscout` - Helpscout
      * * `hubspot` - Hubspot
      * * `instagram` - Instagram
@@ -158177,6 +158183,7 @@ export namespace Schemas {
       GooglePubsub: 'google-pubsub',
       GoogleSearchConsole: 'google-search-console',
       GoogleSheets: 'google-sheets',
+      GoogleTagManager: 'google-tag-manager',
       Helpscout: 'helpscout',
       Hubspot: 'hubspot',
       Instagram: 'instagram',

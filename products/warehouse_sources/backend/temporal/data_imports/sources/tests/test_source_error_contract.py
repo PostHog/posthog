@@ -114,6 +114,7 @@ NOT_CHECKABLE: dict[str, str] = {
     "GooglePlayConsole": "no-request",
     "GoogleSearchConsole": "database",
     "GoogleSheets": "schemas",
+    "GoogleTagManager": "database",
     "GrafanaIRM": "no-request",
     "Hasura": "schemas",
     "Hatchet": "no-request",
