@@ -3604,9 +3604,17 @@ class TestSharedPagesNeedAccessToTheirInsights(APIBaseTest):
             assert response.status_code == status.HTTP_200_OK, response.content
             assert SharingConfiguration.objects.filter(team=self.team, enabled=True).exists()
 
-    @parameterized.expand([("member_without_access", True), ("creator", False)])
+    @parameterized.expand(
+        [
+            ("member_without_access", False, True),
+            # The serializer reads these spellings as false too.
+            ("member_without_access", "off", True),
+            ("member_without_access", "0", True),
+            ("creator", False, False),
+        ]
+    )
     def test_removing_the_password_of_a_live_share_needs_access_to_every_insight_it_shows(
-        self, publisher: str, blocked: bool
+        self, publisher: str, password_required: bool | str, blocked: bool
     ):
         if publisher == "creator":
             self.client.force_login(self.owner)
@@ -3617,7 +3625,9 @@ class TestSharedPagesNeedAccessToTheirInsights(APIBaseTest):
         )
 
         response = self.client.patch(
-            f"/api/projects/{self.team.id}/dashboards/{dashboard.id}/sharing", {"password_required": False}
+            f"/api/projects/{self.team.id}/dashboards/{dashboard.id}/sharing",
+            {"password_required": password_required},
+            format="json",
         )
 
         config.refresh_from_db()

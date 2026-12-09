@@ -1,5 +1,5 @@
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from copy import copy
 from typing import Any, Optional, cast
 from urllib.parse import urlparse, urlunparse
@@ -415,11 +415,13 @@ class SharingConfigurationSerializer(UserAccessControlSerializerMixin, serialize
         return SharePasswordSerializer(obj.share_passwords.filter(is_active=True), many=True).data
 
 
-def _widens_share(data: Any, config: SharingConfiguration | None) -> bool:
+def _widens_share(validated_data: Mapping[str, Any], config: SharingConfiguration | None) -> bool:
     """Whether the update shows the share to more people: it enables the share, or it removes the
-    password of a live share. With no `config`, whether it can, whatever the share's state."""
-    enables = bool(data.get("enabled")) and (config is None or not config.enabled)
-    removes_password = data.get("password_required") in (False, "false") and (
+    password of a live share. With no `config`, whether it can, whatever the share's state.
+    It reads the serializer's validated values, because the serializer also accepts spellings
+    such as "0" or "off" for false."""
+    enables = validated_data.get("enabled") is True and (config is None or not config.enabled)
+    removes_password = validated_data.get("password_required") is False and (
         config is None or (config.enabled and config.password_required)
     )
     return enables or removes_password
@@ -594,13 +596,13 @@ class SharingConfigurationViewSet(
         # without warehouse access control), so gate every update that widens the audience: the
         # publisher must have access to everything the artifact queries and shows, or sharing
         # becomes an escalation channel.
+        serializer = self.get_serializer(instance, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
         gate_widening = (
-            _widens_share(request.data, None)
+            _widens_share(serializer.validated_data, None)
             and self.team.organization.is_feature_available(AvailableFeature.ACCESS_CONTROL)
             and not self.user_access_control.is_organization_admin
         )
-        serializer = self.get_serializer(instance, data=request.data, partial=True)
-        serializer.is_valid(raise_exception=True)
 
         with transaction.atomic():
             if context.get("recording_session_id"):
@@ -608,7 +610,7 @@ class SharingConfigurationViewSet(
 
             instance.lock_resource()
             instance = self._get_sharing_configuration(context, dedupe=True)
-            widens = gate_widening and _widens_share(request.data, instance)
+            widens = gate_widening and _widens_share(serializer.validated_data, instance)
             if widens:
                 # An insight save holds this lock while it checks whether its dashboards are shared, so
                 # the queries read below are the queries the link serves once this request commits.
