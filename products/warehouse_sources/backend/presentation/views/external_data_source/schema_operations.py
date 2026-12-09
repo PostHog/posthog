@@ -288,14 +288,14 @@ class ExternalDataSourceBulkUpdateSchemaSerializer(serializers.Serializer):
         help_text="How CDC-backed tables should be exposed.",
     )
     enabled_columns = serializers.ListField(
-        child=serializers.CharField(),
+        child=serializers.CharField(trim_whitespace=False),
         required=False,
         allow_null=True,
         allow_empty=True,
         help_text="Columns to sync. Null means sync all columns.",
     )
     masked_columns = serializers.ListField(
-        child=serializers.CharField(),
+        child=serializers.CharField(trim_whitespace=False),
         required=False,
         allow_null=True,
         allow_empty=True,

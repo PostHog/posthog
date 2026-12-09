@@ -8161,6 +8161,53 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
         assert "email" in table.hogql_definition().fields
         assert "_email" not in table.hogql_definition().fields
 
+        # Whitespace-padded source identifiers (e.g. " email " vs "email") must not be trimmed on save.
+        ws_table = DataWarehouseTable.objects.create(
+            name="stripe_contacts_ws",
+            format="DeltaS3Wrapper",
+            team=self.team,
+            url_pattern="https://bucket.s3/contacts_ws/*",
+            queryable_folder="contacts_ws__query_1",
+            row_count=5,
+            external_data_source=source,
+            columns={
+                "id": {"clickhouse": "String"},
+                "email": {"clickhouse": "Nullable(String)"},
+                "_email": {"clickhouse": "Nullable(String)"},
+            },
+        )
+        ws_schema = ExternalDataSchema.objects.create(
+            name="contacts_ws",
+            team=self.team,
+            source=source,
+            table=ws_table,
+            should_sync=False,
+            sync_type=ExternalDataSchema.SyncType.FULL_REFRESH,
+            sync_type_config={
+                "column_source_names": {"id": "id", "_email": " email ", "email": "email"},
+                "schema_metadata": {
+                    "observed_source_names": True,
+                    "columns": [
+                        {"name": "id", "data_type": "string", "is_nullable": False},
+                        {"name": " email ", "data_type": "string", "is_nullable": True, "storage_name": "_email"},
+                        {"name": "email", "data_type": "string", "is_nullable": True},
+                    ],
+                },
+            },
+        )
+        ws_patch = self.client.patch(
+            f"/api/projects/{self.team.id}/external_data_schemas/{ws_schema.id}/",
+            {"enabled_columns": ["id", " email "]},
+            format="json",
+        )
+        assert ws_patch.status_code == 200, ws_patch.json()
+        ws_schema.refresh_from_db()
+        assert ws_schema.enabled_columns == ["id", " email "]
+        ws_table.refresh_from_db()
+        assert set(ws_table.columns or {}) == {"id", "_email"}
+        assert "_email" in ws_table.hogql_definition().fields
+        assert "email" not in ws_table.hogql_definition().fields
+
     def test_pending_mask_hides_prefixed_storage_alias_and_suppresses_bounds(self) -> None:
         from products.warehouse_sources.backend.models.column_statistics import (
             WarehouseColumnStatistics,
