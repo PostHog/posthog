@@ -8,7 +8,7 @@ those, so resolution is the only faithful definition of "what this query reads".
 
 from rest_framework import exceptions
 
-from posthog.hogql.cohort_access import reads_hidden_cohort
+from posthog.hogql.cohort_access import readable_cohorts, reads_hidden_cohort
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import Database
 from posthog.hogql.errors import ExposedHogQLError, ResolutionError, TableAccessDeniedError
@@ -59,3 +59,8 @@ def assert_reads_no_hidden_cohort(context: HogQLContext) -> None:
     store every member."""
     if reads_hidden_cohort(context):
         raise exceptions.PermissionDenied("This query reads the members of a cohort that you don't have access to.")
+
+
+def user_can_read_every_cohort(team: Team, user: User) -> bool:
+    """Whether no access rule hides a cohort of the team from the user. An org admin reads every cohort."""
+    return not readable_cohorts(HogQLContext(team_id=team.pk, team=team, user=user)).restricts

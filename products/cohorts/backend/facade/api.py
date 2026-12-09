@@ -106,6 +106,11 @@ _FIXED_COLUMN_FILTER_TYPES = frozenset({"event", "person", "element", "behaviora
 # The exception: property_to_expr reads a key with this prefix as a field of the table that owns the properties
 # column, and a saved expression or a lazy join can define that field.
 _TABLE_FIELD_KEY_PREFIX = "$virt"
+# The types of a cohort's own criteria that `cohort_ids_read_inline` reads by their own rules. A criterion of any other
+# type, such as a person property, is scanned as a leaf filter, because its key can also name a field of the table.
+_CRITERION_TYPES_SCANNED_SEPARATELY = (
+    frozenset({"behavioral", "hogql"}) | _COHORT_REFERENCE_TYPES | _STORED_MEMBERSHIP_REFERENCE_TYPES
+)
 
 
 def cohort_ids_read_inline(
@@ -142,6 +147,9 @@ def cohort_ids_read_inline(
             )
             leaf_filters += [
                 f for prop in c.properties.flat if prop.event_filters for f in _leaf_filters(prop.event_filters)
+            ]
+            leaf_filters += [
+                prop.to_dict() for prop in c.properties.flat if prop.type not in _CRITERION_TYPES_SCANNED_SEPARATELY
             ]
             action_ids |= _referenced_action_ids(c)
         leaf_filters = _with_nested_leaves(leaf_filters, action_ids, action_step_filters)

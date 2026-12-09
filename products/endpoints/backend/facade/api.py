@@ -42,7 +42,6 @@ if TYPE_CHECKING:
     from products.endpoints.backend.logic.execution import EndpointExecutionService
     from products.endpoints.backend.logic.materialization import (
         EndpointMaterializationService,
-        assert_user_can_read_backing_view_source,
         build_materialization_info,
     )
     from products.endpoints.backend.logic.validation import (
@@ -58,7 +57,6 @@ _LAZY = {
     "EndpointCrudService": "logic.crud",
     "EndpointExecutionService": "logic.execution",
     "EndpointMaterializationService": "logic.materialization",
-    "assert_user_can_read_backing_view_source": "logic.materialization",
     "build_materialization_info": "logic.materialization",
     "validate_bucket_overrides": "logic.validation",
     "validate_endpoint_request": "logic.validation",
@@ -172,7 +170,6 @@ __all__ = [
     "EndpointCrudService",
     "EndpointExecutionService",
     "EndpointMaterializationService",
-    "assert_user_can_read_backing_view_source",
     "build_endpoint_hogql",
     "build_materialization_info",
     "generate_openapi_spec",

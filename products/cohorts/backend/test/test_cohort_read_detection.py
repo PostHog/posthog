@@ -380,6 +380,49 @@ class TestCohortReadDetection(APIBaseTest):
                 for kind, table_name in (("event", "events"), ("person", "persons"))
             ],
             (
+                "too_slow_to_inline_with_a_virtual_person_property_naming_a_saved_expression_at_the_top_level",
+                lambda t: t._slow_cohort_query(
+                    Cohort.objects.create(
+                        team=t.team,
+                        name="Virtual person property",
+                        groups=[
+                            {
+                                "properties": [
+                                    {
+                                        "type": "person",
+                                        "key": t._virtual_property_reading_hidden("persons"),
+                                        "operator": "is_set",
+                                    }
+                                ]
+                            }
+                        ],
+                    )
+                ),
+                ["cohort"],
+            ),
+            (
+                "too_slow_to_inline_with_a_person_metadata_criterion",
+                lambda t: t._slow_cohort_query(
+                    Cohort.objects.create(
+                        team=t.team,
+                        name="Created recently",
+                        groups=[
+                            {
+                                "properties": [
+                                    {
+                                        "type": "person_metadata",
+                                        "key": "created_at",
+                                        "value": "2024-01-01",
+                                        "operator": "is_date_after",
+                                    }
+                                ]
+                            }
+                        ],
+                    )
+                ),
+                [],
+            ),
+            (
                 "too_slow_to_inline_with_a_field_filter_on_an_events_column_in_an_action_step",
                 lambda t: t._slow_cohort_on_action(
                     [{"type": "data_warehouse", "key": "distinct_id", "operator": "is_set"}]

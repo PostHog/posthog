@@ -46,7 +46,7 @@ from posthog.helpers.impersonation import is_impersonated
 from posthog.models import Team, User
 from posthog.models.activity_logging.activity_log import Change, Detail, changes_between, log_activity
 from posthog.rate_limit import ModelRenameBurstRateThrottle, ModelRenameSustainedRateThrottle
-from posthog.rbac.query_access import assert_reads_no_hidden_cohort
+from posthog.rbac.query_access import assert_reads_no_hidden_cohort, user_can_read_every_cohort
 
 from products.access_control.backend.presentation.access_control import UserAccessControlSerializerMixin
 from products.data_modeling.backend.facade import api as modeling_api
@@ -226,6 +226,11 @@ INCREMENTAL_CONFIG_CHANGED_REFUSAL = (
     "This view's incremental settings changed while you were editing it. Reload the view and try again."
 )
 
+
+ENDPOINT_VIEW_SCHEDULE_REFUSAL = (
+    "This view belongs to an endpoint, and you don't have access to every cohort in this project. "
+    "Change the schedule from the endpoint instead."
+)
 
 RENAME_NEEDS_PLAN_DETAIL = (
     "Other models read this model. Request its rename plan, then rename it with the rename action, "
@@ -1068,31 +1073,43 @@ class DataWarehouseSavedQuerySerializer(
         # Falls back to the stored config so editing the query of an already-incremental view is
         # checked too. Otherwise a query that incremental cannot serve would save while the view
         # stays incremental, and only fail at the next run.
-        requested_config = attrs.get("incremental_config")
-        config = requested_config
+        config = attrs.get("incremental_config")
         if config is None and self.instance is not None:
             config = self.instance.incremental_config
         incremental = isinstance(config, dict) and bool(config.get("enabled"))
+        # The access checks read the settings that this write stores. A request that clears the settings stores none,
+        # and `incremental` then still holds the stored settings that the write removes.
+        stays_incremental = incremental and not ("incremental_config" in attrs and attrs["incremental_config"] is None)
+        changes_incremental_settings = (
+            self.instance is not None
+            and "incremental_config" in attrs
+            and attrs["incremental_config"] != self.instance.incremental_config
+        )
+
+        if (
+            self.instance is not None
+            and self.instance.origin == DataWarehouseSavedQuery.Origin.ENDPOINT
+            and (attrs.get("sync_frequency") not in (None, "never") or changes_incremental_settings)
+            and not user_can_read_every_cohort(self.instance.team, cast(User, self.context["request"].user))
+        ):
+            # A run rebuilds this view's query from the endpoint version, so no query that this serializer can
+            # compile shows which cohorts the run reads.
+            raise exceptions.PermissionDenied(ENDPOINT_VIEW_SCHEDULE_REFUSAL)
 
         compiled = getattr(self, "_compiled_query_context", None)
         if (
             compiled is not None
             and reads_hidden_cohort(compiled)
-            and (self._changes_what_materializes(attrs, incremental) or self._feeds_a_materialized_view(attrs))
+            and (self._changes_what_materializes(attrs, stays_incremental) or self._feeds_a_materialized_view(attrs))
         ):
             # A materialization run compiles the query with no user, so its table holds every cohort's members.
             assert_reads_no_hidden_cohort(compiled)
         if (
             self.instance is not None
             and "query" not in attrs
-            and "incremental_config" in attrs
-            and attrs["incremental_config"] != self.instance.incremental_config
-            # Clearing the settings of a view that doesn't materialize starts no run, so `incremental` doesn't
-            # decide here: it falls back to the stored settings that this write removes.
-            and (
-                (isinstance(requested_config, dict) and bool(requested_config.get("enabled")))
-                or self.instance.is_materialized
-            )
+            and changes_incremental_settings
+            # Clearing the settings of a view that doesn't materialize starts no run.
+            and (stays_incremental or self.instance.is_materialized)
         ):
             # The settings decide which rows a run reads again and whether it rebuilds the table, so changing them is
             # the same grant as materializing the stored query.

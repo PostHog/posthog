@@ -778,8 +778,11 @@ class TestMaterializationRequiresCohortAccess(WarehouseAccessControlTestMixin):
         view.refresh_from_db()
         assert (view.incremental_config == stored) == (expected_status == status.HTTP_403_FORBIDDEN)
 
+    @parameterized.expand([("settings_alone", False), ("with_the_unchanged_query", True)])
     @patch("posthog.hogql.functions.cohort._is_inline_flag_enabled", return_value=False)
-    def test_clearing_the_incremental_settings_of_a_view_that_does_not_materialize_needs_no_cohort_access(self, _flag):
+    def test_clearing_the_incremental_settings_of_a_view_that_does_not_materialize_needs_no_cohort_access(
+        self, _name, resubmit_query, _flag
+    ):
         view = self._view(
             "SELECT toStartOfDay(timestamp) AS day, count() AS c FROM events "
             f"WHERE person_id IN COHORT {self.hidden.pk} GROUP BY day"
@@ -787,8 +790,11 @@ class TestMaterializationRequiresCohortAccess(WarehouseAccessControlTestMixin):
         DataWarehouseSavedQuery.objects.filter(pk=view.pk).update(
             incremental_config={"enabled": True, "incremental_key": "day", "unique_key": ["day"], "lookback_seconds": 0}
         )
+        body: dict = {"incremental": None}
+        if resubmit_query:
+            body.update(query=view.query, edited_history_id=str(view.query_revision))
 
-        response = self.client.patch(f"{self._url(view)}/", {"incremental": None}, format="json")
+        response = self.client.patch(f"{self._url(view)}/", body, format="json")
 
         assert response.status_code == status.HTTP_200_OK, response.content
         view.refresh_from_db()

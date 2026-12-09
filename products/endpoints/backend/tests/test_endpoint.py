@@ -1720,7 +1720,9 @@ class TestMaterializationPreview(ClickhouseTestMixin, APIBaseTest):
         version.refresh_from_db()
         assert (version.saved_query is not None) == (expected_status == status.HTTP_200_OK)
 
-    def _materialized_endpoint_reading_a_cohort(self) -> tuple[EndpointVersion, Cohort]:
+    def _materialized_endpoint_reading_a_cohort(
+        self, query: dict | None = None, bucket_overrides: dict[str, str] | None = None
+    ) -> tuple[EndpointVersion, Cohort]:
         self.organization.available_product_features = [
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
         ]
@@ -1728,19 +1730,20 @@ class TestMaterializationPreview(ClickhouseTestMixin, APIBaseTest):
         self.organization_membership.level = OrganizationMembership.Level.MEMBER
         self.organization_membership.save()
         cohort = Cohort.objects.create(team=self.team, name="Members", is_static=True)
-        self.client.post(
-            f"/api/environments/{self.team.id}/endpoints/",
-            {
-                "name": "cohort-members",
-                "query": {
-                    "kind": "HogQLQuery",
-                    "query": f"SELECT person_id FROM static_cohort_people WHERE cohort_id = {cohort.pk}",
-                },
-            },
-            format="json",
+        query = query or {
+            "kind": "HogQLQuery",
+            "query": "SELECT person_id FROM static_cohort_people WHERE cohort_id = {cohort_id}",
+        }
+        query = {**query, "query": query["query"].replace("{cohort_id}", str(cohort.pk))}
+        created = self.client.post(
+            f"/api/environments/{self.team.id}/endpoints/", {"name": "cohort-members", "query": query}, format="json"
         )
+        assert created.status_code == status.HTTP_201_CREATED, created.json()
+        enable: dict = {"is_materialized": True}
+        if bucket_overrides is not None:
+            enable["bucket_overrides"] = bucket_overrides
         materialized = self.client.patch(
-            f"/api/environments/{self.team.id}/endpoints/cohort-members/", {"is_materialized": True}, format="json"
+            f"/api/environments/{self.team.id}/endpoints/cohort-members/", enable, format="json"
         )
         assert materialized.status_code == status.HTTP_200_OK, materialized.json()
         version = EndpointVersion.objects.get(endpoint__name="cohort-members", endpoint__team=self.team, version=1)
@@ -1804,14 +1807,58 @@ class TestMaterializationPreview(ClickhouseTestMixin, APIBaseTest):
 
         targets_before = declared_targets()
 
-        response = self.client.patch(f"/api/environments/{self.team.id}/endpoints/cohort-members/", body, format="json")
+        with mock.patch.object(
+            DataWarehouseSavedQuery,
+            "schedule_materialization",
+            autospec=True,
+            side_effect=DataWarehouseSavedQuery.schedule_materialization,
+        ) as schedule:
+            response = self.client.patch(
+                f"/api/environments/{self.team.id}/endpoints/cohort-members/", body, format="json"
+            )
 
         assert response.status_code == expected_status, response.json()
         assert declared_targets() == targets_before
+        if "data_freshness_seconds" not in body:
+            # Scheduling a DAG whose schedules were removed starts them again.
+            schedule.assert_not_called()
 
-    @parameterized.expand([("hidden", True, status.HTTP_403_FORBIDDEN), ("readable", False, status.HTTP_200_OK)])
-    def test_a_warehouse_cadence_edit_of_a_backing_view_checks_the_query_that_the_endpoint_version_runs(
-        self, _name: str, hidden: bool, expected_status: int
+    def test_a_description_edit_keeps_bucket_overrides_after_losing_access_to_the_cohort(self):
+        for variable_id, code_name in ((self.var_id_1, "start_ts"), (self.var_id_2, "end_ts")):
+            InsightVariable.objects.create(team=self.team, id=variable_id, code_name=code_name, type="String")
+        version, cohort = self._materialized_endpoint_reading_a_cohort(
+            {
+                **self.variable_query,
+                "query": f"{self.variable_query['query']} AND person_id IN COHORT {{cohort_id}}",
+            },
+            bucket_overrides={"timestamp": "hour"},
+        )
+        AccessControl.objects.create(team=self.team, resource="cohort", resource_id=str(cohort.pk), access_level="none")
+
+        response = self.client.patch(
+            f"/api/environments/{self.team.id}/endpoints/cohort-members/", {"description": "Updated"}, format="json"
+        )
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        version.refresh_from_db()
+        assert version.bucket_overrides == {"timestamp": "hour"}
+
+    @parameterized.expand(
+        [
+            ("cadence_while_a_cohort_is_hidden", True, False, {"sync_frequency": "1hour"}, status.HTTP_403_FORBIDDEN),
+            (
+                "incremental_settings_with_the_query_resubmitted_while_a_cohort_is_hidden",
+                True,
+                True,
+                {"incremental": {"enabled": False, "incremental_key": "person_id", "unique_key": ["person_id"]}},
+                status.HTTP_403_FORBIDDEN,
+            ),
+            ("pause_while_a_cohort_is_hidden", True, False, {"sync_frequency": "never"}, status.HTTP_200_OK),
+            ("cadence_while_every_cohort_is_readable", False, False, {"sync_frequency": "1hour"}, status.HTTP_200_OK),
+        ]
+    )
+    def test_a_warehouse_edit_of_a_backing_view_schedule_needs_access_to_every_cohort(
+        self, _name: str, hidden: bool, resubmit_query: bool, body: dict, expected_status: int
     ):
         version, cohort = self._materialized_endpoint_reading_a_cohort()
         if hidden:
@@ -1821,19 +1868,22 @@ class TestMaterializationPreview(ClickhouseTestMixin, APIBaseTest):
         saved_query = version.saved_query
         assert saved_query is not None
         # A run rebuilds the stored query from the endpoint version, so the stored text is not what materializes.
-        DataWarehouseSavedQuery.objects.filter(pk=saved_query.pk).update(
-            query={"kind": "HogQLQuery", "query": "SELECT 1 AS person_id"}
-        )
+        stored_query = {"kind": "HogQLQuery", "query": "SELECT 1 AS person_id"}
+        DataWarehouseSavedQuery.objects.filter(pk=saved_query.pk).update(query=stored_query)
+        saved_query.refresh_from_db()
+        if resubmit_query:
+            body = {**body, "query": stored_query, "edited_history_id": str(saved_query.query_revision)}
 
         response = self.client.patch(
-            f"/api/environments/{self.team.id}/warehouse_saved_queries/{saved_query.pk}/",
-            {"sync_frequency": "1hour"},
-            format="json",
+            f"/api/environments/{self.team.id}/warehouse_saved_queries/{saved_query.pk}/", body, format="json"
         )
 
         assert response.status_code == expected_status, response.json()
-        node = Node.objects.get(team=self.team, saved_query=saved_query)
-        assert get_declared_target(node) == (timedelta(days=1) if hidden else timedelta(hours=1))
+        if expected_status == status.HTTP_403_FORBIDDEN:
+            node = Node.objects.get(team=self.team, saved_query=saved_query)
+            assert get_declared_target(node) == timedelta(days=1)
+            saved_query.refresh_from_db()
+            assert saved_query.incremental_config is None
 
     def test_changing_a_materialized_endpoint_query_to_read_a_hidden_cohort_does_not_materialize_it(self):
         self.organization.available_product_features = [
