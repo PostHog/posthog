@@ -709,29 +709,26 @@ export const visionObservationsSearchViewedCreate = async (
     })
 }
 
-export const getEnvironmentVisionQuotaRetrieveUrl = (projectId: string) => {
+export const getVisionQuotaRetrieveUrl = (projectId: string) => {
     return `/api/projects/${projectId}/vision/quota/`
 }
 
-export const environmentVisionQuotaRetrieve = async (
-    projectId: string,
-    options?: RequestInit
-): Promise<VisionQuotaApi> => {
-    return apiMutator<VisionQuotaApi>(getEnvironmentVisionQuotaRetrieveUrl(projectId), {
+export const visionQuotaRetrieve = async (projectId: string, options?: RequestInit): Promise<VisionQuotaApi> => {
+    return apiMutator<VisionQuotaApi>(getVisionQuotaRetrieveUrl(projectId), {
         ...options,
         method: 'GET',
     })
 }
 
-export const getEnvironmentVisionQuotaSpendSeriesRetrieveUrl = (projectId: string) => {
+export const getVisionQuotaSpendSeriesRetrieveUrl = (projectId: string) => {
     return `/api/projects/${projectId}/vision/quota/spend_series/`
 }
 
-export const environmentVisionQuotaSpendSeriesRetrieve = async (
+export const visionQuotaSpendSeriesRetrieve = async (
     projectId: string,
     options?: RequestInit
 ): Promise<VisionSpendSeriesApi> => {
-    return apiMutator<VisionSpendSeriesApi>(getEnvironmentVisionQuotaSpendSeriesRetrieveUrl(projectId), {
+    return apiMutator<VisionSpendSeriesApi>(getVisionQuotaSpendSeriesRetrieveUrl(projectId), {
         ...options,
         method: 'GET',
     })

@@ -23,6 +23,23 @@
     }
 }
 
+// The square download. Half its 1080px picture size, captured at twice the scale, so text and the hedgehog
+// keep the size they have in the story.
+.MCPWrapped__square {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    width: 540px;
+    height: 540px;
+    padding: 2.25rem;
+    overflow: hidden;
+    color: white;
+
+    h2 {
+        color: inherit;
+    }
+}
+
 // Award tiles sit on a faint white, so the card's color still shows through them.
 .MCPWrapped__tile {
     background: rgb(0 0 0 / 18%);
@@ -46,18 +63,6 @@
 .MCPWrapped__hero-hoggie {
     filter: drop-shadow(0 18px 22px rgb(10 8 30 / 40%));
     animation: MCPWrapped__float 5s ease-in-out infinite;
-}
-
-// The download button sits flat and filled under the poster. A zero chrome depth drops LemonButton's raised
-// edge and its press movement, the same way its tertiary buttons are flat, and the face takes the primary
-// color that the raised edge used to carry.
-.LemonButton.MCPWrapped__download {
-    --lemon-button-chrome-depth: 0px;
-    --lemon-button-hover-depth: 0px;
-    --lemon-button-press-depth: 0px;
-    --lemon-button-bg-color: var(--primary-3000-frame-bg);
-    --lemon-button-bg-color-active: var(--primary-3000-frame-bg);
-    --button-border-color: var(--primary-3000-button-border);
 }
 
 // A soft block behind the one figure a story line is about, the way posthog.com marks what matters.
@@ -183,39 +188,56 @@
     }
 }
 
+// The brand blue (#1490E8) on a tint of itself, so the call count reads as the one figure that matters in both
+// themes.
+.MCPWrapped__highlight {
+    color: #1490e8;
+    background: color-mix(in srgb, #1490e8 16%, transparent);
+}
+
+// The pop-up's buttons and the download button, sized and colored from the design mock: flat (no raised shelf,
+// darker edge or press movement), small corners, and roomy side padding. Play and Download keep the app's primary
+// orange; Later is the brand blue on a tint of itself, the same pairing as the tool-call highlight above it.
+.quill-button.MCPWrapped__button {
+    --quill-button-shelf: 0px;
+    --quill-button-edge: var(--quill-button-face);
+
+    height: 2rem;
+    padding-inline: 1rem;
+    font-size: 0.875rem;
+    font-weight: 600;
+    border-radius: 0.25rem;
+
+    &::before,
+    &::after {
+        border-radius: 0.25rem;
+    }
+
+    &:active {
+        translate: none;
+    }
+}
+
+// Brand blue (#1490E8) and its darker and lighter tones from @posthog/brand.
+.quill-button.MCPWrapped__teaser-later {
+    color: #106fb2;
+    background: color-mix(in srgb, #1490e8 22%, transparent);
+    border-color: transparent;
+
+    &:hover {
+        color: #106fb2;
+        background: color-mix(in srgb, #1490e8 30%, transparent);
+    }
+
+    [theme='dark'] & {
+        color: #a1d3f7;
+
+        &:hover {
+            color: #a1d3f7;
+        }
+    }
+}
+
 .MCPWrapped__teaser h2 {
     color: inherit;
-}
-
-// The pop-up sits on the dark intro ground, where the app's light and dark button themes both lose contrast, so
-// its buttons are painted for that ground: a solid white button to play and a see-through one to dismiss.
-.MCPWrapped__teaser-play,
-.MCPWrapped__teaser-later {
-    min-width: 6rem;
-    height: 2.25rem;
-    padding-inline: 1.25rem;
-    font-size: 0.875rem;
-    transition: background-color 150ms ease;
-}
-
-.MCPWrapped__teaser-play {
-    color: #151515;
-    background: white;
-    border-color: white;
-
-    &:hover {
-        color: #151515;
-        background: rgb(255 255 255 / 88%);
-    }
-}
-
-.MCPWrapped__teaser-later {
-    color: white;
-    background: rgb(255 255 255 / 10%);
-    border-color: rgb(255 255 255 / 30%);
-
-    &:hover {
-        color: white;
-        background: rgb(255 255 255 / 18%);
-    }
 }

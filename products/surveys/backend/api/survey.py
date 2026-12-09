@@ -74,10 +74,9 @@ from posthog.models.proxy_record import ProxyRecord
 from posthog.models.team.team import Team
 from posthog.models.user import User
 from posthog.models.utils import UUIDT
-from posthog.permissions import get_authenticator_scoped_team_ids
+from posthog.permissions import get_authenticator_scoped_team_ids, request_subject
 from posthog.utils_cors import cors_response
 
-from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.access_control.backend.presentation.access_control import (
     AccessControlViewSetMixin,
     UserAccessControlSerializerMixin,
@@ -87,6 +86,9 @@ from products.actions.backend.presentation.views.action import ActionSerializer,
 from products.approvals.backend.exceptions import ApprovalRequired
 from products.approvals.backend.presentation.mixins import ApprovalHandlingMixin
 from products.approvals.backend.transactions import gated_atomic
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import CheckRequest, Resource
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.feature_flags.backend.api.feature_flag import (
     BEHAVIOURAL_COHORT_FOUND_ERROR_CODE,
     REALTIME_COHORT_NOT_READY_ERROR_CODE,
@@ -168,7 +170,9 @@ SURVEY_APPEARANCE_HTML_FIELDS = (
     "introScreenHeader",
     "introScreenDescription",
     "introScreenButtonText",
+    "submitButtonText",
     "backButtonText",
+    "skipButtonText",
 )
 SURVEY_QUESTION_HTML_FIELDS = (
     "question",
@@ -385,7 +389,13 @@ class GeneratedSurveyRootTranslationSerializer(serializers.Serializer):
     introScreenButtonText = serializers.CharField(
         required=False, allow_blank=True, help_text="Translated intro screen button text."
     )
+    submitButtonText = serializers.CharField(
+        required=False, allow_blank=True, help_text="Translated default submit button text."
+    )
     backButtonText = serializers.CharField(required=False, allow_blank=True, help_text="Translated back button text.")
+    skipButtonText = serializers.CharField(
+        required=False, allow_blank=True, help_text="Translated skip button text for optional questions."
+    )
 
 
 class GeneratedSurveyQuestionTranslationSerializer(serializers.Serializer):
@@ -917,6 +927,10 @@ class SurveyAppearanceSchemaSerializer(serializers.Serializer):
     backButtonText = serializers.CharField(
         required=False,
         help_text="Optional override for the back button label. Defaults to 'Back'.",
+    )
+    skipButtonText = serializers.CharField(
+        required=False,
+        help_text="Optional override for the label of the button that skips an optional question. Defaults to 'Skip'.",
     )
     widgetType = serializers.ChoiceField(choices=["button", "tab", "selector"], required=False)
     widgetSelector = serializers.CharField(required=False)
@@ -1466,9 +1480,23 @@ class SurveySerializerCreateUpdateOnly(serializers.ModelSerializer):
         if self.instance is not None:
             action_ids -= set(self.instance.actions.values_list("id", flat=True))
         added_actions = get_actions(project_id=self.context["project_id"], action_ids=action_ids)
-        denied_ids = self.context["view"].user_access_control.denied_object_ids(
-            "action", [(str(action.id), action.team_id, action.created_by_id) for action in added_actions], "viewer"
+        subject = request_subject(self.context["request"])
+        viewable = authorization.check(
+            [
+                CheckRequest(
+                    resource=Resource(
+                        type=ResourceType.ACTION,
+                        id=str(action.id),
+                        project_id=action.team_id,
+                        created_by_id=action.created_by_id,
+                    ),
+                    action=Action.VIEW,
+                    subject=subject,
+                )
+                for action in added_actions
+            ]
         )
+        denied_ids = [str(action.id) for action, allowed in zip(added_actions, viewable, strict=True) if not allowed]
         if denied_ids:
             raise serializers.ValidationError(
                 f"You don't have viewer access to action(s) {', '.join(denied_ids)}. "
@@ -3655,9 +3683,7 @@ class SurveyViewSet(ApprovalHandlingMixin, TeamAndOrgViewSetMixin, AccessControl
             }
         )
 
-    def _check_duplicate_target_access(
-        self, request: request.Request, target_team: Team, access_control: UserAccessControl
-    ) -> None:
+    def _check_duplicate_target_access(self, request: request.Request, target_team: Team) -> None:
         # The permission classes check only the source project in the URL. Apply the checks that
         # `POST /surveys/` in the target project applies: the key's project scope, project access,
         # and survey editor access.
@@ -3667,10 +3693,11 @@ class SurveyViewSet(ApprovalHandlingMixin, TeamAndOrgViewSetMixin, AccessControl
                 f"API key does not have access to the requested project: ID {target_team.id}."
             )
 
-        if (
-            self.user_permissions.team(target_team).effective_membership_level is None
-            or not access_control.check_access_level_for_object(target_team, required_level="member")
-            or not access_control.check_access_level_for_resource("survey", required_level="editor")
+        subject = request_subject(request)
+        if not authorization.check(
+            resource=Resource.project(target_team.pk), action=Action.VIEW, subject=subject
+        ) or not authorization.check(
+            resource=Resource(type=ResourceType.SURVEY, project_id=target_team.pk), action=Action.EDIT, subject=subject
         ):
             raise exceptions.PermissionDenied(
                 f"You don't have permission to create surveys in project {target_team.id}. "
@@ -3678,7 +3705,7 @@ class SurveyViewSet(ApprovalHandlingMixin, TeamAndOrgViewSetMixin, AccessControl
             )
 
     @action(methods=["POST"], detail=True, required_scopes=["survey:write"])
-    def duplicate_to_projects(self, request: request.Request, **kwargs):
+    def duplicate_to_projects(self, request: request.Request, **kwargs) -> Response:
         """Duplicate a survey to multiple projects in a single transaction.
 
         Accepts a list of target team IDs and creates a copy of the survey in each project.
@@ -3715,7 +3742,7 @@ class SurveyViewSet(ApprovalHandlingMixin, TeamAndOrgViewSetMixin, AccessControl
             raise exceptions.ValidationError("One or more target teams not found or you don't have access to them")
 
         for target_team in target_teams:
-            self._check_duplicate_target_access(request, target_team, target_access_controls[target_team.id])
+            self._check_duplicate_target_access(request, target_team)
 
         duplicate_timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         created_surveys = []

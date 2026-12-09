@@ -19,7 +19,14 @@ from products.warehouse_sources.sources.reddit_ads.reddit_ads import (
 from products.warehouse_sources.sources.reddit_ads.settings import REDDIT_ADS_CONFIG
 from products.warehouse_sources.sources.reddit_ads.source import RedditAdsSource
 from products.warehouse_sources.sources.sdk import IntegrationAccountListingError
-from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, SourceDriver, scripted_network
+from products.warehouse_sources.sources.sdk.internals import Any_Source_Errors
+from products.warehouse_sources.sources.sdk.testing import (
+    ScriptedResponse,
+    SourceDriver,
+    always,
+    error_message_matches,
+    scripted_network,
+)
 
 
 class TestRedditAdsHelperFunctions:
@@ -323,3 +330,21 @@ class TestRedditAdsListEndpointTransport:
         # The parent id is authoritative: post rows carry a nullable `profile_id`, but the primary key
         # is (profile_id, id), so an unpopulated one would collapse posts across profiles.
         assert [(row["profile_id"], row["id"]) for row in result.rows] == [("t2_p1", "post-1"), ("t2_p2", "post-2")]
+
+    @parameterized.expand([("profiles",), ("structured_posts",)])
+    def test_profiles_bad_request_stays_retryable_with_its_own_message(self, schema: str):
+        # Reddit has answered the profiles list with 400 for every ad account at once during its
+        # own outages, so a 400 there must not switch the schema off.
+        source = RedditAdsSource()
+        integration = mock.MagicMock(access_token="test_token")
+        driver = SourceDriver(source, RedditAdsSourceConfig(reddit_integration_id=456, account_id="789"))
+        with mock.patch.object(RedditAdsSource, "get_oauth_integration", return_value=integration):
+            result = driver.run(schema, always(ScriptedResponse(status=400)))
+
+        error = str(result.raised)
+        assert "/profiles?page.size=100" in error
+        assert not error_message_matches(error, {**Any_Source_Errors, **source.get_non_retryable_errors()})
+        assert [message for key, message in source.get_retry_exhausted_errors().items() if key in error] == [
+            "Reddit Ads didn't return this ad account's profiles, so this sync didn't finish. If it keeps failing, "
+            "check that the account has community profiles enabled."
+        ]

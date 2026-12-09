@@ -43,7 +43,7 @@ class Command(BaseCommand):
                     )
 
                 if not dry_run:
-                    self.stdout.write(self.style.SUCCESS(f"Writing batch..."))
+                    self.stdout.write(self.style.SUCCESS("Writing batch..."))
                     Team.objects.bulk_update(
                         teams_to_migrate,
                         ["session_recording_retention_period"],

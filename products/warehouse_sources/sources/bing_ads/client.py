@@ -10,8 +10,14 @@ from suds import WebFault
 
 from products.warehouse_sources.sources.sdk import IntegrationAccount
 
-from .schemas import REPORT_CONFIG, RESOURCE_SCHEMAS, BingAdsResource
-from .utils import ENVIRONMENT, REPORT_POLL_INTERVAL_MS, build_report_request, iter_report_row_pages
+from .schemas import HOURLY_AGGREGATION, REPORT_CONFIG, RESOURCE_SCHEMAS, BingAdsResource
+from .utils import (
+    ENVIRONMENT,
+    REPORT_POLL_INTERVAL_MS,
+    build_report_request,
+    iter_report_row_pages,
+    split_hourly_time_period,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -248,12 +254,17 @@ class BingAdsClient:
 
                 # Yielded from inside the working directory so the SDK keeps it for the whole read,
                 # and from inside the try so a fault raised mid-download still reports its detail.
-                yield from iter_report_row_pages(
+                pages = iter_report_row_pages(
                     reporting_service_manager=reporting_service_manager,
                     report_request=report_request,
                     report_type=report_config["report_type"],
                     account_id=account_id,
                 )
+                if report_config.get("aggregation") == HOURLY_AGGREGATION:
+                    for page in pages:
+                        yield [split_hourly_time_period(row) for row in page]
+                else:
+                    yield from pages
         except Exception as e:
             raise _wrap_with_fault_detail(e, f"Failed to generate {resource.value} report") from e
 

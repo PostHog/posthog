@@ -48,7 +48,7 @@ class TestPluginsUtils(SimpleTestCase):
         self.assertEqual(mock_github_request.call_count, 1)
         mock_github_request.assert_called_with(
             "GET",
-            "https://api.github.com/repos/PostHog/posthog/commits?sha=&path=",
+            "/repos/PostHog/posthog/commits?sha=&path=",
             source="plugins",
             priority=Priority.CRITICAL,
             headers={},
@@ -98,7 +98,7 @@ class TestPluginsUtils(SimpleTestCase):
         self.assertEqual(mock_github_request.call_count, 1)
         mock_github_request.assert_called_with(
             "GET",
-            "https://api.github.com/repos/PostHog/posthog/commits?sha=main&path=",
+            "/repos/PostHog/posthog/commits?sha=main&path=",
             source="plugins",
             priority=Priority.CRITICAL,
             headers={},
@@ -118,7 +118,7 @@ class TestPluginsUtils(SimpleTestCase):
         self.assertEqual(mock_github_request.call_count, 1)
         mock_github_request.assert_called_with(
             "GET",
-            "https://api.github.com/repos/PostHog/posthog/commits?sha=main&path=test/path/in/repo",
+            "/repos/PostHog/posthog/commits?sha=main&path=test/path/in/repo",
             source="plugins",
             priority=Priority.CRITICAL,
             headers={},
@@ -202,7 +202,7 @@ class TestPluginsUtils(SimpleTestCase):
         self.assertEqual(parsed_url.get("path", None), None)
         mock_github_request.assert_called_with(
             "GET",
-            "https://api.github.com/repos/PostHog/posthog/commits?sha=&path=",
+            "/repos/PostHog/posthog/commits?sha=&path=",
             source="plugins",
             priority=Priority.CRITICAL,
             headers={"Authorization": "Bearer TOKEN"},
@@ -234,7 +234,7 @@ class TestPluginsUtils(SimpleTestCase):
             self.assertEqual(parsed_url.get("private_token", None), None)
             mock_github_request.assert_called_with(
                 "GET",
-                "https://api.github.com/repos/PostHog/posthog/commits?sha=&path=",
+                "/repos/PostHog/posthog/commits?sha=&path=",
                 source="plugins",
                 priority=Priority.CRITICAL,
                 headers={"Authorization": "Bearer MY_GITHUB_TOKEN"},
@@ -255,7 +255,7 @@ class TestPluginsUtils(SimpleTestCase):
             self.assertEqual(parsed_url["private_token"], "TOKEN")
             mock_github_request.assert_called_with(
                 "GET",
-                "https://api.github.com/repos/PostHog/posthog/commits?sha=&path=",
+                "/repos/PostHog/posthog/commits?sha=&path=",
                 source="plugins",
                 priority=Priority.CRITICAL,
                 headers={"Authorization": "Bearer TOKEN"},

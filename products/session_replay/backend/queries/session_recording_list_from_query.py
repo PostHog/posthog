@@ -42,6 +42,10 @@ from posthog.ph_client import feature_enabled_or_false
 from posthog.types import AnyPropertyFilter
 
 from products.access_control.backend.facade.user_access_control import UserAccessControlError
+from products.session_replay.backend.facade.contracts import (
+    GROUP_KEY_RESOLUTION_MAX_SECONDS,
+    SessionRecordingQueryResult,
+)
 from products.session_replay.backend.models.metadata import ONGOING_SESSION_WINDOW_MINUTES
 from products.session_replay.backend.queries.session_replay_events import uuidv7_session_lower_bound
 from products.session_replay.backend.queries.sub_queries.base_query import SessionRecordingsListingBaseQuery
@@ -50,14 +54,10 @@ from products.session_replay.backend.queries.sub_queries.events_subquery import 
     ReplayFiltersEventsSubQuery,
     SessionIdMatchPlan,
 )
-from products.session_replay.backend.queries.sub_queries.group_key_resolver import (
-    GROUP_KEY_RESOLUTION_MAX_SECONDS,
-    GroupKeyLookupBudget,
-)
+from products.session_replay.backend.queries.sub_queries.group_key_resolver import GroupKeyLookupBudget
 from products.session_replay.backend.queries.sub_queries.person_ids_subquery import PersonsIdCompareOperation
 from products.session_replay.backend.queries.sub_queries.person_props_subquery import PersonsPropertiesSubQuery
 from products.session_replay.backend.queries.utils import (
-    SessionRecordingQueryResult,
     UnexpectedQueryProperties,
     _strip_person_and_event_and_cohort_properties,
     expand_test_account_filters,

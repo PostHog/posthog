@@ -44,14 +44,21 @@ _IGNORE_NOT_FOUND = create_response_hooks([{"status_code": 404, "action": "ignor
 def _flatten_audit_trail(item: dict[str, Any]) -> dict[str, Any]:
     """Promote AuditTrail.CreatedDate/LastModifiedDate onto the row root.
 
-    Every endpoint except Appeals, Campaigns, Funds, Phones, Users, Tributes, and Processors nests
-    its timestamps under an `AuditTrail` object; flattening them makes `CreatedDate` usable as a
-    partition key and `LastModifiedDate` usable as the incremental cursor column.
+    Every endpoint except Appeals, Campaigns, Funds, Phones, Users, Tributes, Processors, Groups,
+    WalletItems, and EmailInterests nests its timestamps under an `AuditTrail` object; flattening
+    them makes `CreatedDate` usable as a partition key and `LastModifiedDate` usable as the
+    incremental cursor column.
     """
     audit_trail = item.pop("AuditTrail", None)
     if isinstance(audit_trail, dict):
         item["CreatedDate"] = audit_trail.get("CreatedDate")
         item["LastModifiedDate"] = audit_trail.get("LastModifiedDate")
+    return item
+
+
+def _drop_fields(item: dict[str, Any], fields: tuple[str, ...]) -> dict[str, Any]:
+    for name in fields:
+        item.pop(name, None)
     return item
 
 
@@ -323,6 +330,9 @@ def bloomerang_source(
 
     if config.has_audit_trail:
         resource = resource.add_map(_flatten_audit_trail)
+    if config.drop_fields:
+        drop_fields = config.drop_fields
+        resource = resource.add_map(lambda item: _drop_fields(item, drop_fields))
 
     return _source_response(config, lambda: resource)
 

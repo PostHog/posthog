@@ -3958,6 +3958,11 @@ class TestUpdateExternalDataSchema:
                 "cdc_management_mode": "posthog",
                 "cdc_slot_name": "test_slot",
                 "cdc_publication_name": "test_pub",
+                "host": "localhost",
+                "port": 5432,
+                "database": "app",
+                "user": "user",
+                "password": "pass",
             },
         )
         schema = ExternalDataSchema.objects.create(
@@ -3975,6 +3980,15 @@ class TestUpdateExternalDataSchema:
                     "source_table_name": "events",
                 },
             },
+        )
+
+        ExternalDataSchema.objects.create(
+            team=team,
+            source=source,
+            name="orders",
+            should_sync=True,
+            sync_type=ExternalDataSchema.SyncType.CDC,
+            sync_type_config={},
         )
 
         with (
@@ -4011,9 +4025,11 @@ class TestUpdateExternalDataSchema:
 
         assert response.status_code == 200
         # The adapter reads the publication name from config itself, so the call is
-        # (source, schema, table).
+        # (target, schema, table, active CDC tables).
         mock_add_table.assert_called_once()
-        assert mock_add_table.call_args.args == (source, "analytics", "events")
+        assert mock_add_table.call_args.args[0].source_id == str(source.id)
+        assert mock_add_table.call_args.args[1:3] == ("analytics", "events")
+        assert mock_add_table.call_args.args[3] == ["public.orders"]
 
     @staticmethod
     def _managed_cdc_source_and_full_refresh_schema(team, **schema_fields: Any):
@@ -4030,6 +4046,11 @@ class TestUpdateExternalDataSchema:
                 "cdc_management_mode": "posthog",
                 "cdc_slot_name": "test_slot",
                 "cdc_publication_name": "test_pub",
+                "host": "localhost",
+                "port": 5432,
+                "database": "app",
+                "user": "user",
+                "password": "pass",
             },
         )
         sync_type_config = {
@@ -4695,6 +4716,11 @@ class TestUpdateExternalDataSchema:
                 "cdc_management_mode": "posthog",
                 "cdc_slot_name": "test_slot",
                 "cdc_publication_name": "test_pub",
+                "host": "localhost",
+                "port": 5432,
+                "database": "app",
+                "user": "user",
+                "password": "pass",
             },
         )
         schema = ExternalDataSchema.objects.create(
@@ -6723,6 +6749,30 @@ class TestExternalDataSchemaRowFilters(APIBaseTest):
         response = self._patch(schema, [{"column": "id", "operator": ">", "value": 10}])
         assert response.status_code == 400
         assert "not supported for CDC" in str(response.json())
+
+
+class TestExternalDataSchemaResyncHistoryLimit(APIBaseTest):
+    @parameterized.expand(
+        [
+            ("amplitude_events", ExternalDataSourceType.AMPLITUDE, "events", 30),
+            ("amplitude_cohorts", ExternalDataSourceType.AMPLITUDE, "cohorts", None),
+            ("stripe_customers", ExternalDataSourceType.STRIPE, "Customer", None),
+        ]
+    )
+    def test_resync_history_limit_days_names_the_window_a_resync_restores(
+        self, _name, source_type, schema_name, expected
+    ):
+        source = ExternalDataSource.objects.create(team=self.team, source_type=source_type, job_inputs={})
+        schema = ExternalDataSchema.objects.create(name=schema_name, team=self.team, source=source)
+
+        detail = self.client.get(f"/api/environments/{self.team.pk}/external_data_schemas/{schema.id}/")
+        assert detail.status_code == 200, detail.json()
+        assert detail.json()["resync_history_limit_days"] == expected
+
+        # The source page reads its schemas from the nested source payload.
+        nested = self.client.get(f"/api/environments/{self.team.pk}/external_data_sources/{source.id}/")
+        assert nested.status_code == 200, nested.json()
+        assert [s["resync_history_limit_days"] for s in nested.json()["schemas"]] == [expected]
 
 
 class TestMaskedColumnsError(SimpleTestCase):

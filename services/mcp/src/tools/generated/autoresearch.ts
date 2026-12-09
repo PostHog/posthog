@@ -86,6 +86,32 @@ const autoresearchCreate = (): ToolBase<
     },
 })
 
+const AutoresearchLimitsPartialUpdateSchema = () => {
+    const AutoresearchLimitsPartialUpdateBody = orvalSchemas.AutoresearchLimitsPartialUpdateBody()
+    return AutoresearchLimitsPartialUpdateBody
+}
+
+const autoresearchLimitsPartialUpdate = (): ToolBase<
+    ReturnType<typeof AutoresearchLimitsPartialUpdateSchema>,
+    Schemas.ProjectLimits
+> => ({
+    name: 'autoresearch-limits-partial-update',
+    schema: AutoresearchLimitsPartialUpdateSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof AutoresearchLimitsPartialUpdateSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const body: Record<string, unknown> = {}
+        if (params.max_training_spend_usd_per_month !== undefined) {
+            body['max_training_spend_usd_per_month'] = params.max_training_spend_usd_per_month
+        }
+        const result = await context.api.request<Schemas.ProjectLimits>({
+            method: 'PATCH',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/autoresearch/limits/`,
+            body,
+        })
+        return result
+    },
+})
+
 const AutoresearchListSchema = () => {
     const AutoresearchListQueryParams = orvalSchemas.AutoresearchListQueryParams()
     return AutoresearchListQueryParams
@@ -1002,6 +1028,7 @@ const autoresearchValidateCreate = (): ToolBase<
 
 export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'autoresearch-create': autoresearchCreate,
+    'autoresearch-limits-partial-update': autoresearchLimitsPartialUpdate,
     'autoresearch-list': autoresearchList,
     'autoresearch-materialize-features': autoresearchMaterializeFeatures,
     'autoresearch-models-list': autoresearchModelsList,

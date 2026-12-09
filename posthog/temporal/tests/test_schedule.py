@@ -18,6 +18,7 @@ from posthog.temporal.schedule import (
     cleanup_non_cloud_ai_observability_schedules,
     cleanup_replay_count_metrics_schedule,
     cleanup_retired_evaluation_clustering_schedules,
+    cleanup_retired_ingestion_acceptance_test_turbo_schedule,
     create_batch_trace_summarization_schedule,
     create_run_quota_limiting_schedule,
     create_wa_digest_notification_schedule,
@@ -152,7 +153,19 @@ async def test_cleanup_non_cloud_ai_observability_schedules(cloud_deployment, de
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("schedule_exists", [False, True])
-async def test_retired_evaluation_clustering_schedules_are_removed(schedule_exists: bool) -> None:
+@pytest.mark.parametrize(
+    "cleanup,retired_ids",
+    [
+        (
+            cleanup_retired_evaluation_clustering_schedules,
+            {"llma-evaluation-sampler-schedule", "llma-evaluation-clustering-coordinator-schedule"},
+        ),
+        (cleanup_retired_ingestion_acceptance_test_turbo_schedule, {"ingestion-acceptance-test-turbo-schedule"}),
+    ],
+)
+async def test_retired_schedules_are_removed(
+    cleanup: Callable[[Client], Awaitable[None]], retired_ids: set[str], schedule_exists: bool
+) -> None:
     client = mock.MagicMock(spec=Client)
     handle = client.get_schedule_handle.return_value
     handle.describe = mock.AsyncMock(
@@ -160,14 +173,11 @@ async def test_retired_evaluation_clustering_schedules_are_removed(schedule_exis
     )
     handle.delete = mock.AsyncMock()
 
-    assert cleanup_retired_evaluation_clustering_schedules in schedules
-    await cleanup_retired_evaluation_clustering_schedules(client)
+    assert cleanup in schedules
+    await cleanup(client)
 
-    assert {call.args[0] for call in client.get_schedule_handle.call_args_list} == {
-        "llma-evaluation-sampler-schedule",
-        "llma-evaluation-clustering-coordinator-schedule",
-    }
-    assert handle.delete.await_count == 2 * int(schedule_exists)
+    assert {call.args[0] for call in client.get_schedule_handle.call_args_list} == retired_ids
+    assert handle.delete.await_count == len(retired_ids) * int(schedule_exists)
     client.create_schedule.assert_not_awaited()
 
 

@@ -1,7 +1,7 @@
 import dataclasses
 from collections.abc import Iterator
 from datetime import UTC, datetime
-from typing import Any, Optional
+from typing import Any, Optional, cast
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 import orjson
@@ -22,6 +22,7 @@ from products.warehouse_sources.sources.sdk import (
     ClientConfig,
     ExternalWebhookInfo,
     JSONResponsePaginator,
+    Resource,
     RESTAPIConfig,
     ResumableSourceManager,
     SourceResponse,
@@ -166,6 +167,8 @@ def _fanout_source(
         resume_hook=save_checkpoint,
         initial_paginator_state=initial_state,
     )
+    if endpoint_config.row_map is not None:
+        resource = cast(Resource, resource).add_map(endpoint_config.row_map)
 
     return SourceResponse(
         name=endpoint_config.name,

@@ -52,8 +52,13 @@ import { EmailStatusService } from './services/messaging/email-status.service'
 import { EmailSuppressionService } from './services/messaging/email-suppression.service'
 import { EmailTrackingService } from './services/messaging/email-tracking.service'
 import { EmailValidationService } from './services/messaging/email-validation.service'
-import { EmailService, parseTeamEmailCapMode, parseTierCaps } from './services/messaging/email.service'
-import { EmailTrackingCodeSigner } from './services/messaging/helpers/tracking-code'
+import {
+    EmailService,
+    SesTestSendMetering,
+    parseTeamEmailCapMode,
+    parseTierCaps,
+} from './services/messaging/email.service'
+import { EmailTrackingCodeSigner, emailLinkSigningKeys } from './services/messaging/helpers/tracking-code'
 import { MessageAssetsService } from './services/messaging/message-assets.service'
 import { PushNotificationService } from './services/messaging/push-notification.service'
 import { RecipientPreferencesService } from './services/messaging/recipient-preferences.service'
@@ -70,6 +75,12 @@ import { HogInvocationResultsService } from './services/monitoring/hog-invocatio
 import { HogWatcherService } from './services/monitoring/hog-watcher.service'
 import { WorkflowsActivationReporter } from './services/monitoring/workflows-activation-reporter'
 import { NativeDestinationExecutorService } from './services/native-destination-executor.service'
+import {
+    OrganizationAdmission,
+    createOrganizationAdmission,
+    parseLookupTimeoutMs,
+} from './services/organization-admission'
+import { OPTIONAL_VALKEY_TIMEOUT_MS } from './services/rate-limiter/rate-limiter-valkey-pool'
 import { CLAIM_DEADLINE_MS, RateLimiterService } from './services/rate-limiter/rate-limiter.service'
 import { SegmentDestinationExecutorService } from './services/segment-destination-executor.service'
 import { CdpUsageReporterService } from './services/usage/cdp-usage-reporter.service'
@@ -117,6 +128,7 @@ export interface CdpCoreServices {
     hogWatcherMirror: HogWatcherService
     /** Hog execution with async functions (fetch, email, push). Its `hogExecutor` is the synchronous core. */
     hogExecutorAsync: HogExecutorAsyncService
+    organizationAdmission: OrganizationAdmission
     /** Rebuilds the templated/resolved input bundle for a hog function — used by the rerun path to re-derive `inputs` after they're stripped from the persisted payload. */
     hogInputsService: HogInputsService
     hogFunctionTemplateManager: HogFunctionTemplateManagerService
@@ -214,6 +226,8 @@ export type CdpCoreServicesConfig = Pick<
         | 'CDP_EMAIL_ATTACHMENTS_S3_SECRET_ACCESS_KEY'
         | 'CDP_EMAIL_ATTACHMENTS_S3_TIMEOUT_MS'
         | 'SES_ENDPOINT'
+        | 'CDP_DEACTIVATED_ORGANIZATIONS_MODE'
+        | 'CDP_DEACTIVATED_ORGANIZATIONS_LOOKUP_TIMEOUT_MS'
         | 'SES_TRACKED_CONFIGURATION_SET'
         | 'SES_UNTRACKED_CONFIGURATION_SET'
         | 'EMAIL_SUPPRESSION_TRANSIENT_BOUNCE_THRESHOLD'
@@ -227,6 +241,7 @@ export type CdpCoreServicesConfig = Pick<
         | 'CDP_EMAIL_FLUID_COLUMNS_TEAMS'
         | 'CDP_EMAIL_SES_ONE_ATTEMPT_TEAMS'
         | 'CDP_SES_RATE_LIMIT_CHARGE_COPIES'
+        | 'CDP_SES_RATE_LIMIT_METER_TEST_SENDS'
         | 'CDP_SES_RATE_LIMIT_CAPACITY'
         | 'CDP_SES_RATE_LIMIT_REFILL_PER_SECOND'
         | 'CDP_EMAIL_SOFT_BOUNCE_EVENT_TIME_TEAMS'
@@ -237,6 +252,7 @@ export type CdpCoreServicesConfig = Pick<
         | 'CDP_FETCH_BACKOFF_BASE_MS'
         | 'CDP_FETCH_BACKOFF_MAX_MS'
         | 'CDP_EMAIL_TRACKING_URL'
+        | 'CDP_LINK_SIGNING_KEYS'
         | 'HOG_FUNCTION_MONITORING_APP_METRICS_TOPIC'
         | 'HOG_FUNCTION_MONITORING_APP_METRICS_PRODUCER'
         | 'HOG_FUNCTION_MONITORING_LOG_ENTRIES_TOPIC'
@@ -290,6 +306,7 @@ export interface CdpCoreServicesDeps {
      */
     frequencyCapValkey: RedisV2 | null
     sandboxEmail?: SandboxEmailRuntime | null
+    organizationAdmission?: OrganizationAdmission
 }
 
 /**
@@ -554,7 +571,8 @@ export function createCdpCoreServices(
         valkeyShadow.reader
     )
 
-    const trackingCodeSigner = new EmailTrackingCodeSigner(config.ENCRYPTION_SALT_KEYS, config.CDP_EMAIL_TRACKING_URL)
+    const linkSigningKeys = emailLinkSigningKeys(config.CDP_LINK_SIGNING_KEYS, config.ENCRYPTION_SALT_KEYS)
+    const trackingCodeSigner = new EmailTrackingCodeSigner(linkSigningKeys, config.CDP_EMAIL_TRACKING_URL)
     const teamWorkflowsConfigService = new TeamWorkflowsConfigService(deps.postgres, deps.pubSub)
     const outputs = createCdpOutputsRegistry().build(deps.cdpProducerRegistry, config)
     const messageAssetsService = new MessageAssetsService(outputs)
@@ -596,7 +614,25 @@ export function createCdpCoreServices(
                   })
               )
             : null
+    const sesTestSendMetering: SesTestSendMetering = !config.CDP_SES_RATE_LIMIT_METER_TEST_SENDS
+        ? null
+        : deps.emailValidationValkey
+          ? sesGlobalBucket(
+                config,
+                new RateLimiterService(deps.emailValidationValkey, {
+                    name: 'ses-test-sends',
+                    claimDeadlineMs: OPTIONAL_VALKEY_TIMEOUT_MS,
+                })
+            )
+          : 'unconfigured'
     const attachmentStore = buildAttachmentStore(config)
+    const organizationAdmission =
+        deps.organizationAdmission ??
+        createOrganizationAdmission(
+            config.CDP_DEACTIVATED_ORGANIZATIONS_MODE,
+            deps.postgres,
+            parseLookupTimeoutMs(config.CDP_DEACTIVATED_ORGANIZATIONS_LOOKUP_TIMEOUT_MS)
+        )
     const emailService = new EmailService(
         {
             sesAccessKeyId: config.SES_ACCESS_KEY_ID,
@@ -616,7 +652,7 @@ export function createCdpCoreServices(
         },
         deps.integrationManager,
         teamWorkflowsConfigService,
-        config.ENCRYPTION_SALT_KEYS,
+        linkSigningKeys,
         config.SITE_URL,
         trackingCodeSigner,
         emailSuppressionService,
@@ -627,9 +663,11 @@ export function createCdpCoreServices(
         workflowEmailRateLimiter,
         teamEmailRateLimiter,
         attachmentStore,
-        sesCopyBucket
+        sesCopyBucket,
+        sesTestSendMetering,
+        organizationAdmission
     )
-    const recipientTokensService = new RecipientTokensService(config.ENCRYPTION_SALT_KEYS, config.SITE_URL)
+    const recipientTokensService = new RecipientTokensService(linkSigningKeys, config.SITE_URL)
     const hogInputsService = new HogInputsService(deps.integrationManager, recipientTokensService, deps.encryptedFields)
     const pushNotificationService = new PushNotificationService(
         deps.integrationManager,
@@ -645,7 +683,8 @@ export function createCdpCoreServices(
         valkeyShadow.writer,
         personsManager,
         workflowsActivationReporter,
-        messageAssetsService
+        messageAssetsService,
+        organizationAdmission
     )
 
     const hogExecutorAsync = new HogExecutorAsyncService(
@@ -672,7 +711,8 @@ export function createCdpCoreServices(
             emailService,
             recipientTokensService,
             pushNotificationService,
-        }
+        },
+        organizationAdmission
     )
 
     const hogFunctionTemplateManager = new HogFunctionTemplateManagerService(deps.postgres)
@@ -717,6 +757,7 @@ export function createCdpCoreServices(
         cdpUsageReporter,
         {
             awaitedStepsEnabled: config.CDP_HOGFLOW_AWAITED_STEPS_ENABLED,
+            organizationAdmission,
             abTestAssignments: new ABTestAssignmentService(deps.postgres, config.FEATURE_FLAGS_SERVICE_URL),
             sandboxEmail: {
                 enabled: config.WORKFLOWS_SANDBOX_SENDER_ENABLED,
@@ -783,8 +824,8 @@ export function createCdpCoreServices(
         outputs
     )
 
-    const nativeDestinationExecutorService = new NativeDestinationExecutorService(config)
-    const segmentDestinationExecutorService = new SegmentDestinationExecutorService(config)
+    const nativeDestinationExecutorService = new NativeDestinationExecutorService(config, organizationAdmission)
+    const segmentDestinationExecutorService = new SegmentDestinationExecutorService(config, organizationAdmission)
 
     return {
         redis,
@@ -794,6 +835,7 @@ export function createCdpCoreServices(
         hogWatcher,
         hogWatcherMirror,
         hogExecutorAsync,
+        organizationAdmission,
         hogInputsService,
         hogFunctionTemplateManager,
         hogFlowFunctionsService,

@@ -17,7 +17,7 @@ import { activityLogLogic } from 'lib/components/ActivityLog/activityLogLogic'
 import {
     ActivityLogItem,
     ActivityLogUserName,
-    actorEmailForLogItem,
+    actorPictureUser,
     userNameForLogItem,
 } from 'lib/components/ActivityLog/humanizeActivity'
 import { TZLabel } from 'lib/components/TZLabel'
@@ -74,10 +74,7 @@ function NotebookHistoryList({ onItemClick }: { onItemClick: (logItem: ActivityL
                         const buttonContent = (
                             <span className="flex flex-1 gap-2 items-center p-2">
                                 <ProfilePicture
-                                    user={{
-                                        first_name: name,
-                                        email: actorEmailForLogItem(logItem) ?? undefined,
-                                    }}
+                                    user={actorPictureUser(logItem, name)}
                                     type={logItem.is_system ? 'system' : 'person'}
                                     size="md"
                                 />

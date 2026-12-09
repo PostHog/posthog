@@ -52,6 +52,20 @@ the durable run log when its cursor has been trimmed out of Redis.
 | `NODE_ENV`                        | no         | —                         | `production` enables strict startup checks                                                                                                                                       |
 | `AGENT_PROXY_LOG_LEVEL`           | no         | `debug` dev / `info` prod | One of `debug`, `info`, `warn`, `error`. `debug` logs every connect / read / write                                                                                               |
 
+## Rotating the callback secret
+
+This service always sends its `AGENT_PROXY_CALLBACK_SECRET`.
+Django accepts its own `AGENT_PROXY_CALLBACK_SECRET`, and every entry of `AGENT_PROXY_CALLBACK_SECRET_FALLBACKS`.
+The fallbacks are a comma-separated list that only Django reads, so a fallback entry cannot contain a comma.
+
+To rotate with no rejected callbacks, wait for the restarts to finish after each step.
+
+1. Set `AGENT_PROXY_CALLBACK_SECRET_FALLBACKS` on Django to `new`.
+2. Set `AGENT_PROXY_CALLBACK_SECRET` to `new` on this service.
+3. On Django, set `AGENT_PROXY_CALLBACK_SECRET` to `new` and clear `AGENT_PROXY_CALLBACK_SECRET_FALLBACKS` in the same deploy.
+
+Django stops accepting `old` when step 3 finishes.
+
 ## Running locally (end to end)
 
 Both stream legs (browser read + sandbox ingest) route to this service when

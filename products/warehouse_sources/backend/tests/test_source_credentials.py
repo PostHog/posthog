@@ -868,7 +868,7 @@ class TestCredentialIdentityFields(SimpleTestCase):
             ("freshservice_host_field", ExternalDataSourceType.FRESHSERVICE, {"domain"}),
             ("hatchet_host_field", ExternalDataSourceType.HATCHET, {"host"}),
             ("stripe_none", ExternalDataSourceType.STRIPE, set()),
-            ("zendesk_none", ExternalDataSourceType.ZENDESK, set()),
+            ("zendesk_host_field", ExternalDataSourceType.ZENDESK, {"subdomain"}),
             ("custom_none", ExternalDataSourceType.CUSTOM, set()),
         ]
     )

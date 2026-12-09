@@ -1,7 +1,7 @@
 import json
 from collections.abc import Callable
 from functools import partial
-from typing import Any, Self, cast
+from typing import Any, Literal, Self, cast
 
 from pydantic import JsonValue
 
@@ -31,6 +31,7 @@ from posthog.tasks.alerts.trends import (
     query_excludes_incomplete_periods,
 )
 
+from products.alerts.backend.evaluation.comparator import compared_points, evaluate_threshold
 from products.alerts.backend.evaluation.contract import (
     INSIGHT_TYPE_CHANGED_MESSAGE,
     ONGOING_PERIOD_EXCLUDED_MESSAGE,
@@ -318,6 +319,41 @@ class _PreparedExtraction:
                 )
             )
         return series
+
+
+BreachSide = Literal["lower", "upper"]
+
+
+@frozen
+class ThresholdDecision:
+    breach: BreachSide | None
+    compared_dates: frozenset[str]
+
+    @property
+    def breached(self) -> bool:
+        return self.breach is not None
+
+
+def threshold_decision(
+    settings: TrendsThresholdSettings, query: object, calculation_result: InsightResult
+) -> ThresholdDecision:
+    extraction = _PreparedExtraction.of(settings, query)
+    extracted = extraction.extract(calculation_result)
+    evaluation = evaluate_threshold(extracted, extraction.condition, extraction.threshold)
+    return ThresholdDecision(
+        breach=_breach_side(extraction.threshold, evaluation.value) if evaluation.breaches else None,
+        compared_dates=frozenset(
+            point.date
+            for series in extracted.series
+            for point in compared_points(series, extraction.condition)
+            if point.date is not None
+        ),
+    )
+
+
+def _breach_side(threshold: InsightThreshold, breached_value: float | None) -> BreachSide:
+    lower = threshold.bounds.lower if threshold.bounds else None
+    return "lower" if lower is not None and breached_value is not None and breached_value < lower else "upper"
 
 
 def _breakdown_identity(result: dict[str, Any]) -> str:

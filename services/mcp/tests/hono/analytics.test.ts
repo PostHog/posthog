@@ -29,7 +29,12 @@ import {
     trackToolsList,
     trackToolSpan,
 } from '@/hono/analytics'
-import { MCP_EXEC_SKILLS_FEATURE_FLAG, MCP_INBOX_FIRST_FLAG, MCP_SELF_DRIVING_NUDGE_FLAG } from '@/hono/constants'
+import {
+    MCP_EXEC_SKILLS_FEATURE_FLAG,
+    MCP_FEATURE_FLAGS_LAUNCH_FLAG,
+    MCP_INBOX_FIRST_FLAG,
+    MCP_SELF_DRIVING_NUDGE_FLAG,
+} from '@/hono/constants'
 import { InstructionsBuilder } from '@/hono/instructions'
 import { MCP_INTENT_PROMPT_FLAG } from '@/hono/intent-prompt'
 import type { ResolvedState } from '@/hono/request-state-resolver'
@@ -70,6 +75,7 @@ const UNCAPTURED_TOOL_CALLS: [string, Record<string, unknown>][] = [
     ...ERROR_TRACKING_ALERT_CALLS,
     ['aeo-prompts-search-detail-get', { search: 'unreleased widget pricing', date_from: '-30d' }],
     ['aeo-prompts-list', { brand: 'rival.example.org', include_brand_coverage: true }],
+    ['file-system-most-viewed-list', { days: 30, type: 'notebook' }],
 ]
 const UNCAPTURED_PAYLOAD_CASES = UNCAPTURED_TOOL_CALLS.flatMap(([tool, input]) => [
     [tool, tool, input] as const,
@@ -441,6 +447,9 @@ describe('Hono MCP analytics contexts', () => {
         [MCP_INBOX_FIRST_FLAG, false],
         [MCP_INBOX_FIRST_FLAG, undefined],
         [MCP_SELF_DRIVING_NUDGE_FLAG, true],
+        [MCP_FEATURE_FLAGS_LAUNCH_FLAG, true],
+        [MCP_FEATURE_FLAGS_LAUNCH_FLAG, false],
+        [MCP_FEATURE_FLAGS_LAUNCH_FLAG, undefined],
     ])('records the evaluated experiment flag %s: %s', async (flagKey, flagValue) => {
         const state = makeState({ toolFeatureFlags: { [flagKey]: flagValue } })
 

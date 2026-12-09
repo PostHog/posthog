@@ -238,6 +238,7 @@ from products.signals.backend.report_generation.resolve_reviewers import (
     source_skills_from_suggested_reviewer_artefacts,
 )
 from products.signals.backend.report_generation.reviewer_telemetry import capture_suggested_reviewers_resolved
+from products.signals.backend.report_generation.select_repo import with_server_selection_fields
 from products.signals.backend.report_link_summary import ReportLinkSummary, link_summaries
 from products.signals.backend.report_merge import (
     MAX_MERGE_REASON_LENGTH,
@@ -273,6 +274,14 @@ from products.signals.backend.report_read_state import (
     ReportReadStateRequestSerializer,
     ReportReadStateResponseSerializer,
     report_read_states,
+)
+from products.signals.backend.report_relationships import (
+    RELATIONSHIP_PAGE_DEFAULT_LIMIT,
+    RELATIONSHIP_PAGE_MAX_LIMIT,
+    ReportRelationshipPage,
+    ReportRelationshipSummary,
+    relationship_summaries,
+    report_relationship_page,
 )
 from products.signals.backend.report_repository import update_report_repository
 from products.signals.backend.report_search import (
@@ -1489,6 +1498,25 @@ class SignalReportPlanStepAddRequestSerializer(serializers.Serializer):
     )
     reason = serializers.CharField(
         required=False, allow_blank=True, max_length=MAX_REPORT_LINK_REASON_LENGTH, help_text=_PLAN_STEP_REASON_HELP
+    )
+
+
+class SignalReportRetrieveQuerySerializer(serializers.Serializer):
+    relationships_offset = serializers.IntegerField(
+        required=False,
+        default=0,
+        min_value=0,
+        help_text="Where the page of `relationships` starts. Pass the previous page's `relationships.next_offset`.",
+    )
+    relationships_limit = serializers.IntegerField(
+        required=False,
+        default=RELATIONSHIP_PAGE_DEFAULT_LIMIT,
+        min_value=1,
+        max_value=RELATIONSHIP_PAGE_MAX_LIMIT,
+        help_text=(
+            f"How many links one page of `relationships` holds. Defaults to {RELATIONSHIP_PAGE_DEFAULT_LIMIT}, "
+            f"at most {RELATIONSHIP_PAGE_MAX_LIMIT}."
+        ),
     )
 
 
@@ -3668,7 +3696,13 @@ class SignalReportViewSet(
             "implementation_pr_merged_ids": {rid for rid, pr in implementation_pr_by_report.items() if pr.merged},
         }
 
-    def _enriched_report_context(self, report: SignalReport) -> dict:
+    def _enriched_report_context(
+        self,
+        report: SignalReport,
+        *,
+        relationships_offset: int = 0,
+        relationships_limit: int = RELATIONSHIP_PAGE_DEFAULT_LIMIT,
+    ) -> dict:
         # Detail-view parity with list(): inject the source metadata map the serializer reads.
         # This lookup is best-effort so a ClickHouse failure cannot hide the report.
         report_ids = [str(report.id)]
@@ -3692,6 +3726,18 @@ class SignalReportViewSet(
         except Exception:
             logger.exception("signals.enriched_context.report_plan_failed", report_id=str(report.id))
             plan = None
+        relationships: ReportRelationshipPage | None
+        try:
+            relationships = report_relationship_page(
+                team_id=self.team_id,
+                report_id=str(report.id),
+                monitoring_enabled=self._report_monitoring_enabled,
+                offset=relationships_offset,
+                limit=relationships_limit,
+            )
+        except Exception:
+            logger.exception("signals.enriched_context.relationships_failed", report_id=str(report.id))
+            relationships = None
         claims = get_active_claims(team_id=self.team_id, report_ids=report_ids)
         return {
             **self.get_serializer_context(),
@@ -3703,6 +3749,7 @@ class SignalReportViewSet(
             ),
             "source_suggestions_map": {str(report.id): source_suggestion},
             "report_plans_map": {str(report.id): plan},
+            "report_relationships_map": {str(report.id): relationships} if relationships is not None else {},
             "source_issues_map": source_issues_by_report(team_id=self.team_id, report_ids=report_ids),
         }
 
@@ -3785,15 +3832,21 @@ class SignalReportViewSet(
             emit_report_response_data(result), status=status.HTTP_201_CREATED if filed else status.HTTP_200_OK
         )
 
-    def retrieve(self, request, *args, **kwargs):
+    @validated_request(query_serializer=SignalReportRetrieveQuerySerializer, responses={200: SignalReportSerializer})
+    def retrieve(self, request: ValidatedRequest, *args, **kwargs):
+        paging = {
+            "relationships_offset": request.validated_query_data["relationships_offset"],
+            "relationships_limit": request.validated_query_data["relationships_limit"],
+        }
         with trial_state_errors():
             store = trial_store_for_request(request, self.team_id)
             if store is not None:
-                private = TrialInboxReads(self, store).detail(str(kwargs["pk"]))
+                private = TrialInboxReads(self, store).detail(str(kwargs["pk"]), **paging)
                 if private is not None:
                     return Response(private)
         report = self.get_object()
-        serializer = self.get_serializer(report, context=self._enriched_report_context(report))
+        context = self._enriched_report_context(report, **paging)
+        serializer = self.get_serializer(report, context=context)
         return Response(serializer.data)
 
     @extend_schema(
@@ -4250,6 +4303,17 @@ class SignalReportViewSet(
                     )
                 except Exception:
                     logger.exception("signals.reports.list.link_summaries_failed", report_count=len(report_ids))
+        relationship_summaries_map: dict[str, ReportRelationshipSummary] = {}
+        # A failed read leaves `relationship_summary` null, which a reader tells apart from `total` 0.
+        with tracer.start_as_current_span("signals.reports.list.fetch_relationship_summaries"):
+            try:
+                relationship_summaries_map = relationship_summaries(
+                    team_id=self.team_id,
+                    report_ids=report_ids,
+                    monitoring_enabled=self._report_monitoring_enabled,
+                )
+            except Exception:
+                logger.exception("signals.reports.list.relationship_summaries_failed", report_count=len(report_ids))
         context = {
             **self.get_serializer_context(),
             "source_products_map": {rid: meta.source_products for rid, meta in signal_meta_map.items()},
@@ -4262,6 +4326,7 @@ class SignalReportViewSet(
             "monitoring_summaries_map": monitoring_summaries_map,
             "monitoring_outcomes_map": monitoring_outcomes_map,
             "link_summaries_map": link_summaries_map,
+            "relationship_summaries_map": relationship_summaries_map,
             "ranked_inbox_sort": self._ranked_inbox_sort,
             "personal_order": self._personal_order,
             "source_issues_map": source_issues_by_report(team_id=self.team_id, report_ids=report_ids),
@@ -8175,6 +8240,8 @@ class SignalReportArtefactViewSet(
             )
         if isinstance(parsed_content, ChannelAssignment):
             self._validate_channel_assignment(parsed_content, request)
+        if isinstance(parsed_content, RepoSelectionResult):
+            parsed_content = with_server_selection_fields(parsed_content)
         claim_id = request.validated_data.get("claim_id")
         if isinstance(parsed_content, SuggestedReviewers):
             try:
@@ -8328,10 +8395,13 @@ class SignalReportArtefactViewSet(
             else None
         )
         try:
-            parsed_content = parse_artefact_content(artefact.type, request.validated_data["content"])
+            content = request.validated_data["content"]
+            parsed_content = parse_artefact_content(artefact.type, content)
             if isinstance(parsed_content, ChannelAssignment):
                 self._validate_channel_assignment(parsed_content, request)
-            artefact.update_content(request.validated_data["content"])
+            if isinstance(parsed_content, RepoSelectionResult):
+                content = with_server_selection_fields(parsed_content).model_dump(mode="json")
+            artefact.update_content(content)
         except ArtefactContentValidationError as e:
             return Response(
                 {"error": f"content does not match the '{artefact.type}' schema: {e}"},

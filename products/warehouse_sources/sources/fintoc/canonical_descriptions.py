@@ -122,6 +122,32 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "created_at": "Time the payment link was created.",
         },
     },
+    "account_numbers": {
+        "description": "Account numbers that route inbound transfers to the business accounts, such as Mexican CLABEs.",
+        "docs_url": "https://docs.fintoc.com/api/business-accounts-api/account-numbers/account-numbers-list",
+        "columns": {
+            "id": "Account number identifier.",
+            "account_id": "Identifier of the business account that the account number points to.",
+            "number": "Account number that receives inbound transfers.",
+            "status": "Account number status: enabled, disabled, blocked, or deleted.",
+            "is_root": "Whether this is the main account number of the account.",
+            "last_transfer_at": "Time of the last inbound transfer. Null if the account number never received one.",
+            "deleted_at": "Time the account number was deleted. Null if it was not deleted.",
+            "created_at": "Time the account number was created.",
+        },
+    },
+    "payout_resources": {
+        "description": "Payment intents, charges, and refunds that each payout disburses or discounts.",
+        "docs_url": "https://docs.fintoc.com/api/payments-api/payouts/payouts-resources-list",
+        "columns": {
+            "id": "Identifier of the payment intent, charge, or refund.",
+            "payout_id": "Identifier of the payout.",
+            "payout_resource_type": "How the payout includes the row: payment_intent, charge, refund, or refund_adjustment.",
+            "object": "Type of the object: payment_intent, charge, or refund.",
+            "amount": "Amount of the resource, in the smallest currency unit.",
+            "created_at": "Time the resource was created.",
+        },
+    },
     "events": {
         "description": "Events of the organization, with the same payload that Fintoc sends to webhook endpoints.",
         "docs_url": "https://docs.fintoc.com/api/main-resources/events-reference/events-list",
