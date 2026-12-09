@@ -500,7 +500,7 @@ const meta: Meta = {
 
                     return { columns: [], results: [], types: [] }
                 },
-                '/api/environments/:team_id/error_tracking/stack_frames/batch_get/': { results: [] },
+                '/api/projects/:team_id/error_tracking/stack_frames/batch_get/': { results: [] },
                 '/api/projects/:team_id/feature_flags/user_blast_radius/': { affected: 120, total: 2000 },
             },
         }),

@@ -39,7 +39,7 @@ const meta: Meta = {
     decorators: [
         mswDecorator({
             post: {
-                'api/environments/:team_id/error_tracking/stack_frames/batch_get/': { results: batchGetResults },
+                'api/projects/:team_id/error_tracking/stack_frames/batch_get/': { results: batchGetResults },
             },
         }),
         (Story) => (

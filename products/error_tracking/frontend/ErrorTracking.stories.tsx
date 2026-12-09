@@ -559,7 +559,7 @@ const meta: Meta = {
                     }
                     return [200, STORY_SUMMARY_RESPONSE]
                 },
-                '/api/environments/:team_id/error_tracking/stack_frames/batch_get/': [
+                '/api/projects/:team_id/error_tracking/stack_frames/batch_get/': [
                     200,
                     { results: STORY_STACK_FRAME_RESULTS },
                 ],
