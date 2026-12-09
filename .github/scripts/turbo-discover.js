@@ -102,8 +102,8 @@ const PRODUCT_PER_PRODUCT_OVERHEAD_SECONDS = 20
 // ClickHouse tables and query runners before each test records a minute and
 // still costs the bucket several. Fitted Dec 2026 over 515 product-test jobs of
 // full PR runs: a bucket holding one of these products ran 100-230 s past a
-// bucket of the same size without it, and the slowest bucket of a run, at
-// 700-840 s against a 470 s floor, held three or more of them.
+// bucket of the same size without it, and the slowest buckets of a run, at
+// 700-840 s against a 470 s floor, held two or more of them.
 //
 // Charged per product, not per bucket, so two of them cannot share one: the
 // surcharge alone fills the packed budget. That keeps a run's slowest job off
@@ -2010,7 +2010,6 @@ module.exports = {
     PRODUCT_JOB_BASE_OVERHEAD_SECONDS,
     PRODUCT_SESSION_SETUP_SECONDS,
     PRODUCT_SESSION_SETUP_PRODUCTS,
-    productEffectiveCost,
     DJANGO_OVERHEAD_SECONDS_BY_SEGMENT,
     DJANGO_FALLBACK_SHARDS,
     narrowedJsonTargetsShards,
