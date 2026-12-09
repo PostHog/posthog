@@ -1999,6 +1999,14 @@ def test_observed_schema_metadata_columns_records_source_names_and_storage_label
     assert [col["name"] for col in config["schema_metadata"]["columns"]] == ["id", "email", "Email"]
 
 
+def test_normalize_table_column_names_skips_internal_names_for_source_aliases():
+    table = pa.table({"id": ["1"], "DLT_ID": ["secret"], "_DLT_LOAD_ID": ["other"], "_ph_debug": ["{}"]})
+
+    normalized = normalize_table_column_names(table, reserved_storage_names={"dlt_id"})
+
+    assert normalized.column_names == ["id", "__dlt_id", "__dlt_load_id", "_ph_debug"]
+
+
 def test_merge_observed_columns_creates_schema_metadata_from_empty_config():
     config: dict[str, Any] = {}
 

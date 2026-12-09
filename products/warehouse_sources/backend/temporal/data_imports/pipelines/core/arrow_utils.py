@@ -549,6 +549,7 @@ def _append_debug_column_to_pyarrows_table(table: pa.Table, load_id: int) -> pa.
 
 
 UNNAMED_COLUMN_NAME = "unnamed_column"
+INTERNAL_COLUMN_NAMES = frozenset({"_ph_debug", PARTITION_KEY, "_dlt_id", "_dlt_load_id"})
 
 
 def normalize_table_column_names(
@@ -561,6 +562,9 @@ def normalize_table_column_names(
     reserved = set(reserved_storage_names or ())
 
     for column_name in table.column_names:
+        if column_name in INTERNAL_COLUMN_NAMES:
+            used_names.add(column_name)
+            continue
         # A JSON key or Parquet field can be empty, which the naming convention rejects. A fixed
         # name, rather than one from the column's position, stays the same when key order changes
         # between batches.
@@ -572,8 +576,18 @@ def normalize_table_column_names(
         )
         reserved_for_others = reserved - ({preferred} if isinstance(preferred, str) and preferred else set())
 
-        if temp_name != column_name or temp_name in used_names or temp_name in reserved_for_others:
-            while temp_name in used_names or temp_name in table.column_names or temp_name in reserved_for_others:
+        if (
+            temp_name != column_name
+            or temp_name in used_names
+            or temp_name in reserved_for_others
+            or temp_name in INTERNAL_COLUMN_NAMES
+        ):
+            while (
+                temp_name in used_names
+                or temp_name in table.column_names
+                or temp_name in reserved_for_others
+                or temp_name in INTERNAL_COLUMN_NAMES
+            ):
                 temp_name = "_" + temp_name
 
             table = table.set_column(
@@ -586,9 +600,6 @@ def normalize_table_column_names(
             used_names.add(column_name)
 
     return table
-
-
-INTERNAL_COLUMN_NAMES = frozenset({"_ph_debug", PARTITION_KEY, "_dlt_id", "_dlt_load_id"})
 
 
 def drop_internal_columns(table: pa.Table) -> pa.Table:
