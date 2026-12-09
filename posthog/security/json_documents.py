@@ -171,13 +171,13 @@ def _ignore_cookies(adapter: HTTPAdapter) -> None:
     parsing many large ones takes far more memory than the headers themselves, before any size check runs."""
     build_response = adapter.build_response
 
-    def build_response_without_cookies(request: requests.PreparedRequest, response: Any) -> requests.Response:
-        response.headers.discard("Set-Cookie")
+    def build_response_without_cookies(req: requests.PreparedRequest, resp: Any) -> requests.Response:
+        resp.headers.discard("Set-Cookie")
         # requests reads cookies from the http.client message, not from urllib3's copy of the headers.
-        original = getattr(response, "_original_response", None)
+        original = getattr(resp, "_original_response", None)
         if original is not None:
             del original.msg["Set-Cookie"]
-        return build_response(request, response)
+        return build_response(req, resp)
 
     adapter.build_response = build_response_without_cookies  # type: ignore[method-assign]  # ty: ignore[invalid-assignment]
 
