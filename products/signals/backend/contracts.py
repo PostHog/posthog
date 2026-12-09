@@ -903,6 +903,12 @@ class SentryIssueSignalExtra(SignalExtraBase):
     permalink: str | None
     short_id: str | None
     first_seen: str | None
+    # Defaulted: payloads emitted before these columns were read carry none of these keys.
+    last_seen: str | None = None
+    project_slug: str | None = None
+    project_name: str | None = None
+    event_count: str | None = None
+    user_count: str | None = None
 
 
 class SentryIssueSignalInput(SignalInputBase):
