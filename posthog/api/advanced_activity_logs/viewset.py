@@ -88,7 +88,7 @@ def restrict_canvas_activity(queryset: QuerySet[ActivityLog], team_id: int, user
 
 
 def restrict_dashboard_v2_activity(queryset: QuerySet[ActivityLog], team_id: int, user) -> QuerySet[ActivityLog]:
-    """Hide activity of v2 boards that the viewer's `dashboard` object rules keep them from opening.
+    """Hide activity of v2 boards that the viewer's `dashboard_v2_board` object rules keep them from opening.
 
     Lazy imports keep the dashboards and authorization products off this module's path.
     """
@@ -100,7 +100,7 @@ def restrict_dashboard_v2_activity(queryset: QuerySet[ActivityLog], team_id: int
 
     # QUERY keeps every board for an org admin, as the board list does.
     visible = authorization_api.list_objects(
-        resource=Resource(type=ResourceType.DASHBOARD, project_id=team_id),
+        resource=Resource(type=ResourceType.DASHBOARD_V2_BOARD, project_id=team_id),
         action=Action.QUERY,
         subject=Subject(user_id=user.id),
     )
