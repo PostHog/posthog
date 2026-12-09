@@ -7,7 +7,6 @@ from posthog.hogql import ast
 from posthog.hogql.database.schema.cohort_people import CohortPeople, RawCohortPeople
 from posthog.hogql.database.schema.static_cohort_people import StaticCohortPeople
 from posthog.hogql.errors import BaseHogQLError
-from posthog.hogql.parser import parse_expr
 from posthog.hogql.visitor import TraversingVisitor
 
 if TYPE_CHECKING:
@@ -65,41 +64,6 @@ def cohort_lookups_fail_closed(context: "HogQLContext") -> Iterator[None]:
     except Exception:
         context.cohort_lookup_failed = True
         raise
-
-
-def hogql_may_read_cohort_membership(expression: str) -> bool:
-    """Whether a HogQL filter expression may read cohort membership: it names a cohort with `IN COHORT` or holds a
-    subquery. An expression that doesn't parse counts, because its reads can't be shown."""
-    try:
-        node = parse_expr(expression)
-    except Exception:
-        return True
-    finder = _CohortMembershipReadFinder()
-    finder.visit(node)
-    return finder.found
-
-
-class _CohortMembershipReadFinder(TraversingVisitor):
-    def __init__(self) -> None:
-        super().__init__()
-        self.found = False
-
-    def visit_compare_operation(self, node: ast.CompareOperation):
-        if node.op in (ast.CompareOperationOp.InCohort, ast.CompareOperationOp.NotInCohort):
-            self.found = True
-        super().visit_compare_operation(node)
-
-    def visit_call(self, node: ast.Call):
-        # An action's steps can filter on a cohort, and this check can't see the action's definition.
-        if node.name == "matchesAction":
-            self.found = True
-        super().visit_call(node)
-
-    def visit_select_query(self, node: ast.SelectQuery):
-        self.found = True
-
-    def visit_select_set_query(self, node: ast.SelectSetQuery):
-        self.found = True
 
 
 # `cohort_people` is a lazy table that reads `raw_cohort_people`, so the membership guard covers every read with these.

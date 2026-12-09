@@ -35,6 +35,7 @@ from posthog.schema import (
 from posthog.hogql import ast
 from posthog.hogql.ast import SelectQuery, SelectSetNode, SelectSetQuery
 from posthog.hogql.cohort_access import mark_cohort_reference_reads
+from posthog.hogql.cohort_reads import record_stored
 from posthog.hogql.constants import HogQLGlobalSettings, LimitContext
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.errors import BaseHogQLError, QueryError
@@ -164,6 +165,7 @@ def unwrap_cohort(
                                 prop_cohort = Cohort.objects.get(
                                     pk=cast(str | int, prop.value), team__project_id=team.project_id
                                 )
+                            record_stored(prop_cohort.pk)
                             new_property_group_list.append(
                                 PropertyGroup(
                                     type=PropertyOperatorType.AND,
@@ -598,6 +600,7 @@ class HogQLCohortQuery:
         cohort = Cohort.objects.get(
             pk=parse_and_validate_positive_integer(prop.value, "cohort id"), team__project_id=self.team.project_id
         )
+        record_stored(cohort.pk)
         return cast(
             ast.SelectQuery,
             mark_cohort_reference_reads(
@@ -615,6 +618,7 @@ class HogQLCohortQuery:
         if isinstance(prop.value, list):
             raise ValueError(f"cohort id must be an integer, got {prop.value}")
         cohort_id = parse_and_validate_positive_integer(prop.value, "cohort id")
+        record_stored(cohort_id)
         return cast(
             ast.SelectQuery,
             mark_cohort_reference_reads(

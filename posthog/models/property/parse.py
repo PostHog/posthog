@@ -201,6 +201,9 @@ def expand_cohort_property(property: Property, team: "Team") -> PropertyGroup:
         # :TODO: Handle non-existing resource in-query instead
         return PropertyGroup(type=PropertyOperatorType.AND, values=[property])
 
+    from posthog.hogql.cohort_reads import record_expanded  # noqa: PLC0415
+
+    record_expanded(cohort.pk)
     return simplified_cohort_filter_properties(
         cohort, team, property.negation or property.operator == PropertyOperator.NOT_IN.value
     )

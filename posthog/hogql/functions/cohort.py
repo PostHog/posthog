@@ -1,5 +1,4 @@
 import datetime
-from collections.abc import Collection, Mapping
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Optional
 
@@ -13,20 +12,19 @@ from posthog.hogql.cohort_access import (
     cohort_lookups_fail_closed,
     mark_cohort_reference_reads,
     readable_cohorts,
-    reads_hidden_cohort,
 )
+from posthog.hogql.cohort_reads import recording_cohort_reads
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.errors import QueryError
 from posthog.hogql.escape_sql import escape_clickhouse_string
-from posthog.hogql.parser import parse_expr, parse_select
+from posthog.hogql.parser import parse_expr
+from posthog.hogql.visitor import clone_expr
 
 from posthog.dataclasses import frozen
 from posthog.schema_enums import InlineCohortCalculation
 
 if TYPE_CHECKING:
     from posthog.models import Team
-
-    from products.cohorts.backend.facade.api import InlineCohortReads
 
 INLINE_COHORT_THRESHOLD_SECONDS = 10
 
@@ -93,9 +91,7 @@ def inline_cohort_query(
     *,
     read_flag_calls_from_union: bool = True,
 ) -> Optional[ast.SelectQuery | ast.SelectSetQuery]:
-    from posthog.hogql_queries.hogql_cohort_query import HogQLCohortQuery
-
-    from products.cohorts.backend.models.cohort import Cohort
+    from products.cohorts.backend.facade.api import inlined_cohort_definition
 
     if is_static:
         return None
@@ -114,17 +110,13 @@ def inline_cohort_query(
         return None
     # This runs before the flag check and the speed check. The flag can turn on later, and a reader who compiles the
     # query later can find the cohort fast enough. That compile inlines the hidden cohorts.
-    with cohort_lookups_fail_closed(context):
-        hidden = _hidden_cohorts_read_inline(cohort_id, context)
-    context.hidden_cohort_ids |= hidden.expanded | hidden.stored
-    context.inlined_hogql_may_read_cohort_membership |= hidden.hogql_may_read_membership
-    # The membership guard can't drop the rows of an expanded cohort.
-    if hidden.expanded or not _inlining_allowed(mode, context.team):
+    query = _definition_checked_for_hidden_reads(cohort_id, context)
+    if query is _HIDDEN_EXPANSION or not _inlining_allowed(mode, context.team):
         return None
     if mode != InlineCohortCalculation.ALWAYS and not _is_cohort_fast_enough_to_inline(cohort_id):
         return None
-    cohort = Cohort.objects.get(id=cohort_id, team__project_id=context.project_id)
-    query = HogQLCohortQuery(cohort=cohort, team=context.team).get_query()
+    if query is None:
+        query = inlined_cohort_definition(team=context.team, cohort_id=cohort_id)
     if not read_flag_calls_from_union:
         return query
     # Deferred: the transform imports the resolver, which imports this module.
@@ -133,71 +125,65 @@ def inline_cohort_query(
     return read_flag_calls_in_inline_cohort(query, context)
 
 
-def _hidden_cohorts_read_inline(cohort_id: int, context: HogQLContext) -> "InlineCohortReads":
-    """The cohorts the user can't read that the cohort's inlined definition reads. A reader who can read every cohort
-    inlines the definition, and the stored members of a hidden cohort then reach that reader unguarded."""
-    from products.actions.backend.facade.api import get_actions
-    from products.cohorts.backend.facade.api import InlineCohortReads, cohort_ids_read_inline
+# Returned by `_definition_checked_for_hidden_reads` when the definition expands a cohort the user can't read.
+_HIDDEN_EXPANSION = ast.SelectQuery(select=[])
+
+
+def _definition_checked_for_hidden_reads(
+    cohort_id: int, context: HogQLContext
+) -> Optional[ast.SelectQuery | ast.SelectSetQuery]:
+    """Builds the cohort's inlined definition and records on `context` each cohort it reads that the user can't read.
+    A reader who can read every cohort inlines the definition, and the stored members of a hidden cohort then reach
+    that reader unguarded. The definition is resolved as the user, so the resolver records what its event filters,
+    action steps, saved expressions, lazy joins and views read.
+
+    Returns the definition, `_HIDDEN_EXPANSION` when it expands a hidden cohort, whose rows no guard can drop, or None
+    when nothing was checked."""
+    from posthog.hogql.printer import prepare_ast_for_printing  # noqa: PLC0415
+
+    from products.cohorts.backend.facade.api import inlined_cohort_definition  # noqa: PLC0415
 
     under_scan = _COHORTS_UNDER_SCAN.get()
-    if not readable_cohorts(context).restricts or cohort_id in under_scan:
-        return InlineCohortReads(expanded=frozenset(), stored=frozenset())
+    with cohort_lookups_fail_closed(context):
+        if not readable_cohorts(context).restricts or cohort_id in under_scan:
+            return None
 
-    def action_step_filters(action_ids: Collection[int]) -> list[list[Mapping[str, object]]]:
-        return [
-            [f for f in step.properties or [] if isinstance(f, dict)]
-            for action in get_actions(action_ids=action_ids, project_id=context.project_id)
-            for step in action.steps
-        ]
-
+    assert context.team is not None
     token = _COHORTS_UNDER_SCAN.set(under_scan | {cohort_id})
     try:
-        reads = cohort_ids_read_inline(
-            project_id=context.project_id,
-            cohort_id=cohort_id,
-            action_step_filters=action_step_filters,
-            filter_may_read=lambda leaf: _event_filter_may_read_hidden_cohort(leaf, context),
+        try:
+            with recording_cohort_reads() as reads:
+                query = inlined_cohort_definition(team=context.team, cohort_id=cohort_id)
+        except Exception:
+            # The reads of a definition that fails to build can't be shown.
+            context.cohort_lookup_failed = True
+            return None
+        scratch = HogQLContext(
+            team_id=context.team_id,
+            team=context.team,
+            user=context.user,
+            user_access_control=context.user_access_control,
+            database=context.database,
+            modifiers=context.modifiers,
+            enable_select_queries=True,
+            readable_cohorts=context.readable_cohorts,
         )
+        try:
+            prepare_ast_for_printing(clone_expr(query), context=scratch, dialect="clickhouse")
+        except Exception:
+            # The reads of a definition that fails to resolve as the user can't be shown.
+            context.cohort_lookup_failed = True
     finally:
         _COHORTS_UNDER_SCAN.reset(token)
-    return InlineCohortReads(
-        expanded=frozenset(i for i in reads.expanded if not can_read_cohort(context, i)),
-        stored=frozenset(i for i in reads.stored if not can_read_cohort(context, i)),
-        hogql_may_read_membership=reads.hogql_may_read_membership,
+
+    expanded = {i for i in reads.expanded - {cohort_id} if not can_read_cohort(context, i)}
+    stored = {i for i in reads.stored | scratch.hidden_cohort_ids if not can_read_cohort(context, i)}
+    context.hidden_cohort_ids |= expanded | stored
+    context.cohort_lookup_failed |= scratch.cohort_lookup_failed
+    context.inlined_hogql_may_read_cohort_membership |= (
+        scratch.reads_cohort_membership_directly or scratch.inlined_hogql_may_read_cohort_membership
     )
-
-
-def _event_filter_may_read_hidden_cohort(leaf: Mapping[str, object], context: HogQLContext) -> bool:
-    """Whether a leaf event filter or action step filter reads the members of a cohort the user can't read. The
-    filter compiles against `events` as the user, so saved expressions, lazy joins and views expand as they do in the
-    materialization run. A filter that doesn't compile counts, because its reads can't be shown."""
-    # Deferred: the printer imports the resolver, which imports this module, and so does the property compiler.
-    from posthog.hogql.printer import prepare_ast_for_printing  # noqa: PLC0415
-    from posthog.hogql.property import property_to_expr  # noqa: PLC0415
-
-    scratch = HogQLContext(
-        team_id=context.team_id,
-        team=context.team,
-        user=context.user,
-        user_access_control=context.user_access_control,
-        database=context.database,
-        modifiers=context.modifiers,
-        enable_select_queries=True,
-        readable_cohorts=context.readable_cohorts,
-    )
-    try:
-        key = leaf.get("key")
-        assert context.team is not None
-        filter_expr = (
-            parse_expr(key)
-            if leaf.get("type") == "hogql" and isinstance(key, str)
-            else property_to_expr(dict(leaf), context.team)
-        )
-        query = parse_select("SELECT 1 FROM events WHERE {filter}", {"filter": filter_expr})
-        prepare_ast_for_printing(query, context=scratch, dialect="clickhouse")
-    except Exception:
-        return True
-    return reads_hidden_cohort(scratch)
+    return _HIDDEN_EXPANSION if expanded else query
 
 
 def cohort_subquery(cohort_id, is_static, version: Optional[int] = None) -> ast.Expr:

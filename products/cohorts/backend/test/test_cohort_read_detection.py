@@ -234,6 +234,23 @@ class TestCohortReadDetection(APIBaseTest):
             team=self.team, name="HogQL filter", groups=[{"properties": [{"type": "hogql", "key": hogql}]}]
         )
 
+    def _cohort_filtering_test_accounts_by_hidden(self) -> Cohort:
+        self.team.test_account_filters = [
+            {"type": "person", "key": self._virtual_property_reading_hidden("persons"), "operator": "is_set"}
+        ]
+        self.team.save()
+        return Cohort.objects.create(
+            team=self.team,
+            name="Real users",
+            filters={
+                "properties": {
+                    "type": "OR",
+                    "values": [{"type": "AND", "values": [{"key": "name", "value": "x", "type": "person"}]}],
+                },
+                "filterTestAccounts": True,
+            },
+        )
+
     def _slow_cohort_query(self, outer: Cohort) -> dict[str, Any]:
         patcher = patch("posthog.hogql.functions.cohort._is_cohort_fast_enough_to_inline", return_value=False)
         patcher.start()
@@ -551,6 +568,11 @@ class TestCohortReadDetection(APIBaseTest):
                 ["cohort"],
             ),
             (
+                "too_slow_to_inline_with_a_test_account_filter_over_hidden",
+                lambda t: t._slow_cohort_query(t._cohort_filtering_test_accounts_by_hidden()),
+                ["cohort"],
+            ),
+            (
                 "inlined_with_readable_static_nested",
                 lambda t: _hogql(
                     f"SELECT id FROM persons WHERE id IN COHORT {t._outer_cohort(t.visible).pk}",
@@ -569,7 +591,7 @@ class TestCohortReadDetection(APIBaseTest):
         [
             ("cohort", "products.cohorts.backend.facade.api.get_cohort_query_ref"),
             ("readable_cohorts", "posthog.hogql.cohort_access._list_readable_cohorts"),
-            ("inline_scan", "products.cohorts.backend.facade.api.cohort_ids_read_inline"),
+            ("inline_definition", "posthog.hogql_queries.hogql_cohort_query.HogQLCohortQuery.get_query"),
         ]
     )
     def test_a_failed_cohort_lookup_is_denied(self, _name, lookup):
