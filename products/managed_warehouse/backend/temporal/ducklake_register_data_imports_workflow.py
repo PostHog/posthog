@@ -1348,12 +1348,20 @@ def _schema_projection_revision(schema: ExternalDataSchema) -> str:
 
     config = schema.sync_type_config if isinstance(schema.sync_type_config, dict) else {}
     raw_generation = config.get("mask_rebuild_generation")
+    raw_selection_generation = config.get("column_selection_generation")
     table_columns = schema.table.columns if schema.table is not None and isinstance(schema.table.columns, dict) else {}
     return compute_schema_projection_revision(
         enabled_columns=schema.enabled_columns if isinstance(schema.enabled_columns, list) else None,
         table_column_names=list(table_columns.keys()),
-        mask_rebuild_generation=raw_generation if isinstance(raw_generation, int) else None,
+        mask_rebuild_generation=(
+            raw_generation if isinstance(raw_generation, int) and not isinstance(raw_generation, bool) else None
+        ),
         mask_rebuild_pending=bool(config.get("mask_rebuild_pending")),
+        column_selection_generation=(
+            raw_selection_generation
+            if isinstance(raw_selection_generation, int) and not isinstance(raw_selection_generation, bool)
+            else None
+        ),
     )
 
 

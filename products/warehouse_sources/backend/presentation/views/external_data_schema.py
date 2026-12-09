@@ -3238,74 +3238,78 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             else None
         )
 
-        # Persist under a row lock, replaying only the sync_type_config keys this request changed
-        # so a concurrent CDC extract activity's writes aren't reverted by the full-instance save.
-        updated_instance = self._save_merging_sync_type_config(
-            instance, validated_data, original_sync_type_config, stage_locked_config
-        )
+        # Persist the schema update, mask bound cleanup, and downstream model unlinks in one
+        # transaction so no concurrent HogQL read can observe the post-mask cache revision while
+        # a downstream model still points at a stale plaintext backing table.
+        with transaction.atomic():
+            updated_instance = self._save_merging_sync_type_config(
+                instance, validated_data, original_sync_type_config, stage_locked_config
+            )
+            tables_to_invalidate_materializations: set[uuid.UUID] = set(projection_removed_table_ids)
+            if masked_columns_changed:
+                # Profiles computed before the mask hold plaintext bounds, and the profiler recomputes them only daily.
+                history_table = registered_history_table(updated_instance) or history_table_to_drop
+                raw_source_map = (updated_instance.sync_type_config or {}).get("column_source_names")
+                mask_column_source_names = (
+                    {k: v for k, v in raw_source_map.items() if isinstance(k, str) and isinstance(v, str)}
+                    if isinstance(raw_source_map, dict)
+                    else None
+                )
+                raw_meta_cols = (updated_instance.schema_metadata or {}).get("columns")
+                mask_known_source_columns = (
+                    [col["name"] for col in raw_meta_cols if isinstance(col, dict) and isinstance(col.get("name"), str)]
+                    if isinstance(raw_meta_cols, list)
+                    else None
+                )
+                mask_tables_by_id: dict[uuid.UUID, DataWarehouseTable] = {}
+                if updated_instance.table is not None:
+                    mask_tables_by_id[updated_instance.table.id] = updated_instance.table
+                if history_table is not None:
+                    mask_tables_by_id.setdefault(history_table.id, history_table)
+                for retained_table in DataWarehouseTable.retained_unlinked_tables_for_schema(updated_instance):
+                    mask_tables_by_id.setdefault(retained_table.id, retained_table)
+                raw_mask_by_table = (updated_instance.sync_type_config or {}).get("column_source_names_by_table_id")
+                for table_id in {updated_instance.table_id, *mask_tables_by_id.keys()}:
+                    raw_table_map = (
+                        raw_mask_by_table.get(str(table_id))
+                        if table_id is not None and isinstance(raw_mask_by_table, dict)
+                        else None
+                    )
+                    table_mask_source_map = (
+                        {k: v for k, v in raw_table_map.items() if isinstance(k, str) and isinstance(v, str)}
+                        if isinstance(raw_table_map, dict)
+                        else mask_column_source_names
+                    )
+                    clear_masked_column_bounds(
+                        updated_instance.team_id,
+                        table_id,
+                        updated_instance.masked_columns,
+                        column_source_names=table_mask_source_map,
+                        known_source_columns=mask_known_source_columns,
+                    )
+                    if table_id is not None:
+                        tables_to_invalidate_materializations.add(table_id)
+            for table_id in tables_to_invalidate_materializations:
+                data_modeling_api.invalidate_materializations_for_warehouse_table(updated_instance.team_id, table_id)
+            if pre_resolved_history_model_ids:
+                data_modeling_api.invalidate_materializations_for_saved_queries(
+                    updated_instance.team_id, pre_resolved_history_model_ids
+                )
+            if masked_columns_changed or projection_inputs_changed:
+                from products.warehouse_sources.backend.facade.api import invalidate_team_warehouse_projection_revision
+
+                transaction.on_commit(
+                    functools.partial(invalidate_team_warehouse_projection_revision, updated_instance.team_id)
+                )
         if masked_columns_changed or projection_inputs_changed:
             from products.warehouse_sources.backend.facade.api import invalidate_team_warehouse_projection_revision
 
             invalidate_team_warehouse_projection_revision(updated_instance.team_id)
-            transaction.on_commit(
-                functools.partial(invalidate_team_warehouse_projection_revision, updated_instance.team_id)
-            )
         if publication_removal is not None:
             self._run_temporal_side_effect(publication_removal)
         # Ahead of the side effects below, because a sync they start would block the drop.
         if history_table_to_drop is not None and not masks_rebuild_history:
             self._run_temporal_side_effect(lambda: self._drop_history_table_after_mode_change(updated_instance))
-
-        tables_to_invalidate_materializations: set[uuid.UUID] = set(projection_removed_table_ids)
-        if masked_columns_changed:
-            # Profiles computed before the mask hold plaintext bounds, and the profiler recomputes them only daily.
-            history_table = registered_history_table(updated_instance) or history_table_to_drop
-            raw_source_map = (updated_instance.sync_type_config or {}).get("column_source_names")
-            mask_column_source_names = (
-                {k: v for k, v in raw_source_map.items() if isinstance(k, str) and isinstance(v, str)}
-                if isinstance(raw_source_map, dict)
-                else None
-            )
-            raw_meta_cols = (updated_instance.schema_metadata or {}).get("columns")
-            mask_known_source_columns = (
-                [col["name"] for col in raw_meta_cols if isinstance(col, dict) and isinstance(col.get("name"), str)]
-                if isinstance(raw_meta_cols, list)
-                else None
-            )
-            mask_tables_by_id: dict[uuid.UUID, DataWarehouseTable] = {}
-            if updated_instance.table is not None:
-                mask_tables_by_id[updated_instance.table.id] = updated_instance.table
-            if history_table is not None:
-                mask_tables_by_id.setdefault(history_table.id, history_table)
-            for retained_table in DataWarehouseTable.retained_unlinked_tables_for_schema(updated_instance):
-                mask_tables_by_id.setdefault(retained_table.id, retained_table)
-            raw_mask_by_table = (updated_instance.sync_type_config or {}).get("column_source_names_by_table_id")
-            for table_id in {updated_instance.table_id, *mask_tables_by_id.keys()}:
-                raw_table_map = (
-                    raw_mask_by_table.get(str(table_id))
-                    if table_id is not None and isinstance(raw_mask_by_table, dict)
-                    else None
-                )
-                table_mask_source_map = (
-                    {k: v for k, v in raw_table_map.items() if isinstance(k, str) and isinstance(v, str)}
-                    if isinstance(raw_table_map, dict)
-                    else mask_column_source_names
-                )
-                clear_masked_column_bounds(
-                    updated_instance.team_id,
-                    table_id,
-                    updated_instance.masked_columns,
-                    column_source_names=table_mask_source_map,
-                    known_source_columns=mask_known_source_columns,
-                )
-                if table_id is not None:
-                    tables_to_invalidate_materializations.add(table_id)
-        for table_id in tables_to_invalidate_materializations:
-            data_modeling_api.invalidate_materializations_for_warehouse_table(updated_instance.team_id, table_id)
-        if pre_resolved_history_model_ids:
-            data_modeling_api.invalidate_materializations_for_saved_queries(
-                updated_instance.team_id, pre_resolved_history_model_ids
-            )
 
         # A version repin invalidates any in-flight import: retried/resumed activities re-resolve
         # the version from the DB, so letting the run finish would mix two vendor API versions in

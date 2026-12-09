@@ -8201,6 +8201,17 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
         )
         DataModelingJob.objects.filter(id=in_flight_job.id).update(created_at=timezone.now() - timedelta(minutes=2))
 
+        from products.warehouse_sources.backend.facade import api as ws_facade_api
+
+        original_invalidate_rev = ws_facade_api.invalidate_team_warehouse_projection_revision
+        table_ids_at_cache_invalidation: list[uuid.UUID | None] = []
+
+        def record_model_state_on_cache_invalidation(team_id: int) -> None:
+            table_ids_at_cache_invalidation.append(
+                DataWarehouseSavedQuery.objects.values_list("table_id", flat=True).get(id=saved_query.id)
+            )
+            original_invalidate_rev(team_id)
+
         with (
             mock.patch(
                 "products.warehouse_sources.backend.temporal.data_imports.cdc.history_table._delete_history_files"
@@ -8208,12 +8219,19 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
             mock.patch(
                 "products.warehouse_sources.backend.presentation.views.external_data_schema.trigger_external_data_workflow"
             ),
+            mock.patch.object(
+                ws_facade_api,
+                "invalidate_team_warehouse_projection_revision",
+                side_effect=record_model_state_on_cache_invalidation,
+            ),
         ):
             response = self.client.patch(
                 f"/api/environments/{self.team.pk}/external_data_schemas/{schema.id}",
                 data={"masked_columns": ["email"], "drop_history_table": True},
             )
         assert response.status_code == 200, response.json()
+        assert table_ids_at_cache_invalidation
+        assert all(tid is None for tid in table_ids_at_cache_invalidation)
 
         join.refresh_from_db()
         history_table.refresh_from_db()

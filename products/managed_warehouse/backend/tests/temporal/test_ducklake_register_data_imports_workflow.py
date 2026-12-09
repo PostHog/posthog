@@ -2125,6 +2125,58 @@ def test_should_publish_rejects_in_flight_run_when_projection_revision_changes()
 
 
 @pytest.mark.django_db(transaction=True)
+def test_should_publish_rejects_case_distinct_selection_and_selection_generation_bump() -> None:
+    from posthog.models import Organization, Team
+
+    org = Organization.objects.create(name="case-proj-rev-org")
+    team = Team.objects.create(organization=org, name="case-proj-rev-team")
+    source = ExternalDataSource.objects.create(team=team, source_type="Postgres")
+    table = DataWarehouseTable.objects.create(
+        name="postgres_contacts",
+        format="DeltaS3Wrapper",
+        team=team,
+        url_pattern="https://bucket.s3/contacts/*",
+        queryable_folder="contacts__query_1",
+        external_data_source=source,
+        columns={"id": {"clickhouse": "String"}, "email": {"clickhouse": "Nullable(String)"}},
+    )
+    schema = ExternalDataSchema.objects.create(
+        name="contacts",
+        team=team,
+        source=source,
+        table=table,
+        should_sync=True,
+        enabled_columns=["id", "Email"],
+        sync_type_config={"column_selection_generation": 1},
+    )
+    prepared_revision = registration_module._schema_projection_revision(schema)
+    base = _activity_inputs()
+    inputs = dataclasses.replace(
+        base,
+        team_id=team.pk,
+        metadata=dataclasses.replace(
+            base.metadata,
+            source_schema_id=str(schema.id),
+            prepared_queryable_folder="contacts__query_1",
+            projection_revision=prepared_revision,
+        ),
+    )
+
+    assert registration_module._should_publish_prepared_generation(inputs) is True
+
+    # Switching from "Email" to "email" with identical storage column `email` must invalidate the revision.
+    schema.enabled_columns = ["id", "email"]
+    schema.save(update_fields=["enabled_columns"])
+    assert registration_module._should_publish_prepared_generation(inputs) is False
+
+    # Restoring "Email" while bumping `column_selection_generation` must also reject the older revision.
+    schema.enabled_columns = ["id", "Email"]
+    schema.sync_type_config = {"column_selection_generation": 2}
+    schema.save(update_fields=["enabled_columns", "sync_type_config"])
+    assert registration_module._should_publish_prepared_generation(inputs) is False
+
+
+@pytest.mark.django_db(transaction=True)
 def test_prepare_and_publish_block_registration_while_mask_rebuild_is_pending() -> None:
     import asyncio
 

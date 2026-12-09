@@ -1,3 +1,4 @@
+import functools
 from collections.abc import Callable, Collection, Mapping
 from datetime import datetime, timedelta
 from enum import Enum
@@ -712,7 +713,7 @@ def invalidate_materializations_for_saved_queries(team_id: int, saved_query_ids:
                 saved_query.save(update_fields=["table_id", "incremental_state", "last_run_at", "status", "updated_at"])
                 invalidated += 1
     if has_materialized_downstream:
-        _schedule_trino_alias_invalidation(team_id)
+        transaction.on_commit(functools.partial(_schedule_trino_alias_invalidation, team_id))
     return invalidated
 
 

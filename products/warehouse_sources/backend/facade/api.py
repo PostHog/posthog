@@ -1392,22 +1392,24 @@ def compute_schema_projection_revision(
     table_column_names: Collection[str],
     mask_rebuild_generation: int | None,
     mask_rebuild_pending: bool,
+    column_selection_generation: int | None = None,
 ) -> str:
     """Stable digest of a schema's column projection and mask rebuild state."""
     import json
     import hashlib
 
-    folded_table_columns = sorted(name.lower() for name in table_column_names if isinstance(name, str))
-    folded_enabled = (
-        sorted(name.lower() for name in enabled_columns if isinstance(name, str))
+    exact_table_columns = sorted(name for name in table_column_names if isinstance(name, str))
+    exact_enabled = (
+        sorted(name for name in enabled_columns if isinstance(name, str))
         if isinstance(enabled_columns, list | tuple)
         else None
     )
     payload = {
-        "enabled_columns": folded_enabled,
-        "table_columns": folded_table_columns,
+        "enabled_columns": exact_enabled,
+        "table_columns": exact_table_columns,
         "mask_rebuild_generation": mask_rebuild_generation,
         "mask_rebuild_pending": mask_rebuild_pending,
+        "column_selection_generation": column_selection_generation,
     }
     return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()[:16]
 
@@ -1430,11 +1432,19 @@ def schema_projection_revision(team_id: int, schema_id: str | UUID) -> str | Non
         if isinstance(raw_by_table, dict) and bool(raw_by_table.get(str(table_id))):
             return None
     raw_generation = config.get("mask_rebuild_generation")
+    raw_selection_generation = config.get("column_selection_generation")
     return compute_schema_projection_revision(
         enabled_columns=enabled_columns if isinstance(enabled_columns, list) else None,
         table_column_names=list(table_columns.keys()) if isinstance(table_columns, dict) else (),
-        mask_rebuild_generation=raw_generation if isinstance(raw_generation, int) else None,
+        mask_rebuild_generation=(
+            raw_generation if isinstance(raw_generation, int) and not isinstance(raw_generation, bool) else None
+        ),
         mask_rebuild_pending=False,
+        column_selection_generation=(
+            raw_selection_generation
+            if isinstance(raw_selection_generation, int) and not isinstance(raw_selection_generation, bool)
+            else None
+        ),
     )
 
 
