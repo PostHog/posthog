@@ -123,6 +123,15 @@ It did not finish sooner (13.4 minutes against 12.9, inside run-to-run noise). E
 
 _Also asked as:_ more shards, smaller shards, lower the shard target, split the slowest shard
 
+### Re-fit the product-test shard sizes to the measured job wall
+
+**Verdict: the fit moved to which products share a bucket** · Dec 2026 · 515 product-test jobs over 45 merged PRs
+
+A product-test job's recorded work does not predict its wall. Across those jobs the wall was flat at a median of 8.6 minutes (sd 1.4) from 253 to 57,066 tests and from 1 to 13 products, and its correlation with the bucket's modelled cost was -0.07, so neither the 12-minute target nor the overhead constants can be fitted to it: changing them moves the shard count, not the wall. Every job spends most of those 8.6 minutes on setup, and
+the tail (700-840 seconds against a 470-second floor) came from buckets that collected several products whose fixtures build ClickHouse tables and query runners before each test, which a per-test duration does not record.
+
+_Also asked as:_ re-fit the shard target, tune `PRODUCT_JOB_BASE_OVERHEAD_SECONDS`, balance the product matrix
+
 ### Shard the Playwright E2E suite
 
 **Verdict: reverted** · Feb 2026 · [#46774](https://github.com/PostHog/posthog/pull/46774), reverted by [#46853](https://github.com/PostHog/posthog/pull/46853)

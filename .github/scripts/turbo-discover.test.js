@@ -17,7 +17,12 @@ const path = require('node:path')
 
 const {
     DJANGO_SEGMENTS,
+    PRODUCT_JOB_BASE_OVERHEAD_SECONDS,
+    PRODUCT_SESSION_SETUP_PRODUCTS,
+    PRODUCT_SESSION_SETUP_SECONDS,
+    TARGET_WALL_SECONDS,
     loadJsonTargets,
+    productEffectiveCost,
     runContext,
     testlessProducts,
 } = require('./turbo-discover')
@@ -210,5 +215,22 @@ test('the selection event tells draft, ready, and merge-queue runs apart', () =>
             }
         }
         fs.rmSync(dir, { recursive: true, force: true })
+    }
+})
+
+// The products whose session setup their recorded work does not hold are the
+// ones that made a run's slowest bucket 700-840 s, and they made it slow by
+// landing together. The surcharge is what keeps them apart, so it has to fill
+// the packed budget on its own: two of them in one bucket is exactly the shape
+// this table exists to prevent.
+test('a measurement-heavy product fills a packed bucket by itself', () => {
+    const packedBudget = TARGET_WALL_SECONDS - PRODUCT_JOB_BASE_OVERHEAD_SECONDS
+    assert.ok(PRODUCT_SESSION_SETUP_PRODUCTS.size > 0)
+    for (const product of PRODUCT_SESSION_SETUP_PRODUCTS) {
+        const bare = productEffectiveCost(product, {}, true)
+        assert.ok(
+            bare + PRODUCT_SESSION_SETUP_SECONDS > packedBudget,
+            `${product} costs ${bare}s, so two of them fit a ${packedBudget}s bucket`
+        )
     }
 })
