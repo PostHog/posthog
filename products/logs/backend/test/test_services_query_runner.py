@@ -203,6 +203,19 @@ class TestServicesQueryDateRange(ClickhouseTestMixin, APIBaseTest):
         self.assertEqual(windowed["services"][0]["log_count"], 100)
 
     @time_machine.travel("2025-12-16T10:33:00Z", tick=False)
+    def test_services_defaults_to_last_hour_when_date_range_is_omitted(self):
+        responses = [
+            self.client.post(f"/api/projects/{self.team.id}/logs/services", data={"query": query}, format="json")
+            for query in ({}, {"dateRange": {"date_from": "-1h"}})
+        ]
+        for response in responses:
+            self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+        omitted, last_hour = (response.json()["services"] for response in responses)
+
+        self.assertGreater(len(omitted), 0)
+        self.assertEqual(omitted, last_hour)
+
+    @time_machine.travel("2025-12-16T10:33:00Z", tick=False)
     def test_services_normalizes_flat_filter_group_from_mcp(self):
         # MCP tools send `filterGroup` as a flat list of property filters (see
         # `_normalize_filter_group`'s docstring), not the nested PropertyGroupFilter shape
