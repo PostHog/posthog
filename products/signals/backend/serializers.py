@@ -115,8 +115,8 @@ from products.signals.backend.report_search import (
     ReportMatchKind,
 )
 from products.signals.backend.reviewer_rules import ReviewerRules
+from products.signals.backend.scout_harness.prompt import is_self_improvement_title
 from products.signals.backend.scout_harness.tags import slugify_tag
-from products.signals.backend.scout_harness.tools.report import is_self_improvement_title
 from products.signals.backend.source_filter_preview import PREVIEW_MAX_CONDITIONS
 from products.signals.backend.source_filters import (
     SourceFilterPreviewStatus,
