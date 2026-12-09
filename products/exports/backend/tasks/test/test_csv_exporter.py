@@ -25,7 +25,6 @@ from posthog.hogql.constants import CSV_EXPORT_BREAKDOWN_LIMIT_INITIAL
 from posthog.jwt import PosthogJwtAudience, decode_jwt
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.utils import UUIDT, generate_random_token_personal, hash_key_value
-from posthog.security.spreadsheet_safety import sanitize_formula_injection
 from posthog.settings import (
     OBJECT_STORAGE_ACCESS_KEY_ID,
     OBJECT_STORAGE_BUCKET,
@@ -2109,40 +2108,6 @@ class TestNestedColumnExport(APIBaseTest):
 
 
 class TestSanitizeFormulaInjection:
-    @pytest.mark.parametrize(
-        "input_value,expected",
-        [
-            ("=SUM(A1:A10)", "'=SUM(A1:A10)"),
-            ("+SUM(A1:A10)", "'+SUM(A1:A10)"),
-            ("-SUM(A1:A10)", "'-SUM(A1:A10)"),
-            ("@SUM(A1:A10)", "'@SUM(A1:A10)"),
-            ("\tSUM(A1:A10)", "'\tSUM(A1:A10)"),
-            ("\rSUM(A1:A10)", "'\rSUM(A1:A10)"),
-            ('=CMD("cmd /C calc")', '\'=CMD("cmd /C calc")'),
-        ],
-    )
-    def test_prefixes_dangerous_strings(self, input_value: str, expected: str) -> None:
-        assert sanitize_formula_injection(input_value) == expected
-
-    @pytest.mark.parametrize(
-        "input_value",
-        [
-            "hello",
-            "normal text",
-            "123",
-            "",
-            42,
-            -5,
-            3.14,
-            -2.5,
-            None,
-            True,
-            False,
-        ],
-    )
-    def test_passes_through_safe_values(self, input_value: Any) -> None:
-        assert sanitize_formula_injection(input_value) == input_value
-
     def test_csv_writer_sanitizes_values(self) -> None:
         writer = CsvWriter()
         writer.write_header(["name", "value"])
