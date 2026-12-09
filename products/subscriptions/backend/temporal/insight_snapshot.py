@@ -250,7 +250,7 @@ def _execute_and_serialize_insight_query(
     source = query_json.get("source", query_json) if isinstance(query_json, dict) else None
     if isinstance(source, dict) and source.get("kind") == "RecordingsQuery":
         # Delivery history is readable by members the creator's replay and email access doesn't cover.
-        query_results["result"] = None
+        query_results = {"result": None}
     out = {
         "query_results": query_results,
         "cache_key": ck,
