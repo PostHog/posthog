@@ -2,14 +2,36 @@ import { useActions, useValues } from 'kea'
 import { useCallback, useEffect, useMemo } from 'react'
 
 import api, { PaginatedResponse } from 'lib/api'
-import { teamLogic } from 'scenes/teamLogic'
+import { ApiError } from 'lib/api-error'
+import { projectLogic } from 'scenes/projectLogic'
 
-import { LoadTags, TagOption, excludingTags, tagSelectLogic } from './tagSelectLogic'
+import { tagsDetailsList } from '~/generated/core/api'
+
+import { LoadTags, TagOption, TagPage, excludingTags, tagSelectLogic } from './tagSelectLogic'
 
 const TAGS_PER_PAGE = 100
 
+async function loadProjectTagPage(projectId: number, search: string, offset: number): Promise<TagPage> {
+    const params = { search, limit: TAGS_PER_PAGE, offset }
+    const page = await tagsDetailsList(String(projectId), params).catch(async (error: unknown) => {
+        if (!(error instanceof ApiError) || error.status !== 404) {
+            throw error
+        }
+        // Older servers can still serve tag names while the detailed route rolls out.
+        const query = new URLSearchParams({ search, limit: String(params.limit), offset: String(offset) })
+        // nosemgrep: prefer-codegen-api -- The legacy collection has no generated client for its string-list response.
+        const legacyPage: PaginatedResponse<string> = await api.get(`api/projects/${projectId}/tags?${query}`)
+        return { ...legacyPage, results: legacyPage.results.map((tag) => ({ tag })) }
+    })
+    return {
+        results: page.results,
+        hasMore: page.next != null,
+        nextOffset: offset + page.results.length,
+    }
+}
+
 export function useTagSource(options?: TagOption[], customLoadTags?: LoadTags): LoadTags {
-    const { currentTeamId } = useValues(teamLogic)
+    const { currentProjectId } = useValues(projectLogic)
     return useCallback<LoadTags>(
         async (query, offset, isStale) => {
             if (options) {
@@ -22,19 +44,12 @@ export function useTagSource(options?: TagOption[], customLoadTags?: LoadTags): 
             if (customLoadTags) {
                 return customLoadTags(query, offset, isStale)
             }
-            if (currentTeamId == null) {
+            if (currentProjectId == null) {
                 return { results: [], hasMore: false }
             }
-            const params = new URLSearchParams({ search: query, limit: String(TAGS_PER_PAGE), offset: String(offset) })
-            // nosemgrep: prefer-codegen-api -- Legacy raw API call with a hand-written URL and an unchecked response type. No generated function covers this endpoint yet. Find out why the generated client skips it (no schema, no product tag, or excluded from the spec) and fix that first.
-            const page: PaginatedResponse<string> = await api.get(`api/projects/${currentTeamId}/tags?${params}`)
-            return {
-                results: page.results.map((tag) => ({ tag })),
-                hasMore: page.next != null,
-                nextOffset: offset + page.results.length,
-            }
+            return loadProjectTagPage(currentProjectId, query, offset)
         },
-        [options, customLoadTags, currentTeamId]
+        [options, customLoadTags, currentProjectId]
     )
 }
 

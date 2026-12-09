@@ -55,6 +55,7 @@ class TagManager(RootTeamManager["Tag"]):
 
 class Tag(ModelActivityMixin, UUIDTModel, RootTeamMixin):
     name = models.CharField(max_length=255)
+    is_verified = models.BooleanField(default=False, db_default=False)
     team = models.ForeignKey("Team", on_delete=models.CASCADE)
     objects: ClassVar[TagManager] = TagManager()
 

@@ -85,6 +85,7 @@ import type {
     PaginatedSCIMRequestLogApi,
     PaginatedServiceAccountListApi,
     PaginatedTagDefinitionListApi,
+    PaginatedTagOptionListApi,
     PaginatedUploadedMediaListApi,
     PaginatedUserGitHubIntegrationListResponseListApi,
     PaginatedUserListApi,
@@ -135,6 +136,8 @@ import type {
     TagMergePreviewApi,
     TagMergeRequestApi,
     TagMergeResultApi,
+    TagVerificationRequestApi,
+    TagsDetailsListParams,
     TerminalNetplayMailboxApi,
     TerminalNetplayMailboxRetrieveParams,
     TerminalNetplaySignalApi,
@@ -3217,6 +3220,51 @@ export const tagDefinitionsMergePreviewRetrieve = async (
     options?: RequestInit
 ): Promise<TagMergePreviewApi> => {
     return apiMutator<TagMergePreviewApi>(getTagDefinitionsMergePreviewRetrieveUrl(projectId, id, params), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getTagDefinitionsVerificationPartialUpdateUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/tag_definitions/${id}/verification/`
+}
+
+export const tagDefinitionsVerificationPartialUpdate = async (
+    projectId: string,
+    id: string,
+    tagVerificationRequestApi: TagVerificationRequestApi,
+    options?: RequestInit
+): Promise<TagDefinitionApi> => {
+    return apiMutator<TagDefinitionApi>(getTagDefinitionsVerificationPartialUpdateUrl(projectId, id), {
+        ...options,
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(tagVerificationRequestApi),
+    })
+}
+
+export const getTagsDetailsListUrl = (projectId: string, params?: TagsDetailsListParams) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/tags/details/?${stringifiedParams}`
+        : `/api/projects/${projectId}/tags/details/`
+}
+
+export const tagsDetailsList = async (
+    projectId: string,
+    params?: TagsDetailsListParams,
+    options?: RequestInit
+): Promise<PaginatedTagOptionListApi> => {
+    return apiMutator<PaginatedTagOptionListApi>(getTagsDetailsListUrl(projectId, params), {
         ...options,
         method: 'GET',
     })

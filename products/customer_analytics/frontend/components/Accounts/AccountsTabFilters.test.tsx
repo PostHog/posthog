@@ -30,12 +30,15 @@ describe('AccountsTabFilters', () => {
     beforeEach(() => {
         manualViewsLogic = null
         savedViews = []
-        tagsRequest = jest.fn(() => [200, { results: ['enterprise'], next: null, count: 1 }])
+        tagsRequest = jest.fn(() => [
+            200,
+            { results: [{ tag: 'enterprise', is_verified: true }], next: null, count: 1 },
+        ])
         viewsRequest = jest.fn(() => [200, { count: savedViews.length, results: savedViews }])
         useMocks({
             get: {
                 '/api/organizations/:organization_id/members/': () => [200, { results: [] }],
-                '/api/projects/:team_id/tags': tagsRequest,
+                '/api/projects/:team_id/tags/details/': tagsRequest,
                 '/api/projects/:team_id/column_configurations': viewsRequest,
             },
         })
@@ -158,7 +161,22 @@ describe('AccountsTabFilters', () => {
         fireEvent.click(screen.getByText('All tags'))
         await waitFor(() => expect(tagsRequest).toHaveBeenCalled())
 
-        expect(await screen.findByText('enterprise')).toBeInTheDocument()
+        expect(await screen.findByLabelText('enterprise. Verified tag')).toHaveAttribute('role', 'checkbox')
+    })
+
+    it('can pick a tag when the server only supports string results', async () => {
+        tagsRequest.mockReturnValue([404, {}])
+        useMocks({
+            get: {
+                '/api/projects/:team_id/tags/': { results: ['enterprise'], next: null, count: 1 },
+            },
+        })
+        renderFilters()
+
+        fireEvent.click(screen.getByText('All tags'))
+        fireEvent.click(await screen.findByLabelText('enterprise'))
+
+        expect(logic.values.tagsFilter).toEqual(['enterprise'])
     })
 
     it('renders the "My accounts" checkbox', () => {

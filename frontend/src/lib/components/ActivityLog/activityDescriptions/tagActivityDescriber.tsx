@@ -154,6 +154,23 @@ export function tagActivityDescriber(logItem: ActivityLogItem, asNotification?: 
     }
 
     if (logItem.activity == 'updated') {
+        const operation = logItem.detail?.context?.operation
+        const name = nameOrId(logItem.detail?.name, logItem.item_id)
+        if (operation === 'verify' || operation === 'unverify') {
+            return {
+                summary: activityLogSummary(
+                    logItem,
+                    operation === 'verify' ? 'Verified the tag' : 'Unverified the tag',
+                    name
+                ),
+                description: (
+                    <>
+                        <ActivityLogUserName logItem={logItem} /> {operation === 'verify' ? 'verified' : 'unverified'}{' '}
+                        the tag <strong>{name}</strong>
+                    </>
+                ),
+            }
+        }
         return {
             summary: activityLogSummary(logItem, 'Updated the tag', nameOrId(logItem?.detail?.name, logItem?.item_id)),
             description: (

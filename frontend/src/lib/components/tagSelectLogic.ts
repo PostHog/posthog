@@ -4,6 +4,7 @@ import { loaders } from 'kea-loaders'
 export interface TagOption {
     tag: string
     count?: number
+    is_verified?: boolean
 }
 
 export interface TagPage {

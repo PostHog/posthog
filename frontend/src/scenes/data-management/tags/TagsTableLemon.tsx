@@ -3,28 +3,53 @@ import { useActions, useValues } from 'kea'
 import { IconEllipsis } from '@posthog/icons'
 import { LemonBanner, LemonButton, LemonInput, LemonMenu, LemonTable, LemonTableColumns } from '@posthog/lemon-ui'
 
+import { VERIFIED_TAG_DESCRIPTION, VerifiedTagIcon } from 'lib/components/VerifiedTagIcon'
+import { Tooltip } from 'lib/lemon-ui/Tooltip'
+
 import type { TagDefinitionApi } from '~/generated/core/api.schemas'
 
 import { DeleteTagModal } from './DeleteTagModal'
 import { MergeTagModal } from './MergeTagModal'
 import { RenameTagModal } from './RenameTagModal'
 import { TAG_PAGE_SIZE, TagOrdering, tagsLogic } from './tagsLogic'
+import { UnverifyTagModal } from './UnverifyTagModal'
+
+function renderTagName(_: unknown, tag: TagDefinitionApi): JSX.Element {
+    return (
+        <span className="flex items-center gap-1">
+            <span className="max-w-64 truncate" title={tag.name}>
+                {tag.name}
+            </span>
+            {tag.is_verified && (
+                <Tooltip title={VERIFIED_TAG_DESCRIPTION}>
+                    <span className="inline-flex" tabIndex={0}>
+                        <VerifiedTagIcon />
+                    </span>
+                </Tooltip>
+            )}
+        </span>
+    )
+}
 
 export function TagsTableLemon(): JSX.Element {
     const { tagPage, tagPageLoading, search, page, ordering, listError, mutationLoading } = useValues(tagsLogic)
-    const { setSearch, setPage, setOrdering, loadTagDefinitions, openRename, openMerge, openDelete } =
-        useActions(tagsLogic)
+    const {
+        setSearch,
+        setPage,
+        setOrdering,
+        loadTagDefinitions,
+        openRename,
+        openMerge,
+        openDelete,
+        submitVerification,
+    } = useActions(tagsLogic)
     const columns: LemonTableColumns<TagDefinitionApi> = [
         {
             key: 'name',
             title: 'Name',
             dataIndex: 'name',
             sorter: true,
-            render: (_, tag) => (
-                <span className="block max-w-64 truncate" title={tag.name}>
-                    {tag.name}
-                </span>
-            ),
+            render: renderTagName,
         },
         { key: 'usage_count', title: 'Used by', dataIndex: 'usage_count', sorter: true },
         {
@@ -35,6 +60,10 @@ export function TagsTableLemon(): JSX.Element {
                     items={[
                         { label: 'Merge into another tag', onClick: () => openMerge(tag) },
                         { label: 'Rename', onClick: () => openRename(tag) },
+                        {
+                            label: tag.is_verified ? 'Unverify tag' : 'Verify tag',
+                            onClick: () => submitVerification(tag),
+                        },
                         {
                             label: 'Delete unused tag',
                             status: 'danger',
@@ -103,6 +132,7 @@ export function TagsTableLemon(): JSX.Element {
             <RenameTagModal />
             <MergeTagModal />
             <DeleteTagModal />
+            <UnverifyTagModal />
         </>
     )
 }

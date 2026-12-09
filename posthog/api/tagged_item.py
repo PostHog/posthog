@@ -537,6 +537,16 @@ class TaggedItemSerializer(serializers.Serializer):
         return obj.tag.name
 
 
+class TagOptionSerializer(serializers.Serializer):
+    tag = serializers.CharField(source="name", read_only=True, help_text="Normalized tag name.")
+    is_verified = serializers.BooleanField(read_only=True, help_text="Whether the tag is kept when unused.")
+
+
+class TagPagination(BoundedLimitOffsetPagination):
+    default_limit = 100
+    max_limit = 100
+
+
 class TaggedItemViewSet(TeamAndOrgViewSetMixin, GenericViewSet):
     scope_object = "INTERNAL"
     serializer_class = TaggedItemSerializer
@@ -549,7 +559,7 @@ class TaggedItemViewSet(TeamAndOrgViewSetMixin, GenericViewSet):
             OpenApiParameter("offset", OpenApiTypes.INT, required=False),
         ]
     )
-    def list(self, request, *args, **kwargs) -> response.Response:
+    def list(self, request: Request, *args: object, **kwargs: object) -> response.Response:
         tags = Tag.objects.filter(team=self.team).values_list("name", flat=True).distinct().order_by("name")
         search = request.query_params.get("search")
 
@@ -559,8 +569,20 @@ class TaggedItemViewSet(TeamAndOrgViewSetMixin, GenericViewSet):
         if search:
             tags = tags.filter(name__icontains=search)
 
-        paginator = BoundedLimitOffsetPagination()
-        paginator.default_limit = 100
-        paginator.max_limit = 100
+        paginator = TagPagination()
         page = paginator.paginate_queryset(tags, request, view=self)
         return paginator.get_paginated_response(page)
+
+    @extend_schema(
+        operation_id="tags_details_list",
+        extensions={"x-product": "core"},
+        parameters=[OpenApiParameter("search", OpenApiTypes.STR, required=False, description="Filter by tag name.")],
+        responses=TagOptionSerializer(many=True),
+    )
+    @action(methods=["GET"], detail=False, serializer_class=TagOptionSerializer, pagination_class=TagPagination)
+    def details(self, request: Request, **kwargs: object) -> response.Response:
+        tags = Tag.objects.filter(team=self.team).order_by("name")
+        if search := request.query_params.get("search"):
+            tags = tags.filter(name__icontains=search)
+        page = self.paginate_queryset(tags)
+        return self.get_paginated_response(self.get_serializer(page, many=True).data)

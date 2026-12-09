@@ -18,7 +18,12 @@ The expand control on the right reveals the complete action, preview, and agent 
 Diff compares the recorded values, and Raw shows the activity payload.
 Product-specific detail tabs remain the initial view when supplied by a describer.
 Subscription ownership events show who took ownership or transferred it; transfers include the previous and new owners from the recorded change.
-Tag management records renames, merges, and unused-tag deletion.
+Tag management records renames, merges, verification changes, and unused-tag deletion.
+Verification keeps a tag available after its last assignment is removed. A merge keeps verification if either tag was verified.
+An authorized user can still delete an unused verified tag.
+The `tag-management` flag controls access to verification actions.
+Deploy retention protection to every tag writer before making verification available.
+After verification is in use, rollbacks must retain that protection.
 A merge records both names and assignment counts, plus relationship changes for items that support tag history.
 Synchronous tag renames and merges accept up to 10,000 source assignments, matching the bulk tag-write limit.
 Larger tags must have assignments removed before they can be renamed or merged. Renaming a tag to its current name remains a no-op.

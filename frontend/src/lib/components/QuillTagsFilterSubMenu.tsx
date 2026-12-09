@@ -1,6 +1,7 @@
 import { FilterMenuOpenTiming, FilterSearchSubMenu } from '@posthog/quill'
 
 import { useTagPages } from 'lib/components/useTagPages'
+import { VERIFIED_TAG_DESCRIPTION, VerifiedTagIcon } from 'lib/components/VerifiedTagIcon'
 
 export function QuillTagsFilterSubMenu({
     logicKey,
@@ -23,7 +24,12 @@ export function QuillTagsFilterSubMenu({
             label="Tags"
             allLabel="Any tag"
             pluralNoun="tags"
-            options={tagPages.tags.map(({ tag }) => ({ value: tag, label: tag }))}
+            options={tagPages.tags.map(({ tag, is_verified }) => ({
+                value: tag,
+                label: tag,
+                icon: is_verified ? <VerifiedTagIcon quill /> : undefined,
+                tooltip: is_verified ? VERIFIED_TAG_DESCRIPTION : undefined,
+            }))}
             selected={selected}
             onChange={onChange}
             loading={tagPages.awaitingFirstPage || tagPages.pageLoading}

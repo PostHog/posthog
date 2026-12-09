@@ -100,7 +100,11 @@ export const TemplatesAndEmailsSentFromCode: StoryFn = () => {
         get: {
             '/api/projects/:team_id/messaging_templates/': templates,
             '/api/projects/:team_id/transactional_code_emails/': codeEmails,
-            '/api/projects/:team_id/tags': ['auth', 'billing', 'onboarding'],
+            '/api/projects/:team_id/tags/details/': {
+                results: ['auth', 'billing', 'onboarding'].map((tag) => ({ tag, is_verified: false })),
+                next: null,
+                count: 3,
+            },
         },
     })
     return <TransactionalEmailsTable />
@@ -135,7 +139,11 @@ export const TemplatesWithoutEmailsSentFromCode: StoryFn = () => {
         get: {
             '/api/projects/:team_id/messaging_templates/': templates,
             '/api/projects/:team_id/transactional_code_emails/': [],
-            '/api/projects/:team_id/tags': ['auth', 'onboarding'],
+            '/api/projects/:team_id/tags/details/': {
+                results: ['auth', 'onboarding'].map((tag) => ({ tag, is_verified: false })),
+                next: null,
+                count: 2,
+            },
         },
     })
     return <TransactionalEmailsTable />

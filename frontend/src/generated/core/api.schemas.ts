@@ -6253,6 +6253,8 @@ export interface TagDefinitionApi {
     readonly id: string
     /** Normalized tag name. */
     readonly name: string
+    /** Whether the tag is kept when unused. */
+    readonly is_verified: boolean
     /** Persisted assignments, including soft-deleted items. */
     readonly usage_count: number
 }
@@ -6315,6 +6317,27 @@ export interface TagMergePreviewApi {
     result_count: number
     /** The destination tag. */
     tag: TagDefinitionApi
+}
+
+export interface TagVerificationRequestApi {
+    /** Whether to keep the tag when unused. */
+    is_verified: boolean
+}
+
+export interface TagOptionApi {
+    /** Normalized tag name. */
+    readonly tag: string
+    /** Whether the tag is kept when unused. */
+    readonly is_verified: boolean
+}
+
+export interface PaginatedTagOptionListApi {
+    count: number
+    /** @nullable */
+    next?: string | null
+    /** @nullable */
+    previous?: string | null
+    results: TagOptionApi[]
 }
 
 export interface SearchIntentRequestApi {
@@ -8537,6 +8560,22 @@ export type TagDefinitionsMergePreviewRetrieveParams = {
      * Existing destination tag in the same project.
      */
     target_id: string
+}
+
+export type TagsDetailsListParams = {
+    /**
+     * Number of results to return per page.
+     * @maximum 100
+     */
+    limit?: number
+    /**
+     * The initial index from which to return the results.
+     */
+    offset?: number
+    /**
+     * Filter by tag name.
+     */
+    search?: string
 }
 
 export type TerminalNetplayMailboxRetrieveParams = {

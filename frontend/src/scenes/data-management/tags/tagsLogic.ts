@@ -15,7 +15,7 @@ import * as api from '~/generated/core/api'
 import type { PaginatedTagDefinitionListApi, TagDefinitionApi, TagMergePreviewApi } from '~/generated/core/api.schemas'
 
 export type TagOrdering = 'name' | '-name' | 'usage_count' | '-usage_count'
-type TagMutation = 'rename' | 'merge' | 'delete'
+type TagMutation = 'rename' | 'merge' | 'delete' | 'verify' | 'unverify'
 type UncertainTagMutation = { operation: TagMutation; tag: TagDefinitionApi | null; message: string }
 export const TAG_PAGE_SIZE = 100
 export const TAG_REFERENCE_WARNING =
@@ -69,6 +69,7 @@ export interface tagsLogicValues {
     tagToDelete: TagDefinitionApi | null
     tagToMerge: TagDefinitionApi | null
     tagToRename: TagDefinitionApi | null
+    tagToUnverify: TagDefinitionApi | null
     target: TagDefinitionApi | null
 }
 
@@ -90,6 +91,9 @@ export interface tagsLogicActions {
         payload?: any
     }
     closeModals: () => {
+        value: true
+    }
+    confirmUnverify: () => {
         value: true
     }
     deleteManagedTag: ({ tag }: { tag: TagDefinitionApi }) => {
@@ -229,6 +233,9 @@ export interface tagsLogicActions {
     openRename: (tag: TagDefinitionApi) => {
         tag: TagDefinitionApi
     }
+    openUnverify: (tag: TagDefinitionApi) => {
+        tag: TagDefinitionApi
+    }
     renameManagedTag: ({ tag, name }: { name: string; tag: TagDefinitionApi }) => {
         tag: TagDefinitionApi
         name: string
@@ -260,6 +267,27 @@ export interface tagsLogicActions {
     setDestinationSearch: (search: string) => {
         search: string
     }
+    setManagedTagVerification: ({ tag }: { tag: TagDefinitionApi }) => {
+        tag: TagDefinitionApi
+    }
+    setManagedTagVerificationFailure: (
+        error: string,
+        errorObject?: any
+    ) => {
+        error: string
+        errorObject?: any
+    }
+    setManagedTagVerificationSuccess: (
+        mutation: TagMutation | null,
+        payload?: {
+            tag: TagDefinitionApi
+        }
+    ) => {
+        mutation: TagMutation | null
+        payload?: {
+            tag: TagDefinitionApi
+        }
+    }
     setOrdering: (ordering: TagOrdering) => {
         ordering: TagOrdering
     }
@@ -283,6 +311,9 @@ export interface tagsLogicActions {
     }
     submitRename: () => {
         value: true
+    }
+    submitVerification: (tag: TagDefinitionApi) => {
+        tag: TagDefinitionApi
     }
 }
 
@@ -331,10 +362,13 @@ export const tagsLogic = kea<tagsLogicType>([
         loadMoreDestinations: true,
         retryDestinations: true,
         openDelete: (tag: TagDefinitionApi) => ({ tag }),
+        openUnverify: (tag: TagDefinitionApi) => ({ tag }),
         closeModals: true,
         submitRename: true,
         submitMerge: true,
         submitDelete: true,
+        submitVerification: (tag: TagDefinitionApi) => ({ tag }),
+        confirmUnverify: true,
         finishMutation: (operation: TagMutation) => ({ operation }),
         failMutation: (operation: TagMutation, error: unknown) => ({ operation, error }),
         reportUncertainMutation: (result: UncertainTagMutation) => result,
@@ -364,7 +398,10 @@ export const tagsLogic = kea<tagsLogicType>([
             if (!isCurrentEnvironment(projectId, environmentId)) {
                 return null
             }
-            if (operation === 'rename' && tag?.name === expectedName) {
+            if (
+                (operation === 'rename' && tag?.name === expectedName) ||
+                ((operation === 'verify' || operation === 'unverify') && tag?.is_verified === (operation === 'verify'))
+            ) {
                 return operation
             }
             actions.reportUncertainMutation({ operation, tag, message })
@@ -534,6 +571,27 @@ export const tagsLogic = kea<tagsLogicType>([
                         saveMutation('delete', tag.id, (projectId, options) =>
                             api.tagDefinitionsDestroy(projectId, tag.id, options)
                         ),
+                    setManagedTagVerification: async ({
+                        tag,
+                    }: {
+                        tag: TagDefinitionApi
+                    }): Promise<TagMutation | null> => {
+                        const operation = tag.is_verified ? 'unverify' : 'verify'
+                        posthog.capture('tag management action started', { action: operation })
+                        try {
+                            return await saveMutation(operation, tag.id, (projectId, options) =>
+                                api.tagDefinitionsVerificationPartialUpdate(
+                                    projectId,
+                                    tag.id,
+                                    { is_verified: !tag.is_verified },
+                                    options
+                                )
+                            )
+                        } catch (error) {
+                            actions.failMutation(operation, error)
+                            return null
+                        }
+                    },
                 },
             ],
         }
@@ -573,6 +631,13 @@ export const tagsLogic = kea<tagsLogicType>([
                 reportUncertainMutation: (previous, { operation, tag }) => (operation === 'delete' ? tag : previous),
             },
         ],
+        tagToUnverify: [
+            null as TagDefinitionApi | null,
+            {
+                openUnverify: (_, { tag }) => tag,
+                closeModals: () => null,
+            },
+        ],
         listError: [
             null as string | null,
             { loadTagDefinitions: () => null, loadTagDefinitionsFailure: () => 'Could not load tags. Try again.' },
@@ -598,6 +663,7 @@ export const tagsLogic = kea<tagsLogicType>([
                 openRename: () => null,
                 openMerge: () => null,
                 openDelete: () => null,
+                openUnverify: () => null,
                 finishMutation: () => null,
                 failMutation: (_, { error }) => getTagError(error),
                 reportUncertainMutation: (_, { message }) => message,
@@ -689,6 +755,25 @@ export const tagsLogic = kea<tagsLogicType>([
                 actions.deleteManagedTag({ tag: values.tagToDelete })
             }
         },
+        submitVerification: ({ tag }) => {
+            if (values.canManageTags && values.currentProjectId !== null && !values.mutationLoading) {
+                if (tag.is_verified) {
+                    actions.openUnverify(tag)
+                } else {
+                    actions.setManagedTagVerification({ tag })
+                }
+            }
+        },
+        confirmUnverify: () => {
+            if (
+                values.canManageTags &&
+                values.currentProjectId !== null &&
+                values.tagToUnverify &&
+                !values.mutationLoading
+            ) {
+                actions.setManagedTagVerification({ tag: values.tagToUnverify })
+            }
+        },
         renameManagedTagSuccess: ({ mutation }) => {
             if (mutation) {
                 actions.finishMutation(mutation)
@@ -704,27 +789,38 @@ export const tagsLogic = kea<tagsLogicType>([
                 actions.finishMutation(mutation)
             }
         },
+        setManagedTagVerificationSuccess: ({ mutation }) => {
+            if (mutation) {
+                actions.finishMutation(mutation)
+            }
+        },
         renameManagedTagFailure: ({ errorObject }) => actions.failMutation('rename', errorObject),
         mergeManagedTagFailure: ({ errorObject }) => actions.failMutation('merge', errorObject),
         deleteManagedTagFailure: ({ errorObject }) => actions.failMutation('delete', errorObject),
         finishMutation: ({ operation }) => {
             posthog.capture('tag management action completed', { action: operation })
+            if (operation === 'verify' || operation === 'unverify') {
+                lemonToast.success(operation === 'verify' ? 'Tag verified' : 'Tag unverified')
+            }
             actions.closeModals()
             actions.loadTagDefinitions()
         },
-        failMutation: ({ operation }) => {
+        failMutation: ({ operation, error }) => {
             posthog.capture('tag management action failed', { action: operation })
             if (operation === 'merge') {
                 actions.setTarget(null)
                 actions.loadTagDestinations({})
             } else if (operation === 'delete') {
                 actions.loadTagDefinitions()
+            } else if (operation === 'verify') {
+                lemonToast.error(getTagError(error))
+                actions.loadTagDefinitions()
             }
         },
         reportUncertainMutation: ({ operation, tag, message }) => {
             posthog.capture('tag management action outcome unknown', { action: operation })
             actions.loadTagDefinitions()
-            if (tag === null) {
+            if (tag === null || operation === 'verify' || operation === 'unverify') {
                 actions.closeModals()
                 lemonToast.warning(message)
             } else if (operation === 'merge') {

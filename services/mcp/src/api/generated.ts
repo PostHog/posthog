@@ -91852,6 +91852,8 @@ export namespace Schemas {
       readonly id: string;
       /** Normalized tag name. */
       readonly name: string;
+      /** Whether the tag is kept when unused. */
+      readonly is_verified: boolean;
       /** Persisted assignments, including soft-deleted items. */
       readonly usage_count: number;
     }
@@ -91863,6 +91865,22 @@ export namespace Schemas {
       /** @nullable */
       previous?: string | null;
       results: TagDefinition[];
+    }
+
+    export interface TagOption {
+      /** Normalized tag name. */
+      readonly tag: string;
+      /** Whether the tag is kept when unused. */
+      readonly is_verified: boolean;
+    }
+
+    export interface PaginatedTagOptionList {
+      count: number;
+      /** @nullable */
+      next?: string | null;
+      /** @nullable */
+      previous?: string | null;
+      results: TagOption[];
     }
 
     export interface TaggedItem {
@@ -133308,6 +133326,11 @@ export namespace Schemas {
       tag: TagDefinition;
     }
 
+    export interface TagVerificationRequest {
+      /** Whether to keep the tag when unused. */
+      is_verified: boolean;
+    }
+
     /**
      * Response shape for one task in the requester's activity feed (one row per task).
      */
@@ -163137,6 +163160,22 @@ export namespace Schemas {
     export type TagsListParams = {
     limit?: number;
     offset?: number;
+    search?: string;
+    };
+
+    export type TagsDetailsListParams = {
+    /**
+     * Number of results to return per page.
+     * @maximum 100
+     */
+    limit?: number;
+    /**
+     * The initial index from which to return the results.
+     */
+    offset?: number;
+    /**
+     * Filter by tag name.
+     */
     search?: string;
     };
 

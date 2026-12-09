@@ -3,6 +3,7 @@ import { LemonButton, LemonCheckbox } from '@posthog/lemon-ui'
 import { LemonSkeleton } from 'lib/lemon-ui/LemonSkeleton'
 
 import { TagOption } from './tagSelectLogic'
+import { VERIFIED_TAG_DESCRIPTION, VerifiedTagIcon } from './VerifiedTagIcon'
 
 export function TagSelectOptions({
     displayedTags,
@@ -21,14 +22,19 @@ export function TagSelectOptions({
 }): JSX.Element {
     return (
         <ul className="deprecated-space-y-px p-1">
-            {displayedTags.map(({ tag, count }) => (
+            {displayedTags.map(({ tag, count, is_verified }) => (
                 <li key={tag}>
                     <LemonButton
                         fullWidth
                         role="checkbox"
                         aria-checked={value.includes(tag)}
-                        aria-label={count === undefined ? tag : `${tag} (${count})`}
-                        tooltip={tag}
+                        aria-label={[
+                            count === undefined ? tag : `${tag} (${count})`,
+                            is_verified ? VERIFIED_TAG_DESCRIPTION : undefined,
+                        ]
+                            .filter(Boolean)
+                            .join('. ')}
+                        tooltip={is_verified ? VERIFIED_TAG_DESCRIPTION : tag}
                         size="small"
                         onClick={() => onToggle(tag)}
                     >
@@ -37,6 +43,7 @@ export function TagSelectOptions({
                             <span className="min-w-0 flex-1 truncate" title={tag}>
                                 {tag}
                             </span>
+                            {is_verified && <VerifiedTagIcon />}
                             {count !== undefined && <span className="text-muted tabular-nums">{count}</span>}
                         </span>
                     </LemonButton>

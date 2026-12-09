@@ -42,7 +42,11 @@ const meta: Meta<(props: StoryProps) => JSX.Element> = {
                     personal_github_connected: false,
                 },
                 '/api/users/@me/integrations/github/install_requests/': { results: [], install_url: null },
-                '/api/projects/:id/tags': { results: ['eu-region', 'production'], next: null, count: 2 },
+                '/api/projects/:id/tags/details/': {
+                    results: ['eu-region', 'production'].map((tag) => ({ tag, is_verified: false })),
+                    next: null,
+                    count: 2,
+                },
             },
             patch: {
                 // bounce the setting back as is. `updateCurrentTeam` patches the environment for

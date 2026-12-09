@@ -17,8 +17,11 @@ const meta: Meta<typeof BulkUpdateTagsButton> = {
         function MocksDecorator(Story) {
             useStorybookMocks({
                 get: {
-                    '/api/projects/:team_id/tags': {
-                        results: ['production', 'staging', 'beta', 'internal'],
+                    '/api/projects/:team_id/tags/details/': {
+                        results: ['production', 'staging', 'beta', 'internal'].map((tag) => ({
+                            tag,
+                            is_verified: tag === 'production',
+                        })),
                         next: null,
                         count: 4,
                     },

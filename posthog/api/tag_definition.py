@@ -1,6 +1,6 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import cast
+from typing import Literal, cast
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import router
@@ -26,13 +26,14 @@ from posthog.models import Tag, TaggedItem, Team, User
 from posthog.models.utils import strict_fetch
 from posthog.permissions import OrganizationAdminReadPermissions, TeamMemberAccessPermission
 from posthog.rate_limit import PersonalApiKeyOrUserRateThrottle
-from posthog.tag_management import delete_unused_tag, get_merge_preview, merge_tags, rename_tag
+from posthog.tag_management import delete_unused_tag, get_merge_preview, merge_tags, rename_tag, set_tag_verification
 from posthog.tag_management_access import tag_management_enabled
 
 
 class TagDefinitionSerializer(serializers.Serializer):
     id = serializers.UUIDField(read_only=True, help_text="Unique identifier of this project's tag.")
     name = serializers.CharField(read_only=True, help_text="Normalized tag name.")
+    is_verified = serializers.BooleanField(read_only=True, help_text="Whether the tag is kept when unused.")
     usage_count = serializers.IntegerField(
         read_only=True, help_text="Persisted assignments, including soft-deleted items."
     )
@@ -42,10 +43,20 @@ class RenameTagRequestSerializer(serializers.Serializer):
     name = serializers.CharField(max_length=255, help_text="New tag name. Existing names must be merged instead.")
 
 
+class TagVerificationRequestSerializer(serializers.Serializer):
+    is_verified = serializers.BooleanField(help_text="Whether to keep the tag when unused.")
+
+
+def _tag_definition(tag: Tag, usage_count: int) -> dict[str, object]:
+    return {"id": tag.id, "name": tag.name, "usage_count": usage_count, "is_verified": tag.is_verified}
+
+
 class TagDefinitionSchema(PostHogAutoSchema):
-    def _get_request_for_media_type(self, serializer, direction="request"):
+    def _get_request_for_media_type(
+        self, serializer: object, direction: Literal["request", "response"] = "request"
+    ) -> tuple[dict[str, object] | None, bool]:
         serializer = force_instance(serializer)
-        if isinstance(serializer, RenameTagRequestSerializer):
+        if isinstance(serializer, (RenameTagRequestSerializer, TagVerificationRequestSerializer)):
             return self.resolve_serializer(serializer, direction).ref, True
         return super()._get_request_for_media_type(serializer, direction)
 
@@ -154,7 +165,7 @@ class TagDefinitionViewSet(
 
     def get_throttles(self) -> list[BaseThrottle]:
         throttles = super().get_throttles()
-        if self.action in {"partial_update", "destroy", "merge"}:
+        if self.action in {"partial_update", "destroy", "merge", "verification"}:
             return [TagMutationBurstRateThrottle(), TagMutationSustainedRateThrottle(), *throttles]
         return throttles
 
@@ -199,9 +210,24 @@ class TagDefinitionViewSet(
         with _tag_errors():
             tag = rename_tag(self.team_id, tag.id, serializer.validated_data["name"], cast(User, request.user))
         return Response(
-            TagDefinitionSerializer(
-                {"id": tag.id, "name": tag.name, "usage_count": tag.tagged_items.using(tag._state.db).count()}
-            ).data
+            TagDefinitionSerializer(_tag_definition(tag, tag.tagged_items.using(tag._state.db).count())).data
+        )
+
+    @extend_schema(
+        request=TagVerificationRequestSerializer,
+        responses={200: TagDefinitionSerializer, 400: TagManagementErrorSerializer, 404: TagManagementErrorSerializer},
+    )
+    @action(methods=["PATCH"], detail=True)
+    def verification(self, request: Request, **kwargs: object) -> Response:
+        serializer = TagVerificationRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        tag = self.get_object()
+        with _tag_errors():
+            tag = set_tag_verification(
+                self.team_id, tag.id, serializer.validated_data["is_verified"], cast(User, request.user)
+            )
+        return Response(
+            TagDefinitionSerializer(_tag_definition(tag, tag.tagged_items.using(tag._state.db).count())).data
         )
 
     @extend_schema(responses={204: None, 400: TagManagementErrorSerializer, 404: TagManagementErrorSerializer})
@@ -233,7 +259,7 @@ class TagDefinitionViewSet(
                     "target_count": preview.target_count,
                     "overlap_count": preview.overlap_count,
                     "result_count": preview.result_count,
-                    "tag": {"id": preview.tag.id, "name": preview.tag.name, "usage_count": preview.target_count},
+                    "tag": _tag_definition(preview.tag, preview.target_count),
                 }
             ).data
         )
@@ -257,7 +283,7 @@ class TagDefinitionViewSet(
                     "moved_count": result.moved_count,
                     "overlap_count": result.overlap_count,
                     "usage_count": result.usage_count,
-                    "tag": {"id": result.tag.id, "name": result.tag.name, "usage_count": result.usage_count},
+                    "tag": _tag_definition(result.tag, result.usage_count),
                 }
             ).data
         )
