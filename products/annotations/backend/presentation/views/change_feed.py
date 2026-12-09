@@ -49,7 +49,7 @@ class ChangeFeedViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             ):
                 continue
             if kind == ChangeKind.FEATURE_FLAG:
-                # `list_changes` applies the flag list's rules, which exempt a flag's creator.
+                # `list_changes` applies the flag list's rules. Those rules exempt a flag's creator.
                 visibility[kind] = KindVisibility()
             elif kind == ChangeKind.RELEASE:
                 # Object-level error tracking rules address issues, not releases.
