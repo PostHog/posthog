@@ -19188,17 +19188,40 @@ class TestSandboxEnvironmentAPI(BaseTaskAPITest):
 
     @parameterized.expand(
         [
-            ("update_shared_as_creator", "update", False, "creator", status.HTTP_200_OK),
-            ("update_shared_as_other_member", "update", False, "other_member", status.HTTP_403_FORBIDDEN),
-            ("update_shared_as_project_admin", "update", False, "project_admin", status.HTTP_200_OK),
-            ("update_private_as_project_admin", "update", True, "project_admin", status.HTTP_404_NOT_FOUND),
-            ("delete_shared_as_creator", "delete", False, "creator", status.HTTP_204_NO_CONTENT),
-            ("delete_shared_as_other_member", "delete", False, "other_member", status.HTTP_403_FORBIDDEN),
-            ("delete_shared_as_project_admin", "delete", False, "project_admin", status.HTTP_204_NO_CONTENT),
-            ("delete_private_as_project_admin", "delete", True, "project_admin", status.HTTP_404_NOT_FOUND),
+            ("update_shared_as_creator", "update", False, "creator", False, status.HTTP_200_OK),
+            ("update_shared_as_other_member", "update", False, "other_member", False, status.HTTP_403_FORBIDDEN),
+            ("update_shared_as_project_admin", "update", False, "project_admin", False, status.HTTP_200_OK),
+            ("update_private_as_project_admin", "update", True, "project_admin", False, status.HTTP_404_NOT_FOUND),
+            ("delete_shared_as_creator", "delete", False, "creator", False, status.HTTP_204_NO_CONTENT),
+            ("delete_shared_as_other_member", "delete", False, "other_member", False, status.HTTP_403_FORBIDDEN),
+            ("delete_shared_as_project_admin", "delete", False, "project_admin", False, status.HTTP_204_NO_CONTENT),
+            ("delete_private_as_project_admin", "delete", True, "project_admin", False, status.HTTP_404_NOT_FOUND),
+            (
+                "update_shared_as_other_member_with_access_control",
+                "update",
+                False,
+                "other_member",
+                True,
+                status.HTTP_403_FORBIDDEN,
+            ),
+            (
+                "update_shared_as_project_admin_with_access_control",
+                "update",
+                False,
+                "project_admin",
+                True,
+                status.HTTP_200_OK,
+            ),
         ]
     )
-    def test_environment_writes_need_creator_or_project_admin(self, _name, action, private, actor, expected_status):
+    def test_environment_writes_need_creator_or_project_admin(
+        self, _name, action, private, actor, access_control, expected_status
+    ):
+        if access_control:
+            self.organization.available_product_features = [
+                {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+            ]
+            self.organization.save()
         owner = self.create_organization_user("owner")
         env = SandboxEnvironment.objects.create(
             team=self.team, name="Original", created_by=owner, private=private, network_access_level="trusted"

@@ -85,6 +85,9 @@ from posthog.user_permissions import UserPermissions
 from posthog.utils import absolute_uri
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action
 from products.cdp.backend.facade import api as cdp_facade
 from products.posthog_ai.backend.task_ownership import (
     detach_conversations_for_task_handoff,
@@ -3102,10 +3105,9 @@ def _get_writable_sandbox_env(env_id: str | UUID, team_id: int, user_id: int) ->
     env = _accessible_sandbox_envs(team_id, user_id).filter(pk=env_id, internal=False).first()
     if env is None or env.created_by_id == user_id:
         return env
-    level = UserPermissions(
-        user=User.objects.get(id=user_id), team=Team.objects.get(id=team_id)
-    ).current_team.effective_membership_level
-    if level is None or level < OrganizationMembership.Level.ADMIN:
+    if not authorization.check(
+        resource=Resource.project(team_id), action=Action.MANAGE_ACCESS, subject=Subject(user_id=user_id)
+    ):
         raise ApiPermissionDenied("Only the environment's creator or a project admin can change a shared environment.")
     return env
 
