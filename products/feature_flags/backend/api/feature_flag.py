@@ -3808,7 +3808,8 @@ class FeatureFlagSerializer(
                     stored=str(flag_reference) in stored_references,
                 )
                 if target is not None:
-                    dependencies[target[0]] = target[1]
+                    target_id, target_key = target
+                    dependencies[target_id] = target_key
         return dependencies
 
     def _check_flag_circular_dependencies(self, filters):
@@ -3847,25 +3848,25 @@ class FeatureFlagSerializer(
 
         # A flag that is hidden, or that is reached only through a hidden flag, skips the active and format
         # checks because their messages would name it or reveal the hidden flag's dependencies.
-        def has_cycle(flag_id: int, flag_key: str, path: list[tuple[int | None, str]], checked: bool) -> None:
-            path_ids = [path_id for path_id, _ in path]
-            if flag_id in path_ids:
+        def has_cycle(flag_id: int, flag_key: str, path: dict[int | None, str], checked: bool) -> None:
+            if flag_id in path:
                 if not checked:
                     raise serializers.ValidationError(
                         "Circular dependency detected. Remove this dependency to continue."
                     )
-                cycle_path = [key for _, key in path[path_ids.index(flag_id) :]] + [flag_key]
+                cycle_path = [*list(path.values())[list(path).index(flag_id) :], flag_key]
                 cycle_display = " → ".join(cycle_path)
                 raise serializers.ValidationError(f"Circular dependency detected: {cycle_display}")
 
             flag_filters = project_flags.filter(id=flag_id).values_list("filters", flat=True).first() or {}
             checked_deps = self._extract_flag_dependencies(flag_filters) if checked else {}
+            next_path = {**path, flag_id: flag_key}
             for dep_id, dep_key in checked_deps.items():
-                has_cycle(dep_id, dep_key, [*path, (flag_id, flag_key)], checked=True)
+                has_cycle(dep_id, dep_key, next_path, checked=True)
             for dep_id, dep_key in unchecked_dependencies(flag_filters, checked_deps).items():
-                has_cycle(dep_id, dep_key, [*path, (flag_id, flag_key)], checked=False)
+                has_cycle(dep_id, dep_key, next_path, checked=False)
 
-        root: list[tuple[int | None, str]] = [(current_flag_id, current_flag_key)]
+        root: dict[int | None, str] = {current_flag_id: current_flag_key}
         for dep_id, dep_key in flag_dependencies.items():
             has_cycle(dep_id, dep_key, root, checked=True)
         for dep_id, dep_key in hidden_dependencies.items():
