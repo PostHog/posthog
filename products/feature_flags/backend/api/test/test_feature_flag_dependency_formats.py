@@ -23,18 +23,18 @@ from products.feature_flags.backend.facade.api import create_flag, set_flag_acti
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 
 
-def dependency_filters(*targets: FeatureFlag, value: bool | str = True) -> dict[str, JsonValue]:
-    return {
-        "groups": [
-            {
-                "properties": [
-                    {"key": target.id, "type": "flag", "value": value, "operator": "flag_evaluates_to"}
-                    for target in targets
-                ],
-                "rollout_percentage": 100,
-            }
-        ]
+def dependency_filters(
+    *targets: FeatureFlag, value: bool | str = True, aggregation_group_type_index: int | None = None
+) -> dict[str, JsonValue]:
+    group: dict[str, JsonValue] = {
+        "properties": [
+            {"key": target.id, "type": "flag", "value": value, "operator": "flag_evaluates_to"} for target in targets
+        ],
+        "rollout_percentage": 100,
     }
+    if aggregation_group_type_index is not None:
+        group["aggregation_group_type_index"] = aggregation_group_type_index
+    return {"groups": [group]}
 
 
 class TestFeatureFlagDependencyFormats(APIBaseTest):
@@ -138,10 +138,9 @@ class TestFeatureFlagDependencyFormats(APIBaseTest):
         self, _name: str, mixed: bool, malformed: bool
     ) -> None:
         target = self.make_flag("target", filters={"version": 2})
-        filters = dependency_filters(target)
+        filters = dependency_filters(target, aggregation_group_type_index=0)
         groups = filters["groups"]
-        assert isinstance(groups, list) and isinstance(groups[0], dict)
-        groups[0]["aggregation_group_type_index"] = 0
+        assert isinstance(groups, list)
         if mixed:
             groups.append({"properties": [], "rollout_percentage": 100})
         if malformed:
@@ -178,10 +177,9 @@ class TestFeatureFlagDependencyFormats(APIBaseTest):
         if case == "cycle":
             target.filters = dependency_filters(source)
             target.save()
-        filters = dependency_filters(source if case == "self" else target)
+        filters = dependency_filters(source if case == "self" else target, aggregation_group_type_index=0)
         groups = filters["groups"]
         assert isinstance(groups, list) and isinstance(groups[0], dict)
-        groups[0]["aggregation_group_type_index"] = 0
         properties = groups[0]["properties"]
         assert isinstance(properties, list) and isinstance(properties[0], dict)
         if case == "key":
@@ -196,22 +194,47 @@ class TestFeatureFlagDependencyFormats(APIBaseTest):
         source.refresh_from_db()
         assert source.filters == {"groups": []}
 
+    @parameterized.expand([("person", None), ("group", 0)])
+    @override_settings(FEATURE_FLAG_FILTERS_ENFORCED_RULES=set())
+    def test_stored_key_reference_does_not_block_a_filter_edit(self, _name: str, aggregation: int | None) -> None:
+        target = self.make_flag("target")
+        stored = dependency_filters(target, aggregation_group_type_index=aggregation)
+        groups = stored["groups"]
+        assert isinstance(groups, list) and isinstance(groups[0], dict)
+        properties = groups[0]["properties"]
+        assert isinstance(properties, list) and isinstance(properties[0], dict)
+        properties[0]["key"] = target.key
+        source = self.make_flag("source", filters=stored)
+        edited = deepcopy(stored)
+        edited_groups = edited["groups"]
+        assert isinstance(edited_groups, list) and isinstance(edited_groups[0], dict)
+        edited_groups[0]["rollout_percentage"] = 50
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/feature_flags/{source.id}/", {"filters": edited}, format="json"
+        )
+
+        assert response.status_code == 200, response.json()
+
     @parameterized.expand(
         [
-            (f"{aggregation_name}_{shape_name}", aggregation, shape)
+            (f"{aggregation_name}_{shape_name}", aggregation, groups)
             for aggregation_name, aggregation in [("person", None), ("group", 0)]
-            for shape_name, shape in [("null_properties", [{"properties": None}]), ("null_group", [None])]
+            for shape_name, groups in [
+                ("null_properties", [{"properties": None}]),
+                ("null_group", [None]),
+                ("null_property", [{"properties": [None]}]),
+                ("null_groups", None),
+                ("string_groups", "invalid"),
+            ]
         ]
     )
     @override_settings(FEATURE_FLAG_FILTERS_ENFORCED_RULES=set())
     def test_dependency_on_a_target_with_malformed_stored_groups_saves(
-        self, _name: str, aggregation: int | None, stored_groups: list[JsonValue]
+        self, _name: str, aggregation: int | None, stored_groups: JsonValue
     ) -> None:
         target = self.make_flag("target", filters={"groups": stored_groups})
-        filters = dependency_filters(target)
-        groups = filters["groups"]
-        assert isinstance(groups, list) and isinstance(groups[0], dict)
-        groups[0]["aggregation_group_type_index"] = aggregation
+        filters = dependency_filters(target, aggregation_group_type_index=aggregation)
 
         response = self.client.post(
             f"/api/projects/{self.team.id}/feature_flags/", {"key": "source", "filters": filters}, format="json"
