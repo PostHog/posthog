@@ -61,7 +61,6 @@ export interface SchemaValidationError {
     propertyName: string
     reason: 'missing_required' | 'type_mismatch'
     expectedTypes?: string[]
-    actualValue?: unknown
 }
 
 export interface SchemaValidationResult {
@@ -95,7 +94,6 @@ export function validateEventAgainstSchema(
                 propertyName,
                 reason: 'type_mismatch',
                 expectedTypes: propertyTypes,
-                actualValue: value,
             })
         }
     }
@@ -153,12 +151,6 @@ export function createValidateEventSchemaStep<T extends { event: PipelineEvent; 
                                 property: err.propertyName,
                                 reason: err.reason,
                                 expectedTypes: err.expectedTypes,
-                                actualValue:
-                                    err.actualValue !== undefined
-                                        ? typeof err.actualValue === 'object'
-                                            ? JSON.stringify(err.actualValue)
-                                            : String(err.actualValue)
-                                        : undefined,
                             })),
                         },
                     },

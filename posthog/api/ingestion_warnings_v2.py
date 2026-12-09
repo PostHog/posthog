@@ -1,4 +1,3 @@
-import json
 from datetime import timedelta
 from zoneinfo import ZoneInfo
 
@@ -10,6 +9,7 @@ from rest_framework import serializers, viewsets
 from rest_framework.request import Request
 from rest_framework.response import Response
 
+from posthog.api.ingestion_warnings import parse_warning_details
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.query_tagging import Feature, Product, tags_context
@@ -269,7 +269,7 @@ class IngestionWarningsV2ViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                             "distinct_id": distinct_id,
                             "person_id": person_id,
                             "group_key": group_key,
-                            "details": json.loads(details),
+                            "details": parse_warning_details(warning_type, details),
                         }
                         for timestamp, source, pipeline_step, event_uuid, distinct_id, person_id, group_key, details in samples
                     ],

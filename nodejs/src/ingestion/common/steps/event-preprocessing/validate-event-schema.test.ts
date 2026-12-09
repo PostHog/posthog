@@ -438,7 +438,6 @@ describe('createValidateEventSchemaStep', () => {
                                     property: 'required_prop',
                                     reason: 'missing_required',
                                     expectedTypes: undefined,
-                                    actualValue: undefined,
                                 },
                             ],
                         },
@@ -477,7 +476,6 @@ describe('createValidateEventSchemaStep', () => {
                                     property: 'numeric_prop',
                                     reason: 'type_mismatch',
                                     expectedTypes: ['Numeric'],
-                                    actualValue: 'not-a-number',
                                 },
                             ],
                         },
@@ -509,22 +507,28 @@ describe('createValidateEventSchemaStep', () => {
         }
     })
 
-    it('should stringify object values in error details', async () => {
+    it.each([
+        ['string', 'secret-string-value'],
+        ['object', { nested: 'secret-object-value' }],
+    ])('should not include the rejected %s value in warning details', async (_, value) => {
         const schemas: EventSchemaEnforcement[] = [
             {
                 event_name: 'test_event',
-                required_properties: new Map([['prop', ['Boolean']]]),
+                required_properties: new Map([['prop', ['Numeric']]]),
             },
         ]
         const mockManager = createMockSchemaManager(schemas)
         const step = createValidateEventSchemaStep(mockManager, true)
-        const input = createInput('test_event', { prop: { nested: 'object' } })
+        const input = createInput('test_event', { prop: value })
 
         const result = await step(input)
 
         expect(result.type).toBe(PipelineResultType.DROP)
         if (result.type === PipelineResultType.DROP) {
-            expect(result.warnings[0].details.errors[0].actualValue).toBe('{"nested":"object"}')
+            expect(result.warnings[0].details.errors).toEqual([
+                { property: 'prop', reason: 'type_mismatch', expectedTypes: ['Numeric'] },
+            ])
+            expect(JSON.stringify(result.warnings)).not.toContain('secret-')
         }
     })
 })
