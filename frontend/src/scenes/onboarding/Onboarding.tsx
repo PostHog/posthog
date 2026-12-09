@@ -5,6 +5,8 @@ import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { SceneExport } from 'scenes/sceneTypes'
 
 import { ControlOnboarding } from './flows/control/ControlOnboarding'
+import { ExploreOnboarding } from './flows/explore/ExploreOnboarding'
+import { Explore2Onboarding } from './flows/explore2/Explore2Onboarding'
 
 export const scene: SceneExport = {
     component: Onboarding,
@@ -13,6 +15,8 @@ export const scene: SceneExport = {
 // pinned: keys are the variants of the `onboarding-flow-selector` flag. Each flow mounts its own logic.
 const ONBOARDING_FLOWS: Record<string, () => JSX.Element> = {
     control: ControlOnboarding,
+    explore: ExploreOnboarding,
+    'explore-2': Explore2Onboarding,
 }
 
 export function Onboarding(): JSX.Element {
