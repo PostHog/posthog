@@ -4,7 +4,7 @@ import decimal
 import datetime
 import functools
 import contextlib
-from collections.abc import AsyncGenerator, AsyncIterator, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Collection
 from typing import TYPE_CHECKING, Any, Generic
 
 from django.conf import settings
@@ -40,6 +40,7 @@ from products.warehouse_sources.backend.temporal.data_imports.metrics import (
     get_import_finished_during_shutdown_metric,
     get_shutdown_handoff_delay_metric,
 )
+from products.warehouse_sources.backend.temporal.data_imports.naming_convention import fold_column_name
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.common.extract import (
     cleanup_memory,
     commit_source_cursor,
@@ -140,6 +141,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.typ
     ResumableData,
     SourceResponse,
 )
+from products.warehouse_sources.backend.temporal.data_imports.util import NonRetryableException
 
 if TYPE_CHECKING:
     from products.warehouse_sources.backend.temporal.data_imports.workflow_activities.import_data_sync import (
@@ -1025,6 +1027,7 @@ class PipelineV3(Generic[ResumableData]):
                     self._resource,
                     extra_protected_columns=self._revenue_analytics_protected_columns,
                 )
+            self._raise_if_excluded_revenue_analytics_columns()
 
             await persist_primary_keys(self._schema, self._resource, self._is_incremental, self._logger)
 
@@ -1375,6 +1378,34 @@ class PipelineV3(Generic[ResumableData]):
             selection_uses_storage_aliases=uses_aliases,
         )
 
+    def _raise_if_excluded_revenue_analytics_columns(self, batch_source_columns: Collection[str] | None = None) -> None:
+        """Fail closed when Revenue Analytics requires a column excluded from `enabled_columns`.
+
+        Rather than silently widening the saved allowlist (which would export excluded columns
+        to external destinations), reject the conflicting configuration cleanly.
+        """
+        if not self._revenue_analytics_protected_columns or self._schema.enabled_columns is None:
+            return
+        resolved = self._resolved_enabled_columns()
+        if resolved is None:
+            return
+        known = set(self._known_source_columns)
+        if batch_source_columns is not None:
+            known.update(batch_source_columns)
+        known_folded = {fold_column_name(col) for col in known}
+        applicable = [
+            col
+            for col in self._revenue_analytics_protected_columns
+            if not known_folded or fold_column_name(col) in known_folded
+        ]
+        enabled_folded = {fold_column_name(col) for col in resolved.columns}
+        missing = sorted(col for col in applicable if fold_column_name(col) not in enabled_folded)
+        if missing:
+            raise NonRetryableException(
+                f"Columns required by Revenue Analytics are excluded from enabled_columns: {', '.join(missing)}. "
+                "Re-enable those columns or disable Revenue Analytics on this source."
+            )
+
     async def _process_batch(self, pa_table: pa.Table, batch_index: int, row_count: int) -> None:
         pa_table = _append_debug_column_to_pyarrows_table(drop_internal_columns(pa_table), self._load_id)
         source_column_names = pa_table.column_names
@@ -1396,6 +1427,7 @@ class PipelineV3(Generic[ResumableData]):
         pa_table = _handle_null_columns_with_definitions(pa_table, self._resource)
 
         if self._uses_delta_write_column_selection:
+            self._raise_if_excluded_revenue_analytics_columns(batch_column_source_names.values())
             # The loader deletes rows by the replace scope's column, so a column selection must keep it.
             replace_scope = self._resource.replace_scope
             resolved_selection = self._resolved_enabled_columns()
@@ -1414,7 +1446,6 @@ class PipelineV3(Generic[ResumableData]):
                 self._observed_columns,
                 self._logger,
                 "V3 Pipeline: Dropped non-enabled columns before write",
-                protected_columns=self._revenue_analytics_protected_columns,
                 column_source_names=batch_column_source_names,
                 known_source_columns=self._known_source_columns,
             )

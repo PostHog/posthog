@@ -508,6 +508,27 @@ class TestReplaceScopeHandOff:
         assert "other" not in result.column_names
 
     @pytest.mark.asyncio
+    async def test_column_selection_rejects_excluded_revenue_analytics_column_instead_of_widening(self) -> None:
+        from products.warehouse_sources.backend.temporal.data_imports.util import NonRetryableException
+
+        pipeline = _make_pipeline()
+        pipeline._uses_delta_write_column_selection = True
+        pipeline._revenue_analytics_protected_columns = ("id", "lines")
+        schema = cast(Any, pipeline._schema)
+        schema.enabled_columns = ["id"]
+        schema.incremental_field = None
+        schema.partitioning_keys_override = None
+        schema.partitioning_keys = None
+        schema.sync_type_config = {"enabled_columns_are_source_names": True}
+        pipeline._resource.primary_keys = ["id"]
+        pipeline._resource.partition_keys = None
+        pipeline._resource.replace_scope = None
+        table = pa.table({"id": ["in_1"], "lines": ["[{...}]"]})
+
+        with pytest.raises(NonRetryableException, match="lines"):
+            await pipeline._process_batch(pa_table=table, batch_index=0, row_count=1)
+
+    @pytest.mark.asyncio
     async def test_column_selection_drops_deselected_hinted_columns_and_observes_them(self) -> None:
         pipeline = _make_pipeline()
         pipeline._uses_delta_write_column_selection = True

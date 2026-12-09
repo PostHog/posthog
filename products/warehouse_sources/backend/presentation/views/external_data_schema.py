@@ -2179,6 +2179,11 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         }
         removed = [key for key in original_sync_type_config if key not in intended]
         with transaction.atomic():
+            locked_source: ExternalDataSource | None = None
+            if "enabled_columns" in validated_data or "masked_columns" in validated_data:
+                # Lock parent source before schema (same order as `revenue_analytics_config`) so
+                # concurrent Revenue Analytics toggles and column edits cannot both commit a conflict.
+                locked_source = ExternalDataSource.objects.select_for_update(of=("self",)).get(pk=instance.source_id)
             locked = ExternalDataSchema.objects.select_for_update().get(pk=instance.pk)
             if (
                 validated_data.get("live_query_enabled") is True
@@ -2202,6 +2207,32 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                 raise ValidationError(
                     {"enabled_columns": "Selected columns changed while saving. Reload the page and try again."}
                 )
+            if locked_source is not None and locked_source.is_revenue_analytics_enabled:
+                ra_required = revenue_analytics_required_columns(
+                    locked_source.source_type, locked.name, revenue_analytics_enabled=True
+                )
+                if ra_required:
+                    metadata = locked.schema_metadata or {}
+                    meta_cols = metadata.get("columns") if isinstance(metadata, dict) else None
+                    known_for_ra: set[str] = (
+                        {col["name"] for col in meta_cols if isinstance(col, dict) and isinstance(col.get("name"), str)}
+                        if isinstance(meta_cols, list)
+                        else set()
+                    )
+                    if not known_for_ra and locked.table is not None:
+                        known_for_ra = {
+                            column["name"] for column in locked.table.get_user_facing_columns(raw_names=True)
+                        }
+                    if "enabled_columns" in validated_data and validated_data["enabled_columns"] is not None:
+                        if ra_error := revenue_analytics_excluded_columns_error(
+                            validated_data["enabled_columns"], ra_required, known_for_ra
+                        ):
+                            raise ValidationError(ra_error)
+                    if validated_data.get("masked_columns"):
+                        if ra_mask_error := revenue_analytics_masked_columns_error(
+                            validated_data["masked_columns"], ra_required
+                        ):
+                            raise ValidationError(ra_mask_error)
             merged = locked.sync_type_config or {}
             merged.update(changed)
             for key in removed:

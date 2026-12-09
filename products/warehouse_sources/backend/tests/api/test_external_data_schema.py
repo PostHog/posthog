@@ -6326,6 +6326,29 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
             )
         assert unlocked.status_code == 200, unlocked.json()
 
+        # Simulate a concurrent request enabling Revenue Analytics right before `_save_merging_sync_type_config`
+        # acquires the shared source lock: the locked re-check must reject excluding `amount_captured`.
+        original_source_lock = ExternalDataSource.objects.select_for_update
+        flipped = False
+
+        def enable_ra_before_lock(*args: Any, **kwargs: Any) -> Any:
+            nonlocal flipped
+            if not flipped:
+                flipped = True
+                source.revenue_analytics_config_safe.enabled = True
+                source.revenue_analytics_config_safe.save()
+            return original_source_lock(*args, **kwargs)
+
+        with mock.patch.object(ExternalDataSource.objects, "select_for_update", side_effect=enable_ra_before_lock):
+            raced = self.client.patch(
+                f"/api/environments/{self.team.pk}/external_data_schemas/{charge.id}",
+                data={"enabled_columns": ["id", "created", "customer"]},
+            )
+        assert raced.status_code == 400
+        assert "amount_captured" in str(raced.json())
+        charge.refresh_from_db()
+        assert charge.enabled_columns == ["id", "created", "currency"]
+
     def test_stripe_available_columns_fallback_uses_raw_physical_names(self) -> None:
         source = ExternalDataSource.objects.create(team=self.team, source_type=ExternalDataSourceType.STRIPE)
         table = DataWarehouseTable.objects.create(

@@ -5,6 +5,7 @@ from __future__ import annotations
 from functools import cached_property
 from typing import Any, cast
 
+from django.db import transaction
 from django.db.models import Q
 
 from drf_spectacular.utils import extend_schema, extend_schema_field
@@ -456,23 +457,34 @@ class ExternalDataSourceConnectionOptionsMixin(base.ExternalDataSourceViewSetBas
     def revenue_analytics_config(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         """Update the revenue analytics configuration and return the full external data source."""
         external_data_source = self.get_object()
-        config = external_data_source.revenue_analytics_config_safe
 
-        config_serializer = ExternalDataSourceRevenueAnalyticsConfigSerializer(config, data=request.data, partial=True)
-        config_serializer.is_valid(raise_exception=True)
-
-        if config_serializer.validated_data.get("enabled") is True and not config.enabled:
-            schemas = list(
-                ExternalDataSchema.objects.filter(team_id=self.team_id, source=external_data_source)
-                .exclude(deleted=True)
-                .select_related("table")
-                .order_by("name")
+        # Lock the source row across validation and save — shared with schema column-selection /
+        # masking saves — so concurrent edits cannot combine Revenue Analytics with excluded or
+        # masked Revenue Analytics columns.
+        with transaction.atomic():
+            locked_source = ExternalDataSource.objects.select_for_update(of=("self",)).get(
+                pk=external_data_source.pk, team_id=self.team_id
             )
-            if error := _revenue_analytics_enable_error(external_data_source, schemas):
-                raise ValidationError({"enabled": error})
+            config = locked_source.revenue_analytics_config_safe
 
-        config_serializer.save()
+            config_serializer = ExternalDataSourceRevenueAnalyticsConfigSerializer(
+                config, data=request.data, partial=True
+            )
+            config_serializer.is_valid(raise_exception=True)
 
+            if config_serializer.validated_data.get("enabled") is True and not config.enabled:
+                schemas = list(
+                    ExternalDataSchema.objects.filter(team_id=self.team_id, source=locked_source)
+                    .exclude(deleted=True)
+                    .select_related("table")
+                    .order_by("name")
+                )
+                if error := _revenue_analytics_enable_error(locked_source, schemas):
+                    raise ValidationError({"enabled": error})
+
+            config_serializer.save()
+
+        external_data_source = locked_source
         table_prefix = external_data_source.prefix or ""
 
         if config.enabled:
