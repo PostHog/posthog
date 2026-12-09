@@ -842,7 +842,10 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
             "12,CRM Software ,ENABLED,BELOW_AVERAGE,ABOVE_AVERAGE\n"
             "12,crm software,ENABLED,BELOW_AVERAGE,ABOVE_AVERAGE\n"
             "12,free crm,PAUSED,BELOW_AVERAGE,BELOW_AVERAGE\n"
-            "12,crm,ENABLED,AVERAGE,BELOW_AVERAGE\n",
+            "12,crm,ENABLED,AVERAGE,BELOW_AVERAGE\n"
+            "12,crm tool,ENABLED,BELOW_AVERAGE,ABOVE_AVERAGE\n"
+            "12,best crm,ENABLED,BELOW_AVERAGE,ABOVE_AVERAGE\n"
+            "12,crm app,ENABLED,BELOW_AVERAGE,ABOVE_AVERAGE\n",
         )
 
         with patch(f"{MarketingAnalyticsRecommendationsQueryRunner.__module__}.ROW_LIMIT", row_limit):
@@ -882,7 +885,8 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
                 "Write headlines for its low-CTR keywords and match its ads to its low-relevance keywords",
                 [
                     "It spent $200 in the selected dates",
-                    'Google rates the expected click-through rate below average for "crm software"',
+                    'Google rates the expected click-through rate below average for 4 keywords, such as "best crm", '
+                    '"crm app" and "crm software"',
                 ],
             ),
         ][:ad_groups_read]

@@ -16,6 +16,7 @@ from products.marketing_analytics.backend.hogql_queries.marketing_recommendation
     ExcludedSearch,
     FlaggedAd,
     Keyword,
+    KeywordSample,
     KeywordTracking,
     NetworkSpend,
     OrganicQueryStats,
@@ -44,6 +45,10 @@ GENERIC_POLICY_FIX = (
 
 PRIMARY_ACTION_LINKS = ("Goals", None, None)
 UTM_CHECK_LINKS = (None, "marketing analytics docs")
+
+
+def _keyword_sample(keywords: tuple[str, ...]) -> KeywordSample:
+    return KeywordSample(examples=keywords, count=len(keywords))
 
 
 def _campaign(**overrides: object) -> CampaignStats:
@@ -1899,8 +1904,8 @@ class TestMarketingRecommendations(SimpleTestCase):
             impressions=impressions,
             responsive_search_ads=responsive_search_ads,
             best_ad_strength=best_ad_strength,
-            below_average_ctr_keywords=ratings.get("below_average_ctr_keywords", ()),
-            below_average_relevance_keywords=ratings.get("below_average_relevance_keywords", ()),
+            below_average_ctr_keywords=_keyword_sample(ratings.get("below_average_ctr_keywords", ())),
+            below_average_relevance_keywords=_keyword_sample(ratings.get("below_average_relevance_keywords", ())),
         )
         inputs = replace(_inputs((_campaign(**campaign),)), ad_groups=(ad_group,))
 

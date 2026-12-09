@@ -301,6 +301,12 @@ class FlaggedAd:
 
 
 @frozen
+class KeywordSample:
+    examples: tuple[str, ...] = ()
+    count: int = 0
+
+
+@frozen
 class AdGroupAds:
     campaign_id: str
     ad_group_id: str
@@ -310,8 +316,8 @@ class AdGroupAds:
     responsive_search_ads: int
     # None when Google has not rated any of them yet.
     best_ad_strength: str | None
-    below_average_ctr_keywords: tuple[str, ...] = ()
-    below_average_relevance_keywords: tuple[str, ...] = ()
+    below_average_ctr_keywords: KeywordSample = KeywordSample()
+    below_average_relevance_keywords: KeywordSample = KeywordSample()
 
 
 @frozen
@@ -833,7 +839,11 @@ class _Recommender:
                 steps.append(
                     Step(text="Open each ad rated Poor or Average, follow its ad strength suggestions, and save.")
                 )
-        if ctr_keywords := ad_group.below_average_ctr_keywords:
+        ctr_keywords, relevance_keywords = (
+            ad_group.below_average_ctr_keywords,
+            ad_group.below_average_relevance_keywords,
+        )
+        if ctr_keywords.count:
             keywords = _keywords_phrase(ctr_keywords)
             actions.append("write headlines for its low-CTR keywords")
             findings.append(f"Google rates the expected click-through rate below average for {keywords}.")
@@ -843,14 +853,14 @@ class _Recommender:
                     "such as a price, a free trial or the feature the search names, and save."
                 )
             )
-        if relevance_keywords := ad_group.below_average_relevance_keywords:
+        if relevance_keywords.count:
             keywords = _keywords_phrase(relevance_keywords)
             actions.append("match its ads to its low-relevance keywords")
             findings.append(f"Google rates the ad relevance below average for {keywords}.")
             steps.append(_low_relevance_step(ad_group.name, relevance_keywords))
         if not actions:
             return None
-        if ctr_keywords or relevance_keywords:
+        if ctr_keywords.count or relevance_keywords.count:
             findings.append("Below average ratings raise what each click costs and lower how often the ads show.")
         action = _join(actions)
         return self._recommendation(
@@ -2470,17 +2480,17 @@ def _quoted_examples(texts: tuple[str, ...]) -> str:
     return _join([f'"{text}"' for text in texts[:QUALITY_KEYWORDS_SHOWN]])
 
 
-def _keywords_phrase(texts: tuple[str, ...]) -> str:
-    quoted = _quoted_examples(texts)
-    return quoted if len(texts) <= QUALITY_KEYWORDS_SHOWN else f"{len(texts)} keywords, such as {quoted}"
+def _keywords_phrase(keywords: KeywordSample) -> str:
+    quoted = _quoted_examples(keywords.examples)
+    return quoted if keywords.count <= QUALITY_KEYWORDS_SHOWN else f"{keywords.count} keywords, such as {quoted}"
 
 
-def _low_relevance_step(ad_group_name: str, keywords: tuple[str, ...]) -> Step:
-    them = "it" if len(keywords) == 1 else "them"
-    if len(keywords) > QUALITY_KEYWORDS_SHOWN:
+def _low_relevance_step(ad_group_name: str, keywords: KeywordSample) -> Step:
+    them = "it" if keywords.count == 1 else "them"
+    if keywords.count > QUALITY_KEYWORDS_SHOWN:
         check = (
             "Check whether the keywords rated below average for ad relevance fit its theme, such as "
-            f"{_quoted_examples(keywords)}."
+            f"{_quoted_examples(keywords.examples)}."
         )
     else:
         check = f"Check whether {_keywords_phrase(keywords)} {'fits' if them == 'it' else 'fit'} its theme."

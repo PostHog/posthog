@@ -58,6 +58,7 @@ from products.marketing_analytics.backend.hogql_queries.marketing_recommendation
     DISAPPROVED,
     GOOGLE_ADS_ACCOUNT_LABEL,
     LIMITED_APPROVALS,
+    QUALITY_KEYWORDS_SHOWN,
     RATED_AD_STRENGTHS,
     RECOMMENDATION_SOURCE_TYPES,
     Ad,
@@ -66,6 +67,7 @@ from products.marketing_analytics.backend.hogql_queries.marketing_recommendation
     ExcludedSearch,
     FlaggedAd,
     Keyword,
+    KeywordSample,
     KeywordTracking,
     NetworkSpend,
     OrganicQueryStats,
@@ -97,8 +99,8 @@ class GoogleAdsSessions:
 
 @frozen
 class BelowAverageKeywords:
-    ctr: tuple[str, ...] = ()
-    relevance: tuple[str, ...] = ()
+    ctr: KeywordSample = KeywordSample()
+    relevance: KeywordSample = KeywordSample()
 
 
 @frozen
@@ -1111,8 +1113,10 @@ class MarketingAnalyticsRecommendationsQueryRunner(
         rows = self._select(
             """
             SELECT toString(ad_group_id),
-                arraySort(groupUniqArrayIf(lower(trim(ad_group_criterion_keyword_text)), toString({ctr}) = {below_average})),
-                arraySort(groupUniqArrayIf(lower(trim(ad_group_criterion_keyword_text)), toString({relevance}) = {below_average}))
+                arraySlice(arraySort(groupUniqArrayIf(lower(trim(ad_group_criterion_keyword_text)), toString({ctr}) = {below_average})), 1, {shown}),
+                uniqExactIf(lower(trim(ad_group_criterion_keyword_text)), toString({ctr}) = {below_average}),
+                arraySlice(arraySort(groupUniqArrayIf(lower(trim(ad_group_criterion_keyword_text)), toString({relevance}) = {below_average})), 1, {shown}),
+                uniqExactIf(lower(trim(ad_group_criterion_keyword_text)), toString({relevance}) = {below_average})
             FROM {table}
             WHERE toString(ad_group_criterion_status) = 'ENABLED' AND trim(ad_group_criterion_keyword_text) != ''
             GROUP BY ad_group_id
@@ -1122,8 +1126,15 @@ class MarketingAnalyticsRecommendationsQueryRunner(
             ctr=self._field(table, "ad_group_criterion_quality_info_search_predicted_ctr"),
             relevance=self._field(table, "ad_group_criterion_quality_info_creative_quality_score"),
             below_average=ast.Constant(value=BELOW_AVERAGE),
+            shown=ast.Constant(value=QUALITY_KEYWORDS_SHOWN),
         )
-        return {row[0]: BelowAverageKeywords(ctr=tuple(row[1]), relevance=tuple(row[2])) for row in rows}
+        return {
+            row[0]: BelowAverageKeywords(
+                ctr=KeywordSample(examples=tuple(row[1]), count=row[2]),
+                relevance=KeywordSample(examples=tuple(row[3]), count=row[4]),
+            )
+            for row in rows
+        }
 
     def _policy_ads(self, source: MarketingAnalyticsRecommendationsSource) -> tuple[PolicyAds, ...] | None:
         if (
