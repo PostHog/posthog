@@ -731,10 +731,14 @@ def invalidate_materializations_for_warehouse_table(team_id: int, table_id: UUID
 def saved_query_blocked_by_mask_rebuild(team_id: int, saved_query_id: UUID, job_id: str | None) -> bool:
     """True when an upstream warehouse table has a pending mask rebuild or rebuilt after this job started."""
     from products.data_modeling.backend.models.data_modeling_job import DataModelingJob
-    from products.warehouse_sources.backend.facade.api import warehouse_table_ids_with_mask_rebuild_state
+    from products.warehouse_sources.backend.facade.api import (
+        invalidated_saved_query_cutoffs,
+        warehouse_table_ids_with_mask_rebuild_state,
+    )
 
     mask_states = warehouse_table_ids_with_mask_rebuild_state(team_id)
-    if not mask_states:
+    direct_cutoffs = invalidated_saved_query_cutoffs(team_id)
+    if not mask_states and not direct_cutoffs:
         return False
 
     job_created_at: datetime | None = None
@@ -749,6 +753,10 @@ def saved_query_blocked_by_mask_rebuild(team_id: int, saved_query_id: UUID, job_
                 .values_list("created_at", flat=True)
                 .first()
             )
+
+    direct_cutoff = direct_cutoffs.get(saved_query_id)
+    if direct_cutoff is not None and (job_created_at is None or direct_cutoff >= job_created_at):
+        return True
 
     for state in mask_states:
         if not state.pending and not (
@@ -809,15 +817,30 @@ def _trino_dependency_cutoff_and_sanitized_at(team_id: int, target_saved_query_i
     """Compute per-saved-query Trino readiness cutoffs including materialized upstream dependencies."""
     from products.data_modeling.backend.models.data_modeling_job import DataModelingJob
     from products.managed_warehouse.backend.facade.api import source_schema_trino_ready_at
-    from products.warehouse_sources.backend.facade.api import warehouse_table_ids_with_mask_rebuild_state
+    from products.warehouse_sources.backend.facade.api import (
+        invalidated_saved_query_cutoffs,
+        warehouse_table_ids_with_mask_rebuild_state,
+    )
 
     if not target_saved_query_ids:
         return _TrinoDependencyState(required_cutoff_by_sq={}, sanitized_at_by_sq={})
     mask_states = warehouse_table_ids_with_mask_rebuild_state(team_id)
-    if not mask_states:
+    direct_cutoffs = invalidated_saved_query_cutoffs(team_id)
+    if not mask_states and not direct_cutoffs:
         return _TrinoDependencyState(required_cutoff_by_sq={}, sanitized_at_by_sq={})
 
     source_ready_by_sq: dict[UUID, datetime | None] = {}
+    for sq_id, direct_cutoff in direct_cutoffs.items():
+        affected_for_sq = {sq_id} | downstream_saved_query_ids(team_id, sq_id)
+        if not (affected_for_sq & target_saved_query_ids):
+            continue
+        for affected_sq_id in affected_for_sq:
+            if affected_sq_id not in source_ready_by_sq:
+                source_ready_by_sq[affected_sq_id] = direct_cutoff
+            else:
+                existing = source_ready_by_sq[affected_sq_id]
+                if existing is not None and direct_cutoff > existing:
+                    source_ready_by_sq[affected_sq_id] = direct_cutoff
     for state in mask_states:
         downstream = _downstream_saved_queries_for_warehouse_table(team_id, state.table_id)
         if not (downstream & target_saved_query_ids):

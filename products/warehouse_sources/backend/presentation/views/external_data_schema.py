@@ -3154,7 +3154,8 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             stage_access_rules_copy(instance, None, keeps_history=resulting_keeps_history)
 
         # Dropping a history table soft-deletes its DataWarehouseJoin links, so resolve models that
-        # depend on it (including join-only models) before the drop removes those links.
+        # depend on it (including join-only models) before the drop removes those links, and persist
+        # a per-model cutoff so in-flight runs cannot publish or relink stale unmasked rows afterward.
         pre_resolved_history_model_ids: set[uuid.UUID] = set()
         if history_table_to_drop is not None and (
             masked_columns_changed or history_table_to_drop.id in projection_removed_table_ids
@@ -3162,6 +3163,24 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             pre_resolved_history_model_ids = data_modeling_api.downstream_saved_queries_for_warehouse_table(
                 instance.team_id, history_table_to_drop.id
             )
+            if pre_resolved_history_model_ids:
+                prior_stage_locked = stage_locked_config
+
+                def _stage_with_history_model_cutoffs(config: dict[str, Any], locked: ExternalDataSchema) -> None:
+                    if prior_stage_locked is not None:
+                        prior_stage_locked(config, locked)
+                    cutoff_iso = dt.datetime.now(dt.UTC).isoformat()
+                    raw_cutoffs = config.get("invalidated_saved_query_cutoffs")
+                    cutoffs: dict[str, str] = (
+                        {k: v for k, v in raw_cutoffs.items() if isinstance(k, str) and isinstance(v, str)}
+                        if isinstance(raw_cutoffs, dict)
+                        else {}
+                    )
+                    for model_id in pre_resolved_history_model_ids:
+                        cutoffs[str(model_id)] = cutoff_iso
+                    config["invalidated_saved_query_cutoffs"] = cutoffs
+
+                stage_locked_config = _stage_with_history_model_cutoffs
 
         if history_table_to_drop is not None and masks_rebuild_history:
             self._empty_history_table_for_mask(instance, keep_record=resulting_keeps_history)

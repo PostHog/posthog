@@ -8094,9 +8094,16 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
         assert after_rev != before_rev
 
     def test_mask_dropping_history_table_invalidates_join_linked_materialized_model(self) -> None:
+        from datetime import timedelta
+
         from django.utils import timezone
 
-        from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
+        from products.data_modeling.backend.facade.api import (
+            saved_query_blocked_by_mask_rebuild,
+            saved_query_blocked_for_trino_by_mask_rebuild,
+            trino_invalidated_saved_query_ids,
+        )
+        from products.data_modeling.backend.facade.models import DataModelingJob, DataWarehouseSavedQuery
         from products.data_tools.backend.facade.models import DataWarehouseJoin
 
         source = ExternalDataSource.objects.create(team=self.team, source_type=ExternalDataSourceType.POSTGRES)
@@ -8164,6 +8171,12 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
             table=backing_table,
             last_run_at=timezone.now(),
         )
+        in_flight_job = DataModelingJob.objects.create(
+            team=self.team,
+            saved_query=saved_query,
+            status=DataModelingJob.Status.RUNNING,
+        )
+        DataModelingJob.objects.filter(id=in_flight_job.id).update(created_at=timezone.now() - timedelta(minutes=2))
 
         with (
             mock.patch(
@@ -8187,6 +8200,25 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
         assert history_table.deleted is True
         assert saved_query.table_id is None
         assert backing_table.deleted is True
+
+        # Even after the history table and its join are soft-deleted, the persisted per-model cutoff
+        # still blocks an in-flight job from relinking or publishing unmasked rows.
+        assert saved_query_blocked_by_mask_rebuild(self.team.pk, saved_query.id, str(in_flight_job.id)) is True
+        assert (
+            saved_query_blocked_for_trino_by_mask_rebuild(self.team.pk, saved_query.id, str(in_flight_job.id)) is True
+        )
+        assert trino_invalidated_saved_query_ids(self.team.pk, [saved_query.id]) == {saved_query.id}
+
+        post_drop_job = DataModelingJob.objects.create(
+            team=self.team,
+            saved_query=saved_query,
+            status=DataModelingJob.Status.RUNNING,
+        )
+        DataModelingJob.objects.filter(id=post_drop_job.id).update(created_at=timezone.now() + timedelta(minutes=2))
+        assert saved_query_blocked_by_mask_rebuild(self.team.pk, saved_query.id, str(post_drop_job.id)) is False
+        assert (
+            saved_query_blocked_for_trino_by_mask_rebuild(self.team.pk, saved_query.id, str(post_drop_job.id)) is False
+        )
 
     def test_colliding_column_normalization_uses_source_mapping_and_fails_closed_without_it(self) -> None:
         source = ExternalDataSource.objects.create(team=self.team, source_type=ExternalDataSourceType.POSTGRES)

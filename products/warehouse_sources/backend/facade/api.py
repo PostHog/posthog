@@ -169,6 +169,7 @@ __all__ = [
     "folded_stat_column_names",
     "hosted_upload_s3_path",
     "invalidate_team_warehouse_projection_revision",
+    "invalidated_saved_query_cutoffs",
     "masked_stat_columns_by_table",
     "schema_projection_revision",
     "team_warehouse_projection_revision",
@@ -1243,6 +1244,33 @@ def warehouse_table_lookup_names(team_id: int, table_id: UUID) -> set[str]:
     if table is None:
         return set()
     return {table.name, get_data_warehouse_table_name(table.external_data_source, table.name)}
+
+
+def invalidated_saved_query_cutoffs(team_id: int) -> dict[UUID, datetime]:
+    """Per-saved-query invalidation cutoffs recorded before dropping history links."""
+    schemas = _ExternalDataSchema.objects.filter(
+        team_id=team_id,
+        sync_type_config__has_key="invalidated_saved_query_cutoffs",
+    ).values_list("sync_type_config", flat=True)
+    cutoffs: dict[UUID, datetime] = {}
+    for config in schemas:
+        if not isinstance(config, dict):
+            continue
+        raw_map = config.get("invalidated_saved_query_cutoffs")
+        if not isinstance(raw_map, dict):
+            continue
+        for raw_id, raw_ts in raw_map.items():
+            if not isinstance(raw_id, str) or not isinstance(raw_ts, str):
+                continue
+            try:
+                sq_id = UUID(raw_id)
+                ts = datetime.fromisoformat(raw_ts)
+            except ValueError:
+                continue
+            existing = cutoffs.get(sq_id)
+            if existing is None or ts > existing:
+                cutoffs[sq_id] = ts
+    return cutoffs
 
 
 def warehouse_table_ids_with_mask_rebuild_state(team_id: int) -> list[contracts.TableMaskRebuildState]:
