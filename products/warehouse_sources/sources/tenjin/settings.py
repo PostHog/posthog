@@ -129,12 +129,49 @@ TENJIN_REPORTS: dict[str, TenjinReportConfig] = {
         primary_keys=["date", "app_id", "ad_network_id", "ad_placement_id"],
         description="Daily ad monetization revenue per ad placement, including the placement's app and channel.",
     ),
+    "creative_report": TenjinReportConfig(
+        name="creative_report",
+        path="/reports/spend",
+        group_by="creative",
+        metrics=_SPEND_METRICS,
+        # creative_id is Tenjin's own UUID, and the response adds the creative's app and channel.
+        primary_keys=["date", "creative_id"],
+        description="Daily user-acquisition performance per ad creative, including the creative's app and channel.",
+    ),
+    "skan_apple_report": TenjinReportConfig(
+        name="skan_apple_report",
+        path="/reports/skan_apple",
+        # A SKAN group_by of several values must include `app`, and `sk_campaign` is accepted only
+        # together with `sk_ad_network`. Each value adds only its own columns to the row.
+        group_by="app,channel,sk_ad_network,sk_campaign,fidelity_type,conversion_value",
+        metrics=_SK_AD_NETWORK_METRICS,
+        primary_keys=[
+            "date",
+            "app_id",
+            "ad_network_id",
+            "sk_ad_network_id",
+            "sk_campaign_id",
+            "fidelity_type",
+            "conversion_value",
+        ],
+        description="Daily SKAdNetwork aggregates from the postbacks Apple sends, per app, channel, SKAN campaign, fidelity type, and conversion value (iOS only).",
+    ),
 }
 
-ENDPOINTS = tuple(TENJIN_REPORTS.keys())
+# Campaign metadata from the Campaign Management API. It is a plain list with no date or update
+# filter, so it is always a full refresh.
+CAMPAIGNS = "campaigns"
+CAMPAIGNS_PATH = "/campaigns"
+CAMPAIGNS_PRIMARY_KEYS = ["id"]
+CAMPAIGNS_DESCRIPTION = "Campaigns configured in Tenjin, with their app, channel, ad account, and tracking links."
+
+ENDPOINTS = (*TENJIN_REPORTS.keys(), CAMPAIGNS)
 
 INCREMENTAL_FIELDS: dict[str, list[IncrementalField]] = {
     name: list(_DATE_INCREMENTAL_FIELDS) for name in TENJIN_REPORTS
 }
 
-DESCRIPTIONS: dict[str, str] = {name: config.description for name, config in TENJIN_REPORTS.items()}
+DESCRIPTIONS: dict[str, str] = {
+    **{name: config.description for name, config in TENJIN_REPORTS.items()},
+    CAMPAIGNS: CAMPAIGNS_DESCRIPTION,
+}

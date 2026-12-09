@@ -1,15 +1,24 @@
 from datetime import timedelta
+from typing import Any
 
-from posthog.test.base import APIBaseTest, ClickhouseTestMixin, _create_event, flush_persons_and_events
+from posthog.test.base import (
+    APIBaseTest,
+    ClickhouseTestMixin,
+    NonAtomicBaseTest,
+    _create_event,
+    flush_persons_and_events,
+)
 from unittest import mock
 
 from django.core.cache import cache
 from django.db import InterfaceError, OperationalError
+from django.test import SimpleTestCase
 from django.utils import timezone
 
 import psycopg
 from clickhouse_driver.errors import ServerException
 from parameterized import parameterized
+from posthoganalytics.contexts import get_tags
 from prometheus_client import REGISTRY
 from rest_framework import status
 from rest_framework.response import Response
@@ -21,19 +30,26 @@ from posthog.hogql.errors import ExposedHogQLError
 
 from posthog.clickhouse.client.connection import Workload
 from posthog.clickhouse.client.limit import ConcurrencyLimitExceeded
-from posthog.clickhouse.query_tagging import get_query_tags
+from posthog.clickhouse.query_tagging import AccessMethod, Product, get_query_tags
 from posthog.errors import (
     CHQueryErrorNoCommonType,
     CHQueryErrorNotAnAggregate,
     CHQueryErrorUnknownIdentifier,
     CHQueryErrorUnknownTable,
     CHQueryErrorUnsupportedMethod,
+    InternalCHQueryError,
+    clickhouse_error_message,
+    error_code_from_type,
     wrap_clickhouse_query_error,
 )
 from posthog.exceptions import APIQueriesBudgetExceeded, ClickHouseAtCapacity
 
 from products.data_modeling.backend.facade.models import DataModelingJob, DataWarehouseSavedQuery
-from products.endpoints.backend.logic.execution import EndpointExecutionService, _emit_endpoint_failure_signal
+from products.endpoints.backend.logic.execution import (
+    EndpointExecutionService,
+    _emit_endpoint_failure_signal,
+    access_method_stamps_execution,
+)
 from products.endpoints.backend.models import Endpoint
 from products.endpoints.backend.tests.conftest import create_endpoint_with_version
 from products.product_analytics.backend.facade.models import InsightVariable
@@ -306,6 +322,8 @@ class TestEndpointExecution(ClickhouseTestMixin, APIBaseTest):
 
     @parameterized.expand(
         [
+            ("missing_column", 8, False),
+            ("missing_table_column", 16, False),
             ("cannot_parse_datetime", 41, False),
             ("cannot_parse_number", 72, False),
             ("no_common_type", 386, False),
@@ -566,7 +584,18 @@ class TestEndpointExecution(ClickhouseTestMixin, APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn("unknown_var", response.json()["detail"])
 
-    def test_insight_endpoint_rejects_query_override(self):
+    @parameterized.expand(
+        [
+            ("query_override", {"query_override": {"interval": "hour"}}, "query_override", None),
+            (
+                "hogql_breakdown_from_project_secret_key",
+                {"filters_override": {"breakdown_filter": {"breakdown_type": "hogql", "breakdown": "1"}}},
+                None,
+                ["endpoint:read"],
+            ),
+        ]
+    )
+    def test_insight_endpoint_rejects_override(self, _name, body, attr, psak_scopes):
         endpoint = create_endpoint_with_version(
             name="trends_no_override",
             team=self.team,
@@ -575,14 +604,26 @@ class TestEndpointExecution(ClickhouseTestMixin, APIBaseTest):
             is_active=True,
         )
 
+        headers: dict[str, Any] = {}
+        if psak_scopes is not None:
+            from products.endpoints.backend.tests.test_endpoint_psak_auth import _make_psak
+
+            token, _ = _make_psak(self.team, label="override-key", scopes=psak_scopes)
+            self.client.logout()
+            headers = {"HTTP_AUTHORIZATION": f"Bearer {token}"}
+
         response = self.client.post(
             f"/api/environments/{self.team.id}/endpoints/{endpoint.name}/run/",
-            {"query_override": {"interval": "hour"}},
+            body,
             format="json",
+            **headers,
         )
 
-        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertEqual(response.json()["attr"], "query_override")
+        if attr is None:
+            self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN, response.content)
+        else:
+            self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+            self.assertEqual(response.json()["attr"], attr)
 
     def test_insight_endpoint_accepts_filters_override_for_backwards_compat(self):
         endpoint = create_endpoint_with_version(
@@ -985,6 +1026,36 @@ class TestEndpointExecution(ClickhouseTestMixin, APIBaseTest):
             self.assertEqual(response.status_code, status.HTTP_200_OK)
             mock_inline.assert_called_once()
             mock_materialized.assert_not_called()
+
+    @parameterized.expand([("materialized", True), ("materialization_turned_off", False)])
+    def test_materialized_hogql_endpoint_serves_from_table_only_while_view_is_materialized(
+        self, _name: str, view_is_materialized: bool
+    ):
+        endpoint = create_endpoint_with_version(
+            name="mat_hogql_flag",
+            team=self.team,
+            query={"kind": "HogQLQuery", "query": "SELECT count() FROM events"},
+            created_by=self.user,
+            is_active=True,
+        )
+        saved_query = self._materialize_endpoint(endpoint)
+        DataWarehouseSavedQuery.objects.filter(id=saved_query.id).update(is_materialized=view_is_materialized)
+
+        with (
+            mock.patch.object(
+                EndpointExecutionService, "_execute_materialized_endpoint", return_value=Response({})
+            ) as mock_materialized,
+            mock.patch.object(
+                EndpointExecutionService, "_execute_inline_endpoint", return_value=Response({})
+            ) as mock_inline,
+        ):
+            response = self.client.post(
+                f"/api/environments/{self.team.id}/endpoints/{endpoint.name}/run/", {}, format="json"
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(mock_materialized.called, view_is_materialized)
+        self.assertEqual(mock_inline.called, not view_is_materialized)
 
     def test_materialized_hogql_endpoint_filters_by_multiple_variables(self):
         var2 = InsightVariable.objects.create(
@@ -2337,13 +2408,13 @@ class TestEndpointExecution(ClickhouseTestMixin, APIBaseTest):
     # METRICS
     # =========================================================================
 
-    def _make_simple_hogql_endpoint(self, name: str):
+    def _make_simple_hogql_endpoint(self, name: str, query: str = "SELECT count() FROM events"):
         return create_endpoint_with_version(
             name=name,
             team=self.team,
             query={
                 "kind": "HogQLQuery",
-                "query": "SELECT count() FROM events",
+                "query": query,
             },
             created_by=self.user,
             is_active=True,
@@ -2526,6 +2597,9 @@ class TestEndpointExecution(ClickhouseTestMixin, APIBaseTest):
             )
 
         self.assertEqual(response.status_code, status.HTTP_500_INTERNAL_SERVER_ERROR)
+        if isinstance(boom, InternalCHQueryError):
+            self.assertEqual(response.json()["detail"], clickhouse_error_message(boom))
+            self.assertEqual(response.json()["code"], error_code_from_type(boom))
         mock_capture.assert_called_once()
         mock_emit.assert_called_once()
         args, kwargs = mock_emit.call_args
@@ -2533,6 +2607,63 @@ class TestEndpointExecution(ClickhouseTestMixin, APIBaseTest):
         self.assertEqual(args[1].name, endpoint.name)
         self.assertIs(args[2], boom)
         self.assertFalse(kwargs["materialized"])
+
+    @parameterized.expand(
+        [
+            ("inline", False),
+            ("materialized", True),
+        ]
+    )
+    def test_endpoint_failure_context_reaches_query_execution(self, _name: str, materialized: bool) -> None:
+        query_text = "SELECT 'do-not-capture-this-query' AS value"
+        endpoint = (
+            self._make_fresh_materialized_endpoint(
+                "failure_context_materialized", {"kind": "HogQLQuery", "query": query_text}
+            )
+            if materialized
+            else self._make_simple_hogql_endpoint("failure_context_inline", query=query_text)
+        )
+        outcomes: list[Response | Exception] = [RuntimeError("query failed")]
+        if materialized:
+            outcomes.append(Response({"results": [[1]], "columns": ["value"]}))
+        contexts: list[dict[str, object]] = []
+
+        def run_query(*_args: object, **_kwargs: object) -> Response:
+            contexts.append(get_tags())
+            outcome = outcomes.pop(0)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+        with (
+            mock.patch.object(EndpointExecutionService, "_execute_query_and_respond", side_effect=run_query),
+            mock.patch("products.endpoints.backend.logic.execution.capture_exception"),
+            mock.patch("products.endpoints.backend.logic.execution._emit_endpoint_failure_signal"),
+        ):
+            response = self.client.post(
+                f"/api/environments/{self.team.id}/endpoints/{endpoint.name}/run/", {}, format="json"
+            )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK if materialized else status.HTTP_500_INTERNAL_SERVER_ERROR,
+        )
+        self.assertTrue(contexts)
+        for properties in contexts:
+            self.assertEqual(properties["product"], Product.ENDPOINTS)
+            self.assertEqual(properties["team_id"], self.team.pk)
+            self.assertEqual(properties["endpoint_id"], str(endpoint.id))
+            self.assertEqual(properties["endpoint_name"], endpoint.name)
+            self.assertEqual(
+                properties["$groups"],
+                {
+                    "organization": str(self.team.organization_id),
+                    "project": str(self.team.uuid),
+                },
+            )
+            self.assertNotIn("query", properties)
+            self.assertNotIn("variables", properties)
+            self.assertNotIn(query_text, repr(properties))
 
     def test_emit_failure_signal_swallows_errors(self):
         """Signal emission must never mask the original exception."""
@@ -2594,7 +2725,6 @@ class TestEndpointExecution(ClickhouseTestMixin, APIBaseTest):
             query=query,
             is_materialized=True,
             status=DataWarehouseSavedQuery.Status.COMPLETED,
-            sync_frequency_interval=timedelta(hours=24),
             last_run_at=timezone.now(),
         )
         saved_query.table = DataWarehouseTable.objects.create(
@@ -2733,7 +2863,6 @@ class TestEndpointExecution(ClickhouseTestMixin, APIBaseTest):
         )
         version = endpoint.versions.first()
         saved_query = version.saved_query
-        saved_query.sync_frequency_interval = None  # migration cleanup nulls this on v2 teams
         saved_query.last_run_at = timezone.now() - timedelta(days=3)
         saved_query.status = None
         saved_query.save()
@@ -2766,7 +2895,6 @@ class TestEndpointExecution(ClickhouseTestMixin, APIBaseTest):
             "v2-transform-now", {"kind": "HogQLQuery", "query": "select 1 as n"}
         )
         saved_query = endpoint.versions.first().saved_query
-        saved_query.sync_frequency_interval = None
         saved_query.last_run_at = None
         saved_query.status = None
         saved_query.save()
@@ -2935,6 +3063,10 @@ class TestEndpointExecution(ClickhouseTestMixin, APIBaseTest):
         self.assertEqual(error_after - error_before, 0.0)
         mock_capture.assert_not_called()
 
+
+class TestEndpointFailureSignal(NonAtomicBaseTest):
+    CLASS_DATA_LEVEL_SETUP = False
+
     def test_emit_failure_signal_reaches_workflow_boundary(self):
         """The failure-signal plumbing must make it to the Temporal boundary when the
         org/source gates allow it — anything raising before that is a plumbing bug."""
@@ -2951,16 +3083,25 @@ class TestEndpointExecution(ClickhouseTestMixin, APIBaseTest):
             is_active=True,
         )
 
+        SignalSourceConfig.objects.create(
+            team=self.team,
+            source_product=SignalSourceConfig.SourceProduct.ENDPOINTS,
+            source_type=SignalSourceConfig.SourceType.ENDPOINT_EXECUTION_FAILED,
+            enabled=True,
+        )
         mock_client = mock.AsyncMock()
-        with (
-            mock.patch(
-                "products.signals.backend.facade.api.async_connect",
-                new=mock.AsyncMock(return_value=mock_client),
-            ),
-            # The gate runs on a separate DB connection (thread_sensitive=False) and can't see
-            # rows from the test transaction, so patch it rather than creating a config row.
-            mock.patch.object(SignalSourceConfig, "is_source_enabled", return_value=True),
+        with mock.patch(
+            "products.signals.backend.facade.api.async_connect", new=mock.AsyncMock(return_value=mock_client)
         ):
             _emit_endpoint_failure_signal(self.team, endpoint, RuntimeError("boom"), materialized=False, version=1)
 
         self.assertGreaterEqual(mock_client.start_workflow.await_count, 1, "signal never reached the Temporal boundary")
+
+
+class TestAccessMethodStampsExecution(SimpleTestCase):
+    @parameterized.expand(
+        [(method.value, method, method != AccessMethod.SHARING_TOKEN) for method in AccessMethod]
+        + [("session", None, False)]
+    )
+    def test_every_automatable_credential_stamps(self, _name, access_method, expected):
+        assert access_method_stamps_execution(access_method) is expected

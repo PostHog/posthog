@@ -14,6 +14,7 @@ import { dayjs } from 'lib/dayjs'
 import { GitHubRepoSummary } from 'lib/integrations/GitHubRepoSummary'
 import { IntegrationScopesWarning } from 'lib/integrations/IntegrationScopesWarning'
 import { LemonBannerAction } from 'lib/lemon-ui/LemonBanner/LemonBanner'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { eventUsageLogic } from 'lib/utils/eventUsageLogic'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
@@ -21,7 +22,13 @@ import { urls } from 'scenes/urls'
 import { IntegrationType } from '~/types'
 
 import { integrationAuthorizeUrl, integrationsLogic, reconnectReturnUrl } from './integrationsLogic'
-import { DARK_MODE_INVERT_ICON_KINDS, IntegrationConnectSurface, getIntegrationNameFromKind } from './utils'
+import { QuillIntegrationView } from './QuillIntegrationView'
+import {
+    DARK_MODE_INVERT_ICON_KINDS,
+    IntegrationConnectSurface,
+    getIntegrationNameFromKind,
+    integrationDisconnectBlockedReason,
+} from './utils'
 
 export function IntegrationView({
     integration,
@@ -44,15 +51,25 @@ export function IntegrationView({
         scope: RestrictionScope.Project,
         minimumAccessLevel: TeamMembershipLevel.Admin,
     })
+    const quillSurface = useQuillSurface()
+    const disconnectDisabledReason = restrictedReason ?? integrationDisconnectBlockedReason(integration)
+
+    const disconnect = (): void => deleteIntegration(integration.id)
+
+    const reconnectUrl = (): string =>
+        integrationAuthorizeUrl({
+            kind: integration.kind,
+            next: reconnectReturnUrl(window.location.pathname, window.location.search),
+        })
+
+    const reportReconnect = (surface: IntegrationConnectSurface): void =>
+        reportIntegrationConnectClicked(integration.kind, integration.kind, surface)
 
     const reconnectAction = (surface: IntegrationConnectSurface): LemonBannerAction => ({
         children: 'Reconnect',
         disableClientSideRouting: true,
-        to: integrationAuthorizeUrl({
-            kind: integration.kind,
-            next: reconnectReturnUrl(window.location.pathname, window.location.search),
-        }),
-        onClick: () => reportIntegrationConnectClicked(integration.kind, integration.kind, surface),
+        to: reconnectUrl(),
+        onClick: () => reportReconnect(surface),
         disabledReason: restrictedReason,
     })
 
@@ -76,15 +93,59 @@ export function IntegrationView({
         }
     }, [isGitHub, integration.id, integration.config?.repository_selection, loadGitHubRepositories])
 
+    const githubRepoSummary = isGitHub ? (
+        <GitHubRepoSummary
+            repoNames={repositories}
+            loading={githubRepositoriesLoading}
+            installationId={integration.config?.installation_id}
+            accountType={integration.config?.account?.type}
+            accountName={integration.config?.account?.name}
+            repositorySelection={integration.config?.repository_selection}
+            total={repositoriesTotal}
+            onBeforeManage={
+                currentTeam?.id
+                    ? async () => {
+                          // nosemgrep: prefer-codegen-api -- Legacy raw API call with a hand-written URL and an unchecked response type. integrationsGithubPrepareCallbackCreate() from 'products/integrations/frontend/generated/api' serves this route, but its generated types do not describe this call yet, so fix the endpoint's OpenAPI schema first.
+                          await api.create(`api/projects/${currentTeam.id}/integrations/github/prepare_callback/`, {
+                              next: urls.project(currentTeam.id, urls.settings('project-integrations')),
+                              installation_id: integration.config?.installation_id,
+                          })
+                      }
+                    : undefined
+            }
+        />
+    ) : null
+
+    if (quillSurface) {
+        return (
+            <QuillIntegrationView
+                integration={integration}
+                suffix={suffix}
+                actions={actions}
+                schema={schema}
+                hideWebhookReconnect={hideWebhookReconnect}
+                restrictedReason={restrictedReason}
+                disconnectDisabledReason={disconnectDisabledReason}
+                errors={errors}
+                installationUnavailable={installationUnavailable}
+                refreshedAtTimestamp={refreshedAtTimestamp}
+                githubRepoSummary={githubRepoSummary}
+                onDisconnect={disconnect}
+                reconnectUrl={reconnectUrl()}
+                onReconnectClick={reportReconnect}
+            />
+        )
+    }
+
     suffix = suffix || (
         <div className="flex flex-row gap-2">
             {actions}
             <LemonButton
                 type="secondary"
                 status="danger"
-                onClick={() => deleteIntegration(integration.id)}
+                onClick={disconnect}
                 icon={<IconTrash />}
-                disabledReason={restrictedReason}
+                disabledReason={disconnectDisabledReason}
             >
                 Disconnect
             </LemonButton>
@@ -137,34 +198,7 @@ export function IntegrationView({
                                 />
                             </div>
                         ) : null}
-                        {isGitHub && (
-                            <GitHubRepoSummary
-                                repoNames={repositories}
-                                loading={githubRepositoriesLoading}
-                                installationId={integration.config?.installation_id}
-                                accountType={integration.config?.account?.type}
-                                accountName={integration.config?.account?.name}
-                                repositorySelection={integration.config?.repository_selection}
-                                total={repositoriesTotal}
-                                onBeforeManage={
-                                    currentTeam?.id
-                                        ? async () => {
-                                              // nosemgrep: prefer-codegen-api -- Legacy raw API call with a hand-written URL and an unchecked response type. integrationsGithubPrepareCallbackCreate() from 'products/integrations/frontend/generated/api' serves this route, but its generated types do not describe this call yet, so fix the endpoint's OpenAPI schema first.
-                                              await api.create(
-                                                  `api/projects/${currentTeam.id}/integrations/github/prepare_callback/`,
-                                                  {
-                                                      next: urls.project(
-                                                          currentTeam.id,
-                                                          urls.settings('project-integrations')
-                                                      ),
-                                                      installation_id: integration.config?.installation_id,
-                                                  }
-                                              )
-                                          }
-                                        : undefined
-                                }
-                            />
-                        )}
+                        {githubRepoSummary}
                     </div>
                 </div>
 
@@ -183,8 +217,8 @@ export function IntegrationView({
                                     type="secondary"
                                     status="danger"
                                     size="small"
-                                    onClick={() => deleteIntegration(integration.id)}
-                                    disabledReason={restrictedReason}
+                                    onClick={disconnect}
+                                    disabledReason={disconnectDisabledReason}
                                 >
                                     Remove
                                 </LemonButton>
@@ -192,17 +226,8 @@ export function IntegrationView({
                                     type="secondary"
                                     size="small"
                                     disableClientSideRouting
-                                    to={integrationAuthorizeUrl({
-                                        kind: integration.kind,
-                                        next: reconnectReturnUrl(window.location.pathname, window.location.search),
-                                    })}
-                                    onClick={() =>
-                                        reportIntegrationConnectClicked(
-                                            integration.kind,
-                                            integration.kind,
-                                            'unavailable_banner_reconnect'
-                                        )
-                                    }
+                                    to={reconnectUrl()}
+                                    onClick={() => reportReconnect('unavailable_banner_reconnect')}
                                     disabledReason={restrictedReason}
                                 >
                                     Reconnect

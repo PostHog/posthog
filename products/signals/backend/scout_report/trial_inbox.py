@@ -18,6 +18,7 @@ from posthog.paging import Page, PageRequest
 
 from products.signals.backend.artefact_schemas import ActionabilityAssessment
 from products.signals.backend.models import MAX_SCOUT_REPORT_NOTES, SignalReport, SignalReportArtefact
+from products.signals.backend.report_relationships import RELATIONSHIP_PAGE_DEFAULT_LIMIT
 from products.signals.backend.scout_harness.trial_state import ScoutTrialStore, TrialReport
 from products.signals.backend.serializers import ReportMetricListSerializer, ReportMetricSerializer
 from products.signals.backend.suggested_reviewer_index import report_ids_naming_reviewers
@@ -31,6 +32,7 @@ class TrialInboxReads:
         {
             "search",
             "created_after",
+            "created_before",
             "priority",
             "actionability",
             "already_addressed",
@@ -135,6 +137,11 @@ class TrialInboxReads:
                 break
         if any(artefact["type"] == "priority_judgment" for artefact in report.artefacts):
             changed_fields.add("priority")
+        if changed_fields & {"repo_slug", "priority"} or any(
+            artefact["type"] == "actionability_judgment" for artefact in report.artefacts
+        ):
+            # `decisions` comes from the live report, so it would contradict the private decision overlaid here.
+            document["decisions"] = None
         for field in changed_fields:
             if field in report.document:
                 document[field] = report.document[field]
@@ -175,13 +182,22 @@ class TrialInboxReads:
                 list[JsonValue], serializer(metrics, many=True, context=self.view.get_serializer_context()).data
             )
 
-    def detail(self, report_id: str) -> dict[str, JsonValue] | None:
+    def detail(
+        self,
+        report_id: str,
+        *,
+        relationships_offset: int = 0,
+        relationships_limit: int = RELATIONSHIP_PAGE_DEFAULT_LIMIT,
+    ) -> dict[str, JsonValue] | None:
         report = self.store.get_report(report_id)
         if report is None:
             return None
         if report.source_report_id is not None:
             original = self.view.get_object()
-            data = self.view.get_serializer(original, context=self.view._enriched_report_context(original)).data
+            context = self.view._enriched_report_context(
+                original, relationships_offset=relationships_offset, relationships_limit=relationships_limit
+            )
+            data = self.view.get_serializer(original, context=context).data
             document = self.overlay(report, data)
         else:
             if report.document.get("status") not in self.view._visible_statuses():
@@ -283,6 +299,11 @@ class TrialInboxReads:
             if query.get("created_after")
             else None
         )
+        created_before = (
+            serializers.DateTimeField().to_internal_value(query["created_before"])
+            if query.get("created_before")
+            else None
+        )
         priorities = [priority.upper() for priority in self._tokens(query.get("priority"))]
         actionabilities = self._tokens(query.get("actionability"))
         already_addressed = self.view._bool_query_param("already_addressed")
@@ -303,11 +324,12 @@ class TrialInboxReads:
                 continue
             if search and not any(search in str(document.get(field, "")).casefold() for field in ("title", "summary")):
                 continue
-            if (
-                created_after is not None
-                and datetime.fromisoformat(str(document["created_at"]).replace("Z", "+00:00")) < created_after
-            ):
-                continue
+            if created_after is not None or created_before is not None:
+                created_at = datetime.fromisoformat(str(document["created_at"]).replace("Z", "+00:00"))
+                if created_after is not None and created_at < created_after:
+                    continue
+                if created_before is not None and created_at >= created_before:
+                    continue
             if priorities and document.get("priority") not in priorities:
                 continue
             if actionabilities and document.get("actionability") not in actionabilities:
@@ -320,8 +342,7 @@ class TrialInboxReads:
             result.append(document)
         return result
 
-    @staticmethod
-    def _sort_value(document: Mapping[str, object], field: str) -> str | int | float | datetime:
+    def _sort_value(self, document: Mapping[str, object], field: str) -> str | int | float | datetime:
         if field == "pipeline_status_rank":
             status = document.get("status")
             if status == "ready":
@@ -336,7 +357,7 @@ class TrialInboxReads:
                 "suppressed": 8,
                 "deleted": 9,
             }.get(str(status), 50)
-        if field == "priority_sort_rank":
+        if field == self.view._SIGNAL_REPORT_ORDERING_FIELDS["priority"]:
             priority = document.get("priority")
             return (
                 {"P0": 0, "P1": 1, "P2": 2, "P3": 3, "P4": 4}[str(priority)]
@@ -401,7 +422,9 @@ class TrialInboxReads:
                 queryset, documents, page_request, include_source_metadata=include_source_metadata
             ),
         )
-        return paginator.get_paginated_response(page.results)
+        response = paginator.get_paginated_response(page.results)
+        response.data["source_metadata_available"] = self.view._source_metadata_available
+        return response
 
 
 def private_report_artefacts(store: ScoutTrialStore, report_id: str) -> list[SignalReportArtefact]:

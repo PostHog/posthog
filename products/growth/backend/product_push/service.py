@@ -9,6 +9,7 @@ intent metric.
 
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
+from itertools import batched
 
 from django.db import IntegrityError, transaction
 from django.db.models import Exists, Max, OuterRef, Q, QuerySet
@@ -18,7 +19,7 @@ import structlog
 from posthog.dataclasses import frozen
 from posthog.event_usage import groups
 from posthog.exceptions_capture import capture_exception
-from posthog.models.organization import Organization
+from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.product_intent.product_intent import ACTIVATION_CHECK_PRODUCT_KEYS, ProductIntent
 from posthog.ph_client import ph_scoped_capture
 
@@ -26,6 +27,7 @@ from products.growth.backend.models import ProductPushCampaign
 from products.growth.backend.product_push.cadence import (
     COOLDOWN_DAYS,
     GRACE_PERIOD_DAYS,
+    LOGIN_RECENCY_DAYS,
     campaign_ends_at,
     is_cooldown_over,
     is_grace_period_over,
@@ -39,6 +41,11 @@ logger = structlog.get_logger(__name__)
 # Re-check a not-yet-activated intent's criterion at most this often. Matches the
 # cadence of `calculate_product_activation`'s debounce.
 ACTIVATION_RECHECK_STALENESS = timedelta(days=1)
+
+# A sweep batch can hold tens of thousands of rows. The batch functions below load rows
+# and flush campaign events per chunk of this size, so each query stays small and a crash
+# loses the events of one chunk at most.
+SWEEP_CHUNK_SIZE = 500
 
 # What a custom product push campaign does when the organization is already running one.
 ON_ACTIVE_SKIP = "skip"
@@ -127,11 +134,13 @@ def org_adopted_product(organization_id: str, product_key: str, since: datetime)
 def get_eligible_organization_queryset(now: datetime) -> QuerySet[Organization]:
     """Organizations that may start a campaign right now.
 
-    Past the signup grace period, no active campaign, out of the between-campaigns
-    cooldown — or holding a due dated TAM pin, which overrides grace and cooldown.
+    A member logged in within LOGIN_RECENCY_DAYS and the org has no active campaign.
+    The org is also past the signup grace period and out of the between-campaigns
+    cooldown, or it holds a due dated TAM pin, which overrides grace and cooldown.
     """
     grace_cutoff = now - timedelta(days=GRACE_PERIOD_DAYS)
     cooldown_cutoff = now - timedelta(days=COOLDOWN_DAYS)
+    login_cutoff = now - timedelta(days=LOGIN_RECENCY_DAYS)
 
     active = ProductPushCampaign.objects.filter(
         organization_id=OuterRef("id"), status=ProductPushCampaign.Status.ACTIVE
@@ -144,10 +153,19 @@ def get_eligible_organization_queryset(now: datetime) -> QuerySet[Organization]:
         scheduled_for__lte=now.date(),
     )
 
+    recent_login = OrganizationMembership.objects.filter(
+        organization_id=OuterRef("id"), user__last_login__gte=login_cutoff
+    )
+
     return (
         Organization.objects.exclude(for_internal_metrics=True)
-        .annotate(has_active=Exists(active), has_recent_end=Exists(recently_ended), has_due_pin=Exists(due_pin))
-        .filter(has_active=False)
+        .annotate(
+            has_active=Exists(active),
+            has_recent_end=Exists(recently_ended),
+            has_due_pin=Exists(due_pin),
+            has_recent_login=Exists(recent_login),
+        )
+        .filter(has_active=False, has_recent_login=True)
         .filter(Q(created_at__lte=grace_cutoff, has_recent_end=False) | Q(has_due_pin=True))
     )
 
@@ -160,6 +178,12 @@ def evaluate_and_close_campaign_batch(campaign_ids: list[str], now: datetime) ->
     parallel run closes each campaign (and emits its event) at most once.
     """
     result = CloseBatchResult()
+    for chunk in batched(campaign_ids, SWEEP_CHUNK_SIZE, strict=False):
+        _evaluate_and_close_campaign_chunk(list(chunk), now, result)
+    return result
+
+
+def _evaluate_and_close_campaign_chunk(campaign_ids: list[str], now: datetime, result: CloseBatchResult) -> None:
     closed: list[tuple[ProductPushCampaign, str]] = []
 
     campaigns = ProductPushCampaign.objects.filter(id__in=campaign_ids, status=ProductPushCampaign.Status.ACTIVE)
@@ -214,7 +238,6 @@ def evaluate_and_close_campaign_batch(campaign_ids: list[str], now: datetime) ->
         )
 
     _capture_campaign_events(closed)
-    return result
 
 
 def start_campaigns_for_org_batch(
@@ -227,6 +250,14 @@ def start_campaigns_for_org_batch(
     idempotent. A due dated TAM pin bypasses grace and cooldown.
     """
     result = StartBatchResult()
+    for chunk in batched(organization_ids, SWEEP_CHUNK_SIZE, strict=False):
+        _start_campaigns_for_org_chunk(list(chunk), now, dry_run, result)
+    return result
+
+
+def _start_campaigns_for_org_chunk(
+    organization_ids: list[str], now: datetime, dry_run: bool, result: StartBatchResult
+) -> None:
     started: list[tuple[ProductPushCampaign, str]] = []
 
     organizations = Organization.objects.filter(id__in=organization_ids).only("id", "created_at", "customer_id")
@@ -281,7 +312,6 @@ def start_campaigns_for_org_batch(
         )
 
     _capture_campaign_events(started)
-    return result
 
 
 def create_custom_product_push_campaigns_for_org_batch(

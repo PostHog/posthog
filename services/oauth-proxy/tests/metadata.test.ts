@@ -19,7 +19,7 @@ const AUTHORITATIVE_METADATA = {
     service_documentation: 'https://posthog.com/docs/model-context-protocol',
     client_id_metadata_document_supported: true,
     agent_auth: {
-        skill: 'https://us.posthog.com/auth.md',
+        skill: 'https://posthog.com/auth.md',
         identity_endpoint: 'https://us.posthog.com/oauth/token/',
         identity_types_supported: ['identity_assertion'],
     },
@@ -98,7 +98,7 @@ describe('handleMetadata', () => {
         const response = await handleMetadata(request)
         const data = (await response.json()) as { agent_auth: Record<string, unknown> }
 
-        expect(data.agent_auth.skill).toBe('https://oauth.posthog.com/auth.md')
+        expect(data.agent_auth.skill).toBe('https://posthog.com/auth.md')
         expect(data.agent_auth.identity_endpoint).toBe('https://oauth.posthog.com/oauth/token/')
     })
 
@@ -228,16 +228,27 @@ describe('handleOpenIdConfiguration', () => {
     })
 })
 
-describe('handleClientManifest', () => {
+describe('handleScopes', () => {
+    const SCOPE_REFERENCE = {
+        groups: ['Feature flags, experiments & surveys'],
+        objects: [
+            {
+                object: 'feature_flag',
+                name: 'Feature flag',
+                docs_url: 'https://posthog.com/docs/feature-flags',
+                actions: [{ action: 'read', scope: 'feature_flag:read', oauth: true, warning: null }],
+            },
+        ],
+    }
+
     beforeEach(() => {
         vi.resetModules()
         vi.stubGlobal(
             'fetch',
-            vi.fn().mockResolvedValue(
-                new Response('Authorize at https://us.posthog.com/oauth/authorize/ with scope `openid`.', {
-                    status: 200,
-                })
-            )
+            vi.fn().mockResolvedValue({
+                ok: true,
+                json: () => Promise.resolve(SCOPE_REFERENCE),
+            })
         )
     })
 
@@ -245,17 +256,27 @@ describe('handleClientManifest', () => {
         vi.restoreAllMocks()
     })
 
-    it('serves the manifest the metadata advertises, with its URLs on the proxy', async () => {
-        // `agent_auth.skill` points agents at this path on the proxy, which had no route for it.
-        const { handleClientManifest } = await import('@/handlers/metadata')
-        const request = new Request('https://oauth.posthog.com/auth.md')
+    it('serves the scope list from the US region, unchanged and readable cross-origin', async () => {
+        const { handleScopes } = await import('@/handlers/metadata')
+        const request = new Request('https://oauth.posthog.com/oauth/scopes')
 
-        const response = await handleClientManifest(request)
+        const response = await handleScopes(request)
 
+        expect(fetch).toHaveBeenCalledWith('https://us.posthog.com/oauth/scopes/')
         expect(response.status).toBe(200)
-        expect(response.headers.get('content-type')).toContain('text/markdown')
-        expect(await response.text()).toBe(
-            'Authorize at https://oauth.posthog.com/oauth/authorize/ with scope `openid`.'
-        )
+        expect(response.headers.get('access-control-allow-origin')).toBe('*')
+        expect(await response.json()).toEqual(SCOPE_REFERENCE)
+    })
+})
+
+describe('handleClientManifest', () => {
+    it('redirects to the shared manifest on posthog.com', async () => {
+        const { handleClientManifest } = await import('@/handlers/metadata')
+
+        const response = handleClientManifest()
+
+        expect(response.status).toBe(301)
+        expect(response.headers.get('location')).toBe('https://posthog.com/auth.md')
+        expect(response.headers.get('access-control-allow-origin')).toBe('*')
     })
 })

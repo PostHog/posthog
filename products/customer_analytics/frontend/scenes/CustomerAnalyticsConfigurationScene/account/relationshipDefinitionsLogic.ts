@@ -38,6 +38,14 @@ const serializeDefinition = ({
     description: description?.trim() || null,
 })
 
+const upsertDefinitions = (
+    definitions: AccountRelationshipDefinitionApi[],
+    saved: AccountRelationshipDefinitionApi[]
+): AccountRelationshipDefinitionApi[] => {
+    const savedIds = new Set(saved.map(({ id }) => id))
+    return [...definitions.filter(({ id }) => !savedIds.has(id)), ...saved].sort((a, b) => a.name.localeCompare(b.name))
+}
+
 const handleNameConflict = (error: unknown, setManualErrors: (errors: { name: string }) => void): boolean => {
     if ((error as { status?: number })?.status !== 409) {
         return false
@@ -150,6 +158,21 @@ export interface relationshipDefinitionsLogicActions {
     touchRelationshipDefinitionFormField: (key: string) => {
         key: string
     }
+    upsertDefinition: (saved: AccountRelationshipDefinitionApi) => AccountRelationshipDefinitionApi
+    upsertDefinitionFailure: (
+        error: string,
+        errorObject?: any
+    ) => {
+        error: string
+        errorObject?: any
+    }
+    upsertDefinitionSuccess: (
+        definitions: AccountRelationshipDefinitionApi[],
+        payload?: AccountRelationshipDefinitionApi
+    ) => {
+        definitions: AccountRelationshipDefinitionApi[]
+        payload?: AccountRelationshipDefinitionApi
+    }
 }
 
 export type relationshipDefinitionsLogicType = MakeLogicType<
@@ -201,32 +224,52 @@ export const relationshipDefinitionsLogic = kea<relationshipDefinitionsLogicType
             },
         ],
     }),
-    loaders(({ values }) => ({
+    loaders(({ values, cache }) => ({
         definitions: [
             [] as AccountRelationshipDefinitionApi[],
             {
                 loadDefinitions: async (): Promise<AccountRelationshipDefinitionApi[]> => {
                     const projectId = String(values.currentProjectId)
                     const definitions: AccountRelationshipDefinitionApi[] = []
-                    let response = await accountRelationshipDefinitionsList(projectId)
-                    definitions.push(...response.results)
-                    while (response.next) {
-                        if (response.results.length === 0) {
-                            throw new Error('Relationship definitions page is empty despite a next page')
-                        }
-                        response = await accountRelationshipDefinitionsList(projectId, { offset: definitions.length })
+                    // A load that started before a save can finish after it, so keep the saved rows.
+                    const savedDuringLoad = new Map<string, AccountRelationshipDefinitionApi>()
+                    cache.savedDuringLoads ??= new Set<Map<string, AccountRelationshipDefinitionApi>>()
+                    cache.savedDuringLoads.add(savedDuringLoad)
+                    try {
+                        let response = await accountRelationshipDefinitionsList(projectId)
                         definitions.push(...response.results)
+                        while (response.next) {
+                            if (response.results.length === 0) {
+                                throw new Error('Relationship definitions page is empty despite a next page')
+                            }
+                            response = await accountRelationshipDefinitionsList(projectId, {
+                                offset: definitions.length,
+                            })
+                            definitions.push(...response.results)
+                        }
+                    } finally {
+                        cache.savedDuringLoads.delete(savedDuringLoad)
                     }
-                    return definitions
+                    return savedDuringLoad.size > 0
+                        ? upsertDefinitions(definitions, [...savedDuringLoad.values()])
+                        : definitions
                 },
                 deleteDefinition: async ({ id }: { id: string }): Promise<AccountRelationshipDefinitionApi[]> => {
                     await accountRelationshipDefinitionsDestroy(String(values.currentProjectId), id)
                     return values.definitions.filter((definition) => definition.id !== id)
                 },
+                // Use the saved row from the write response. A list reload right after the write can
+                // return stale rows, for example from a lagging read replica.
+                upsertDefinition: (saved: AccountRelationshipDefinitionApi): AccountRelationshipDefinitionApi[] => {
+                    cache.savedDuringLoads?.forEach((savedDuringLoad: Map<string, AccountRelationshipDefinitionApi>) =>
+                        savedDuringLoad.set(saved.id, saved)
+                    )
+                    return upsertDefinitions(values.definitions, [saved])
+                },
             },
         ],
     })),
-    forms(({ values }) => ({
+    forms(({ values, actions }) => ({
         relationshipDefinitionForm: {
             defaults: DEFAULT_FORM_VALUES,
             errors: ({ name }: RelationshipDefinitionFormValues) => ({
@@ -235,11 +278,10 @@ export const relationshipDefinitionsLogic = kea<relationshipDefinitionsLogicType
             submit: async (formValues: RelationshipDefinitionFormValues) => {
                 const projectId = String(values.currentProjectId)
                 const body = serializeDefinition(formValues)
-                if (values.editingDefinition) {
-                    await accountRelationshipDefinitionsPartialUpdate(projectId, values.editingDefinition.id, body)
-                } else {
-                    await accountRelationshipDefinitionsCreate(projectId, body)
-                }
+                const saved = values.editingDefinition
+                    ? await accountRelationshipDefinitionsPartialUpdate(projectId, values.editingDefinition.id, body)
+                    : await accountRelationshipDefinitionsCreate(projectId, body)
+                actions.upsertDefinition(saved)
             },
         },
     })),
@@ -255,7 +297,6 @@ export const relationshipDefinitionsLogic = kea<relationshipDefinitionsLogicType
         },
         submitRelationshipDefinitionFormSuccess: () => {
             lemonToast.success('Relationship saved')
-            actions.loadDefinitions()
             actions.closeModal()
         },
         submitRelationshipDefinitionFormFailure: ({ error }) => {

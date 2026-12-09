@@ -30,7 +30,6 @@ from posthog.models.team.team import Team
 from posthog.models.user import User
 from posthog.sync import database_sync_to_async
 
-from products.notebooks.backend.facade import api as notebooks_facade
 from products.notebooks.backend.facade.widgets import reusable_widget_catalog_context
 from products.product_analytics.backend.facade.api import viewable_saved_queries
 
@@ -39,7 +38,13 @@ from ee.hogai.context.insight.context import InsightContext
 from ee.hogai.context.insight.format.sql import SQLResultsFormatter
 from ee.hogai.context.notebook.prompts import ROOT_NOTEBOOKS_CONTEXT_PROMPT, cell_guidance_prompt
 from ee.hogai.core.mixins import AssistantContextMixin
-from ee.hogai.utils.helpers import find_start_message, find_start_message_idx, insert_messages_before_start
+from ee.hogai.utils.helpers import (
+    collapse_to_single_line,
+    escape_tag_openers,
+    find_start_message,
+    find_start_message_idx,
+    insert_messages_before_start,
+)
 from ee.hogai.utils.prompt import format_prompt_string
 from ee.hogai.utils.types.base import AssistantMessageUnion, BaseStateWithMessages
 
@@ -180,7 +185,7 @@ class AssistantContextManager(AssistantContextMixin):
         """
         Check if the user has access to the billing tool.
         """
-        return self._user.organization_memberships.get(organization=self._team.organization).level in (
+        return self._user.organization_memberships.get(organization=self._team.organization).effective_level in (
             OrganizationMembership.Level.ADMIN,
             OrganizationMembership.Level.OWNER,
         )
@@ -188,7 +193,8 @@ class AssistantContextManager(AssistantContextMixin):
     @database_sync_to_async
     def _get_viewable_saved_queries(self, short_ids: list[str]) -> dict[str, dict[str, Any]]:
         # The ids come from the client, so apply the same viewer check as reading an insight.
-        return viewable_saved_queries(team=self._team, user=self._user, short_ids=short_ids)
+        saved = viewable_saved_queries(team=self._team, user=self._user, short_ids=short_ids)
+        return {insight.short_id: insight.query for insight in saved}
 
     @database_sync_to_async
     def check_has_audit_logs_access(self) -> bool:
@@ -372,7 +378,8 @@ class AssistantContextManager(AssistantContextMixin):
         if ui_context.error_tracking_issues:
             issue_details = []
             for issue in ui_context.error_tracking_issues:
-                name = issue.name or f"Issue {issue.id}"
+                # The name comes from exception events, so it must not start a line or a tag of its own.
+                name = escape_tag_openers(collapse_to_single_line(issue.name or f"Issue {issue.id}"))
                 issue_details.append(f'- Issue ID: "{issue.id}", Name: "{name}"')
             if issue_details:
                 error_tracking_context = f"<error_tracking_context>Error tracking issues the user is referring to:\n{chr(10).join(issue_details)}\n</error_tracking_context>"
@@ -382,12 +389,7 @@ class AssistantContextManager(AssistantContextMixin):
         if ui_context.notebooks:
             from ee.hogai.context.notebook.context import NotebookContext
 
-            # Flag lookups read `user.organization`; keep them off the event loop and skip them
-            # when no notebook needs inline authoring guidance.
-            sql_v2_enabled = False
             has_inline_notebook = any(nb.markdown_with_insertion_placeholder for nb in ui_context.notebooks)
-            if has_inline_notebook:
-                sql_v2_enabled = await database_sync_to_async(notebooks_facade.is_sql_v2_enabled)(self._user)
             notebook_texts = []
             reusable_catalog = (
                 await database_sync_to_async(reusable_widget_catalog_context)(team_id=self._team.id, user=self._user)
@@ -398,7 +400,7 @@ class AssistantContextManager(AssistantContextMixin):
                 notebook_texts.append(reusable_catalog)
             for nb in ui_context.notebooks:
                 if nb.markdown_with_insertion_placeholder:
-                    notebook_texts.append(self._format_markdown_notebook_context(nb, sql_v2_enabled=sql_v2_enabled))
+                    notebook_texts.append(self._format_markdown_notebook_context(nb))
                     continue
 
                 ctx = await NotebookContext.from_short_id(self._team, nb.id)
@@ -456,7 +458,7 @@ class AssistantContextManager(AssistantContextMixin):
             )
         return None
 
-    def _format_markdown_notebook_context(self, notebook: MaxNotebookContext, *, sql_v2_enabled: bool) -> str:
+    def _format_markdown_notebook_context(self, notebook: MaxNotebookContext) -> str:
         title = _sanitize_inline_prompt_value(notebook.name or f"Notebook {notebook.id}")
         inline_request_id = _sanitize_inline_prompt_value(notebook.insertion_placeholder_block_id or "unknown")
         response_marker = _sanitize_inline_prompt_value(notebook.insertion_placeholder_marker or "Thinking...")
@@ -504,7 +506,7 @@ class AssistantContextManager(AssistantContextMixin):
                     "- The user may ask you to change selected text, nearby content, or the entire notebook. "
                     "Preserve unrelated content only when the request's scope is local."
                 ),
-                cell_guidance_prompt(sql_v2_enabled=sql_v2_enabled),
+                cell_guidance_prompt(),
                 (
                     "When the current user asks you to change broad notebook content, use notebook tools against "
                     "the current notebook instead of explaining how the user could do it. "

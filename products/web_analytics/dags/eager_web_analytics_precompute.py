@@ -621,7 +621,7 @@ def warm_eager_baseline_op(context: dagster.OpExecutionContext, config: EagerWar
         "path — the runner decides what's stale and inserts only what's missing."
     ),
     tags={
-        "owner": JobOwners.TEAM_WEB_ANALYTICS.value,
+        "owner": JobOwners.TEAM_ANALYTICS.value,
         # Dagster terminates the run if it exceeds this. The long pole is the
         # initial cold warm of the whole team list (28-day buckets for every
         # tile); 90 min leaves headroom for it even as the audience grows.
@@ -685,7 +685,7 @@ def _fail_on_concurrent_run(context: dagster.OpExecutionContext) -> None:
     ),
     config={"ops": {"warm_eager_baseline_op": {"config": {"active_teams_pct": 100, "active_lookback_hours": 168}}}},
     tags={
-        "owner": JobOwners.TEAM_WEB_ANALYTICS.value,
+        "owner": JobOwners.TEAM_ANALYTICS.value,
         "dagster/max_runtime": str(24 * 60 * 60),
     },
 )
@@ -701,11 +701,12 @@ def web_analytics_eager_backfill_job():
     # code-deploy behavior change.
     # Hourly. The lazy cache's 4h today-TTL absorbs missed cycles, so
     # there's no need to align with shorter cadences. Minute 53 puts its start
-    # outside the cache warmer's ten-minute release window after minute 3.
+    # outside the cache warmer's release window, which opens at minute 3
+    # (see WARMING_RELEASE_WINDOW_SECONDS).
     cron_schedule="53 * * * *",
     job=web_analytics_eager_baseline_warming_job,
     execution_timezone="UTC",
-    tags={"owner": JobOwners.TEAM_WEB_ANALYTICS.value},
+    tags={"owner": JobOwners.TEAM_ANALYTICS.value},
 )
 def web_analytics_eager_baseline_warming_schedule(
     context: dagster.ScheduleEvaluationContext,

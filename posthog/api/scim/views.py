@@ -1,8 +1,11 @@
 import time
 import dataclasses
+from collections.abc import Callable
 from typing import cast
 
-from django.db.models import Q, QuerySet
+from django.db.models import Model, Q, QuerySet
+from django.http import HttpRequest
+from django.http.response import HttpResponseBase
 
 import structlog
 from django_scim import constants
@@ -20,6 +23,12 @@ from scim2_filter_parser.transpilers.django_q_object import get_query
 
 from posthog.api.scim.auth import SCIMBearerTokenAuthentication
 from posthog.api.scim.group import PostHogSCIMGroup
+from posthog.api.scim.metrics import (
+    SCIM_REQUEST_DURATION_SECONDS,
+    SCIM_REQUEST_LOG_DURATION_SECONDS,
+    observe_scim_timing,
+    time_scim_phase,
+)
 from posthog.api.scim.user import PostHogSCIMUser, SCIMUserConflict
 from posthog.api.scim.utils import (
     detect_identity_provider,
@@ -41,6 +50,7 @@ from products.access_control.backend.models.role import Role
 logger = structlog.get_logger(__name__)
 
 MAX_ITEMS_PER_PAGE = 200
+SCIM_TIMED_METHODS = frozenset({"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"})
 
 
 class SCIMPaginationError(Exception):
@@ -83,12 +93,11 @@ def _parse_scim_pagination(request: Request) -> ScimPagination:
     return ScimPagination(start_index=start_index, count=count)
 
 
-def _build_scim_list_response(
-    queryset: QuerySet,
+def _build_scim_list_response[Resource: Model](
+    queryset: QuerySet[Resource],
     *,
     pagination: ScimPagination,
-    adapter_cls: type[PostHogSCIMUser] | type[PostHogSCIMGroup],
-    config: IdentityProviderConfig,
+    serialize_page: Callable[[QuerySet[Resource]], list[dict]],
 ) -> dict:
     total_results = queryset.count()
 
@@ -96,8 +105,7 @@ def _build_scim_list_response(
         resources: list[dict] = []
     else:
         offset = pagination.start_index - 1
-        page = queryset[offset : offset + pagination.count]
-        resources = [adapter_cls(obj, config).to_dict() for obj in page]
+        resources = serialize_page(queryset[offset : offset + pagination.count])
 
     return {
         "schemas": [constants.SchemaURI.LIST_RESPONSE],
@@ -200,7 +208,7 @@ class SCIMBaseView(APIView):
     renderer_classes = [SCIMJSONRenderer, JSONRenderer]
     parser_classes = [SCIMJSONParser, JSONParser]
 
-    def dispatch(self, request, *args, **kwargs):
+    def dispatch(self, request: HttpRequest, *args: object, **kwargs: object) -> HttpResponseBase:
         start = time.monotonic()
         response = super().dispatch(request, *args, **kwargs)
         duration_ms = int((time.monotonic() - start) * 1000)
@@ -235,19 +243,34 @@ class SCIMBaseView(APIView):
 
         if config is not None:
             try:
-                SCIMRequestLog.objects.create(
-                    identity_provider_config=config,
-                    request_method=drf_request.method or "",
-                    request_path=drf_request.get_full_path(),
-                    request_headers=mask_headers(dict(drf_request.headers)),
-                    request_body=masked_body,
-                    response_status=response.status_code,
-                    response_body=response.data if hasattr(response, "data") else None,
-                    identity_provider=idp,
-                    duration_ms=duration_ms,
-                )
+                with time_scim_phase(SCIM_REQUEST_LOG_DURATION_SECONDS):
+                    SCIMRequestLog.objects.create(
+                        identity_provider_config=config,
+                        request_method=drf_request.method or "",
+                        request_path=drf_request.get_full_path(),
+                        request_headers=mask_headers(dict(drf_request.headers)),
+                        request_body=masked_body,
+                        response_status=response.status_code,
+                        response_body=response.data if hasattr(response, "data") else None,
+                        identity_provider=idp,
+                        duration_ms=duration_ms,
+                    )
             except Exception:
                 logger.exception("scim_request_log_save_failed")
+
+        def observe_request_duration(rendered: HttpResponseBase) -> None:
+            observe_scim_timing(
+                SCIM_REQUEST_DURATION_SECONDS,
+                start,
+                endpoint=type(self).__name__,
+                method=request.method if request.method in SCIM_TIMED_METHODS else "OTHER",
+                status=rendered.status_code,
+            )
+
+        if isinstance(response, Response):
+            response.add_post_render_callback(observe_request_duration)
+        else:
+            observe_request_duration(response)
 
         return response
 
@@ -288,14 +311,15 @@ class PostHogUserFilterQuery(UserFilterQuery):
             scim_user_ids = (
                 SCIMProvisionedUser.objects.for_config(config).filter(q_obj).values_list("user_id", flat=True)
             )
-            return User.objects.filter(id__in=scim_user_ids).order_by("id")
+            return User.objects.humans().filter(id__in=scim_user_ids).order_by("id")
 
         raw_queryset = super().search(filter_query, request)
         user_ids = [user.id for user in raw_queryset]
-        return User.objects.filter(
-            id__in=user_ids,
-            organization_membership__organization=config.organization,
-        ).order_by("id")
+        return (
+            User.objects.humans()
+            .filter(id__in=user_ids, organization_membership__organization=config.organization)
+            .order_by("id")
+        )
 
 
 class PostHogGroupFilterQuery(GroupFilterQuery):
@@ -314,7 +338,7 @@ class PostHogGroupFilterQuery(GroupFilterQuery):
 
 
 class SCIMUsersView(SCIMBaseView):
-    def get(self, request: Request, scim_slug: str) -> Response:
+    def get(self, request: Request, scim_slug: str | None = None) -> Response:
         config = cast(IdentityProviderConfig, request.auth)
         filter_param = request.query_params.get("filter")
 
@@ -335,7 +359,7 @@ class SCIMUsersView(SCIMBaseView):
                     additional_properties={
                         "scim_operation": "filter_users",
                         "filter": filter_param,
-                        "scim_slug": scim_slug,
+                        "scim_slug": scim_slug or config.scim_slug,
                         "organization_id": config.organization_id,
                     },
                 )
@@ -344,10 +368,14 @@ class SCIMUsersView(SCIMBaseView):
             queryset = PostHogSCIMUser.get_queryset_for_organization(config)
 
         return Response(
-            _build_scim_list_response(queryset, pagination=pagination, adapter_cls=PostHogSCIMUser, config=config)
+            _build_scim_list_response(
+                queryset,
+                pagination=pagination,
+                serialize_page=lambda page: [PostHogSCIMUser(user, config).to_dict() for user in page],
+            )
         )
 
-    def post(self, request: Request, scim_slug: str) -> Response:
+    def post(self, request: Request, scim_slug: str | None = None) -> Response:
         config = cast(IdentityProviderConfig, request.auth)
 
         try:
@@ -371,7 +399,7 @@ class SCIMUsersView(SCIMBaseView):
                 e,
                 additional_properties={
                     "scim_operation": "create_user",
-                    "scim_slug": scim_slug,
+                    "scim_slug": scim_slug or config.scim_slug,
                     "organization_id": config.organization_id,
                     "request_data": request.data,
                 },
@@ -385,12 +413,16 @@ class SCIMUsersView(SCIMBaseView):
 class SCIMUserDetailView(SCIMBaseView):
     def get_object(self, user_id: int) -> PostHogSCIMUser:
         config = cast(IdentityProviderConfig, self.request.auth)
-        user = User.objects.filter(
-            Q(organization_membership__organization=config.organization)
-            | Q(scim_provisions__identity_provider_config=config)
-            | Q(scim_provisions__organization_domain__in=config.organization_domains),
-            id=user_id,
-        ).first()
+        user = (
+            User.objects.humans()
+            .filter(
+                Q(organization_membership__organization=config.organization)
+                | Q(scim_provisions__identity_provider_config=config)
+                | Q(scim_provisions__organization_domain__in=config.organization_domains),
+                id=user_id,
+            )
+            .first()
+        )
         if not user:
             raise User.DoesNotExist()
         return PostHogSCIMUser(user, config)
@@ -403,11 +435,11 @@ class SCIMUserDetailView(SCIMBaseView):
             )
         return super().handle_exception(exc)
 
-    def get(self, request: Request, scim_slug: str, user_id: int) -> Response:
+    def get(self, request: Request, user_id: int, scim_slug: str | None = None) -> Response:
         scim_user = self.get_object(user_id)
         return Response(scim_user.to_dict())
 
-    def put(self, request: Request, scim_slug: str, user_id: int) -> Response:
+    def put(self, request: Request, user_id: int, scim_slug: str | None = None) -> Response:
         scim_user = self.get_object(user_id)
         config = cast(IdentityProviderConfig, request.auth)
         try:
@@ -426,7 +458,7 @@ class SCIMUserDetailView(SCIMBaseView):
                 additional_properties={
                     "scim_operation": "replace_user",
                     "user_id": user_id,
-                    "scim_slug": scim_slug,
+                    "scim_slug": scim_slug or config.scim_slug,
                     "organization_id": cast(IdentityProviderConfig, request.auth).organization_id,
                     "request_data": request.data,
                 },
@@ -436,7 +468,7 @@ class SCIMUserDetailView(SCIMBaseView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-    def patch(self, request: Request, scim_slug: str, user_id: int) -> Response:
+    def patch(self, request: Request, user_id: int, scim_slug: str | None = None) -> Response:
         scim_user = self.get_object(user_id)
         config = cast(IdentityProviderConfig, request.auth)
         try:
@@ -457,7 +489,7 @@ class SCIMUserDetailView(SCIMBaseView):
                 additional_properties={
                     "scim_operation": "update_user",
                     "user_id": user_id,
-                    "scim_slug": scim_slug,
+                    "scim_slug": scim_slug or config.scim_slug,
                     "organization_id": cast(IdentityProviderConfig, request.auth).organization_id,
                     "request_data": request.data,
                 },
@@ -467,7 +499,7 @@ class SCIMUserDetailView(SCIMBaseView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-    def delete(self, request: Request, scim_slug: str, user_id: int) -> Response:
+    def delete(self, request: Request, user_id: int, scim_slug: str | None = None) -> Response:
         scim_user = self.get_object(user_id)
         user_email = scim_user.obj.email
         scim_user.delete()
@@ -483,7 +515,7 @@ class SCIMUserDetailView(SCIMBaseView):
 
 
 class SCIMGroupsView(SCIMBaseView):
-    def get(self, request: Request, scim_slug: str) -> Response:
+    def get(self, request: Request, scim_slug: str | None = None) -> Response:
         config = cast(IdentityProviderConfig, request.auth)
         filter_param = request.query_params.get("filter")
 
@@ -504,7 +536,7 @@ class SCIMGroupsView(SCIMBaseView):
                     additional_properties={
                         "scim_operation": "filter_groups",
                         "filter": filter_param,
-                        "scim_slug": scim_slug,
+                        "scim_slug": scim_slug or config.scim_slug,
                         "organization_id": config.organization_id,
                     },
                 )
@@ -513,10 +545,14 @@ class SCIMGroupsView(SCIMBaseView):
             queryset = PostHogSCIMGroup.get_queryset_for_organization(config)
 
         return Response(
-            _build_scim_list_response(queryset, pagination=pagination, adapter_cls=PostHogSCIMGroup, config=config)
+            _build_scim_list_response(
+                queryset,
+                pagination=pagination,
+                serialize_page=lambda page: PostHogSCIMGroup.serialize_page(page, config),
+            )
         )
 
-    def post(self, request: Request, scim_slug: str) -> Response:
+    def post(self, request: Request, scim_slug: str | None = None) -> Response:
         config = cast(IdentityProviderConfig, request.auth)
         try:
             scim_group = PostHogSCIMGroup.from_dict(request.data, config)
@@ -532,7 +568,7 @@ class SCIMGroupsView(SCIMBaseView):
                 e,
                 additional_properties={
                     "scim_operation": "create_group",
-                    "scim_slug": scim_slug,
+                    "scim_slug": scim_slug or config.scim_slug,
                     "organization_id": config.organization_id,
                     "request_data": request.data,
                 },
@@ -559,11 +595,11 @@ class SCIMGroupDetailView(SCIMBaseView):
             )
         return super().handle_exception(exc)
 
-    def get(self, request: Request, scim_slug: str, group_id: str) -> Response:
+    def get(self, request: Request, group_id: str, scim_slug: str | None = None) -> Response:
         scim_group = self.get_object(group_id)
         return Response(scim_group.to_dict())
 
-    def put(self, request: Request, scim_slug: str, group_id: str) -> Response:
+    def put(self, request: Request, group_id: str, scim_slug: str | None = None) -> Response:
         scim_group = self.get_object(group_id)
         try:
             scim_group.put(request.data)
@@ -580,7 +616,7 @@ class SCIMGroupDetailView(SCIMBaseView):
                 additional_properties={
                     "scim_operation": "replace_group",
                     "group_id": group_id,
-                    "scim_slug": scim_slug,
+                    "scim_slug": scim_slug or cast(IdentityProviderConfig, request.auth).scim_slug,
                     "organization_id": cast(IdentityProviderConfig, request.auth).organization_id,
                     "request_data": request.data,
                 },
@@ -590,7 +626,7 @@ class SCIMGroupDetailView(SCIMBaseView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-    def patch(self, request: Request, scim_slug: str, group_id: str) -> Response:
+    def patch(self, request: Request, group_id: str, scim_slug: str | None = None) -> Response:
         scim_group = self.get_object(group_id)
         try:
             operations = request.data.get("Operations", [])
@@ -608,7 +644,7 @@ class SCIMGroupDetailView(SCIMBaseView):
                 additional_properties={
                     "scim_operation": "update_group",
                     "group_id": group_id,
-                    "scim_slug": scim_slug,
+                    "scim_slug": scim_slug or cast(IdentityProviderConfig, request.auth).scim_slug,
                     "organization_id": cast(IdentityProviderConfig, request.auth).organization_id,
                     "request_data": request.data,
                 },
@@ -618,7 +654,7 @@ class SCIMGroupDetailView(SCIMBaseView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-    def delete(self, request: Request, scim_slug: str, group_id: str) -> Response:
+    def delete(self, request: Request, group_id: str, scim_slug: str | None = None) -> Response:
         scim_group = self.get_object(group_id)
         config = cast(IdentityProviderConfig, request.auth)
         # Log before delete: Role.delete() runs inside a transaction, which causes
@@ -635,7 +671,7 @@ class SCIMGroupDetailView(SCIMBaseView):
 
 
 class SCIMServiceProviderConfigView(SCIMBaseView):
-    def get(self, request: Request, scim_slug: str) -> Response:
+    def get(self, request: Request, scim_slug: str | None = None) -> Response:
         return Response(
             {
                 "schemas": [constants.SchemaURI.SERVICE_PROVIDER_CONFIG],
@@ -660,7 +696,7 @@ class SCIMServiceProviderConfigView(SCIMBaseView):
 
 
 class SCIMResourceTypesView(SCIMBaseView):
-    def get(self, request: Request, scim_slug: str) -> Response:
+    def get(self, request: Request, scim_slug: str | None = None) -> Response:
         return Response(
             {
                 "schemas": [constants.SchemaURI.LIST_RESPONSE],
@@ -674,7 +710,7 @@ class SCIMResourceTypesView(SCIMBaseView):
 
 
 class SCIMSchemasView(SCIMBaseView):
-    def get(self, request: Request, scim_slug: str) -> Response:
+    def get(self, request: Request, scim_slug: str | None = None) -> Response:
         return Response(
             {
                 "schemas": [constants.SchemaURI.LIST_RESPONSE],

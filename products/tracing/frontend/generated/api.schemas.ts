@@ -232,6 +232,12 @@ export interface _TracingAggregationQueryBodyApi {
     compareFilter?: _CompareFilterApi
     /** Filter by service names. */
     serviceNames?: string[]
+    /**
+     * Only include spans whose session id equals this value, read from any of the project's session id attribute keys on span or resource attributes. An empty value matches no spans, and null means no session scope.
+     * @maxLength 200
+     * @nullable
+     */
+    sessionId?: string | null
     /** Property filters applied to spans in both windows. */
     filterGroup?: _SpanPropertyFilterApi[]
     /**
@@ -390,6 +396,12 @@ export interface _TracingAttributeBreakdownQueryBodyApi {
     compareFilter?: _CompareFilterApi
     /** Filter by service names. */
     serviceNames?: string[]
+    /**
+     * Only include spans whose session id equals this value, read from any of the project's session id attribute keys on span or resource attributes. An empty value matches no spans, and null means no session scope.
+     * @maxLength 200
+     * @nullable
+     */
+    sessionId?: string | null
     /** Property filters scoping the spans the breakdown runs over (e.g. only error spans). */
     filterGroup?: _SpanPropertyFilterApi[]
 }
@@ -479,6 +491,12 @@ export interface _TracingCountBodyApi {
     dateRange?: _TracingDateRangeApi
     /** Filter by service names. */
     serviceNames?: string[]
+    /**
+     * Only include spans whose session id equals this value, read from any of the project's session id attribute keys on span or resource attributes. An empty value matches no spans, and null means no session scope.
+     * @maxLength 200
+     * @nullable
+     */
+    sessionId?: string | null
     /** Filter by OTel span status codes (0 Unset, 1 OK, 2 Error) — not HTTP status codes. Use [2] to select error spans. */
     statusCodes?: number[]
     /** Property filters for the count. Either a flat list of filters or a nested filter group. */
@@ -502,6 +520,12 @@ export interface _TracingDurationHistogramQueryBodyApi {
     dateRange?: _TracingDateRangeApi
     /** Filter by service names. */
     serviceNames?: string[]
+    /**
+     * Only include spans whose session id equals this value, read from any of the project's session id attribute keys on span or resource attributes. An empty value matches no spans, and null means no session scope.
+     * @maxLength 200
+     * @nullable
+     */
+    sessionId?: string | null
     /** Filter by OTel span status codes (0 Unset, 1 OK, 2 Error) — not HTTP status codes. Use [2] to select error spans. */
     statusCodes?: number[]
     /** Property filters for the query. */
@@ -634,6 +658,55 @@ export interface _TracingLatencyHeatmapResponseApi {
     results: _TracingLatencyHeatmapCellApi[]
 }
 
+export interface _TracingTimeseriesQueryBodyApi {
+    /** Date range for the query. Defaults to last hour. */
+    dateRange?: _TracingDateRangeApi
+    /** Filter by service names. */
+    serviceNames?: string[]
+    /**
+     * Only include spans whose session id equals this value, read from any of the project's session id attribute keys on span or resource attributes. An empty value matches no spans, and null means no session scope.
+     * @maxLength 200
+     * @nullable
+     */
+    sessionId?: string | null
+    /** Filter by OTel span status codes (0 Unset, 1 OK, 2 Error) — not HTTP status codes. Use [2] to select error spans. */
+    statusCodes?: number[]
+    /** Property filters for the query. */
+    filterGroup?: _SpanPropertyFilterApi[]
+}
+
+export interface _TracingLatencyPercentilesRequestApi {
+    /** The latency percentiles query to execute. */
+    query: _TracingTimeseriesQueryBodyApi
+}
+
+export interface _TracingLatencyPercentilesRowApi {
+    /** ISO 8601 UTC start of the time bucket. */
+    time: string
+    /** Spans the percentiles cover in this bucket: server and consumer spans, or root spans when the matching spans in the window hold neither. 0 for a bucket with no such spans. */
+    count: number
+    /**
+     * Median duration in nanoseconds. Null when count is 0.
+     * @nullable
+     */
+    p50_ns: number | null
+    /**
+     * 95th percentile duration in nanoseconds. Null when count is 0.
+     * @nullable
+     */
+    p95_ns: number | null
+    /**
+     * 99th percentile duration in nanoseconds. Null when count is 0.
+     * @nullable
+     */
+    p99_ns: number | null
+}
+
+export interface _TracingLatencyPercentilesResponseApi {
+    /** One row per time bucket in the window, ordered by time, on the sparkline's time axis. */
+    results: _TracingLatencyPercentilesRowApi[]
+}
+
 /**
  * * `timestamp` - timestamp
  * * `duration` - duration
@@ -662,6 +735,12 @@ export interface _TracingQueryBodyApi {
     dateRange?: _TracingDateRangeApi
     /** Filter by service names. */
     serviceNames?: string[]
+    /**
+     * Only include spans whose session id equals this value, read from any of the project's session id attribute keys on span or resource attributes. An empty value matches no spans, and null means no session scope.
+     * @maxLength 200
+     * @nullable
+     */
+    sessionId?: string | null
     /** Filter by OTel span status codes (0 Unset, 1 OK, 2 Error) — not HTTP status codes. Use [2] to select error spans. */
     statusCodes?: number[]
     /** Column to order by. Defaults to timestamp. Ordering by timestamp paginates via the keyset cursor ('after'); ordering by duration paginates via 'offset'.
@@ -695,11 +774,30 @@ export interface _TracingQueryBodyApi {
     prefetchSpans?: number
     /** Omit the per-span attributes and resource attributes maps from results to keep payloads compact. Defaults to false. */
     excludeAttributes?: boolean
+    /** Include each span's OpenTelemetry events, such as recorded exceptions. The events are large, so keep `limit` small. Ignored when `excludeAttributes` is true. Defaults to false. */
+    includeEvents?: boolean
 }
 
 export interface _TracingQueryRequestApi {
     /** The tracing spans query to execute. */
     query: _TracingQueryBodyApi
+}
+
+/**
+ * Event attributes. Keys are whatever the instrumentation set.
+ */
+export type _SpanEventApiAttributes = { [key: string]: string }
+
+export interface _SpanEventApi {
+    /** Event name, for example `exception`. */
+    name: string
+    /**
+     * When the event occurred. Null when the SDK did not set a time.
+     * @nullable
+     */
+    timestamp: string | null
+    /** Event attributes. Keys are whatever the instrumentation set. */
+    attributes: _SpanEventApiAttributes
 }
 
 /**
@@ -754,6 +852,8 @@ export interface _SpanApi {
     attributes: _SpanApiAttributes
     /** Resource attributes of the emitting service. Keys are whatever the instrumentation set. */
     resource_attributes: _SpanApiResourceAttributes
+    /** OpenTelemetry span events, earliest first. The trace action returns them, and list queries only with `includeEvents`. Omitted when `excludeAttributes` is true. */
+    events?: _SpanEventApi[]
 }
 
 export interface _TracingQueryResponseApi {
@@ -1018,6 +1118,12 @@ export interface _TracingSparklineQueryBodyApi {
     dateRange?: _TracingDateRangeApi
     /** Filter by service names. */
     serviceNames?: string[]
+    /**
+     * Only include spans whose session id equals this value, read from any of the project's session id attribute keys on span or resource attributes. An empty value matches no spans, and null means no session scope.
+     * @maxLength 200
+     * @nullable
+     */
+    sessionId?: string | null
     /** Filter by OTel span status codes (0 Unset, 1 OK, 2 Error) — not HTTP status codes. Use [2] to select error spans. */
     statusCodes?: number[]
     /** Property filters for the query. */
@@ -1043,6 +1149,14 @@ export interface _TracingSparklineRowApi {
 export interface _TracingSparklineResponseApi {
     /** One row per time bucket and service, ordered by time. */
     results: _TracingSparklineRowApi[]
+}
+
+export interface _StoredTraceResponseApi {
+    /**
+     * The id as lowercase hex when the team stores a span of this trace, in any time range. Null when the id is not an OpenTelemetry trace id, as 32 hex characters or a hyphenated UUID, or no span is stored.
+     * @nullable
+     */
+    traceId: string | null
 }
 
 export interface _SymbolStatsSymbolApi {
@@ -1178,23 +1292,14 @@ export interface _TracingTraceRequestApi {
      * @minimum 0
      */
     offset?: number
-}
-
-/**
- * Event attributes. Keys are whatever the instrumentation set.
- */
-export type _SpanEventApiAttributes = { [key: string]: string }
-
-export interface _SpanEventApi {
-    /** Event name, for example `exception`. */
-    name: string
+    /** Return a compact digest of the trace in `summary` instead of every span (`results` comes back empty): duration, root span, span/service/error counts, the top spans by self time, the critical path from the root, span names that repeat (N+1 queries), and error spans with their message. Covers the first 2000 spans; `summary.truncated` is true when the trace has more. Ignores `offset` and `excludeAttributes`. */
+    summary?: boolean
     /**
-     * When the event occurred. Null when the SDK did not set a time.
-     * @nullable
+     * With `summary`, how many entries each summary list keeps (1-50). Defaults to 10.
+     * @minimum 1
+     * @maximum 50
      */
-    timestamp: string | null
-    /** Event attributes. Keys are whatever the instrumentation set. */
-    attributes: _SpanEventApiAttributes
+    summaryLimit?: number
 }
 
 /**
@@ -1208,7 +1313,7 @@ export type _TraceSpanApiAttributes = { [key: string]: string }
 export type _TraceSpanApiResourceAttributes = { [key: string]: string }
 
 /**
- * A span in a single trace. The trace action adds self time and span events, which the list does not return.
+ * A span in a single trace. The trace action adds self time, which the list does not return.
  */
 export interface _TraceSpanApi {
     /** Span's own UUID. */
@@ -1245,15 +1350,122 @@ export interface _TraceSpanApi {
     attributes: _TraceSpanApiAttributes
     /** Resource attributes of the emitting service. Keys are whatever the instrumentation set. */
     resource_attributes: _TraceSpanApiResourceAttributes
+    /** OpenTelemetry span events, earliest first. The trace action returns them, and list queries only with `includeEvents`. Omitted when `excludeAttributes` is true. */
+    events?: _SpanEventApi[]
     /** Span duration minus the time spent in its children, in nanoseconds. */
     self_time_nano: number
-    /** OpenTelemetry span events, earliest first. Omitted when `excludeAttributes` is true. */
-    events?: _SpanEventApi[]
+}
+
+export interface _TraceSummarySpanApi {
+    /** Span's ID within the trace. */
+    span_id?: string
+    /** Span name, truncated to 120 characters. */
+    name: string
+    /** Service that emitted the span. Omitted when it is the root span's service. */
+    service?: string
+    /** Span duration in milliseconds. */
+    duration_ms: number
+    /** Duration not covered by child spans, in milliseconds. */
+    self_ms: number
+    /** Present and true when the span has error status. */
+    error?: boolean
+}
+
+export interface _TraceSummaryPathEntryApi {
+    /** Span's ID within the trace. */
+    span_id?: string
+    /** Span name, truncated to 120 characters. */
+    name: string
+    /** Service that emitted the span. Omitted when it is the root span's service. */
+    service?: string
+    /** Span duration in milliseconds. */
+    duration_ms: number
+    /** Duration not covered by child spans, in milliseconds. */
+    self_ms: number
+    /** Present and true when the span has error status. */
+    error?: boolean
+    /** Nesting depth below the root, which is 0. */
+    depth: number
+    /** Present when consecutive same-named siblings were collapsed into this entry; durations are summed. */
+    count?: number
+}
+
+export interface _TraceSummaryRepeatedApi {
+    /** Span name, truncated to 120 characters. */
+    name: string
+    /** Service that emitted the spans. Omitted when it is the root span's service. */
+    service?: string
+    /** How many spans in the trace have this service and name. */
+    count: number
+    /** Summed duration of those spans, in milliseconds. */
+    total_ms: number
+    /** Longest of those spans, in milliseconds. */
+    max_ms: number
+}
+
+export interface _TraceSummaryErrorApi {
+    /** Span's ID within the trace. */
+    span_id?: string
+    /** Span name, truncated to 120 characters. */
+    name: string
+    /** Service that emitted the span. Omitted when it is the root span's service. */
+    service?: string
+    /** Span duration in milliseconds. */
+    duration_ms: number
+    /** Duration not covered by child spans, in milliseconds. */
+    self_ms: number
+    /** Present and true when the span has error status. */
+    error?: boolean
+    /**
+     * The exception message, or the error attribute the span carries. Null when the span records none.
+     * @nullable
+     */
+    message: string | null
+}
+
+/**
+ * Span count per service, largest first (top 10).
+ */
+export type _TraceSummaryApiServices = { [key: string]: number }
+
+export interface _TraceSummaryApi {
+    /** The trace ID. */
+    trace_id?: string
+    /** When the earliest span started (ISO 8601). */
+    start?: string
+    /** First span start to last span end, in milliseconds. */
+    duration_ms?: number
+    /** Spans summarized. */
+    span_count: number
+    /** Distinct services in the trace. */
+    service_count?: number
+    /** Spans with error status. */
+    error_count?: number
+    /** True when the trace has more spans than were summarized, so counts are lower bounds. */
+    truncated: boolean
+    /** The trace's root span. */
+    root?: _TraceSummarySpanApi
+    /** Span count per service, largest first (top 10). */
+    services?: _TraceSummaryApiServices
+    /** Spans with the most self time, largest first. Self time on a parent is uninstrumented work. */
+    top_self_time?: _TraceSummarySpanApi[]
+    /** The spans the trace's end time waits on, in start order, walking back from the root's end. Spans that ran in parallel and finished earlier are left out. */
+    critical_path?: _TraceSummaryPathEntryApi[]
+    /** Spans on the critical path left out because each took under 1% of the root's duration. */
+    critical_path_omitted?: number
+    /** True when the critical path was cut at summaryLimit entries (at most 20). */
+    critical_path_truncated?: boolean
+    /** Service and name pairs that occur more than once, by total duration. Many fast repeats point at an N+1 pattern. */
+    repeated_spans?: _TraceSummaryRepeatedApi[]
+    /** Error spans, earliest first. */
+    errors?: _TraceSummaryErrorApi[]
 }
 
 export interface _TracingTraceResponseApi {
-    /** Spans in the trace, earliest first. */
+    /** Spans in the trace, earliest first. Empty when `summary` is requested. */
     results: _TraceSpanApi[]
+    /** The trace digest, present when `summary` is true. */
+    summary?: _TraceSummaryApi
     /** Whether a further page of spans exists. */
     hasMore: boolean
     /**
@@ -1341,6 +1553,12 @@ export interface _TracingTreeQueryBodyApi {
     compareFilter?: _CompareFilterApi
     /** Filter by service names. */
     serviceNames?: string[]
+    /**
+     * Only include spans whose session id equals this value, read from any of the project's session id attribute keys on span or resource attributes. An empty value matches no spans, and null means no session scope.
+     * @maxLength 200
+     * @nullable
+     */
+    sessionId?: string | null
     /** Additional property filters applied to spans in both windows. */
     filterGroup?: _SpanPropertyFilterApi[]
 }
@@ -1398,6 +1616,17 @@ export interface _TracingTreeResponseApi {
 }
 
 /**
+ * * `human` - Human
+ * * `service_account` - Service account
+ */
+export type UserTypeEnumApi = (typeof UserTypeEnumApi)[keyof typeof UserTypeEnumApi]
+
+export const UserTypeEnumApi = {
+    Human: 'human',
+    ServiceAccount: 'service_account',
+} as const
+
+/**
  * * `engineering` - Engineering
  * * `data` - Data
  * * `product` - Product Management
@@ -1441,6 +1670,11 @@ export interface UserBasicApi {
      * @nullable
      */
     distinct_id?: string | null
+    /** Whether this user is a human or a service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    readonly type: UserTypeEnumApi
     /** @maxLength 150 */
     first_name?: string
     /** @maxLength 150 */
@@ -1607,6 +1841,15 @@ export type TracingSpansServiceNamesRetrieveParams = {
      * @minLength 1
      */
     search?: string
+}
+
+export type TracingSpansStoredTraceRetrieveParams = {
+    /**
+     * A trace id from another product, such as an `$ai_trace_id`. Any string is accepted.
+     * @minLength 1
+     * @maxLength 255
+     */
+    trace_id: string
 }
 
 export type TracingSpansValuesRetrieveParams = {

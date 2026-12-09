@@ -8,14 +8,11 @@ import { Scene } from 'scenes/sceneTypes'
 
 import { iconForType } from '~/layout/panel-layout/ProjectTree/defaultTree'
 import { SceneTitleSection } from '~/layout/scenes/components/SceneTitleSection'
+import { TodayFileScenePinButton } from '~/layout/today/TodayFileScenePinButton'
 import { dashboardsModel } from '~/models/dashboardsModel'
 import { DashboardMode } from '~/types'
 
-import {
-    EditModeActions,
-    FullscreenModeActions,
-    ViewModeActions,
-} from 'products/dashboards/frontend/DashboardHeaderActions'
+import { DashboardActions, FullscreenModeActions } from 'products/dashboards/frontend/DashboardHeaderActions'
 import { DashboardModals } from 'products/dashboards/frontend/DashboardModals'
 import { DashboardSceneMenuBar } from 'products/dashboards/frontend/DashboardSceneMenuBar'
 import { DashboardScenePanel } from 'products/dashboards/frontend/DashboardScenePanel'
@@ -66,13 +63,12 @@ export function DashboardHeader({
 
     let actions: JSX.Element | undefined
     if (dashboard) {
-        if (dashboardEditing) {
-            actions = <EditModeActions />
-        } else if (dashboardMode === DashboardMode.Fullscreen) {
-            actions = <FullscreenModeActions />
-        } else {
-            actions = <ViewModeActions />
-        }
+        actions =
+            dashboardMode === DashboardMode.Fullscreen && !dashboardEditing ? (
+                <FullscreenModeActions />
+            ) : (
+                <DashboardActions />
+            )
     }
 
     return (
@@ -88,6 +84,7 @@ export function DashboardHeader({
 
             <SceneTitleSection
                 name={dashboard?.name}
+                nameAction={<TodayFileScenePinButton pane="analytics" dataAttrKey="dashboard" />}
                 description={dashboard?.description}
                 resourceType={{
                     type: sceneConfigurations[Scene.Dashboard].iconType || 'default_icon_type',

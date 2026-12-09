@@ -24,9 +24,13 @@ from posthog.hogql.query import execute_hogql_query
 
 from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.client.connection import ClickHouseUser
+from posthog.errors import ClickHouseAtCapacity
 from posthog.models import Integration, Team
+from posthog.models.scoping import team_scope
 
+from products.error_tracking.backend.facade.testing import create_issue
 from products.signals.backend.enums import SignalSourceProduct, SignalSourceType
+from products.signals.backend.error_tracking_reports import reports_referencing_error_tracking_issue
 from products.signals.backend.facade.api import (
     SignalSourceSlicePullRequest,
     get_outcomes_for_signal_source_slice,
@@ -66,6 +70,7 @@ from products.signals.backend.temporal.signal_queries import (
     retract_source_signals,
 )
 from products.signals.backend.temporal.types import SignalData
+from products.signals.backend.test.test_scout_harness_api import _make_run
 
 _MODEL_TABLE = f"sharded_posthog_document_embeddings_{EMBEDDING_MODEL.value.replace('-', '_')}"
 
@@ -141,6 +146,116 @@ class _SignalEmbeddingsTestBase(ClickhouseTestMixin, APIBaseTest):
         sync_execute(f"TRUNCATE TABLE {_MODEL_TABLE}", flush=False, team_id=self.team.pk)
 
 
+class TestReportsReferencingErrorTrackingIssue(_SignalEmbeddingsTestBase):
+    def test_matches_current_exact_references_and_follows_signal_moves(self) -> None:
+        issue_id = create_issue(team_id=self.team.id, name="Example error")
+        reports = {
+            name: SignalReport.objects.create(team=self.team, status=SignalReport.Status.READY, title=name)
+            for name in (
+                "direct",
+                "scout",
+                "citation",
+                "github_citation",
+                "evidence",
+                "evidence_other_product",
+                "evidence_removed",
+                "summary",
+                "removed",
+                "deleted",
+                "moved",
+                "survivor",
+                "other",
+            )
+        }
+        issue_url = f"/project/{self.team.id}/error-tracking/{issue_id}"
+        reports["summary"].summary = f"See [error]({issue_url.replace('error-tracking', 'error_tracking')})."
+        reports["summary"].save(update_fields=["summary"])
+
+        for name, source_product in (("direct", "error_tracking"), ("scout", "signals_scout"), ("other", "github")):
+            self._emit_version(
+                document_id=name,
+                report_id=str(reports[name].id),
+                source_product=source_product,
+                source_id=str(issue_id),
+                inserted_at=self.base,
+            )
+        for name in ("citation", "github_citation", "removed", "deleted", "moved"):
+            self._emit_version(
+                document_id=name,
+                report_id=str(reports[name].id),
+                source_product="github" if name == "github_citation" else "signals_scout",
+                content=f"Evidence [error]({issue_url})",
+                inserted_at=self.base,
+            )
+        for name, cited_product in (
+            ("evidence", "error_tracking"),
+            ("evidence_other_product", "session_replay"),
+            ("evidence_removed", "error_tracking"),
+        ):
+            self._emit_version(
+                document_id=name,
+                report_id=str(reports[name].id),
+                source_product="signals_scout",
+                source_id=f"run:{uuid.uuid4()}:finding:{name}",
+                content="A finding with no issue link",
+                extra={"evidence": [{"source_product": cited_product, "entity_id": str(issue_id), "summary": "Cited"}]},
+                inserted_at=self.base,
+            )
+        self._emit_version(
+            document_id="evidence_removed",
+            report_id=str(reports["evidence_removed"].id),
+            source_product="signals_scout",
+            content="A finding with no issue link",
+            extra={"evidence": []},
+            inserted_at=self.base + timedelta(minutes=1),
+        )
+        for name, new_report, content, deleted in (
+            ("removed", "removed", "Revised evidence without a citation", False),
+            ("deleted", "deleted", f"Evidence [error]({issue_url})", True),
+            ("moved", "survivor", f"Evidence [error]({issue_url})", False),
+        ):
+            self._emit_version(
+                document_id=name,
+                report_id=str(reports[new_report].id),
+                source_product="signals_scout",
+                content=content,
+                deleted=deleted,
+                inserted_at=self.base + timedelta(minutes=1),
+            )
+
+        assert reports_referencing_error_tracking_issue(team=self.team, issue_id=issue_id) == {
+            str(reports[name].id)
+            for name in ("direct", "scout", "citation", "github_citation", "evidence", "summary", "survivor")
+        }
+
+    def test_limits_candidate_documents_before_latest_version_checks(self) -> None:
+        issue_id = create_issue(team_id=self.team.id, name="Example error")
+        reports = {
+            name: SignalReport.objects.create(team=self.team, status=SignalReport.Status.READY, title=name)
+            for name in ("older", "newer", "removed")
+        }
+        for offset, name in enumerate(reports):
+            self._emit_version(
+                document_id=name,
+                report_id=str(reports[name].id),
+                source_product="signals_scout",
+                content=f"Evidence `/project/{self.team.id}/error-tracking/{issue_id}`",
+                inserted_at=self.base + timedelta(minutes=offset),
+            )
+        self._emit_version(
+            document_id="removed",
+            report_id=str(reports["removed"].id),
+            source_product="signals_scout",
+            content="Revised evidence without a citation",
+            inserted_at=self.base + timedelta(minutes=3),
+        )
+
+        with patch("products.signals.backend.error_tracking_reports._REFERENCE_CANDIDATE_LIMIT", 2):
+            report_ids = reports_referencing_error_tracking_issue(team=self.team, issue_id=issue_id)
+
+        assert report_ids == {str(reports["newer"].id)}
+
+
 class TestFetchSourceProductsForReports(_SignalEmbeddingsTestBase):
     def test_empty_report_ids_returns_empty_without_querying(self) -> None:
         # Guards the early return: an empty list would otherwise compile to `report_id IN ()` and raise.
@@ -162,8 +277,10 @@ class TestFetchSourceProductsForReports(_SignalEmbeddingsTestBase):
             self.assertNumQueries(FuzzyInt(1, 3)),
             patch("products.signals.backend.signal_metadata.execute_hogql_query", wraps=execute_hogql_query) as query,
         ):
-            result = fetch_source_products_for_reports(
-                self.team, ["rA", "rB"], **({"ch_user": ch_user} if ch_user else {})
+            result = (
+                fetch_source_products_for_reports(self.team, ["rA", "rB"], ch_user=ch_user)
+                if ch_user
+                else fetch_source_products_for_reports(self.team, ["rA", "rB"])
             )
 
         assert query.call_args.kwargs["ch_user"] == (ch_user or ClickHouseUser.DEFAULT)
@@ -474,6 +591,51 @@ class TestMonitoringRepositorySources(_SignalEmbeddingsTestBase):
         )
         assert monitoring_repository_allowed(self.team.id, str(receiving.id), "example/private")
 
+    def test_retries_provenance_read_when_clickhouse_is_at_capacity(self) -> None:
+        origin = SignalReport.objects.create(team=self.team, status="closed")
+        self._emit_version(
+            document_id="original-private-issue",
+            report_id=str(origin.id),
+            source_product="github",
+            source_type="issue",
+            inserted_at=self.base,
+            extra={"html_url": "https://github.com/example/private/issues/1"},
+        )
+        receiving = SignalReport.objects.create(team=self.team, status="ready")
+        self._emit_version(
+            document_id="receiving-monitoring",
+            report_id=str(receiving.id),
+            source_product="signals_check",
+            source_type="monitoring_unresolved",
+            inserted_at=self.base,
+            extra={"report_id": str(origin.id), "attempt_id": str(uuid.uuid4())},
+        )
+        Integration.objects.create(
+            team=self.team,
+            kind="github",
+            integration_id="privacy-test",
+            config={"installation_id": "privacy-test"},
+            repository_cache=[
+                {"id": 1, "name": "public", "full_name": "example/public", "private": False},
+                {"id": 2, "name": "private", "full_name": "example/private", "private": True},
+            ],
+            repository_cache_updated_at=timezone.now(),
+        )
+        capacity_errors = [ClickHouseAtCapacity()]
+
+        def busy_once(*args, **kwargs):
+            if capacity_errors:
+                raise capacity_errors.pop()
+            return execute_hogql_query(*args, **kwargs)
+
+        with (
+            patch("products.signals.backend.report_monitoring_provenance.execute_hogql_query", side_effect=busy_once),
+            patch(
+                "products.signals.backend.report_monitoring_provenance._read_monitoring_source_references.retry.sleep"
+            ),
+        ):
+            assert not monitoring_repository_allowed(self.team.id, str(receiving.id), "example/public")
+
 
 class TestFetchReportIdsForScoutNames(_SignalEmbeddingsTestBase):
     def test_returns_only_reports_authored_by_the_named_scouts(self) -> None:
@@ -645,6 +807,23 @@ class TestFetchSignalsForReportSync(_SignalEmbeddingsTestBase):
             assert required_id in {signal.signal_id for signal in retry.signals}
         else:
             assert str(report.pending_triggering_signal_id) == pending_id
+
+    @parameterized.expand([(True, 0), (False, 1)])
+    def test_only_research_drops_disabled_sources_from_a_blocked_report(
+        self, for_research: bool, expected_signals: int
+    ) -> None:
+        report = SignalReport.objects.create(
+            team=self.team, status=SignalReport.Status.CANDIDATE, research_blocked_reason="not_connected"
+        )
+        self._emit_version(
+            document_id=str(uuid.uuid4()), report_id=str(report.id), source_product="errors", inserted_at=self.base
+        )
+        with patch("products.signals.backend.temporal.signal_queries.enabled_recovery_signals", return_value=[]):
+            result = async_to_sync(fetch_signals_for_report_activity)(
+                FetchSignalsForReportInput(team_id=self.team.id, report_id=str(report.id), for_research=for_research)
+            )
+        assert len(result.signals) == expected_signals
+        assert result.fetched_signal_count == 1
 
     def test_returns_latest_content_for_a_revised_signal(self) -> None:
         # The dedup must surface the newest version's content, not an arbitrary one.
@@ -1099,4 +1278,26 @@ class TestSpendReportingQueries(_SignalEmbeddingsTestBase):
             "generation": {"total_spend": 132.125, "incomplete": True},
             "implementation": {"total_spend": 50, "incomplete": False},
             "shared_scout_runs": {"total_spend": None, "incomplete": False},
+            "scout_authored": False,
+        }
+
+    def test_scout_authored_report_has_only_shared_scout_run_spend(self) -> None:
+        report = SignalReport.objects.create(team=self.team, triggering_signal_id=uuid.uuid4())
+        with team_scope(self.team.id):
+            run = _make_run(self.team, emitted_report_ids=[str(report.id)])
+        SignalSpend.objects.for_team(self.team.id).create(
+            team=self.team,
+            kind=SignalSpend.Kind.SCOUT_RUN,
+            scout_run=run,
+            task_run_id=run.task_run_id,
+            spend=14,
+            finalized_at=timezone.now(),
+        )
+        response = self.client.get(f"/api/projects/{self.team.id}/signals/reports/{report.id}/spend/")
+        assert response.status_code == 200, response.content
+        assert response.json() == {
+            "generation": {"total_spend": None, "incomplete": False},
+            "implementation": {"total_spend": None, "incomplete": False},
+            "shared_scout_runs": {"total_spend": 14, "incomplete": False},
+            "scout_authored": True,
         }

@@ -1,5 +1,6 @@
 import re
 from typing import Any
+from urllib.parse import unquote
 
 import pytest
 from unittest.mock import MagicMock, patch
@@ -15,6 +16,7 @@ from parameterized import parameterized
 from posthog.models.github_integration_base import GitHubIntegrationError
 
 from products.skills.backend.api.community_publish_services import (
+    MAX_COMMUNITY_SKILL_FILE_COUNT,
     MAX_TAG_LENGTH,
     CommunitySkillPublishError,
     CommunitySkillPublishValidationError,
@@ -24,7 +26,7 @@ from products.skills.backend.api.community_publish_services import (
     render_community_skill_files,
     render_skill_md,
 )
-from products.skills.backend.api.skill_services import MAX_SKILL_BODY_BYTES, MAX_SKILL_FILE_BYTES, MAX_SKILL_FILE_COUNT
+from products.skills.backend.api.skill_services import MAX_SKILL_BODY_BYTES, MAX_SKILL_FILE_BYTES
 from products.skills.backend.api.skill_template_services import MAX_TEMPLATE_VARIABLE_BYTES, parse_template_variables
 from products.skills.backend.marketplace.packaging import SPEC_DESCRIPTION_MAX_LENGTH
 
@@ -339,15 +341,68 @@ class TestRenderCommunitySkillFiles:
 
 
 class TestPublishableSize:
+    @pytest.mark.parametrize("content", ["x" * (256 * 1024 + 1), "é" * (128 * 1024) + "x", "\r\n" * (128 * 1024 + 1)])
+    def test_rejects_bundled_files_over_the_community_catalog_limit(self, content: str) -> None:
+        with pytest.raises(CommunitySkillPublishValidationError, match="256 KiB"):
+            render_community_skill_files(
+                slug="make-pr",
+                name="n",
+                description="d",
+                body="b",
+                files=[{"path": "references/guide.md", "content": content}],
+            )
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "x" * (256 * 1024 + 1),
+            "é" * (128 * 1024) + "x",
+            "x\r\n" * (128 * 1024 - 1) + "xxx",
+            "x\r" * (128 * 1024 - 1) + "xxx",
+        ],
+        ids=["ascii", "utf8", "crlf", "cr"],
+    )
+    def test_rejects_body_and_files_over_the_community_catalog_total(self, body: str) -> None:
+        with pytest.raises(CommunitySkillPublishValidationError, match="1 MiB"):
+            render_community_skill_files(
+                slug="make-pr",
+                name="n",
+                description="d",
+                body=body,
+                files=[{"path": f"references/{index}.md", "content": "x" * (256 * 1024)} for index in range(3)],
+            )
+
+    @pytest.mark.parametrize(
+        "body,content,file_count",
+        [
+            ("b", "x" * (256 * 1024), 1),
+            ("b", "é" * (128 * 1024), 1),
+            ("x" * (300 * 1024), "", 0),
+            ("x" * (256 * 1024), "x" * (256 * 1024), 3),
+            (" \n" + "x" * (256 * 1024) + "\n ", "x" * (256 * 1024), 3),
+            ("x\r\n" * (128 * 1024 - 1) + "xx", "x" * (256 * 1024), 3),
+        ],
+        ids=["file-boundary", "utf8-file-boundary", "large-body", "total-boundary", "body-whitespace", "body-crlf"],
+    )
+    def test_renders_skills_within_community_catalog_limits(self, body: str, content: str, file_count: int) -> None:
+        rendered = render_community_skill_files(
+            slug="make-pr",
+            name="n",
+            description="d",
+            body=body,
+            files=[{"path": f"references/{index}.md", "content": content} for index in range(file_count)],
+        )
+
+        assert _parse(rendered[0].content)[1] == body.strip()
+        assert [file.content for file in rendered[1:]] == [content] * file_count
+
     @parameterized.expand(
         [
             # Ingest's own per-entry caps: breaching one drops the whole entry, so the pull request
             # merges and the skill never appears in the catalog.
             ("body over the catalog cap", "x" * (MAX_SKILL_BODY_BYTES + 1), 1, 10),
-            ("more files than the catalog takes", "b", MAX_SKILL_FILE_COUNT + 1, 10),
+            ("more files than the catalog takes", "b", MAX_COMMUNITY_SKILL_FILE_COUNT + 1, 10),
             ("one file over the catalog cap", "b", 1, MAX_SKILL_FILE_BYTES + 1),
-            # GitHub's cap on a single create-tree request, which inlines every file's content.
-            ("files summing over the tree cap", "b", 6, MAX_SKILL_FILE_BYTES),
         ]
     )
     def test_rejects_a_skill_no_publish_could_survive(
@@ -370,33 +425,26 @@ class TestPublishableSize:
         # measuring the fields the files came from instead of the files themselves leaves the
         # difference between them unbounded.
         files = [
-            {"path": f"references/{index}.md", "content": "x" * MAX_SKILL_FILE_BYTES, "content_type": "text/markdown"}
+            {"path": f"references/{index}.md", "content": "\x01" * 200_000, "content_type": "text/markdown"}
             for index in range(4)
         ]
-        fields: dict[str, Any] = {"slug": "make-pr", "name": "n", "description": "d", "body": "x" * 990_000}
+        fields: dict[str, Any] = {"slug": "make-pr", "name": "n", "description": "d", "body": "b"}
 
         render_community_skill_files(**fields, files=files)
 
-        with pytest.raises(CommunitySkillPublishError):
+        with pytest.raises(CommunitySkillPublishValidationError, match="5 MB"):
             render_community_skill_files(**fields, files=files, tags=["t" * MAX_TAG_LENGTH] * 4000)
 
     def test_rejects_a_skill_whose_encoded_payload_blows_the_tree_cap(self) -> None:
-        # 3 MB of newlines clears every raw-byte check, and doubles once escaped into the single JSON
-        # body the tree write inlines it in. Counted raw, this publishes and then fails against
-        # GitHub with a 502 the publisher can do nothing with.
-        with pytest.raises(CommunitySkillPublishError):
+        with pytest.raises(CommunitySkillPublishValidationError, match="5 MB"):
             render_community_skill_files(
                 slug="make-pr",
                 name="n",
                 description="d",
                 body="b",
                 files=[
-                    {
-                        "path": f"references/{index}.md",
-                        "content": "\n" * MAX_SKILL_FILE_BYTES,
-                        "content_type": "text/markdown",
-                    }
-                    for index in range(3)
+                    {"path": f"references/{index}.md", "content": "\x01" * 250_000, "content_type": "text/markdown"}
+                    for index in range(4)
                 ],
             )
 
@@ -522,6 +570,7 @@ class TestPublishSkillToCommunity:
     def _publisher(self, *, open_pr: dict | None = None) -> MagicMock:
         publisher = MagicMock()
         publisher.get_open_pull_request_for_head.return_value = open_pr
+        publisher.get_file_entry.return_value = None
         publisher.commit_files_to_branch.return_value = {"success": True, "commit_sha": "abc123"}
         publisher.create_pull_request.return_value = {
             "success": True,
@@ -531,7 +580,7 @@ class TestPublishSkillToCommunity:
         publisher.delete_branch.return_value = {"success": True}
         return publisher
 
-    def _publish(self, publisher: MagicMock, *, publisher_id: str = TEAM_A) -> dict:
+    def _publish(self, publisher: MagicMock, *, publisher_id: str = TEAM_A, first_party: bool | None = None) -> dict:
         with patch(
             "products.skills.backend.api.community_publish_services.get_community_skills_publisher",
             return_value=publisher,
@@ -543,9 +592,25 @@ class TestPublishSkillToCommunity:
                 description="Open a PR.",
                 body="body",
                 files=[{"path": "references/playbook.md", "content": "hints", "content_type": "text/markdown"}],
+                first_party=first_party,
             )
 
-    def test_a_skill_that_cannot_be_published_is_rejected_before_the_publisher_is_acquired(self) -> None:
+    @pytest.mark.parametrize(
+        "description,body,files",
+        [
+            ("", "body", []),
+            ("d", "body", [{"path": "references/guide.md", "content": "x" * (300 * 1024)}]),
+            (
+                "d",
+                "body",
+                [{"path": f"references/{index}.md", "content": "x" * (220 * 1024)} for index in range(5)],
+            ),
+        ],
+        ids=["missing-description", "catalog-file-limit", "catalog-total-limit"],
+    )
+    def test_a_skill_that_cannot_be_published_is_rejected_before_the_publisher_is_acquired(
+        self, description: str, body: str, files: list[dict[str, str]]
+    ) -> None:
         # Acquiring the publisher talks to GitHub, so a skill that fails rendering used to come back
         # as 502 or 503 whenever the App was down or unconfigured — advice to retry, for a publish
         # that can only succeed once the publisher edits the skill.
@@ -555,8 +620,17 @@ class TestPublishSkillToCommunity:
         ):
             with pytest.raises(CommunitySkillPublishValidationError):
                 publish_skill_to_community(
-                    slug="make-pr", publisher_id=TEAM_A, name="Make PR", description="", body="body"
+                    slug="make-pr", publisher_id=TEAM_A, name="Make PR", description=description, body=body, files=files
                 )
+
+    def test_refuses_a_skill_directory_that_is_already_on_the_base_branch(self) -> None:
+        publisher = self._publisher()
+        publisher.get_file_entry.return_value = {"sha": "abc", "size": 10, "content": "---"}
+
+        with pytest.raises(CommunitySkillPublishValidationError, match="already exists"):
+            self._publish(publisher)
+
+        publisher.commit_files_to_branch.assert_not_called()
 
     def test_commits_every_file_in_one_commit(self) -> None:
         publisher = self._publisher()
@@ -574,6 +648,39 @@ class TestPublishSkillToCommunity:
         assert publisher.commit_files_to_branch.call_args.kwargs["replace_directory"] == "skills/make-pr"
         committed_files = publisher.commit_files_to_branch.call_args.args[3]
         assert set(committed_files) == {"skills/make-pr/SKILL.md", "skills/make-pr/references/playbook.md"}
+
+    @parameterized.expand(
+        [
+            ("posthog-owned on cloud", True, True, "Add community skill: Make PR", "> [!NOTE]", True),
+            ("external on cloud", False, True, "[external] Add community skill: Make PR", "> [!WARNING]", True),
+            # Self-hosted lists no PostHog organizations and reports to no PostHog project.
+            ("self-hosted", None, False, "Add community skill: Make PR", "Adds the **Make PR**", False),
+        ]
+    )
+    def test_the_pull_request_says_where_the_publish_came_from(
+        self,
+        _label: str,
+        first_party: bool | None,
+        cloud: bool,
+        expected_title: str,
+        expected_opening: str,
+        has_staff_lookup: bool,
+    ) -> None:
+        publisher = self._publisher()
+
+        with patch("products.skills.backend.api.community_publish_services.is_cloud", return_value=cloud):
+            self._publish(publisher, first_party=first_party)
+
+        title, body = publisher.create_pull_request.call_args.args[1:3]
+        assert title == expected_title
+        assert body.startswith(expected_opening)
+        lookup = re.search(r"\[look up who published this\]\((?P<url>[^)]+)\)", body)
+        assert (lookup is not None) is has_staff_lookup
+        if lookup is not None:
+            assert lookup["url"].startswith("https://us.posthog.com/project/2/sql?open_query=")
+            query = unquote(lookup["url"].split("open_query=", 1)[1])
+            assert "properties.skill_name = 'make-pr'" in query
+            assert f"properties.community_branch = '{TEAM_A_BRANCH}'" in query
 
     @parameterized.expand(
         [

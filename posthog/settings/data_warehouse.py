@@ -3,7 +3,7 @@ import os
 from posthog.settings import TEST
 from posthog.settings.base_variables import DEBUG
 from posthog.settings.data_stores import DATABASE_URL, PRODUCT_DB_WRITER_URLS
-from posthog.settings.utils import get_from_env, str_to_bool
+from posthog.settings.utils import get_from_env, get_list, str_to_bool
 
 DATAWAREHOUSE_LOCAL_BUCKET_REGION = os.getenv("DATAWAREHOUSE_LOCAL_BUCKET_REGION", "us-east-1")
 DATAWAREHOUSE_LOCAL_ACCESS_KEY = os.getenv("DATAWAREHOUSE_LOCAL_ACCESS_KEY", "object_storage_root_user")
@@ -46,6 +46,11 @@ WAREHOUSE_COLUMN_MASKING_KEY = os.getenv("WAREHOUSE_COLUMN_MASKING_KEY", "")
 # queries, so web and report workers, shells, migrations, tests, and Celery keep lazy
 # source loading.
 PREWARM_WAREHOUSE_SOURCE_REGISTRY = get_from_env("PREWARM_WAREHOUSE_SOURCE_REGISTRY", False, type_cast=str_to_bool)
+
+# The connector gateway router, as a plaintext gRPC URL inside the cluster: `grpc://<router-service>:8815`. Empty keeps
+# every source connection call in this process. With a URL and CONNECTOR_GATEWAY_JWT_SECRETS (below), the
+# `connector-gateway-web` flag picks the teams whose calls go to the gateway.
+CONNECTOR_GATEWAY_URL = get_from_env("CONNECTOR_GATEWAY_URL", "")
 
 # Default (connect, read) timeout in seconds for an HTTP request that an import source sends with no
 # timeout of its own. The read value is the longest silence between two socket reads, not a limit on
@@ -209,10 +214,22 @@ DATA_WAREHOUSE_DELTALITE_GOVERNOR_BORROW_MAX_SLICES = get_from_env(
 # size comes from the DELTALITE_PROBE_CACHE_BYTES environment variable (default 128 MiB per process). False makes every merge read each
 # candidate file again, and needs a deltalite build that has the probe cache.
 DATA_WAREHOUSE_DELTALITE_PROBE_CACHE = get_from_env("DATA_WAREHOUSE_DELTALITE_PROBE_CACHE", True, type_cast=str_to_bool)
+# The pre-write and post-load compaction passes compact at most this many partitions, the ones with the
+# most removable files. Each partition is one bin, so a table of tens of thousands of tiny partitions would
+# otherwise hold its batch past the stuck-batch timeout of the loader. The next pass compacts the rest.
+DATA_WAREHOUSE_COMPACT_MAX_PARTITIONS_PER_PASS = get_from_env(
+    "DATA_WAREHOUSE_COMPACT_MAX_PARTITIONS_PER_PASS", 2_000, type_cast=int
+)
 # A rebuild run (first sync, reset, full refresh) compacts its own files once a compaction would remove
 # this many, so a long rebuild does not leave one post-load pass that outlasts the stuck-batch timeout.
 DATA_WAREHOUSE_REBUILD_COMPACT_MIN_REMOVABLE_FILES = get_from_env(
     "DATA_WAREHOUSE_REBUILD_COMPACT_MIN_REMOVABLE_FILES", 20_000, type_cast=int
+)
+# A rebuild pass compacts each partition as its own bin, so its time grows with the partition count.
+# This caps the partitions of one pass, so a table of many tiny partitions cannot hold its batch past
+# the stuck-batch timeout of the loader.
+DATA_WAREHOUSE_REBUILD_COMPACT_MAX_PARTITIONS = get_from_env(
+    "DATA_WAREHOUSE_REBUILD_COMPACT_MAX_PARTITIONS", 2_000, type_cast=int
 )
 
 # delta-rs merge spill-to-disk. A merge decompresses the target partition into an Arrow working set that
@@ -265,6 +282,10 @@ WAREHOUSE_SOURCES_DATABASE_URL: str = (
     os.getenv("WAREHOUSE_SOURCES_DATABASE_URL") or PRODUCT_DB_WRITER_URLS.get("warehouse_sources_queue") or DATABASE_URL
 )
 
+WAREHOUSE_SOURCES_READER_DATABASE_URL: str = (
+    os.getenv("WAREHOUSE_SOURCES_READER_DATABASE_URL") or WAREHOUSE_SOURCES_DATABASE_URL
+)
+
 # Warehouse-pipeline and cyclotron Kafka config live in `posthog/settings/kafka.py`
 # (profiles `warehouse_sources` and `cyclotron`) — read from `settings.KAFKA_PROFILES[...]`
 # or via the back-compat top-level names that settings/kafka.py exposes.
@@ -294,3 +315,20 @@ DATA_WAREHOUSE_V3_COALESCE_MAX_ARROW_BYTES = get_from_env(
 DATA_WAREHOUSE_DESTINATION_PAUSE_AFTER_CONFIGURATION_FAILURES = get_from_env(
     "DATA_WAREHOUSE_DESTINATION_PAUSE_AFTER_CONFIGURATION_FAILURES", 3, type_cast=int
 )
+
+# PostHog's broker role for warehouse sources that connect with a customer's IAM role. PostHog assumes it,
+# then the customer's role with the external ID `posthog-<organization id>`. Empty turns role connections off.
+WAREHOUSE_SOURCES_AWS_ROLE_ARN: str = os.getenv("WAREHOUSE_SOURCES_AWS_ROLE_ARN", "")
+
+# Fleet-wide kill switch for the queue scheduler. Off means it never fires a schema, whatever the
+# per-schema flag says.
+WAREHOUSE_QUEUE_SCHEDULER_FIRING_ENABLED: bool = get_from_env(
+    "WAREHOUSE_QUEUE_SCHEDULER_FIRING_ENABLED", False, type_cast=str_to_bool
+)
+
+# Keys that sign the token Django sends with each connector gateway call. Comma-separated, newest first: the first
+# key signs, and the gateway verifies against every key, so a key rotates without a coordinated deploy. Empty
+# disables the gateway: minting a token raises.
+CONNECTOR_GATEWAY_JWT_SECRETS: list[str] = [
+    secret for secret in get_list(os.getenv("CONNECTOR_GATEWAY_JWT_SECRETS", "")) if secret
+]

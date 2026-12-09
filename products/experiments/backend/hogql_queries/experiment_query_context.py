@@ -11,6 +11,7 @@ from posthog.hogql_queries.utils.query_date_range import QueryDateRange
 from posthog.models.team.team import Team
 
 from products.experiments.backend.hogql_queries.cuped_config import CupedQueryConfig
+from products.experiments.backend.hogql_queries.exposure_query_logic import PERSON_ENTITY_KEY
 
 
 @dataclass(frozen=True)
@@ -32,9 +33,13 @@ class ExperimentQueryContext:
     breakdowns: tuple[Breakdown, ...]
     only_count_matured_users: bool
     cuped_config: CupedQueryConfig
-    # Whether a person-aggregated read of a preaggregated table follows person merges. The caller
-    # evaluates it once per query, so that every read of the query resolves persons the same way.
+    # Whether the preaggregated tables follow person merges for a person-aggregated experiment: a
+    # build stores the distinct_id of each row, and a read resolves each row to its current person.
+    # The caller evaluates it once per query, so that every build and read of the query agree.
     resolve_precomputed_persons: bool
+    # Whether a precomputed metric-events read dedups replayed rows with aggregation in order.
+    # The caller evaluates the flag once per query, like resolve_precomputed_persons.
+    in_order_metric_events_dedup: bool = False
     # When set, an entity only counts as exposed once it emits this event at/after its first
     # default exposure event, and that activation event's timestamp becomes the exposure time.
     activation_config: ExperimentEventExposureConfig | ActionsNode | None = None
@@ -42,6 +47,9 @@ class ExperimentQueryContext:
     # False for a metric that reads $feature_flag_called: the call and its copy share a timestamp,
     # so one of them would be the exposure and the other a conversion.
     read_exposure_copies: bool = True
+    # The rule of a rule-linked experiment. When set, an exposure is only a $experiment_exposure event of this
+    # rule and its variant is $feature_flag_variant_key: the exposure event and $feature_flag_response take no part.
+    feature_flag_rule_id: str | None = None
 
     def precomputed_entity_id_sql(self) -> str:
         """
@@ -54,9 +62,33 @@ class ExperimentQueryContext:
         instead, which follows a later identify or merge. Two rows that were built for different
         persons and now belong to one person then count as one entity, as they do on the events scan.
         """
-        if self.entity_key != "person_id":
+        if self.entity_key != PERSON_ENTITY_KEY:
             return "t.entity_id"
         return "t.person_id" if self.resolve_precomputed_persons else "toUUID(t.entity_id)"
+
+    def precomputed_metric_events_aggregate_in_order(self) -> bool:
+        """
+        Whether a precomputed metric-events read groups by the sort columns of the table and
+        aggregates in order. A read that resolves persons groups by the resolved person, which is
+        not a sort column, so it keeps the hash GROUP BY whatever the flag says.
+        """
+        if self.entity_key == PERSON_ENTITY_KEY and self.resolve_precomputed_persons:
+            return False
+        return self.in_order_metric_events_dedup
+
+    def precompute_distinct_id_column_sql(self, distinct_id_sql: str) -> str:
+        """
+        The SELECT column that makes a build store `distinct_id_sql` as the distinct_id of each
+        row. It is written to follow the last column of a build template.
+
+        A read resolves a row to its current person through this distinct_id, so a build stores
+        it only when the read does that. Otherwise the result is empty and the template stays
+        byte for byte the same. The job hash includes the source position of each node, so a
+        template that changes matches no cached job.
+        """
+        if self.entity_key != PERSON_ENTITY_KEY or not self.resolve_precomputed_persons:
+            return ""
+        return f",\n                {distinct_id_sql} AS distinct_id"
 
 
 @dataclass(frozen=True)

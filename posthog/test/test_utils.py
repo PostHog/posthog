@@ -26,8 +26,10 @@ from rest_framework import serializers
 from rest_framework.request import Request
 
 from posthog.exceptions import RequestParsingError, UnspecifiedCompressionFallbackParsingError
-from posthog.models import EventDefinition, Organization, PropertyDefinition, Team, User
+from posthog.models import Organization, Team, User
 from posthog.settings.utils import get_from_env
+
+from products.event_definitions.backend.models import EventDefinition, PropertyDefinition
 
 if TYPE_CHECKING:
     from posthog.models.group_type_mapping import GroupTypeMapping
@@ -36,7 +38,9 @@ from posthog.utils import (
     HAS_PERSON_EMAIL_ABSENT_TTL_SECONDS,
     HAS_PERSON_EMAIL_ABSENT_YOUNG_PROJECT_TTL_SECONDS,
     HAS_PERSON_EMAIL_PRESENT_TTL_SECONDS,
+    NO_ENTRY_ASSETS,
     DayRange,
+    EntryAssets,
     PotentialSecurityProblemException,
     _build_flag_provider,
     _read_preload_manifest,
@@ -58,6 +62,7 @@ from posthog.utils import (
     get_short_user_agent,
     initialize_self_capture_api_token,
     load_data_from_request,
+    override_carries_hogql,
     refresh_requested_by_client,
     relative_date_parse,
     resolve_dogfood_flags_team,
@@ -124,6 +129,12 @@ class TestAbsoluteUrls(SimpleTestCase):
                 "https://app.posthog.com",
                 "https://app.posthog.com/signup?email=someone%40example.com",
             ),
+            # Leading slashes are dropped, so a doubled slash stays a path on SITE_URL.
+            (
+                "//api/path",
+                "https://app.posthog.com",
+                "https://app.posthog.com/api/path",
+            ),
             ("/api/path", "", "/api/path"),  # current behavior whether correct or not
             (
                 "/api/path",
@@ -166,6 +177,15 @@ class TestAbsoluteUrls(SimpleTestCase):
             ("percent_encoded_slash", "https://attacker.example%2F@app.posthog.com/path"),
             ("percent_encoded_question_mark", "https://attacker.example%3F@app.posthog.com/path"),
             ("percent_encoded_hash", "https://attacker.example%23@app.posthog.com/path"),
+            # URL parsers strip these before reading the authority, so the value would
+            # resolve to another host while looking scheme-less here.
+            ("leading_tab", "\t//attacker.example/path"),
+            ("leading_newline", "\n//attacker.example/path"),
+            ("leading_space", " //attacker.example/path"),
+            ("leading_nul", "\x00//attacker.example/path"),
+            ("tab_between_slashes", "/\t//attacker.example/path"),
+            ("same_host_without_scheme", "\t//app.posthog.com/path"),
+            ("space_between_slashes", "/ //attacker.example/path"),
         ]
     )
     def test_absolute_uri_rejects_ambiguous_authority(self, _name: str, url: str) -> None:
@@ -850,6 +870,11 @@ class TestShouldRefresh(SimpleTestCase):
         drf_request._full_data = {"refresh": "async"}  # type: ignore
         assert refresh_requested_by_client(drf_request) == "async"
 
+    def test_keeps_the_refresh_mode_that_blocks_only_on_a_cache_miss(self):
+        request = HttpRequest()
+        request.GET = QueryDict("refresh=async_except_on_cache_miss")
+        assert refresh_requested_by_client(Request(request)) == "async_except_on_cache_miss"
+
     def test_can_get_period_to_compare_when_interval_is_day(self) -> None:
         assert get_compare_period_dates(
             date_from=datetime(2022, 1, 1, 0, 0),
@@ -1062,6 +1087,97 @@ class TestGetIpAddress(SimpleTestCase):
         assert get_ip_address(request) == expected
 
 
+class TestOverrideQueryScope(SimpleTestCase):
+    def _request(self, scopes: list[str], param: str, value: Any) -> Request:
+        from types import SimpleNamespace
+
+        from posthog.auth import PersonalAPIKeyAuthentication
+
+        authenticator = PersonalAPIKeyAuthentication()
+        cast(Any, authenticator).personal_api_key = SimpleNamespace(scopes=scopes)
+        request = Request(RequestFactory().get("/", data={param: json.dumps(value)}))
+        cast(Any, request)._authenticator = authenticator
+        return request
+
+    @parameterized.expand(
+        [
+            ("hogql_breakdown", {"breakdown_filter": {"breakdown_type": "hogql", "breakdown": "1"}}, True),
+            (
+                "event_metadata_breakdowns_item",
+                {"breakdown_filter": {"breakdowns": [{"type": "event_metadata", "property": "distinct_id"}]}},
+                True,
+            ),
+            (
+                "event_metadata_property_filter",
+                {"properties": [{"type": "event_metadata", "key": "distinct_id"}]},
+                False,
+            ),
+            (
+                "event_metadata_breakdown_type",
+                {"breakdown_filter": {"breakdowns": [{"breakdown_type": "event_metadata", "property": "x"}]}},
+                True,
+            ),
+            (
+                "nested_hogql_property",
+                {"properties": {"type": "AND", "values": [{"type": "OR", "values": [{"type": "hogql", "key": "1"}]}]}},
+                True,
+            ),
+            ("data_warehouse_property", {"properties": [{"type": "data_warehouse", "key": "x"}]}, True),
+            ("ast_variable", {"env": {"__hx_tag": "HogQLQuery", "query": "select 1"}}, True),
+            (
+                "client_metric_variable_definition",
+                {"metricVariables": [{"name": "x", "source": "sql", "query": "select email from persons"}]},
+                True,
+            ),
+            (
+                "saved_metric_variable_selection",
+                {"metricVariables": [{"name": "x", "current": {"values": ["a"]}}]},
+                False,
+            ),
+            ("variable_named_type", {"type": {"code_name": "region", "value": "us"}}, False),
+            ("date_only", {"date_from": "-7d"}, False),
+            (
+                "person_breakdown_and_event_property",
+                {
+                    "breakdown_filter": {"breakdown_type": "person", "breakdown": "email"},
+                    "properties": [{"type": "event", "key": "$browser", "value": "Chrome"}],
+                },
+                False,
+            ),
+        ]
+    )
+    def test_override_carries_hogql(self, _name, override, expected):
+        assert override_carries_hogql(override) is expected
+
+    @parameterized.expand(
+        [
+            ("filters_override",),
+            ("tile_filters_override",),
+            ("variables_override",),
+        ]
+    )
+    def test_hogql_override_needs_query_read(self, param):
+        from posthog.exceptions import InsufficientScope
+
+        value = (
+            {"env": {"__hx_tag": "HogQLQuery", "query": "select 1"}}
+            if param == "variables_override"
+            else {"properties": [{"type": "hogql", "key": "1 = 1"}]}
+        )
+
+        def call(scopes: list[str]) -> Any:
+            request = self._request(scopes, param, value)
+            if param == "filters_override":
+                return filters_override_requested_by_client(request, None)
+            if param == "tile_filters_override":
+                return tile_filters_override_requested_by_client(request, None)
+            return variables_override_requested_by_client(request, None, [])
+
+        with self.assertRaises(InsufficientScope):
+            call(["insight:read", "dashboard:read"])
+        call(["insight:read", "query:read"])
+
+
 class TestSharingOverrideProtection(SimpleTestCase):
     """Sharing token authenticators must block query param overrides on shared dashboards."""
 
@@ -1219,17 +1335,13 @@ class TestSharingOverrideProtection(SimpleTestCase):
         request = self._make_request(
             authenticator, query_params={"tile_filters_override": json.dumps({"breakdown": "region"})}
         )
-        tile = type("DashboardTile", (), {"filters_overrides": {"breakdown": "country"}})()
-
-        result = tile_filters_override_requested_by_client(request, tile)
+        result = tile_filters_override_requested_by_client(request, {"breakdown": "country"})
 
         assert result == {"breakdown": "country"}
 
     def test_tile_filters_override_allowed_for_normal_auth(self):
         request = self._make_request(None, query_params={"tile_filters_override": json.dumps({"breakdown": "region"})})
-        tile = type("DashboardTile", (), {"filters_overrides": {"breakdown": "country"}})()
-
-        result = tile_filters_override_requested_by_client(request, tile)
+        result = tile_filters_override_requested_by_client(request, {"breakdown": "country"})
 
         assert result == {"breakdown": "region"}
 
@@ -1260,9 +1372,7 @@ class TestSharingOverrideProtection(SimpleTestCase):
 
     def test_tile_filters_override_blocked_for_shared_context_without_authenticator(self):
         request = self._make_request(None, query_params={"tile_filters_override": json.dumps({"breakdown": "region"})})
-        tile = type("DashboardTile", (), {"filters_overrides": {"breakdown": "country"}})()
-
-        result = tile_filters_override_requested_by_client(request, tile, is_shared=True)
+        result = tile_filters_override_requested_by_client(request, {"breakdown": "country"}, is_shared=True)
 
         assert result == {"breakdown": "country"}
 
@@ -1576,6 +1686,7 @@ VALID_PRELOAD_MANIFEST = {
     "font": "static/assets/Inter-DEF456.woff2",
     "js": ["static/index-GHI789.js", "static/chunk-APP111.js"],
     "authenticatedJs": ["static/chunk-SHELL222.js", "static/chunk-APP111.js"],
+    "loggedOutJs": ["static/Auth-LOGIN333.js"],
 }
 
 
@@ -1595,23 +1706,23 @@ class TestReadPreloadManifest(SimpleTestCase):
     def test_resolves_unauthenticated_urls_as_written_by_the_build(self):
         path = self._write_manifest(json.dumps(VALID_PRELOAD_MANIFEST))
 
-        assert _read_preload_manifest(path, include_authenticated_shell=False) == (
-            "static/index-ABC123.css",
-            ("static/index-GHI789.js", "static/chunk-APP111.js"),
-            "static/assets/Inter-DEF456.woff2",
+        assert _read_preload_manifest(path, is_authenticated=False) == EntryAssets(
+            css_url="static/index-ABC123.css",
+            js_preload_urls=("static/index-GHI789.js", "static/chunk-APP111.js", "static/Auth-LOGIN333.js"),
+            font_url="static/assets/Inter-DEF456.woff2",
         )
 
     def test_appends_authenticated_chunks_deduplicated(self):
         path = self._write_manifest(json.dumps(VALID_PRELOAD_MANIFEST))
 
-        _, js_urls, _ = _read_preload_manifest(path, include_authenticated_shell=True)
+        js_urls = _read_preload_manifest(path, is_authenticated=True).js_preload_urls
 
         assert js_urls == ("static/index-GHI789.js", "static/chunk-APP111.js", "static/chunk-SHELL222.js")
 
     def test_missing_manifest_resolves_empty(self):
         missing = os.path.join(self.tmp_dir, "missing.json")
 
-        assert _read_preload_manifest(missing, include_authenticated_shell=True) == ("", (), "")
+        assert _read_preload_manifest(missing, is_authenticated=True) == NO_ENTRY_ASSETS
 
     @parameterized.expand(
         [
@@ -1624,7 +1735,7 @@ class TestReadPreloadManifest(SimpleTestCase):
     def test_malformed_manifest_resolves_empty_instead_of_garbage(self, _name: str, content: str) -> None:
         path = self._write_manifest(content)
 
-        assert _read_preload_manifest(path, include_authenticated_shell=True) == ("", (), "")
+        assert _read_preload_manifest(path, is_authenticated=True) == NO_ENTRY_ASSETS
 
 
 class TestDayRange(SimpleTestCase):

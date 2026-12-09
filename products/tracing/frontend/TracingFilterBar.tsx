@@ -1,8 +1,8 @@
 import { BindLogic, useActions, useValues } from 'kea'
 import { useRef, useState } from 'react'
 
-import { IconChevronDown, IconRefresh } from '@posthog/icons'
-import { LemonButton, LemonCheckbox, LemonDropdown, LemonInput, LemonTag } from '@posthog/lemon-ui'
+import { IconRefresh } from '@posthog/icons'
+import { LemonButton, LemonDropdown, LemonTag } from '@posthog/lemon-ui'
 
 import { DateRangePickerWithZoom } from 'lib/components/DateFilter/DateRangePicker'
 import { InfiniteSelectResults } from 'lib/components/TaxonomicFilter/InfiniteSelectResults'
@@ -24,10 +24,10 @@ import {
     UniversalFiltersGroup,
 } from '~/types'
 
+import { TracingServiceFilter } from './components/TracingServiceFilter'
 import { SavedViewsButton } from './savedViews/SavedViewsButton'
 import { tracingDataLogic } from './tracingDataLogic'
 import { tracingFiltersLogic } from './tracingFiltersLogic'
-import { tracingServiceFilterLogic, TracingServiceFilterLogicProps } from './tracingServiceFilterLogic'
 
 const taxonomicFilterLogicKey = 'tracing'
 const taxonomicGroupTypes = [
@@ -226,133 +226,30 @@ function FilterGroupValues({ allowInitiallyOpen }: { allowInitiallyOpen: boolean
 
 function TracingAppliedFilters(): JSX.Element | null {
     const { filterGroup } = useValues(universalFiltersLogic)
+    const { sessionId } = useValues(tracingFiltersLogic)
+    const { setSessionId } = useActions(tracingFiltersLogic)
     const [allowInitiallyOpen, setAllowInitiallyOpen] = useState<boolean>(false)
 
     useOnMountEffect(() => setAllowInitiallyOpen(true))
 
-    if (filterGroup.values.length === 0) {
+    if (filterGroup.values.length === 0 && !sessionId) {
         return null
     }
 
     return (
         <div className="flex gap-1 items-center flex-wrap">
+            {sessionId && (
+                <LemonTag
+                    closable
+                    onClose={() => setSessionId(null)}
+                    title="Showing spans from this session only"
+                    data-attr="tracing-session-scope-tag"
+                >
+                    <span>Session&nbsp;</span>
+                    <span translate="no">{sessionId}</span>
+                </LemonTag>
+            )}
             <FilterGroupValues allowInitiallyOpen={allowInitiallyOpen} />
         </div>
-    )
-}
-
-interface TracingServiceFilterProps {
-    value: string[]
-    onChange: (serviceNames: string[]) => void
-    dateRange?: DateRange
-}
-
-function TracingServiceFilter({ value, onChange, dateRange }: TracingServiceFilterProps): JSX.Element {
-    const logicProps: TracingServiceFilterLogicProps = { dateRange }
-
-    return (
-        <BindLogic logic={tracingServiceFilterLogic} props={logicProps}>
-            <TracingServiceFilterInner value={value} onChange={onChange} />
-        </BindLogic>
-    )
-}
-
-function TracingServiceFilterInner({
-    value,
-    onChange,
-}: {
-    value: string[]
-    onChange: (serviceNames: string[]) => void
-}): JSX.Element {
-    const { serviceNames, allServiceNames, allServiceNamesLoading, search } = useValues(tracingServiceFilterLogic)
-    const { setSearch } = useActions(tracingServiceFilterLogic)
-
-    const selected = value ?? []
-
-    return (
-        <LemonDropdown
-            closeOnClickInside={false}
-            overlay={
-                <div className="space-y-px p-1">
-                    <div className="px-1 pb-1">
-                        <LemonInput
-                            type="search"
-                            placeholder="Search services..."
-                            size="small"
-                            fullWidth
-                            value={search}
-                            onChange={(val) => setSearch(val)}
-                            autoFocus
-                        />
-                    </div>
-                    <div className="max-h-[300px] overflow-y-auto">
-                        {allServiceNamesLoading && allServiceNames.length === 0 ? (
-                            <div className="p-2 text-muted text-center text-xs">Loading...</div>
-                        ) : serviceNames.length === 0 ? (
-                            <div className="p-2 text-muted text-center text-xs">
-                                {search ? 'No matching services' : 'No services found'}
-                            </div>
-                        ) : (
-                            <>
-                                {selected.length > 0 && (
-                                    <>
-                                        <div className="flex flex-wrap gap-1 px-1 pb-1 max-w-[300px]">
-                                            {selected.map((name: string) => (
-                                                <LemonTag
-                                                    key={`selected-${name}`}
-                                                    type="highlight"
-                                                    closable
-                                                    size="small"
-                                                    onClose={() => onChange(selected.filter((n) => n !== name))}
-                                                >
-                                                    {name}
-                                                </LemonTag>
-                                            ))}
-                                        </div>
-                                        <div className="border-b border-border my-1" />
-                                    </>
-                                )}
-                                {serviceNames.map((name: string) => {
-                                    const isSelected = selected.includes(name)
-                                    return (
-                                        <LemonButton
-                                            key={name}
-                                            type="tertiary"
-                                            size="small"
-                                            fullWidth
-                                            icon={
-                                                <LemonCheckbox checked={isSelected} className="pointer-events-none" />
-                                            }
-                                            onClick={() => {
-                                                const newNames = isSelected
-                                                    ? selected.filter((n) => n !== name)
-                                                    : [...selected, name]
-                                                onChange(newNames)
-                                            }}
-                                        >
-                                            {name}
-                                        </LemonButton>
-                                    )
-                                })}
-                            </>
-                        )}
-                    </div>
-                </div>
-            }
-        >
-            <LemonButton
-                data-attr="tracing-service-filter"
-                type="secondary"
-                size="small"
-                sideIcon={<IconChevronDown />}
-                loading={allServiceNamesLoading && selected.length === 0}
-            >
-                {selected.length === 0
-                    ? 'All services'
-                    : selected.length === 1
-                      ? selected[0]
-                      : `${selected.length} services`}
-            </LemonButton>
-        </LemonDropdown>
     )
 }

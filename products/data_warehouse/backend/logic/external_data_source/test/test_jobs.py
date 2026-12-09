@@ -4,12 +4,15 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from unittest.mock import MagicMock, patch
 
+from parameterized import parameterized
 from temporalio.exceptions import CancelledError
 
 from posthog.models import Organization, Team
 
 from products.data_warehouse.backend.logic.external_data_source.jobs import update_external_job_status
 from products.warehouse_sources.backend.facade.models import (
+    SCHEMA_DELETED_JOB_ERROR,
+    SYNC_DISABLED_JOB_ERROR,
     WORKER_RESTART_ERROR_MESSAGE,
     ExternalDataJob,
     ExternalDataSchema,
@@ -155,7 +158,15 @@ class TestUpdateExternalJobStatus:
         emitted_job = mock_emit.call_args.args[0]
         assert emitted_job.rows_synced == 500
 
-    def test_failed_status_emits_and_stamps(self):
+    @parameterized.expand(
+        [
+            ("plain text", "boom", "boom"),
+            # Raw driver/vendor text can carry a NUL byte, which Postgres text columns reject
+            # outright and would otherwise crash this save with a DataError.
+            ("nul byte stripped", "boom\x00boom", "boomboom"),
+        ]
+    )
+    def test_failed_status_emits_and_stamps(self, _name, latest_error, expected_latest_error):
         team, _source, _schema, job = _create_org_team_source_schema_job()
 
         with patch(
@@ -166,12 +177,12 @@ class TestUpdateExternalJobStatus:
                 team_id=team.pk,
                 status=ExternalDataJobStatus.FAILED,
                 logger=MagicMock(),
-                latest_error="boom",
+                latest_error=latest_error,
             )
 
         assert updated.status == ExternalDataJobStatus.FAILED
         assert updated.finished_at is not None
-        assert updated.latest_error == "boom"
+        assert updated.latest_error == expected_latest_error
         mock_emit.assert_called_once()
 
     @pytest.mark.parametrize(
@@ -529,15 +540,27 @@ class TestUpdateExternalJobStatus:
 
 class TestFinalizeQueueSweep:
     @pytest.mark.parametrize(
-        "status,latest_error",
+        "status,latest_error,spared_sync_types",
         [
-            (ExternalDataJobStatus.FAILED, "boom"),
-            (ExternalDataJobStatus.FAILED, "Sync cancelled by user"),
-            (ExternalDataJobStatus.BILLING_LIMIT_REACHED, "boom"),
-            (ExternalDataJobStatus.BILLING_LIMIT_TOO_LOW, "boom"),
+            # The loader still loads a failed job's incremental batches, so the sweep leaves them.
+            (ExternalDataJobStatus.FAILED, "boom", ["incremental"]),
+            (ExternalDataJobStatus.FAILED, None, ["incremental"]),
+            # The next job continues this run's cursor, so its incremental batches must still load.
+            (ExternalDataJobStatus.FAILED, WORKER_RESTART_ERROR_MESSAGE, ["incremental"]),
+            # A deliberate stop, a permanent failure and a deletion: the loader loads nothing more.
+            (ExternalDataJobStatus.FAILED, SYNC_DISABLED_JOB_ERROR, None),
+            (ExternalDataJobStatus.FAILED, SCHEMA_DELETED_JOB_ERROR, None),
+            (ExternalDataJobStatus.FAILED, "Primary key required for incremental syncs", None),
+            (ExternalDataJobStatus.FAILED, "ExternalDataSchema matching query does not exist", None),
+            # The takeover needs every leftover batch failed before a new run starts.
+            (ExternalDataJobStatus.FAILED, LOCK_TAKEOVER_LATEST_ERROR, None),
+            (ExternalDataJobStatus.BILLING_LIMIT_REACHED, "boom", None),
+            (ExternalDataJobStatus.BILLING_LIMIT_TOO_LOW, "boom", None),
         ],
     )
-    def test_v3_risky_terminal_sweeps_queue_batches(self, status, latest_error, django_capture_on_commit_callbacks):
+    def test_v3_risky_terminal_sweeps_queue_batches(
+        self, status, latest_error, spared_sync_types, django_capture_on_commit_callbacks
+    ):
         # Any non-Completed terminal can leave enqueued batches behind; the sweep must fire
         # after commit or the batches stay claimable until the retention prune.
         team, _source, _schema, job = _create_org_team_source_schema_job(
@@ -564,6 +587,7 @@ class TestFinalizeQueueSweep:
 
         mock_sweep.assert_called_once()
         assert mock_sweep.call_args.kwargs["job_id"] == str(job.id)
+        assert mock_sweep.call_args.kwargs["exclude_sync_types"] == spared_sync_types
 
     @pytest.mark.parametrize(
         "pipeline_version,status,latest_error",
@@ -571,9 +595,6 @@ class TestFinalizeQueueSweep:
             # A normally-completed v3 run has drained its queue by construction; the fleet's
             # hottest status write must not gain a cross-DB call.
             (ExternalDataJobPipelineVersion.V3, ExternalDataJobStatus.COMPLETED, None),
-            # The next job continues the cursor of a run that worker restarts stopped, so the loader
-            # has to drain what that run queued.
-            (ExternalDataJobPipelineVersion.V3, ExternalDataJobStatus.FAILED, WORKER_RESTART_ERROR_MESSAGE),
             # v1/v2 have no batch queue at all.
             (ExternalDataJobPipelineVersion.V2, ExternalDataJobStatus.FAILED, "boom"),
             (ExternalDataJobPipelineVersion.V1, ExternalDataJobStatus.FAILED, "boom"),

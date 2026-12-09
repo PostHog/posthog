@@ -106,6 +106,7 @@ function FocusPane({
     const reasoning = observation.status === 'succeeded' && !isSummary ? readReasoning(observation) : null
     const hasText = observation.status === 'succeeded' && (isSummary || reasoning !== null)
     return (
+        // oxlint-disable-next-line react-doctor/no-tailwind-layout-transition
         <div
             className="overflow-hidden transition-[height] duration-200 ease-in-out border-t border-border bg-background"
             // eslint-disable-next-line react/forbid-dom-props
@@ -114,7 +115,7 @@ function FocusPane({
         >
             <div ref={contentRef}>
                 {(observation.error_reason || isInFlight(observation)) && (
-                    <div className="flex flex-col gap-2 px-3 pb-2">
+                    <div className="flex flex-col gap-2 px-3 pt-2 pb-2">
                         {(observation.status === 'failed' || observation.status === 'ineligible') &&
                             observation.error_reason && (
                                 <QuillObservationErrorDetail

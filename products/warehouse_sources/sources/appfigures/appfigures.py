@@ -1,5 +1,6 @@
+import re
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Optional
 
@@ -11,6 +12,7 @@ from products.warehouse_sources.sources.appfigures.settings import APPFIGURES_EN
 from products.warehouse_sources.sources.sdk import (
     ResumableSourceManager,
     SourceResponse,
+    flatten_nested,
     frozen,
     make_tracked_session,
     retry_with_deadline,
@@ -34,6 +36,9 @@ NON_RANKABLE_PRODUCT_TYPES = frozenset({"inapp"})
 # the US storefront, which is the one nearly every account tracks.
 DEFAULT_ASO_COUNTRIES = ("US",)
 
+# /featured/full has no incremental filter, so each full refresh reads this many days back per product.
+FEATURED_LOOKBACK_DAYS = 365
+
 
 class AppfiguresRetryableError(Exception):
     pass
@@ -56,6 +61,11 @@ class AppfiguresResumeConfig:
     window_start: str | None = None
     # "aso" endpoints: the "<product_id>:<country>" fan-out target to pick back up at.
     aso_target: str | None = None
+    # "featured", "demographics", "complementary" and "search_ads": the product id (for demographics,
+    # the first product id of a chunk) to pick the fan-out back up at, with `next_page` for its page.
+    product_id: str | None = None
+    # "search_ads": the day the interrupted run took its snapshot, so a resumed run keeps the same day.
+    snapshot_date: str | None = None
 
 
 def _headers(token: str) -> dict[str, str]:
@@ -228,6 +238,37 @@ def _flatten_report(data: Any) -> list[dict[str, Any]]:
     return rows
 
 
+def _flatten_pivoted_report(data: Any, pivots: tuple[str, ...]) -> list[dict[str, Any]]:
+    """Turn a nested multi-pivot report body into one row per innermost object.
+
+    With group_by=network,dates,products the body nests {network: {date: {product_id: {..metrics..}}}},
+    one level per pivot in `group_by` order. Each level's key becomes the named column, overriding the
+    copy some reports also put in the metrics, so the primary key always matches the request grouping.
+    Sorted by date so the watermark advances.
+    """
+    rows: list[dict[str, Any]] = []
+
+    def walk(node: Any, keys: dict[str, str], depth: int) -> None:
+        if not isinstance(node, dict):
+            return
+        if depth == len(pivots):
+            rows.append({**node, **keys})
+            return
+        for key, child in node.items():
+            walk(child, {**keys, pivots[depth]: str(key)}, depth + 1)
+
+    walk(data, {}, 0)
+    rows.sort(key=lambda row: str(row.get("date") or ""))
+    return rows
+
+
+def _parse_product_ids(raw: str | None) -> tuple[str, ...]:
+    """Read the product ids from the source form. Appfigures product ids are numeric, so any other
+    token is dropped rather than sent as a filter Appfigures rejects."""
+    tokens = re.split(r"[\s,;]+", raw or "")
+    return tuple(dict.fromkeys(token for token in tokens if token.isdigit()))
+
+
 def _iter_report(
     session: requests.Session,
     config: AppfiguresEndpointConfig,
@@ -235,6 +276,7 @@ def _iter_report(
     manager: ResumableSourceManager[AppfiguresResumeConfig],
     should_use_incremental_field: bool,
     db_incremental_field_last_value: Any,
+    product_ids: tuple[str, ...] = (),
 ) -> Iterator[list[dict[str, Any]]]:
     """Reports/* endpoints walked in fixed date windows (daily granularity caps at 30 days/request)."""
     today = datetime.now(UTC).date()
@@ -251,7 +293,10 @@ def _iter_report(
             "start_date": window_start.isoformat(),
             "end_date": window_end.isoformat(),
         }
-        rows = _flatten_report(_fetch(session, url, params, logger))
+        if config.product_filter and product_ids:
+            params["products"] = ",".join(product_ids)
+        data = _fetch(session, url, params, logger)
+        rows = _flatten_pivoted_report(data, config.pivots) if config.pivots else _flatten_report(data)
         if rows:
             yield rows
 
@@ -309,6 +354,7 @@ def _flatten_ranks(data: Any) -> list[dict[str, Any]]:
 def _rankable_product_ids(
     session: requests.Session,
     logger: FilteringBoundLogger,
+    stores: frozenset[str] | None = None,
 ) -> list[str]:
     data = _fetch(session, f"{APPFIGURES_BASE_URL}{PRODUCTS_PATH}", {}, logger)
     products = data.values() if isinstance(data, dict) else data or []
@@ -318,6 +364,7 @@ def _rankable_product_ids(
         if isinstance(product, dict)
         and product.get("id") is not None
         and product.get("type") not in NON_RANKABLE_PRODUCT_TYPES
+        and (stores is None or product.get("store") in stores)
     }
     # Sorted so the request chunks are stable across syncs and resumes.
     return sorted(ids)
@@ -529,6 +576,220 @@ def _iter_aso_stats(
             manager.save_state(AppfiguresResumeConfig(aso_target=targets[index + 1].key))
 
 
+def _flatten_featured(product_id: str, data: Any) -> list[dict[str, Any]]:
+    if not isinstance(data, dict):
+        return []
+    return [
+        {**entry, "product_id": product_id, "featured_category_id": str(category_id)}
+        for category_id, entry in data.items()
+        if isinstance(entry, dict)
+    ]
+
+
+def _iter_featured(
+    session: requests.Session,
+    config: AppfiguresEndpointConfig,
+    logger: FilteringBoundLogger,
+    manager: ResumableSourceManager[AppfiguresResumeConfig],
+) -> Iterator[list[dict[str, Any]]]:
+    """/featured/full, one request per product over the lookback window."""
+    product_ids = _rankable_product_ids(session, logger)
+    if not product_ids:
+        logger.info("Appfigures: account has no products to report features for, skipping featured")
+        return
+
+    resume = manager.load_state() if manager.can_resume() else None
+    start_index = product_ids.index(resume.product_id) if resume and resume.product_id in product_ids else 0
+
+    today = datetime.now(UTC).date()
+    window = f"{(today - timedelta(days=FEATURED_LOOKBACK_DAYS)).isoformat()}/{today.isoformat()}"
+
+    for index in range(start_index, len(product_ids)):
+        product_id = product_ids[index]
+        url = f"{APPFIGURES_BASE_URL}{config.path}/{product_id}/{window}"
+        rows = _flatten_featured(product_id, _fetch(session, url, {}, logger))
+
+        if index + 1 < len(product_ids):
+            manager.save_state(AppfiguresResumeConfig(product_id=product_ids[index + 1]))
+        if rows:
+            yield rows
+        else:
+            # Most products are never featured, so a long run of empty responses is the norm.
+            manager.safe_point()
+
+
+def _load_resume(manager: ResumableSourceManager[AppfiguresResumeConfig]) -> AppfiguresResumeConfig | None:
+    return manager.load_state() if manager.can_resume() else None
+
+
+@frozen
+class FanoutTarget:
+    """One request series of a product fan-out, paged by `metadata.resultset`."""
+
+    # Identifies the target in saved resume state.
+    key: str
+    params: dict[str, Any]
+
+
+def _iter_targets(
+    session: requests.Session,
+    config: AppfiguresEndpointConfig,
+    logger: FilteringBoundLogger,
+    manager: ResumableSourceManager[AppfiguresResumeConfig],
+    targets: list[FanoutTarget],
+    to_rows: Callable[[FanoutTarget, list[dict[str, Any]]], list[dict[str, Any]]],
+    resume: AppfiguresResumeConfig | None,
+    snapshot_date: str | None = None,
+) -> Iterator[list[dict[str, Any]]]:
+    """Walk each target's pages in turn, staging the next position before each batch it covers."""
+    keys = [target.key for target in targets]
+    start_index = keys.index(resume.product_id) if resume and resume.product_id in keys else 0
+    resume_page = resume.next_page if resume and resume.product_id in keys else None
+    url = f"{APPFIGURES_BASE_URL}{config.path}"
+
+    for index in range(start_index, len(targets)):
+        target = targets[index]
+        page = resume_page if index == start_index and resume_page else 1
+
+        while True:
+            params = {**target.params, "count": config.page_size, "page": page}
+            data: Any
+            try:
+                data = _fetch(session, url, params, logger)
+            except AppfiguresPageLimitError:
+                logger.info(f"Appfigures: reached page-depth cap for {config.name} target={target.key}")
+                data = {}
+
+            results = data.get(config.data_key) if isinstance(data, dict) and config.data_key else None
+            rows = to_rows(target, [row for row in results or [] if isinstance(row, dict)])
+            resultset = (data.get("metadata") or {}).get("resultset") or {} if isinstance(data, dict) else {}
+            total_pages = resultset.get("total_pages") or 1
+            this_page = resultset.get("page") or page
+            has_next_page = bool(results) and this_page < total_pages
+            if has_next_page and config.max_pages is not None and page >= config.max_pages:
+                logger.info(f"Appfigures: reached max_pages={config.max_pages} for {config.name} target={target.key}")
+                has_next_page = False
+
+            if has_next_page:
+                manager.save_state(
+                    AppfiguresResumeConfig(product_id=target.key, next_page=page + 1, snapshot_date=snapshot_date)
+                )
+            elif index + 1 < len(targets):
+                manager.save_state(
+                    AppfiguresResumeConfig(product_id=targets[index + 1].key, snapshot_date=snapshot_date)
+                )
+
+            if rows:
+                yield rows
+            else:
+                manager.safe_point()
+
+            if not has_next_page:
+                break
+            page += 1
+
+
+def _demographics_rows(_target: FanoutTarget, results: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    # The age brackets nest gender counts, so lift them to columns such as demographics_age_18_to_24_male.
+    return [
+        {**flatten_nested(row), "product_id": str(row.get("product_id"))}
+        for row in results
+        if row.get("product_id") is not None
+    ]
+
+
+def _complementary_rows(target: FanoutTarget, results: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One row per complementary app. Each result is a category holding its top apps, best first."""
+    product_id = target.params["product"]
+    rows: list[dict[str, Any]] = []
+    for category in results:
+        for rank, app in enumerate(category.get("unified_apps") or [], start=1):
+            if not isinstance(app, dict) or app.get("id") is None:
+                continue
+            rows.append(
+                {
+                    **{key: value for key, value in app.items() if key not in ("id", "type")},
+                    "product_id": product_id,
+                    "category_id": category.get("id"),
+                    "category_depth": category.get("depth"),
+                    "unified_app_id": app["id"],
+                    "rank_in_category": rank,
+                }
+            )
+    return rows
+
+
+def _iter_demographics(
+    session: requests.Session,
+    config: AppfiguresEndpointConfig,
+    logger: FilteringBoundLogger,
+    manager: ResumableSourceManager[AppfiguresResumeConfig],
+) -> Iterator[list[dict[str, Any]]]:
+    """/demographics, fanned out over the account's products in chunks of up to 50 ids."""
+    product_ids = _rankable_product_ids(session, logger)
+    if not product_ids:
+        logger.info("Appfigures: account has no products to estimate demographics for, skipping demographics")
+        return
+
+    # Chunk from the saved product, so a catalog change since the interrupted run cannot move the
+    # chunk boundaries away from it and restart the walk.
+    resume = _load_resume(manager)
+    start = product_ids.index(resume.product_id) if resume and resume.product_id in product_ids else 0
+    remaining = product_ids[start:]
+    chunk_size = config.products_per_request
+    targets = [
+        FanoutTarget(key=remaining[index], params={"products": ",".join(remaining[index : index + chunk_size])})
+        for index in range(0, len(remaining), chunk_size)
+    ]
+    yield from _iter_targets(session, config, logger, manager, targets, _demographics_rows, resume)
+
+
+def _iter_complementary(
+    session: requests.Session,
+    config: AppfiguresEndpointConfig,
+    logger: FilteringBoundLogger,
+    manager: ResumableSourceManager[AppfiguresResumeConfig],
+) -> Iterator[list[dict[str, Any]]]:
+    """/complementary-apps, one product per request and paged by category."""
+    product_ids = _rankable_product_ids(session, logger)
+    if not product_ids:
+        logger.info("Appfigures: account has no products to find complementary apps for, skipping")
+        return
+
+    targets = [FanoutTarget(key=product_id, params={"product": product_id}) for product_id in product_ids]
+    yield from _iter_targets(session, config, logger, manager, targets, _complementary_rows, _load_resume(manager))
+
+
+def _iter_search_ads(
+    session: requests.Session,
+    config: AppfiguresEndpointConfig,
+    logger: FilteringBoundLogger,
+    manager: ResumableSourceManager[AppfiguresResumeConfig],
+    aso_countries: str | None,
+) -> Iterator[list[dict[str, Any]]]:
+    """/search-ads/products, one product per request for every country on the source, paged by keyword."""
+    product_ids = _rankable_product_ids(session, logger, stores=config.stores)
+    if not product_ids:
+        logger.info("Appfigures: account has no App Store products to find paid keywords for, skipping")
+        return
+
+    resume = _load_resume(manager)
+    today = date.fromisoformat(resume.snapshot_date) if resume and resume.snapshot_date else datetime.now(UTC).date()
+    today_str = today.isoformat()
+    window: dict[str, Any] = {"countries": ",".join(_parse_aso_countries(aso_countries))}
+    if config.start_param:
+        window[config.start_param] = (today - timedelta(days=(config.window_days or 30) - 1)).isoformat()
+
+    def to_rows(target: FanoutTarget, results: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        # Appfigures returns no dated series here, so the day the sync ran is part of the row's key.
+        return [
+            {**row, "date": today_str, "product_id": target.key} for row in results if row.get("keyword_id") is not None
+        ]
+
+    targets = [FanoutTarget(key=product_id, params={"product": product_id, **window}) for product_id in product_ids]
+    yield from _iter_targets(session, config, logger, manager, targets, to_rows, resume, snapshot_date=today_str)
+
+
 def get_rows(
     token: str,
     endpoint: str,
@@ -537,6 +798,7 @@ def get_rows(
     should_use_incremental_field: bool = False,
     db_incremental_field_last_value: Any = None,
     aso_countries: str | None = None,
+    estimate_products: str | None = None,
 ) -> Iterator[list[dict[str, Any]]]:
     config = APPFIGURES_ENDPOINTS[endpoint]
     session = make_tracked_session(headers=_headers(token), redact_values=(token,))
@@ -556,6 +818,14 @@ def get_rows(
         yield from _iter_aso(session, config, logger, resumable_source_manager, aso_countries)
     elif config.kind == "aso_stats":
         yield from _iter_aso_stats(session, config, logger, resumable_source_manager, aso_countries)
+    elif config.kind == "featured":
+        yield from _iter_featured(session, config, logger, resumable_source_manager)
+    elif config.kind == "demographics":
+        yield from _iter_demographics(session, config, logger, resumable_source_manager)
+    elif config.kind == "complementary":
+        yield from _iter_complementary(session, config, logger, resumable_source_manager)
+    elif config.kind == "search_ads":
+        yield from _iter_search_ads(session, config, logger, resumable_source_manager, aso_countries)
     elif config.kind == "ranks":
         yield from _iter_ranks(
             session,
@@ -573,6 +843,7 @@ def get_rows(
             resumable_source_manager,
             should_use_incremental_field,
             db_incremental_field_last_value,
+            product_ids=_parse_product_ids(estimate_products),
         )
 
 
@@ -584,6 +855,7 @@ def appfigures_source(
     should_use_incremental_field: bool = False,
     db_incremental_field_last_value: Optional[Any] = None,
     aso_countries: Optional[str] = None,
+    estimate_products: Optional[str] = None,
 ) -> SourceResponse:
     config = APPFIGURES_ENDPOINTS[endpoint]
 
@@ -597,6 +869,7 @@ def appfigures_source(
             should_use_incremental_field=should_use_incremental_field,
             db_incremental_field_last_value=db_incremental_field_last_value,
             aso_countries=aso_countries,
+            estimate_products=estimate_products,
         ),
         primary_keys=config.primary_keys,
         partition_count=1,
@@ -606,7 +879,7 @@ def appfigures_source(
         partition_keys=[config.partition_key] if config.partition_key else None,
         # Reviews are paged ascending by `date`; reports and ranks are emitted oldest-window-first,
         # ranks buffering each window so its product chunks merge back into date order. All arrive
-        # ascending so the incremental watermark checkpoints correctly. The ASO tables are snapshots
-        # of a single day, so ordering is moot for them.
+        # ascending so the incremental watermark checkpoints correctly. The ASO and Search Ads tables are
+        # snapshots of a single day and the other fan-outs are full refresh only, so ordering is moot for them.
         sort_mode="asc",
     )

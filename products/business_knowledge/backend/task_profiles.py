@@ -1,5 +1,4 @@
 from products.tasks.backend.facade.profiles import (
-    AccessGate,
     DrivePolicy,
     GithubAccess,
     GithubResolution,
@@ -24,7 +23,6 @@ BUSINESS_KNOWLEDGE = TaskProfile(
     read_without_channel=Read.CREATOR,
     api_visible=False,
     drive=DrivePolicy.OWNER,
-    access_gate=AccessGate.NONE,
     max_live_per_user=MAX_OPEN_RUNS_PER_OWNER,
     warm=None,
     runtimes=("acp",),
@@ -44,6 +42,7 @@ BUSINESS_KNOWLEDGE = TaskProfile(
     create_pr=False,
     finish_tool=False,
     done_on_turn_close=False,
+    done_when_pull_requests_close=True,
     idle_minutes=30,
     inactivity_minutes=10,
     tool_call_minutes=None,

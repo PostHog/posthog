@@ -14,8 +14,7 @@ from products.replay_vision.backend.models.replay_observation import (
     ObservationTrigger,
     ReplayObservation,
 )
-from products.replay_vision.backend.models.replay_scanner import ReplayScanner
-from products.replay_vision.backend.tests.test_api import _VisionAPITestCase
+from products.replay_vision.backend.tests.helpers import _VisionAPITestCase
 
 _CREATE = "products.replay_vision.backend.api.observations.tasks_facade.create_task_without_run"
 
@@ -48,6 +47,7 @@ class TestObservationCreateTask(_VisionAPITestCase):
         self.assertEqual(resp.json()["task_id"], str(task_id))
         kwargs = create.call_args.kwargs
         self.assertEqual(kwargs["team"], self.team)
+        self.assertEqual(kwargs["profile"].key, "user")
         self.assertIn("Rage clicks", kwargs["title"])
         self.assertIn("sess-1", kwargs["description"])
 
@@ -100,13 +100,21 @@ class TestObservationCreateTask(_VisionAPITestCase):
         # scanner's finding into a task must object-check the scanner, or a session-recording reader
         # could extract a scanner they can't access.
         session_route_url = f"/api/environments/{self.team.id}/vision/observations/{self.observation.id}/create_task/"
-        with (
-            patch(
-                "products.access_control.backend.facade.user_access_control.UserAccessControl.check_access_level_for_object",
-                side_effect=lambda obj, required_level=None, **_: not isinstance(obj, ReplayScanner),
-            ),
-            patch(_CREATE) as create,
-        ):
+        self._restrict_scanner(self.scanner, "viewer")
+        with patch(_CREATE) as create:
             resp = self.client.post(session_route_url, format="json")
         self.assertEqual(resp.status_code, 403, resp.content)
         create.assert_not_called()
+
+    @parameterized.expand([(ObservationStatus.FAILED,), (ObservationStatus.RUNNING,), (ObservationStatus.INELIGIBLE,)])
+    def test_only_a_succeeded_observation_becomes_a_task(self, observation_status: str) -> None:
+        in_flight = observation_status == ObservationStatus.RUNNING
+        ReplayObservation.objects.filter(pk=self.observation.pk).update(
+            status=observation_status, scanner_result={}, completed_at=None if in_flight else timezone.now()
+        )
+        with patch(_CREATE, return_value=uuid4()) as create:
+            resp = self.client.post(self._url(), format="json")
+        self.assertEqual(resp.status_code, 400, resp.content)
+        create.assert_not_called()
+        self.observation.refresh_from_db()
+        self.assertIsNone(self.observation.created_task_id)

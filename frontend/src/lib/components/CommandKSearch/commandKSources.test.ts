@@ -5,14 +5,14 @@ import { GroupTypeIndex, SearchResponse, SearchableEntity } from '~/types'
 
 import { alertsList } from 'products/alerts/frontend/generated/api'
 import { conversationsTicketsList } from 'products/conversations/frontend/generated/api'
-import { productToursList } from 'products/product_tours/frontend/generated/api'
+import { personsList } from 'products/persons/frontend/generated/api'
 import { hogFlowsList } from 'products/workflows/frontend/generated/api'
 
 import { REMOTE_REQUESTS, RemoteContext, RemoteRequest, requestDebounceMs, settleRequest } from './commandKSources'
 
 jest.mock('products/alerts/frontend/generated/api', () => ({ alertsList: jest.fn() }))
 jest.mock('products/conversations/frontend/generated/api', () => ({ conversationsTicketsList: jest.fn() }))
-jest.mock('products/product_tours/frontend/generated/api', () => ({ productToursList: jest.fn() }))
+jest.mock('products/persons/frontend/generated/api', () => ({ personsList: jest.fn() }))
 jest.mock('products/workflows/frontend/generated/api', () => ({ hogFlowsList: jest.fn() }))
 jest.mock('~/generated/core/api', () => ({
     ...jest.requireActual('~/generated/core/api'),
@@ -41,7 +41,11 @@ describe('settleRequest', () => {
     afterEach(() => jest.useRealTimers())
 
     test.each([
-        ['settles a stalled request empty at the deadline', false, { results: { persons: [] }, failed: true }],
+        [
+            'settles a stalled request empty at the deadline',
+            false,
+            { results: { persons: { items: [] } }, failed: true },
+        ],
         ['drops a request a newer query aborted', true, null],
     ])('%s', async (_, superseded, expected) => {
         const controller = new AbortController()
@@ -54,6 +58,21 @@ describe('settleRequest', () => {
         }
 
         await expect(settled).resolves.toEqual(expected)
+    })
+
+    test.each([
+        ['says more persons match when the API has a next page', 'https://example.com/next', true],
+        ['says nothing more when the API has no next page', null, undefined],
+    ])('%s', async (_, next, more) => {
+        jest.mocked(personsList).mockResolvedValue({
+            results: [{ uuid: 'p1', distinct_ids: ['d1'], properties: {} }],
+            next,
+        } as any)
+        const persons = REMOTE_REQUESTS.find((request) => request.id === 'persons') as RemoteRequest
+
+        const settled = await settleRequest(persons, 'ada', new AbortController().signal, context)
+
+        expect(settled?.results.persons?.more).toEqual(more)
     })
 
     it('keeps the group types that answered when the deadline passes', async () => {
@@ -86,7 +105,7 @@ describe('settleRequest', () => {
 
         const result = await settled
         expect(result?.failed).toBe(true)
-        expect(result?.results.groups?.map((item) => item.id)).toEqual(['group-0-acme'])
+        expect(result?.results.groups?.items.map((item) => item.id)).toEqual(['group-0-acme'])
     })
 
     describe('an is: type the file system does not hold', () => {
@@ -116,9 +135,8 @@ describe('settleRequest', () => {
                     },
                 ],
             } as any)
-            jest.mocked(productToursList).mockResolvedValue({
-                count: 1,
-                results: [{ id: 't1', name: 'Revenue tour' }],
+            jest.mocked(personsList).mockResolvedValue({
+                results: [{ uuid: 'p1', distinct_ids: ['d1'], properties: { email: 'ada@example.com' } }],
             } as any)
             jest.spyOn(api.search, 'list').mockImplementation(async ({ entities }) => ({
                 results: entities?.includes('hog_flow')
@@ -139,13 +157,13 @@ describe('settleRequest', () => {
         test.each([
             ['type:alert revenue', '/alerts?alert_type=insights&alert_id=a1'],
             ['type:alert', '/alerts?alert_type=insights&alert_id=a1'],
-            ['type:product_tour revenue', '/product_tours/t1'],
             ['type:workflows revenue', '/workflows/w1/workflow'],
             ['type:endpoints name:revenue', '/endpoints/revenue-daily'],
             ['type:ticket refund', '/support/tickets/42'],
+            ['type:person acme', '/persons/p1'],
         ])('searches its own API for %s', async (query, href) => {
             const result = await settleRequest(objects, query, new AbortController().signal, context)
-            expect(result?.results.results?.map((item) => item.href)).toEqual([href])
+            expect(result?.results.results?.items.map((item) => item.href)).toEqual([href])
         })
 
         test.each([
@@ -157,7 +175,7 @@ describe('settleRequest', () => {
             ['type:ticket re', 'two letters would scan every ticket message'],
         ])('finds nothing for %s without a request, because %s', async (query) => {
             const result = await settleRequest(objects, query, new AbortController().signal, context)
-            expect(result?.results.results).toEqual([])
+            expect(result?.results.results?.items).toEqual([])
             expect(alertsList).not.toHaveBeenCalled()
             expect(conversationsTicketsList).not.toHaveBeenCalled()
             expect(fileSystemSearchRetrieve).not.toHaveBeenCalled()
@@ -177,22 +195,10 @@ describe('settleRequest', () => {
                     } as any),
                 ['/support/tickets/1'],
             ],
-            [
-                'type:product_tour name:"revenue tour"',
-                () =>
-                    jest.mocked(productToursList).mockResolvedValue({
-                        count: 2,
-                        results: [
-                            { id: 'p1', name: 'Revenue tour' },
-                            { id: 'p2', name: 'Onboarding', description: 'A revenue tour for new users' },
-                        ],
-                    } as any),
-                ['/product_tours/p1'],
-            ],
         ])('keeps only the results whose name matches for %s', async (query, mockResults, hrefs) => {
             mockResults()
             const result = await settleRequest(objects, query, new AbortController().signal, context)
-            expect(result?.results.results?.map((item) => item.href)).toEqual(hrefs)
+            expect(result?.results.results?.items.map((item) => item.href)).toEqual(hrefs)
         })
 
         test.each([
@@ -228,10 +234,11 @@ describe('settleRequest', () => {
         ])('sends %s to the ticket list as search %s', async (query, search) => {
             const result = await settleRequest(objects, query, new AbortController().signal, context)
             expect(conversationsTicketsList).toHaveBeenCalledWith('1', { search, limit: 20 }, expect.anything())
-            expect(result?.results.results).toEqual([
+            expect(result?.results.results?.items).toEqual([
                 expect.objectContaining({
                     name: 'Refund not received',
-                    productCategory: '#42 · Jane Doe · On hold',
+                    leadingLabel: '#42',
+                    productCategory: 'Jane Doe · On hold',
                     href: '/support/tickets/42',
                 }),
             ])
@@ -251,7 +258,7 @@ describe('settleRequest', () => {
             } as any)
             const result = await settleRequest(objects, query, new AbortController().signal, context)
             expect(endpoint()).toHaveBeenCalledWith(...params)
-            expect(result?.results.results?.map((item) => item.href)).toEqual(['/workflows/w1/workflow'])
+            expect(result?.results.results?.items.map((item) => item.href)).toEqual(['/workflows/w1/workflow'])
         })
 
         test.each([
@@ -267,7 +274,7 @@ describe('settleRequest', () => {
             } as any)
             const result = await settleRequest(objects, query, new AbortController().signal, context)
             expect(conversationsTicketsList).toHaveBeenCalledWith('1', { search, limit: 20 }, expect.anything())
-            expect(result?.results.results?.map((item) => item.href)).toEqual(['/support/tickets/7'])
+            expect(result?.results.results?.items.map((item) => item.href)).toEqual(['/support/tickets/7'])
         })
 
         test.each([
@@ -275,13 +282,13 @@ describe('settleRequest', () => {
                 'the identified person before older traits',
                 { properties: { name: 'Jane Smith', email: 'jane@example.com' } },
                 { name: 'Jane Doe' },
-                '#42 · Jane Smith · On hold',
+                'Jane Smith · On hold',
             ],
             [
                 "the person's email when traits are empty",
                 { properties: { email: 'sam@example.org' } },
                 {},
-                '#42 · sam@example.org · On hold',
+                'sam@example.org · On hold',
             ],
         ])('labels the ticket customer with %s', async (_, person, traits, productCategory) => {
             jest.mocked(conversationsTicketsList).mockResolvedValue({
@@ -298,7 +305,7 @@ describe('settleRequest', () => {
                 ],
             } as any)
             const result = await settleRequest(objects, 'type:ticket refund', new AbortController().signal, context)
-            expect(result?.results.results).toEqual([expect.objectContaining({ productCategory })])
+            expect(result?.results.results?.items).toEqual([expect.objectContaining({ productCategory })])
         })
     })
 
@@ -372,10 +379,44 @@ describe('settleRequest', () => {
                 new AbortController().signal,
                 context
             )
-            expect(result?.results.results?.map((item) => item.record?.type)).toEqual([
+            expect(result?.results.results?.items.map((item) => item.record?.type)).toEqual([
                 'hog_function/site_destination',
                 'hog_function/destination',
             ])
         })
+    })
+
+    test.each([
+        ['4821', ['#4821', undefined]],
+        ['#4821', ['#4821', undefined]],
+        ['type:experiment 4821', ['#4821', undefined]],
+        ['4821 checkout', [undefined, undefined]],
+    ])('labels only the entry found by its ID for %s', async (query, labels) => {
+        const entry = (type: string, ref: string, path: string): Record<string, unknown> => ({
+            id: `${type}-${ref}`,
+            type,
+            ref,
+            path,
+            created_at: '2026-01-01T00:00:00Z',
+        })
+        jest.mocked(fileSystemSearchRetrieve).mockResolvedValue({
+            results: [
+                {
+                    entry: entry('experiment', '4821', 'Unfiled/Checkout redesign'),
+                    rank: [-1, 0, 0, 0, -1, 0, 0, 0, -1],
+                },
+                { entry: entry('insight', '4821', 'Unfiled/Checkout 4821'), rank: [-1, 0, 0, 0, -1, 0, 0, 0, -2] },
+            ],
+            type_counts: [],
+            matched_all_words: true,
+            matched_words: [],
+            counts_capped: false,
+            matched_with_typos: false,
+        } as any)
+        const objects = REMOTE_REQUESTS.find((request) => request.id === 'objects') as RemoteRequest
+
+        const result = await settleRequest(objects, query, new AbortController().signal, context)
+
+        expect(result?.results.results?.items.map((item) => item.leadingLabel)).toEqual(labels)
     })
 })

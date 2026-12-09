@@ -1,9 +1,12 @@
+import { Counter } from 'prom-client'
+
 import { AppMetricsOutput, HogInvocationResultsOutput, LogEntriesOutput } from '~/common/outputs'
 import { IngestionOutputs } from '~/common/outputs/ingestion-outputs'
 import { KafkaProducerRegistry } from '~/common/outputs/kafka-producer-registry'
-import { PersonReadRepository } from '~/common/persons/repositories/person-repository'
-import { RedisV2, createRedisV2PoolFromConfig } from '~/common/redis/redis-v2'
+import { ConsistentPersonReader, PersonReadRepository } from '~/common/persons/repositories/person-repository'
+import { RedisOptions, RedisV2, createRedisV2PoolFromConfig } from '~/common/redis/redis-v2'
 import { UsageIngestionConfig, createUsageIngestionClient, usageReportTeamMatcher } from '~/common/usage-ingestion'
+import { limitNewConnectionsWith } from '~/common/utils/connection-rate-limiter'
 import { PostgresRouter } from '~/common/utils/db/postgres'
 import { getRedisHost } from '~/common/utils/db/redis'
 import { logger } from '~/common/utils/logger'
@@ -11,10 +14,16 @@ import { PubSub } from '~/common/utils/pubsub'
 import { TeamManager } from '~/common/utils/team-manager'
 import { InternalLogsProducer, InternalLogsProducerConfig } from '~/logs/internal-logs-producer'
 
-import type { CommonConfig } from '../common/config'
+import { type CommonConfig, getExternalRequestConfig } from '../common/config'
 import { InternalCaptureService } from '../common/services/internal-capture'
 import type { CdpConfig } from './config'
-import { CdpEventsDlqOutput, WarehouseSourceWebhooksOutput } from './outputs/outputs'
+import {
+    CdpEventsDlqOutput,
+    CdpIntakeDlqOutput,
+    CdpIntakeRunOutput,
+    SesWebhooksOutput,
+    WarehouseSourceWebhooksOutput,
+} from './outputs/outputs'
 import { CdpProducerName } from './outputs/producers'
 import { createCdpOutputsRegistry } from './outputs/registry'
 import { CapturedEventsService } from './services/captured-events/captured-events.service'
@@ -24,30 +33,40 @@ import { ConversionWatchersService } from './services/conversion-watchers/conver
 import { HogExecutorAsyncService } from './services/hog-executor-async.service'
 import { HogExecutorService } from './services/hog-executor.service'
 import { HogInputsService } from './services/hog-inputs.service'
+import { ABTestAssignmentService } from './services/hogflows/ab-test-assignment.service'
 import { HogFlowDuplicateObserverService } from './services/hogflows/hogflow-duplicate-observer.service'
 import { HogFlowExecutorService } from './services/hogflows/hogflow-executor.service'
 import { HogFlowFunctionsService } from './services/hogflows/hogflow-functions.service'
+import { HogFlowInvocationRunner } from './services/hogflows/hogflow-invocation-runner.service'
 import { HogFlowManagerService } from './services/hogflows/hogflow-manager.service'
 import { InvocationResultsService } from './services/invocation-results.service'
+import { sesGlobalBucket } from './services/job-queue/job-queue-rate-limited-postgres-v2'
 import { HogFunctionManagerService } from './services/managers/hog-function-manager.service'
 import { HogFunctionTemplateManagerService } from './services/managers/hog-function-template-manager.service'
 import { IntegrationManagerService } from './services/managers/integration-manager.service'
 import { PersonsManagerService } from './services/managers/persons-manager.service'
 import { RecipientsManagerService } from './services/managers/recipients-manager.service'
 import { TeamWorkflowsConfigService } from './services/managers/team-workflows-config.service'
-import {
-    EMAIL_ATTACHMENTS_MAX_CONNECTIONS,
-    EmailAttachmentsService,
-} from './services/messaging/email-attachments.service'
+import { S3AttachmentStore, buildAttachmentStore } from './services/messaging/attachment-store'
 import { EmailStatusService } from './services/messaging/email-status.service'
 import { EmailSuppressionService } from './services/messaging/email-suppression.service'
+import { EmailTrackingService } from './services/messaging/email-tracking.service'
 import { EmailValidationService } from './services/messaging/email-validation.service'
-import { EmailService, parseTeamEmailCapMode, parseTierCaps } from './services/messaging/email.service'
-import { EmailTrackingCodeSigner } from './services/messaging/helpers/tracking-code'
+import {
+    EmailService,
+    SesTestSendMetering,
+    parseTeamEmailCapMode,
+    parseTierCaps,
+} from './services/messaging/email.service'
+import { EmailTrackingCodeSigner, emailLinkSigningKeys } from './services/messaging/helpers/tracking-code'
 import { MessageAssetsService } from './services/messaging/message-assets.service'
 import { PushNotificationService } from './services/messaging/push-notification.service'
 import { RecipientPreferencesService } from './services/messaging/recipient-preferences.service'
 import { RecipientTokensService } from './services/messaging/recipient-tokens.service'
+import { SandboxEmailRuntime } from './services/messaging/sandbox/sandbox-email-runtime'
+import { SandboxEmailSendStep } from './services/messaging/sandbox/sandbox-email-step'
+import { SandboxEmailTester } from './services/messaging/sandbox/sandbox-email-tester'
+import { deliveredAddressReader } from './services/messaging/sandbox/sandbox-render'
 import {
     HogFunctionMonitoringService,
     parseInternalLogsSources,
@@ -56,7 +75,8 @@ import { HogInvocationResultsService } from './services/monitoring/hog-invocatio
 import { HogWatcherService } from './services/monitoring/hog-watcher.service'
 import { WorkflowsActivationReporter } from './services/monitoring/workflows-activation-reporter'
 import { NativeDestinationExecutorService } from './services/native-destination-executor.service'
-import { RateLimiterService } from './services/rate-limiter/rate-limiter.service'
+import { OPTIONAL_VALKEY_TIMEOUT_MS } from './services/rate-limiter/rate-limiter-valkey-pool'
+import { CLAIM_DEADLINE_MS, RateLimiterService } from './services/rate-limiter/rate-limiter.service'
 import { SegmentDestinationExecutorService } from './services/segment-destination-executor.service'
 import { CdpUsageReporterService } from './services/usage/cdp-usage-reporter.service'
 import { WarehouseWebhooksService } from './services/warehouse/warehouse-webhooks.service'
@@ -73,6 +93,9 @@ export type CdpOutput =
     | HogInvocationResultsOutput
     | WarehouseSourceWebhooksOutput
     | CdpEventsDlqOutput
+    | CdpIntakeDlqOutput
+    | CdpIntakeRunOutput
+    | SesWebhooksOutput
 
 export type CdpOutputs = IngestionOutputs<CdpOutput>
 
@@ -113,6 +136,7 @@ export interface CdpCoreServices {
     /** Point lookups for realtime/behavioral cohort membership (behavioral cohorts DB). */
     cohortMembershipRepository: CohortMembershipRepository
     hogFlowExecutor: HogFlowExecutorService
+    hogFlowInvocationRunner: HogFlowInvocationRunner
     hogFunctionMonitoringService: HogFunctionMonitoringService
     workflowsActivationReporter: WorkflowsActivationReporter
     cdpUsageReporter: CdpUsageReporterService
@@ -127,11 +151,12 @@ export interface CdpCoreServices {
     /** Resolved outputs shared across every CDP service/consumer. */
     outputs: CdpOutputs
     emailService: EmailService
+    attachmentStore: S3AttachmentStore | null
     /** Buffers rendered-email asset rows and bulk-flushes them at the batch boundary. */
     messageAssetsService: MessageAssetsService
     /** Buffers transactional email status rows. `invocationResultsService.flush()` produces them. */
     emailStatusService: EmailStatusService
-    emailAttachmentsService: EmailAttachmentsService
+    emailTrackingService: EmailTrackingService
 }
 
 export type CdpCoreServicesConfig = Pick<
@@ -158,6 +183,8 @@ export type CdpCoreServicesConfig = Pick<
         | 'CDP_VALKEY_READER_PORT'
         | 'CDP_VALKEY_TLS'
         | 'CDP_VALKEY_READ_FEATURES'
+        | 'CDP_HOGFLOW_LOAD_WITHOUT_EMAIL_DESIGN'
+        | 'CDP_HOGFLOW_LOAD_WITHOUT_EMAIL_BODIES'
         | 'CYCLOTRON_NODE_DATABASE_URL'
         | 'CYCLOTRON_NODE_MAX_CONNECTIONS'
         | 'CDP_WATCHER_HOG_COST_TIMING_LOWER_MS'
@@ -176,10 +203,22 @@ export type CdpCoreServicesConfig = Pick<
         | 'CDP_WATCHER_OBSERVE_RESULTS_BUFFER_TIME_MS'
         | 'CDP_WATCHER_OBSERVE_RESULTS_BUFFER_MAX_RESULTS'
         | 'CDP_HOGFLOW_AWAITED_STEPS_ENABLED'
+        | 'FEATURE_FLAGS_SERVICE_URL'
+        | 'WORKFLOWS_SANDBOX_SENDER_ENABLED'
+        | 'WORKFLOWS_SANDBOX_EMAIL_TEST_URL'
+        | 'WORKFLOWS_SANDBOX_EMAIL_TEST_JWT_SECRET'
         | 'CDP_INTERNAL_LOGS_SOURCES'
         | 'SES_ACCESS_KEY_ID'
         | 'SES_SECRET_ACCESS_KEY'
         | 'SES_REGION'
+        | 'CDP_EMAIL_ATTACHMENTS_S3_BUCKET'
+        | 'CDP_EMAIL_ATTACHMENTS_S3_REGION'
+        | 'CDP_EMAIL_ATTACHMENTS_S3_PREFIX'
+        | 'CDP_EMAIL_ATTACHMENTS_S3_ENDPOINT'
+        | 'CDP_EMAIL_ATTACHMENTS_S3_PUBLIC_ENDPOINT'
+        | 'CDP_EMAIL_ATTACHMENTS_S3_ACCESS_KEY_ID'
+        | 'CDP_EMAIL_ATTACHMENTS_S3_SECRET_ACCESS_KEY'
+        | 'CDP_EMAIL_ATTACHMENTS_S3_TIMEOUT_MS'
         | 'SES_ENDPOINT'
         | 'SES_TRACKED_CONFIGURATION_SET'
         | 'SES_UNTRACKED_CONFIGURATION_SET'
@@ -188,6 +227,16 @@ export type CdpCoreServicesConfig = Pick<
         | 'EMAIL_TEAM_SENDING_CAP_MODE'
         | 'EMAIL_TEAM_SENDING_CAP_DAILY_BY_TIER'
         | 'CDP_EMAIL_UTM_LINK_SCANNER_TEAMS'
+        | 'CDP_EMAIL_WORKFLOW_RUN_LINK_TAG_TEAMS'
+        | 'CDP_EMAIL_TEMPLATE_TAGS_TEAMS'
+        | 'CDP_EMAIL_TEXT_PART_TEAMS'
+        | 'CDP_EMAIL_FLUID_COLUMNS_TEAMS'
+        | 'CDP_EMAIL_SES_ONE_ATTEMPT_TEAMS'
+        | 'CDP_SES_RATE_LIMIT_CHARGE_COPIES'
+        | 'CDP_SES_RATE_LIMIT_METER_TEST_SENDS'
+        | 'CDP_SES_RATE_LIMIT_CAPACITY'
+        | 'CDP_SES_RATE_LIMIT_REFILL_PER_SECOND'
+        | 'CDP_EMAIL_SOFT_BOUNCE_EVENT_TIME_TEAMS'
         | 'CDP_GOOGLE_ADWORDS_DEVELOPER_TOKEN'
         | 'CONVERSATIONS_TICKETS_JWT_SECRET'
         | 'CUSTOMER_ANALYTICS_ACCOUNTS_JWT_SECRET'
@@ -195,6 +244,7 @@ export type CdpCoreServicesConfig = Pick<
         | 'CDP_FETCH_BACKOFF_BASE_MS'
         | 'CDP_FETCH_BACKOFF_MAX_MS'
         | 'CDP_EMAIL_TRACKING_URL'
+        | 'CDP_LINK_SIGNING_KEYS'
         | 'HOG_FUNCTION_MONITORING_APP_METRICS_TOPIC'
         | 'HOG_FUNCTION_MONITORING_APP_METRICS_PRODUCER'
         | 'HOG_FUNCTION_MONITORING_LOG_ENTRIES_TOPIC'
@@ -213,6 +263,13 @@ export type CdpCoreServicesConfig = Pick<
         | 'CDP_DLQ_BATCH_FAIL_RATIO'
         | 'CDP_EVENTS_DLQ_TOPIC'
         | 'CDP_EVENTS_DLQ_PRODUCER'
+        | 'CDP_INTAKE_DLQ_TOPIC'
+        | 'CDP_INTAKE_TRANSACTIONAL_EMAIL_TOPIC'
+        | 'CDP_INTAKE_WORKFLOW_WEBHOOK_TOPIC'
+        | 'CDP_INTAKE_MSK_PRODUCER'
+        | 'CDP_INTAKE_DLQ_PRODUCER'
+        | 'CDP_SES_WEBHOOKS_TOPIC'
+        | 'CDP_SES_WEBHOOKS_PRODUCER'
     > &
     InternalLogsProducerConfig
 
@@ -222,6 +279,7 @@ export interface CdpCoreServicesDeps {
     encryptedFields: EncryptedFields
     teamManager: TeamManager
     personRepository: PersonReadRepository
+    consistentPersonReader?: ConsistentPersonReader
     integrationManager: IntegrationManagerService
     /** Registry of producers backing the CDP outputs (DEFAULT / MSK / Warpstream-ingestion / Warehouse). */
     cdpProducerRegistry: KafkaProducerRegistry<CdpProducerName>
@@ -239,6 +297,7 @@ export interface CdpCoreServicesDeps {
      * `null` elsewhere, and when no host is configured, which turns the cap off.
      */
     frequencyCapValkey: RedisV2 | null
+    sandboxEmail?: SandboxEmailRuntime | null
 }
 
 /**
@@ -294,6 +353,44 @@ export function createCdpReaderRedisPool(
     return writerPool
 }
 
+const shadowCallsFailedOpenTotal = new Counter({
+    name: 'cdp_valkey_shadow_calls_failed_open_total',
+    help: 'Shadow Valkey calls with failOpen that failed: a pool or command error that returned null, or a pipeline with a failed command.',
+    labelNames: ['name'],
+})
+
+function failOpenOnAnyError(pool: RedisV2): RedisV2 {
+    const countFailedOpen = (options: RedisOptions, error: unknown): void => {
+        shadowCallsFailedOpenTotal.inc({ name: options.name })
+        logger.warn('🪞', `[${options.name}] shadow valkey call failed open`, { error: String(error) })
+    }
+    const failOpen = async <T>(options: RedisOptions, call: () => Promise<T | null>): Promise<T | null> => {
+        try {
+            return await call()
+        } catch (error) {
+            if (!options.failOpen) {
+                throw error
+            }
+            countFailedOpen(options, error)
+            return null
+        }
+    }
+    return {
+        useClient: (options, callback) =>
+            failOpen(options, () => pool.useClient({ ...options, failOpen: false }, callback)),
+        usePipeline: async (options, callback) => {
+            const results = await failOpen(options, () => pool.usePipeline({ ...options, failOpen: false }, callback))
+            // ioredis resolves a pipeline whose commands failed, with the errors in the results, so the catch above
+            // never sees a command that timed out inside a pipeline.
+            const commandError = results?.find(([error]) => error)?.[0]
+            if (options.failOpen && commandError) {
+                countFailedOpen(options, commandError)
+            }
+            return results
+        },
+    }
+}
+
 /**
  * Creates writer + reader pools for the shadow Valkey instance used in dual-write/read mode.
  * Throws when CDP_VALKEY_HOST is unset: a CDP process that cannot reach Valkey is
@@ -335,61 +432,51 @@ export function createCdpValkeyShadowPools(
 
     const tls = config.CDP_VALKEY_TLS ? {} : undefined
 
-    const writer = createRedisV2PoolFromConfig({
-        connection: {
-            url: config.CDP_VALKEY_HOST,
-            options: {
-                port: config.CDP_VALKEY_PORT,
-                password: config.CDP_VALKEY_PASSWORD,
-                commandTimeout: shadowCommandTimeoutMs,
-                tls,
-            },
-            name: `${name}-shadow`,
-        },
-        poolMinSize: config.REDIS_POOL_MIN_SIZE,
-        poolMaxSize: config.REDIS_POOL_MAX_SIZE,
-    })
-
     // The config is required, but reachability is not fatal: features not named in
     // CDP_VALKEY_READ_FEATURES still read from Redis, so an unreachable Valkey must not take
     // CDP down at boot. Features that have moved over surface it as failing reads instead.
-    void writer
-        .useClient({ name: 'startup-ping', timeout: 5000 }, (client) => client.ping())
-        .catch((err) => {
-            logger.error(
-                '🪞',
-                `[${name}] shadow writer at ${config.CDP_VALKEY_HOST}:${config.CDP_VALKEY_PORT} failed startup health check — valkey ops will surface as "[mirror:*] failed" warn logs from dual-store`,
-                { err }
-            )
-        })
-
-    let reader: RedisV2 = writer
-    if (config.CDP_VALKEY_READER_HOST) {
-        reader = createRedisV2PoolFromConfig({
-            connection: {
-                url: config.CDP_VALKEY_READER_HOST,
-                options: {
-                    port: config.CDP_VALKEY_READER_PORT,
-                    password: config.CDP_VALKEY_PASSWORD,
-                    commandTimeout: shadowCommandTimeoutMs,
-                    tls,
+    const createShadowPool = (host: string, port: number, poolName: string, role: string): RedisV2 => {
+        const pool = failOpenOnAnyError(
+            createRedisV2PoolFromConfig({
+                connection: {
+                    url: host,
+                    options: {
+                        port,
+                        password: config.CDP_VALKEY_PASSWORD,
+                        commandTimeout: shadowCommandTimeoutMs,
+                        tls,
+                    },
+                    name: poolName,
+                    exitOnRepeatedErrors: false,
                 },
-                name: `${name}-shadow-reader`,
-            },
-            poolMinSize: config.REDIS_POOL_MIN_SIZE,
-            poolMaxSize: config.REDIS_POOL_MAX_SIZE,
-        })
+                poolMinSize: config.REDIS_POOL_MIN_SIZE,
+                poolMaxSize: config.REDIS_POOL_MAX_SIZE,
+                acquireTimeoutMillis: shadowCommandTimeoutMs,
+                discardStalledClients: true,
+            })
+        )
 
-        void reader
+        void pool
             .useClient({ name: 'startup-ping', timeout: 5000 }, (client) => client.ping())
             .catch((err) => {
                 logger.error(
                     '🪞',
-                    `[${name}] shadow reader at ${config.CDP_VALKEY_READER_HOST}:${config.CDP_VALKEY_READER_PORT} failed startup health check`,
+                    `[${name}] shadow ${role} at ${host}:${port} failed startup health check — valkey ops will surface as "[mirror:*] failed" warn logs from dual-store`,
                     { err }
                 )
             })
+        return pool
     }
+
+    const writer = createShadowPool(config.CDP_VALKEY_HOST, config.CDP_VALKEY_PORT, `${name}-shadow`, 'writer')
+    const reader = config.CDP_VALKEY_READER_HOST
+        ? createShadowPool(
+              config.CDP_VALKEY_READER_HOST,
+              config.CDP_VALKEY_READER_PORT,
+              `${name}-shadow-reader`,
+              'reader'
+          )
+        : writer
 
     return { writer, reader }
 }
@@ -399,27 +486,50 @@ export function createCdpCoreServices(
     deps: CdpCoreServicesDeps,
     redisName = 'cdp-redis'
 ): CdpCoreServices {
+    const connection = config.CDP_REDIS_HOST
+        ? {
+              url: config.CDP_REDIS_HOST,
+              options: { port: config.CDP_REDIS_PORT, password: config.CDP_REDIS_PASSWORD },
+              name: redisName,
+          }
+        : { url: config.REDIS_URL, name: `${redisName}-fallback` }
     const redis = createRedisV2PoolFromConfig({
-        connection: config.CDP_REDIS_HOST
-            ? {
-                  url: config.CDP_REDIS_HOST,
-                  options: { port: config.CDP_REDIS_PORT, password: config.CDP_REDIS_PASSWORD },
-                  name: redisName,
-              }
-            : { url: config.REDIS_URL, name: `${redisName}-fallback` },
+        connection,
         poolMinSize: config.REDIS_POOL_MIN_SIZE,
         poolMaxSize: config.REDIS_POOL_MAX_SIZE,
     })
 
     const redisReader = createCdpReaderRedisPool(config, redis, redisName)
     const valkeyShadow = createCdpValkeyShadowPools(config, redisName)
+    // The shared pool lets only a few deadline-bound calls wait for a client, so behind CDP's other Redis work most
+    // limiter checks would fail open. The limiter gets its own pool, opened only when the limit is on, and a failing
+    // limiter connection must not restart the pod.
+    limitNewConnectionsWith(
+        getExternalRequestConfig().EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_PER_SECOND > 0
+            ? createRedisV2PoolFromConfig({
+                  connection: {
+                      ...connection,
+                      name: `${connection.name}-connection-limiter`,
+                      exitOnRepeatedErrors: false,
+                  },
+                  poolMinSize: 1,
+                  poolMaxSize: 2,
+              })
+            : null
+    )
 
     // Every CDP process funnels through here, so this is the one place the per-feature read
     // source has to be applied for `dualRead` / `dualWrite` to see it.
     configureValkeyReads(config.CDP_VALKEY_READ_FEATURES)
 
     const hogFunctionManager = new HogFunctionManagerService(deps.postgres, deps.pubSub, deps.encryptedFields)
-    const hogFlowManager = new HogFlowManagerService(deps.postgres, deps.pubSub, deps.encryptedFields)
+    const hogFlowManager = new HogFlowManagerService(
+        deps.postgres,
+        deps.pubSub,
+        deps.encryptedFields,
+        config.CDP_HOGFLOW_LOAD_WITHOUT_EMAIL_DESIGN,
+        config.CDP_HOGFLOW_LOAD_WITHOUT_EMAIL_BODIES
+    )
 
     const hogWatcherConfig = {
         hogCostTimingLowerMs: config.CDP_WATCHER_HOG_COST_TIMING_LOWER_MS,
@@ -452,7 +562,8 @@ export function createCdpCoreServices(
         valkeyShadow.reader
     )
 
-    const trackingCodeSigner = new EmailTrackingCodeSigner(config.ENCRYPTION_SALT_KEYS, config.CDP_EMAIL_TRACKING_URL)
+    const linkSigningKeys = emailLinkSigningKeys(config.CDP_LINK_SIGNING_KEYS, config.ENCRYPTION_SALT_KEYS)
+    const trackingCodeSigner = new EmailTrackingCodeSigner(linkSigningKeys, config.CDP_EMAIL_TRACKING_URL)
     const teamWorkflowsConfigService = new TeamWorkflowsConfigService(deps.postgres, deps.pubSub)
     const outputs = createCdpOutputsRegistry().build(deps.cdpProducerRegistry, config)
     const messageAssetsService = new MessageAssetsService(outputs)
@@ -463,10 +574,16 @@ export function createCdpCoreServices(
     const emailSuppressionService = new EmailSuppressionService(deps.postgres, {
         transientBounceThreshold: config.EMAIL_SUPPRESSION_TRANSIENT_BOUNCE_THRESHOLD,
         globalHardBounceEnforce: config.EMAIL_SUPPRESSION_GLOBAL_HARD_BOUNCE_ENFORCE,
+        softBounceEventTimeTeams: config.CDP_EMAIL_SOFT_BOUNCE_EVENT_TIME_TEAMS,
     })
     const recipientsManager = new RecipientsManagerService(deps.postgres)
-    const personsManager = new PersonsManagerService(deps.teamManager, deps.personRepository, config.SITE_URL)
-    const workflowsActivationReporter = new WorkflowsActivationReporter(deps.teamManager)
+    const personsManager = new PersonsManagerService(
+        deps.teamManager,
+        deps.personRepository,
+        config.SITE_URL,
+        deps.consistentPersonReader
+    )
+    const workflowsActivationReporter = new WorkflowsActivationReporter(deps.teamManager, deps.postgres)
     // Per-workflow send pacing rides the SES Valkey pool, which is only populated on pods that
     // execute email actions — exactly where the limit is enforced. Null elsewhere disables it.
     // cdp-api also gets the pool, but its sends are all test sends, which skip both limits.
@@ -478,10 +595,28 @@ export function createCdpCoreServices(
     const teamEmailRateLimiter = deps.emailValidationValkey
         ? new RateLimiterService(deps.emailValidationValkey, { name: 'team-email' })
         : null
-    const emailAttachmentsService = new EmailAttachmentsService(
-        config.CYCLOTRON_NODE_DATABASE_URL,
-        EMAIL_ATTACHMENTS_MAX_CONNECTIONS
-    )
+    const sesCopyBucket =
+        config.CDP_SES_RATE_LIMIT_CHARGE_COPIES && deps.emailValidationValkey
+            ? sesGlobalBucket(
+                  config,
+                  new RateLimiterService(deps.emailValidationValkey, {
+                      name: 'ses-copies',
+                      claimDeadlineMs: CLAIM_DEADLINE_MS,
+                  })
+              )
+            : null
+    const sesTestSendMetering: SesTestSendMetering = !config.CDP_SES_RATE_LIMIT_METER_TEST_SENDS
+        ? null
+        : deps.emailValidationValkey
+          ? sesGlobalBucket(
+                config,
+                new RateLimiterService(deps.emailValidationValkey, {
+                    name: 'ses-test-sends',
+                    claimDeadlineMs: OPTIONAL_VALKEY_TIMEOUT_MS,
+                })
+            )
+          : 'unconfigured'
+    const attachmentStore = buildAttachmentStore(config)
     const emailService = new EmailService(
         {
             sesAccessKeyId: config.SES_ACCESS_KEY_ID,
@@ -493,10 +628,15 @@ export function createCdpCoreServices(
             teamEmailCapMode: parseTeamEmailCapMode(config.EMAIL_TEAM_SENDING_CAP_MODE),
             teamEmailTierDailyCaps: parseTierCaps(config.EMAIL_TEAM_SENDING_CAP_DAILY_BY_TIER),
             utmLinkScannerTeams: config.CDP_EMAIL_UTM_LINK_SCANNER_TEAMS,
+            workflowRunLinkTagTeams: config.CDP_EMAIL_WORKFLOW_RUN_LINK_TAG_TEAMS,
+            templateTagsTeams: config.CDP_EMAIL_TEMPLATE_TAGS_TEAMS,
+            textPartTeams: config.CDP_EMAIL_TEXT_PART_TEAMS,
+            fluidColumnsTeams: config.CDP_EMAIL_FLUID_COLUMNS_TEAMS,
+            sesOneAttemptTeams: config.CDP_EMAIL_SES_ONE_ATTEMPT_TEAMS,
         },
         deps.integrationManager,
         teamWorkflowsConfigService,
-        config.ENCRYPTION_SALT_KEYS,
+        linkSigningKeys,
         config.SITE_URL,
         trackingCodeSigner,
         emailSuppressionService,
@@ -506,9 +646,11 @@ export function createCdpCoreServices(
         messageAssetsService,
         workflowEmailRateLimiter,
         teamEmailRateLimiter,
-        emailAttachmentsService
+        attachmentStore,
+        sesCopyBucket,
+        sesTestSendMetering
     )
-    const recipientTokensService = new RecipientTokensService(config.ENCRYPTION_SALT_KEYS, config.SITE_URL)
+    const recipientTokensService = new RecipientTokensService(linkSigningKeys, config.SITE_URL)
     const hogInputsService = new HogInputsService(deps.integrationManager, recipientTokensService, deps.encryptedFields)
     const pushNotificationService = new PushNotificationService(
         deps.integrationManager,
@@ -523,6 +665,7 @@ export function createCdpCoreServices(
         // Valkey-only: push is pre-release, so it moved over whole rather than dual-writing.
         valkeyShadow.writer,
         personsManager,
+        workflowsActivationReporter,
         messageAssetsService
     )
 
@@ -583,6 +726,7 @@ export function createCdpCoreServices(
         createUsageIngestionClient(config, 'cdp'),
         usageReportTeamMatcher(config)
     )
+    const sandboxDeliveredAddress = deliveredAddressReader(deps.postgres)
     const hogFlowExecutor = new HogFlowExecutorService(
         hogFlowFunctionsService,
         recipientPreferencesService,
@@ -592,7 +736,35 @@ export function createCdpCoreServices(
         emailStatusService,
         hogFlowDuplicateObserver,
         cdpUsageReporter,
-        { awaitedStepsEnabled: config.CDP_HOGFLOW_AWAITED_STEPS_ENABLED }
+        {
+            awaitedStepsEnabled: config.CDP_HOGFLOW_AWAITED_STEPS_ENABLED,
+            abTestAssignments: new ABTestAssignmentService(deps.postgres, config.FEATURE_FLAGS_SERVICE_URL),
+            sandboxEmail: {
+                enabled: config.WORKFLOWS_SANDBOX_SENDER_ENABLED,
+                send: deps.sandboxEmail
+                    ? new SandboxEmailSendStep({
+                          service: deps.sandboxEmail.service,
+                          events: deps.sandboxEmail.events,
+                          hogInputsService,
+                          deliveredAddress: sandboxDeliveredAddress,
+                          siteUrl: config.SITE_URL,
+                          recipientPreferences: recipientPreferencesService,
+                          teamWorkflowsConfig: teamWorkflowsConfigService,
+                          sesBucket: deps.sandboxEmail.sesBucket,
+                      })
+                    : null,
+                testClient: new SandboxEmailTester({
+                    hogInputsService,
+                    deliveredAddress: sandboxDeliveredAddress,
+                    siteUrl: config.SITE_URL,
+                    endpoint: config.WORKFLOWS_SANDBOX_EMAIL_TEST_URL,
+                    jwt: new ScopedServiceJwt(
+                        PosthogJwtAudience.WORKFLOWS_SANDBOX_EMAIL_TEST,
+                        config.WORKFLOWS_SANDBOX_EMAIL_TEST_JWT_SECRET
+                    ),
+                }),
+            },
+        }
     )
 
     const internalLogsSources = parseInternalLogsSources(config.CDP_INTERNAL_LOGS_SOURCES)
@@ -617,6 +789,20 @@ export function createCdpCoreServices(
         conversionWatchersService,
         emailStatusService
     )
+    const hogFlowInvocationRunner = new HogFlowInvocationRunner(recipientPreferencesService)
+
+    const emailTrackingService = new EmailTrackingService(
+        hogFunctionManager,
+        hogFlowManager,
+        hogFunctionMonitoringService,
+        capturedEventsService,
+        teamWorkflowsConfigService,
+        trackingCodeSigner,
+        emailSuppressionService,
+        emailStatusService,
+        redis,
+        outputs
+    )
 
     const nativeDestinationExecutorService = new NativeDestinationExecutorService(config)
     const segmentDestinationExecutorService = new SegmentDestinationExecutorService(config)
@@ -640,6 +826,7 @@ export function createCdpCoreServices(
         teamWorkflowsConfigService,
         cohortMembershipRepository,
         hogFlowExecutor,
+        hogFlowInvocationRunner,
         hogFunctionMonitoringService,
         workflowsActivationReporter,
         cdpUsageReporter,
@@ -651,8 +838,9 @@ export function createCdpCoreServices(
         recipientTokensService,
         outputs,
         emailService,
-        emailAttachmentsService,
+        attachmentStore,
         messageAssetsService,
         emailStatusService,
+        emailTrackingService,
     }
 }

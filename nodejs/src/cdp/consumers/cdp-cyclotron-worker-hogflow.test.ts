@@ -1,7 +1,7 @@
 import { createMockJobQueue } from '~/tests/helpers/mocks/job-queue.mock'
 
 import { DateTime } from 'luxon'
-import { Pool } from 'pg'
+import { register } from 'prom-client'
 
 import { HogFlow } from '~/cdp/schema/hogflow'
 import { InternalPersonWithDistinctId, PersonReadRepository } from '~/common/persons/repositories/person-repository'
@@ -9,19 +9,20 @@ import { closeHub, createHub } from '~/common/utils/db/hub'
 import { PostgresUse } from '~/common/utils/db/postgres'
 import { UUIDT } from '~/common/utils/utils'
 import { createCdpConsumerDeps } from '~/tests/helpers/cdp'
+import { setTeamQuotaLimited } from '~/tests/helpers/quota-limits'
 import { createTeam, createTestTeamFixture, getTeam } from '~/tests/helpers/sql'
 
 import { Hub, InternalPerson, Team } from '../../types'
 import { FixtureHogFlowBuilder } from '../_tests/builders/hogflow.builder'
 import { createHogFlowInvocationContext, hideHogFlowsFromReplica, insertHogFlow } from '../_tests/fixtures-hogflows'
-import { attachmentMetadata, decodeAttachments } from '../services/hogflows/transactional-email'
+import { createFrequencyCapValkeyPool } from '../services/messaging/frequency-cap-valkey-pool'
 import {
     CyclotronJobInvocation,
     CyclotronJobInvocationHogFlow,
     CyclotronJobInvocationResult,
     HogFlowInvocationContext,
 } from '../types'
-import { createInvocationResult } from '../utils/invocation-utils'
+import { CdpCyclotronWorkerEmailSandbox } from './cdp-cyclotron-worker-email-sandbox.consumer'
 import { CdpCyclotronWorkerHogFlow } from './cdp-cyclotron-worker-hogflow.consumer'
 
 jest.setTimeout(1000)
@@ -42,8 +43,6 @@ function toInternalPerson(p: TestPerson): InternalPerson {
         uuid: p.uuid,
         team_id: p.teamId,
         properties: p.properties,
-        properties_last_updated_at: {},
-        properties_last_operation: null,
         created_at: TIMESTAMP,
         version: 1,
         is_identified: true,
@@ -591,7 +590,7 @@ describe('CdpCyclotronWorkerHogFlow', () => {
             })
         })
 
-        it('runs a flow the replica does not have yet, and fails one missing from both', async () => {
+        it('runs a flow the replica does not have yet, and fails one missing from both or with no readable state', async () => {
             const [lateFlow, missingFlow] = ['Flow only the primary has', 'Flow neither database has'].map((name) =>
                 new FixtureHogFlowBuilder()
                     .withName(name)
@@ -608,14 +607,58 @@ describe('CdpCyclotronWorkerHogFlow', () => {
                 })
             )
 
-            const results = await processor.processInvocations([lateInvocation, missingInvocation])
+            const unreadableInvocation = {
+                ...lateInvocation,
+                id: new UUIDT().toString(),
+                stateUnreadable: true as const,
+            }
 
-            expect(results).toHaveLength(1)
-            expect(results[0]).toMatchObject({
-                finished: true,
-                invocation: { hogFlow: { id: lateFlow.id } },
-            })
+            const results = await processor.processInvocations([
+                lateInvocation,
+                missingInvocation,
+                unreadableInvocation,
+            ])
+
+            expect(results).toHaveLength(2)
+            expect(results).toEqual(
+                expect.arrayContaining([
+                    expect.objectContaining({
+                        finished: true,
+                        invocation: expect.objectContaining({ id: lateInvocation.id }),
+                    }),
+                    expect.objectContaining({
+                        finished: true,
+                        error: 'The run state could not be decrypted',
+                        invocation: expect.objectContaining({
+                            id: unreadableInvocation.id,
+                            hogFlow: expect.objectContaining({ id: lateFlow.id }),
+                            state: expect.objectContaining({ sensitive: true }),
+                        }),
+                    }),
+                ])
+            )
             expect(jobQueue.dequeueInvocations).toHaveBeenLastCalledWith([missingInvocation])
+        })
+
+        it.each([
+            ['a run already queued', {}],
+            ['a rerun', { rerunAttempts: 1 }],
+        ])('runs %s to the end when the team is over its workflow quota', async (_name, context) => {
+            const billableFlow = await insertHogFlow(hub.postgres, {
+                ...new FixtureHogFlowBuilder().withTeamId(team.id).withStatus('active').withSimpleWorkflow().build(),
+                billable_action_types: ['function', 'function_email'],
+            })
+            await setTeamQuotaLimited(hub, team, 'workflow_destinations_dispatched', true)
+
+            const [result] = await processor.processInvocations([
+                createSerializedHogFlowInvocation(billableFlow, {
+                    event: { distinct_id: 'distinct_A_1', properties: {} } as any,
+                    ...context,
+                }),
+            ])
+
+            expect(result).toMatchObject({ finished: true, invocation: { hogFlow: { id: billableFlow.id } } })
+            expect(result.canceled).toBeFalsy()
         })
 
         it('terminates invocations as canceled when the workflow is disabled after being queued', async () => {
@@ -694,99 +737,43 @@ describe('CdpCyclotronWorkerHogFlow', () => {
             expect((results[0].invocation as CyclotronJobInvocationHogFlow).hogFlow?.id).toBe(hogFlow.id)
         })
 
-        describe('attachment files', () => {
-            const files = decodeAttachments({
-                tracking: { captureEngagement: false },
-                attachments: [{ filename: 'report.pdf', content: Buffer.from([0x25, 0x00, 0xff]).toString('base64') }],
-            })
-            let assertPool: Pool
+        it.each([
+            [
+                'is canceled',
+                (invocation: CyclotronJobInvocation) => (invocation.cancelRequestedAt = DateTime.now()),
+                () => processor,
+            ],
+            [
+                'lost its workflow',
+                (invocation: CyclotronJobInvocation) => (invocation.functionId = new UUIDT().toString()),
+                () => processor,
+            ],
+            [
+                'is canceled on the sandbox email queue',
+                (invocation: CyclotronJobInvocation) => (invocation.cancelRequestedAt = DateTime.now()),
+                () => new CdpCyclotronWorkerEmailSandbox(hub, createCdpConsumerDeps(hub), jobQueue),
+            ],
+        ])(
+            'releases the place in the frequency cap line of a held send whose run %s',
+            async (_label, leave, worker) => {
+                const valkey = createFrequencyCapValkeyPool(hub)!
+                const line = { key: `@posthog/workflows-frequency-cap/test/${new UUIDT()}/held`, member: 'held-send' }
+                await valkey.useClient({ name: 'test' }, (client) =>
+                    client.zadd(line.key, Date.now() + 60_000, line.member)
+                )
+                const invocation = createSerializedHogFlowInvocation(hogFlows[0], {
+                    event: { distinct_id: 'distinct_A_1', properties: {} } as any,
+                    currentAction: { id: 'email', startedAtTimestamp: Date.now(), frequencyCapHoldLine: line },
+                })
+                leave(invocation)
 
-            beforeEach(() => {
-                assertPool = new Pool({ connectionString: hub.CYCLOTRON_NODE_DATABASE_URL })
-            })
+                await worker().processInvocations([invocation])
 
-            afterEach(async () => {
-                await processor['emailAttachmentsService'].stop()
-                await assertPool.end()
-            })
-
-            it.each([
-                ['deletes the files of a run canceled before its email step', 'canceled', true, true, 0, 0, null],
-                ['deletes the files of a run whose send finished', 'finished', true, true, 0, 0, null],
-                [
-                    'deletes the files of a finished send whose job row is completed',
-                    'finished',
-                    true,
-                    true,
-                    0,
-                    0,
-                    'completed',
-                ],
-                [
-                    'keeps the files of a finished send whose job another worker now holds',
-                    'finished',
-                    true,
-                    true,
-                    1,
-                    0,
-                    'running',
-                ],
-                [
-                    'keeps the files of a finished send whose result was not written',
-                    'finished',
-                    true,
-                    false,
-                    1,
-                    0,
-                    null,
-                ],
-                ['keeps the files of a run rescheduled for a retry', 'rescheduled', true, true, 1, 0, null],
-                ['leaves stored files alone for a run that lists none', 'finished', false, true, 1, 0, null],
-                ["leaves another team's files under the same job id alone", 'finished', true, true, 1, 1, null],
-            ] as const)(
-                '%s',
-                async (_name, outcome, listsFiles, resultWritten, rowsLeft, storedTeamOffset, jobStatus) => {
-                    const invocation = createSerializedHogFlowInvocation(hogFlows[0], {
-                        event: { distinct_id: 'distinct_person_1', properties: {} } as any,
-                    })
-                    ;(invocation.state as CyclotronJobInvocationHogFlow['state']).send = {
-                        content: { subject: 'Receipt', text: 'Thanks' },
-                        tracking: { captureEngagement: false },
-                        attachments: listsFiles ? attachmentMetadata(files) : undefined,
-                    }
-                    if (outcome === 'canceled') {
-                        invocation.cancelRequestedAt = DateTime.now()
-                    }
-                    jest.spyOn(processor['hogFlowExecutor'], 'execute').mockImplementation((item) =>
-                        Promise.resolve(createInvocationResult(item, {}, { finished: outcome === 'finished' }))
-                    )
-                    await processor['emailAttachmentsService'].store(
-                        invocation.id,
-                        hogFlows[0].team_id + storedTeamOffset,
-                        files
-                    )
-                    if (!resultWritten) {
-                        jobQueue.queueInvocationResults.mockRejectedValueOnce(new Error('connection terminated'))
-                    }
-                    if (jobStatus) {
-                        await assertPool.query(
-                            `INSERT INTO cyclotron_jobs (id, team_id, queue_name, status, priority, scheduled, created, last_transition)
-                         VALUES ($1, $2, 'hogflow', $3, 0, NOW(), NOW(), NOW())`,
-                            [invocation.id, hogFlows[0].team_id, jobStatus]
-                        )
-                    }
-
-                    const { backgroundTask } = await processor.processBatch([invocation])
-                    await backgroundTask.catch(() => undefined)
-
-                    const rows = await assertPool.query(
-                        'SELECT id FROM cyclotron_email_attachments WHERE job_id = $1',
-                        [invocation.id]
-                    )
-                    expect(rows.rowCount).toBe(rowsLeft)
-                }
-            )
-        })
+                expect(
+                    await valkey.useClient({ name: 'test' }, (client) => client.zscore(line.key, line.member))
+                ).toBeNull()
+            }
+        )
 
         it('terminates cancel-requested invocations without loading the flow, so cancel works for deleted flows', async () => {
             const invocation = createSerializedHogFlowInvocation(hogFlows[0], {
@@ -811,6 +798,107 @@ describe('CdpCyclotronWorkerHogFlow', () => {
             // invocation keys the terminal lifecycle row as `hog_flow` (not `hog_function`) and
             // collapses the earlier `running` row instead of leaving the run stuck at `running`.
             expect((results[0].invocation as CyclotronJobInvocationHogFlow).hogFlow?.id).toBe(invocation.functionId)
+        })
+    })
+
+    describe('a run of a deactivated organization', () => {
+        const deactivatedWorkCount = async (): Promise<number> => {
+            const values = (await register.getSingleMetric('cdp_deactivated_organization_work_total')?.get())?.values
+            return values?.find((v) => v.labels.stage === 'hog_flow_dispatch')?.value ?? 0
+        }
+
+        it.each<[string, boolean | null, number]>([
+            ['off', false, 0],
+            ['shadow', false, 1],
+            ['shadow', true, 0],
+            ['shadow', null, 0],
+        ])('runs it in %s mode when the organization has is_active %s', async (mode, isActive, counted) => {
+            await hub.postgres.query(
+                PostgresUse.COMMON_WRITE,
+                'UPDATE posthog_organization SET is_active = $1 WHERE id = $2',
+                [isActive, team.organization_id],
+                'setOrganizationActive'
+            )
+            const countBefore = await deactivatedWorkCount()
+            const worker = new CdpCyclotronWorkerHogFlow(
+                { ...hub, CDP_DEACTIVATED_ORGANIZATIONS_MODE: mode },
+                createCdpConsumerDeps(hub),
+                jobQueue
+            )
+
+            const results = await worker.processInvocations([
+                createSerializedHogFlowInvocation(hogFlows[0], {
+                    event: { distinct_id: 'distinct_A_1', properties: { foo: 'bar' } } as any,
+                }),
+            ])
+
+            expect(results).toMatchObject([{ finished: true }])
+            expect(results[0].error).toBeUndefined()
+            expect((await deactivatedWorkCount()) - countBefore).toEqual(counted)
+        })
+
+        it('cancels a run of an archived workflow in shadow mode as before, and does not count it', async () => {
+            await hub.postgres.query(
+                PostgresUse.COMMON_WRITE,
+                'UPDATE posthog_organization SET is_active = false WHERE id = $1',
+                [team.organization_id],
+                'setOrganizationActive'
+            )
+            await hub.postgres.query(
+                PostgresUse.COMMON_WRITE,
+                `UPDATE posthog_hogflow SET status = 'archived' WHERE id = $1`,
+                [hogFlows[0].id],
+                'archiveHogFlow'
+            )
+            const countBefore = await deactivatedWorkCount()
+            const worker = new CdpCyclotronWorkerHogFlow(
+                { ...hub, CDP_DEACTIVATED_ORGANIZATIONS_MODE: 'shadow' },
+                createCdpConsumerDeps(hub),
+                jobQueue
+            )
+
+            const results = await worker.processInvocations([
+                createSerializedHogFlowInvocation(hogFlows[0], {
+                    event: { distinct_id: 'distinct_A_1', properties: { foo: 'bar' } } as any,
+                }),
+            ])
+
+            expect(results).toMatchObject([{ finished: true, canceled: true }])
+            expect((await deactivatedWorkCount()) - countBefore).toEqual(0)
+        })
+
+        it('counts a run once in shadow mode when its batch fails to load and is retried', async () => {
+            await hub.postgres.query(
+                PostgresUse.COMMON_WRITE,
+                'UPDATE posthog_organization SET is_active = false WHERE id = $1',
+                [team.organization_id],
+                'setOrganizationActive'
+            )
+            const missingFlow = new FixtureHogFlowBuilder()
+                .withTeamId(team.id)
+                .withStatus('active')
+                .withSimpleWorkflow()
+                .build()
+            const batch = [hogFlows[0], missingFlow].map((flow) =>
+                createSerializedHogFlowInvocation(flow, {
+                    event: { distinct_id: 'distinct_A_1', properties: { foo: 'bar' } } as any,
+                })
+            )
+            const countBefore = await deactivatedWorkCount()
+            const worker = new CdpCyclotronWorkerHogFlow(
+                { ...hub, CDP_DEACTIVATED_ORGANIZATIONS_MODE: 'shadow' },
+                createCdpConsumerDeps(hub),
+                jobQueue
+            )
+            jest.mocked(jobQueue.dequeueInvocations).mockRejectedValueOnce(new Error('dequeue failed'))
+
+            await expect(worker.processInvocations(batch)).rejects.toThrow('dequeue failed')
+            const countedAfterFailure = (await deactivatedWorkCount()) - countBefore
+            const results = await worker.processInvocations(batch)
+
+            expect(countedAfterFailure).toEqual(0)
+            expect(results).toMatchObject([{ finished: true }])
+            expect((await deactivatedWorkCount()) - countBefore).toEqual(1)
         })
     })
 })

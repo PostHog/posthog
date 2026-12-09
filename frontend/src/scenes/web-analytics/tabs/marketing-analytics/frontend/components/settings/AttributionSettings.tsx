@@ -6,9 +6,9 @@ import { LemonButton, LemonInput, LemonSelect } from '@posthog/lemon-ui'
 
 import { RestrictionScope, useRestrictedArea } from 'lib/components/RestrictedArea'
 import { TeamMembershipLevel } from 'lib/constants'
-import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { Spinner } from 'lib/lemon-ui/Spinner'
 import { Tooltip } from 'lib/lemon-ui/Tooltip'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { debounce } from 'lib/utils/async'
 import { teamLogic } from 'scenes/teamLogic'
 
@@ -22,22 +22,17 @@ import {
     MAX_ATTRIBUTION_WINDOW_DAYS,
     MIN_ATTRIBUTION_WINDOW_DAYS,
 } from '../../logic/utils'
+import { QuillAttributionSettings } from './QuillAttributionSettings'
 
-const SINGLE_TOUCH_OPTIONS = [
+const ATTRIBUTION_MODE_OPTIONS = [
     { value: AttributionMode.FirstTouch, label: 'First touch' },
     { value: AttributionMode.LastTouch, label: 'Last touch' },
-]
-
-const MULTI_TOUCH_OPTIONS = [
     { value: AttributionMode.Linear, label: 'Linear' },
     { value: AttributionMode.TimeDecay, label: 'Time decay' },
     { value: AttributionMode.PositionBased, label: 'Position based' },
 ]
 
-const MULTI_TOUCH_MODES = new Set([AttributionMode.Linear, AttributionMode.TimeDecay, AttributionMode.PositionBased])
-
 export function AttributionSettings(): JSX.Element {
-    const hasMultiTouchAttribution = useFeatureFlag('MARKETING_ANALYTICS_MULTI_TOUCH_ATTRIBUTION')
     const { marketingAnalyticsConfig } = useValues(marketingAnalyticsSettingsLogic)
     const {
         updateAttributionWindowDays: updateAttributionWindowDaysAction,
@@ -48,20 +43,11 @@ export function AttributionSettings(): JSX.Element {
         scope: RestrictionScope.Project,
         minimumAccessLevel: TeamMembershipLevel.Admin,
     })
-
-    const attributionModeOptions = useMemo(
-        () => (hasMultiTouchAttribution ? [...SINGLE_TOUCH_OPTIONS, ...MULTI_TOUCH_OPTIONS] : SINGLE_TOUCH_OPTIONS),
-        [hasMultiTouchAttribution]
-    )
+    const quillSurface = useQuillSurface()
 
     // Get attribution settings from config with defaults
     const attribution_window_days = marketingAnalyticsConfig?.attribution_window_days ?? DEFAULT_ATTRIBUTION_WINDOW_DAYS
-    const rawAttributionMode = marketingAnalyticsConfig?.attribution_mode ?? DEFAULT_ATTRIBUTION_MODE
-    // Fall back to last touch if the stored mode is multi-touch but the flag is off
-    const attribution_mode =
-        !hasMultiTouchAttribution && MULTI_TOUCH_MODES.has(rawAttributionMode)
-            ? AttributionMode.LastTouch
-            : rawAttributionMode
+    const attribution_mode = marketingAnalyticsConfig?.attribution_mode ?? DEFAULT_ATTRIBUTION_MODE
 
     // Local state for immediate UI updates
     const [localDays, setLocalDays] = useState(attribution_window_days)
@@ -136,6 +122,44 @@ export function AttributionSettings(): JSX.Element {
         }
     }, [hasError, localDays, attribution_window_days, debouncedUpdateDays])
 
+    const saveDisabledReason = hasError
+        ? `Please enter a valid value between ${MIN_ATTRIBUTION_WINDOW_DAYS} and ${MAX_ATTRIBUTION_WINDOW_DAYS} days`
+        : localDays === attribution_window_days
+          ? 'No changes to save'
+          : restrictedReason
+
+    const attributionModeDescription =
+        localAttributionMode === AttributionMode.FirstTouch
+            ? 'Credit the first marketing touchpoint in the customer journey'
+            : localAttributionMode === AttributionMode.LastTouch
+              ? 'Credit the last marketing touchpoint before conversion'
+              : localAttributionMode === AttributionMode.Linear
+                ? 'Distribute credit equally across all touchpoints'
+                : localAttributionMode === AttributionMode.TimeDecay
+                  ? `More credit to touchpoints closer to the conversion. Credit halves every ${Math.round(localDays / 4)} days.`
+                  : 'First and last touchpoints get 40% each, remaining 20% split among middle touchpoints'
+
+    if (quillSurface) {
+        return (
+            <QuillAttributionSettings
+                currentTeamLoading={currentTeamLoading}
+                windowSelectValue={isCustomValue ? 'custom' : localDays}
+                onDaysChange={handleDaysChange}
+                localDays={localDays}
+                onCustomInputChange={handleCustomInputChange}
+                onKeyDown={handleKeyDown}
+                hasError={hasError}
+                onSave={saveCustomInput}
+                saveDisabledReason={saveDisabledReason}
+                restrictedReason={restrictedReason}
+                attributionModeOptions={ATTRIBUTION_MODE_OPTIONS}
+                localAttributionMode={localAttributionMode}
+                onAttributionModeChange={handleAttributionModeChange}
+                attributionModeDescription={attributionModeDescription}
+            />
+        )
+    }
+
     return (
         <div className="space-y-4">
             <div>
@@ -185,13 +209,7 @@ export function AttributionSettings(): JSX.Element {
                             type="primary"
                             size="small"
                             onClick={saveCustomInput}
-                            disabledReason={
-                                hasError
-                                    ? `Please enter a valid value between ${MIN_ATTRIBUTION_WINDOW_DAYS} and ${MAX_ATTRIBUTION_WINDOW_DAYS} days`
-                                    : localDays === attribution_window_days
-                                      ? 'No changes to save'
-                                      : restrictedReason
-                            }
+                            disabledReason={saveDisabledReason}
                             data-attr="attribution-window-save-button"
                         >
                             Save
@@ -216,7 +234,7 @@ export function AttributionSettings(): JSX.Element {
                     </label>
                     <div className="max-w-md">
                         <div className="flex items-center gap-1 bg-border rounded p-1">
-                            {attributionModeOptions.map((option) => (
+                            {ATTRIBUTION_MODE_OPTIONS.map((option) => (
                                 <LemonButton
                                     key={option.value}
                                     type={localAttributionMode === option.value ? 'primary' : 'tertiary'}
@@ -231,17 +249,7 @@ export function AttributionSettings(): JSX.Element {
                             ))}
                         </div>
                     </div>
-                    <p className="text-xs text-muted-foreground mt-1">
-                        {localAttributionMode === AttributionMode.FirstTouch
-                            ? 'Credit the first marketing touchpoint in the customer journey'
-                            : localAttributionMode === AttributionMode.LastTouch
-                              ? 'Credit the last marketing touchpoint before conversion'
-                              : localAttributionMode === AttributionMode.Linear
-                                ? 'Distribute credit equally across all touchpoints'
-                                : localAttributionMode === AttributionMode.TimeDecay
-                                  ? `More credit to touchpoints closer to the conversion. Credit halves every ${Math.round(localDays / 4)} days.`
-                                  : 'First and last touchpoints get 40% each, remaining 20% split among middle touchpoints'}
-                    </p>
+                    <p className="text-xs text-muted-foreground mt-1">{attributionModeDescription}</p>
                 </div>
             </div>
         </div>

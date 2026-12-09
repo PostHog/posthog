@@ -39,11 +39,7 @@ from posthog.integrations import (
 )
 from posthog.sync import database_sync_to_async_pool
 
-from products.warehouse_sources.backend.facade.contracts import (
-    UNREADABLE_WAREHOUSE_SOURCE_USAGE_TYPE,
-    WAREHOUSE_SOURCE_USAGE_TYPE,
-    SharedCredentialsError,
-)
+from products.warehouse_sources.backend.facade.contracts import WAREHOUSE_SOURCE_USAGE_TYPE, SharedCredentialsError
 from products.warehouse_sources.backend.logic.credential_auth_types import credentials_accessor
 from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
 from products.warehouse_sources.backend.types import ExternalDataSourceType
@@ -175,16 +171,12 @@ class WarehouseSourceCredentialsStore:
         current = _fields_of(row.sensitive_config)
         # Each save of a source writes all its inputs again, so most writes change no field. Such a
         # write needs no confirmation, also when the row is shared.
-        if current is not None and same_connection_fields(current, fields):
+        if current is not None and same_connection_fields(
+            comparable_connection_fields(source_type, current), comparable_connection_fields(source_type, fields)
+        ):
             return IntegrationReference.from_legacy_id(pk)
         try:
-            # A source whose inputs do not decode may use the row, so it blocks a delete. It does not make an
-            # edit shared: else one broken source of the kind would block every edit of every row of the kind.
-            others = [
-                usage
-                for usage in _other_usages(rows, source, row.id)
-                if usage.type != UNREADABLE_WAREHOUSE_SOURCE_USAGE_TYPE
-            ]
+            others = _other_usages(rows, source, row.id)
         except IntegrationNotFound as error:
             raise CredentialsNotFoundError(f"Credentials of source {source.id} do not exist") from error
         if others:
@@ -298,6 +290,7 @@ def _identity(source_type: str, fields: Mapping[str, Any]) -> str:
     )
 
     source = SourceRegistry.get_source(ExternalDataSourceType(source_type))
+    fields = comparable_connection_fields(source_type, fields)
     return json.dumps(_identity_parts(fields, source.credential_identity_fields), sort_keys=True)
 
 
@@ -307,7 +300,11 @@ def _identity_parts(fields: Mapping[str, Any], names: frozenset[str], prefix: st
     parts: dict[str, Any] = {}
     for key, value in fields.items():
         path = f"{prefix}{key}"
-        if key in names:
+        if key == "selection":
+            # The auth method is part of the connection. A branch can keep its credential outside the
+            # row (an IAM role), so a switch must not rewrite the row the other users still read.
+            parts[path] = _normalized(value)
+        elif key in names:
             part = _identity_value(str(key), value)
             # An unset and a blank value match.
             if part not in ("", {}):
@@ -403,9 +400,27 @@ def same_connection_fields(first: Mapping[str, Any], second: Mapping[str, Any]) 
     return _set_values(first) == _set_values(second)
 
 
+def comparable_connection_fields(source_type: str, fields: Mapping[str, Any]) -> dict[str, Any]:
+    """The fields with each select branch in its container. A row written before a source moved its
+    fields into a select holds them at the top level, and they still name the same connection."""
+    from products.warehouse_sources.backend.temporal.data_imports.sources.common.base import (  # noqa: PLC0415 — keeps the registry off the store import path
+        nest_flat_select_containers,
+    )
+    from products.warehouse_sources.backend.temporal.data_imports.sources.common.registry import (  # noqa: PLC0415 — as above
+        SourceRegistry,
+    )
+
+    source = SourceRegistry.get_source(ExternalDataSourceType(source_type))
+    return nest_flat_select_containers(dict(fields), source.get_source_config.fields, source.flat_stored_selects)
+
+
 def _set_values(fields: Mapping[str, Any]) -> dict[str, Any]:
     # A parsed config writes its unset optional fields as None, so a missing key and an empty value match.
-    return {key: value for key, value in _normalized(fields).items() if value not in ("", {}, [])}
+    # The same holds inside a nested container, such as a select branch.
+    values = {
+        key: _set_values(value) if isinstance(value, Mapping) else value for key, value in _normalized(fields).items()
+    }
+    return {key: value for key, value in values.items() if value not in ("", {}, [])}
 
 
 def _fields_of(sensitive_config: Any) -> dict[str, Any] | None:

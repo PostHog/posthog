@@ -9,9 +9,10 @@ import {
 import {
     type WarehouseNativeBinding,
     alignMetricsWithExposure,
-    experimentUsesWarehouseNativeSources,
     getExperimentMetricDataSources,
+    getExposureSourceBlockedReasons,
     getWarehouseNativeMetricError,
+    getWarehouseNativeMismatchError,
     toWarehouseNativeMetric,
 } from './warehouseNativeSources'
 
@@ -121,20 +122,50 @@ describe('warehouseNativeSources', () => {
                     },
                 },
             },
-            true,
             { warehouseNative: false, posthog: false },
         ],
         [
             'a warehouse-native shared metric',
             { saved_metrics: [{ query: meanMetric(warehouseSource()) }] },
-            true,
             { warehouseNative: true, posthog: false },
         ],
-        ['event metrics only', { metrics: [EVENTS_METRIC] }, false, { warehouseNative: false, posthog: true }],
-    ])('knows which data sources an experiment with %s reads', (_, experiment, usesWarehouse, metricDataSources) => {
+        ['event metrics only', { metrics: [EVENTS_METRIC] }, { warehouseNative: false, posthog: true }],
+    ])('knows which data sources an experiment with %s reads', (_, experiment, metricDataSources) => {
         const full = { metrics: [], metrics_secondary: [], saved_metrics: [], ...experiment }
 
-        expect(experimentUsesWarehouseNativeSources(full)).toBe(usesWarehouse)
         expect(getExperimentMetricDataSources(full)).toEqual(metricDataSources)
+    })
+
+    it.each([
+        ['an event exposure with event metrics', false, { warehouseNative: false, posthog: true }, 'warehouseNative'],
+        ['a warehouse-native exposure with its metrics', true, { warehouseNative: true, posthog: false }, 'posthog'],
+        ['an exposure with no metrics', true, { warehouseNative: false, posthog: false }, null],
+    ] as const)('blocks the other data source for %s', (_, exposureIsWarehouseNative, metricDataSources, blocked) => {
+        const reasons = getExposureSourceBlockedReasons(exposureIsWarehouseNative, metricDataSources)
+
+        expect(!!reasons.warehouseNative).toBe(blocked === 'warehouseNative')
+        expect(!!reasons.posthog).toBe(blocked === 'posthog')
+    })
+
+    it.each([
+        ['a shared metric on the same connection and unit', warehouseSource(), null],
+        ['a shared metric on another connection', warehouseSource({ connection_id: 'connection-2' }), /shared metric/],
+        [
+            'a shared metric on another unit',
+            warehouseSource({ unit: { unit_type: 'account', id_namespace: 'crm_account_id' } }),
+            /shared metric/,
+        ],
+    ])('checks a warehouse-native exposure against %s', (_, sharedSource, expected) => {
+        const exposure = { ...warehouseSource(), kind: NodeKind.ExperimentWarehouseNativeExposureConfig as const }
+
+        const error = getWarehouseNativeMismatchError(exposure, { warehouseNative: true, posthog: false }, [
+            meanMetric(sharedSource),
+        ])
+
+        if (expected) {
+            expect(error).toMatch(expected)
+        } else {
+            expect(error).toBeNull()
+        }
     })
 })

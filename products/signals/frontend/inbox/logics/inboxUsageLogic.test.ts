@@ -21,7 +21,7 @@ const mockUsageEndpoints = (
 ): void => {
     useMocks({
         get: {
-            '/api/billing': () => [
+            '/api/organizations/:organization_id/billing/': () => [
                 200,
                 {
                     products: [
@@ -54,20 +54,49 @@ const PRICED_INBOX_PRODUCT = {
     ],
 }
 
-const mountPricedForSave = async (saveStatus: number): Promise<ReturnType<typeof inboxUsageLogic.build>> => {
+const mountPriced = async ({
+    saveStatus = 200,
+    onSave,
+    customLimitUsd,
+    perCreditUsd = '0.01',
+    usageBasedStartDate,
+}: {
+    saveStatus?: number
+    onSave?: (body: Record<string, any>) => void
+    customLimitUsd?: number
+    perCreditUsd?: string
+    usageBasedStartDate?: string
+} = {}): Promise<ReturnType<typeof inboxUsageLogic.build>> => {
+    const product = {
+        ...PRICED_INBOX_PRODUCT,
+        tiers: [PRICED_INBOX_PRODUCT.tiers[0], { unit_amount_usd: perCreditUsd, up_to: null }],
+    }
     useMocks({
         get: {
-            '/api/billing': () => [200, { products: [PRICED_INBOX_PRODUCT] }],
+            '/api/organizations/:organization_id/billing/': () => [
+                200,
+                {
+                    products: usageBasedStartDate
+                        ? [product, { type: 'inbox_usage', current_usage: 0, current_amount_usd: '0' }]
+                        : [product],
+                    custom_limits_usd: customLimitUsd != null ? { inbox: customLimitUsd } : {},
+                    usage_summary: usageBasedStartDate
+                        ? { signals_spend_credits: { billing_start_date: usageBasedStartDate } }
+                        : {},
+                },
+            ],
             '/api/projects/:team_id/signals/reports/refund-summary/': () => [
                 200,
                 { period_billable_credits: 0, credited_credits: 0, credited_refund_count: 0, quota_limited: false },
             ],
         },
         patch: {
-            '/api/billing': () =>
-                saveStatus === 200
-                    ? [200, { products: [PRICED_INBOX_PRODUCT], custom_limits_usd: { inbox: 75 } }]
-                    : [saveStatus, { attr: 'custom_limits_usd', detail: 'Rejected.' }],
+            '/api/organizations/:organization_id/billing///': async ({ request }) => {
+                onSave?.((await request.json()) as Record<string, any>)
+                return saveStatus === 200
+                    ? [200, { products: [product], custom_limits_usd: { inbox: 75 } }]
+                    : [saveStatus, { attr: 'custom_limits_usd', detail: 'Rejected.' }]
+            },
         },
     })
     featureFlagLogic.mount()
@@ -99,17 +128,16 @@ const mountWithUsage = async (
     return logic
 }
 
-const mockSpendBilling = (
-    cutoff: string | undefined,
-    discountPercent = 0,
-    amountUsd: string | null = '12.34'
-): void => {
+const mockSpendBilling = (cutoff: string | undefined, discountPercent = 0, credits: number | null = 1234): void => {
     useMocks({
         get: {
-            '/api/billing': () => [
+            '/api/organizations/:organization_id/billing/': () => [
                 200,
                 {
-                    products: [PRICED_INBOX_PRODUCT, { type: 'inbox_usage', current_amount_usd: amountUsd }],
+                    products: [
+                        PRICED_INBOX_PRODUCT,
+                        { type: 'inbox_usage', current_usage: credits, current_amount_usd: '12.34' },
+                    ],
                     discount_percent: discountPercent,
                     usage_summary: {
                         signals_spend_credits: { billing_start_date: cutoff },
@@ -148,19 +176,23 @@ describe('inboxUsageLogic', () => {
         jest.restoreAllMocks()
     })
 
-    it.each<[number, string | null, number | null]>([
-        [0, '100', 100],
-        [30, '100', 70],
-        [100, '100', 0],
+    it.each<[number, number | null, number | null]>([
+        [0, 100, 100],
+        [30, 100, 100],
+        [100, 100, 100],
         [30, null, null],
-    ])('applies the account discount to spend (%s%%, $%s)', async (discountPercent, amountUsd, expected) => {
-        jest.useFakeTimers({ advanceTimers: true, now: new Date('2026-06-11T12:00:00Z') })
-        mockSpendBilling('2026-06-10', discountPercent, amountUsd)
-        logic = inboxUsageLogic()
-        logic.mount()
-        await expectLogic(logic).toFinishAllListeners()
-        expect(logic.values.spendAmountUsd).toBe(expected)
-    })
+        [0, 0, 0],
+    ])(
+        'shows recorded credits independently of the account discount (%s%%, %s credits)',
+        async (discountPercent, credits, expected) => {
+            jest.useFakeTimers({ advanceTimers: true, now: new Date('2026-06-11T12:00:00Z') })
+            mockSpendBilling('2026-06-10', discountPercent, credits)
+            logic = inboxUsageLogic()
+            logic.mount()
+            await expectLogic(logic).toFinishAllListeners()
+            expect(logic.values.spendCredits).toBe(expected)
+        }
+    )
 
     it('switches meters and refreshes quota at UTC midnight, ignoring a pending legacy response', async () => {
         jest.useFakeTimers({ advanceTimers: true, now: new Date('2026-06-09T23:59:00Z') })
@@ -321,29 +353,60 @@ describe('inboxUsageLogic', () => {
 
     // A rejected save that closes the modal reads as a saved limit while the agents stay paused.
     it.each([
-        ['closes the modal and reloads the paused state when the save lands', 200, false, ['loadRefundSummary']],
-        ['keeps the modal open when billing rejects the save', 400, true, []],
-    ])('%s', async (_case, saveStatus, expectedModalOpen, expectedFollowUps) => {
-        logic = await mountPricedForSave(saveStatus)
+        [
+            'closes the modal and reloads the paused state when the save lands',
+            200,
+            undefined,
+            false,
+            ['loadRefundSummary'],
+            { inbox: 75 },
+        ],
+        ['keeps the modal open when billing rejects the save', 400, undefined, true, [], { inbox: 75 }],
+        [
+            'sets the usage-based limit too once billing has moved the organization onto it',
+            200,
+            '2099-01-01',
+            false,
+            ['loadRefundSummary'],
+            { inbox: 75, inbox_usage: 75 },
+        ],
+    ])('%s', async (_case, saveStatus, usageBasedStartDate, expectedModalOpen, expectedFollowUps, expectedLimits) => {
+        const savedBodies: Record<string, any>[] = []
+        logic = await mountPriced({ saveStatus, usageBasedStartDate, onSave: (body) => savedBodies.push(body) })
         logic.actions.openModal()
-        logic.actions.setLimitFormValue('prs', 8)
+        logic.actions.setLimitFormValue('usd', 75)
 
         await expectLogic(logic, () => logic?.actions.submitLimitForm())
             .toDispatchActions([...expectedFollowUps, 'submitLimitFormSuccess'])
             .toFinishAllListeners()
 
         expect(logic.values.isModalOpen).toBe(expectedModalOpen)
+        expect(savedBodies).toEqual([{ custom_limits_usd: expectedLimits }])
     })
 
-    it('rejects a PR limit whose dollar cap is above the billing ceiling', async () => {
-        logic = await mountPricedForSave(200)
+    it('rejects a dollar limit above the billing ceiling', async () => {
+        logic = await mountPriced()
         logic.actions.openModal()
 
-        logic.actions.setLimitFormValue('prs', 3336)
-        expect(logic.values.limitFormValidationErrors.prs).toBeUndefined()
+        logic.actions.setLimitFormValue('usd', 50000)
+        expect(logic.values.limitFormValidationErrors.usd).toBeUndefined()
 
-        logic.actions.setLimitFormValue('prs', 3337)
-        expect(logic.values.limitFormValidationErrors.prs).toBe('Maximum is 3,336 PRs')
+        logic.actions.setLimitFormValue('usd', 50001)
+        expect(logic.values.limitFormValidationErrors.usd).toBe('Maximum is $50,000')
+    })
+
+    it.each([
+        // [case, price per credit, dollar limit, expected PRs (3 free + billable)]
+        ['stops at the PR that reaches a limit that is a multiple of the price', '0.01', 75, 8],
+        ['counts the PR that crosses the limit', '0.01', 25, 5],
+        ['adds no PR for float error in the price', '0.009', 27, 5],
+    ])('%s', async (_case, perCreditUsd, customLimitUsd, expectedPrs) => {
+        logic = await mountPriced({ customLimitUsd, perCreditUsd })
+        expect(logic.values.limitPrs).toBe(expectedPrs)
+
+        logic.actions.openModal()
+        expect(logic.values.limitForm.usd).toBe(customLimitUsd)
+        expect(logic.values.estimatedPrs).toBe(expectedPrs)
     })
 
     // The org-keyed refunds flag resolves late on the client, so the client can fire the summary
@@ -353,7 +416,7 @@ describe('inboxUsageLogic', () => {
     it('degrades to null when the server returns 404 for the refund summary', async () => {
         useMocks({
             get: {
-                '/api/billing': () => [
+                '/api/organizations/:organization_id/billing/': () => [
                     200,
                     { products: [{ type: 'inbox', display_divisor: CREDITS_PER_PR, current_usage: 1500 }] },
                 ],

@@ -28,10 +28,9 @@ import collections
 import dataclasses
 from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 from urllib.parse import urlencode
 
-import duckdb
 import pyarrow as pa
 import structlog
 
@@ -59,6 +58,9 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.generated_
     MotherduckSourceConfig,
 )
 from products.warehouse_sources.backend.types import IncrementalFieldType
+
+if TYPE_CHECKING:
+    import duckdb
 
 __all__ = [
     "MOTHERDUCK_TRANSIENT_ERRORS",
@@ -90,7 +92,13 @@ MOTHERDUCK_SYSTEM_DATABASES = ("md_information_schema", "system", "temp", "memor
 # extension's init, the same class a wrong database name or access token produces, so the class
 # below cannot tell an outage from a config problem. These are MotherDuck's own wordings for one.
 # Matched as one phrase: "please try again later" alone also ends other driver errors.
-MOTHERDUCK_TRANSIENT_ERRORS = ("could not connect to motherduck. please try again later",)
+# The second phrase is MotherDuck's own internal-error template, raised as an `Invalid Error`
+# mid-query (e.g. while streaming Arrow batches) rather than at connection time: a failure on
+# their side, not ours, with only their support-ticket error ID varying between occurrences.
+MOTHERDUCK_TRANSIENT_ERRORS = (
+    "could not connect to motherduck. please try again later",
+    "encountered an internal motherduck error",
+)
 
 MOTHERDUCK_UNAVAILABLE_MESSAGE = (
     "MotherDuck is temporarily unavailable, so PostHog couldn't connect. This isn't a problem with "
@@ -153,6 +161,8 @@ def connect(access_token: str, database: Optional[str] = None, *, read_only: boo
     Read-only by default: neither imports nor direct queries write, so DuckDB rejects every
     write statement engine-side regardless of what the token is granted.
     """
+    import duckdb  # noqa: PLC0415 - importing duckdb starts native threads, so the source import path must not load it
+
     connection_string = build_motherduck_connection_string(database, access_token)
     config = dict(DUCKDB_LOCAL_CONFIG)
     # Extension autoload runs as the connection opens, so the store has to exist by then. Creating

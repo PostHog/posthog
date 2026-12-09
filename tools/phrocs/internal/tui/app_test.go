@@ -2,13 +2,23 @@ package tui
 
 import (
 	"fmt"
+	"os"
+	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/posthog/posthog/phrocs/internal/config"
 	"github.com/posthog/posthog/phrocs/internal/docker"
 	"github.com/posthog/posthog/phrocs/internal/process"
 )
+
+// Most tests feed output events back to back and read the viewport right
+// after, so they run without the refresh throttle.
+func TestMain(m *testing.M) {
+	outputRefreshInterval = 0
+	os.Exit(m.Run())
+}
 
 // testConfig creates a Config with the named stub processes (no autostart).
 func testConfig(names ...string) *config.Config {
@@ -308,6 +318,27 @@ func TestCopyMode_setAnchor(t *testing.T) {
 	m = update(m, keypress('c'))
 	if m.copyAnchor != m.copyCursor {
 		t.Errorf("first c in copy mode should set anchor to copyCursor (%d), got %d", m.copyCursor, m.copyAnchor)
+	}
+}
+
+func TestOutput_refreshIsThrottled(t *testing.T) {
+	outputRefreshInterval = time.Hour
+	t.Cleanup(func() { outputRefreshInterval = 0 })
+	m := readyModel(t, "backend")
+	p, _ := m.mgr.Get("backend")
+
+	p.AppendLine("first")
+	m = update(m, process.OutputMsg{Name: "backend"})
+	p.AppendLine("second")
+	next, cmd := m.Update(process.OutputMsg{Name: "backend"})
+	m = next.(Model)
+	if strings.Contains(m.viewport.GetContent(), "second") || cmd == nil {
+		t.Fatalf("second refresh inside the interval should be queued, content %q", m.viewport.GetContent())
+	}
+
+	m = update(m, outputRefreshMsg{})
+	if !strings.Contains(m.viewport.GetContent(), "second") {
+		t.Errorf("queued refresh should load new output, content %q", m.viewport.GetContent())
 	}
 }
 
@@ -1291,6 +1322,28 @@ func TestSetup_handleDevApplyMsgError(t *testing.T) {
 	}
 	if !m.setupMode {
 		t.Error("should remain in setup mode after error")
+	}
+}
+
+func TestSetup_handleDevApplyMsgHoldsDependentUntilDependencyIsReady(t *testing.T) {
+	m := setupModel(t)
+	m.mgr.SetSend(func(tea.Msg) {})
+	t.Cleanup(m.mgr.StopAll)
+	m.handleDevApplyMsg(devApplyMsg{cfg: &config.Config{Scrollback: 1000, Procs: map[string]config.ProcConfig{
+		"infra": {Shell: "sleep 30", ReadyPattern: "never-printed"},
+		"app":   {Shell: "sleep 30", DependsOn: []string{"infra"}},
+	}}})
+	app, _ := m.mgr.Get("app")
+
+	deadline := time.Now().Add(5 * time.Second)
+	for !strings.Contains(strings.Join(app.Lines(), "\n"), "waiting for infra") {
+		if time.Now().After(deadline) {
+			t.Fatalf("app never waited on infra (status %s, pid %d)", app.Status(), app.PID())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if app.PID() != 0 {
+		t.Fatalf("app spawned (pid %d) before infra was ready", app.PID())
 	}
 }
 

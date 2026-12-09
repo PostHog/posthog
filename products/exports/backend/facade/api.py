@@ -6,7 +6,8 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from django.conf import settings
-from django.db.models import Q
+from django.db.models import CharField, Func, Q, QuerySet
+from django.db.models.fields.json import KeyTransform
 from django.http.response import HttpResponseBase
 from django.utils.timezone import now
 
@@ -24,7 +25,7 @@ from posthog.temporal.common.client import async_connect
 from posthog.temporal.exports.workflows import ExportAssetWorkflow, ExportAssetWorkflowInputs
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
-from products.dashboards.backend.models.dashboard import Dashboard
+from products.dashboards.backend.facade import api as dashboards_api
 from products.exports.backend.models.exported_asset import (
     DATASET_EXPORT_KIND as DATASET_EXPORT_KIND,
     ExportedAsset,
@@ -58,6 +59,7 @@ def create_export_asset_async(
     export_format: str,
     export_context: dict[str, object],
     expires_after: datetime | None = None,
+    is_system: bool = False,
 ) -> ExportedAsset:
     if export_format not in ExportedAsset.get_supported_format_values():
         raise ValueError(f"Unsupported export format: {export_format}")
@@ -67,6 +69,7 @@ def create_export_asset_async(
         created_by=created_by,
         export_format=export_format,
         export_context=export_context,
+        is_system=is_system,
         # None keeps the model's format-default TTL (see ExportedAsset.save).
         expires_after=ExportedAsset.round_up_expiry(expires_after) if expires_after is not None else None,
     )
@@ -97,6 +100,38 @@ def create_export_asset_async(
             asset.save(update_fields=["exception", "exception_type"])
     asset.refresh_from_db()
     return asset
+
+
+def _session_recording_exports(team_id: int) -> QuerySet[ExportedAsset]:
+    return (
+        ExportedAsset.objects.filter(team_id=team_id)
+        .filter(export_context__has_key="session_recording_id")
+        .alias(
+            session_recording_id_type=Func(
+                KeyTransform("session_recording_id", "export_context"),
+                function="jsonb_typeof",
+                output_field=CharField(),
+            )
+        )
+        # Older exports stored numeric ids, and malformed ones stored lists or objects, which can't name a recording.
+        .filter(session_recording_id_type__in=("string", "number"))
+        .exclude(export_context__session_recording_id="")
+    )
+
+
+def exported_session_recording_ids(*, team_id: int) -> list[str]:
+    """Ids of the team's recordings that have an export, newest export first, each listed once."""
+    ids = (
+        _session_recording_exports(team_id)
+        .order_by("-created_at")
+        .values_list("export_context__session_recording_id", flat=True)
+    )
+    # Older exports stored numeric ids, and callers pass these on as recording ids, which are strings.
+    return list(dict.fromkeys(str(recording_id) for recording_id in ids))
+
+
+def count_exported_session_recordings(*, team_id: int) -> int:
+    return _session_recording_exports(team_id).values("export_context__session_recording_id").distinct().count()
 
 
 def get_export_asset(*, team_id: int, asset_id: int) -> ExportedAsset | None:
@@ -286,9 +321,9 @@ def _create_png_export_asset(
             raise ValueError("Insight not found")
         insight_id = insight.id
     if dashboard_id is not None:
-        dashboard = Dashboard.objects.filter(team_id=team.id, id=dashboard_id, deleted=False).first()
-        if dashboard is None or not UserAccessControl(user=created_by, team=team).check_access_level_for_object(
-            dashboard, "viewer"
+        dashboard = dashboards_api.get_dashboard(team_id=team.id, dashboard_id=dashboard_id)
+        if dashboard is None or not dashboards_api.can_access_dashboard(
+            dashboard, user_access_control=UserAccessControl(user=created_by, team=team)
         ):
             raise ValueError("Dashboard not found")
     if execution_mode != ExecutionMode.CALCULATE_BLOCKING_ALWAYS:

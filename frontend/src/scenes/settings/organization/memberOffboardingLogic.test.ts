@@ -33,6 +33,14 @@ const resources = [
     },
 ]
 
+const connection = { ...resources[0], id: 'mcp_shared_connection:1', kind: 'mcp_shared_connection' }
+
+const keysResponse = (hasKeys: boolean): Record<string, unknown> => ({
+    has_keys: hasKeys,
+    has_keys_active_last_week: false,
+    keys: hasKeys ? [{ name: 'Nightly export', last_used_at: null }] : [],
+})
+
 describe('memberOffboardingLogic', () => {
     let logic: ReturnType<typeof memberOffboardingLogic.build>
     let submitted: unknown[]
@@ -181,6 +189,51 @@ describe('memberOffboardingLogic', () => {
         expect(logic.values.keep).toEqual([])
     })
 
+    it.each([false, true])(
+        'transfers selected subscriptions and alerts, retaining failures for retry (%s)',
+        async (failAlert) => {
+            const subscription = { ...resources[0], id: 'subscription:1', resource_id: '1', kind: 'subscription' }
+            const alert = { ...resources[0], id: 'alert:2', resource_id: '2', kind: 'alert', team_id: 2 }
+            useMocks({
+                get: {
+                    '/api/organizations/:organization/members/:user/offboarding_preview/': [
+                        subscription,
+                        alert,
+                        resources[0],
+                    ],
+                },
+                post: {
+                    '/api/projects/:project/:kind/:resource/take_ownership/': async ({ request }) => {
+                        updates.push({ path: new URL(request.url).pathname, body: await request.json() })
+                        return request.url.includes('/alerts/') && failAlert
+                            ? [400, { detail: 'The new owner cannot access this insight.' }]
+                            : [200, {}]
+                    },
+                },
+            })
+            await expectLogic(logic, () => logic.actions.open(MOCK_SECOND_ORGANIZATION_MEMBER)).toFinishAllListeners()
+            logic.actions.openTransfer([subscription.id, alert.id])
+            logic.actions.setTransferOwner(MOCK_DEFAULT_ORGANIZATION_MEMBER.user)
+            await expectLogic(logic, () => logic.actions.transferOwnership()).toFinishAllListeners()
+
+            expect(updates).toEqual(
+                expect.arrayContaining([
+                    {
+                        path: '/api/projects/1/subscriptions/1/take_ownership/',
+                        body: { user_uuid: MOCK_DEFAULT_ORGANIZATION_MEMBER.user.uuid },
+                    },
+                    {
+                        path: '/api/projects/2/alerts/2/take_ownership/',
+                        body: { user_uuid: MOCK_DEFAULT_ORGANIZATION_MEMBER.user.uuid },
+                    },
+                ])
+            )
+            expect(logic.values.resources).toEqual(failAlert ? [alert, resources[0]] : [resources[0]])
+            expect(logic.values.transferIds).toEqual(failAlert ? [alert.id] : [])
+            expect(submitted).toEqual([])
+        }
+    )
+
     it('limits bulk updates to five requests in flight', async () => {
         const manyResources = Array.from({ length: 12 }, (_, index) => ({
             ...resources[0],
@@ -280,6 +333,97 @@ describe('memberOffboardingLogic', () => {
         await expectLogic(logic, () => logic.actions.remove()).toDispatchActions(['removeSuccess'])
     })
 
+    it.each([
+        { mcp: 'none', keys: 'none', label: null },
+        { mcp: 'some', keys: 'none', label: 'I understand the MCP connections above will stop working.' },
+        { mcp: 'none', keys: 'some', label: 'I understand the API keys above will stop working.' },
+        { mcp: 'some', keys: 'some', label: 'I understand the MCP connections and API keys above will stop working.' },
+        { mcp: 'error', keys: 'none', label: 'I understand the MCP connections above will stop working.' },
+        { mcp: 'none', keys: 'error', label: 'I understand the API keys above will stop working.' },
+    ])('asks to confirm lost access when mcp=$mcp and keys=$keys', async ({ mcp, keys, label }) => {
+        useMocks({
+            get: {
+                '/api/organizations/:organization/members/:user/offboarding_preview/': () =>
+                    mcp === 'error'
+                        ? [500, { detail: 'Review unavailable' }]
+                        : [200, mcp === 'some' ? [connection] : []],
+                '/api/organizations/:organization/members/:user/scoped_api_keys/': () =>
+                    keys === 'error' ? [500, { detail: 'Keys unavailable' }] : [200, keysResponse(keys === 'some')],
+            },
+        })
+        await expectLogic(logic, () => logic.actions.open(MOCK_SECOND_ORGANIZATION_MEMBER)).toFinishAllListeners()
+        await expectLogic(logic).toFinishAllListeners()
+        expect(logic.values.acknowledgementLabel).toEqual(label)
+        expect(logic.values.removeDisabledReason).toEqual(
+            label ? 'Confirm you understand what will stop working' : null
+        )
+        logic.actions.setAcknowledged(true)
+        expect(logic.values.removeDisabledReason).toBeNull()
+        logic.actions.open(MOCK_SECOND_ORGANIZATION_MEMBER)
+        expect(logic.values.acknowledged).toBe(false)
+    })
+
+    it('blocks removal and hides the confirmation until the API key check finishes', async () => {
+        let releaseKeys = (): void => {}
+        const keysReleased = new Promise<void>((resolve) => {
+            releaseKeys = resolve
+        })
+        useMocks({
+            get: {
+                '/api/organizations/:organization/members/:user/offboarding_preview/': [connection],
+                '/api/organizations/:organization/members/:user/scoped_api_keys/': async () => {
+                    await keysReleased
+                    return [200, keysResponse(true)]
+                },
+            },
+        })
+        await expectLogic(logic, () => logic.actions.open(MOCK_SECOND_ORGANIZATION_MEMBER)).toDispatchActions([
+            'loadResourcesSuccess',
+        ])
+        expect(logic.values.acknowledgementLabel).toBeNull()
+        expect(logic.values.removeDisabledReason).toEqual('Checking shared resources and API keys…')
+        await expectLogic(logic, () => logic.actions.remove()).toDispatchActions(['removeSuccess'])
+        expect(submitted).toEqual([])
+
+        releaseKeys()
+        await expectLogic(logic).toDispatchActions(['loadScopedApiKeysSuccess'])
+        expect(logic.values.acknowledgementLabel).toEqual(
+            'I understand the MCP connections and API keys above will stop working.'
+        )
+        logic.actions.setAcknowledged(true)
+        await expectLogic(logic, () => logic.actions.remove()).toDispatchActions(['removeSuccess'])
+        expect(submitted).toEqual(['remove'])
+    })
+
+    it('ignores a slower API key response for a member opened earlier', async () => {
+        const otherMember = {
+            ...MOCK_SECOND_ORGANIZATION_MEMBER,
+            user: { ...MOCK_SECOND_ORGANIZATION_MEMBER.user, uuid: 'other-member-uuid' },
+        }
+        let releaseFirstMemberKeys = (): void => {}
+        const firstMemberKeysReleased = new Promise<void>((resolve) => {
+            releaseFirstMemberKeys = resolve
+        })
+        useMocks({
+            get: {
+                '/api/organizations/:organization/members/:user/offboarding_preview/': [],
+                '/api/organizations/:organization/members/:user/scoped_api_keys/': async ({ params }) => {
+                    if (params.user === otherMember.user.uuid) {
+                        return [200, keysResponse(true)]
+                    }
+                    await firstMemberKeysReleased
+                    return [200, keysResponse(false)]
+                },
+            },
+        })
+        logic.actions.open(MOCK_SECOND_ORGANIZATION_MEMBER)
+        logic.actions.close()
+        await expectLogic(logic, () => logic.actions.open(otherMember)).toDispatchActions(['loadScopedApiKeysSuccess'])
+        releaseFirstMemberKeys()
+        await expectLogic(logic).toFinishAllListeners()
+        expect(logic.values.acknowledgementLabel).toEqual('I understand the API keys above will stop working.')
+    })
+
     it('skips the resource review when leaving the organization yourself', async () => {
         useMocks({ get: { '/api/organizations/:organization/members/:user/offboarding_preview/': [] } })
         await expectLogic(logic, () => logic.actions.open(MOCK_DEFAULT_ORGANIZATION_MEMBER)).toFinishAllListeners()
@@ -302,9 +446,11 @@ describe('memberOffboardingLogic', () => {
             'loadResourcesFailure',
         ])
         expect(logic.values.loadError).toBeTruthy()
+        logic.actions.setAcknowledged(true)
         useMocks({ get: { '/api/organizations/:organization/members/:user/offboarding_preview/': resources } })
         await expectLogic(logic, () => logic.actions.loadResources()).toDispatchActions(['loadResourcesSuccess'])
         expect(logic.values.loadError).toBeNull()
+        expect(logic.values.acknowledged).toBe(false)
     })
     it('allows removal when the resource review fails', async () => {
         useMocks({
@@ -318,6 +464,8 @@ describe('memberOffboardingLogic', () => {
         await expectLogic(logic, () => logic.actions.open(MOCK_SECOND_ORGANIZATION_MEMBER)).toDispatchActions([
             'loadResourcesFailure',
         ])
+        await expectLogic(logic).toFinishAllListeners()
+        logic.actions.setAcknowledged(true)
         await expectLogic(logic, () => logic.actions.remove()).toDispatchActions(['removeSuccess'])
         expect(submitted).toEqual(['remove'])
     })

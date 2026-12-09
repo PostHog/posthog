@@ -598,6 +598,20 @@ describe('dataNodeLogic', () => {
         }
     )
 
+    it('shows a negative persons estimate as zero', async () => {
+        mockedQuery.mockResolvedValue({ results: [[-253]] })
+        logic = dataNodeLogic({
+            autoLoad: false,
+            key: 'negative-persons-count',
+            query: setLatestVersionsOnQuery({ kind: NodeKind.ActorsQuery, select: ['*'] }),
+        })
+        logic.mount()
+
+        await expectLogic(logic, () => logic.actions.loadTotalCount())
+            .toFinishAllListeners()
+            .toMatchValues({ totalCount: 0 })
+    })
+
     it('clamps EventsQuery pagination to the maximum accumulated rows', async () => {
         const results = [
             [

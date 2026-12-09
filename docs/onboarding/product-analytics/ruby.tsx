@@ -1,4 +1,7 @@
-import { OnboardingComponentsContext, createInstallation } from 'scenes/onboarding/shared/OnboardingDocsContentWrapper'
+import {
+    OnboardingComponentsContext,
+    createInstallation,
+} from 'scenes/settings/environment/OnboardingDocsContentWrapper'
 
 import { StepDefinition } from '../steps'
 
@@ -18,7 +21,7 @@ export const getRubyInstallSteps = (ctx: OnboardingComponentsContext): StepDefin
                                 language: 'ruby',
                                 file: 'Gemfile',
                                 code: dedent`
-                                gem "posthog-ruby"
+                                gem "posthog-ruby", "~> 3.0"
                             `,
                             },
                         ]}

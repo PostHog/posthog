@@ -377,7 +377,6 @@ export const highlightPicksStarterLogic: LogicWrapper<highlightPicksStarterLogic
                             provider: DEFAULT_PROVIDER,
                             enabled: true,
                             sampling_rate: samplingRate,
-                            sampling_mode: 'balanced',
                             query,
                             tags: [],
                             free_only: free,
@@ -497,6 +496,7 @@ export const highlightPicksStarterLogic: LogicWrapper<highlightPicksStarterLogic
                         refreshes += 1
                         highlightPicksLogic.findMounted(props)?.actions.loadPicks()
                         if (refreshes >= SETTLED_REFRESH_MAX) {
+                            cache.disposables.dispose('settled-refresh')
                             actions.feedWindowElapsed()
                         }
                     }, SETTLED_REFRESH_MS)

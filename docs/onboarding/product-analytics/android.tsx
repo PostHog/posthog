@@ -1,4 +1,7 @@
-import { OnboardingComponentsContext, createInstallation } from 'scenes/onboarding/shared/OnboardingDocsContentWrapper'
+import {
+    OnboardingComponentsContext,
+    createInstallation,
+} from 'scenes/settings/environment/OnboardingDocsContentWrapper'
 
 import { StepDefinition } from '../steps'
 
@@ -19,7 +22,7 @@ export const getAndroidInstallSteps = (ctx: OnboardingComponentsContext): StepDe
                                 file: 'build.gradle',
                                 code: dedent`
                                     dependencies {
-                                        implementation("com.posthog:posthog-android:3.+")
+                                        implementation("com.posthog:posthog-android:4.+")
                                     }
                                 `,
                             },
@@ -52,7 +55,7 @@ export const getAndroidInstallSteps = (ctx: OnboardingComponentsContext): StepDe
 
                                             // Create a PostHog Config with the given project token and host
                                             val config = PostHogAndroidConfig(
-                                                apiKey = POSTHOG_PROJECT_TOKEN,
+                                                projectToken = POSTHOG_PROJECT_TOKEN,
                                                 host = POSTHOG_HOST
                                             )
 

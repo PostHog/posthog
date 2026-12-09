@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from django.apps import apps
 from django.conf import settings
+from django.db import DatabaseError, transaction
 from django.test import override_settings
 from django.utils import timezone
 
@@ -14,7 +15,7 @@ from rest_framework import status
 
 from posthog.schema import EventsQuery
 
-from posthog.api.personal_api_key import PersonalAPIKeySerializer
+from posthog.api.personal_api_key import roll_personal_api_key_and_notify
 from posthog.auth import PersonalAPIKeyAuthentication
 from posthog.constants import AvailableFeature
 from posthog.helpers.dev_api_key import get_local_dev_api_key_value
@@ -22,7 +23,9 @@ from posthog.jwt import PosthogJwtAudience, encode_jwt
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.oauth import OAuthAccessToken, OAuthApplication, OAuthRefreshToken
 from posthog.models.organization import Organization
+from posthog.models.organization_ip_restrictions import OrganizationIPRestrictions
 from posthog.models.personal_api_key import LEGACY_PERSONAL_API_KEY_SALT, PersonalAPIKey, max_personal_api_keys_for_user
+from posthog.models.project import Project
 from posthog.models.team.team import Team
 from posthog.models.user import User
 from posthog.models.utils import SHA256_HASH_PREFIX, generate_random_token_personal, hash_key_value, mask_key_value
@@ -34,9 +37,21 @@ ErrorTrackingIssue = apps.get_model("error_tracking", "ErrorTrackingIssue")
 
 
 class TestPersonalAPIKeysAPI(APIBaseTest):
+    def _partner_app(self, name: str) -> OAuthApplication:
+        return OAuthApplication.objects.create(
+            name=name,
+            client_id=f"{name}-client",
+            client_secret="",
+            client_type=OAuthApplication.CLIENT_CONFIDENTIAL,
+            authorization_grant_type=OAuthApplication.GRANT_AUTHORIZATION_CODE,
+            redirect_uris="https://partner.example.com/callback",
+            algorithm="RS256",
+        )
+
     def test_create_personal_api_key(self):
         label = "Test key uno"
         description = "Test description"
+        partner = self._partner_app("Partner")
         response = self.client.post(
             "/api/personal_api_keys",
             {
@@ -45,6 +60,8 @@ class TestPersonalAPIKeysAPI(APIBaseTest):
                 "scopes": ["insight:read"],
                 "scoped_organizations": [],
                 "scoped_teams": [],
+                "provisioned_by": str(partner.id),
+                "provisioned_by_name": partner.name,
             },
         )
         assert response.status_code == 201
@@ -68,8 +85,13 @@ class TestPersonalAPIKeysAPI(APIBaseTest):
             "value": data["value"],
             "mask_value": data["mask_value"],
             "local_dev_value": None,
+            "user_distinct_id": self.user.distinct_id,
+            "current_organization_id": str(self.user.current_organization_id),
+            "current_team_id": self.user.current_team_id,
+            "provisioned_by_name": None,
         }
         assert data["value"].startswith("phx_")  # Personal API key prefix
+        assert key.provisioned_by_id is None
 
     @parameterized.expand(
         [
@@ -190,6 +212,7 @@ class TestPersonalAPIKeysAPI(APIBaseTest):
         }
 
     def test_update_api_key(self):
+        partner = self._partner_app("Partner")
         key = PersonalAPIKey.objects.create(
             label="Test",
             user=self.user,
@@ -197,10 +220,17 @@ class TestPersonalAPIKeysAPI(APIBaseTest):
             scopes=[
                 "insight:read",
             ],
+            provisioned_by=partner,
         )
         response = self.client.patch(
             f"/api/personal_api_keys/{key.id}",
-            {"label": "test-update", "scopes": ["insight:write"], "scoped_teams": [self.team.id, self.team.id]},
+            {
+                "label": "test-update",
+                "scopes": ["insight:write"],
+                "scoped_teams": [self.team.id, self.team.id],
+                "provisioned_by": None,
+                "provisioned_by_name": "Someone else",
+            },
         )
         assert response.status_code == 200
         data = response.json()
@@ -208,8 +238,31 @@ class TestPersonalAPIKeysAPI(APIBaseTest):
         assert data["label"] == "test-update"
         assert data["scopes"] == ["insight:write"]
         assert data["scoped_teams"] == [self.team.id]
+        assert data["provisioned_by_name"] == partner.name
         key.refresh_from_db()
         assert key.scoped_teams == [self.team.id]
+        assert key.provisioned_by_id == partner.id
+
+    @parameterized.expand(
+        [
+            ("drops a retired scope the key already holds", ["insight:read", "retired_product:read"], 200),
+            ("rejects an unknown scope the key does not hold", ["insight:read", "never_existed:read"], 400),
+        ]
+    )
+    def test_update_with_a_scope_that_no_longer_exists(self, _name, sent_scopes, expected_status):
+        key = PersonalAPIKey.objects.create(
+            label="Test",
+            user=self.user,
+            secure_value=hash_key_value(generate_random_token_personal()),
+            scopes=["insight:read", "retired_product:read"],
+        )
+
+        response = self.client.patch(f"/api/personal_api_keys/{key.id}", {"label": "renamed", "scopes": sent_scopes})
+
+        assert response.status_code == expected_status
+        key.refresh_from_db()
+        if expected_status == 200:
+            assert key.scopes == ["insight:read"]
 
     def test_allows_all_scope(self):
         response = self.client.post(
@@ -248,8 +301,15 @@ class TestPersonalAPIKeysAPI(APIBaseTest):
             scopes=["*"],
         )
         assert PersonalAPIKey.objects.count() == 1
+        stale_copy = PersonalAPIKey.objects.get(id=key.id)
+
         response = self.client.delete(f"/api/personal_api_keys/{key.id}/")
         assert response.status_code == 204
+        assert PersonalAPIKey.objects.count() == 0
+
+        stale_copy.label = "Renamed"
+        with self.assertRaises(DatabaseError), transaction.atomic():
+            stale_copy.save()
         assert PersonalAPIKey.objects.count() == 0
 
     @parameterized.expand(
@@ -322,6 +382,10 @@ class TestPersonalAPIKeysAPI(APIBaseTest):
             "value": None,
             "mask_value": my_key.mask_value,
             "local_dev_value": None,
+            "user_distinct_id": self.user.distinct_id,
+            "current_organization_id": str(self.user.current_organization_id),
+            "current_team_id": self.user.current_team_id,
+            "provisioned_by_name": None,
         }
 
     def test_get_own_personal_api_key(self):
@@ -394,7 +458,19 @@ class TestPersonalAPIKeysAPI(APIBaseTest):
         assert response.status_code == 400, response.json()
         assert response.json()["detail"] == "You must be a member of all teams that you are scoping the key to."
 
-    def test_roll_api_key(self):
+    @parameterized.expand(
+        [("no_policy",), ("unscoped",), ("team",), ("organization",), ("mixed",), ("allowed",), ("unrelated",)]
+    )
+    @override_settings(IS_BEHIND_PROXY=False, TRUST_ALL_PROXIES=False)
+    def test_roll_api_key(self, policy):
+        restricted_org, _, restricted_team = Organization.objects.bootstrap(self.user, name="Restricted organization")
+        self.user.current_organization = self.organization
+        self.user.current_team = self.team
+        self.user.save(update_fields=["current_organization", "current_team"])
+        if policy != "no_policy":
+            OrganizationIPRestrictions.objects.create(
+                organization=restricted_org, ip_restrictions=["203.0.113.0/24"], enabled=True
+            )
         original_value = generate_random_token_personal()
         original_key = PersonalAPIKey.objects.create(
             label="Test roll",
@@ -405,10 +481,27 @@ class TestPersonalAPIKeysAPI(APIBaseTest):
             ],
         )
 
+        if policy in ("team", "mixed"):
+            original_key.scoped_teams = [restricted_team.id]
+        if policy == "organization":
+            original_key.scoped_organizations = [str(restricted_org.id)]
+        elif policy in ("mixed", "unrelated"):
+            original_key.scoped_organizations = [str(self.organization.id)]
+        original_key.save()
+        original_hash = original_key.secure_value
+
         response = self.client.post(
             f"/api/personal_api_keys/{original_key.id}/roll",
             {},
+            REMOTE_ADDR="203.0.113.7" if policy == "allowed" else "198.51.100.7",
         )
+        if policy in ("unscoped", "team", "organization", "mixed"):
+            assert response.status_code == 403
+            original_key.refresh_from_db()
+            assert original_key.secure_value == original_hash
+            assert original_key.last_rolled_at is None
+            assert "value" not in response.json()
+            return
         assert response.status_code == 200
         data = response.json()
 
@@ -426,6 +519,100 @@ class TestPersonalAPIKeysAPI(APIBaseTest):
         assert data["value"].startswith("phx_")  # Personal API key prefix
         assert data["last_rolled_at"] is not None
         assert data["mask_value"] != original_key.mask_value
+
+    @parameterized.expand(
+        [
+            (operation, scope, selected_blocked, allowed_ip)
+            for operation in ("create", "roll", "rescope", "partial_rescope", "expiry")
+            for scope in ("organization", "team", "mixed", "unscoped", "unrelated", "legacy_unscoped", "narrow")
+            for selected_blocked in (False, True)
+            for allowed_ip in (False, True)
+            if scope != "legacy_unscoped" or operation == "roll"
+            if scope != "narrow" or (operation == "rescope" and not allowed_ip)
+            if operation != "partial_rescope" or (scope == "organization" and not selected_blocked)
+            if operation != "expiry" or (scope == "organization" and not selected_blocked)
+        ]
+    )
+    @override_settings(IS_BEHIND_PROXY=False, TRUST_ALL_PROXIES=False)
+    def test_key_mutations_check_reachable_organization_policies(
+        self, operation: str, scope: str, selected_blocked: bool, allowed_ip: bool
+    ) -> None:
+        restricted_org, _, restricted_team = Organization.objects.bootstrap(self.user, name="Restricted organization")
+        OrganizationIPRestrictions.objects.create(
+            organization=restricted_org, enabled=True, ip_restrictions=["203.0.113.0/24"]
+        )
+        self.user.current_organization = restricted_org if selected_blocked else self.organization
+        self.user.current_team = restricted_team if selected_blocked else self.team
+        self.user.save(update_fields=["current_organization", "current_team"])
+        organization_ids = (
+            [str(restricted_org.id)]
+            if scope == "organization"
+            else [str(self.organization.id)]
+            if scope in ("mixed", "unrelated", "narrow")
+            else []
+        )
+        team_ids = [restricted_team.id] if scope in ("team", "mixed") else []
+        value = generate_random_token_personal()
+        key = PersonalAPIKey.objects.create(
+            user=self.user,
+            label="Scoped credential test",
+            secure_value=hash_key_value(value),
+            mask_value=mask_key_value(value),
+            scopes=["insight:read"],
+            expires_at=timezone.now() - timedelta(hours=1) if operation == "expiry" else None,
+            scoped_organizations=None
+            if scope == "legacy_unscoped"
+            else [str(restricted_org.id)]
+            if operation in ("partial_rescope", "expiry") or scope == "narrow"
+            else [str(self.organization.id)]
+            if operation != "roll"
+            else organization_ids,
+            scoped_teams=None if scope == "legacy_unscoped" else [] if operation != "roll" else team_ids,
+        )
+        original_hash = key.secure_value
+        original_expiry = key.expires_at
+        original_organizations = key.scoped_organizations
+        original_teams = key.scoped_teams
+        original_count = PersonalAPIKey.objects.count()
+        ip = "203.0.113.7" if allowed_ip else "198.51.100.7"
+        payload: dict[str, object] = {"expires_at": None} if operation == "expiry" else {"scopes": ["insight:read"]}
+        if operation not in ("partial_rescope", "expiry"):
+            payload.update(scoped_organizations=organization_ids, scoped_teams=team_ids)
+        if operation == "create":
+            response = self.client.post(
+                "/api/personal_api_keys/", {"label": "New scoped key", **payload}, format="json", REMOTE_ADDR=ip
+            )
+        elif operation == "roll":
+            response = self.client.post(f"/api/personal_api_keys/{key.id}/roll/", REMOTE_ADDR=ip)
+        else:
+            response = self.client.patch(f"/api/personal_api_keys/{key.id}/", payload, format="json", REMOTE_ADDR=ip)
+
+        denied = not allowed_ip and scope not in ("unrelated", "narrow")
+        self.assertEqual(
+            response.status_code, 403 if denied else 201 if operation == "create" else 200, response.content
+        )
+        key.refresh_from_db()
+        if denied:
+            self.assertEqual(response.json()["code"], "ip_not_allowed")
+            self.assertNotIn("value", response.json())
+            self.assertEqual(PersonalAPIKey.objects.count(), original_count)
+            self.assertEqual(key.secure_value, original_hash)
+            self.assertEqual(key.expires_at, original_expiry)
+            self.assertIsNone(key.last_rolled_at)
+            self.assertEqual(key.scoped_organizations, original_organizations)
+            self.assertEqual(key.scoped_teams, original_teams)
+        elif operation == "roll":
+            self.assertNotEqual(key.secure_value, original_hash)
+            self.assertEqual(key.secure_value, hash_key_value(response.json()["value"]))
+        elif operation == "create":
+            self.assertEqual(PersonalAPIKey.objects.count(), original_count + 1)
+            self.assertTrue(response.json()["value"])
+        else:
+            self.assertEqual(key.scoped_organizations, organization_ids)
+            self.assertEqual(key.scoped_teams, team_ids)
+            if operation == "expiry":
+                self.assertIsNone(key.expires_at)
+                self.assertEqual(key.secure_value, original_hash)
 
     @parameterized.expand(
         [
@@ -452,6 +639,24 @@ class TestPersonalAPIKeysAPI(APIBaseTest):
         key.refresh_from_db()
         assert key.expires_at == expected_expires_at
         assert (key.secure_value == original_secure_value) == (expected_status == 400)
+
+    @parameterized.expand([("owner_narrows_the_scopes", False), ("owner_rolls_the_key", True)])
+    def test_roll_and_notify_reads_the_key_again_under_lock(self, _name: str, owner_rolls: bool) -> None:
+        key = PersonalAPIKey.objects.create(
+            user=self.user, label="Leaked", secure_value=hash_key_value(generate_random_token_personal()), scopes=["*"]
+        )
+        stale = PersonalAPIKey.objects.get(pk=key.pk)
+        since = timezone.now()
+        PersonalAPIKey.objects.filter(pk=key.pk).update(
+            scopes=["insight:read"], last_rolled_at=since if owner_rolls else None
+        )
+
+        rolled = roll_personal_api_key_and_notify(stale, "", notify=False, skip_if_rolled_since=since)
+
+        current = PersonalAPIKey.objects.get(pk=key.pk)
+        assert rolled is not owner_rolls
+        assert current.scopes == ["insight:read"]
+        assert (current.secure_value != key.secure_value) is not owner_rolls
 
 
 class TestPersonalAPIKeysAPIValidation(APIBaseTest):
@@ -1145,14 +1350,24 @@ class TestPersonalAPIKeysWithOrganizationScopeAPIAuthentication(PersonalAPIKeysB
         response = self._do_request(f"/api/projects/{self.team.id}/events/")
         assert response.status_code == status.HTTP_200_OK, response.json()
 
-    @parameterized.expand([("/api/projects/@current/",), ("/api/environments/@current/",)])
-    def test_denies_current_lookup_when_current_project_is_outside_the_scoped_org(self, url: str):
+    @parameterized.expand(
+        [
+            ("projects", "/api/projects/@current/", False),
+            ("environments", "/api/environments/@current/", False),
+            ("projects_with_only_the_project_in_scope", "/api/projects/@current/", True),
+        ]
+    )
+    def test_denies_current_lookup_when_current_project_is_outside_the_scoped_org(
+        self, _name: str, url: str, move_project_into_scope: bool
+    ):
         # A project transfer between organizations leaves `current_team` pointing at the moved
         # project while `current_organization` still names the old one. The `@current` lookup must
         # still scope to the key's organizations, not to that stale pair.
         self.user.current_team = self.other_team
         self.user.current_organization = self.organization
         self.user.save()
+        if move_project_into_scope:
+            Project.objects.filter(id=self.other_team.project_id).update(organization=self.organization)
 
         response = self._do_request(url)
 
@@ -1182,8 +1397,10 @@ class TestPersonalAPIKeysWithTeamScopeAPIAuthentication(PersonalAPIKeysBaseTest)
     def test_denies_access_to_org_resources(self):
         response = self._do_request(f"/api/organizations/{self.organization.id}/projects")
         assert response.status_code == status.HTTP_403_FORBIDDEN, response.json()
+        assert response.json()["extra"] == {"reason": "organization_access_required"}
         response = self._do_request(f"/api/organizations/{self.organization.id}")
         assert response.status_code == status.HTTP_403_FORBIDDEN, response.json()
+        assert response.json()["extra"] == {"reason": "organization_access_required"}
 
     def test_denies_access_to_non_scoped_org_and_team(self):
         response = self._do_request(f"/api/organizations/{self.other_organization.id}")
@@ -1244,19 +1461,14 @@ class TestPersonalAPIKeyAPIAccess(APIBaseTest):
     def setUp(self):
         super().setUp()
 
-        # Create a mock request context
-        class MockRequest:
-            def __init__(self, user):
-                self.user = user
-
-        # Create the key using the serializer
-        serializer = PersonalAPIKeySerializer(
-            data={"label": "Test key", "scopes": ["*"], "scoped_organizations": [], "scoped_teams": []},
-            context={"request": MockRequest(self.user)},
+        response = self.client.post(
+            "/api/personal_api_keys/",
+            {"label": "Test key", "scopes": ["*"], "scoped_organizations": [], "scoped_teams": []},
+            format="json",
         )
-        serializer.is_valid(raise_exception=True)
-        self.personal_api_key = serializer.save()
-        self.api_key_value = self.personal_api_key._value  # This will contain the raw key value
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.content)
+        self.personal_api_key = PersonalAPIKey.objects.get(id=response.json()["id"])
+        self.api_key_value = response.json()["value"]
 
     def _get_auth_headers(self, key: str):
         return {"HTTP_AUTHORIZATION": f"Bearer {key}"}
@@ -1272,6 +1484,9 @@ class TestPersonalAPIKeyAPIAccess(APIBaseTest):
         response = self.client.get(f"/api/personal_api_keys/@current/", **self._get_auth_headers(self.api_key_value))
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.json()["label"], "Test key")
+        self.assertEqual(response.json()["user_distinct_id"], self.user.distinct_id)
+        self.assertEqual(response.json()["current_organization_id"], str(self.user.current_organization_id))
+        self.assertEqual(response.json()["current_team_id"], self.user.current_team_id)
 
         # Should not be allowed to get by ID
         response = self.client.get(

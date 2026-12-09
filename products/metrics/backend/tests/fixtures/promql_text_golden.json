@@ -1,0 +1,223 @@
+{
+    "aggregators": [
+        "avg",
+        "bottomk",
+        "count",
+        "count_values",
+        "group",
+        "limit_ratio",
+        "limitk",
+        "max",
+        "min",
+        "quantile",
+        "stddev",
+        "stdvar",
+        "sum",
+        "topk"
+    ],
+    "keywords": [
+        "and",
+        "atan2",
+        "bool",
+        "by",
+        "group_left",
+        "group_right",
+        "ignoring",
+        "inf",
+        "nan",
+        "offset",
+        "on",
+        "or",
+        "unless",
+        "without"
+    ],
+    "cases": [
+        {
+            "query": "{\"http.server.duration\"}",
+            "metrics": [
+                "http.server.duration"
+            ]
+        },
+        {
+            "query": "{'http.server.duration'}",
+            "metrics": [
+                "http.server.duration"
+            ]
+        },
+        {
+            "query": "{`http.server.duration`}",
+            "metrics": [
+                "http.server.duration"
+            ]
+        },
+        {
+            "query": "rate({\"http.server.duration\", le=\"0.5\"}[5m])",
+            "metrics": [
+                "http.server.duration"
+            ]
+        },
+        {
+            "query": "sum by (\"service.name\") (rate({\"http.server.duration\"}[5m]))",
+            "metrics": [
+                "http.server.duration"
+            ]
+        },
+        {
+            "query": "{__name__=\"http_requests_total\", job=\"api\"}",
+            "metrics": [
+                "http_requests_total"
+            ]
+        },
+        {
+            "query": "{\"__name__\"=\"http.server.duration\"}",
+            "metrics": [
+                "http.server.duration"
+            ]
+        },
+        {
+            "query": "{__name__=~\"http_.*\"}",
+            "metrics": []
+        },
+        {
+            "query": "{__name__=\"\"}",
+            "metrics": []
+        },
+        {
+            "query": "{job=\"api\"}",
+            "metrics": []
+        },
+        {
+            "query": "limit_ratio(0.5, http_requests_total)",
+            "metrics": [
+                "http_requests_total"
+            ]
+        },
+        {
+            "query": "limit_ratio by (job) (0.5, up)",
+            "metrics": [
+                "up"
+            ]
+        },
+        {
+            "query": "limitk by (job) (2, up)",
+            "metrics": [
+                "up"
+            ]
+        },
+        {
+            "query": "topk(5, sum by (job) (rate(http_requests_total[5m])))",
+            "metrics": [
+                "http_requests_total"
+            ]
+        },
+        {
+            "query": "topk without (instance) (3, up)",
+            "metrics": [
+                "up"
+            ]
+        },
+        {
+            "query": "sum without (instance) (up)",
+            "metrics": [
+                "up"
+            ]
+        },
+        {
+            "query": "count(up) BY (job)",
+            "metrics": [
+                "up"
+            ]
+        },
+        {
+            "query": "sum(rate(http_requests_total[5m] offset 1h))",
+            "metrics": [
+                "http_requests_total"
+            ]
+        },
+        {
+            "query": "http_requests_total{job=\"api\"} offset 5m",
+            "metrics": [
+                "http_requests_total"
+            ]
+        },
+        {
+            "query": "max_over_time(rate(http_requests_total[5m])[1h:1m])",
+            "metrics": [
+                "http_requests_total"
+            ]
+        },
+        {
+            "query": "job:http_requests:rate5m",
+            "metrics": [
+                "job:http_requests:rate5m"
+            ]
+        },
+        {
+            "query": "rate(http_requests_total{job=~\"api|web\", path!~\"/health.*\"}[5m])",
+            "metrics": [
+                "http_requests_total"
+            ]
+        },
+        {
+            "query": "errors_total / on (instance) group_left (version) build_info",
+            "metrics": [
+                "errors_total",
+                "build_info"
+            ]
+        },
+        {
+            "query": "max(node_load1) > bool 3",
+            "metrics": [
+                "node_load1"
+            ]
+        },
+        {
+            "query": "histogram_quantile(0.99, sum by (le) (rate(http_request_duration_seconds_bucket[$__rate_interval])))",
+            "metrics": [
+                "http_request_duration_seconds_bucket"
+            ]
+        },
+        {
+            "query": "sum by (job) (rate(http_requests_total{job=\"api\"}[5m]))",
+            "metrics": [
+                "http_requests_total"
+            ]
+        },
+        {
+            "query": "histogram_quantile(0.9, sum by (le) (rate(latency_seconds_bucket[5m])))",
+            "metrics": [
+                "latency_seconds_bucket"
+            ]
+        },
+        {
+            "query": "{\"http.server.duration\", \"http.route\"=\"/\"}",
+            "metrics": [
+                "http.server.duration"
+            ]
+        },
+        {
+            "query": "{__name__=\"up\", job=\"api\"}",
+            "metrics": [
+                "up"
+            ]
+        },
+        {
+            "query": "sum(up) without (instance) offset 5m",
+            "metrics": [
+                "up"
+            ]
+        },
+        {
+            "query": "count_values(\"version\", build_info)",
+            "metrics": [
+                "build_info"
+            ]
+        },
+        {
+            "query": "label_replace(up, \"dst\", \"$1\", \"src\", \"(.*)\")",
+            "metrics": [
+                "up"
+            ]
+        }
+    ]
+}

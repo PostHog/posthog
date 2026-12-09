@@ -98,15 +98,13 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql.identifiers import (
     BacktickIdentifierQuoter,
+    BigQueryIdentifierQuoter,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql.implementation import (
     SQLSourceImplementation,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql.incremental import (
     IncrementalFieldFilter,
-)
-from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql.projection import (
-    format_projected_select_clause,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.typings import SourceInputs, SourceResponse
 from products.warehouse_sources.backend.temporal.data_imports.sources.generated_configs.bigquery import (
@@ -118,6 +116,7 @@ __all__ = [
     "BIGQUERY_API_VERSION_V2",
     "BIGQUERY_DATASET_NOT_FOUND_ERROR",
     "BIGQUERY_INVALID_IDENTIFIER_ERROR",
+    "BIGQUERY_PROJECT_NOT_FOUND_ERROR",
     "BIGQUERY_TOKEN_RESPONSE_ERROR",
     "BigQueryAuthInfo",
     "BigQueryCredentialsRejectedError",
@@ -177,6 +176,19 @@ BIGQUERY_DATASET_NOT_FOUND_ERROR = (
     "region in your source configuration if it isn't in the US."
 )
 
+# User-facing message for a missing or deleted GCP project, surfaced by google-api-core as "...
+# Project <id> is not found. Make sure it references valid GCP project that hasn't been deleted.".
+# Returned by `classify_bigquery_validation_error` below, and reused as the value
+# `BigQuerySource.get_non_retryable_errors` maps the same vendor substring to on the sync path.
+# Must stay free of volatile data (the project id), and must read correctly for both auth types
+# (a key file's project_id, or a Google Cloud service account connection's project).
+BIGQUERY_PROJECT_NOT_FOUND_ERROR = (
+    "BigQuery couldn't find the Google Cloud project this source references. It may have been "
+    "deleted, or the project ID from your service account key file or Google Cloud service "
+    "account connection (or the configured dataset project) may be incorrect. Verify the "
+    "project exists in Google Cloud and correct the project details in your source configuration."
+)
+
 # User-facing message for a syntactically invalid project/dataset ID (e.g. a value carrying
 # parentheses or other characters BigQuery forbids). Raised below and matched in
 # `BigQuerySource.get_non_retryable_errors`, so it must stay free of volatile data (the offending id).
@@ -187,6 +199,10 @@ BIGQUERY_DATASET_NOT_FOUND_ERROR = (
 BIGQUERY_INVALID_IDENTIFIER_ERROR = (
     "Your BigQuery Project ID or Dataset ID contains characters BigQuery doesn't allow. "
     "Please check the Project ID and Dataset ID in your source configuration."
+)
+
+BIGQUERY_UNSUPPORTED_CURSOR_ERROR = (
+    "BigQuery can only sync incrementally on a date, timestamp or number column. Choose a different incremental field."
 )
 
 # Google's token endpoint rejected the service account grant (rotated/revoked private key or a
@@ -1021,6 +1037,12 @@ def classify_bigquery_validation_error(e: Exception) -> str:
         return BIGQUERY_INVALID_IDENTIFIER_ERROR
     if "was not found in location" in message or "Not found: Dataset" in message:
         return BIGQUERY_DATASET_NOT_FOUND_ERROR
+    if "Make sure it references valid GCP project" in message:
+        # `list_tables` (the connection check below) raises this `NotFound` when the project
+        # itself does not exist or was deleted, not only the dataset, e.g. "... Project <id>
+        # is not found. Make sure it references valid GCP project that hasn't been deleted.".
+        # Distinct from the dataset-not-found case above, which names an existing project.
+        return BIGQUERY_PROJECT_NOT_FOUND_ERROR
     if "VPC Service Controls" in message:
         return BIGQUERY_VPC_SERVICE_CONTROLS_ERROR
     if "Access Denied" in message or "PermissionDenied" in message or "permission denied" in message:
@@ -1265,6 +1287,19 @@ def _is_missing_table_or_dataset(error: Exception) -> bool:
     return "was not found in location" in message or "Not found: Table" in message or "Not found: Dataset" in message
 
 
+def _is_permission_denied(error: Exception) -> bool:
+    """True for a 403 the query job's own credentials can't clear.
+
+    BigQuery raises a `Forbidden` for every IAM/permission/quota condition on the credentials
+    running the job — denied table or dataset access, a missing Storage/Drive permission, a VPC
+    Service Controls perimeter, a custom quota — the same conditions `BigQuerySource.
+    get_non_retryable_errors` already enumerates at length for the main read path. The best-effort
+    row-count probe runs with those same credentials, so it hits the same wall and shouldn't
+    capture it as error-tracking noise too.
+    """
+    return isinstance(error, Forbidden)
+
+
 def _get_rows_to_sync(
     table: bigquery.Table,
     client: bigquery.Client,
@@ -1317,13 +1352,18 @@ def _get_rows_to_sync(
         return 0
     except Exception as e:
         logger.debug(f"_get_rows_to_sync: Error: {e}. Using 0 as rows to sync", exc_info=e)
-        if not _is_missing_table_or_dataset(e) and not isinstance(e, BigQueryJobTimeoutError):
+        if (
+            not _is_missing_table_or_dataset(e)
+            and not _is_permission_denied(e)
+            and not isinstance(e, BigQueryJobTimeoutError)
+        ):
             capture_exception(e)
 
         return 0
 
 
 _BQ_QUOTER = BacktickIdentifierQuoter()
+_CURSOR_QUOTER = BigQueryIdentifierQuoter()
 
 
 def _bq_select_clause(
@@ -1331,9 +1371,17 @@ def _bq_select_clause(
     primary_keys: list[str] | None,
     incremental_field: str | None,
 ) -> str:
-    """BigQuery SELECT-list with backtick quoting and identifier allowlist."""
+    """BigQuery SELECT-list with backtick quoting and identifier allowlist.
+
+    The cursor uses the same quoter as the WHERE and ORDER BY, so a flexible cursor name works.
+    """
     projected = compute_projected_columns(enabled_columns, primary_keys, incremental_field)
-    return format_projected_select_clause(projected, _BQ_QUOTER)
+    if projected is None:
+        return "*"
+    return ", ".join(
+        _CURSOR_QUOTER.quote(column) if column == incremental_field else _BQ_QUOTER.quote(column)
+        for column in projected
+    )
 
 
 # Map a column type category onto a BigQuery scalar-parameter type, used as a fallback
@@ -1468,14 +1516,14 @@ def _get_query(
             last_value = _format_incremental_cursor_literal(
                 last_value, incremental_field, incremental_field_type, bq_table
             )
+        elif isinstance(last_value, bool) or not isinstance(last_value, int | float | Decimal):
+            # The cursor goes into the SQL as a bare literal, so anything but a number could be SQL.
+            raise ValueError(BIGQUERY_UNSUPPORTED_CURSOR_ERROR)
 
         operator = incremental_type_to_operator(incremental_field_type)
-        conditions = [f"`{incremental_field}` {operator} {last_value}", *filter_conditions]
-        query = (
-            f"SELECT {select_clause} FROM {table_ref} "
-            f"WHERE {' AND '.join(conditions)} "
-            f"ORDER BY `{incremental_field}` ASC"
-        )
+        quoted_field = _CURSOR_QUOTER.quote(incremental_field)
+        conditions = [f"{quoted_field} {operator} {last_value}", *filter_conditions]
+        query = f"SELECT {select_clause} FROM {table_ref} WHERE {' AND '.join(conditions)} ORDER BY {quoted_field} ASC"
         return query, query_parameters
 
     if filter_conditions:

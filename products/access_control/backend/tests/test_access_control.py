@@ -14,16 +14,14 @@ from parameterized import parameterized
 from rest_framework import status
 
 from posthog.constants import AvailableFeature
-from posthog.models import PropertyDefinition
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.personal_api_key import PersonalAPIKey
+from posthog.models.project import Project
 from posthog.models.tagged_item_registry import content_type_for
 from posthog.models.team.team import Team
-from posthog.models.user import User
+from posthog.models.user import User, UserType
 from posthog.models.utils import generate_random_token_personal, hash_key_value
-from posthog.session_recordings.models.session_recording import SessionRecording
-from posthog.session_recordings.models.session_recording_playlist import SessionRecordingPlaylist
 from posthog.utils import render_template
 
 from products.access_control.backend.facade.api import PropertyAccessControlRuleNotFoundError
@@ -37,9 +35,11 @@ from products.ai_observability.backend.models.evaluations import Evaluation
 from products.cohorts.backend.models.cohort import Cohort
 from products.conversations.backend.models import Ticket
 from products.dashboards.backend.models.dashboard import Dashboard
+from products.event_definitions.backend.models import PropertyDefinition
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.notebooks.backend.models import Notebook
 from products.product_analytics.backend.facade.models import Insight
+from products.session_replay.backend.facade.testing import create_playlist_row, create_recording_row
 from products.warehouse_sources.backend.models import DataWarehouseTable, ExternalDataSource
 
 from ee.api.test.base import APILicensedTest
@@ -93,6 +93,49 @@ class TestAccessControlProjectLevelAPI(BaseAccessControlTest):
         res = self._put_project_access_control()
         assert res.status_code == status.HTTP_403_FORBIDDEN, res.json()
 
+    @parameterized.expand(
+        [
+            ("retrieve", "get", ""),
+            ("update", "patch", ""),
+            ("destroy", "delete", ""),
+            ("access_controls", "put", "access_controls"),
+        ]
+    )
+    def test_org_nested_current_project_resolves_only_within_the_url_organization(
+        self, name: str, method: str, action_path: str
+    ) -> None:
+        self._org_membership(OrganizationMembership.Level.MEMBER)
+        other_org, _, _ = Organization.objects.bootstrap(self.user)
+        self.user.current_organization = self.organization
+        self.user.current_team = self.team
+        self.user.save(update_fields=["current_organization", "current_team"])
+        payloads = {
+            "update": {"name": "Renamed"},
+            "access_controls": {"access_level": "admin", "organization_member": str(self.organization_membership.id)},
+        }
+
+        res = getattr(self.client, method)(
+            f"/api/organizations/{other_org.id}/projects/@current/{action_path}", payloads.get(name), format="json"
+        )
+        assert res.status_code == status.HTTP_404_NOT_FOUND, res.content
+
+        self.team.refresh_from_db()
+        assert self.team.name != "Renamed"
+        assert not AccessControl.objects.filter(team=self.team).exists()
+
+        res = self.client.get(f"/api/organizations/{self.organization.id}/projects/@current/{action_path}")
+        assert res.status_code == status.HTTP_200_OK, res.content
+
+    def test_org_nested_current_project_404s_when_its_team_is_in_another_organization(self) -> None:
+        other_org, _, _ = Organization.objects.bootstrap(self.user)
+        self.user.current_organization = self.organization
+        self.user.current_team = self.team
+        self.user.save(update_fields=["current_organization", "current_team"])
+        Project.objects.filter(id=self.project.id).update(organization=other_org)
+
+        res = self.client.get(f"/api/organizations/{other_org.id}/projects/@current/")
+        assert res.status_code == status.HTTP_404_NOT_FOUND, res.content
+
     def test_project_change_accepted_if_org_admin(self):
         self._org_membership(OrganizationMembership.Level.ADMIN)
         res = self._put_project_access_control()
@@ -123,11 +166,14 @@ class TestAccessControlProjectLevelAPI(BaseAccessControlTest):
             ("deleted", None),
         ]
         assert {log.user for log in logs} == {self.user}
+        assert details[0]["name"] == f'access rule for a member on project "{self.team.name}"'
         assert details[0]["context"] == {
             "resource": "project",
             "resource_id": str(self.team.id),
+            "resource_name": self.team.name,
             "access_level": "member",
             "role_id": None,
+            "role_name": None,
             "organization_member_id": str(self.organization_membership.id),
         }
 
@@ -299,6 +345,40 @@ class TestAccessControlMinimumLevelValidation(BaseAccessControlTest):
         assert res.status_code == status.HTTP_403_FORBIDDEN, f"Expected 403, got {res.status_code}: {res.json()}"
 
 
+# The actions viewset serves contracts, so these endpoints reach the action through its ObjectAccessRef.
+class TestObjectAccessControlsOnAContractBackedView(BaseAccessControlTest):
+    def setUp(self):
+        super().setUp()
+        from products.actions.backend.facade.testing import create_action
+
+        self._org_membership(OrganizationMembership.Level.MEMBER)
+        self.creator = self._create_user("creator@example.com")
+        self.action = create_action(team=self.team, name="test action", created_by=self.creator)
+        AccessControl.objects.create(
+            team=self.team,
+            resource="action",
+            resource_id=str(self.action.id),
+            organization_member=self.organization_membership,
+            access_level="viewer",
+        )
+
+    def test_access_controls_resolve_the_viewer_level(self):
+        res = self.client.get(f"/api/projects/@current/actions/{self.action.id}/access_controls")
+
+        assert res.status_code == status.HTTP_200_OK, res.json()
+        body = res.json()
+        assert (body["user_access_level"], body["user_can_edit_access_levels"]) == ("viewer", False)
+        assert body["inherited_access"]["source"] == "system_default"
+
+    def test_users_with_access_name_where_each_level_comes_from(self):
+        res = self.client.get(f"/api/projects/@current/actions/{self.action.id}/users_with_access")
+
+        assert res.status_code == status.HTTP_200_OK, res.json()
+        levels = {user["user_id"]: (user["access_level"], user["access_source"]) for user in res.json()["users"]}
+        assert levels[str(self.user.uuid)] == ("viewer", AccessSource.EXPLICIT_MEMBER.value)
+        assert levels[str(self.creator.uuid)] == ("manager", AccessSource.CREATOR.value)
+
+
 class TestAccessControlResourceLevelAPI(BaseAccessControlTest):
     def setUp(self):
         super().setUp()
@@ -377,7 +457,7 @@ class TestAccessControlResourceLevelAPI(BaseAccessControlTest):
         self._org_membership(OrganizationMembership.Level.ADMIN)
         res = self._put_global_access_control({"resource": "session_recording", "access_level": "viewer"})
         assert res.status_code == status.HTTP_200_OK, res.json()
-        playlist = SessionRecordingPlaylist.objects.create(team=self.team, created_by=self.user, short_id="abc123")
+        playlist = create_playlist_row(team_id=self.team.id, created_by_id=self.user.id, short_id="abc123")
 
         res = self.client.get(f"/api/projects/@current/session_recording_playlists/{playlist.short_id}/access_controls")
         assert res.status_code == status.HTTP_200_OK, res.json()
@@ -951,6 +1031,44 @@ class TestUsersWithAccessAPI(BaseAccessControlTest):
         assert data["users"][2]["access_level"] == "editor"  # user4 (default)
         assert data["users"][3]["access_level"] == "viewer"  # user2
 
+    def _count_users_with_access_queries(self, expected_total_count: int) -> int:
+        captures = [CaptureQueriesContext(connections[db]) for db in self.databases]
+        with ExitStack() as stack:
+            for capture in captures:
+                stack.enter_context(capture)
+            res = self._get_users_with_access()
+        assert res.status_code == status.HTTP_200_OK, res.json()
+        assert res.json()["total_count"] == expected_total_count
+        return sum(len(capture.captured_queries) for capture in captures)
+
+    def test_query_count_does_not_grow_with_member_count(self):
+        self._org_membership(OrganizationMembership.Level.ADMIN)
+        RoleMembership.objects.create(
+            user=self.user2,
+            role=self.role,
+            organization_member=self.user2.organization_memberships.get(organization=self.organization),
+        )
+        res = self._put_notebook_access_control(
+            self.notebook.short_id, {"role": str(self.role.id), "access_level": "viewer"}
+        )
+        assert res.status_code == status.HTTP_200_OK, res.json()
+        res = self._put_notebook_access_control(
+            self.notebook.short_id,
+            {
+                "organization_member": str(self.user3.organization_memberships.get(organization=self.organization).id),
+                "access_level": "editor",
+            },
+        )
+        assert res.status_code == status.HTTP_200_OK, res.json()
+
+        self._get_users_with_access()  # warm one-off caches
+        queries_with_four_members = self._count_users_with_access_queries(expected_total_count=4)
+
+        for index in range(10):
+            self._create_user(f"member{index}@example.com")
+
+        assert self._count_users_with_access_queries(expected_total_count=14) == queries_with_four_members
+
     def test_endpoint_requires_permission(self):
         """Test that the endpoint requires appropriate permissions"""
         # Set project-level access to "none" as admin first
@@ -1292,32 +1410,32 @@ class TestAccessControlQueryCounts(BaseAccessControlTest):
 
         # Access controls total 3 extra queries - 1 for org membership, 1 for the user roles, 1 for the preloaded access controls
         self._assert_access_control_adds_queries(
-            f"/api/projects/@current/dashboards/{my_dashboard.id}?no_items_field=true", expected_extra_queries=3
+            f"/api/projects/@current/dashboards/{my_dashboard.id}?no_items_field=true", expected_extra_queries=5
         )
 
         # Accessing a different users dashboard doesn't +1 as the preload works using the pk
         self._assert_access_control_adds_queries(
-            f"/api/projects/@current/dashboards/{other_user_dashboard.id}?no_items_field=true", expected_extra_queries=3
+            f"/api/projects/@current/dashboards/{other_user_dashboard.id}?no_items_field=true", expected_extra_queries=5
         )
 
         # Getting my own notebook is the same as a dashboard - 3 extra queries
         self._assert_access_control_adds_queries(
-            f"/api/projects/@current/notebooks/{self.notebook.short_id}", expected_extra_queries=3
+            f"/api/projects/@current/notebooks/{self.notebook.short_id}", expected_extra_queries=5
         )
 
         # Except when accessing a different notebook where we _also_ need to check as we are not the creator and the pk is not the same (short_id)
         self._assert_access_control_adds_queries(
-            f"/api/projects/@current/notebooks/{self.other_user_notebook.short_id}", expected_extra_queries=3
+            f"/api/projects/@current/notebooks/{self.other_user_notebook.short_id}", expected_extra_queries=5
         )
 
-        # Project access doesn't double query the object, but roles and access controls load 3 times, 2 queries each
+        # Project access loads the user's roles and the project's access controls once each, which adds 2 queries
         # We call this endpoint as we don't want to include all the extra queries that rendering the project uses
         self._assert_access_control_adds_queries(
-            "/api/projects/@current/is_generating_demo_data", expected_extra_queries=6
+            "/api/projects/@current/is_generating_demo_data", expected_extra_queries=2
         )
 
         # When accessing the list of notebooks we have extra queries due to checking for role based access and filtering out items
-        self._assert_access_control_adds_queries("/api/projects/@current/notebooks/", expected_extra_queries=3)
+        self._assert_access_control_adds_queries("/api/projects/@current/notebooks/", expected_extra_queries=5)
 
     def test_query_counts_with_preload_optimization(self):
         self._org_membership(OrganizationMembership.Level.MEMBER)
@@ -1328,54 +1446,54 @@ class TestAccessControlQueryCounts(BaseAccessControlTest):
 
         # Access controls total 3 extra queries - 1 for org membership, 1 for the user roles, 1 for the preloaded access controls
         self._assert_access_control_adds_queries(
-            f"/api/projects/@current/dashboards/{my_dashboard.id}?no_items_field=true", expected_extra_queries=3
+            f"/api/projects/@current/dashboards/{my_dashboard.id}?no_items_field=true", expected_extra_queries=5
         )
 
         # Accessing a different users dashboard doesn't +1 as the preload works using the pk
         self._assert_access_control_adds_queries(
-            f"/api/projects/@current/dashboards/{other_user_dashboard.id}?no_items_field=true", expected_extra_queries=3
+            f"/api/projects/@current/dashboards/{other_user_dashboard.id}?no_items_field=true", expected_extra_queries=5
         )
 
     def test_query_counts_only_adds_1_for_non_pk_resources(self):
         self._org_membership(OrganizationMembership.Level.MEMBER)
         # Getting my own notebook is the same as a dashboard - 3 extra queries
         self._assert_access_control_adds_queries(
-            f"/api/projects/@current/notebooks/{self.notebook.short_id}", expected_extra_queries=3
+            f"/api/projects/@current/notebooks/{self.notebook.short_id}", expected_extra_queries=5
         )
 
         # Except when accessing a different notebook where we _also_ need to check as we are not the creator and the pk is not the same (short_id)
         self._assert_access_control_adds_queries(
-            f"/api/projects/@current/notebooks/{self.other_user_notebook.short_id}", expected_extra_queries=3
+            f"/api/projects/@current/notebooks/{self.other_user_notebook.short_id}", expected_extra_queries=5
         )
 
     def test_query_counts_stable_for_project_access(self):
         self._org_membership(OrganizationMembership.Level.MEMBER)
 
-        # Project access doesn't double query the object, but roles and access controls load 3 times, 2 queries each
+        # Project access loads the user's roles and the project's access controls once each, which adds 2 queries
         # We call this endpoint as we don't want to include all the extra queries that rendering the project uses
         self._assert_access_control_adds_queries(
-            "/api/projects/@current/is_generating_demo_data", expected_extra_queries=6
+            "/api/projects/@current/is_generating_demo_data", expected_extra_queries=2
         )
 
         # When accessing the list of notebooks we have extra queries due to checking for role based access and filtering out items
-        self._assert_access_control_adds_queries("/api/projects/@current/notebooks/", expected_extra_queries=3)
+        self._assert_access_control_adds_queries("/api/projects/@current/notebooks/", expected_extra_queries=5)
 
     def test_query_counts_stable_when_listing_resources(self):
         # When accessing the list of notebooks we have extra queries due to checking for role based access and filtering out items
-        self._assert_access_control_adds_queries("/api/projects/@current/notebooks/", expected_extra_queries=3)
+        self._assert_access_control_adds_queries("/api/projects/@current/notebooks/", expected_extra_queries=5)
 
     def test_query_counts_stable_when_listing_resources_including_access_control_info(self):
         content_type_for(FeatureFlag)
         for i in range(10):
             FeatureFlag.objects.create(team=self.team, created_by=self.other_user, key=f"flag-{i}")
 
-        self._assert_access_control_adds_queries("/api/projects/@current/feature_flags/", expected_extra_queries=3)
+        self._assert_access_control_adds_queries("/api/projects/@current/feature_flags/", expected_extra_queries=5)
 
         for i in range(10):
             FeatureFlag.objects.create(team=self.team, created_by=self.other_user, key=f"flag-{10 + i}")
 
         # More flags add no access control queries
-        self._assert_access_control_adds_queries("/api/projects/@current/feature_flags/", expected_extra_queries=3)
+        self._assert_access_control_adds_queries("/api/projects/@current/feature_flags/", expected_extra_queries=5)
 
 
 class TestAccessControlFiltering(BaseAccessControlTest):
@@ -1442,6 +1560,20 @@ class TestAccessControlFiltering(BaseAccessControlTest):
         res = self._get_notebooks()
         assert len(res.json()["results"]) == 2
 
+    @parameterized.expand([("default", "", 1), ("admin_include_all", "?admin_include_all=true", 2)])
+    def test_org_admin_lists_a_restricted_notebook_only_when_asking_for_all(
+        self, _name: str, query: str, expected: int
+    ) -> None:
+        self._org_membership(OrganizationMembership.Level.ADMIN)
+        assert (
+            self._put_notebook_access_control(self.other_user_notebook.short_id, {"access_level": "none"}).status_code
+            == status.HTTP_200_OK
+        )
+
+        res = self.client.get(f"/api/projects/@current/notebooks/{query}")
+
+        assert len(res.json()["results"]) == expected
+
     def test_search_results_exclude_restricted_objects(self):
         res = self.client.get("/api/projects/@current/search?q=my notebook")
         assert len(res.json()["results"]) == 2
@@ -1491,7 +1623,7 @@ class TestAccessControlProjectFiltering(BaseAccessControlTest):
         with patch("posthog.utils.get_template", return_value=mock_template):
             mock_request = MagicMock()
             mock_request.user = self.user
-            mock_request.GET = {}
+            mock_request.GET = {"deferred_app_context": "0"}
             render_template("index.html", request=mock_request, context={})
 
             # Get the context passed to the template
@@ -1514,6 +1646,37 @@ class TestAccessControlProjectFiltering(BaseAccessControlTest):
         assert len(self.client.get("/api/projects").json()["results"]) == 3
         me_response = self.client.get("/api/users/@me").json()
         assert len(me_response["organization"]["teams"]) == 3
+
+    def test_switching_organization_skips_a_project_the_member_cannot_access(self):
+        self._put_project_access_control_as_admin(self.team.id, {"access_level": "none"})
+
+        response = self.client.patch("/api/users/@me/", {"set_current_organization": str(self.organization.id)})
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        self.user.refresh_from_db()
+        assert self.user.current_team_id == self.other_team.id
+
+    def test_switching_organization_refuses_a_scoped_key_whose_project_is_hidden(self):
+        token = generate_random_token_personal()
+        PersonalAPIKey.objects.create(
+            user=self.user,
+            label="Scoped key",
+            secure_value=hash_key_value(token),
+            scopes=["user:write"],
+            scoped_teams=[self.team.id],
+        )
+        self._put_project_access_control_as_admin(self.team.id, {"access_level": "none"})
+        self.client.logout()
+
+        response = self.client.patch(
+            "/api/users/@me/",
+            {"set_current_organization": str(self.organization.id)},
+            headers={"authorization": f"Bearer {token}"},
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        self.user.refresh_from_db()
+        assert self.user.current_team_id == self.team.id
 
     def test_template_render_filters_teams(self):
         app_context = self._get_posthog_app_context()
@@ -2090,13 +2253,103 @@ class TestAccessControlMembersEndpoint(BaseAccessControlTest):
         assert expected_access_entry_keys <= set(member_data["project"].keys())
         assert expected_access_entry_keys <= set(member_data["resources"]["dashboard"].keys())
 
-    def test_returns_all_active_members(self):
-        """All org members are included in the response."""
-        res = self.client.get("/api/projects/@current/access_control_members")
-        data = res.json()
-        member_ids = [str(m["organization_membership_id"]) for m in data["results"]]
-        assert str(self.organization_membership.id) in member_ids
-        assert str(self.user2_membership.id) in member_ids
+    @parameterized.expand(
+        [
+            ("access_control_members?user_type=human", UserType.HUMAN),
+            ("access_control_members?user_type=service_account", UserType.SERVICE_ACCOUNT),
+        ]
+    )
+    def test_returns_only_accounts_of_the_requested_type(self, endpoint: str, user_type: UserType) -> None:
+        self.user2.type = UserType.SERVICE_ACCOUNT
+        self.user2.save(update_fields=["type"])
+        res = self.client.get(f"/api/projects/@current/{endpoint}")
+        assert res.status_code == status.HTTP_200_OK
+        results = res.json()["results"]
+        expected = self.user2_membership if user_type == UserType.SERVICE_ACCOUNT else self.organization_membership
+        assert [row["organization_membership_id"] for row in results] == [str(expected.id)]
+        assert results[0]["user"]["type"] == user_type
+
+    def test_unfiltered_members_include_both_account_types(self) -> None:
+        self.user2.type = UserType.SERVICE_ACCOUNT
+        self.user2.save(update_fields=["type"])
+        response = self.client.get("/api/projects/@current/access_control_members")
+        assert response.status_code == status.HTTP_200_OK
+        assert {row["user"]["type"] for row in response.json()["results"]} == {UserType.HUMAN, UserType.SERVICE_ACCOUNT}
+        detail = self.client.get(f"/api/projects/@current/access_control_members?member_id={self.user2_membership.id}")
+        assert detail.status_code == status.HTTP_200_OK
+        assert detail.json()["results"][0]["organization_membership_id"] == str(self.user2_membership.id)
+        self.user2.is_active = False
+        self.user2.save(update_fields=["is_active"])
+        assert len(self.client.get("/api/projects/@current/access_control_members").json()["results"]) == 1
+
+    @parameterized.expand([("invalid",), ("",)])
+    def test_invalid_user_type(self, user_type: str) -> None:
+        response = self.client.get("/api/projects/@current/access_control_members", {"user_type": user_type})
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+
+    def test_service_account_details_include_saved_and_inherited_access(self) -> None:
+        self.user2.type = UserType.SERVICE_ACCOUNT
+        self.user2.save(update_fields=["type"])
+        self._put_project_access_control({"role": str(self.role.id), "access_level": "member"})
+        RoleMembership.objects.create(user=self.user2, role=self.role, organization_member=self.user2_membership)
+        self._put_global_access_control(
+            {"resource": "dashboard", "access_level": "editor", "organization_member": str(self.user2_membership.id)}
+        )
+        res = self.client.get(
+            f"/api/projects/@current/access_control_members?user_type=service_account&member_id={self.user2_membership.id}"
+        )
+        assert res.status_code == status.HTTP_200_OK
+        [entry] = res.json()["results"]
+        assert entry["organization_membership_id"] == str(self.user2_membership.id)
+        assert entry["project"]["effective_access_level"] == "member"
+        assert entry["project"]["inherited_access"]["source_subject"] == "role"
+        assert entry["resources"]["dashboard"]["access_level"] == "editor"
+        assert entry["role_ids"] == [str(self.role.id)]
+        assert (
+            self.client.get(
+                f"/api/projects/@current/access_control_members?user_type=human&member_id={self.user2_membership.id}"
+            ).status_code
+            == status.HTTP_404_NOT_FOUND
+        )
+        assert (
+            self.client.get(
+                f"/api/projects/@current/access_control_members?user_type=service_account&member_id={self.organization_membership.id}"
+            ).status_code
+            == status.HTTP_404_NOT_FOUND
+        )
+
+    def test_service_accounts_follow_project_visibility(self) -> None:
+        self.user2.type = UserType.SERVICE_ACCOUNT
+        self.user2.save(update_fields=["type"])
+        self._put_project_access_control({"access_level": "none"})
+        self._put_project_access_control(
+            {"organization_member": str(self.organization_membership.id), "access_level": "member"}
+        )
+        self.organization.members_can_see_org_members = False
+        self.organization.save()
+        self._org_membership(OrganizationMembership.Level.MEMBER)
+        url = "/api/projects/@current/access_control_members?user_type=service_account"
+        assert self.client.get(url).json()["results"] == []
+        self._org_membership(OrganizationMembership.Level.ADMIN)
+        self._put_project_access_control(
+            {"organization_member": str(self.user2_membership.id), "access_level": "member"}
+        )
+        self._org_membership(OrganizationMembership.Level.MEMBER)
+        [entry] = self.client.get(url).json()["results"]
+        assert entry["organization_membership_id"] == str(self.user2_membership.id)
+
+    @parameterized.expand([("project:read", status.HTTP_403_FORBIDDEN), ("access_control:read", status.HTTP_200_OK)])
+    def test_service_account_access_requires_access_control_read(self, scope: str, expected_status: int) -> None:
+        key_value = generate_random_token_personal()
+        PersonalAPIKey.objects.create(
+            user=self.user, label="access test", secure_value=hash_key_value(key_value), scopes=[scope]
+        )
+        self.client.logout()
+        res = self.client.get(
+            "/api/projects/@current/access_control_members?user_type=service_account",
+            headers={"authorization": f"Bearer {key_value}"},
+        )
+        assert res.status_code == expected_status, res.json()
 
     def test_saved_overrides_returned(self):
         """Member-specific overrides appear in access_level field."""
@@ -2271,6 +2524,25 @@ class TestAccessControlMembersEndpoint(BaseAccessControlTest):
         assert data["can_edit"] is True
         assert self._find_member(data["results"], user3_membership.id) is None
 
+    @parameterized.expand([(UserType.HUMAN,), (UserType.SERVICE_ACCOUNT,)])
+    def test_hidden_member_detail_returns_404(self, user_type: UserType) -> None:
+        self.user2.type = user_type
+        self.user2.save(update_fields=["type"])
+        self._put_project_access_control({"access_level": "none"})
+        self._put_project_access_control(
+            {"organization_member": str(self.organization_membership.id), "access_level": "admin"}
+        )
+        self.organization.members_can_see_org_members = False
+        self.organization.save()
+        self._org_membership(OrganizationMembership.Level.MEMBER)
+
+        for filters in ({}, {"user_type": user_type}):
+            response = self.client.get(
+                "/api/projects/@current/access_control_members",
+                {"member_id": str(self.user2_membership.id), **filters},
+            )
+            assert response.status_code == status.HTTP_404_NOT_FOUND
+
     def test_only_returns_current_team_member_overrides(self):
         """Member overrides from other teams are not included."""
         from products.access_control.backend.models.access_control import AccessControl
@@ -2323,17 +2595,18 @@ class TestAccessControlSubjectRulesEndpoints(BaseAccessControlTest):
             ("role_objects", "access_control_role_objects", "role_id"),
             ("role_properties", "access_control_role_properties", "role_id"),
             ("members_list", "access_control_members", "member_id"),
+            ("service_accounts_list", "access_control_members?user_type=service_account", "member_id"),
             ("roles_list", "access_control_roles", "role_id"),
         ]
     )
-    def test_subject_from_another_organization_is_404(self, _name, endpoint, param):
+    def test_subject_from_another_organization_is_404(self, _name: str, endpoint: str, param: str) -> None:
         other_org = Organization.objects.create(name="Other org")
         other_user = User.objects.create_and_join(other_org, "other-org-user@posthog.com", None)
         other_membership = OrganizationMembership.objects.get(user=other_user, organization=other_org)
         other_role = Role.objects.create(name="Other org role", organization=other_org)
 
         subject_id = other_membership.id if param == "member_id" else other_role.id
-        res = self.client.get(f"/api/projects/@current/{endpoint}?{param}={subject_id}")
+        res = self.client.get(f"/api/projects/@current/{endpoint}{'&' if '?' in endpoint else '?'}{param}={subject_id}")
         assert res.status_code == status.HTTP_404_NOT_FOUND, res.json()
 
     @parameterized.expand(
@@ -2439,14 +2712,13 @@ class TestAccessControlSubjectRulesEndpoints(BaseAccessControlTest):
     def test_object_search_finds_objects_whose_deleted_flag_is_null(self):
         # SessionRecording.deleted has no default, so rows carry NULL, which filter(deleted=False)
         # drops: the picker returned nothing at all for the resource
-        recording = SessionRecording.objects.create(team=self.team, session_id="abc-123")
-        assert recording.deleted is None
+        recording_id = create_recording_row(team_id=self.team.id, session_id="abc-123")
 
         res = self.client.get(
             "/api/projects/@current/access_control_object_search?resource=session_recording&search=abc-123"
         )
         assert res.status_code == status.HTTP_200_OK, res.json()
-        assert [(r["id"], r["name"]) for r in res.json()["results"]] == [(str(recording.id), "abc-123")]
+        assert [(r["id"], r["name"]) for r in res.json()["results"]] == [(recording_id, "abc-123")]
 
     def test_object_rules_write_addresses_objects_by_pk(self):
         notebook = Notebook.objects.create(team=self.team, title="Q3 planning", created_by=self.user)
@@ -2515,20 +2787,20 @@ class TestAccessControlSubjectRulesEndpoints(BaseAccessControlTest):
         assert [r["resource_id"] for r in res.json()["results"]] == [str(live.id)]
         assert AccessControl.objects.filter(resource="dashboard", resource_id=str(retired.id)).exists()
 
-    # product_tour guards the resources model_to_resource cannot map by model name (ProductTour
-    # lowercases to "producttour"): the endpoints must pass the resource explicitly or the
+    # llm_provider_key guards the resources model_to_resource cannot map by model name (LLMProviderKey
+    # lowercases to "llmproviderkey"): the endpoints must pass the resource explicitly or the
     # access-level filter silently no-ops
     @parameterized.expand(
         [
             ("dashboard", "dashboard"),
-            ("product_tour", "producttour"),
+            ("llm_provider_key", "llmproviderkey"),
         ]
     )
     def test_object_search_and_rules_hide_objects_the_member_cannot_see(self, resource, model_name):
         # Someone else's object: creators keep access to their own
         owner = User.objects.create_and_join(self.organization, "owner@posthog.com", None)
         model = apps.get_model(
-            app_label="dashboards" if resource == "dashboard" else "product_tours", model_name=model_name
+            app_label="dashboards" if resource == "dashboard" else "ai_observability", model_name=model_name
         )
         hidden = model.objects.create(team=self.team, name="Confidential thing", created_by=owner)
         AccessControl.objects.create(
@@ -2637,7 +2909,9 @@ class TestAccessControlSubjectRulesEndpoints(BaseAccessControlTest):
 
     def test_object_names_resolve_with_raw_id_fallback(self):
         dashboard = Dashboard.objects.create(team=self.team, name="Growth dashboard", created_by=self.user)
-        insight = Insight.objects.create(team=self.team, derived_name="Weekly signups", created_by=self.user)
+        insight = Insight.objects.create(
+            id=dashboard.id, team=self.team, derived_name="Weekly signups", created_by=self.user
+        )
         AccessControl.objects.create(
             team=self.team, resource="dashboard", resource_id=str(dashboard.id), access_level="editor"
         )
@@ -2654,15 +2928,15 @@ class TestAccessControlSubjectRulesEndpoints(BaseAccessControlTest):
 
         res = self.client.get("/api/projects/@current/access_control_default_objects")
         assert res.status_code == status.HTTP_200_OK, res.json()
-        rows = {r["resource_id"]: r for r in res.json()["results"]}
-        assert rows[str(dashboard.id)]["name"] == "Growth dashboard"
+        rows = {(r["resource"], r["resource_id"]): r for r in res.json()["results"]}
+        assert rows[("dashboard", str(dashboard.id))]["name"] == "Growth dashboard"
         # Insight.name is empty, so the derived name shows, with short_id alongside for linking
-        assert rows[str(insight.id)]["name"] == "Weekly signups"
-        assert rows[str(insight.id)]["short_id"] == insight.short_id
+        assert rows[("insight", str(insight.id))]["name"] == "Weekly signups"
+        assert rows[("insight", str(insight.id))]["short_id"] == insight.short_id
         # Resolved through _MODELS_NOT_IN_ENTITY_MAP, since search doesn't index warehouse tables
-        assert rows[str(table.id)]["name"] == "events_parquet"
+        assert rows[("warehouse_table", str(table.id))]["name"] == "events_parquet"
         # A rule pointing at a missing object keeps the raw id as its name
-        assert rows["999999"]["name"] == "999999"
+        assert rows[("dashboard", "999999")]["name"] == "999999"
 
 
 class TestCohortUsedInAccessControl(BaseAccessControlTest):
@@ -2797,9 +3071,8 @@ class TestOrganizationMemberProjectAccess(BaseAccessControlTest):
             team=team, resource="project", resource_id=str(team.id), access_level=access_level, **subject
         )
 
-    def _get(self, member_id=None):
-        url = "/api/organizations/@current/members/project_access"
-        res = self.client.get(url if member_id is None else f"{url}?member_id={member_id}")
+    def _get(self, **query):
+        res = self.client.get("/api/organizations/@current/members/project_access", query)
         assert res.status_code == status.HTTP_200_OK, res.json()
         return res.json()["results"]
 
@@ -2855,15 +3128,35 @@ class TestOrganizationMemberProjectAccess(BaseAccessControlTest):
             str(self.user2_membership.id),
         }
         assert str(hidden_membership.id) not in {m["organization_membership_id"] for m in results}
+        res = self.client.get("/api/organizations/@current/members/project_access", {"email": "hidden@example.com"})
+        assert res.status_code == status.HTTP_404_NOT_FOUND, res.json()
 
-    def test_member_id_narrows_to_one_member_and_unknown_member_is_404(self):
-        results = self._get(self.user2_membership.id)
+    @parameterized.expand(
+        [
+            ("member_id", lambda membership: {"member_id": membership.id}),
+            ("email_case_insensitive", lambda membership: {"email": membership.user.email.upper()}),
+        ]
+    )
+    def test_filter_narrows_to_one_member_and_unknown_member_is_404(self, _name, query_for):
+        results = self._get(**query_for(self.user2_membership))
         assert [m["organization_membership_id"] for m in results] == [str(self.user2_membership.id)]
 
         other_org = Organization.objects.create(name="Other org")
         other_user = User.objects.create_and_join(other_org, "other-org-user@posthog.com", None)
         other_membership = OrganizationMembership.objects.get(user=other_user, organization=other_org)
-        res = self.client.get(f"/api/organizations/@current/members/project_access?member_id={other_membership.id}")
+        res = self.client.get("/api/organizations/@current/members/project_access", query_for(other_membership))
+        assert res.status_code == status.HTTP_404_NOT_FOUND, res.json()
+
+    @parameterized.expand([("email_alone", {"email": ""}), ("with_member_id", {"email": "", "member_id": None})])
+    def test_blank_email_filter_is_rejected(self, _name, query):
+        if "member_id" in query:
+            query = {**query, "member_id": self.user2_membership.id}
+        res = self.client.get("/api/organizations/@current/members/project_access", query)
+        assert res.status_code == status.HTTP_400_BAD_REQUEST, res.json()
+
+    def test_email_filter_does_not_match_a_homoglyph_address(self):
+        self._create_user("owner@\u0131bm.example")
+        res = self.client.get("/api/organizations/@current/members/project_access", {"email": "owner@ibm.example"})
         assert res.status_code == status.HTTP_404_NOT_FOUND, res.json()
 
     def test_membership_level_decides_without_the_entitlement(self):
@@ -3190,9 +3483,10 @@ class TestAccessControlManagedByTerraform(BaseAccessControlTest):
             ("access_control_defaults",),
             ("access_control_roles",),
             ("access_control_members",),
+            ("access_control_members?user_type=service_account",),
         ]
     )
-    def test_payloads_turn_off_editing_for_everyone_but_the_terraform_account(self, action):
+    def test_payloads_turn_off_editing_for_everyone_but_the_terraform_account(self, action: str) -> None:
         response = self.client.get(f"/api/projects/@current/{action}")
         assert response.status_code == status.HTTP_200_OK, response.json()
         body = response.json()

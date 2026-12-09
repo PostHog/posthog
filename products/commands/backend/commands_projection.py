@@ -10,7 +10,7 @@ Registered in `tools/hogli-commands/hogli_commands/projections.py`; run
 
 import json
 
-from products.commands.backend.logic.schema import help_table, signature
+from products.commands.backend.logic.schema import app_authored_note, help_table, signature
 
 JSON_OUTPUT = "products/commands/commands.generated.json"
 MARKDOWN_OUTPUT = "products/commands/COMMANDS.generated.md"
@@ -20,5 +20,5 @@ def render() -> dict[str, str]:
     markdown_note = "<!-- Generated from backend/logic/schema.py. Do not edit. Run `hogli build:projections`. -->"
     return {
         JSON_OUTPUT: json.dumps(signature(), indent=2) + "\n",
-        MARKDOWN_OUTPUT: f"{markdown_note}\n\n{help_table()}\n",
+        MARKDOWN_OUTPUT: f"{markdown_note}\n\n{help_table()}\n\n{app_authored_note()}\n",
     }

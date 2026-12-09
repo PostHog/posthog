@@ -24,10 +24,11 @@ from products.warehouse_sources.sources.tally._config import TallySourceConfig
 from products.warehouse_sources.sources.tally.settings import (
     ENDPOINTS,
     INCREMENTAL_FIELDS,
+    OFF_BY_DEFAULT,
     SUBMISSION_FILTER_ALL,
     SUBMISSION_FILTER_COMPLETED,
     TALLY_API_VERSION_2025_02_01,
-    TALLY_API_VERSION_2026_10_27,
+    TALLY_API_VERSION_2026_08_04,
 )
 from products.warehouse_sources.sources.tally.tally import (
     TallyResumeConfig,
@@ -43,8 +44,8 @@ class TallySource(ResumableSource[TallySourceConfig, TallyResumeConfig]):
 
     # Tally versions its API by date, and every request sends the pinned date as the `tally-version`
     # header. Both versions serve the same paginated envelopes on the list endpoints.
-    supported_versions = (TALLY_API_VERSION_2025_02_01, TALLY_API_VERSION_2026_10_27)
-    default_version = TALLY_API_VERSION_2026_10_27
+    supported_versions = (TALLY_API_VERSION_2025_02_01, TALLY_API_VERSION_2026_08_04)
+    default_version = TALLY_API_VERSION_2026_08_04
     api_docs_url = "https://developers.tally.so/api-reference/versioning"
 
     lists_tables_without_credentials = True  # static endpoint catalog — safe for public docs
@@ -133,7 +134,13 @@ Submissions are fetched one form at a time and Tally allows 100 requests per min
 
         # `submissions` is merge-only: `startDate` is inclusive, so an append sync would re-write
         # the watermark's own rows as duplicates.
-        return build_endpoint_schemas(ENDPOINTS, incremental_fields, names, merge_only=("submissions",))
+        return build_endpoint_schemas(
+            ENDPOINTS,
+            incremental_fields,
+            names,
+            merge_only=("submissions",),
+            should_sync_default=dict.fromkeys(OFF_BY_DEFAULT, False),
+        )
 
     def validate_credentials(
         self,

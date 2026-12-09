@@ -18,6 +18,7 @@ from temporalio.testing import ActivityEnvironment, WorkflowEnvironment
 from temporalio.worker import UnsandboxedWorkflowRunner, Worker
 
 from posthog.models import Organization, Team
+from posthog.test.cascade_delete import delete_skipping_empty_tables
 
 from products.signals.backend.github_optional import RepositoryAccessTemporarilyUnavailable
 from products.signals.backend.models import SignalTeamConfig
@@ -59,12 +60,15 @@ async def test_autostart_preserves_repository_retry_delay(retry_after: int | Non
         patch(
             f"{SUMMARY_MODULE_PATH}.maybe_autostart_from_report_artefacts",
             new=AsyncMock(side_effect=RepositoryAccessTemporarilyUnavailable(wait=retry_after)),
-        ),
+        ) as autostart,
         pytest.raises(ApplicationError) as raised,
     ):
         await ActivityEnvironment().run(
-            maybe_autostart_implementation_activity, MaybeAutostartImplementationInput(team_id=1, report_id="report")
+            maybe_autostart_implementation_activity,
+            MaybeAutostartImplementationInput(team_id=1, report_id="report", can_run_repository_selector=True),
         )
+    assert autostart.await_args is not None
+    assert autostart.await_args.kwargs["can_run_repository_selector"]
     assert raised.value.next_retry_delay == (timedelta(seconds=retry_after) if retry_after else None)
 
 
@@ -74,7 +78,7 @@ async def aorganization():
         name=f"SettleAutostartOrg-{random.randint(1, 99999)}",
     )
     yield organization
-    await sync_to_async(organization.delete)()
+    await sync_to_async(delete_skipping_empty_tables)(organization)
 
 
 @pytest_asyncio.fixture
@@ -84,7 +88,7 @@ async def ateam(aorganization):
         name=f"SettleAutostartTeam-{random.randint(1, 99999)}",
     )
     yield team
-    await sync_to_async(team.delete)()
+    await sync_to_async(delete_skipping_empty_tables)(team)
 
 
 # ---------------------------------------------------------------------------
@@ -147,6 +151,8 @@ class _Recorder:
         self.spend_owners: list[str | None] = []
         self.work_owners: list[str | None] = []
         self.candidate_checks = 0
+        self.ready_result: bool | None = False
+        self.publications = 0
         # Auto-starts completed by the time the notification child made its first state check. The
         # child only waits for the implementation PR if the task already exists then, so a 0 here
         # means the card ships without the PR link.
@@ -217,6 +223,10 @@ async def _run_summary_workflow(
     async def fake_research_access(team_id: int) -> bool:
         return False
 
+    @activity.defn(name="check_report_github_readiness_activity")
+    async def fake_github_ready(input: dict) -> bool:
+        return True
+
     @activity.defn(name="run_agentic_report_activity")
     async def fake_research(input: RunAgenticReportInput) -> RunAgenticReportOutput:
         recorder.work_owners.append(input.signal_id)
@@ -232,17 +242,21 @@ async def _run_summary_workflow(
         )
 
     @activity.defn(name="mark_report_ready_activity")
-    async def fake_mark_ready(input: MarkReportReadyInput) -> bool:
+    async def fake_mark_ready(input: MarkReportReadyInput) -> bool | None:
         # No new signals arrived during the run itself; the buffer is what catches late signals.
-        return False
+        return recorder.ready_result
 
     @activity.defn(name="publish_report_completed_activity")
     async def fake_publish(input: PublishReportCompletedInput) -> None:
-        return None
+        recorder.publications += 1
 
     @activity.defn(name="publish_report_spend_activity")
     async def fake_publish_spend(input: SignalReportSummaryWorkflowInputs) -> None:
         recorder.spend_owners.append(input.signal_id)
+
+    @activity.defn(name="check_report_task_settlement_activity")
+    async def fake_task_settlement(input: SignalReportSummaryWorkflowInputs) -> None:
+        return None
 
     @activity.defn(name="implementation_buffer_seconds_activity")
     async def fake_buffer(input: ImplementationBufferInput) -> int:
@@ -277,10 +291,12 @@ async def _run_summary_workflow(
                 fake_safety,
                 fake_select_repo,
                 fake_research_access,
+                fake_github_ready,
                 fake_research,
                 fake_mark_ready,
                 fake_publish,
                 fake_publish_spend,
+                fake_task_settlement,
                 fake_buffer,
                 fake_candidate,
                 fake_autostart,
@@ -304,12 +320,24 @@ async def _run_summary_workflow(
             )
             # The notification child is detached (ABANDON), so it can outlive the parent; wait for
             # it before asserting on what it saw.
-            await asyncio.wait_for(
-                env.client.get_workflow_handle(
-                    SignalReportInboxNotificationWorkflow.workflow_id_for(1, report_id)
-                ).result(),
-                timeout=30,
-            )
+            if recorder.ready_result is not None:
+                await asyncio.wait_for(
+                    env.client.get_workflow_handle(
+                        SignalReportInboxNotificationWorkflow.workflow_id_for(1, report_id)
+                    ).result(),
+                    timeout=30,
+                )
+
+
+@pytest.mark.asyncio
+async def test_skipped_ready_does_not_settle():
+    recorder = _Recorder(buffer_seconds=0, candidate_on_first_check=False)
+    recorder.ready_result = None
+    await _run_summary_workflow(recorder)
+    assert recorder.researches == 1
+    assert recorder.publications == 0
+    assert recorder.autostarts == 0
+    assert recorder.autostarts_at_notification == []
 
 
 @pytest.mark.asyncio

@@ -21,7 +21,6 @@ use crate::jobs::{AnalysisRequest, JobView};
 use crate::kafka::browse::{self, BrowseParams, BrowseStop, MessageFilter, MessageRecord};
 use crate::kafka::client;
 use crate::kafka::lag::{self, ConsumerTarget, GroupLag, LagOverview};
-use crate::parity;
 use crate::personhog;
 use crate::proxy;
 use crate::state::AppState;
@@ -448,6 +447,8 @@ struct SeedChangelogRequest {
     topic: String,
     /// The writer's consumer group, as its `KAFKA_CONSUMER_GROUP` names it.
     writer_group: String,
+    #[serde(default)]
+    cluster: Option<String>,
 }
 
 async fn personhog_seed_changelog(
@@ -465,10 +466,22 @@ async fn personhog_seed_changelog(
         return Err(ApiError::bad_request("writer_group must not be empty"));
     }
     let client = etcd_client(&state).await?;
-    let seeded = changelog::seed(&state.config, &client, &prefix, topic, writer_group)
-        .await
-        .map_err(|e| ApiError::bad_request(format!("seed failed: {e:#}")))?;
+    let cluster = trimmed(request.cluster.as_deref());
+    let seeded = changelog::seed(
+        &state.config,
+        &client,
+        &prefix,
+        topic,
+        writer_group,
+        cluster,
+    )
+    .await
+    .map_err(|e| ApiError::bad_request(format!("seed failed: {e:#}")))?;
     Ok(Json(seeded))
+}
+
+fn trimmed(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|v| !v.is_empty())
 }
 
 fn backup_store(state: &AppState) -> Result<Arc<dyn crate::backup::BackupStore>, ApiError> {
@@ -526,6 +539,8 @@ async fn personhog_restore_changelog(
 #[derive(Deserialize)]
 struct StartMigrationRequest {
     topic: String,
+    #[serde(default)]
+    cluster: Option<String>,
 }
 
 async fn personhog_start_migration(
@@ -539,7 +554,8 @@ async fn personhog_start_migration(
         return Err(ApiError::bad_request("topic must not be empty"));
     }
     let client = etcd_client(&state).await?;
-    let migration = changelog::start_migration(&state.config, &client, &prefix, topic)
+    let cluster = trimmed(request.cluster.as_deref());
+    let migration = changelog::start_migration(&state.config, &client, &prefix, topic, cluster)
         .await
         .map_err(|e| ApiError::bad_request(format!("migration refused: {e:#}")))?;
     Ok(Json(migration))
@@ -650,7 +666,6 @@ pub fn router(state: AppState) -> Router {
             get(etcd_get_key).put(etcd_put_key).delete(etcd_delete_key),
         )
         .route("/api/personhog/topology", get(personhog_topology))
-        .route("/api/personhog/parity/mismatches", get(parity::mismatches))
         .route("/api/personhog/changelog", get(personhog_changelog))
         .route(
             "/api/personhog/changelog/seed",

@@ -23,6 +23,7 @@ from posthog.storage.object_storage import ObjectStorageError
 from products.tasks.backend.facade import agents as agents_facade
 from products.tasks.backend.facade.api import _public_task_run_state
 from products.tasks.backend.facade.contracts import SessionFile
+from products.tasks.backend.facade.profiles import GithubAccess, get_task_profile
 from products.tasks.backend.logic.services.custom_prompt_internals import (
     AgentError,
     AgentTurnFailed,
@@ -40,6 +41,7 @@ from products.tasks.backend.logic.services.custom_prompt_internals import (
 from products.tasks.backend.logic.services.custom_prompt_multi_turn_runner import (
     _EMPTY_TURN_RETRY_NUDGE,
     MultiTurnSession,
+    turn_failure_error_type,
 )
 from products.tasks.backend.logic.services.startup_failure import AgentStartupFailed
 from products.tasks.backend.models import Task, TaskRun
@@ -56,6 +58,7 @@ from products.tasks.backend.tests.agent_log_fixtures import (
     _pi_text_line,
     _pi_turn_completed_line,
     _progress_line,
+    _refusal_line,
     _structured_output_line,
     _tool_call_line,
     _usage_update_line,
@@ -63,6 +66,14 @@ from products.tasks.backend.tests.agent_log_fixtures import (
 )
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
+
+
+USER = get_task_profile("user")
+
+_BUDGET_STOP_LINE = json.dumps(
+    {"notification": {"result": {"stopReason": "cancelled", "_meta": {"interruptReason": "budget_exhausted"}}}}
+)
+_REJECTED_REFUSAL_LINE = _refusal_line("upstream_request_rejected")
 
 
 class _Resp(BaseModel):
@@ -379,6 +390,7 @@ class TestPollForTurnStaleSalvage:
             ),
             ("sandbox_output", [_console_line("npm install ...", method="_posthog/sandbox_output")]),
             ("setup_progress", [_console_line("cloning repo", method="_posthog/progress")]),
+            ("session_log_gap", [_console_line("", method="_posthog/session_log_gap")]),
         ]
     )
     async def test_salvages_dropped_finalization_despite_trailing_console_lines(self, _name, trailing):
@@ -1257,6 +1269,7 @@ class TestExtractAgentError:
     @parameterized.expand(
         [
             ("upstream_provider_failure", "API Error: 429 rate_limit_error"),
+            ("upstream_rate_limited", "Rate limit reached"),
             ("upstream_connection_error", "API Error: Connection error"),
             ("upstream_stream_terminated", "API Error: terminated"),
             ("agent_error", "Something broke inside the agent"),
@@ -1377,6 +1390,7 @@ class TestPollForTurnSurfacesAgentError:
     @parameterized.expand(
         [
             ("upstream_provider_failure", "API Error: 429 rate_limit_error", True),
+            ("upstream_rate_limited", "Rate limit reached", True),
             ("upstream_connection_error", "API Error: Connection error", True),
             ("upstream_stream_terminated", "API Error: terminated", True),
             ("upstream_timeout", "API Error: Request timed out", True),
@@ -1772,32 +1786,29 @@ class TestMultiTurnSessionRetry:
 
     @parameterized.expand(
         [
-            ("without_partial_text", False, False),
-            ("with_partial_text", True, False),
-            ("first_visible_in_terminal_drain", True, True),
+            ("budget_without_partial_text", _BUDGET_STOP_LINE, "task_spend_limit", False, False),
+            ("budget_with_partial_text", _BUDGET_STOP_LINE, "task_spend_limit", True, False),
+            ("budget_first_visible_in_terminal_drain", _BUDGET_STOP_LINE, "task_spend_limit", True, True),
+            ("refusal_without_partial_text", _REJECTED_REFUSAL_LINE, "upstream_request_rejected", False, False),
+            ("refusal_with_partial_text", _REJECTED_REFUSAL_LINE, "upstream_request_rejected", True, False),
+            (
+                "refusal_first_visible_in_terminal_drain",
+                _REJECTED_REFUSAL_LINE,
+                "upstream_request_rejected",
+                True,
+                True,
+            ),
         ]
     )
     @pytest.mark.asyncio
-    async def test_budget_stop_fails_without_retrying_or_returning_partial_text(
-        self, _name: str, partial_text: bool, stop_visible_in_drain: bool
+    async def test_terminal_stop_fails_without_retrying_or_returning_partial_text(
+        self, _name: str, stop_line: str, category: str, partial_text: bool, stop_visible_in_drain: bool
     ) -> None:
         previous_turn = [_agent_message_line("previous response"), _end_turn_line()]
         current_turn = [_user_message_line("followup question")]
         if partial_text:
             current_turn.append(_agent_message_line("unfinished response"))
-        stopped_log = "\n".join(
-            [
-                *previous_turn,
-                *current_turn,
-                json.dumps(
-                    {
-                        "notification": {
-                            "result": {"stopReason": "cancelled", "_meta": {"interruptReason": "budget_exhausted"}}
-                        }
-                    }
-                ),
-            ]
-        )
+        stopped_log = "\n".join([*previous_turn, *current_turn, stop_line])
         visible_logs = iter(["\n".join(previous_turn + current_turn)] if stop_visible_in_drain else [])
 
         def read_log(*_args: object, **_kwargs: object) -> str:
@@ -1816,12 +1827,109 @@ class TestMultiTurnSessionRetry:
             with pytest.raises(AgentTurnFailed) as exc_info:
                 await session.send_followup_raw("followup question")
 
-        assert exc_info.value.category == "task_spend_limit"
+        assert exc_info.value.category == category
         assert exc_info.value.retryable_upstream is False
         assert isinstance(session._workflow_handle, AsyncMock)
         followup_calls = [call for call in session._workflow_handle.signal.await_args_list if len(call.args) >= 2]
         assert len(followup_calls) == 1
         assert followup_calls[0].args[1] == "followup question"
+
+    async def _send_followups_over_growing_log(
+        self, turns: list[list[str]], messages: list[str]
+    ) -> tuple[MultiTurnSession, list[str], list[str | BaseException]]:
+        previous_turn = [_agent_message_line("previous response"), _end_turn_line()]
+        sent: list[str] = []
+        reads = {"since_signal": 0}
+
+        async def record_signal(*args: object, **_kwargs: object) -> None:
+            if len(args) >= 2:
+                sent.append(cast(str, args[1]))
+                reads["since_signal"] = 0
+
+        def current_log(*_args: object, **_kwargs: object) -> str:
+            reads["since_signal"] += 1
+            done = [line for turn in turns[: len(sent) - 1] for line in turn]
+            latest = turns[len(sent) - 1] if sent else []
+            visible = latest[:1] if reads["since_signal"] == 1 else latest
+            return "\n".join(previous_turn + done + visible)
+
+        session = self._make_session()
+        session._workflow_handle.signal = AsyncMock(side_effect=record_signal)  # type: ignore[union-attr,method-assign]  # ty: ignore[invalid-assignment]
+        session.log_lines_seen = len(previous_turn)
+        session.printed_lines = len(previous_turn)
+        outcomes: list[str | BaseException] = []
+        with (
+            patch("posthog.storage.object_storage.read", side_effect=current_log),
+            patch("asyncio.sleep", new=AsyncMock()),
+            patch("products.tasks.backend.logic.services.custom_prompt_internals.POLL_INTERVAL_SECONDS", 0),
+            patch("products.tasks.backend.models.TaskRun.objects.get", return_value=FakeTaskRun()),
+        ):
+            for message in messages:
+                try:
+                    outcomes.append(await session.send_followup_raw(message))
+                except (AgentTurnFailed, EmptyAgentTurnError) as error:
+                    outcomes.append(error)
+        return session, sent, outcomes
+
+    @pytest.mark.asyncio
+    async def test_unmarked_refusal_keeps_the_nudge_retry(self) -> None:
+        _session, sent, outcomes = await self._send_followups_over_growing_log(
+            [
+                [_user_message_line("question"), _refusal_line()],
+                [_user_message_line("question"), _agent_message_line("answer"), _end_turn_line()],
+            ],
+            ["question"],
+        )
+
+        assert sent == ["question", "question" + _EMPTY_TURN_RETRY_NUDGE]
+        assert outcomes == ["answer"]
+
+    @pytest.mark.asyncio
+    async def test_rejected_refusal_leaves_the_session_usable_for_the_next_turn(self) -> None:
+        _session, sent, outcomes = await self._send_followups_over_growing_log(
+            [
+                [_user_message_line("first"), _REJECTED_REFUSAL_LINE],
+                [_user_message_line("second"), _agent_message_line("second answer"), _end_turn_line()],
+            ],
+            ["first", "second"],
+        )
+
+        assert sent == ["first", "second"]
+        assert isinstance(outcomes[0], AgentTurnFailed)
+        assert outcomes[0].category == "upstream_request_rejected"
+        assert outcomes[1] == "second answer"
+
+    @parameterized.expand(
+        [
+            ("refused_last", [], "failed", {"run-1": "upstream_request_rejected"}),
+            ("refused_last_but_ended_completed", [], "completed", {}),
+            (
+                "recovered_after_the_refusal",
+                [_agent_message_line("second answer"), _end_turn_line()],
+                "failed",
+                {},
+            ),
+            ("failed_differently_after_the_refusal", [_BUDGET_STOP_LINE], "failed", {}),
+        ]
+    )
+    @pytest.mark.asyncio
+    async def test_failed_end_records_the_category_of_a_refused_last_turn(
+        self, _name: str, second_turn: list[str], status: str, expected: dict[str, str]
+    ) -> None:
+        turns = [[_user_message_line("first"), _REJECTED_REFUSAL_LINE]]
+        if second_turn:
+            turns.append([_user_message_line("second"), *second_turn])
+        session, _sent, _outcomes = await self._send_followups_over_growing_log(
+            turns, ["first", "second"][: len(turns)]
+        )
+        recorded: dict[str, str] = {}
+        with patch(
+            "products.tasks.backend.logic.services.custom_prompt_multi_turn_runner.record_run_failure_cause",
+            side_effect=lambda run_id, error_type: recorded.update({run_id: error_type}),
+        ):
+            await session.end(status=status, error="caller gave up")
+
+        assert recorded == expected
 
     @pytest.mark.asyncio
     async def test_advances_offsets_from_error_before_retrying(self):
@@ -1891,6 +1999,7 @@ class TestMultiTurnSessionStartBranch:
                 prompt="hello",
                 context=context,
                 model=_Resp,
+                profile=USER,
                 **kwargs,
             )
 
@@ -1951,6 +2060,7 @@ class TestMultiTurnSessionStartCleanup:
                 prompt="test",
                 context=CustomPromptSandboxContext(team_id=1, user_id=2),
                 model=_Resp,
+                profile=USER,
             )
 
         # session.end() must have signalled the workflow exactly once on the cleanup path.
@@ -1960,6 +2070,35 @@ class TestMultiTurnSessionStartCleanup:
             record_cause.assert_not_called()
         else:
             record_cause.assert_called_once_with("run-id", expected_failure_error_type)
+
+    @pytest.mark.asyncio
+    async def test_refused_first_turn_ends_the_run_as_a_rejected_request(self) -> None:
+        mock_handle = MagicMock()
+        mock_handle.signal = AsyncMock()
+        refused_log = "\n".join([_agent_message_line("partial answer"), _REJECTED_REFUSAL_LINE])
+
+        with (
+            patch(
+                "products.tasks.backend.logic.services.custom_prompt_multi_turn_runner.create_task_and_trigger",
+                new=AsyncMock(return_value=(MagicMock(id="task-1"), FakeTaskRun())),
+            ),
+            patch(
+                "products.tasks.backend.logic.services.custom_prompt_multi_turn_runner.async_connect",
+                new=AsyncMock(return_value=MagicMock(get_workflow_handle=MagicMock(return_value=mock_handle))),
+            ),
+            patch("posthog.storage.object_storage.read", return_value=refused_log),
+            patch("asyncio.sleep", new=AsyncMock()),
+            patch("products.tasks.backend.logic.services.custom_prompt_multi_turn_runner.record_run_failure_cause"),
+            pytest.raises(AgentTurnFailed) as exc_info,
+        ):
+            await MultiTurnSession.start(
+                prompt="test",
+                context=CustomPromptSandboxContext(team_id=1, user_id=2),
+                model=_Resp,
+                profile=USER,
+            )
+
+        assert turn_failure_error_type(exc_info.value) == "upstream_request_rejected"
 
 
 @pytest.mark.django_db(transaction=True)
@@ -1981,7 +2120,7 @@ class TestCreateTaskAndTriggerForwardsContext:
         "ctx_env, ctx_scopes, expected_env, expected_scopes",
         [
             ("env-uuid-abc", "read_only", "env-uuid-abc", "read_only"),
-            (None, None, None, "full"),
+            (None, None, None, None),
             (None, [], None, []),
         ],
     )
@@ -2001,11 +2140,11 @@ class TestCreateTaskAndTriggerForwardsContext:
             "products.tasks.backend.logic.services.custom_prompt_internals.Task.create_and_run",
             return_value=mock_task,
         ) as mock_create:
-            await create_task_and_trigger("prompt", context)
+            await create_task_and_trigger("prompt", context, profile=USER)
 
         kwargs = mock_create.call_args.kwargs
         assert kwargs["sandbox_environment_id"] == expected_env
-        assert kwargs["posthog_mcp_scopes"] == expected_scopes
+        assert kwargs["options"].mcp_scopes == expected_scopes
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -2027,7 +2166,7 @@ class TestCreateTaskAndTriggerForwardsContext:
             "products.tasks.backend.logic.services.custom_prompt_internals.Task.create_and_run",
             return_value=mock_task,
         ) as mock_create:
-            await create_task_and_trigger("prompt", context, **{stamp: value})
+            await create_task_and_trigger("prompt", context, profile=USER, **{stamp: value})
 
         assert mock_create.call_args.kwargs[stamp] == value
 
@@ -2049,7 +2188,7 @@ class TestCreateTaskAndTriggerForwardsContext:
 
         with patch("products.tasks.backend.temporal.client.execute_task_processing_workflow"):
             task_run = await agents_facade.create_task_and_trigger(
-                "prompt", context, workflow_id_prefix=workflow_id_prefix, analytics_query_context=queries
+                "prompt", context, profile=USER, workflow_id_prefix=workflow_id_prefix, analytics_query_context=queries
             )
 
         persisted = await sync_to_async(TaskRun.objects.get)(id=task_run.run_id)
@@ -2098,11 +2237,11 @@ class TestCreateTaskAndTriggerForwardsContext:
             if fail_initialization:
                 with pytest.raises(ValueError, match="Initialization failed"):
                     await _create_task_and_trigger(
-                        "prompt", context, origin_key="trial-example", before_task_dispatch=initialize
+                        "prompt", context, profile=USER, origin_key="trial-example", before_task_dispatch=initialize
                     )
             else:
                 task, run = await _create_task_and_trigger(
-                    "prompt", context, origin_key="trial-example", before_task_dispatch=initialize
+                    "prompt", context, profile=USER, origin_key="trial-example", before_task_dispatch=initialize
                 )
                 assert task.origin_key == "trial-example"
                 assert run.state["private_ready"] is True
@@ -2128,7 +2267,11 @@ class TestCreateTaskAndTriggerForwardsContext:
             patch("products.tasks.backend.temporal.client.execute_task_processing_workflow"),
         ):
             _, run = await _create_task_and_trigger(
-                "prompt", context, files=files, before_task_dispatch=lambda run_id: {"private_ready": True}
+                "prompt",
+                context,
+                profile=USER,
+                files=files,
+                before_task_dispatch=lambda run_id: {"private_ready": True},
             )
 
         persisted = await sync_to_async(TaskRun.objects.get)(id=run.id)
@@ -2148,17 +2291,51 @@ class TestCreateTaskAndTriggerForwardsContext:
         # The agent server sees only allowlisted state keys, so a dropped key silently keeps the Codex default.
         team, user = await sync_to_async(self._setup_team_and_user)()
         context = CustomPromptSandboxContext(
-            team_id=team.id, user_id=user.id, codex_max_subagents=9, codex_shared_prompt_cache=True, disable_skills=True
+            team_id=team.id,
+            user_id=user.id,
+            codex_max_subagents=9,
+            codex_shared_prompt_cache=True,
+            disable_skills=True,
+            custom_image_id="00000000-0000-0000-0000-000000000001",
         )
 
         with patch("products.tasks.backend.temporal.client.execute_task_processing_workflow"):
-            task_run = await agents_facade.create_task_and_trigger("prompt", context)
+            task_run = await agents_facade.create_task_and_trigger("prompt", context, profile=USER)
 
         persisted = await sync_to_async(TaskRun.objects.get)(id=task_run.run_id)
+        assert persisted.state["custom_image_id"] == "00000000-0000-0000-0000-000000000001"
         public_state = _public_task_run_state(persisted.state)
         assert public_state["codex_max_subagents"] == 9
         assert public_state["codex_shared_prompt_cache"] is True
         assert public_state["disable_skills"] is True
+
+    @pytest.mark.asyncio
+    async def test_checkout_free_read_grant_is_persisted_at_task_creation(self) -> None:
+        team, user = await sync_to_async(self._setup_team_and_user)()
+        context = CustomPromptSandboxContext(
+            team_id=team.id,
+            user_id=user.id,
+            github_access=GithubAccess.READ,
+            github_read_repositories=("example/repo",),
+        )
+        with patch("products.tasks.backend.temporal.client.execute_task_processing_workflow"):
+            run = await agents_facade.create_task_and_trigger("prompt", context, profile=USER)
+        saved = await sync_to_async(TaskRun.objects.get)(id=run.run_id)
+        assert saved.state["github_read_access"] is True
+        assert saved.state["github_access_repositories"] == ["example/repo"]
+
+    @pytest.mark.asyncio
+    async def test_a_run_without_github_attaches_no_github_credential(self) -> None:
+        team, user = await sync_to_async(self._setup_team_and_user)()
+        context = CustomPromptSandboxContext(team_id=team.id, user_id=user.id, github_access=GithubAccess.NONE)
+
+        with patch("products.tasks.backend.temporal.client.execute_task_processing_workflow"):
+            task_run = await agents_facade.create_task_and_trigger("prompt", context, profile=USER)
+
+        task = await sync_to_async(Task.objects.get)(id=task_run.task_id)
+        # The profile allows GitHub, so only the run's own limit keeps the credential out of the sandbox.
+        assert task.github_access_limit == GithubAccess.NONE
+        assert task.github_integration_id is None
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(("output_schema", "expected_flag"), [({"type": "object"}, True), (None, None)])
@@ -2167,7 +2344,9 @@ class TestCreateTaskAndTriggerForwardsContext:
         context = CustomPromptSandboxContext(team_id=team.id, user_id=user.id)
 
         with patch("products.tasks.backend.temporal.client.execute_task_processing_workflow"):
-            task_run = await agents_facade.create_task_and_trigger("prompt", context, output_schema=output_schema)
+            task_run = await agents_facade.create_task_and_trigger(
+                "prompt", context, profile=USER, output_schema=output_schema
+            )
 
         persisted = await sync_to_async(TaskRun.objects.get)(id=task_run.run_id)
         assert persisted.state.get("caller_ends_run") is expected_flag
@@ -2204,14 +2383,14 @@ class TestCreateTaskAndTriggerForwardsContext:
             "products.tasks.backend.logic.services.custom_prompt_internals.Task.create_and_run",
             return_value=mock_task,
         ) as mock_create:
-            await create_task_and_trigger("prompt", context)
+            await create_task_and_trigger("prompt", context, profile=USER)
 
-        kwargs = mock_create.call_args.kwargs
+        options = mock_create.call_args.kwargs["options"]
         assert (
-            kwargs["model"],
-            kwargs["runtime_adapter"],
-            kwargs["reasoning_effort"],
-            kwargs["initial_permission_mode"],
+            options.model,
+            options.adapter,
+            options.reasoning_effort,
+            options.permission_mode,
         ) == (model, runtime_adapter, reasoning_effort, initial_permission_mode)
 
 
@@ -2258,6 +2437,7 @@ class TestMultiTurnSessionStartFallback:
                 prompt="x",
                 context=MagicMock(),
                 model=_Resp,
+                profile=USER,
                 fallback_from_text=lambda text: _Resp(value=text),
                 json_retry_prompt="Return JSON" if retry_reply is not None else None,
             )
@@ -2273,7 +2453,7 @@ class TestMultiTurnSessionStartFallback:
 
         with patch.object(MultiTurnSession, "start_raw", new=AsyncMock(return_value=(session, "prose only"))):
             with pytest.raises(ValueError):
-                await MultiTurnSession.start(prompt="x", context=MagicMock(), model=_Resp)
+                await MultiTurnSession.start(prompt="x", context=MagicMock(), model=_Resp, profile=USER)
 
         session.end.assert_awaited_once()  # type: ignore[attr-defined]
         assert session.end.await_args.kwargs.get("status") == "failed"  # type: ignore[attr-defined]
@@ -2287,7 +2467,7 @@ class TestMultiTurnSessionStartFallback:
             MultiTurnSession, "start_raw", new=AsyncMock(return_value=(session, json.dumps({"value": "ok"})))
         ):
             _, parsed = await MultiTurnSession.start(
-                prompt="x", context=MagicMock(), model=_Resp, fallback_from_text=fallback
+                prompt="x", context=MagicMock(), model=_Resp, profile=USER, fallback_from_text=fallback
             )
 
         assert parsed == _Resp(value="ok")
@@ -2305,7 +2485,9 @@ class TestMultiTurnSessionStartFallback:
 
         with patch.object(MultiTurnSession, "start_raw", new=AsyncMock(return_value=(session, "prose only"))):
             with pytest.raises(ValueError):
-                await MultiTurnSession.start(prompt="x", context=MagicMock(), model=_Resp, fallback_from_text=boom)
+                await MultiTurnSession.start(
+                    prompt="x", context=MagicMock(), model=_Resp, profile=USER, fallback_from_text=boom
+                )
 
         session.end.assert_awaited_once()  # type: ignore[attr-defined]
         assert session.end.await_args.kwargs.get("status") == "failed"  # type: ignore[attr-defined]
@@ -2322,7 +2504,9 @@ class TestMultiTurnSessionStartFallback:
             patch.object(MultiTurnSession, "_parse_and_validate", side_effect=asyncio.CancelledError()),
         ):
             with pytest.raises(asyncio.CancelledError):
-                await MultiTurnSession.start(prompt="x", context=MagicMock(), model=_Resp, fallback_from_text=fallback)
+                await MultiTurnSession.start(
+                    prompt="x", context=MagicMock(), model=_Resp, profile=USER, fallback_from_text=fallback
+                )
 
         fallback.assert_not_called()
         session.end.assert_awaited_once()  # type: ignore[attr-defined]
@@ -2342,10 +2526,12 @@ class TestMultiTurnSessionStartFallback:
         with patch.object(MultiTurnSession, "start_raw", new=AsyncMock(return_value=(session, "prose only"))):
             if expected is None:
                 with pytest.raises(ValueError):
-                    await MultiTurnSession.start(prompt="x", context=MagicMock(), model=_Resp, json_retry_prompt="JSON")
+                    await MultiTurnSession.start(
+                        prompt="x", context=MagicMock(), model=_Resp, profile=USER, json_retry_prompt="JSON"
+                    )
             else:
                 _, parsed = await MultiTurnSession.start(
-                    prompt="x", context=MagicMock(), model=_Resp, json_retry_prompt="JSON"
+                    prompt="x", context=MagicMock(), model=_Resp, profile=USER, json_retry_prompt="JSON"
                 )
                 assert parsed == expected
 
@@ -2367,7 +2553,12 @@ class TestMultiTurnSessionStartFallback:
         with patch.object(MultiTurnSession, "start_raw", new=AsyncMock(return_value=(session, "prose only"))):
             with pytest.raises(RuntimeError):
                 await MultiTurnSession.start(
-                    prompt="x", context=MagicMock(), model=_Resp, json_retry_prompt="JSON", fallback_from_text=fallback
+                    prompt="x",
+                    context=MagicMock(),
+                    model=_Resp,
+                    profile=USER,
+                    json_retry_prompt="JSON",
+                    fallback_from_text=fallback,
                 )
 
         fallback.assert_not_called()

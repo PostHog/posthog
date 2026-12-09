@@ -4,7 +4,7 @@ from functools import cache
 from posthog.dataclasses import frozen
 from posthog.products import load_product_modules
 
-from ..facade.contracts import HighlightSource
+from products.highlights.backend.facade.contracts import HighlightSource
 
 SOURCES_MODULE = "facade.today_highlights"
 SOURCES_ATTRIBUTE = "HIGHLIGHT_SOURCES"
@@ -39,7 +39,12 @@ def load_registry() -> HighlightRegistry:
         if not isinstance(declared, tuple | list):
             raise HighlightRegistryError(f"{module.__name__}.{SOURCES_ATTRIBUTE} must be a tuple of HighlightSource")
         for source in declared:
-            if not isinstance(source, HighlightSource) or not source.name or not callable(source.find):
+            if (
+                not isinstance(source, HighlightSource)
+                or not source.name
+                or not callable(source.find)
+                or (source.number_names is not None and not callable(source.number_names))
+            ):
                 raise HighlightRegistryError(
                     f"{module.__name__} declares {source!r}, which is not a usable HighlightSource"
                 )

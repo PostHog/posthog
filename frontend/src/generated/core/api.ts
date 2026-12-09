@@ -41,6 +41,9 @@ import type {
     FileSystemFrequentListParams,
     FileSystemHomeFolderApi,
     FileSystemListParams,
+    FileSystemMostViewedApi,
+    FileSystemMostViewedListParams,
+    FileSystemMoveRequestApi,
     FileSystemRankedSearchResponseApi,
     FileSystemSearchRetrieveParams,
     FileSystemShortcutApi,
@@ -64,6 +67,7 @@ import type {
     OrganizationInviteDelegateApi,
     OrganizationNotificationLockBulkUpdateApi,
     OrganizationNotificationMemberApi,
+    OrganizationOAuthApplicationDetailApi,
     OrganizationsProjectsEventIngestionRestrictionsListParams,
     OrganizationsProjectsListParams,
     PaginatedCIMDVerificationTokenListApi,
@@ -79,11 +83,14 @@ import type {
     PaginatedProjectBackwardCompatBasicListApi,
     PaginatedProjectSecretAPIKeyListApi,
     PaginatedSCIMRequestLogApi,
+    PaginatedServiceAccountListApi,
+    PaginatedTagDefinitionListApi,
     PaginatedUploadedMediaListApi,
     PaginatedUserGitHubIntegrationListResponseListApi,
     PaginatedUserListApi,
     PaginatedWorkloadTrustPolicyListApi,
     PaginatedWorkloadTrustPolicyRequestListApi,
+    PartnerReviewNoteApi,
     PatchedCIMDVerificationTokenUpdateApi,
     PatchedEnterprisePropertyDefinitionApi,
     PatchedFileSystemApi,
@@ -93,8 +100,11 @@ import type {
     PatchedProductIntroSeenApi,
     PatchedProjectBackwardCompatApi,
     PatchedProjectSecretAPIKeyApi,
+    PatchedServiceAccountAPIKeyWriteApi,
+    PatchedServiceAccountWriteApi,
     PatchedUserApi,
     PatchedWorkloadTrustPolicyApi,
+    PersonalAPIKeyRollApi,
     ProductEnablementApi,
     ProductEnablementResultApi,
     ProjectApi,
@@ -103,11 +113,28 @@ import type {
     ProjectSecretAPIKeyApi,
     ProjectSecretApiKeysListParams,
     PropertyDefinitionsListParams,
+    PropertyDefinitionsRetrieveParams,
+    PropertyUsageMetricsRequestApi,
+    PropertyUsageMetricsResponseApi,
+    RenameTagRequestApi,
+    ResolvedWorkloadSubjectApi,
     RevokeOtherSessionsResponseApi,
     SCIMTokenResponseApi,
     SearchIntentRequestApi,
     SearchIntentResponseApi,
+    ServiceAccountAPIKeyApi,
+    ServiceAccountAPIKeyCreateApi,
+    ServiceAccountAPIKeyCreatedApi,
+    ServiceAccountApi,
+    ServiceAccountWriteApi,
+    ServiceAccountsListParams,
     SharingConfigurationApi,
+    TagDefinitionApi,
+    TagDefinitionsListParams,
+    TagDefinitionsMergePreviewRetrieveParams,
+    TagMergePreviewApi,
+    TagMergeRequestApi,
+    TagMergeResultApi,
     TerminalNetplayMailboxApi,
     TerminalNetplayMailboxRetrieveParams,
     TerminalNetplaySignalApi,
@@ -145,6 +172,7 @@ import type {
     WorkloadTrustPolicyApi,
     WorkloadTrustPolicyRequestApi,
     WorkloadTrustPolicyRequestsListParams,
+    WorkloadTrustPolicyRequestsResolveSubjectRetrieveParams,
 } from './api.schemas'
 
 // https://stackoverflow.com/questions/49579094/typescript-conditional-types-filter-out-readonly-properties-pick-only-requir/49579497#49579497
@@ -895,7 +923,8 @@ export const getOauthApplicationsListUrl = (organizationId: string, params?: Oau
 }
 
 /**
- * ViewSet for listing OAuth applications at the organization level (read-only).
+ * OAuth applications linked to the organization, with each app's provisioning partner status and
+ * review. Read-only, and only for organization admins, who are the people who run the apps.
  */
 export const oauthApplicationsList = async (
     organizationId: string,
@@ -907,6 +936,50 @@ export const oauthApplicationsList = async (
         {
             ...options,
             method: 'GET',
+        }
+    )
+}
+
+export const getOauthApplicationsRetrieveUrl = (organizationId: string, id: string) => {
+    return `/api/organizations/${organizationId}/oauth_applications/${id}/`
+}
+
+/**
+ * OAuth applications linked to the organization, with each app's provisioning partner status and
+ * review. Read-only, and only for organization admins, who are the people who run the apps.
+ */
+export const oauthApplicationsRetrieve = async (
+    organizationId: string,
+    id: string,
+    options?: RequestInit
+): Promise<OrganizationOAuthApplicationDetailApi> => {
+    return apiMutator<OrganizationOAuthApplicationDetailApi>(getOauthApplicationsRetrieveUrl(organizationId, id), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getOauthApplicationsReviewNoteCreateUrl = (organizationId: string, id: string) => {
+    return `/api/organizations/${organizationId}/oauth_applications/${id}/review_note/`
+}
+
+/**
+ * Tell PostHog staff about the application. On a declined review, or one where staff asked for changes, the note asks for another review. A blocked application cannot send one.
+ * @summary Send a note on the app's provisioning review
+ */
+export const oauthApplicationsReviewNoteCreate = async (
+    organizationId: string,
+    id: string,
+    partnerReviewNoteApi: PartnerReviewNoteApi,
+    options?: RequestInit
+): Promise<OrganizationOAuthApplicationDetailApi> => {
+    return apiMutator<OrganizationOAuthApplicationDetailApi>(
+        getOauthApplicationsReviewNoteCreateUrl(organizationId, id),
+        {
+            ...options,
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...options?.headers },
+            body: JSON.stringify(partnerReviewNoteApi),
         }
     )
 }
@@ -1266,30 +1339,6 @@ export const organizationsProjectsDefaultReleaseConditionsUpdate = async (
     )
 }
 
-export const getOrganizationsProjectsDeleteSecretTokenBackupPartialUpdateUrl = (organizationId: string, id: number) => {
-    return `/api/organizations/${organizationId}/projects/${id}/delete_secret_token_backup/`
-}
-
-/**
- * Projects for the current organization.
- */
-export const organizationsProjectsDeleteSecretTokenBackupPartialUpdate = async (
-    organizationId: string,
-    id: number,
-    patchedProjectBackwardCompatApi?: NonReadonly<PatchedProjectBackwardCompatApi>,
-    options?: RequestInit
-): Promise<ProjectBackwardCompatApi> => {
-    return apiMutator<ProjectBackwardCompatApi>(
-        getOrganizationsProjectsDeleteSecretTokenBackupPartialUpdateUrl(organizationId, id),
-        {
-            ...options,
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json', ...options?.headers },
-            body: JSON.stringify(patchedProjectBackwardCompatApi),
-        }
-    )
-}
-
 export const getOrganizationsProjectsEventIngestionRestrictionsListUrl = (
     organizationId: string,
     id: number,
@@ -1469,30 +1518,6 @@ export const organizationsProjectsRotateHeatmapsScreenshotSecretPartialUpdate = 
     )
 }
 
-export const getOrganizationsProjectsRotateSecretTokenPartialUpdateUrl = (organizationId: string, id: number) => {
-    return `/api/organizations/${organizationId}/projects/${id}/rotate_secret_token/`
-}
-
-/**
- * Projects for the current organization.
- */
-export const organizationsProjectsRotateSecretTokenPartialUpdate = async (
-    organizationId: string,
-    id: number,
-    patchedProjectBackwardCompatApi?: NonReadonly<PatchedProjectBackwardCompatApi>,
-    options?: RequestInit
-): Promise<ProjectBackwardCompatApi> => {
-    return apiMutator<ProjectBackwardCompatApi>(
-        getOrganizationsProjectsRotateSecretTokenPartialUpdateUrl(organizationId, id),
-        {
-            ...options,
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json', ...options?.headers },
-            body: JSON.stringify(patchedProjectBackwardCompatApi),
-        }
-    )
-}
-
 export const getOrganizationsProjectsSettingsAsOfRetrieveUrl = (organizationId: string, id: number) => {
     return `/api/organizations/${organizationId}/projects/${id}/settings_as_of/`
 }
@@ -1511,6 +1536,200 @@ export const organizationsProjectsSettingsAsOfRetrieve = async (
     return apiMutator<ProjectBackwardCompatApi>(getOrganizationsProjectsSettingsAsOfRetrieveUrl(organizationId, id), {
         ...options,
         method: 'GET',
+    })
+}
+
+export const getServiceAccountsListUrl = (organizationId: string, params?: ServiceAccountsListParams) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/organizations/${organizationId}/service_accounts/?${stringifiedParams}`
+        : `/api/organizations/${organizationId}/service_accounts/`
+}
+
+export const serviceAccountsList = async (
+    organizationId: string,
+    params?: ServiceAccountsListParams,
+    options?: RequestInit
+): Promise<PaginatedServiceAccountListApi> => {
+    return apiMutator<PaginatedServiceAccountListApi>(getServiceAccountsListUrl(organizationId, params), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getServiceAccountsCreateUrl = (organizationId: string) => {
+    return `/api/organizations/${organizationId}/service_accounts/`
+}
+
+export const serviceAccountsCreate = async (
+    organizationId: string,
+    serviceAccountWriteApi: ServiceAccountWriteApi,
+    options?: RequestInit
+): Promise<ServiceAccountApi> => {
+    return apiMutator<ServiceAccountApi>(getServiceAccountsCreateUrl(organizationId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(serviceAccountWriteApi),
+    })
+}
+
+export const getServiceAccountsRetrieveUrl = (organizationId: string, id: string) => {
+    return `/api/organizations/${organizationId}/service_accounts/${id}/`
+}
+
+export const serviceAccountsRetrieve = async (
+    organizationId: string,
+    id: string,
+    options?: RequestInit
+): Promise<ServiceAccountApi> => {
+    return apiMutator<ServiceAccountApi>(getServiceAccountsRetrieveUrl(organizationId, id), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getServiceAccountsPartialUpdateUrl = (organizationId: string, id: string) => {
+    return `/api/organizations/${organizationId}/service_accounts/${id}/`
+}
+
+export const serviceAccountsPartialUpdate = async (
+    organizationId: string,
+    id: string,
+    patchedServiceAccountWriteApi?: PatchedServiceAccountWriteApi,
+    options?: RequestInit
+): Promise<ServiceAccountApi> => {
+    return apiMutator<ServiceAccountApi>(getServiceAccountsPartialUpdateUrl(organizationId, id), {
+        ...options,
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(patchedServiceAccountWriteApi),
+    })
+}
+
+export const getServiceAccountsApiKeysListUrl = (organizationId: string, id: string) => {
+    return `/api/organizations/${organizationId}/service_accounts/${id}/api_keys/`
+}
+
+export const serviceAccountsApiKeysList = async (
+    organizationId: string,
+    id: string,
+    options?: RequestInit
+): Promise<ServiceAccountAPIKeyApi[]> => {
+    return apiMutator<ServiceAccountAPIKeyApi[]>(getServiceAccountsApiKeysListUrl(organizationId, id), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getServiceAccountsApiKeysCreateUrl = (organizationId: string, id: string) => {
+    return `/api/organizations/${organizationId}/service_accounts/${id}/api_keys/`
+}
+
+export const serviceAccountsApiKeysCreate = async (
+    organizationId: string,
+    id: string,
+    serviceAccountAPIKeyCreateApi: ServiceAccountAPIKeyCreateApi,
+    options?: RequestInit
+): Promise<ServiceAccountAPIKeyCreatedApi> => {
+    return apiMutator<ServiceAccountAPIKeyCreatedApi>(getServiceAccountsApiKeysCreateUrl(organizationId, id), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(serviceAccountAPIKeyCreateApi),
+    })
+}
+
+export const getServiceAccountsApiKeysPartialUpdateUrl = (organizationId: string, id: string, keyId: string) => {
+    return `/api/organizations/${organizationId}/service_accounts/${id}/api_keys/${keyId}/`
+}
+
+export const serviceAccountsApiKeysPartialUpdate = async (
+    organizationId: string,
+    id: string,
+    keyId: string,
+    patchedServiceAccountAPIKeyWriteApi?: PatchedServiceAccountAPIKeyWriteApi,
+    options?: RequestInit
+): Promise<ServiceAccountAPIKeyApi> => {
+    return apiMutator<ServiceAccountAPIKeyApi>(getServiceAccountsApiKeysPartialUpdateUrl(organizationId, id, keyId), {
+        ...options,
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(patchedServiceAccountAPIKeyWriteApi),
+    })
+}
+
+export const getServiceAccountsApiKeysDestroyUrl = (organizationId: string, id: string, keyId: string) => {
+    return `/api/organizations/${organizationId}/service_accounts/${id}/api_keys/${keyId}/`
+}
+
+export const serviceAccountsApiKeysDestroy = async (
+    organizationId: string,
+    id: string,
+    keyId: string,
+    options?: RequestInit
+): Promise<void> => {
+    return apiMutator<void>(getServiceAccountsApiKeysDestroyUrl(organizationId, id, keyId), {
+        ...options,
+        method: 'DELETE',
+    })
+}
+
+export const getServiceAccountsApiKeysRollUrl = (organizationId: string, id: string, keyId: string) => {
+    return `/api/organizations/${organizationId}/service_accounts/${id}/api_keys/${keyId}/roll/`
+}
+
+export const serviceAccountsApiKeysRoll = async (
+    organizationId: string,
+    id: string,
+    keyId: string,
+    personalAPIKeyRollApi?: PersonalAPIKeyRollApi,
+    options?: RequestInit
+): Promise<ServiceAccountAPIKeyCreatedApi> => {
+    return apiMutator<ServiceAccountAPIKeyCreatedApi>(getServiceAccountsApiKeysRollUrl(organizationId, id, keyId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(personalAPIKeyRollApi),
+    })
+}
+
+export const getServiceAccountsDisableCreateUrl = (organizationId: string, id: string) => {
+    return `/api/organizations/${organizationId}/service_accounts/${id}/disable/`
+}
+
+export const serviceAccountsDisableCreate = async (
+    organizationId: string,
+    id: string,
+    options?: RequestInit
+): Promise<ServiceAccountApi> => {
+    return apiMutator<ServiceAccountApi>(getServiceAccountsDisableCreateUrl(organizationId, id), {
+        ...options,
+        method: 'POST',
+    })
+}
+
+export const getServiceAccountsEnableCreateUrl = (organizationId: string, id: string) => {
+    return `/api/organizations/${organizationId}/service_accounts/${id}/enable/`
+}
+
+export const serviceAccountsEnableCreate = async (
+    organizationId: string,
+    id: string,
+    options?: RequestInit
+): Promise<ServiceAccountApi> => {
+    return apiMutator<ServiceAccountApi>(getServiceAccountsEnableCreateUrl(organizationId, id), {
+        ...options,
+        method: 'POST',
     })
 }
 
@@ -1983,14 +2202,14 @@ export const getFileSystemMoveCreateUrl = (projectId: string, id: string) => {
 export const fileSystemMoveCreate = async (
     projectId: string,
     id: string,
-    fileSystemApi: NonReadonly<FileSystemApi>,
+    fileSystemMoveRequestApi: FileSystemMoveRequestApi,
     options?: RequestInit
-): Promise<void> => {
-    return apiMutator<void>(getFileSystemMoveCreateUrl(projectId, id), {
+): Promise<FileSystemApi> => {
+    return apiMutator<FileSystemApi>(getFileSystemMoveCreateUrl(projectId, id), {
         ...options,
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
-        body: JSON.stringify(fileSystemApi),
+        body: JSON.stringify(fileSystemMoveRequestApi),
     })
 }
 
@@ -2083,6 +2302,37 @@ export const fileSystemLogViewCreate = async (
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
         body: JSON.stringify(fileSystemApi),
+    })
+}
+
+export const getFileSystemMostViewedListUrl = (projectId: string, params?: FileSystemMostViewedListParams) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/file_system/most_viewed/?${stringifiedParams}`
+        : `/api/projects/${projectId}/file_system/most_viewed/`
+}
+
+/**
+ * Rank the project's saved items, such as dashboards, notebooks and canvases, by the people who opened them in the last `days` days. By default, people who came back on two or more days count first. Lists only the items that the caller can open.
+ * @summary List the items people open most often
+ */
+export const fileSystemMostViewedList = async (
+    projectId: string,
+    params?: FileSystemMostViewedListParams,
+    options?: RequestInit
+): Promise<FileSystemMostViewedApi[]> => {
+    return apiMutator<FileSystemMostViewedApi[]>(getFileSystemMostViewedListUrl(projectId, params), {
+        ...options,
+        method: 'GET',
     })
 }
 
@@ -2613,16 +2863,33 @@ export const propertyDefinitionsList = async (
     })
 }
 
-export const getPropertyDefinitionsRetrieveUrl = (projectId: string, id: string) => {
-    return `/api/projects/${projectId}/property_definitions/${id}/`
+export const getPropertyDefinitionsRetrieveUrl = (
+    projectId: string,
+    id: string,
+    params?: PropertyDefinitionsRetrieveParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/property_definitions/${id}/?${stringifiedParams}`
+        : `/api/projects/${projectId}/property_definitions/${id}/`
 }
 
 export const propertyDefinitionsRetrieve = async (
     projectId: string,
     id: string,
+    params?: PropertyDefinitionsRetrieveParams,
     options?: RequestInit
 ): Promise<EnterprisePropertyDefinitionApi> => {
-    return apiMutator<EnterprisePropertyDefinitionApi>(getPropertyDefinitionsRetrieveUrl(projectId, id), {
+    return apiMutator<EnterprisePropertyDefinitionApi>(getPropertyDefinitionsRetrieveUrl(projectId, id, params), {
         ...options,
         method: 'GET',
     })
@@ -2733,6 +3000,27 @@ export const propertyDefinitionsSeenTogetherRetrieve = async (
     })
 }
 
+export const getPropertyDefinitionsUsageMetricsCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/property_definitions/usage_metrics/`
+}
+
+/**
+ * Returns how many query executions referenced each property in the last 30 days, including cached insight views. Batched: send up to 100 properties at once. Counts are cached for 24 hours.
+ * @summary 30-day query usage for a set of properties
+ */
+export const propertyDefinitionsUsageMetricsCreate = async (
+    projectId: string,
+    propertyUsageMetricsRequestApi: PropertyUsageMetricsRequestApi,
+    options?: RequestInit
+): Promise<PropertyUsageMetricsResponseApi> => {
+    return apiMutator<PropertyUsageMetricsResponseApi>(getPropertyDefinitionsUsageMetricsCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(propertyUsageMetricsRequestApi),
+    })
+}
+
 export const getSessionRecordingsSharingListUrl = (projectId: string, recordingId: string) => {
     return `/api/projects/${projectId}/session_recordings/${recordingId}/sharing/`
 }
@@ -2807,6 +3095,130 @@ export const sessionRecordingsSharingRefreshCreate = async (
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
         body: JSON.stringify(sharingConfigurationApi),
+    })
+}
+
+export const getTagDefinitionsListUrl = (projectId: string, params?: TagDefinitionsListParams) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/tag_definitions/?${stringifiedParams}`
+        : `/api/projects/${projectId}/tag_definitions/`
+}
+
+/**
+ * List project tags for organization admins and owners. System tags are excluded.
+ */
+export const tagDefinitionsList = async (
+    projectId: string,
+    params?: TagDefinitionsListParams,
+    options?: RequestInit
+): Promise<PaginatedTagDefinitionListApi> => {
+    return apiMutator<PaginatedTagDefinitionListApi>(getTagDefinitionsListUrl(projectId, params), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getTagDefinitionsRetrieveUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/tag_definitions/${id}/`
+}
+
+export const tagDefinitionsRetrieve = async (
+    projectId: string,
+    id: string,
+    options?: RequestInit
+): Promise<TagDefinitionApi> => {
+    return apiMutator<TagDefinitionApi>(getTagDefinitionsRetrieveUrl(projectId, id), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getTagDefinitionsPartialUpdateUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/tag_definitions/${id}/`
+}
+
+export const tagDefinitionsPartialUpdate = async (
+    projectId: string,
+    id: string,
+    renameTagRequestApi: RenameTagRequestApi,
+    options?: RequestInit
+): Promise<TagDefinitionApi> => {
+    return apiMutator<TagDefinitionApi>(getTagDefinitionsPartialUpdateUrl(projectId, id), {
+        ...options,
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(renameTagRequestApi),
+    })
+}
+
+export const getTagDefinitionsDestroyUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/tag_definitions/${id}/`
+}
+
+export const tagDefinitionsDestroy = async (projectId: string, id: string, options?: RequestInit): Promise<void> => {
+    return apiMutator<void>(getTagDefinitionsDestroyUrl(projectId, id), {
+        ...options,
+        method: 'DELETE',
+    })
+}
+
+export const getTagDefinitionsMergeCreateUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/tag_definitions/${id}/merge/`
+}
+
+export const tagDefinitionsMergeCreate = async (
+    projectId: string,
+    id: string,
+    tagMergeRequestApi: TagMergeRequestApi,
+    options?: RequestInit
+): Promise<TagMergeResultApi> => {
+    return apiMutator<TagMergeResultApi>(getTagDefinitionsMergeCreateUrl(projectId, id), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(tagMergeRequestApi),
+    })
+}
+
+export const getTagDefinitionsMergePreviewRetrieveUrl = (
+    projectId: string,
+    id: string,
+    params: TagDefinitionsMergePreviewRetrieveParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/tag_definitions/${id}/merge_preview/?${stringifiedParams}`
+        : `/api/projects/${projectId}/tag_definitions/${id}/merge_preview/`
+}
+
+export const tagDefinitionsMergePreviewRetrieve = async (
+    projectId: string,
+    id: string,
+    params: TagDefinitionsMergePreviewRetrieveParams,
+    options?: RequestInit
+): Promise<TagMergePreviewApi> => {
+    return apiMutator<TagMergePreviewApi>(getTagDefinitionsMergePreviewRetrieveUrl(projectId, id, params), {
+        ...options,
+        method: 'GET',
     })
 }
 
@@ -2966,7 +3378,7 @@ export const getUploadedMediaCompleteUploadCreateUrl = (projectId: string, id: s
 }
 
 /**
- * Step 2 of the presigned upload flow: verifies the object POSTed to the upload_url, sniffs its real content type, and activates it — after this it appears in the library and is publicly servable.
+ * Step 2 of the presigned upload flow: verifies the object POSTed to the upload_url, sniffs its real content type, and activates it — after this it is publicly servable, and it appears in its library unless its purpose is upload-only (`conversations`).
  */
 export const uploadedMediaCompleteUploadCreate = async (
     projectId: string,
@@ -3218,12 +3630,66 @@ export const workloadTrustPolicyRequestsRejectCreate = async (
     })
 }
 
+export const getWorkloadTrustPolicyRequestsProvidersRetrieveUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/workload_trust_policy_requests/providers/`
+}
+
+/**
+ * The supported providers and the settings a job needs, for any member who asks for a policy.
+ */
+export const workloadTrustPolicyRequestsProvidersRetrieve = async (
+    projectId: string,
+    options?: RequestInit
+): Promise<WorkloadProvidersResponseApi> => {
+    return apiMutator<WorkloadProvidersResponseApi>(getWorkloadTrustPolicyRequestsProvidersRetrieveUrl(projectId), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getWorkloadTrustPolicyRequestsResolveSubjectRetrieveUrl = (
+    projectId: string,
+    params: WorkloadTrustPolicyRequestsResolveSubjectRetrieveParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/workload_trust_policy_requests/resolve_subject/?${stringifiedParams}`
+        : `/api/projects/${projectId}/workload_trust_policy_requests/resolve_subject/`
+}
+
+/**
+ * Find a workload's immutable ID from the name people know it by, so nobody has to look the ID up
+ * to ask for or write a policy.
+ */
+export const workloadTrustPolicyRequestsResolveSubjectRetrieve = async (
+    projectId: string,
+    params: WorkloadTrustPolicyRequestsResolveSubjectRetrieveParams,
+    options?: RequestInit
+): Promise<ResolvedWorkloadSubjectApi> => {
+    return apiMutator<ResolvedWorkloadSubjectApi>(
+        getWorkloadTrustPolicyRequestsResolveSubjectRetrieveUrl(projectId, params),
+        {
+            ...options,
+            method: 'GET',
+        }
+    )
+}
+
 export const getRevokeLeakedKeyCreateUrl = () => {
     return `/api/revoke_leaked_key/`
 }
 
 /**
- * Public, unauthenticated endpoint for self-service revocation of a leaked PostHog personal API key, project secret API key, legacy feature flags secure API key, or OAuth access/refresh token. If the token matches a real credential, it is revoked immediately and the owner is notified by email. This includes an expired OAuth access token: the paired refresh token it protects may still be live. A legacy feature flags secure API key is matched through its migrated project secret API key row; it cannot be rotated automatically, so its project admins get an email to rotate it.
+ * Public, unauthenticated endpoint for self-service revocation of a leaked PostHog personal API key, project secret API key, legacy feature flags secure API key, or OAuth access/refresh token. If the token matches a real credential, it is revoked immediately and the owner is notified by email. This includes an expired OAuth access token: the paired refresh token it protects may still be live. A legacy feature flags secure API key is matched through its migrated project secret API key row and rolled like any other project secret API key.
  *
  * This endpoint only checks the region it is running on. `"found": false` does not guarantee the token is safe. If you're not sure which region issued it, check both: https://app.posthog.com/api/revoke_leaked_key and https://eu.posthog.com/api/revoke_leaked_key.
  * @summary Report and revoke a leaked PostHog API key or token
@@ -3693,7 +4159,11 @@ export const getUsersIntegrationsGithubStartCreateUrl = (uuid: string) => {
  * ``connect_from`` is preserved for first-party clients so they return to
  * the originating client immediately.
  *
- * In both cases the response key is ``install_url`` for compatibility with callers.
+ * **Discover:** with ``discover``, skip the install page. The user signs in
+ * with GitHub, PostHog links every installation that account can access,
+ * and the browser returns to ``next``.
+ *
+ * In every case the response key is ``install_url`` for compatibility with callers.
  * @summary Start GitHub personal integration linking
  */
 export const usersIntegrationsGithubStartCreate = async (

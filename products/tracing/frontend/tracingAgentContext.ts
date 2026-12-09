@@ -8,6 +8,7 @@ import {
     UniversalFiltersGroupValue,
 } from '~/types'
 
+import type { OperationRoute } from './operationFilters'
 import {
     DEFAULT_DATE_RANGE,
     DEFAULT_ORDER_BY,
@@ -77,15 +78,20 @@ export interface TracingOpenTrace {
 }
 
 // The viewer state the agent cannot fetch: what the user is filtering on and which trace they have
-// open. Small by construction (a date range, service names, a filter group, and two ids), so it
+// open. Small by construction (a date range, service names, a filter group, and a few ids), so it
 // rides along whole with no budgeting. It is an untrusted item, so user-typed filter values stay
 // intact. Dragged comparison windows are ephemeral absolute-ms positions, so only mode and preset
 // are sent.
-function serializeViewerState(filters: TracingFilters, openTrace: TracingOpenTrace | null): string {
+function serializeViewerState(
+    filters: TracingFilters,
+    openTrace: TracingOpenTrace | null,
+    sessionId: string | null
+): string {
     return JSON.stringify({
         dateRange: filters.dateRange,
         serviceNames: filters.serviceNames,
         filterGroup: filters.filterGroup,
+        sessionId,
         viewMode: filters.viewMode,
         orderBy: filters.orderBy,
         orderDirection: filters.orderDirection,
@@ -101,7 +107,8 @@ function serializeViewerState(filters: TracingFilters, openTrace: TracingOpenTra
  */
 export function buildTracingAgentContext(
     filters: TracingFilters,
-    openTrace: TracingOpenTrace | null
+    openTrace: TracingOpenTrace | null,
+    sessionId: string | null = null
 ): AttachedContextItem[] {
     return [
         PREAMBLE_CONTEXT_ITEM,
@@ -111,7 +118,7 @@ export function buildTracingAgentContext(
             type: 'tracing_viewer_state',
             hidden: true,
             dismissGroup: VIEWER_STATE_DISMISS_GROUP,
-            value: serializeViewerState(filters, openTrace),
+            value: serializeViewerState(filters, openTrace, sessionId),
         },
     ]
 }
@@ -124,7 +131,8 @@ const OPERATION_CONTEXT_ITEM: AttachedContextItem = {
         'The user has a single tracing operation open. The tracing_operation item names the service_name, the ' +
         'span name and the date range on screen. Requests about "this operation" mean spans with that name in ' +
         'that service: scope query-apm-spans and the aggregate tools with serviceNames and a span-type name ' +
-        'filter, and use apm-spans-duration-histogram or apm-spans-latency-heatmap for its latency distribution.',
+        'filter (plus a span_attribute filter on route.attribute = route.value when the item has a route, since ' +
+        'the name is then only an HTTP method shared by every route), and use apm-spans-duration-histogram or apm-spans-latency-heatmap for its latency distribution.',
 }
 
 /**
@@ -134,7 +142,8 @@ const OPERATION_CONTEXT_ITEM: AttachedContextItem = {
 export function buildTracingOperationAgentContext(
     serviceName: string,
     spanName: string,
-    dateRange: DateRange
+    dateRange: DateRange,
+    route: OperationRoute | null = null
 ): AttachedContextItem[] {
     return [
         PREAMBLE_CONTEXT_ITEM,
@@ -144,7 +153,12 @@ export function buildTracingOperationAgentContext(
             type: 'tracing_operation',
             hidden: true,
             dismissGroup: OPERATION_DISMISS_GROUP,
-            value: JSON.stringify({ service_name: serviceName, name: spanName, dateRange }),
+            value: JSON.stringify({
+                service_name: serviceName,
+                name: spanName,
+                dateRange,
+                ...(route ? { route } : {}),
+            }),
         },
     ]
 }
@@ -213,6 +227,15 @@ export function apmSpansQueryToViewerFilters(input: Record<string, unknown>): Pa
         orderDirection,
         viewMode: query.flatSpans === true ? 'spans' : 'traces',
     }
+}
+
+/** The session a query-apm-spans call was scoped to, null when unscoped, or undefined for a blank scope that matched nothing. */
+export function apmSpansQueryToSessionId(input: Record<string, unknown>): string | null | undefined {
+    const query = (input.query && typeof input.query === 'object' ? input.query : input) as Record<string, unknown>
+    if (typeof query.sessionId !== 'string') {
+        return null
+    }
+    return query.sessionId.trim() || undefined
 }
 
 const HEX_TRACE_ID = /^[0-9a-f]{32}$/i

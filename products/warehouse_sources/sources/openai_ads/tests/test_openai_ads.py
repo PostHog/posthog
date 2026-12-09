@@ -101,6 +101,54 @@ class TestFanOut:
         }
 
 
+class TestAuditLogs:
+    def test_walks_every_page_with_its_own_page_size(self) -> None:
+        # The audit log list rejects the 500-row page size the other list endpoints use.
+        result = _driver().run(
+            "audit_logs",
+            [
+                _page([{"id": "alog_1"}], has_more=True, last_id="alog_1"),
+                _page([{"id": "alog_2"}], has_more=False, last_id="alog_2"),
+            ],
+        )
+
+        assert result.raised is None
+        assert [row["id"] for row in result.rows] == ["alog_1", "alog_2"]
+        assert result.params("limit") == ["100", "100"]
+        assert result.params("after") == [None, "alog_1"]
+
+    @parameterized.expand(
+        [
+            ("full_refresh_ignores_stored_watermark", False, None),
+            ("incremental", True, "1772366400"),
+        ]
+    )
+    def test_watermark_becomes_start_time_and_ts_becomes_a_timestamp(
+        self, _name: str, should_use_incremental_field: bool, expected_start_time: str | None
+    ) -> None:
+        result = _driver().run(
+            "audit_logs",
+            [
+                _page(
+                    [
+                        {"id": "alog_1", "obj_type": "Campaign", "ts": 1772409600},
+                        {"id": "alog_2", "obj_type": "Ad", "ts": None},
+                    ],
+                    has_more=False,
+                )
+            ],
+            db_incremental_field_last_value=datetime(2026, 3, 1, 12, 0, 0, tzinfo=UTC),
+            should_use_incremental_field=should_use_incremental_field,
+        )
+
+        assert result.raised is None
+        assert result.params("start_time") == [expected_start_time]
+        assert [(row["id"], row["ts"]) for row in result.rows] == [
+            ("alog_1", datetime(2026, 3, 2, tzinfo=UTC)),
+            ("alog_2", None),
+        ]
+
+
 class TestAdAccount:
     def test_account_object_syncs_as_one_row(self) -> None:
         account = {
@@ -315,3 +363,20 @@ class TestValidateCredentials:
             assert message is None
         else:
             assert message is not None and message_fragment in message
+
+    @parameterized.expand(
+        [
+            ("trailing_newline", "oa-ads-test\n"),
+            ("leading_space", " oa-ads-test"),
+            ("inner_space", "oa-ads test"),
+            ("zero_width_space", "oa-ads-test\u200b"),
+            ("curly_quote", "\u201coa-ads-test\u201d"),
+            ("control_character", "oa-ads-test\x00"),
+        ]
+    )
+    def test_key_with_unsupported_character_is_rejected_before_probing(self, _name: str, api_key: str) -> None:
+        with scripted_network(always(ScriptedResponse(status=200))) as network:
+            is_valid, message = validate_credentials(api_key)
+        assert network.requests_log == []
+        assert is_valid is False
+        assert message is not None and "unsupported character" in message

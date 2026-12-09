@@ -1,14 +1,21 @@
 import { useQueryClient } from '@tanstack/react-query'
+import { BlurTargetView } from 'expo-blur'
 import { useIsFocused, useRouter } from 'expo-router'
-import { type ReactElement, useEffect, useState } from 'react'
-import { View } from 'react-native'
+import { type ReactElement, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { View, type ViewInstance } from 'react-native'
 import Animated, { useAnimatedScrollHandler, useSharedValue } from 'react-native-reanimated'
+import { ProjectScopeOverride } from '@/auth/projectScope'
+import { CLOUD_REGIONS } from '@/auth/regions'
 import { useProjectScope } from '@/auth/useProjectScope'
 import { useViewer } from '@/auth/useViewer'
 import { useDataMode } from '@/demo/demoMode'
+import { AiActionSheet } from '@/features/aiActions/AiActionSheet'
+import { useReportAiActions, useStartReportAiAction } from '@/features/aiActions/hooks'
+import type { ReportAiAction } from '@/features/aiActions/model'
 import type { ChatSheetEntry } from '@/features/chat/chatSheetEvents'
 import { track } from '@/lib/analytics'
 import { isReportId } from '@/lib/ids'
+import { openInAppBrowser } from '@/lib/inAppBrowser'
 import type { ReportPriority, ReportView } from '@/model/types'
 import {
     DISMISSAL_REASON_OPTIONS,
@@ -22,6 +29,7 @@ import { FloatingCard } from '@/ui/FloatingCard'
 import { WarningIcon } from '@/ui/icons/WarningIcon'
 import { OverlayHost } from '@/ui/OverlayPortal'
 import { SceneFrame } from '@/ui/SceneFrame'
+import { ScreenBlur } from '@/ui/ScreenBlur'
 import { LoadingView, StateView } from '@/ui/StateView'
 import { SCREEN_CONTENT_TOP } from '@/ui/screenLayout'
 import { createStyles, useColors } from '@/ui/theme'
@@ -56,17 +64,21 @@ import { ReportCharts } from './metrics/ReportCharts'
 import { reportDetailQuery } from './queries'
 import { ReportMeta } from './ReportMeta'
 import { apiErrorKind, type ReportOpenSource, type SheetEntry, useSheetFunnel } from './reportAnalytics'
+import { followLinkProject, type ReportLink, useReportLinkScope } from './reportLinkScope'
 import { TextLinkRow } from './TextLinkRow'
 import { HEADLINE_GAP, TopChrome } from './TopChrome'
 import { useReportReadTracking } from './useReportReadTracking'
 
-type Sheet = 'handoff' | 'resolve' | 'dismiss' | 'assignee' | 'priority'
+type Sheet = 'handoff' | 'resolve' | 'dismiss' | 'assignee' | 'priority' | 'ai_action'
 type Overlay = 'none' | Sheet
 
 interface ReportScreenProps {
     reportId: string
     from: ReportOpenSource
+    link?: ReportLink
 }
+
+const NO_LINK: ReportLink = { projectId: null, host: null }
 
 function goBackOrInbox(router: ReturnType<typeof useRouter>): void {
     if (router.canGoBack()) {
@@ -76,7 +88,7 @@ function goBackOrInbox(router: ReturnType<typeof useRouter>): void {
     }
 }
 
-export function ReportScreen({ reportId, from }: ReportScreenProps): ReactElement {
+export function ReportScreen({ reportId, from, link = NO_LINK }: ReportScreenProps): ReactElement {
     const demo = useDataMode() === 'demo'
     const focused = useIsFocused()
     const {
@@ -89,6 +101,7 @@ export function ReportScreen({ reportId, from }: ReportScreenProps): ReactElemen
         reportPane,
         reportNavigation: navigation,
     } = useAppLayout()
+    const linkScope = useReportLinkScope(link)
     return (
         <OverlayHost>
             <View
@@ -125,10 +138,18 @@ export function ReportScreen({ reportId, from }: ReportScreenProps): ReactElemen
                         }
                     >
                         <ChartCanvasBudget active={focused}>
-                            {isReportId(reportId, demo) ? (
-                                <ReportContent reportId={reportId} from={from} />
-                            ) : (
+                            {!isReportId(reportId, demo) ? (
                                 <ReportNotFound />
+                            ) : linkScope.kind === 'elsewhere' ? (
+                                <ReportElsewhere reportId={reportId} link={link} />
+                            ) : (
+                                <ProjectScopeOverride.Provider value={linkScope.override}>
+                                    <ReportContent
+                                        reportId={reportId}
+                                        from={from}
+                                        link={linkScope.override ? link : undefined}
+                                    />
+                                </ProjectScopeOverride.Provider>
                             )}
                         </ChartCanvasBudget>
                     </SceneFrame>
@@ -136,6 +157,42 @@ export function ReportScreen({ reportId, from }: ReportScreenProps): ReactElemen
             </View>
             {navigation ? <ReportNavigation /> : null}
         </OverlayHost>
+    )
+}
+
+function ReportElsewhere({ reportId, link }: { reportId: string; link: ReportLink }): ReactElement {
+    const styles = useStyles()
+    const colors = useColors()
+    const router = useRouter()
+    const goBack = (): void => goBackOrInbox(router)
+    // Only the cloud hosts the app links cover, so a crafted link cannot send the browser elsewhere.
+    const cloudHost = CLOUD_REGIONS.some((region) => region.host === `https://${link.host}`)
+    const webUrl =
+        cloudHost && link.projectId !== null
+            ? `https://${link.host}/project/${link.projectId}/inbox/reports/${reportId}`
+            : null
+    useEffect(() => {
+        track('mobile_report_load_failed', { report_id: reportId, kind: 'other_project' })
+    }, [reportId])
+    // An in-app browser, because Linking.openURL can hand an associated link straight back to this app.
+    const openWeb = (): void => {
+        if (webUrl) {
+            openInAppBrowser(webUrl).catch(() => undefined)
+        }
+    }
+    return (
+        <View style={styles.screen}>
+            <ScreenBlur chrome={<TopChrome onBack={goBack} />}>
+                <StateView
+                    icon={<WarningIcon size={iconSizes.empty} color={colors.tertiary} />}
+                    title="This report is in another project"
+                    message="The app isn't signed in to this report's project or region. Open the link in your browser instead."
+                    actionLabel={webUrl ? 'Open in browser' : 'Go back'}
+                    onAction={webUrl ? openWeb : goBack}
+                    testID="report-elsewhere"
+                />
+            </ScreenBlur>
+        </View>
     )
 }
 
@@ -150,20 +207,21 @@ function ReportNotFound(): ReactElement {
     }, [])
     return (
         <View style={styles.screen}>
-            <TopChrome onBack={goBack} />
-            <StateView
-                icon={<WarningIcon size={iconSizes.empty} color={colors.tertiary} />}
-                title="Couldn't find this report"
-                message="This link doesn't point to a report. Go back and open the report from your inbox."
-                actionLabel="Go back"
-                onAction={goBack}
-                testID="report-not-found"
-            />
+            <ScreenBlur chrome={<TopChrome onBack={goBack} />}>
+                <StateView
+                    icon={<WarningIcon size={iconSizes.empty} color={colors.tertiary} />}
+                    title="Couldn't find this report"
+                    message="This link doesn't point to a report. Go back and open the report from your inbox."
+                    actionLabel="Go back"
+                    onAction={goBack}
+                    testID="report-not-found"
+                />
+            </ScreenBlur>
         </View>
     )
 }
 
-function ReportContent({ reportId, from }: ReportScreenProps): ReactElement {
+function ReportContent({ reportId, from, link }: ReportScreenProps): ReactElement {
     const styles = useStyles()
     const colors = useColors()
     const router = useRouter()
@@ -180,11 +238,28 @@ function ReportContent({ reportId, from }: ReportScreenProps): ReactElement {
     const reviewers = useReportReviewersQuery(reportId)
     const insets = useScreenInsets()
     const [overlay, setOverlay] = useState<Overlay>('none')
+    const [aiAction, setAiAction] = useState<ReportAiAction | undefined>(undefined)
+    const aiActionEpoch = useRef(0)
     const sheets = useSheetFunnel(reportId)
+    const aiActions = useReportAiActions(
+        reportId,
+        access.state === 'ok' && !!query.data && query.data.status !== 'resolved' && query.data.work.state !== 'done'
+    )
+    const startAiAction = useStartReportAiAction(reportId)
     useMarkReadOnOpen(query.data?.id)
     const queryClient = useQueryClient()
     const scope = useProjectScope()
     const demo = useDataMode() === 'demo'
+
+    const focused = useIsFocused()
+    // biome-ignore lint/correctness/useExhaustiveDependencies: a completion belongs to its original report, project and focus lifetime.
+    useLayoutEffect(() => {
+        setOverlay((current) => (current === 'ai_action' ? 'none' : current))
+        setAiAction(undefined)
+        return () => {
+            aiActionEpoch.current++
+        }
+    }, [focused, reportId, scope?.host, scope?.projectId, access.state])
 
     // Read in the effect, before this screen's own fetch lands, so `from_cache` shows whether the inbox prefetch hit.
     // biome-ignore lint/correctness/useExhaustiveDependencies: one event per opened report, not per scope or mode change.
@@ -195,21 +270,25 @@ function ReportContent({ reportId, from }: ReportScreenProps): ReactElement {
 
     // A background refetch that fails keeps the cached report, so only a report that never loaded counts.
     const loadFailed = !query.data && query.isError
-    // biome-ignore lint/correctness/useExhaustiveDependencies: one event each time the error screen appears.
+    const errorKind = loadFailed ? apiErrorKind(query.error) : undefined
+    // The server answers for the link's project, so a project the account cannot read fails here, not before.
+    const linkRefused = link !== undefined && (errorKind === 'forbidden' || errorKind === 'not_found')
     useEffect(() => {
-        if (loadFailed) {
-            track('mobile_report_load_failed', { report_id: reportId, kind: apiErrorKind(query.error) })
+        if (errorKind && !linkRefused) {
+            track('mobile_report_load_failed', { report_id: reportId, kind: errorKind })
         }
-    }, [loadFailed, reportId])
+    }, [errorKind, linkRefused, reportId])
 
     const goBack = (): void => goBackOrInbox(router)
     const goTo = (id: string | undefined): (() => void) | undefined =>
         id ? () => router.setParams({ id, from: 'adjacent' }) : undefined
     const openSheet = (sheet: Sheet, entry: SheetEntry): void => {
+        aiActionEpoch.current++
         sheets.opened(sheet, entry)
         setOverlay(sheet)
     }
     const closeOverlay = (): void => {
+        aiActionEpoch.current++
         sheets.closed()
         setOverlay('none')
     }
@@ -221,29 +300,34 @@ function ReportContent({ reportId, from }: ReportScreenProps): ReactElement {
     if (access.state !== 'ok') {
         return (
             <View style={styles.screen}>
-                <TopChrome onBack={goBack} />
-                <ViewsReauthState access={access} feature="inbox" />
+                <ScreenBlur chrome={<TopChrome onBack={goBack} />}>
+                    <ViewsReauthState access={access} feature="inbox" />
+                </ScreenBlur>
             </View>
         )
     }
 
     const report = query.data
+    if (!report && link && linkRefused) {
+        return <ReportElsewhere reportId={reportId} link={link} />
+    }
     if (!report) {
         return (
             <View style={styles.screen}>
-                <TopChrome onBack={goBack} />
-                {query.isLoading ? (
-                    <LoadingView label="Loading the report" />
-                ) : (
-                    <StateView
-                        icon={<WarningIcon size={iconSizes.empty} color={colors.tertiary} />}
-                        title="Couldn't load this report"
-                        message={query.error?.message ?? 'Check your connection and try again.'}
-                        actionLabel="Try again"
-                        onAction={() => void query.refetch()}
-                        testID="report-error"
-                    />
-                )}
+                <ScreenBlur chrome={<TopChrome onBack={goBack} />}>
+                    {query.isLoading ? (
+                        <LoadingView label="Loading the report" />
+                    ) : (
+                        <StateView
+                            icon={<WarningIcon size={iconSizes.empty} color={colors.tertiary} />}
+                            title="Couldn't load this report"
+                            message={query.error?.message ?? 'Check your connection and try again.'}
+                            actionLabel="Try again"
+                            onAction={() => void query.refetch()}
+                            testID="report-error"
+                        />
+                    )}
+                </ScreenBlur>
             </View>
         )
     }
@@ -251,8 +335,20 @@ function ReportContent({ reportId, from }: ReportScreenProps): ReactElement {
     const state = actionBarStateFor(report, { answer, handOffPending: actions.pending.handOff })
     const task = report.task
     const taskId = task?.taskId ?? report.work.assignee?.taskId
+    // Chat reads the session's project, so a report from another project moves the session there first. When the
+    // session cannot move, the web opens the report instead of the chat loading the wrong project.
+    const followReportProject = (): boolean => followLinkProject(link?.projectId)
+    const openReportOnWeb = (): void => {
+        if (report.webUrl) {
+            openInAppBrowser(report.webUrl).catch(() => undefined)
+        }
+    }
     const openTaskChat = (entry: TaskChatEntry): void => {
         if (taskId) {
+            if (!followReportProject()) {
+                openReportOnWeb()
+                return
+            }
             track('mobile_report_action_pressed', {
                 action: 'task_chat',
                 from: entry,
@@ -298,7 +394,50 @@ function ReportContent({ reportId, from }: ReportScreenProps): ReactElement {
         await actions.setReviewers(uuids)
         sheets.completed()
     }
+    const openAiAction = (action: ReportAiAction): void => {
+        if (!followReportProject()) {
+            openReportOnWeb()
+            return
+        }
+        track('mobile_report_action_pressed', {
+            action: 'ai_action',
+            kind: action.kind,
+            from: 'action_bar',
+            report_id: report.id,
+        })
+        aiActionEpoch.current++
+        setAiAction(action)
+        sheets.opened('ai_action', 'action_bar', { kind: action.kind })
+        setOverlay('ai_action')
+    }
+    // The run works in the background, so its task chat opens to follow it. Demo mode has no task to open.
+    const confirmAiAction = async (action: ReportAiAction, message: string): Promise<void> => {
+        const epoch = aiActionEpoch.current
+        const started = await startAiAction(action, message).catch((error: unknown) => {
+            if (epoch === aiActionEpoch.current) throw error
+        })
+        if (epoch !== aiActionEpoch.current) return
+        if (!started) {
+            if (demo) {
+                completeOverlay()
+            }
+            return
+        }
+        completeOverlay()
+        router.push({
+            pathname: '/chat',
+            params: {
+                taskId: started.taskId,
+                entry: 'report_task' satisfies ChatSheetEntry,
+                ...(started.runId ? { runId: started.runId } : {}),
+            },
+        })
+    }
     const openChat = (): void => {
+        if (!followReportProject()) {
+            openReportOnWeb()
+            return
+        }
         track('mobile_report_action_pressed', { action: 'chat', from: 'action_bar', report_id: report.id })
         router.push({ pathname: '/chat', params: { reportId: report.id, entry: 'report' satisfies ChatSheetEntry } })
     }
@@ -315,7 +454,15 @@ function ReportContent({ reportId, from }: ReportScreenProps): ReactElement {
                 onNext={goTo(neighbors.nextId)}
                 onReassign={() => openSheet('assignee', 'chip')}
                 onChangePriority={() => openSheet('priority', 'chip')}
-                onReadFull={() => router.push({ pathname: '/report/[id]/details', params: { id: report.id } })}
+                onReadFull={() =>
+                    router.push({
+                        pathname: '/report/[id]/details',
+                        params: {
+                            id: report.id,
+                            ...(link?.projectId != null ? { project: String(link.projectId) } : {}),
+                        },
+                    })
+                }
             />
             <ActionBar
                 report={report}
@@ -329,6 +476,14 @@ function ReportContent({ reportId, from }: ReportScreenProps): ReactElement {
                 onDismiss={() => openSheet('dismiss', 'action_bar')}
                 onChat={openChat}
                 onTaskChat={taskId ? openTaskChat : undefined}
+                aiActions={aiActions}
+                onAiAction={openAiAction}
+            />
+            <AiActionSheet
+                action={aiAction}
+                visible={overlay === 'ai_action'}
+                onClose={closeOverlay}
+                onConfirm={confirmAiAction}
             />
             <HandoffSheet
                 visible={overlay === 'handoff'}
@@ -425,6 +580,7 @@ function ReportBody({
     const styles = useStyles()
     const insets = useScreenInsets()
     const [headlineHeight, setHeadlineHeight] = useState(0)
+    const blurTarget = useRef<ViewInstance>(null)
     const scrollY = useSharedValue(0)
     const reading = useReportReadTracking(report.id)
     const { maxScrollY } = reading
@@ -434,39 +590,44 @@ function ReportBody({
     })
     return (
         <View style={styles.body}>
-            <Animated.ScrollView
-                style={styles.scroll}
-                contentContainerStyle={[styles.content, { paddingTop: topOffset(insets, SCREEN_CONTENT_TOP) }]}
-                keyboardShouldPersistTaps="handled"
-                onScroll={onScroll}
-                onLayout={reading.onLayout}
-                onContentSizeChange={reading.onContentSizeChange}
-                scrollEventThrottle={16}
-                testID="report-scroll"
-            >
-                <Headline
-                    headline={report.headline}
-                    accent={report.accent}
-                    lede={report.lede}
-                    meta={<ReportMeta report={report} onReassign={onReassign} onChangePriority={onChangePriority} />}
-                    onHeadlineHeight={setHeadlineHeight}
-                />
-                {hasReportDetail(report) ? (
-                    <View style={styles.readFull}>
-                        <TextLinkRow label="Read the full report" onPress={onReadFull} testID="report-read-full" />
-                    </View>
-                ) : null}
-                <Evidence blocks={report.evidence} reportId={report.id} />
-                <Facts facts={report.facts} />
-                {report.observation ? (
-                    <ObservationCard metric={report.observation} reportId={report.id} accent={report.accent} />
-                ) : null}
-                <ImpactMetrics metrics={report.supportingMetrics} reportId={report.id} />
-                <ReportCharts charts={report.charts} reportId={report.id} accent={report.accent} />
-                <Activity events={report.activity} viewerName={viewerName} />
-            </Animated.ScrollView>
+            <BlurTargetView ref={blurTarget} style={styles.scroll}>
+                <Animated.ScrollView
+                    style={styles.scroll}
+                    contentContainerStyle={[styles.content, { paddingTop: topOffset(insets, SCREEN_CONTENT_TOP) }]}
+                    keyboardShouldPersistTaps="handled"
+                    onScroll={onScroll}
+                    onLayout={reading.onLayout}
+                    onContentSizeChange={reading.onContentSizeChange}
+                    scrollEventThrottle={16}
+                    testID="report-scroll"
+                >
+                    <Headline
+                        headline={report.headline}
+                        accent={report.accent}
+                        lede={report.lede}
+                        meta={
+                            <ReportMeta report={report} onReassign={onReassign} onChangePriority={onChangePriority} />
+                        }
+                        onHeadlineHeight={setHeadlineHeight}
+                    />
+                    {hasReportDetail(report) ? (
+                        <View style={styles.readFull}>
+                            <TextLinkRow label="Read the full report" onPress={onReadFull} testID="report-read-full" />
+                        </View>
+                    ) : null}
+                    <Evidence blocks={report.evidence} reportId={report.id} />
+                    <Facts facts={report.facts} />
+                    {report.observation ? (
+                        <ObservationCard metric={report.observation} reportId={report.id} accent={report.accent} />
+                    ) : null}
+                    <ImpactMetrics metrics={report.supportingMetrics} reportId={report.id} />
+                    <ReportCharts charts={report.charts} reportId={report.id} accent={report.accent} />
+                    <Activity events={report.activity} viewerName={viewerName} />
+                </Animated.ScrollView>
+            </BlurTargetView>
             <TopChrome
                 refreshing={refreshing}
+                blurTarget={blurTarget}
                 onBack={onBack}
                 onPrevious={onPrevious}
                 onNext={onNext}

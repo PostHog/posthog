@@ -21,9 +21,18 @@ def test_trace_dumps_declared_fields_in_camel_case_and_every_field_is_required_i
         totals=stats,
         has_error=False,
         error_count=0,
+        totals_partial=False,
+        cost_and_latency_partial=False,
         tree=[
             contracts.TraceNode(
-                id="trace-1", kind="trace", name="Trace", model=None, stats=stats, has_error=False, children=[]
+                id="trace-1",
+                kind="trace",
+                name="Trace",
+                label="Trace",
+                model=None,
+                stats=stats,
+                has_error=False,
+                children=[],
             )
         ],
         timeline=[],
@@ -45,6 +54,8 @@ def test_trace_dumps_declared_fields_in_camel_case_and_every_field_is_required_i
         "totals",
         "hasError",
         "errorCount",
+        "totalsPartial",
+        "costAndLatencyPartial",
         "tree",
         "timeline",
         "totalMs",
@@ -60,8 +71,30 @@ def test_trace_dumps_declared_fields_in_camel_case_and_every_field_is_required_i
         "id",
         "kind",
         "name",
+        "label",
         "model",
         "stats",
         "hasError",
         "children",
     }
+
+
+def _all_subclasses(cls: type[contracts.Contract]) -> list[type[contracts.Contract]]:
+    subclasses: list[type[contracts.Contract]] = []
+    for direct in cls.__subclasses__():
+        subclasses.extend([direct, *_all_subclasses(direct)])
+    return subclasses
+
+
+def test_no_contract_field_or_alias_starts_with_a_dollar() -> None:
+    offenders = []
+    for cls in _all_subclasses(contracts.Contract):
+        fields = {**cls.model_fields, **cls.model_computed_fields}
+        for field_name, field in fields.items():
+            aliases = [getattr(field, attr, None) for attr in ("alias", "serialization_alias", "validation_alias")]
+            if any(isinstance(alias, str) and alias.startswith("$") for alias in aliases):
+                offenders.append(f"{cls.__name__}.{field_name}")
+
+    assert offenders == [], (
+        f"Contract fields never use $ or $ai_ names (products/ai_observability/AGENTS.md): {offenders}"
+    )

@@ -5,19 +5,23 @@ from typing import Any, cast
 from urllib.parse import parse_qsl, urlencode, urlparse
 
 from django.core.cache import cache
+from django.core.exceptions import PermissionDenied
 from django.http import HttpRequest
 from django.utils.crypto import get_random_string
 
 import requests
 import structlog
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import (
+    PermissionDenied as DRFPermissionDenied,
+    ValidationError,
+)
 from rest_framework.request import Request
 
 from posthog.api.github_callback import (
     redirects,
     state as github_callback_state,
 )
-from posthog.api.github_callback.install_requests import record_install_request
+from posthog.api.github_callback.install_requests import record_install_request, requested_installation_approved
 from posthog.api.github_callback.personal_state import (
     PersonalGitHubDiscovery,
     list_user_github_app_installations,
@@ -36,14 +40,13 @@ from posthog.dataclasses import frozen
 from posthog.egress.github.transport import GitHubEgressBudgetExhausted
 from posthog.egress.limiter.policies import Priority
 from posthog.event_usage import report_user_action
-from posthog.integrations import IntegrationManager, IntegrationRecord
+from posthog.integrations import CrossTeamFilter, IntegrationManager, IntegrationRecord
+from posthog.ip_restrictions import enforce_ip_restrictions
 from posthog.models import Team
 from posthog.models.integration import (
     GitHubInstallationAccess,
     GitHubInstallationAccessFetchError,
     GitHubIntegration,
-    Integration,
-    defer_repository_cache_fields,
     invalidate_github_repository_caches_for_installation,
 )
 from posthog.models.integration.github_audit import GitHubAudit
@@ -59,6 +62,11 @@ GITHUB_LINK_EXISTING_ERROR_PERSONAL_GITHUB_REQUIRED = "github_link_existing_pers
 PERSONAL_GITHUB_REQUIRED_MESSAGE = (
     "You must connect your personal GitHub account (via Linked Accounts) before linking an existing "
     "installation, to confirm you have access to the GitHub App installation."
+)
+
+GITHUB_INSTALLATION_OWNER_REQUIRED_MESSAGE = (
+    "Only an owner of the GitHub organization or account can connect this installation for the first time. "
+    "Ask an owner to connect it."
 )
 
 
@@ -97,7 +105,7 @@ def create_team_github_integration_from_oauth_code(
     installation_id: str | None,
     state_token: str | None,
     code: str | None,
-) -> Integration:
+) -> IntegrationRecord:
     if not installation_id:
         raise ValidationError("An installation_id must be provided")
 
@@ -115,15 +123,21 @@ def create_team_github_integration_from_oauth_code(
 
     if not is_valid_github_installation_id(installation_id):
         raise ValidationError("Invalid installation_id")
+    organization_id = Team.objects.get(pk=team_id).organization_id
     audit = GitHubAudit(
-        organization_id=Team.objects.get(pk=team_id).organization_id,
+        organization_id=organization_id,
         team_id=team_id,
         user=user,
         installation_id=installation_id,
     )
     audit.record("link_started", path="oauth")
+    require_installation_owner = not github_callback_state.installation_linked_in_accessible_project(
+        user, installation_id, organization_id
+    ) and not requested_installation_approved(user, installation_id, authorization.gh_id)
     try:
-        has_access = GitHubIntegration.verify_user_installation_access(installation_id, authorization.access_token)
+        has_access = GitHubIntegration.verify_user_installation_access(
+            installation_id, authorization.access_token, require_installation_owner=require_installation_owner
+        )
     except (requests.RequestException, GitHubEgressBudgetExhausted):
         logger.warning(
             "github_integration_create: installation ownership check failed",
@@ -140,12 +154,17 @@ def create_team_github_integration_from_oauth_code(
             user_id=user.id,
         )
         audit.record("link_rejected", path="oauth", rejection_reason="installation_access_denied")
-        raise ValidationError("You do not have access to this GitHub installation", code="installation_access_denied")
+        raise ValidationError(
+            GITHUB_INSTALLATION_OWNER_REQUIRED_MESSAGE
+            if require_installation_owner
+            else "You do not have access to this GitHub installation",
+            code="installation_access_denied",
+        )
 
-    instance = GitHubIntegration.integration_from_installation_id(installation_id, team_id, user)
-
-    instance.config["connecting_user_github_login"] = authorization.gh_login
-    instance.save(update_fields=["config"])
+    instance: IntegrationRecord = GitHubIntegration.integration_from_installation_id(installation_id, team_id, user)
+    instance = IntegrationManager.github.oauth.update(
+        team_id, instance.id, config_patch={"connecting_user_github_login": authorization.gh_login}
+    )
     refreshed_at = instance.config.get("refreshed_at", 0)
     expires_in = instance.config.get("expires_in", 3600)
     token_expires_at = datetime.fromtimestamp(refreshed_at + expires_in, tz=UTC).isoformat()
@@ -153,17 +172,17 @@ def create_team_github_integration_from_oauth_code(
         user,
         GitHubInstallationAccess(
             installation_id=installation_id,
-            installation_info=instance.config,
+            installation_info=dict(instance.config),
             access_token=instance.sensitive_config.get("access_token", ""),
             token_expires_at=token_expires_at,
             repository_selection=instance.config.get("repository_selection", "selected"),
         ),
         authorization,
         create_only=True,
-        originating_organization_id=instance.team.organization_id,
+        originating_organization_id=organization_id,
     )
 
-    audit.record("link_completed", path="oauth", linked_integration_id=instance.pk, after_commit=True)
+    audit.record("link_completed", path="oauth", linked_integration_id=instance.id, after_commit=True)
     return instance
 
 
@@ -213,7 +232,7 @@ GITHUB_ADOPTION_ADMIN_REQUIRED_MESSAGE = (
 
 def adopt_orphan_installation(
     *, user: User, team: Team, installation_id: str, discovery_id: str | None = None
-) -> Integration:
+) -> IntegrationRecord:
     """Create the team's first ``Integration`` row for a GitHub App installation that exists on
     GitHub but was never linked to any PostHog team — e.g. a non-admin clicked "Connect
     organization", GitHub created an install *request*, and a GitHub org admin approved it
@@ -242,20 +261,31 @@ def adopt_orphan_installation(
             code=GITHUB_LINK_EXISTING_ERROR_PERSONAL_GITHUB_REQUIRED,
         )
     try:
-        has_access = GitHubIntegration.verify_user_installation_access(installation_id, credential.token)
+        has_access = GitHubIntegration.verify_user_installation_access(
+            installation_id,
+            credential.token,
+            require_installation_owner=not requested_installation_approved(
+                user,
+                installation_id,
+                UserGitHubIntegration(
+                    credential.integration, source="github_callback", priority=Priority.NORMAL
+                ).github_id,
+            ),
+        )
     except (requests.RequestException, GitHubEgressBudgetExhausted):
         raise ValidationError("Failed to verify installation access")
     if not has_access:
-        raise ValidationError("You do not have access to this GitHub installation", code="installation_access_denied")
+        raise ValidationError(GITHUB_INSTALLATION_OWNER_REQUIRED_MESSAGE, code="installation_access_denied")
 
-    instance = GitHubIntegration.integration_from_installation_id(installation_id, team.id, user)
+    instance: IntegrationRecord = GitHubIntegration.integration_from_installation_id(installation_id, team.id, user)
 
     login = UserGitHubIntegration(
         credential.integration, source="github_callback", priority=Priority.NORMAL
     ).github_login
     if login:
-        instance.config["connecting_user_github_login"] = login
-        instance.save(update_fields=["config"])
+        instance = IntegrationManager.github.oauth.update(
+            team.id, instance.id, config_patch={"connecting_user_github_login": login}
+        )
 
     return instance
 
@@ -312,7 +342,7 @@ def execute_team_github_finish_setup(
         try:
             organization = team.organization
             existing_install = IntegrationManager.github.oauth.find(
-                team_ids=organization.teams.values_list("id", flat=True), external_id=installation_id_str
+                team_ids=_accessible_org_team_ids(user, organization), external_id=installation_id_str
             )
             if existing_install is None:
                 raise ValidationError(
@@ -473,8 +503,8 @@ def _org_linked_github_installation_ids(organization: Organization) -> set[str]:
     access error rather than being offered up for adoption, or the access boundary in
     ``_accessible_org_team_ids`` would leak through the adoption path.
     """
-    org_github = defer_repository_cache_fields(
-        Integration.objects.filter(team__organization_id=organization.id, kind="github")
+    org_github = IntegrationManager.github.oauth.list_across_teams(
+        CrossTeamFilter(team_ids=tuple(organization.teams.values_list("id", flat=True)))
     )
     return {
         str(installation_id)
@@ -540,16 +570,12 @@ def link_existing_team_github_integration(
         # No source specified: auto-resolve the org's existing GitHub installation. This backs the
         # one-click "Link existing installation" UI, where a second project reuses the org's single
         # install without the caller having to know a sibling team id or the installation id.
-        org_github = (
-            Integration.objects.filter(
-                team__organization_id=organization.id, team_id__in=accessible_team_ids, kind="github"
-            )
-            .exclude(team_id=team_id)
-            .order_by("id")
+        org_github = IntegrationManager.github.oauth.list_across_teams(
+            CrossTeamFilter(team_ids=tuple(accessible_team_ids - {team_id}))
         )
         distinct_installation_ids = {
             str(config_installation_id)
-            for integration in defer_repository_cache_fields(org_github)
+            for integration in org_github
             if (config_installation_id := (integration.config or {}).get("installation_id"))
         }
         if not distinct_installation_ids:
@@ -561,7 +587,15 @@ def link_existing_team_github_integration(
             raise ValidationError(
                 "Your organization has multiple GitHub installations; specify which one to link via installation_id"
             )
-        source = org_github.for_github_installation_id(next(iter(distinct_installation_ids))).first()
+        only_installation_id = next(iter(distinct_installation_ids))
+        source = next(
+            (
+                integration
+                for integration in org_github
+                if str((integration.config or {}).get("installation_id")) == only_installation_id
+            ),
+            None,
+        )
         if source is None:
             raise ValidationError(
                 "No team in your organization has a GitHub installation to link",
@@ -599,7 +633,7 @@ class _InstallationAccount:
     type: str | None
 
 
-def _sibling_installation_account(integration: Integration) -> _InstallationAccount:
+def _sibling_installation_account(integration: IntegrationRecord) -> _InstallationAccount:
     """Account to show for an installation a project in the organization already has.
 
     The name must be the GitHub account the app is installed on, never the login of the person who
@@ -641,9 +675,8 @@ def list_org_github_installations(
     duplicated.
     """
     accessible_team_ids = _accessible_org_team_ids(user, organization)
-    org_github = defer_repository_cache_fields(
-        Integration.objects.filter(team__organization_id=organization.id, kind="github").select_related("team")
-    ).order_by("id")
+    team_names = dict(organization.teams.values_list("id", "name"))
+    org_github = IntegrationManager.github.oauth.list_across_teams(CrossTeamFilter(team_ids=tuple(team_names)))
 
     # One pass over the org's rows yields both the sibling entries and the org-wide linked set the
     # adoption merge below excludes against, instead of two near-identical queries.
@@ -677,7 +710,7 @@ def list_org_github_installations(
             "account_name": sibling_account.name,
             "account_type": sibling_account.type,
             "source_team_id": integration.team_id,
-            "source_team_name": integration.team.name,
+            "source_team_name": team_names[integration.team_id],
         }
 
     personal_installations = (
@@ -829,6 +862,11 @@ def finish_team_setup(http_request) -> FinishResult:
             team_id=team_id,
             error="insufficient_permissions",
         )
+
+    try:
+        enforce_ip_restrictions(http_request, user, organization_id=str(team.organization_id))
+    except DRFPermissionDenied as error:
+        raise PermissionDenied(str(error.detail)) from error
 
     code = http_request.GET.get("code") or None
     request = authenticated_drf_request(http_request)

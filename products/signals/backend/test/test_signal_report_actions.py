@@ -1,3 +1,5 @@
+from collections.abc import Callable
+
 from posthog.test.base import APIBaseTest, BaseTest
 from unittest.mock import MagicMock, patch
 
@@ -18,25 +20,60 @@ from products.signals.backend.models import (
     SignalScoutConfig,
     SignalScoutRun,
 )
-from products.signals.backend.report_actions import suppress_report_from_slack
+from products.signals.backend.report_actions import resolve_report_from_slack, suppress_report_from_slack
 
 
 class TestSignalReportSlackActions(BaseTest):
-    def test_slack_dismissal_records_its_verdict_once(self) -> None:
+    @parameterized.expand(
+        [
+            ("dismiss_by_member", suppress_report_from_slack, SignalReport.Status.SUPPRESSED, "slack_dismiss", True),
+            ("dismiss_unmapped", suppress_report_from_slack, SignalReport.Status.SUPPRESSED, "slack_dismiss", False),
+            ("resolve_by_member", resolve_report_from_slack, SignalReport.Status.RESOLVED, "slack_resolve", True),
+            ("resolve_unmapped", resolve_report_from_slack, SignalReport.Status.RESOLVED, "slack_resolve", False),
+        ]
+    )
+    def test_slack_action_records_its_verdict_once(
+        self, _name: str, apply_state: Callable[..., str], expected_status: str, expected_reason: str, mapped: bool
+    ) -> None:
         report = SignalReport.objects.create(team=self.team, status=SignalReport.Status.READY, title="A report")
+        user_id = self.user.id if mapped else None
 
-        for _ in range(2):
-            assert suppress_report_from_slack(
-                self.team.id, str(report.id), slack_user_id="slack-user-1", user_id=self.user.id
-            )
+        outcomes = [
+            apply_state(self.team.id, str(report.id), slack_user_id="slack-user-1", user_id=user_id) for _ in range(2)
+        ]
+
+        assert outcomes == ["changed", "unchanged"]
 
         report.refresh_from_db()
-        assert report.status == SignalReport.Status.SUPPRESSED
+        assert report.status == expected_status
         dismissal = SignalReportArtefact.objects.get(report=report, type=SignalReportArtefact.ArtefactType.DISMISSAL)
         feedback = Dismissal.model_validate_json(dismissal.content)
-        assert feedback.state == "suppressed"
-        assert feedback.reason == "slack_dismiss"
+        assert feedback.state == expected_status
+        assert feedback.reason == expected_reason
         assert feedback.slack_user_id == "slack-user-1"
+        assert feedback.user_id == user_id
+        assert feedback.user_uuid == (str(self.user.uuid) if mapped else None)
+
+    @parameterized.expand(
+        [
+            ("potential", SignalReport.Status.POTENTIAL, None),
+            # Monitoring has open checks that only the inbox resolve cancels.
+            ("monitoring", SignalReport.Status.MONITORING, None),
+            # A candidate archived and then resolved would skip research.
+            ("archived_candidate", SignalReport.Status.SUPPRESSED, SignalReport.Status.CANDIDATE),
+        ]
+    )
+    def test_slack_resolve_refuses_a_report_that_cannot_resolve_from_slack(
+        self, _name: str, status: str, status_before_suppression: str | None
+    ) -> None:
+        report = SignalReport.objects.create(
+            team=self.team, status=status, status_before_suppression=status_before_suppression, title="A report"
+        )
+
+        assert resolve_report_from_slack(self.team.id, str(report.id), user_id=self.user.id) == "refused"
+
+        report.refresh_from_db()
+        assert report.status == status
 
 
 class TestSignalReportViewedEndpoint(APIBaseTest):

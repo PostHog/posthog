@@ -16,6 +16,7 @@ import {
 } from './autoresearchPipelineLogic'
 import { AgentResearchTab } from './pipeline/AgentResearchTab'
 import { LifecycleStrip } from './pipeline/LifecycleStrip'
+import { NeedsAttentionBanner } from './pipeline/NeedsAttentionBanner'
 import { OnlinePerformanceTab } from './pipeline/OnlinePerformanceTab'
 import { PipelineActions } from './pipeline/PipelineActions'
 import { PipelineSummary } from './pipeline/PipelineSummary'
@@ -24,7 +25,8 @@ import { QuillPipelineActions } from './pipeline/QuillPipelineActions'
 import { QuillScoreNowButton } from './pipeline/QuillScoreNowButton'
 import { ScoreNowButton } from './pipeline/ScoreNowButton'
 import { SetupTab } from './pipeline/SetupTab'
-import { pipelineQuestion, pipelineSubtitle } from './pipelineQuestion'
+import { pipelineSubtitle, pipelineTitle } from './pipelineQuestion'
+import { notLiveExplanation } from './trainingScheduleLogic'
 
 export const scene: SceneExport = {
     component: AutoresearchPipelineScene,
@@ -45,7 +47,8 @@ export function AutoresearchPipelineScene(): JSX.Element {
         { key: 'setup', label: 'Setup', content: <SetupTab /> },
     ]
 
-    const heading = pipeline ? pipelineQuestion(pipeline) : pipelineLoading ? '' : 'Model'
+    const heading = pipeline ? pipelineTitle(pipeline) : pipelineLoading ? '' : 'Model'
+    const notLive = pipeline ? notLiveExplanation(pipeline) : null
 
     if (!isEnabled) {
         return <NotFound object="Autoresearch" caption="This feature is not enabled for your project." />
@@ -85,6 +88,15 @@ export function AutoresearchPipelineScene(): JSX.Element {
                 <>
                     <PipelineSummary />
                     {lifecycleSteps && <LifecycleStrip steps={lifecycleSteps} />}
+                    {pipeline && <NeedsAttentionBanner pipeline={pipeline} />}
+                    {notLive && (
+                        <LemonBanner type="warning">
+                            <div>{notLive}</div>
+                            <div className="text-xs font-mono mt-1 break-words">
+                                Reason: {pipeline?.not_promoted_reason}
+                            </div>
+                        </LemonBanner>
+                    )}
                     <LemonTabs
                         activeKey={activeTab}
                         onChange={(key) => setActiveTab(key as AutoresearchPipelineTab)}

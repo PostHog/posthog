@@ -2,6 +2,7 @@ import { elapsedSecondsFrom } from 'lib/utils/datetime'
 
 import { WizardRunApi, WizardRunStageEnumApi } from '../generated/api.schemas'
 import type { WizardRunTaskApi } from '../generated/api.schemas'
+import { wizardRunNothingToSetUp, wizardRunPendingAppSelection } from './wizardAppSelection'
 import { wizardRunErrorDetails } from './wizardRunErrorCatalog'
 
 export const MAX_RENDERED_WIZARD_DIFF_BYTES = 2 * 1024 * 1024
@@ -93,6 +94,7 @@ function progressStepForStage(stage: WizardRunStageEnumApi | null): WizardRunPro
         case WizardRunStageEnumApi.Provisioning:
             return WizardRunProgressStep.Starting
         case WizardRunStageEnumApi.PreparingWorkspace:
+        case WizardRunStageEnumApi.SelectingApp:
             return WizardRunProgressStep.PreparingWorkspace
         case WizardRunStageEnumApi.ExecutingWizard:
             return WizardRunProgressStep.ExecutingWizard
@@ -138,6 +140,40 @@ export function wizardRunProgressStates(run: WizardRunApi): Record<WizardRunProg
     ) as Record<WizardRunProgressStep, WizardRunProgressState>
 }
 
+// The share of a run each step covers. The agent's own work takes most of a run.
+const PROGRESS_STEP_WEIGHTS: Record<WizardRunProgressStep, number> = {
+    [WizardRunProgressStep.Starting]: 0.05,
+    [WizardRunProgressStep.PreparingWorkspace]: 0.1,
+    [WizardRunProgressStep.ExecutingWizard]: 0.75,
+    [WizardRunProgressStep.CreatingArtifacts]: 0.1,
+}
+
+export function wizardRunTaskCounts(tasks: readonly WizardRunTaskApi[]): { completed: number; total: number } {
+    return { completed: tasks.filter((task) => task.status === 'completed').length, total: tasks.length }
+}
+
+export function wizardRunProgressFraction(run: WizardRunApi, tasks: readonly WizardRunTaskApi[]): number {
+    if (run.status === 'completed') {
+        return 1
+    }
+    const currentStep = wizardRunProgressStep(run)
+    if (currentStep === null) {
+        return 0
+    }
+    let fraction = 0
+    for (const step of WIZARD_RUN_PROGRESS_STEPS) {
+        if (step === currentStep) {
+            break
+        }
+        fraction += PROGRESS_STEP_WEIGHTS[step]
+    }
+    const { completed, total } = wizardRunTaskCounts(tasks)
+    if (currentStep === WizardRunProgressStep.ExecutingWizard && total > 0) {
+        fraction += (PROGRESS_STEP_WEIGHTS[currentStep] * completed) / total
+    }
+    return fraction
+}
+
 export function wizardGithubRepositoryUrl(repository: string): string {
     return `https://github.com/${repository}`
 }
@@ -154,7 +190,10 @@ export function formatArtifactSize(sizeBytes: number): string {
 
 export function wizardRunCurrentState(run: WizardRunApi): string {
     if (run.status === 'completed') {
-        return 'Completed successfully'
+        return wizardRunNothingToSetUp(run) ? 'Nothing to set up' : 'Completed successfully'
+    }
+    if (wizardRunPendingAppSelection(run)) {
+        return 'Waiting for an app to be chosen'
     }
     if (run.status === 'failed') {
         return wizardRunErrorDetails(run.error_code, run.error_message).title
@@ -203,6 +242,9 @@ export function selectWizardInstallRun(
 }
 
 export function wizardRunActivityLabel(run: WizardRunApi, tasks: readonly WizardRunTaskApi[]): string {
+    if (wizardRunPendingAppSelection(run)) {
+        return wizardRunCurrentState(run)
+    }
     if (run.status === 'running' && wizardRunProgressStep(run) === WizardRunProgressStep.ExecutingWizard) {
         return tasks.find((task) => task.status === 'running')?.name ?? wizardRunCurrentState(run)
     }

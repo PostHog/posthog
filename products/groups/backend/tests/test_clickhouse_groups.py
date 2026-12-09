@@ -1,6 +1,7 @@
 import json
 import base64
 import contextlib
+from datetime import timedelta
 from typing import Any, cast
 from uuid import UUID, uuid4
 
@@ -18,19 +19,24 @@ from unittest.mock import patch
 
 from django.core.cache import cache
 from django.db import IntegrityError
+from django.test import SimpleTestCase
 from django.utils.timezone import now
 
 import orjson
 from parameterized import parameterized
 from rest_framework import status
+from rest_framework.exceptions import NotFound
+from rest_framework.request import Request
+from rest_framework.test import APIRequestFactory
 
 from posthog.hogql import ast
+from posthog.hogql.context import HogQLContext
 from posthog.hogql.parser import parse_select
+from posthog.hogql.printer import prepare_and_print_ast
 from posthog.hogql.query import execute_hogql_query
 
-from posthog.constants import AvailableFeature, GroupTypeIndex
-from posthog.helpers.dashboard_templates import create_group_type_mapping_detail_dashboard
-from posthog.models import PropertyDefinition
+from posthog.constants import GROUP_TYPES_LIMIT, AvailableFeature, GroupTypeIndex
+from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.group.group import Group
 from posthog.models.group.util import ListGroupsResult, create_group, list_groups, raw_create_group_ch
 from posthog.models.group_type_mapping import (
@@ -40,17 +46,33 @@ from posthog.models.group_type_mapping import (
     get_group_types_for_project,
     update_group_type_mapping_fields,
 )
+from posthog.models.oauth import OAuthAccessToken, OAuthApplication
 from posthog.models.organization import Organization, OrganizationMembership
+from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.sharing_configuration import SharingConfiguration
 from posthog.models.team.team import Team
 from posthog.personhog_client.fake_client import fake_personhog_client
 from posthog.test.persons import create_group_type_mapping, create_person
 from posthog.test.test_utils import create_group_type_mapping_without_created_at
 
+from products.access_control.backend.facade import api as access_control_api
+from products.access_control.backend.facade.contracts import PropertyAccessLevel
 from products.access_control.backend.models.access_control import AccessControl
-from products.groups.backend.presentation.views import _decode_groups_cursor, _encode_groups_cursor
+from products.access_control.backend.models.property_access_control import PropertyAccessControl
+from products.dashboards.backend.facade.testing import dashboard_ids
+from products.event_definitions.backend.facade.enums import PropertyDefinitionType, PropertyType
+from products.event_definitions.backend.facade.testing import create_property_definition, find_property_definitions
+from products.event_definitions.backend.models import PropertyDefinition
+from products.groups.backend.facade.api import create_group_type_detail_dashboard
+from products.groups.backend.presentation.views import (
+    GroupsTypesViewSet,
+    GroupTypeMetadataUpdateRequestSerializer,
+    _decode_groups_cursor,
+    _encode_groups_cursor,
+)
 from products.notebooks.backend.facade.content import convert_notebook_content_to_markdown, is_markdown_notebook_content
 from products.notebooks.backend.models import Notebook, ResourceNotebook
+from products.product_analytics.backend.facade.models import Insight
 
 PATH = "products.groups.backend.presentation.views"
 
@@ -60,6 +82,13 @@ def typed_group_type_index(value: int) -> GroupTypeIndex:
 
 
 class GroupsViewSetTestCase(ClickhouseTestMixin, APIBaseTest):
+    def _assert_group_activity_records_group_type(self, group_type_index: int) -> None:
+        entries = ActivityLog.objects.filter(team_id=self.team.id, scope="Group")
+        self.assertTrue(entries.exists())
+        for entry in entries:
+            assert isinstance(entry.detail, dict)
+            self.assertEqual(entry.detail["context"], {"group_type_index": group_type_index})
+
     maxDiff = None
 
     @time_machine.travel("2021-05-02", tick=False)
@@ -261,6 +290,49 @@ class GroupsViewSetTestCase(ClickhouseTestMixin, APIBaseTest):
         self.assertTrue(markdown.startswith("# Mr. Krabs Notes"), markdown)
         self.assertIn("## Quick context", markdown)
         self.assertIn("- Industry:", markdown)
+
+    @parameterized.expand(
+        [
+            ("rule_on_name", "name", 0, "# Notes"),
+            ("rule_on_other_property", "industry", 0, "# Mr. Krabs Notes"),
+            ("rule_on_name_of_other_group_type", "name", 1, "# Mr. Krabs Notes"),
+        ]
+    )
+    @time_machine.travel("2021-05-02", tick=False)
+    @patch(f"{PATH}.feature_enabled_or_false", return_value=True)
+    def test_crm_notebook_leaves_out_properties_with_access_rules(
+        self, _name, rule_property, rule_group_type_index, expected_heading, _
+    ):
+        key = "key"
+        group = create_group(
+            team_id=self.team.pk,
+            group_type_index=0,
+            group_key=key,
+            properties={"industry": "finance", "name": "Mr. Krabs"},
+        )
+        property_definition = PropertyDefinition.objects.create(
+            team=self.team,
+            project=self.team.project,
+            name=rule_property,
+            type=PropertyDefinition.Type.GROUP,
+            group_type_index=rule_group_type_index,
+        )
+        # A rule for one member still matters: the notebook is shared with the whole project.
+        PropertyAccessControl.objects.create(
+            team=self.team,
+            property_definition=property_definition,
+            organization_member=self.organization_membership,
+            access_level=PropertyAccessLevel.NONE.value,
+        )
+
+        response = self.client.get(f"/api/projects/{self.team.id}/groups/find?group_type_index=0&group_key={key}")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        relationship = ResourceNotebook.objects.filter(group=group.id).first()
+        assert relationship is not None
+        markdown = convert_notebook_content_to_markdown(relationship.notebook.content)
+        self.assertEqual(markdown.splitlines()[0], expected_heading)
+        self.assertEqual(relationship.notebook.title, expected_heading.removeprefix("# "))
 
     @time_machine.travel("2021-05-02", tick=False)
     @patch(f"{PATH}.feature_enabled_or_false", return_value=True)
@@ -472,15 +544,18 @@ class GroupsViewSetTestCase(ClickhouseTestMixin, APIBaseTest):
         )
 
         self.assertEqual(response.status_code, 200)
-        property_definitions = PropertyDefinition.objects.filter(
-            team=self.team, type=PropertyDefinition.Type.GROUP, group_type_index=0
-        )
+        property_definitions = {
+            definition.name: definition
+            for definition in find_property_definitions(
+                team_id=self.team.id, type=PropertyDefinitionType.GROUP, group_type_index=0
+            )
+        }
         self.assertEqual(len(property_definitions), 2)
-        name_prop = property_definitions.get(name="name")
+        name_prop = property_definitions["name"]
         self.assertEqual(name_prop.property_type, "String")
         self.assertFalse(name_prop.is_numerical)
 
-        industry_prop = property_definitions.get(name="industry")
+        industry_prop = property_definitions["industry"]
         self.assertEqual(industry_prop.property_type, "String")
         self.assertFalse(industry_prop.is_numerical)
 
@@ -493,6 +568,7 @@ class GroupsViewSetTestCase(ClickhouseTestMixin, APIBaseTest):
             self.assertIsNone(result["detail"]["changes"][0]["before"])
             prop_name = result["detail"]["name"]
             self.assertEqual(result["detail"]["changes"][0]["after"], group_properties[prop_name])
+        self._assert_group_activity_records_group_type(0)
 
     @mock.patch("products.groups.backend.presentation.views.capture_internal")
     def test_create_group_duplicated_group_key(self, mock_capture):
@@ -704,6 +780,7 @@ class GroupsViewSetTestCase(ClickhouseTestMixin, APIBaseTest):
         self.assertEqual(response.json()["results"][0]["detail"]["changes"][0]["action"], "created")
         self.assertEqual(response.json()["results"][0]["detail"]["changes"][0]["before"], None)
         self.assertEqual(response.json()["results"][0]["detail"]["changes"][0]["after"], "technology")
+        self._assert_group_activity_records_group_type(0)
 
     @time_machine.travel("2021-05-02", tick=False)
     @mock.patch("products.groups.backend.presentation.views.capture_internal")
@@ -786,6 +863,7 @@ class GroupsViewSetTestCase(ClickhouseTestMixin, APIBaseTest):
         self.assertEqual(response.json()["results"][0]["detail"]["changes"][0]["action"], "changed")
         self.assertEqual(response.json()["results"][0]["detail"]["changes"][0]["before"], "finance")
         self.assertEqual(response.json()["results"][0]["detail"]["changes"][0]["after"], "technology")
+        self._assert_group_activity_records_group_type(0)
 
     @mock.patch("products.groups.backend.presentation.views.capture_internal")
     def test_group_property_update_reuses_definition_from_another_environment(self, mock_capture):
@@ -802,13 +880,13 @@ class GroupsViewSetTestCase(ClickhouseTestMixin, APIBaseTest):
             properties={"industry": "finance"},
         )
         sibling_team = Team.objects.create(organization=self.organization, project=self.team.project)
-        existing = PropertyDefinition.objects.create(
-            team=sibling_team,
-            project=self.team.project,
+        existing = create_property_definition(
+            team_id=sibling_team.id,
+            project_id=self.team.project_id,
             name="industry",
-            type=PropertyDefinition.Type.GROUP,
+            type=PropertyDefinitionType.GROUP,
             group_type_index=0,
-            property_type="Numeric",
+            property_type=PropertyType.Numeric,
             is_numerical=True,
         )
 
@@ -818,12 +896,12 @@ class GroupsViewSetTestCase(ClickhouseTestMixin, APIBaseTest):
         )
 
         self.assertEqual(response.status_code, 200)
-        definitions = PropertyDefinition.objects.filter(
-            project=self.team.project, name="industry", type=PropertyDefinition.Type.GROUP
+        definitions = find_property_definitions(
+            project_id=self.team.project_id, name="industry", type=PropertyDefinitionType.GROUP
         )
         self.assertEqual(
-            [(d.pk, d.team_id, d.group_type_index, d.property_type, d.is_numerical) for d in definitions],
-            [(existing.pk, sibling_team.pk, 0, "String", False)],
+            [(d.id, d.team_id, d.group_type_index, d.property_type, d.is_numerical) for d in definitions],
+            [(existing.id, sibling_team.pk, 0, "String", False)],
         )
 
     @time_machine.travel("2021-05-02", tick=False)
@@ -946,6 +1024,7 @@ class GroupsViewSetTestCase(ClickhouseTestMixin, APIBaseTest):
         self.assertEqual(response.json()["results"][0]["detail"]["changes"][0]["action"], "deleted")
         self.assertEqual(response.json()["results"][0]["detail"]["changes"][0]["before"], "finance")
         self.assertEqual(response.json()["results"][0]["detail"]["changes"][0]["after"], None)
+        self._assert_group_activity_records_group_type(0)
 
     @time_machine.travel("2021-05-02", tick=False)
     def test_group_property_crud_delete_missing_key(self):
@@ -1595,8 +1674,10 @@ class GroupsViewSetTestCase(ClickhouseTestMixin, APIBaseTest):
             team=self.team, project_id=self.team.project_id, group_type="organization", group_type_index=0
         )
 
-        dashboard = create_group_type_mapping_detail_dashboard(group_type, self.user)
-        update_group_type_mapping_fields(group_type, fields={"detail_dashboard_id": dashboard.id}, caller_tag="test")
+        dashboard_id = create_group_type_detail_dashboard(
+            self.team, self.user, group_type="organization", name_singular=None, name_plural=None
+        )
+        update_group_type_mapping_fields(group_type, fields={"detail_dashboard_id": dashboard_id}, caller_tag="test")
 
         response = self.client.put(
             f"/api/projects/{self.team.id}/groups_types/create_detail_dashboard",
@@ -1705,6 +1786,30 @@ class GroupsTypesViewSetTestCase(APIBaseTest):
         super().setUp()
         self.url = f"/api/projects/{self.team.id}/groups_types"
 
+    def _set_member_project_access(self) -> None:
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+        ]
+        self.organization.save()
+        AccessControl.objects.create(
+            team=self.team,
+            resource="project",
+            resource_id=str(self.team.id),
+            access_level="member",
+        )
+
+    def test_write_requires_owning_team(self) -> None:
+        view = GroupsTypesViewSet()
+        view.request = Request(APIRequestFactory().delete("/"))
+        environment = Team(id=self.team.id, project_id=0, organization=self.organization)
+
+        with patch.object(view, "_get_team_from_request", return_value=environment):
+            for _ in range(2):
+                with self.assertRaises(NotFound):
+                    _ = view.team
+
     def test_delete(self):
         group_type_data = {
             "team": self.team,
@@ -1731,16 +1836,133 @@ class GroupsTypesViewSetTestCase(APIBaseTest):
 
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
 
-    def test_create_detail_dashboard(self):
+    @parameterized.expand([("project", False), ("child_environment", True)])
+    def test_member_cannot_delete_group_type(self, _name: str, child_environment: bool) -> None:
+        group_type = create_group_type_mapping(
+            team=self.team, project=self.project, group_type="organization", group_type_index=0
+        )
+        self._set_member_project_access()
+        data = {}
+        if child_environment:
+            child_team = Team.objects.create(
+                organization=self.organization, project=self.project, parent_team=self.team
+            )
+            AccessControl.objects.create(
+                team=child_team, resource="project", resource_id=str(child_team.id), access_level="admin"
+            )
+            data["token"] = child_team.api_token
+
+        response = self.client.delete(self.url + f"/{group_type.group_type_index}", data=data, format="multipart")
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        remaining_indices = [
+            mapping["group_type_index"] for mapping in get_group_types_for_project(self.team.project_id)
+        ]
+        self.assertIn(group_type.group_type_index, remaining_indices)
+
+    @parameterized.expand(
+        [
+            ("personal_api_key", False, status.HTTP_403_FORBIDDEN),
+            ("personal_api_key", True, status.HTTP_204_NO_CONTENT),
+            ("oauth", False, status.HTTP_403_FORBIDDEN),
+            ("oauth", True, status.HTTP_204_NO_CONTENT),
+        ]
+    )
+    def test_group_type_write_credential_scope(
+        self, credential_type: str, includes_project: bool, expected_status: int
+    ) -> None:
         create_group_type_mapping(team=self.team, project=self.project, group_type="organization", group_type_index=0)
+        self._set_member_project_access()
+        AccessControl.objects.filter(team=self.team, resource="project").update(access_level="admin")
+        child_team = Team.objects.create(organization=self.organization, project=self.project, parent_team=self.team)
+        scoped_teams = [child_team.id, self.team.id] if includes_project else [child_team.id]
+        if credential_type == "personal_api_key":
+            token = self.create_personal_api_key_with_scopes(["group:write"])
+            PersonalAPIKey.objects.filter(user=self.user).update(scoped_teams=scoped_teams)
+        else:
+            application = OAuthApplication.objects.create(
+                name="Test App",
+                client_type=OAuthApplication.CLIENT_CONFIDENTIAL,
+                authorization_grant_type=OAuthApplication.GRANT_AUTHORIZATION_CODE,
+                redirect_uris="https://example.com/callback",
+                algorithm="RS256",
+                organization=self.organization,
+                user=self.user,
+            )
+            access_token = OAuthAccessToken.objects.create(
+                user=self.user,
+                application=application,
+                token=f"pha_group_type_scope_{uuid4().hex}",
+                expires=now() + timedelta(hours=1),
+                scope="group:write",
+                scoped_teams=scoped_teams,
+            )
+            token = access_token.token
+        self.client.logout()
+
+        response = self.client.delete(
+            self.url + "/0",
+            data={"token": child_team.api_token},
+            format="multipart",
+            HTTP_AUTHORIZATION=f"Bearer {token}",
+        )
+
+        self.assertEqual(response.status_code, expected_status, response.json() if response.content else None)
+        remaining_indices = [mapping["group_type_index"] for mapping in get_group_types_for_project(self.project.id)]
+        self.assertEqual(0 in remaining_indices, expected_status == status.HTTP_403_FORBIDDEN)
+
+    @parameterized.expand(
+        [
+            ("editor", "editor", status.HTTP_200_OK),
+            ("viewer", "editor", status.HTTP_403_FORBIDDEN),
+            ("editor", "viewer", status.HTTP_403_FORBIDDEN),
+        ]
+    )
+    def test_create_detail_dashboard(self, dashboard_access: str, insight_access: str, expected_status: int) -> None:
+        self._set_member_project_access()
+        AccessControl.objects.filter(team=self.team, resource="project").update(access_level="admin")
+        for resource, access_level in [("dashboard", dashboard_access), ("insight", insight_access)]:
+            AccessControl.objects.create(team=self.team, resource=resource, access_level=access_level)
+        create_group_type_mapping(team=self.team, project=self.project, group_type="organization", group_type_index=0)
+        existing_dashboard_ids = set(dashboard_ids(team_id=self.team.id))
+        insight_count = Insight.objects.filter(team=self.team).count()
 
         response = self.client.put(self.url + "/create_detail_dashboard", {"group_type_index": 0})
 
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.status_code, expected_status)
+        if expected_status == status.HTTP_403_FORBIDDEN:
+            self.assertEqual(set(dashboard_ids(team_id=self.team.id)), existing_dashboard_ids)
+            self.assertEqual(Insight.objects.filter(team=self.team).count(), insight_count)
+            group_type = get_group_type_mapping_instance(project_id=self.project.id, group_type_index=0)
+            self.assertIsNone(group_type.detail_dashboard_id)
+            return
         data = response.json()
         self.assertEqual(data["group_type"], "organization")
         self.assertEqual(data["group_type_index"], 0)
         self.assertIsNotNone(data["detail_dashboard"])
+
+    def test_member_cannot_create_detail_dashboard(self):
+        self._set_member_project_access()
+        create_group_type_mapping(team=self.team, project=self.project, group_type="organization", group_type_index=0)
+
+        response = self.client.put(self.url + "/create_detail_dashboard", {"group_type_index": 0})
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        group_type = get_group_type_mapping_instance(project_id=self.team.project_id, group_type_index=0)
+        self.assertIsNone(group_type.detail_dashboard_id)
+
+    def test_member_cannot_set_default_columns(self):
+        self._set_member_project_access()
+        create_group_type_mapping(team=self.team, project=self.project, group_type="organization", group_type_index=0)
+
+        response = self.client.put(
+            self.url + "/set_default_columns",
+            {"group_type_index": 0, "default_columns": ["name"]},
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        group_type = get_group_type_mapping_instance(project_id=self.team.project_id, group_type_index=0)
+        self.assertIsNone(group_type.default_columns)
 
     def _seed_cache(self):
         """Populate both cache keys with well-formed but stale data so we can verify invalidation."""
@@ -1837,6 +2059,29 @@ class GroupsTypesViewSetTestCase(APIBaseTest):
         self.assertEqual(cache.get(cache_key)[0]["name_singular"], "org")
         self.assertEqual(cache.get(stale_cache_key)[0]["name_singular"], "org")
 
+    @parameterized.expand(["update_metadata", "update_metadata_for_agents"])
+    def test_update_metadata_rejects_more_rows_than_group_types(self, action: str) -> None:
+        create_group_type_mapping(team=self.team, project=self.project, group_type="organization", group_type_index=0)
+        rows = [{"group_type_index": 0, "name_singular": "org"}] * (GROUP_TYPES_LIMIT + 1)
+        body = rows if action == "update_metadata" else {"updates": rows}
+
+        response = self.client.patch(f"{self.url}/{action}", body, content_type="application/json")
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_update_metadata_for_agents_accepts_object_body(self):
+        create_group_type_mapping(team=self.team, project=self.project, group_type="organization", group_type_index=0)
+
+        response = self.client.patch(
+            self.url + "/update_metadata_for_agents",
+            {"updates": [{"group_type_index": 0, "name_singular": "workspace", "name_plural": "workspaces"}]},
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.json()[0]["name_singular"], "workspace")
+        self.assertEqual(response.json()[0]["name_plural"], "workspaces")
+
     def test_destroy_invalidates_cache(self):
         create_group_type_mapping(team=self.team, project=self.project, group_type="organization", group_type_index=0)
         cache_key, stale_cache_key = self._seed_cache()
@@ -1874,19 +2119,7 @@ class GroupsTypesViewSetTestCase(APIBaseTest):
         group_type = create_group_type_mapping(
             team=self.team, project=self.project, group_type="organization", group_type_index=0
         )
-        self.organization_membership.level = OrganizationMembership.Level.MEMBER
-        self.organization_membership.save()
-        self.organization.available_product_features = [
-            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
-        ]
-        self.organization.save()
-        # Grant member-level (not admin) project access so the request reaches the serializer
-        AccessControl.objects.create(
-            team=self.team,
-            resource="project",
-            resource_id=str(self.team.id),
-            access_level="member",
-        )
+        self._set_member_project_access()
 
         response = self.client.patch(
             self.url + "/update_metadata",
@@ -1947,25 +2180,28 @@ class GroupPropertyDefinitionsTestCase(ClickhouseTestMixin, APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         mock_capture.assert_called_once()
 
-        property_definitions = PropertyDefinition.objects.filter(
-            team=self.team, type=PropertyDefinition.Type.GROUP, group_type_index=self.group_type_index
-        )
+        property_definitions = {
+            definition.name: definition
+            for definition in find_property_definitions(
+                team_id=self.team.id, type=PropertyDefinitionType.GROUP, group_type_index=self.group_type_index
+            )
+        }
 
-        self.assertEqual(property_definitions.count(), 4)
+        self.assertEqual(len(property_definitions), 4)
 
-        name_prop = property_definitions.get(name="name")
+        name_prop = property_definitions["name"]
         self.assertEqual(name_prop.property_type, "String")
         self.assertFalse(name_prop.is_numerical)
 
-        employees_prop = property_definitions.get(name="employees")
+        employees_prop = property_definitions["employees"]
         self.assertEqual(employees_prop.property_type, "Numeric")
         self.assertTrue(employees_prop.is_numerical)
 
-        is_active_prop = property_definitions.get(name="is_active")
+        is_active_prop = property_definitions["is_active"]
         self.assertEqual(is_active_prop.property_type, "Boolean")
         self.assertFalse(is_active_prop.is_numerical)
 
-        revenue_prop = property_definitions.get(name="revenue")
+        revenue_prop = property_definitions["revenue"]
         self.assertEqual(revenue_prop.property_type, "Numeric")
         self.assertTrue(revenue_prop.is_numerical)
 
@@ -1988,14 +2224,12 @@ class GroupPropertyDefinitionsTestCase(ClickhouseTestMixin, APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         mock_capture.assert_called_once()
 
-        prop_def = PropertyDefinition.objects.filter(
-            team=self.team,
+        [prop_def] = find_property_definitions(
+            team_id=self.team.id,
             name="new_property",
-            type=PropertyDefinition.Type.GROUP,
+            type=PropertyDefinitionType.GROUP,
             group_type_index=self.group_type_index,
-        ).first()
-
-        assert prop_def is not None
+        )
         self.assertEqual(prop_def.property_type, "String")
         self.assertFalse(prop_def.is_numerical)
 
@@ -2026,10 +2260,10 @@ class GroupPropertyDefinitionsTestCase(ClickhouseTestMixin, APIBaseTest):
                 self.assertEqual(response.status_code, status.HTTP_200_OK)
                 mock_capture.assert_called_once()
 
-                prop_def = PropertyDefinition.objects.get(
-                    team=self.team,
+                [prop_def] = find_property_definitions(
+                    team_id=self.team.id,
                     name=prop_name,
-                    type=PropertyDefinition.Type.GROUP,
+                    type=PropertyDefinitionType.GROUP,
                     group_type_index=self.group_type_index,
                 )
 
@@ -2056,11 +2290,12 @@ class GroupPropertyDefinitionsTestCase(ClickhouseTestMixin, APIBaseTest):
             format="json",
         )
 
-        prop_def = PropertyDefinition.objects.filter(
-            team=self.team, name="test_prop", type=PropertyDefinition.Type.GROUP, group_type_index=self.group_type_index
-        ).first()
-
-        assert prop_def is not None
+        [prop_def] = find_property_definitions(
+            team_id=self.team.id,
+            name="test_prop",
+            type=PropertyDefinitionType.GROUP,
+            group_type_index=self.group_type_index,
+        )
         self.assertEqual(prop_def.property_type, "Numeric")
         self.assertTrue(prop_def.is_numerical)
 
@@ -2106,8 +2341,8 @@ class GroupPropertyDefinitionsTestCase(ClickhouseTestMixin, APIBaseTest):
 
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         mock_capture.assert_called_once()
-        prop_def = PropertyDefinition.objects.get(
-            team=self.team, name="test_prop", type=PropertyDefinition.Type.GROUP, group_type_index=1
+        [prop_def] = find_property_definitions(
+            team_id=self.team.id, name="test_prop", type=PropertyDefinitionType.GROUP, group_type_index=1
         )
         self.assertEqual(prop_def.group_type_index, 1)
 
@@ -2503,3 +2738,368 @@ class TestGroupsListAPIContract(ClickhouseTestMixin, APIBaseTest):
         assert "cursor=" in response_data["next"]
         assert "group_type_index=0" in response_data["next"]
         assert len(response_data["results"]) == 100
+
+
+class TestGroupsRestrictedProperties(ClickhouseTestMixin, APIBaseTest):
+    def setUp(self) -> None:
+        super().setUp()
+        self.organization.available_product_features = [
+            {"name": AvailableFeature.PROPERTY_ACCESS_CONTROL, "key": AvailableFeature.PROPERTY_ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        self.restricted_def = PropertyDefinition.objects.create(
+            team=self.team,
+            name="arr",
+            property_type="Numeric",
+            type=PropertyDefinition.Type.GROUP,
+            group_type_index=0,
+        )
+        PropertyAccessControl.objects.create(
+            team=self.team,
+            property_definition=self.restricted_def,
+            access_level=PropertyAccessLevel.NONE.value,
+        )
+        create_group(
+            team_id=self.team.pk,
+            group_type_index=0,
+            group_key="org:1",
+            properties={"name": "Acme", "arr": 1000},
+        )
+        create_group(
+            team_id=self.team.pk,
+            group_type_index=1,
+            group_key="company:1",
+            properties={"name": "Other", "arr": 5},
+        )
+
+    def _list_properties(self, group_type_index: int) -> dict[str, Any]:
+        response = self.client.get(f"/api/projects/{self.team.id}/groups?group_type_index={group_type_index}")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        results = response.json()["results"]
+        self.assertEqual(len(results), 1)
+        return results[0]["group_properties"]
+
+    def _find_properties(self, group_type_index: int, group_key: str) -> dict[str, Any]:
+        response = self.client.get(
+            f"/api/projects/{self.team.id}/groups/find?group_type_index={group_type_index}"
+            f"&group_key={group_key}&skip_create_notebook=true"
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        return response.json()["group_properties"]
+
+    def test_list_hides_restricted_group_property(self) -> None:
+        self.assertEqual(self._list_properties(0), {"name": "Acme"})
+
+    def test_find_hides_restricted_group_property(self) -> None:
+        self.assertEqual(self._find_properties(0, "org:1"), {"name": "Acme"})
+
+    def test_restriction_is_scoped_to_its_group_type(self) -> None:
+        self.assertEqual(self._list_properties(1), {"name": "Other", "arr": 5})
+        self.assertEqual(self._find_properties(1, "company:1"), {"name": "Other", "arr": 5})
+
+    def test_allowed_user_still_sees_restricted_group_property(self) -> None:
+        PropertyAccessControl.objects.create(
+            team=self.team,
+            property_definition=self.restricted_def,
+            access_level=PropertyAccessLevel.READ.value,
+            organization_member=self.organization_membership,
+        )
+        self.assertEqual(self._list_properties(0), {"name": "Acme", "arr": 1000})
+        self.assertEqual(self._find_properties(0, "org:1"), {"name": "Acme", "arr": 1000})
+
+    def test_properties_visible_without_property_access_control_feature(self) -> None:
+        self.organization.available_product_features = []
+        self.organization.save()
+        self.assertEqual(self._list_properties(0), {"name": "Acme", "arr": 1000})
+        self.assertEqual(self._find_properties(0, "org:1"), {"name": "Acme", "arr": 1000})
+
+    def _grant_member_access(self, access_level: PropertyAccessLevel) -> None:
+        PropertyAccessControl.objects.create(
+            team=self.team,
+            property_definition=self.restricted_def,
+            access_level=access_level.value,
+            organization_member=self.organization_membership,
+        )
+
+    @parameterized.expand([("restricted", None, 0), ("allowed", PropertyAccessLevel.READ, 1)])
+    def test_property_values_respects_restrictions(
+        self, _name: str, member_level: PropertyAccessLevel | None, expected_count: int
+    ) -> None:
+        if member_level is not None:
+            self._grant_member_access(member_level)
+        response = self.client.get(f"/api/projects/{self.team.id}/groups/property_values/?key=arr&group_type_index=0")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.json()["results"]), expected_count)
+
+    @parameterized.expand(
+        [
+            (f"{operation}_{level_name}", operation, member_level, expected_status)
+            for operation, allowed_status in [
+                ("update_property", status.HTTP_200_OK),
+                ("delete_property", status.HTTP_200_OK),
+                ("create", status.HTTP_201_CREATED),
+            ]
+            for level_name, member_level, expected_status in [
+                ("default_none", None, status.HTTP_400_BAD_REQUEST),
+                ("read", PropertyAccessLevel.READ, status.HTTP_400_BAD_REQUEST),
+                ("read_write", PropertyAccessLevel.READ_WRITE, allowed_status),
+            ]
+        ]
+    )
+    @mock.patch("products.groups.backend.presentation.views.capture_internal")
+    def test_writes_require_write_access(
+        self,
+        _name: str,
+        operation: str,
+        member_level: PropertyAccessLevel | None,
+        expected_status: int,
+        _mock_capture: mock.MagicMock,
+    ) -> None:
+        create_group_type_mapping_without_created_at(
+            team=self.team, project_id=self.team.project_id, group_type_index=0, group_type="organization"
+        )
+        if member_level is not None:
+            self._grant_member_access(member_level)
+
+        base_url = f"/api/projects/{self.team.id}/groups"
+        if operation == "update_property":
+            response = self.client.post(
+                f"{base_url}/update_property?group_key=org:1&group_type_index=0", {"key": "arr", "value": 2000}
+            )
+        elif operation == "delete_property":
+            response = self.client.post(
+                f"{base_url}/delete_property?group_key=org:1&group_type_index=0", {"$unset": "arr"}
+            )
+        else:
+            response = self.client.post(
+                base_url,
+                {"group_key": "org:2", "group_type_index": 0, "group_properties": {"arr": 1}},
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, expected_status, response.json())
+        if expected_status == status.HTTP_400_BAD_REQUEST:
+            self.assertEqual(
+                response.json()["detail"], "You do not have write access to the following properties: arr."
+            )
+
+    @parameterized.expand(
+        [
+            ("restricted_value", None, "1000", 0),
+            ("unrestricted_value", None, "Acme", 1),
+            ("allowed_user", PropertyAccessLevel.READ, "1000", 1),
+        ]
+    )
+    def test_list_search_ignores_restricted_properties(
+        self, _name: str, member_level: PropertyAccessLevel | None, search: str, expected_count: int
+    ) -> None:
+        if member_level is not None:
+            self._grant_member_access(member_level)
+        response = self.client.get(f"/api/projects/{self.team.id}/groups?group_type_index=0&search={search}")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.json()["results"]), expected_count)
+
+    def _restrict_nested_customer_tax_id(self) -> PropertyDefinition:
+        nested_def = PropertyDefinition.objects.create(
+            team=self.team,
+            name="customer.tax_id",
+            property_type="String",
+            type=PropertyDefinition.Type.GROUP,
+            group_type_index=0,
+        )
+        PropertyAccessControl.objects.create(
+            team=self.team, property_definition=nested_def, access_level=PropertyAccessLevel.NONE.value
+        )
+        create_group(
+            team_id=self.team.pk,
+            group_type_index=0,
+            group_key="org:2",
+            properties={"name": "Initech", "customer": {"tier": "gold", "tax_id": "example-tax-id"}},
+        )
+        return nested_def
+
+    @parameterized.expand(
+        [
+            ("sibling_of_restricted_path", None, "gold", ["org:2"]),
+            ("parent_of_restricted_path", None, "customer", ["org:2"]),
+            ("restricted_nested_value", None, "example-tax-id", []),
+            ("restricted_nested_key", None, "tax_id", []),
+            ("allowed_user_nested_value", PropertyAccessLevel.READ, "example-tax-id", ["org:2"]),
+        ]
+    )
+    def test_list_search_skips_only_restricted_nested_values(
+        self, _name: str, member_level: PropertyAccessLevel | None, search: str, expected_keys: list[str]
+    ) -> None:
+        nested_def = self._restrict_nested_customer_tax_id()
+        if member_level is not None:
+            PropertyAccessControl.objects.create(
+                team=self.team,
+                property_definition=nested_def,
+                access_level=member_level.value,
+                organization_member=self.organization_membership,
+            )
+
+        response = self.client.get(f"/api/projects/{self.team.id}/groups?group_type_index=0&search={search}")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual([group["group_key"] for group in response.json()["results"]], expected_keys)
+
+    def test_list_search_reads_masked_properties(self) -> None:
+        self._restrict_nested_customer_tax_id()
+        restricted_properties = access_control_api.get_restricted_properties_for_group_type(
+            user=self.user, team_id=self.team.pk, group_type_index=0
+        )
+
+        printed: dict[str, Any] = {}
+
+        def print_query(query: ast.SelectQuery, *, context: HogQLContext, **_kwargs: Any) -> mock.MagicMock:
+            print_context = HogQLContext(
+                team_id=self.team.pk,
+                team=self.team,
+                enable_select_queries=True,
+                restricted_properties=context.restricted_properties,
+            )
+            printed["sql"], _ = prepare_and_print_ast(query, context=print_context, dialect="clickhouse")
+            printed["values"] = print_context.values
+            return mock.MagicMock(results=[])
+
+        with patch("posthog.hogql.query.execute_hogql_query", side_effect=print_query):
+            list_groups(
+                team_id=self.team.pk, group_type_index=0, search="gold", restricted_properties=restricted_properties
+            )
+
+        # The search reads the properties blob through the mask, so it never sees a restricted value.
+        having = printed["sql"].split("HAVING", 1)[1]
+        self.assertIn("ilike(toString(if(empty(", having)
+        self.assertIn("JSONDropKeysPool(", having)
+        self.assertIn(["arr", "customer.tax_id"], list(printed["values"].values()))
+
+    def test_related_hides_restricted_properties(self) -> None:
+        for index, group_type in [(0, "organization"), (1, "company")]:
+            create_group_type_mapping_without_created_at(
+                team=self.team, project_id=self.team.project_id, group_type_index=index, group_type=group_type
+            )
+        email_def = PropertyDefinition.objects.create(team=self.team, name="email", type=PropertyDefinition.Type.PERSON)
+        PropertyAccessControl.objects.create(
+            team=self.team, property_definition=email_def, access_level=PropertyAccessLevel.NONE.value
+        )
+        create_person(team=self.team, distinct_ids=["p1"], properties={"email": "a@example.com", "plan": "pro"})
+        _create_event(
+            event="$pageview",
+            team=self.team,
+            distinct_id="p1",
+            timestamp=now(),
+            properties={"$group_0": "org:1", "$group_1": "company:1"},
+        )
+
+        response = self.client.get(f"/api/projects/{self.team.id}/groups/related?id=company:1&group_type_index=1")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        properties_by_type = {actor["type"]: actor["properties"] for actor in response.json()}
+        self.assertEqual(properties_by_type, {"person": {"plan": "pro"}, "group": {"name": "Acme"}})
+        person_actor = next(actor for actor in response.json() if actor["type"] == "person")
+        self.assertEqual(person_actor["name"], "p1")
+
+    def _restrict_nested_group_property(self, customer: Any = None) -> None:
+        nested_def = PropertyDefinition.objects.create(
+            team=self.team, name="customer.tax_id", type=PropertyDefinition.Type.GROUP, group_type_index=0
+        )
+        PropertyAccessControl.objects.create(
+            team=self.team, property_definition=nested_def, access_level=PropertyAccessLevel.NONE.value
+        )
+        create_group(
+            team_id=self.team.pk,
+            group_type_index=0,
+            group_key="org:2",
+            properties={
+                "customer": customer if customer is not None else {"tax_id": "T-1", "tier": "gold"},
+                "customer.tax_id": "T-1",
+                "plan": "pro",
+            },
+        )
+
+    @parameterized.expand(
+        [
+            ("object", {"tax_id": "T-1", "tier": "gold"}, {"tier": "gold"}),
+            ("array", [{"tax_id": "T-1", "tier": "gold"}, "x"], [{"tier": "gold"}, "x"]),
+        ]
+    )
+    def test_find_hides_restricted_nested_group_property(self, _name: str, customer: Any, expected: Any) -> None:
+        self._restrict_nested_group_property(customer)
+        self.assertEqual(self._find_properties(0, "org:2"), {"customer": expected, "plan": "pro"})
+
+    @parameterized.expand([("parent", "customer"), ("child", "customer.tax_id")])
+    @mock.patch("products.groups.backend.presentation.views.capture_internal")
+    def test_update_property_blocks_keys_overlapping_nested_restriction(
+        self, _name: str, key: str, _mock_capture: mock.MagicMock
+    ) -> None:
+        create_group_type_mapping_without_created_at(
+            team=self.team, project_id=self.team.project_id, group_type_index=0, group_type="organization"
+        )
+        self._restrict_nested_group_property()
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/groups/update_property?group_key=org:2&group_type_index=0",
+            {"key": key, "value": "x"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.json())
+
+    @parameterized.expand([("integer", 123), ("empty", "")])
+    def test_update_property_rejects_non_string_key(self, _name: str, key: Any) -> None:
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/groups/update_property?group_key=org:1&group_type_index=0",
+            {"key": key, "value": "x"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(self._find_properties(0, "org:1"), {"name": "Acme"})
+
+    @parameterized.expand([("restricted", None, None), ("allowed", PropertyAccessLevel.READ, 2000)])
+    @mock.patch("products.groups.backend.presentation.views.capture_internal")
+    def test_activity_hides_restricted_property_values(
+        self,
+        _name: str,
+        member_level: PropertyAccessLevel | None,
+        expected_after: int | None,
+        _mock_capture: mock.MagicMock,
+    ) -> None:
+        create_group_type_mapping_without_created_at(
+            team=self.team, project_id=self.team.project_id, group_type_index=0, group_type="organization"
+        )
+        write_grant = PropertyAccessControl.objects.create(
+            team=self.team,
+            property_definition=self.restricted_def,
+            access_level=PropertyAccessLevel.READ_WRITE.value,
+            organization_member=self.organization_membership,
+        )
+        update_response = self.client.post(
+            f"/api/projects/{self.team.id}/groups/update_property?group_key=org:1&group_type_index=0",
+            {"key": "arr", "value": 2000},
+            format="json",
+        )
+        self.assertEqual(update_response.status_code, status.HTTP_200_OK)
+        write_grant.delete()
+        if member_level is not None:
+            self._grant_member_access(member_level)
+
+        response = self.client.get(f"/api/projects/{self.team.id}/groups/activity?group_key=org:1&group_type_index=0")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        changes = [
+            change
+            for entry in response.json()["results"]
+            if entry["detail"]["name"] == "arr"
+            for change in entry["detail"]["changes"]
+        ]
+        self.assertEqual([change["after"] for change in changes], [expected_after])
+
+
+class TestGroupTypeMetadataUpdateRequestSerializer(SimpleTestCase):
+    @parameterized.expand([("at_limit", GROUP_TYPES_LIMIT, True), ("over_limit", GROUP_TYPES_LIMIT + 1, False)])
+    def test_caps_updates_at_group_types_limit(self, _name: str, count: int, expected_valid: bool) -> None:
+        serializer = GroupTypeMetadataUpdateRequestSerializer(
+            data={"updates": [{"group_type_index": 0, "name_singular": "org"}] * count}
+        )
+        assert serializer.is_valid() is expected_valid
+        if not expected_valid:
+            assert serializer.errors["updates"][0].code == "max_length"

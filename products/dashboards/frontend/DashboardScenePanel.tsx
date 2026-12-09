@@ -1,7 +1,7 @@
 import { useActions, useValues } from 'kea'
 import { router } from 'kea-router'
 
-import { IconCode2, IconCopy, IconNotebook, IconPalette, IconTrash } from '@posthog/icons'
+import { IconCode2, IconCopy, IconNotebook, IconRocket, IconPalette, IconTrash } from '@posthog/icons'
 
 import { AccessControlAction } from 'lib/components/AccessControlAction'
 import { SceneExportDropdownMenu } from 'lib/components/Scenes/InsightOrDashboard/SceneExportDropdownMenu'
@@ -28,9 +28,9 @@ import {
     ScenePanelInfoSection,
 } from '~/layout/scenes/SceneLayout'
 import { notebooksModel } from '~/models/notebooksModel'
-import { tagsModel } from '~/models/tagsModel'
 import { AccessControlLevel, AccessControlResourceType, DashboardMode, ExporterFormat } from '~/types'
 
+import { convertDashboardToV2, useCanConvertToV2 } from './convertDashboardToV2'
 import { dashboardInsightColorsModalLogic } from './dashboardInsightColorsModalLogic'
 import { DashboardTemplateModal } from './dashboards/templates/DashboardTemplateModal'
 import { DashboardSaveAsTemplateSceneActions } from './DashboardSaveAsTemplateSceneActions'
@@ -47,6 +47,7 @@ export function DashboardScenePanel(): JSX.Element | null {
         isSavingTags,
         asDashboardTemplate,
         currentDashboardVariables,
+        effectiveRefreshFilters,
         apiUrl,
         tiles,
     } = useValues(dashboardLogic)
@@ -57,9 +58,9 @@ export function DashboardScenePanel(): JSX.Element | null {
     const { showDeleteDashboardModal } = useActions(deleteDashboardLogic)
 
     const { user } = useValues(userLogic)
-    const { tags } = useValues(tagsModel)
     const { canCopyToProject } = useValues(interProjectCopyLogic)
     const hasDashboardColors = useFeatureFlag('PRODUCT_ANALYTICS_DASHBOARD_COLORS')
+    const canConvertToV2 = useCanConvertToV2(dashboard)
 
     const { push } = useActions(router)
 
@@ -70,7 +71,6 @@ export function DashboardScenePanel(): JSX.Element | null {
                     onSave={(tags) => updateDashboardTags(tags)}
                     canEdit={canEditDashboard}
                     tags={dashboard?.tags}
-                    tagsAvailable={tags.filter((tag) => !dashboard?.tags?.includes(tag))}
                     dataAttrKey={RESOURCE_TYPE}
                     loading={isSavingTags}
                 />
@@ -86,6 +86,16 @@ export function DashboardScenePanel(): JSX.Element | null {
                             dataAttrKey={RESOURCE_TYPE}
                             onClick={() => showDuplicateDashboardModal(dashboard.id, dashboard.name)}
                         />
+                        {canConvertToV2 && (
+                            <ButtonPrimitive
+                                menuItem
+                                onClick={() => void convertDashboardToV2(dashboard)}
+                                data-attr="dashboard-convert-to-v2"
+                            >
+                                <IconRocket />
+                                Convert to v2
+                            </ButtonPrimitive>
+                        )}
                         {canCopyToProject && (
                             <ButtonPrimitive
                                 menuItem
@@ -133,15 +143,19 @@ export function DashboardScenePanel(): JSX.Element | null {
                         </ButtonPrimitive>
                         <SceneExportDropdownMenu
                             dropdownMenuItems={[
-                                {
-                                    format: ExporterFormat.PNG,
+                                ...[
+                                    { format: ExporterFormat.PNG, extension: 'png' },
+                                    { format: ExporterFormat.PDF, extension: 'pdf' },
+                                ].map(({ format, extension }) => ({
+                                    format,
                                     dashboard: dashboard.id,
                                     context: {
                                         path: apiUrl(),
                                         variables_override: currentDashboardVariables,
+                                        filters_override: effectiveRefreshFilters,
                                     },
-                                    dataAttr: `${RESOURCE_TYPE}-export-png`,
-                                },
+                                    dataAttr: `${RESOURCE_TYPE}-export-${extension}`,
+                                })),
                                 ...(user?.is_staff
                                     ? [
                                           {

@@ -171,6 +171,25 @@ class TestSegments:
         assert result.rows == expected_rows
 
 
+class TestBrand:
+    def test_reads_the_bare_brand_object_as_one_row(self) -> None:
+        brand = {"brandID": "b1", "name": "Example Store", "currency": "EUR", "connected": True}
+        result = _driver().run("brand", [ScriptedResponse(json=brand)], api_version=OMNISEND_2026_03_15)
+
+        assert result.raised is None
+        assert len(result.requests) == 1
+        assert result.requests[0].path == "/api/brands/current"
+        assert result.requests[0].headers.get("omnisend-version") == "2026-03-15"
+        assert result.rows == [brand]
+
+    @pytest.mark.parametrize("body", [{"name": "Example Store"}, "unexpected"])
+    def test_body_without_a_brand_id_raises(self, body: Any) -> None:
+        result = _driver().run("brand", [ScriptedResponse(json=body)], api_version=OMNISEND_2026_03_15)
+
+        assert isinstance(result.raised, ValueError)
+        assert result.rows == []
+
+
 def _analytics_response(key: str, request: Any) -> ScriptedResponse:
     results = [
         {"alias": query["alias"], "rows": [{"timestamp": query["dateRange"]["from"][:10], "sent": 1}]}

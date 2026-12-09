@@ -8,9 +8,11 @@ import type { WarehouseTrinoConnectionApi } from 'products/data_warehouse/fronte
 export function TrinoConnectionDetails({
     connection,
     schemaName,
+    sharedHoglakeSchema = null,
 }: {
     connection: WarehouseTrinoConnectionApi
     schemaName: string | null
+    sharedHoglakeSchema?: string | null
 }): JSX.Element {
     const { host, port, catalog, username } = connection
     const cliCommand =
@@ -69,6 +71,13 @@ export function TrinoConnectionDetails({
                     {cliCommand}
                 </CodeSnippet>
             </div>
+            {sharedHoglakeSchema && (
+                <p className="text-muted text-xs mb-2">
+                    A direct Trino connection with this login can also read the <code>hoglake</code> catalog, read-only.
+                    In it, schema <code>{sharedHoglakeSchema}</code> holds this project's events and warehouse source
+                    imports. The SQL editor does not query that catalog.
+                </p>
+            )}
             <p className="text-muted text-xs mb-0">
                 The password is shown only once, when you provision the warehouse. If you didn't save it, use "Reset
                 password" below to generate a new one.

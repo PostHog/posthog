@@ -10,12 +10,12 @@ from parameterized import parameterized
 
 from posthog.constants import AvailableFeature
 from posthog.exceptions import ClickHouseQueryTimeOut
-from posthog.models import PropertyDefinition
 from posthog.test.persons import create_person
 
 from products.access_control.backend.models.property_access_control import PropertyAccessControl
 from products.access_control.backend.property_access_control import PropertyAccessLevel
 from products.cohorts.backend.models.cohort import Cohort
+from products.event_definitions.backend.models import PropertyDefinition
 from products.workflows.backend.facade.contracts import AudienceKind, AudienceSuggestion
 from products.workflows.backend.services.audience_suggestions.audience import cohort_filters, reachable_counts
 from products.workflows.backend.services.audience_suggestions.planner import AudienceIdea
@@ -289,3 +289,20 @@ class TestBroadcastAudienceSuggestions(ClickhouseTestMixin, APIBaseTest):
         if status:
             assert response.json()["status"] == status
         suggest.assert_not_called()
+
+    @patch(f"{SERVICE}.suggest_audiences")
+    def test_a_restricted_event_email_does_not_hide_audience_suggestions(self, suggest: MagicMock) -> None:
+        self.organization.available_product_features = [{"key": AvailableFeature.PROPERTY_ACCESS_CONTROL}]
+        self.organization.save(update_fields=["available_product_features"])
+        self.organization_membership.level = self.organization_membership.Level.MEMBER
+        self.organization_membership.save(update_fields=["level"])
+        email = PropertyDefinition.objects.create(team=self.team, name="email", type=PropertyDefinition.Type.EVENT)
+        PropertyAccessControl.objects.create(
+            team=self.team, property_definition=email, access_level=PropertyAccessLevel.NONE.value
+        )
+        suggest.return_value = [_idea("not_yet", "signed_up", "project_created")]
+
+        body = self._list()
+
+        assert body["status"] == "ready"
+        assert [suggestion["event"] for suggestion in body["suggestions"]] == ["signed_up"]

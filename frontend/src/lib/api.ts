@@ -13,6 +13,7 @@ import {
     NetworkError,
     type NetworkFailureReason,
     readableErrorMessage,
+    requestIdFromHeaders,
     ResponseBodyReadError,
 } from 'lib/api-error'
 import { ApiRequestTiming, ApiRequestTimingRecorder } from 'lib/apiRequestTiming'
@@ -20,11 +21,11 @@ import { ActivityLogProps } from 'lib/components/ActivityLog/ActivityLog'
 import { ActivityLogItem } from 'lib/components/ActivityLog/humanizeActivity'
 import { SURVEY_PAGE_SIZE } from 'lib/constants'
 import { apiStatusLogic, awaitReauthentication, isUserActionInProgress } from 'lib/logic/apiStatusLogic'
+import { retryWithBackoff } from 'lib/utils/async'
 import { HogQLQueryString } from 'lib/utils/hogql'
 import { getBackendHost, getStoredSession, isOAuthMode, refreshAccessToken } from 'lib/utils/oauthClient'
 import { objectClean } from 'lib/utils/objects'
 import { toParams } from 'lib/utils/url'
-import { CohortCalculationHistoryResponse } from 'scenes/cohorts/cohortCalculationHistorySceneLogic'
 import { EventSchema } from 'scenes/data-management/events/eventDefinitionSchemaLogic'
 import { SchemaPropertyGroup } from 'scenes/data-management/schema/schemaManagementLogic'
 import type { MaxBillingContext } from 'scenes/max/maxBillingContextLogic'
@@ -32,7 +33,7 @@ import { NotebookListItemType, NotebookNodeResource, NotebookType } from 'scenes
 import { RecordingComment } from 'scenes/session-recordings/player/inspector/playerInspectorLogic'
 
 import { getCurrentExporterData, isSharedView } from '~/exporter/exporterViewLogic'
-import { OrganizationOAuthApplicationApi, ProjectSecretAPIKeyApi } from '~/generated/core/api.schemas'
+import { ProjectSecretAPIKeyApi } from '~/generated/core/api.schemas'
 import { Variable } from '~/queries/nodes/DataVisualization/types'
 import { setLatestVersionsOnQuery } from '~/queries/schema/query-versions'
 import {
@@ -160,7 +161,6 @@ import {
     OrganizationFeatureFlag,
     OrganizationFeatureFlagKeysResponse,
     OrganizationFeatureFlagsCopyBody,
-    OrganizationMemberScopedApiKeysResponse,
     OrganizationMemberType,
     OrganizationType,
     PersonListParams,
@@ -169,9 +169,6 @@ import {
     PluginConfigTypeNew,
     PluginConfigWithPluginInfoNew,
     PluginLogEntry,
-    ProductTour,
-    ProductTourAIGenerationResponse,
-    ProductTourStep,
     ProjectSecretAPIKeyRequest,
     ProjectType,
     PropertyDefinition,
@@ -221,11 +218,10 @@ import type { CopyFlagsResponseApi } from 'products/feature_flags/frontend/gener
 import type {
     EmailDomainConnectCheckApi,
     GitHubBranchesResponseApi,
-    GitHubReposResponseApi,
 } from 'products/integrations/frontend/generated/api.schemas'
 import type { LogExplanation } from 'products/logs/frontend/components/LogsViewer/LogDetailsModal/Tabs/ExploreWithAI/types'
-import type { TasksRunsLogsRetrieveParams } from 'products/logs/frontend/generated/api.schemas'
-import type { NotebookCollabCursorApi } from 'products/notebooks/frontend/generated/api.schemas'
+import type { MessagingTemplatesListParams } from 'products/messaging/frontend/generated/api.schemas'
+import type { NotebookCollabCursorApi, NotebookVariableApi } from 'products/notebooks/frontend/generated/api.schemas'
 import type { Task, TaskListParams, TaskRun, TaskUpsertProps } from 'products/posthog_ai/frontend/types/taskTypes'
 import type {
     ColumnConfigurationApi,
@@ -242,9 +238,9 @@ import type {
 import type {
     TaskRunBootstrapCreateRequestInitialPermissionModeEnumApi,
     TaskRunCreateRequestSchemaApi,
+    TasksRunsLogEntriesRetrieveParams,
 } from 'products/tasks/frontend/generated/api.schemas'
 import type { SourceConfigMapResponseApi } from 'products/warehouse_sources/frontend/generated/api.schemas'
-import type { HogFlowPublishResponseApi } from 'products/workflows/frontend/generated/api.schemas'
 import type { MessageTemplate } from 'products/workflows/frontend/TemplateLibrary/types'
 import type { HogflowTestResult } from 'products/workflows/frontend/Workflows/hogflows/steps/types'
 import type {
@@ -309,6 +305,9 @@ export interface ActivityLogPaginatedResponse<T> extends PaginatedResponse<T> {
 }
 
 export interface ApiMethodOptions {
+    parseJSON?: (text: string) => unknown
+    /** `get` resolves a successful response whose Content-Type is set and is not JSON as a Blob. */
+    blobForBinaryResponse?: boolean
     signal?: AbortSignal
     headers?: Record<string, any>
     onRequestTiming?: (timing: ApiRequestTiming) => void
@@ -389,6 +388,17 @@ export async function getJSONOrNull(response: Response, timing?: ApiRequestTimin
     }
 }
 
+function hasBinaryBody(response: Response): boolean {
+    const contentType = response.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase()
+    return (
+        response.ok &&
+        response.status !== 204 &&
+        !!contentType &&
+        contentType !== 'application/json' &&
+        !contentType.endsWith('+json')
+    )
+}
+
 function apiErrorFallback(response: Response, method: string, url: string): string {
     const pathname = new URL(url, location.origin).pathname
     return `Non-OK response [${method} ${pathname}] (status ${response.status}: ${response.statusText})`
@@ -417,7 +427,8 @@ export async function getJSONFromSuccessResponse(
     response: Response,
     method: string,
     url: string,
-    timing?: ApiRequestTimingRecorder
+    timing?: ApiRequestTimingRecorder,
+    parseJSON: (text: string) => unknown = JSON.parse
 ): Promise<any> {
     const requestContext = (): string =>
         `[${method} ${new URL(url, location.origin).pathname}] (status ${response.status})`
@@ -445,6 +456,7 @@ export async function getJSONFromSuccessResponse(
             status: response.status,
             is_shared_view: isSharedView(),
             failure_reason: 'response_body_read',
+            http_request_id: requestIdFromHeaders(response.headers),
         })
         throw new ResponseBodyReadError(`Failed to read response body ${requestContext()}`)
     }
@@ -452,7 +464,7 @@ export async function getJSONFromSuccessResponse(
         return null
     }
     try {
-        return timing ? timing.parseJSON(text) : JSON.parse(text)
+        return timing ? timing.parseJSON(text, parseJSON) : parseJSON(text)
     } catch {
         throw new ApiError(`Malformed JSON response ${requestContext()}`)
     }
@@ -468,6 +480,10 @@ export class ApiConfig {
             throw new Error('Organization ID is not known.')
         }
         return this._currentOrganizationId
+    }
+
+    static hasCurrentOrganizationId(): boolean {
+        return !!this._currentOrganizationId
     }
 
     static setCurrentOrganizationId(id: OrganizationType['id'] | null): void {
@@ -567,11 +583,6 @@ export class ApiRequest {
     }
 
     // API-aware endpoint composition
-
-    // # Utils
-    public current(): ApiRequest {
-        return this.addPathComponent('@current')
-    }
 
     // # Organizations
     public organizations(): ApiRequest {
@@ -797,10 +808,6 @@ export class ApiRequest {
         return this.events(teamId).addPathComponent(id)
     }
 
-    public tags(projectId?: ProjectType['id']): ApiRequest {
-        return this.projectsDetail(projectId).addPathComponent('tags')
-    }
-
     // # Logs
     public logs(projectId?: ProjectType['id']): ApiRequest {
         return this.teamProjectDetail(projectId).addPathComponent('logs')
@@ -917,10 +924,6 @@ export class ApiRequest {
 
     public cohortsRemovePersonFromStatic(cohortId: CohortType['id'], teamId?: TeamType['id']): ApiRequest {
         return this.cohorts(teamId).addPathComponent(cohortId).addPathComponent('remove_person_from_static_cohort')
-    }
-
-    public cohortsCalculationHistory(cohortId: CohortType['id'], teamId?: TeamType['id']): ApiRequest {
-        return this.cohortsDetail(cohortId, teamId).addPathComponent('calculation_history')
     }
 
     // # Customer Profile Configs
@@ -1062,7 +1065,7 @@ export class ApiRequest {
 
     // # Roles
     public roles(): ApiRequest {
-        return this.organizations().current().addPathComponent('roles')
+        return this.organizationsDetail().addPathComponent('roles')
     }
 
     public rolesDetail(roleId: RoleType['id']): ApiRequest {
@@ -1079,7 +1082,7 @@ export class ApiRequest {
 
     // # OrganizationMembers
     public organizationMembers(): ApiRequest {
-        return this.organizations().current().addPathComponent('members')
+        return this.organizationsDetail().addPathComponent('members')
     }
 
     public organizationMembersForAccount(): ApiRequest {
@@ -1088,10 +1091,6 @@ export class ApiRequest {
 
     public organizationMember(uuid: OrganizationMemberType['user']['uuid']): ApiRequest {
         return this.organizationMembers().addPathComponent(uuid)
-    }
-
-    public organizationMemberScopedApiKeys(uuid: OrganizationMemberType['user']['uuid']): ApiRequest {
-        return this.organizationMember(uuid).addPathComponent('scoped_api_keys')
     }
 
     // # Persons
@@ -1276,15 +1275,6 @@ export class ApiRequest {
             return this.survey(id, teamId).addPathComponent('activity')
         }
         return this.surveys(teamId).addPathComponent('activity')
-    }
-
-    // Product tours
-    public productTours(teamId?: TeamType['id']): ApiRequest {
-        return this.projectsDetail(teamId).addPathComponent('product_tours')
-    }
-
-    public productTour(id: ProductTour['id'], teamId?: TeamType['id']): ApiRequest {
-        return this.productTours(teamId).addPathComponent(id)
     }
 
     // Error tracking
@@ -1555,10 +1545,6 @@ export class ApiRequest {
         return this.integrations(teamId).addPathComponent(id).addPathComponent('linear_teams')
     }
 
-    public integrationGitHubRepositories(id: IntegrationType['id'], teamId?: TeamType['id']): ApiRequest {
-        return this.integrations(teamId).addPathComponent(id).addPathComponent('github_repos')
-    }
-
     public integrationGitHubBranches(id: IntegrationType['id'], teamId?: TeamType['id']): ApiRequest {
         return this.integrations(teamId).addPathComponent(id).addPathComponent('github_branches')
     }
@@ -1637,16 +1623,11 @@ export class ApiRequest {
 
     // # Organization Integrations
     public organizationIntegrations(): ApiRequest {
-        return this.organizations().current().addPathComponent('integrations')
+        return this.organizationsDetail().addPathComponent('integrations')
     }
 
     public organizationIntegrationsDetail(id: IntegrationType['id']): ApiRequest {
         return this.organizationIntegrations().addPathComponent(id)
-    }
-
-    // # Organization OAuth Applications
-    public organizationOAuthApplications(): ApiRequest {
-        return this.organizations().current().addPathComponent('oauth_applications')
     }
 
     public media(teamId?: TeamType['id']): ApiRequest {
@@ -1887,7 +1868,7 @@ export class ApiRequest {
     }
 
     public addProductIntent(): ApiRequest {
-        return this.projects().current().addPathComponent('add_product_intent')
+        return this.projectsDetail().addPathComponent('add_product_intent')
     }
 
     // Max Core Memory
@@ -1955,10 +1936,6 @@ export class ApiRequest {
 
     public hogFlowTemplate(hogFlowTemplateId: HogFlowTemplate['id']): ApiRequest {
         return this.hogFlowTemplates().addPathComponent(hogFlowTemplateId)
-    }
-
-    public evaluationRuns(teamId?: TeamType['id']): ApiRequest {
-        return this.teamProjectDetail(teamId).addPathComponent('evaluation_runs')
     }
 
     // Heatmap screenshots
@@ -2048,6 +2025,42 @@ function tracingHeaders({ includeDistinctId = false } = {}): Record<string, stri
         ...(sessionId ? { 'X-POSTHOG-SESSION-ID': sessionId } : {}),
         ...(distinctId ? { 'X-POSTHOG-DISTINCT-ID': distinctId } : {}),
     }
+}
+
+/**
+ * The frontend build, so the server can count requests from a tab on another build than the pod
+ * that answers. Same-origin only: other targets (the agent proxy, a remote region) have their own
+ * CORS allowlists, and an unlisted header fails the preflight.
+ */
+function clientBuildHeader(url: string): Record<string, string> {
+    const clientBuild = window.POSTHOG_APP_CONTEXT?.commit_sha
+    if (!clientBuild || new URL(url, window.location.origin).origin !== window.location.origin) {
+        return {}
+    }
+    return { 'X-PostHog-Client-Build': clientBuild }
+}
+
+// pinned: a URL parameter in shared links, and the cookie name that NewEventsSchemaCookieMiddleware reads
+export const NEW_EVENTS_SCHEMA = 'ph_new_events_schema'
+
+// Read once when the page loads, because pages such as the SQL editor rewrite their URL without it.
+const requestedNewEventsTable = new URLSearchParams(window.location.search).get(NEW_EVENTS_SCHEMA)
+
+export function getPageNewEventsTable(): boolean | null {
+    return requestedNewEventsTable === '1' ? true : requestedNewEventsTable === '0' ? false : null
+}
+
+/**
+ * Two tabs of one browser share one cookie, so each page sends the table its link asked for.
+ * Same-origin only, for the same CORS reason as the build header.
+ */
+function newEventsTableHeader(url: string): Record<string, string> {
+    const requested = getPageNewEventsTable()
+    if (requested === null || new URL(url, window.location.origin).origin !== window.location.origin) {
+        return {}
+    }
+    // pinned: NewEventsSchemaCookieMiddleware reads this header name and the values "1" and "0"
+    return { 'X-PostHog-New-Events-Schema': requested ? '1' : '0' }
 }
 
 const PROJECT_ID_REGEX = /\/api\/(project|environment)s\/(\w+)(?:$|[/?#])/
@@ -2364,6 +2377,7 @@ const api = {
             createdAtLt,
             searchNameOnly,
             includeTags,
+            tags,
             signal,
         }: {
             parent?: string
@@ -2381,6 +2395,7 @@ const api = {
             createdAtLt?: string
             searchNameOnly?: boolean
             includeTags?: boolean
+            tags?: string[]
             signal?: AbortSignal
         }): Promise<CountedPaginatedResponseWithUsers<FileSystemEntry>> {
             return await new ApiRequest()
@@ -2401,6 +2416,7 @@ const api = {
                     created_at__lt: createdAtLt,
                     search_name_only: searchNameOnly,
                     include_tags: includeTags,
+                    tags: tags?.length ? tags : undefined,
                 })
                 .get({ signal })
         },
@@ -2430,8 +2446,14 @@ const api = {
 
             return (response as FileSystemDeleteResponse) ?? null
         },
-        async move(id: NonNullable<FileSystemEntry['id']>, newPath: string): Promise<FileSystemEntry> {
-            return await new ApiRequest().fileSystemMove(id).create({ data: { new_path: newPath } })
+        async move(
+            id: NonNullable<FileSystemEntry['id']>,
+            newPath: string,
+            options: { rejectMerge?: boolean } = {}
+        ): Promise<FileSystemEntry> {
+            return await new ApiRequest()
+                .fileSystemMove(id)
+                .create({ data: { new_path: newPath, ...(options.rejectMerge ? { reject_merge: true } : {}) } })
         },
         async link(id: NonNullable<FileSystemEntry['id']>, newPath: string): Promise<FileSystemEntry> {
             return await new ApiRequest().fileSystemLink(id).create({ data: { new_path: newPath } })
@@ -2613,7 +2635,6 @@ const api = {
                     ActivityScope.TAG,
                     ActivityScope.BATCH_EXPORT,
                     ActivityScope.ENDPOINT,
-                    ActivityScope.PRODUCT_TOUR,
                     ActivityScope.TICKET,
                     ActivityScope.COHORT,
                     ActivityScope.OAUTH_APPLICATION,
@@ -2803,6 +2824,7 @@ const api = {
                 serviceNames?: string[]
                 statusCodes?: number[]
                 filterGroup?: PropertyGroupFilter
+                sessionId?: string
                 orderBy?: 'timestamp' | 'duration'
                 orderDirection?: 'ASC' | 'DESC'
                 limit?: number
@@ -2816,6 +2838,8 @@ const api = {
                 flatSpans?: boolean
                 // true omits the per-span attribute maps — use when only scalar span fields are read.
                 excludeAttributes?: boolean
+                // true adds each span's OTel events. The column is large, so keep `limit` small.
+                includeEvents?: boolean
             },
             signal?: AbortSignal
         ): Promise<{
@@ -2847,6 +2871,7 @@ const api = {
                 serviceNames?: string[]
                 statusCodes?: number[]
                 filterGroup?: PropertyGroupFilter
+                sessionId?: string
                 // true counts root spans only (Traces view); false/absent counts every span (Spans view).
                 rootSpans?: boolean
             },
@@ -2862,6 +2887,7 @@ const api = {
                 serviceNames?: string[]
                 statusCodes?: number[]
                 filterGroup?: PropertyGroupFilter
+                sessionId?: string
             },
             signal?: AbortSignal
         ): Promise<{ count: number; traceCount: number }> {
@@ -2873,6 +2899,7 @@ const api = {
                 serviceNames?: string[]
                 statusCodes?: number[]
                 filterGroup?: PropertyGroupFilter
+                sessionId?: string
                 // true (default) buckets root spans only (a distribution of traces); false buckets
                 // every matching span — pair with a span name filter for operation-scoped pages.
                 rootSpans?: boolean
@@ -2889,6 +2916,7 @@ const api = {
                 serviceNames?: string[]
                 statusCodes?: number[]
                 filterGroup?: PropertyGroupFilter
+                sessionId?: string
                 // true (default) buckets root spans only (a distribution of traces); false buckets
                 // every matching span — pair with a span name filter for operation-scoped pages.
                 rootSpans?: boolean
@@ -2906,6 +2934,7 @@ const api = {
                 dateRange?: { date_from?: string | null; date_to?: string | null }
                 serviceNames?: string[]
                 filterGroup?: PropertyGroupFilter
+                sessionId?: string
                 compareFilter?: { compare?: boolean; compare_to?: string | null }
                 limit?: number
                 offset?: number
@@ -2929,6 +2958,7 @@ const api = {
                 dateRange?: { date_from?: string | null; date_to?: string | null }
                 serviceNames?: string[]
                 filterGroup?: PropertyGroupFilter
+                sessionId?: string
                 compareFilter?: { compare?: boolean; compare_to?: string | null }
             },
             signal?: AbortSignal
@@ -3022,12 +3052,6 @@ const api = {
         ): string {
             const params: EventsListQueryParams = { ...filters, limit }
             return new ApiRequest().events(teamId).withQueryString(toParams(params)).assembleFullUrl()
-        },
-    },
-
-    tags: {
-        async list(projectId: TeamType['id'] = ApiConfig.getCurrentProjectId()): Promise<string[]> {
-            return new ApiRequest().tags(projectId).get()
         },
     },
 
@@ -3179,6 +3203,9 @@ const api = {
             teamId?: TeamType['id']
             type?: PropertyDefinitionType
             group_type_index?: number
+            /** Comma-separated, such as `query_usage,example_values`. */
+            include?: string
+            ordering?: string
         }): string {
             return new ApiRequest()
                 .propertyDefinitions(teamId)
@@ -3323,7 +3350,10 @@ const api = {
             return new ApiRequest().cohorts().assembleEndpointUrl()
         },
         determineListUrl(cohortId: number | 'new', params: PersonListParams): string {
-            return `/api/cohort/${cohortId}/persons?${toParams(params)}`
+            return new ApiRequest()
+                .cohortsDetailPersons(cohortId)
+                .withQueryString(toParams(params))
+                .assembleFullUrl(true)
         },
         async listPaginated(
             params: {
@@ -3360,9 +3390,6 @@ const api = {
         async removePersonFromCohort(cohortId: CohortType['id'], personId: string): Promise<{ success: boolean }> {
             const payload = { person_id: personId }
             return await new ApiRequest().cohortsRemovePersonFromStatic(cohortId).update({ data: payload })
-        },
-        async getCalculationHistory(cohortId: CohortType['id']): Promise<CohortCalculationHistoryResponse> {
-            return await new ApiRequest().cohortsCalculationHistory(cohortId).get()
         },
     },
 
@@ -3458,6 +3485,7 @@ const api = {
             fetchEventSource(url, {
                 signal: abortController.signal,
                 credentials: 'include',
+                headers: newEventsTableHeader(url),
                 openWhenHidden: true,
                 onopen: async (response) => {
                     apiStatusLogic.findMounted()?.actions.onApiResponse(response.clone())
@@ -3591,11 +3619,6 @@ const api = {
             data: Partial<Pick<OrganizationMemberType, 'level'>>
         ): Promise<OrganizationMemberType> {
             return new ApiRequest().organizationMember(uuid).update({ data })
-        },
-        scopedApiKeys: {
-            async list(uuid: string): Promise<OrganizationMemberScopedApiKeysResponse> {
-                return new ApiRequest().organizationMemberScopedApiKeys(uuid).get()
-            },
         },
     },
 
@@ -4054,15 +4077,6 @@ const api = {
             return await new ApiRequest().errorTrackingAssignIssue(id).update({ data: { assignee } })
         },
 
-        async bulkMarkStatus(
-            ids: ErrorTrackingIssue['id'][],
-            status: ErrorTrackingIssue['status']
-        ): Promise<{ content: string }> {
-            return await new ApiRequest().errorTrackingIssueBulk().create({
-                data: { action: 'set_status', ids, status: status },
-            })
-        },
-
         async bulkAssign(
             ids: ErrorTrackingIssue['id'][],
             assignee: ErrorTrackingIssue['assignee']
@@ -4451,31 +4465,70 @@ const api = {
             // read limit, so a stalled block falls back instead of holding the loader forever.
             const controller = new AbortController()
             const deadline = setTimeout(() => controller.abort(), 30_000)
+            const fetchBlock = async (url: string): Promise<Uint8Array> => {
+                const response = await fetch(url, {
+                    headers: { Authorization: `Bearer ${token}` },
+                    credentials: 'omit',
+                    // A long page URL as the Referer pushes the headers past recording-api's size limit, which answers 431.
+                    referrerPolicy: 'no-referrer',
+                    signal: controller.signal,
+                })
+                if (!response.ok) {
+                    const data = await response.json().catch(() => null)
+                    throw asRecordingDeletedError(
+                        new ApiError('Block fetch failed', response.status, response.headers, data)
+                    )
+                }
+                // Without a route to recording-api the app shell answers with HTML, which is not a block.
+                if (!response.headers.get('Content-Type')?.startsWith('application/octet-stream')) {
+                    throw new NotAReplayBlockError()
+                }
+                return new Uint8Array(await response.arrayBuffer())
+            }
+            // Blocks still waiting out a 429. While one waits, the batch fails as rate limited, because reading the
+            // batch through the snapshots endpoint would get round the limit.
+            const pendingRateLimits = new Map<string, ApiError>()
+            let reportedRateLimit = false
             const blocks = await Promise.all(
                 urls.map(async (url) => {
                     try {
-                        const response = await fetch(url, {
-                            headers: { Authorization: `Bearer ${token}` },
-                            credentials: 'omit',
+                        // recording-api refills each viewer's budget every second, so only the limited block waits
+                        // and retries while the rest of the batch keeps downloading.
+                        const block = await retryWithBackoff(() => fetchBlock(url), {
+                            maxAttempts: 4,
+                            initialDelayMs: 1000,
+                            backoffMultiplier: 2,
                             signal: controller.signal,
+                            shouldRetry: (e) => e instanceof ApiError && e.status === 429,
+                            getDelayMs: (e) => {
+                                // Runs only when a retry follows, so the event counts rate-limited batches.
+                                if (!reportedRateLimit) {
+                                    reportedRateLimit = true
+                                    posthog.capture('replay direct block fetch rate limited')
+                                }
+                                pendingRateLimits.set(url, e as ApiError)
+                                const seconds = Number((e as ApiError).headers?.get('Retry-After'))
+                                return seconds > 0 ? seconds * 1000 : undefined
+                            },
                         })
-                        if (!response.ok) {
-                            const data = await response.json().catch(() => null)
-                            throw asRecordingDeletedError(
-                                new ApiError('Block fetch failed', response.status, undefined, data)
-                            )
-                        }
-                        // Without a route to recording-api the app shell answers with HTML, which is not a block.
-                        if (!response.headers.get('Content-Type')?.startsWith('application/octet-stream')) {
-                            throw new NotAReplayBlockError()
-                        }
-                        return new Uint8Array(await response.arrayBuffer())
+                        pendingRateLimits.delete(url)
+                        return block
                     } catch (e) {
+                        // Only an aborted wait leaves the block rate limited; any other answer replaces the 429.
+                        if (!(e instanceof DOMException && e.name === 'AbortError')) {
+                            pendingRateLimits.delete(url)
+                        }
                         controller.abort()
                         throw e
                     }
                 })
-            ).finally(() => clearTimeout(deadline))
+            )
+                .catch((e) => {
+                    // A sibling's failure or the deadline cuts the wait short, and must not turn into a fallback.
+                    const pendingRateLimit = pendingRateLimits.values().next().value
+                    throw pendingRateLimit && !(e instanceof RecordingDeletedError) ? pendingRateLimit : e
+                })
+                .finally(() => clearTimeout(deadline))
             const framed = new Uint8Array(blocks.reduce((total, block) => total + 4 + block.length, 0))
             const view = new DataView(framed.buffer)
             let offset = 0
@@ -4722,7 +4775,7 @@ const api = {
                 node_id: string
                 code: string
                 refs?: Record<string, { node_id: string; kind: 'hogql' | 'local' }>
-                variables?: { name: string; type: 'string' | 'number' | 'boolean' | 'date'; value: unknown }[]
+                variables?: NotebookVariableApi[]
                 node_type?: 'hogql' | 'python'
                 output_name?: string
                 connection_id?: string | null
@@ -4977,12 +5030,16 @@ const api = {
             scout?: string
             /** Scout skill_name prefix — matches every scout in the family. */
             scout_prefix?: string
+            /** Comma-separated report tag slugs. A report matches when it carries any of them. */
+            tags?: string
             /** true returns only the filtered total: `results` is empty and no rows are serialized. */
             count_only?: 'true' | 'false'
             /** false skips the ClickHouse lookup for `source_products` and `scout_name`, which then come back empty. */
             include_source_metadata?: 'true' | 'false'
             /** ISO 8601 datetime. Keeps reports created at or after it. */
             created_after?: string
+            /** For `sort=personal`: the `ranking_id` of the first page, so later pages keep its order. */
+            ranking_id?: string
         }): Promise<CountedPaginatedResponse<SignalReport>> {
             return await new ApiRequest().signalReports().withQueryString(params).get()
         },
@@ -5089,19 +5146,6 @@ const api = {
             async get(taskId: Task['id'], runId: TaskRun['id'], params: Record<string, any> = {}): Promise<TaskRun> {
                 return await new ApiRequest().taskRun(taskId, runId).withQueryString(params).get()
             },
-            async getLogs(taskId: Task['id'], runId: TaskRun['id']): Promise<string> {
-                const run = await new ApiRequest().taskRun(taskId, runId).get()
-                if (run.log_url) {
-                    const response = await fetch(run.log_url, {
-                        cache: 'no-store',
-                        headers: {
-                            'Cache-Control': 'no-cache',
-                        },
-                    })
-                    return await response.text()
-                }
-                return ''
-            },
             /**
              * Fetch the assembled resume-chain ACP log for a run (the products/tasks `logs/`
              * endpoint returns JSONL — one `StoredLogEntry` per line, concatenated server-side
@@ -5136,7 +5180,7 @@ const api = {
                     tailBytes?: number
                     before?: number
                     start?: number
-                    view?: TasksRunsLogsRetrieveParams['view']
+                    view?: TasksRunsLogEntriesRetrieveParams['view']
                 }
             ): Promise<{
                 entries: Record<string, any>[]
@@ -5391,48 +5435,6 @@ const api = {
         },
     },
 
-    productTours: {
-        async list({ search }: { search?: string } = {}): Promise<PaginatedResponse<ProductTour>> {
-            return await new ApiRequest()
-                .productTours()
-                .withQueryString(search ? { search } : {})
-                .get()
-        },
-        async get(tourId: ProductTour['id']): Promise<ProductTour> {
-            return await new ApiRequest().productTour(tourId).get()
-        },
-        async create(data: Partial<ProductTour>): Promise<ProductTour> {
-            return await new ApiRequest().productTours().create({ data })
-        },
-        async update(tourId: ProductTour['id'], data: Partial<ProductTour>): Promise<ProductTour> {
-            return await new ApiRequest().productTour(tourId).update({ data })
-        },
-        async delete(tourId: ProductTour['id']): Promise<void> {
-            await new ApiRequest().productTour(tourId).delete()
-        },
-        async generateContent(
-            tourId: ProductTour['id'],
-            title: ProductTour['name'],
-            steps: ProductTourStep[],
-            goal: string
-        ): Promise<ProductTourAIGenerationResponse> {
-            const apiRequest = new ApiRequest().productTour(tourId).withAction('generate')
-            return await apiRequest.create({ data: { title, steps, goal } })
-        },
-        async saveDraft(tourId: ProductTour['id'], data: Partial<ProductTour>): Promise<ProductTour> {
-            return await new ApiRequest().productTour(tourId).withAction('draft').update({ data })
-        },
-        async publishDraft(tourId: ProductTour['id'], data?: Record<string, any>): Promise<ProductTour> {
-            return await new ApiRequest().productTour(tourId).withAction('publish_draft').create({ data })
-        },
-        async discardDraft(tourId: ProductTour['id']): Promise<void> {
-            await new ApiRequest().productTour(tourId).withAction('discard_draft').delete()
-        },
-        async draftStatus(tourId: ProductTour['id']): Promise<{ updated_at: string; has_draft: boolean }> {
-            return await new ApiRequest().productTour(tourId).withAction('draft_status').get()
-        },
-    },
-
     dataWarehouseTables: {
         async list(params?: {
             limit?: number
@@ -5447,9 +5449,6 @@ const api = {
         },
         async get(tableId: DataWarehouseTable['id']): Promise<DataWarehouseTable> {
             return await new ApiRequest().dataWarehouseTable(tableId).get()
-        },
-        async create(data: Partial<DataWarehouseTable>): Promise<DataWarehouseTable> {
-            return await new ApiRequest().dataWarehouseTables().create({ data })
         },
         async delete(tableId: DataWarehouseTable['id']): Promise<void> {
             await new ApiRequest().dataWarehouseTable(tableId).delete()
@@ -5507,6 +5506,7 @@ const api = {
             data: Partial<DataWarehouseSavedQuery> & {
                 types?: string[][]
                 edited_history_id?: string
+                acknowledge_breaking_changes?: boolean
             }
         ): Promise<DataWarehouseSavedQuery> {
             return await new ApiRequest().dataWarehouseSavedQuery(viewId).update({ data })
@@ -6047,12 +6047,6 @@ const api = {
         async linearTeams(id: IntegrationType['id']): Promise<{ teams: LinearTeamType[] }> {
             return await new ApiRequest().integrationLinearTeams(id).get()
         },
-        async githubRepositories(
-            id: IntegrationType['id'],
-            params?: { limit?: number; offset?: number; search?: string }
-        ): Promise<GitHubReposResponseApi> {
-            return await new ApiRequest().integrationGitHubRepositories(id).withQueryString(params).get()
-        },
         async githubBranches(
             id: IntegrationType['id'],
             params: { repo: string; limit?: number; offset?: number; search?: string }
@@ -6161,12 +6155,6 @@ const api = {
         },
     },
 
-    organizationOAuthApplications: {
-        async list(params?: Record<string, any>): Promise<PaginatedResponse<OrganizationOAuthApplicationApi>> {
-            return await new ApiRequest().organizationOAuthApplications().withQueryString(params).get()
-        },
-    },
-
     media: {
         async upload(data: FormData): Promise<MediaUploadResponse> {
             return await new ApiRequest().media().create({ data })
@@ -6203,8 +6191,13 @@ const api = {
     },
 
     queryStatus: {
-        async get(queryId: string, showProgress: boolean, options?: ApiMethodOptions): Promise<QueryStatusResponse> {
-            return await new ApiRequest().queryStatus(queryId, showProgress).get(options)
+        async get(
+            queryId: string,
+            showProgress: boolean,
+            options?: ApiMethodOptions,
+            teamId?: TeamType['id']
+        ): Promise<QueryStatusResponse> {
+            return await new ApiRequest().queryStatus(queryId, showProgress, teamId).get(options)
         },
     },
 
@@ -6340,8 +6333,7 @@ const api = {
                 ...(scope !== undefined ? { scope } : {}),
             }
             return await new ApiRequest()
-                .projects()
-                .current()
+                .projectsDetail()
                 .withAction('settings_as_of')
                 .withQueryString(toParams(params, true))
                 .get()
@@ -6362,8 +6354,10 @@ const api = {
         },
     },
     messaging: {
-        async getTemplates(): Promise<PaginatedResponse<MessageTemplate>> {
-            return await new ApiRequest().messagingTemplates().get()
+        async getTemplates(
+            params: MessagingTemplatesListParams = {}
+        ): Promise<CountedPaginatedResponse<MessageTemplate>> {
+            return await new ApiRequest().messagingTemplates().withQueryString(toParams(params, true)).get()
         },
         async getTemplate(templateId: MessageTemplate['id']): Promise<MessageTemplate> {
             return await new ApiRequest().messagingTemplate(templateId).get()
@@ -6430,14 +6424,6 @@ const api = {
             }
         ): Promise<HogFlow> {
             return await new ApiRequest().hogFlow(hogFlowId).update({ data })
-        },
-        async publishHogFlow(
-            hogFlowId: HogFlow['id'],
-            // Without `confirm` this only previews the impact and returns a `confirm_token`; a confirmed
-            // publish must send that token back.
-            data: { confirm: boolean; confirm_token?: string }
-        ): Promise<HogFlowPublishResponseApi> {
-            return await new ApiRequest().hogFlow(hogFlowId).withAction('publish').create({ data })
         },
         async discardHogFlowDraft(hogFlowId: HogFlow['id']): Promise<HogFlow> {
             return await new ApiRequest().hogFlow(hogFlowId).withAction('discard_draft').create()
@@ -6553,8 +6539,8 @@ const api = {
      * Stop the ClickHouse query that a request named with its `client_query_id`. Dropping the HTTP
      * request does not reach ClickHouse, which keeps working on the query until it finishes.
      */
-    async cancelQuery(clientQueryId: string): Promise<void> {
-        await new ApiRequest().queryCancel(clientQueryId).delete()
+    async cancelQuery(clientQueryId: string, teamId?: TeamType['id']): Promise<void> {
+        await new ApiRequest().queryCancel(clientQueryId, teamId).delete()
     },
 
     async query<T extends Record<string, any> = QuerySchema>(
@@ -6567,6 +6553,7 @@ const api = {
             variablesOverride?: Record<string, HogQLVariable> | null
             limitContext?: 'posthog_ai'
             queryKind?: string
+            teamId?: TeamType['id']
         }
     ): Promise<
         T extends { [response: string]: any }
@@ -6595,7 +6582,7 @@ const api = {
                 await import('products/customer_analytics/frontend/generated/api')
             return await api.create(
                 getAccountsPersonsQueryCreateUrl(
-                    String(ApiConfig.getCurrentTeamId()),
+                    String(queryOptions?.teamId ?? ApiConfig.getCurrentTeamId()),
                     encodeURIComponent(query.source.accountId)
                 ),
                 data,
@@ -6605,8 +6592,8 @@ const api = {
 
         const apiRequest =
             bodyKind === NodeKind.AccountsTableQuery
-                ? new ApiRequest().accountsTableQuery()
-                : new ApiRequest().query(undefined, bodyKind)
+                ? new ApiRequest().accountsTableQuery(queryOptions?.teamId)
+                : new ApiRequest().query(queryOptions?.teamId, bodyKind)
 
         return await apiRequest.create({ ...queryOptions?.requestOptions, data })
     },
@@ -6757,30 +6744,17 @@ const api = {
                     .update({ data: { content } })
             },
 
-            delete(conversationId: string, queueId: string): Promise<ConversationQueueResponse> {
-                return new ApiRequest().conversation(conversationId).withAction(`queue/${queueId}`).delete()
+            async delete(conversationId: string, queueId: string): Promise<ConversationQueueResponse> {
+                const response = await new ApiRequest()
+                    .conversation(conversationId)
+                    .withAction(`queue/${queueId}`)
+                    .delete()
+                return response.json()
             },
 
             clear(conversationId: string): Promise<ConversationQueueResponse> {
                 return new ApiRequest().conversation(conversationId).withAction('queue/clear').create({ data: {} })
             },
-        },
-    },
-
-    evaluationRuns: {
-        async create(data: {
-            evaluation_id: string
-            target_event_id: string
-            timestamp: string
-            event: string
-            distinct_id?: string
-        }): Promise<{
-            workflow_id: string
-            status: string
-            evaluation: { id: string; name: string }
-            target_event_id: string
-        }> {
-            return await new ApiRequest().evaluationRuns().create({ data })
         },
     },
 
@@ -6819,7 +6793,10 @@ const api = {
     async get<T = any>(url: string, options?: ApiMethodOptions): Promise<T> {
         return await withRequestTiming(options, async (timing) => {
             const res = await api.getResponse(url, options, timing)
-            return await getJSONFromSuccessResponse(res, 'GET', url, timing)
+            if (options?.blobForBinaryResponse && hasBinaryBody(res)) {
+                return await res.blob()
+            }
+            return await getJSONFromSuccessResponse(res, 'GET', url, timing, options?.parseJSON)
         })
     },
 
@@ -6841,6 +6818,8 @@ const api = {
                 headers: {
                     ...objectClean(options?.headers ?? {}),
                     ...tracingHeaders({ includeDistinctId: true }),
+                    ...clientBuildHeader(url),
+                    ...newEventsTableHeader(url),
                     ...oauthAuthHeaders(url),
                     ...authHeaders,
                 },
@@ -6868,6 +6847,8 @@ const api = {
                     ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
                     'X-CSRFToken': getCookie(CSRF_COOKIE_NAME) || '',
                     ...tracingHeaders(),
+                    ...clientBuildHeader(url),
+                    ...newEventsTableHeader(url),
                     ...oauthAuthHeaders(url),
                 },
                 body: isFormData ? data : JSON.stringify(data),
@@ -6889,7 +6870,7 @@ const api = {
     async create<T = any, P = any>(url: string, data?: P, options?: ApiMethodOptions): Promise<T> {
         return await withRequestTiming(options, async (timing) => {
             const res = await api.createResponse(url, data, options, timing)
-            return await getJSONFromSuccessResponse(res, 'POST', url, timing)
+            return await getJSONFromSuccessResponse(res, 'POST', url, timing, options?.parseJSON)
         })
     },
 
@@ -6912,6 +6893,8 @@ const api = {
                     ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
                     'X-CSRFToken': getCookie(CSRF_COOKIE_NAME) || '',
                     ...tracingHeaders(),
+                    ...clientBuildHeader(url),
+                    ...newEventsTableHeader(url),
                     ...oauthAuthHeaders(url),
                 },
                 body: data ? (isFormData ? data : JSON.stringify(data)) : undefined,
@@ -6937,18 +6920,22 @@ const api = {
         return await getJSONFromSuccessResponse(response, 'POST', url)
     },
 
-    async delete(url: string): Promise<any> {
+    async delete(url: string, options?: ApiMethodOptions): Promise<any> {
         url = prepareUrl(url)
         ensureProjectIdNotInvalid(url)
         return await handleFetch(url, 'DELETE', async () =>
             fetch(url, {
                 method: 'DELETE',
                 headers: {
+                    ...objectClean(options?.headers ?? {}),
                     'Content-Type': 'application/x-www-form-urlencoded',
                     'X-CSRFToken': getCookie(CSRF_COOKIE_NAME) || '',
                     ...tracingHeaders(),
+                    ...clientBuildHeader(url),
+                    ...newEventsTableHeader(url),
                     ...oauthAuthHeaders(url),
                 },
+                signal: options?.signal,
             })
         )
     },
@@ -6974,7 +6961,7 @@ const api = {
                   onError: (error: any) => void
                   /** Fires every time the underlying fetch returns a healthy response — i.e.
                    *  on initial open *and* on each successful internal reconnect by fetch-event-source. */
-                  onOpen?: () => void
+                  onOpen?: (response: Response) => void
                   /** Fires when the server cleanly closes the response body (not on errors,
                    *  not on abort). Use this to react to server-initiated stream rotation. */
                   onClose?: () => void
@@ -6987,7 +6974,7 @@ const api = {
                   data: any
                   onMessage: (data: EventSourceMessage) => void
                   onError: (error: any) => void
-                  onOpen?: () => void
+                  onOpen?: (response: Response) => void
                   onClose?: () => void
                   headers?: Record<string, string>
                   signal?: AbortSignal
@@ -7003,6 +6990,8 @@ const api = {
                 ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {}),
                 'X-CSRFToken': getCookie('posthog_csrftoken') || '',
                 ...tracingHeaders(),
+                ...clientBuildHeader(url),
+                ...newEventsTableHeader(url),
                 ...objectClean(headers ?? {}),
             },
             body: data !== undefined ? JSON.stringify(data) : undefined,
@@ -7037,7 +7026,7 @@ const api = {
                     onError(error)
                     abortController.abort()
                 } else {
-                    onOpen?.()
+                    onOpen?.(response)
                     if (isLivestreamUrl) {
                         posthog.capture('livestream_sse_opened', {
                             url,
@@ -7244,6 +7233,10 @@ function captureClientRequestFailure(properties: {
     status: number
     is_shared_view: boolean
     failure_reason?: ClientRequestFailureReason
+    /** DRF error `code` from the response body, which separates failures that share a status. */
+    code?: string | null
+    /** Backend request UUID, equal to `request_id` on the backend logs. Absent when no response arrived. */
+    http_request_id?: string | null
 }): void {
     // when used inside the posthog toolbar, `posthog.capture` isn't loaded
     // check if the function is available before calling it.
@@ -7275,6 +7268,8 @@ function xhrPost(url: string, data: FormData, options?: ApiUploadOptions): Promi
             ...objectClean(options?.headers ?? {}),
             'X-CSRFToken': getCookie(CSRF_COOKIE_NAME) || '',
             ...tracingHeaders(),
+            ...clientBuildHeader(url),
+            ...newEventsTableHeader(url),
             ...oauthAuthHeaders(url),
         }
         for (const [name, value] of Object.entries(headers)) {
@@ -7409,12 +7404,15 @@ async function handleFetch(
         const duration = new Date().getTime() - startTime
         const pathname = new URL(url, location.origin).pathname
         const inSharedView = isSharedView()
+        const failure = await ApiError.fromResponse(response, apiErrorFallback(response, method, url))
         captureClientRequestFailure({
             pathname,
             method,
             duration,
             status: response.status,
             is_shared_view: inSharedView,
+            code: failure.code,
+            http_request_id: failure.requestId,
         })
         if (inSharedView && (response.status === 401 || response.status === 403)) {
             const leakKey = `${method} ${pathname}`
@@ -7424,7 +7422,7 @@ async function handleFetch(
             }
         }
 
-        throw await ApiError.fromResponse(response, apiErrorFallback(response, method, url))
+        throw failure
     }
 
     return response

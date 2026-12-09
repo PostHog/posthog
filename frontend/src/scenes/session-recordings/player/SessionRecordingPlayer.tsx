@@ -5,6 +5,7 @@ import { BindLogic, useActions, useValues } from 'kea'
 import { useRef } from 'react'
 
 import { FEATURE_FLAGS } from 'lib/constants'
+import { FloatingContainerContext } from 'lib/hooks/useFloatingContainerContext'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { playerUsesWatchLayout } from 'scenes/session-recordings/playlist/replayLayout'
 import { MatchingEventsMatchType } from 'scenes/session-recordings/playlist/sessionRecordingsPlaylistLogic'
@@ -13,7 +14,7 @@ import { userLogic } from 'scenes/userLogic'
 import { SessionRecordingSidebarStacking } from '~/types'
 
 import { SummarizeRecordingBar } from 'products/replay_vision/frontend/components/SummarizeRecordingBar'
-import { visionSurfaceShown } from 'products/replay_vision/frontend/utils/visionSurface'
+import { useVisionSurfaceShown } from 'products/replay_vision/frontend/utils/useVisionSurfaceShown'
 
 import { DebugReplayButton } from './player-meta/DebugReplayButton'
 import { playerSettingsLogic } from './playerSettingsLogic'
@@ -26,6 +27,7 @@ import {
 } from './sessionRecordingPlayerLogic'
 import { useLinkedIssuesAvailable } from './sidebar/useLinkedIssuesAvailable'
 import { debugTabKeys } from './watch/DebugTabBar'
+import { FeedDebugPanel } from './watch/FeedDebugPanel'
 import { WatchPanel } from './watch/WatchPanel'
 
 export { createPlaybackSpeedKey } from './PurePlayer'
@@ -37,6 +39,7 @@ export interface SessionRecordingPlayerProps extends SessionRecordingPlayerLogic
     withSidebar?: boolean
     matchingEventsMatchType?: MatchingEventsMatchType
     accessToken?: string
+    watchStacked?: boolean
 }
 
 export function SessionRecordingPlayer(props: SessionRecordingPlayerProps): JSX.Element {
@@ -56,12 +59,15 @@ export function SessionRecordingPlayer(props: SessionRecordingPlayerProps): JSX.
         accessToken,
         onRecordingDeleted,
         playNextRecording,
+        keepFullScreenAcrossRecordings,
         skipToFirstMatchingEvent,
         exposureSkipExperimentId,
         watchLayout,
+        watchStacked = false,
     } = props
 
-    const playerRef = useRef<HTMLDivElement>(null)
+    const ownPlayerRef = useRef<HTMLDivElement>(null)
+    const playerRef = props.playerRef ?? ownPlayerRef
 
     const logicProps: SessionRecordingPlayerLogicProps = {
         sessionRecordingId,
@@ -79,6 +85,7 @@ export function SessionRecordingPlayer(props: SessionRecordingPlayerProps): JSX.
         accessToken,
         onRecordingDeleted,
         playNextRecording,
+        keepFullScreenAcrossRecordings,
         skipToFirstMatchingEvent,
         exposureSkipExperimentId,
         watchLayout,
@@ -91,6 +98,7 @@ export function SessionRecordingPlayer(props: SessionRecordingPlayerProps): JSX.
                 noBorder={noBorder}
                 withSidebar={withSidebar}
                 playerRef={playerRef}
+                watchStacked={watchStacked}
             />
         </BindLogic>
     )
@@ -101,16 +109,19 @@ function SessionRecordingPlayerInternal({
     noBorder,
     withSidebar,
     playerRef,
+    watchStacked,
 }: {
     noMeta: boolean
     noBorder: boolean
     withSidebar: boolean
     playerRef: React.RefObject<HTMLDivElement>
+    watchStacked: boolean
 }): JSX.Element {
-    const { isVerticallyStacked, sidebarOpen, debugMode, replayLayout, watchDebugDock, watchPanelCollapsed } =
-        useValues(playerSettingsLogic)
+    const { isVerticallyStacked, sidebarOpen, debugMode, replayLayout, watchDebugDock } = useValues(playerSettingsLogic)
     const { setWatchDebugDock } = useActions(playerSettingsLogic)
     const { logicProps, isFullScreen } = useValues(sessionRecordingPlayerLogic)
+    const watchLayout = playerUsesWatchLayout(replayLayout, logicProps)
+    const visionSurfaceShown = useVisionSurfaceShown()
     const { featureFlags } = useValues(featureFlagLogic)
     const { user } = useValues(userLogic)
     const linkedIssuesAvailable = useLinkedIssuesAvailable()
@@ -118,27 +129,42 @@ function SessionRecordingPlayerInternal({
     // The player modal covers the side panel, so the conversation would open out of sight.
     const debugReplayAction = showDebugReplayButton && logicProps.playerKey !== 'modal' ? <DebugReplayButton /> : null
 
-    if (playerUsesWatchLayout(replayLayout, logicProps)) {
-        const rightDock = debugMode && watchDebugDock === 'right' && !isFullScreen
+    if (watchLayout) {
+        const rightDock = debugMode && !watchStacked && watchDebugDock === 'right' && !isFullScreen
+        const playerClassName = clsx(
+            'SessionRecordingPlayerWrapper__player',
+            isFullScreen && 'SessionRecordingPlayerWrapper__player--fullscreen'
+        )
+        const player = (
+            <>
+                <PurePlayer noMeta={noMeta} noBorder={noBorder} />
+                {/* Fullscreen shows the player panel alone, so debug moves inside it. */}
+                {debugMode && isFullScreen && (
+                    <FloatingContainerContext.Provider value={playerRef.current}>
+                        <div data-not-quill className="contents">
+                            <PlayerSidebar
+                                tabs={debugTabKeys(linkedIssuesAvailable)}
+                                stacking={SessionRecordingSidebarStacking.Horizontal}
+                            />
+                        </div>
+                    </FloatingContainerContext.Provider>
+                )}
+            </>
+        )
         return (
             <div
-                ref={playerRef}
                 className={clsx('SessionRecordingPlayerWrapper SessionRecordingPlayerWrapper--watch', {
                     'SessionRecordingPlayerWrapper--watch-right-dock': rightDock,
-                    'SessionRecordingPlayerWrapper--watch-panel-collapsed': watchPanelCollapsed,
+                    'SessionRecordingPlayerWrapper--watch-stacked': watchStacked,
                 })}
             >
                 <div className="SessionRecordingPlayerWrapper__column">
-                    <div
-                        className={clsx(
-                            'SessionRecordingPlayerWrapper__player',
-                            isFullScreen && 'SessionRecordingPlayerWrapper__player--fullscreen'
-                        )}
-                    >
-                        <PurePlayer noMeta={noMeta} noBorder={noBorder} />
+                    <div ref={playerRef} className={playerClassName}>
+                        {player}
                     </div>
-                    {!isFullScreen && <WatchPanel />}
+                    <WatchPanel stacked={watchStacked} />
                 </div>
+                {watchStacked && debugMode && !isFullScreen && <FeedDebugPanel />}
                 {rightDock && (
                     <PlayerSidebar
                         tabs={debugTabKeys(linkedIssuesAvailable)}
@@ -159,7 +185,7 @@ function SessionRecordingPlayerInternal({
         >
             <div className="relative flex flex-col flex-1 min-w-0 min-h-0">
                 <PurePlayer noMeta={noMeta} noBorder={noBorder} />
-                {visionSurfaceShown(logicProps) && <SummarizeRecordingBar extraActions={debugReplayAction} />}
+                {visionSurfaceShown && <SummarizeRecordingBar extraActions={debugReplayAction} />}
             </div>
             {withSidebar && <PlayerSidebar />}
         </div>

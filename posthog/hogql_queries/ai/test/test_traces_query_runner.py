@@ -26,8 +26,9 @@ from posthog.hogql.modifiers import create_default_modifiers_for_team
 from posthog.hogql.printer import prepare_and_print_ast
 
 from posthog.hogql_queries.ai.traces_query_runner import TracesQueryRunner
-from posthog.models import PropertyDefinition, Team
+from posthog.models import Team
 
+from products.event_definitions.backend.models import PropertyDefinition
 from products.event_definitions.backend.models.property_definition import PropertyType
 
 
@@ -1439,13 +1440,17 @@ class TestTracesQueryRunner(ClickhouseTestMixin, BaseTest):
             team=self.team,
             timestamp=datetime(2024, 12, 1, 0, 0),
             event_uuid=event_id,
+            properties={"$ai_parent_id": trace_id},
         )
+        # Another distinct_id gives this copy its own sort key, so ClickHouse keeps both rows at insert
+        # instead of collapsing them, and the runner reads the same event twice.
         _create_ai_generation_event(
-            distinct_id="person1",
+            distinct_id="person2",
             trace_id=trace_id,
             team=self.team,
             timestamp=datetime(2024, 12, 1, 0, 0),
             event_uuid=event_id,
+            properties={"$ai_parent_id": trace_id},
         )
         _create_ai_trace_event(
             trace_id=trace_id,
@@ -1464,8 +1469,7 @@ class TestTracesQueryRunner(ClickhouseTestMixin, BaseTest):
             ),
         ).calculate()
         self.assertEqual(len(response.results), 1)
-        # Generation events without parent_id = trace_id are not root-level, so not included
-        self.assertEqual(len(response.results[0].events), 0)
+        self.assertEqual([event.id for event in response.results[0].events], [event_id])
 
     def test_trace_name_from_trace_event(self):
         """Test that trace_name comes from $ai_trace events when they exist."""

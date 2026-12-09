@@ -1,14 +1,15 @@
 import dataclasses
 from collections import defaultdict
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Optional, cast
 from uuid import UUID
 
 from django.db import models
-from django.db.models import Prefetch, Q, QuerySet, prefetch_related_objects
+from django.db.models import Prefetch, QuerySet, prefetch_related_objects
 
 from drf_spectacular.utils import OpenApiParameter, OpenApiTypes, extend_schema
 from rest_framework import response, serializers, status, viewsets
+from rest_framework.request import Request
 from rest_framework.viewsets import GenericViewSet
 
 from posthog.api.pagination import BoundedLimitOffsetPagination
@@ -16,8 +17,15 @@ from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.utils import action
 from posthog.helpers.impersonation import is_impersonated
 from posthog.models import Tag, TaggedItem
-from posthog.models.activity_logging.activity_log import Change, Detail, LogActivityEntry, bulk_log_activity
-from posthog.models.tag import tagify
+from posthog.models.activity_logging.activity_log import (
+    Change,
+    Detail,
+    LogActivityEntry,
+    bulk_log_activity,
+    defer_activity_log_events,
+)
+from posthog.models.tag import tag_assignment_transaction, tagify
+from posthog.tag_management import delete_unused_tags
 
 from products.access_control.backend.facade.user_access_control import access_level_satisfied_for_resource
 
@@ -32,53 +40,59 @@ def set_tags_on_object(tags: list[str], obj: Any) -> list[TaggedItem]:
     and bulk operations. It leaves orphaned tags in place; use ``replace_tags_on_object``
     to also remove them.
     """
-    tagged_item_objects, _ = _set_tags_on_object(tags, obj)
-    return tagged_item_objects
+    with tag_assignment_transaction([obj.team_id]) as using:
+        tagged_item_objects, _ = _set_tags_on_object(tags, obj, using=using)
+        return tagged_item_objects
 
 
 def replace_tags_on_object(tags: list[str], obj: Any) -> list[TaggedItem]:
     """Set tags on an object, then delete the removed tags that no other object uses."""
-    tagged_item_objects, removed_tag_ids = _set_tags_on_object(tags, obj)
-    cleanup_orphan_tags(obj.team_id, removed_tag_ids)
-    return tagged_item_objects
+    with tag_assignment_transaction([obj.team_id]) as using:
+        tagged_item_objects, removed_tag_ids = _set_tags_on_object(tags, obj, using=using)
+        cleanup_orphan_tags(obj.team_id, removed_tag_ids)
+        return tagged_item_objects
 
 
-def _set_tags_on_object(tags: list[str], obj: Any) -> tuple[list[TaggedItem], set[int]]:
+def _set_tags_on_object(tags: list[str], obj: Any, *, using: str) -> tuple[list[TaggedItem], set[UUID]]:
     """Set tags on an object and return its tagged items and the ids of the tags it lost."""
     # Concurrent transactions must insert shared tags in the same order to avoid deadlocks.
     deduped_tags = sorted({tagify(t) for t in tags})
     tagged_item_objects = []
+    tagged_items = obj.tagged_items.using(using)
 
     for tag in deduped_tags:
-        tag_instance, _ = Tag.objects.get_or_create(name=tag, team_id=obj.team_id)
-        # The instance, not the id, so TaggedItem.save() reads the team without re-fetching.
-        tagged_item_instance, _ = obj.tagged_items.get_or_create(tag=tag_instance)
+        tag_instance, _ = Tag.objects.using(using).get_or_create(name=tag, team_id=obj.team_id)
+        item = TaggedItem.for_content_object(tag_instance, obj)
+        tagged_item_instance, _ = tagged_items.get_or_create(
+            tag=tag_instance,
+            content_type_id=item.content_type_id,
+            object_id=item.object_id,
+            object_uuid=item.object_uuid,
+        )
         tagged_item_objects.append(tagged_item_instance)
 
     # Delete tags that are missing (use individual deletes to trigger activity logging)
-    removed_tag_ids: set[int] = set()
+    removed_tag_ids: set[UUID] = set()
     # Activity logging reads each deleted item's tag, its team and the tagged object.
     tagged_items_to_delete = (
-        obj.tagged_items.exclude(tag__name__in=deduped_tags)
+        tagged_items.exclude(tag__name__in=deduped_tags)
         .select_related("tag__team")
         .prefetch_related("integer_object", "uuid_object")
     )
     for tagged_item in tagged_items_to_delete:
         removed_tag_ids.add(tagged_item.tag_id)
-        tagged_item.delete()
+        tagged_item.delete(using=using)
 
     return tagged_item_objects, removed_tag_ids
 
 
-def cleanup_orphan_tags(team_id: int, tag_ids: Collection[int]) -> None:
+def cleanup_orphan_tags(team_id: int, tag_ids: Collection[UUID]) -> None:
     """Delete the given tags if no TaggedItem references them any more.
 
     Only a removed TaggedItem can orphan a tag, so callers pass the ids of the tags they detached.
     A scan of every tag of the team is slow on teams with many tags.
     """
-    if not tag_ids:
-        return
-    Tag.objects.filter(Q(team_id=team_id) & Q(id__in=tag_ids) & Q(tagged_items__isnull=True)).delete()
+    delete_unused_tags(team_id, tag_ids)
 
 
 def normalize_tag_names(tags: Iterable[str]) -> set[str]:
@@ -128,47 +142,68 @@ def apply_bulk_tag_changes(
     tags: list[str],
     *,
     activity_context: Optional[BulkTagActivityContext] = None,
+    validate: Callable[[Sequence, str, list[str]], None] | None = None,
+    on_tags_changed: Callable[[Sequence], Mapping[Any, list[Change]]] | None = None,
 ) -> list[dict[str, Any]]:
     """Apply an add/remove/set tag mutation to each object and return a per-object result.
 
-    Callers are responsible for team-scoping and access-checking ``objects`` first. When a
-    ``prefetched_tags`` attribute is present it is used to avoid a per-object tag query.
+    Callers are responsible for team-scoping and access-checking ``objects`` first.
     Orphaned tags are cleaned up per affected team, since ``objects`` may span multiple teams
     when the caller scopes by project (e.g. event definitions across environments).
 
     When ``activity_context`` is provided, an activity-log entry carrying a ``tags`` diff is
     recorded for every object whose tags actually change, mirroring the single-object update path
     so the bulk endpoint leaves the same audit trail.
+
+    ``on_tags_changed`` runs inside the tag transaction with the objects whose tags changed. The
+    changes it returns for an object's id are added to that object's entry.
     """
     normalized_tags = normalize_tag_names(tags)
     updated: list[dict[str, Any]] = []
-    removed_tag_ids_by_team: defaultdict[int, set[int]] = defaultdict(set)
-    activity_entries: list[LogActivityEntry] = []
+    removed_tag_ids_by_team: defaultdict[int, set[UUID]] = defaultdict(set)
+    changed: list[tuple[Any, list[str], list[str]]] = []
 
-    for obj in objects:
-        current_tags = current_tag_names(obj)
-        new_tags = resolve_bulk_tags(current_tags, tag_action, normalized_tags)
+    with tag_assignment_transaction([obj.team_id for obj in objects]) as using:
+        for obj in objects:
+            if hasattr(obj, "prefetched_tags"):
+                del obj.prefetched_tags
+        _prefetch_tags_for_instances(objects, using=using)
+        if validate is not None:
+            validate(objects, tag_action, tags)
+        for obj in objects:
+            current_tags = current_tag_names(obj)
+            new_tags = resolve_bulk_tags(current_tags, tag_action, normalized_tags)
 
-        _, removed_tag_ids = _set_tags_on_object(list(new_tags), obj)
-        removed_tag_ids_by_team[obj.team_id] |= removed_tag_ids
-        updated.append({"id": obj.id, "tags": sorted(new_tags)})
+            _, removed_tag_ids = _set_tags_on_object(list(new_tags), obj, using=using)
+            removed_tag_ids_by_team[obj.team_id] |= removed_tag_ids
+            updated.append({"id": obj.id, "tags": sorted(new_tags)})
 
-        if activity_context is not None and current_tags != new_tags:
-            activity_entries.append(
-                _bulk_tag_activity_entry(obj, sorted(current_tags), sorted(new_tags), activity_context)
-            )
+            if current_tags != new_tags:
+                changed.append((obj, sorted(current_tags), sorted(new_tags)))
 
-    for team_id, removed_tag_ids in removed_tag_ids_by_team.items():
-        cleanup_orphan_tags(team_id, removed_tag_ids)
+        for team_id, removed_tag_ids in removed_tag_ids_by_team.items():
+            cleanup_orphan_tags(team_id, removed_tag_ids)
 
-    if activity_entries:
-        bulk_log_activity(activity_entries)
+        extra_changes = on_tags_changed([obj for obj, _, _ in changed]) if on_tags_changed and changed else {}
+        if activity_context is not None and changed:
+            # Extra changes can be the only record of state that the hook wrote, such as a version
+            # bump. The strict write runs inside the transaction, so its failure rolls back the edit.
+            # The event publish waits for the commit, so it runs after the locks are released.
+            with defer_activity_log_events():
+                bulk_log_activity(
+                    [
+                        _bulk_tag_activity_entry(obj, before, after, activity_context, extra_changes.get(obj.id, []))
+                        for obj, before, after in changed
+                    ],
+                    using=using,
+                    strict=bool(extra_changes),
+                )
 
     return updated
 
 
 def _bulk_tag_activity_entry(
-    obj: Any, before: list[str], after: list[str], context: BulkTagActivityContext
+    obj: Any, before: list[str], after: list[str], context: BulkTagActivityContext, extra_changes: list[Change]
 ) -> LogActivityEntry:
     """Build an activity-log entry for a single bulk-tagged object.
 
@@ -187,7 +222,10 @@ def _bulk_tag_activity_entry(
             name=getattr(obj, "name", None) or getattr(obj, "key", None),
             # short_id is how insights are linked in the activity feed; None (and ignored) elsewhere.
             short_id=getattr(obj, "short_id", None),
-            changes=[Change(type=context.scope, action="changed", field="tags", before=before, after=after)],
+            changes=[
+                Change(type=context.scope, action="changed", field="tags", before=before, after=after),
+                *extra_changes,
+            ],
         ),
     )
 
@@ -320,7 +358,7 @@ class BulkUpdateTagsUUIDResponseSerializer(serializers.Serializer):
     skipped = BulkUpdateTagsUUIDErrorSerializer(many=True, help_text="Objects that were skipped, with a reason each.")
 
 
-def _prefetch_tags_for_instances(instances: Sequence) -> None:
+def _prefetch_tags_for_instances(instances: Sequence, *, using: str | None = None) -> None:
     """Manually prefetch tagged_items for a list of model instances.
 
     Handles RawQuerySet results that may have NULL PKs (e.g., from FULL OUTER JOINs)
@@ -335,7 +373,7 @@ def _prefetch_tags_for_instances(instances: Sequence) -> None:
             valid_instances,
             Prefetch(
                 "tagged_items",
-                queryset=TaggedItem.objects.select_related("tag"),
+                queryset=TaggedItem.objects.using(using).select_related("tag"),
                 to_attr="prefetched_tags",
             ),
         )
@@ -365,6 +403,22 @@ class TaggedItemViewSetMixin(viewsets.GenericViewSet):
             activity="updated",
         )
 
+    def run_bulk_tag_edit[T](self, objects: Sequence, apply: Callable[[], T]) -> T:
+        """Hook for resources that must lock their own rows around a bulk tag edit, or retry it.
+
+        ``apply`` runs ``apply_bulk_tag_changes``. A lock taken before calling it comes before the
+        team's tag advisory lock, which is the order a single-object save takes them in.
+        """
+        return apply()
+
+    def on_bulk_tags_changed(self, objects: Sequence) -> Mapping[Any, list[Change]]:
+        """Hook for resources that write more state when a bulk edit changes an object's tags.
+
+        It runs inside the tag transaction, only for objects whose tags changed. Return extra activity
+        changes keyed by object id. They are recorded only when ``bulk_tag_activity_scope`` is set.
+        """
+        return {}
+
     def validate_bulk_tag_changes(self, objects: Sequence, tag_action: str, tags: list[str]) -> None:
         """Hook for resources whose tags carry a rule the bulk path must honor.
 
@@ -393,7 +447,8 @@ class TaggedItemViewSetMixin(viewsets.GenericViewSet):
 
     def paginate_queryset(self, queryset):
         page = super().paginate_queryset(queryset)
-        if page is not None and isinstance(queryset, models.query.RawQuerySet):
+        # A list holds instances that raw statements already loaded, like a RawQuerySet.
+        if page is not None and isinstance(queryset, models.query.RawQuerySet | list):
             _prefetch_tags_for_instances(page)
         return page
 
@@ -402,7 +457,7 @@ class TaggedItemViewSetMixin(viewsets.GenericViewSet):
         responses={200: BulkUpdateTagsResponseSerializer},
     )
     @action(methods=["POST"], detail=False)
-    def bulk_update_tags(self, request, **kwargs):
+    def bulk_update_tags(self, request: Request, **kwargs: Any) -> response.Response:
         """
         Bulk update tags on multiple objects.
 
@@ -432,7 +487,6 @@ class TaggedItemViewSetMixin(viewsets.GenericViewSet):
 
         # Build queryset from the viewset's own queryset (inherits team/project scoping)
         queryset = self.get_queryset().filter(id__in=validated_ids)
-        queryset = self.prefetch_tagged_items_if_available(queryset)
         objects = list(queryset)
 
         # Access control: filter to only objects the user can edit
@@ -462,10 +516,16 @@ class TaggedItemViewSetMixin(viewsets.GenericViewSet):
             if obj_id not in found_ids:
                 errors.append({"id": obj_id, "reason": BULK_UPDATE_TAGS_SKIPPED_REASON})
 
-        self.validate_bulk_tag_changes(editable_objects, tag_action, tags)
-
-        updated = apply_bulk_tag_changes(
-            editable_objects, tag_action, tags, activity_context=self._bulk_tag_activity_context()
+        updated = self.run_bulk_tag_edit(
+            editable_objects,
+            lambda: apply_bulk_tag_changes(
+                editable_objects,
+                tag_action,
+                tags,
+                activity_context=self._bulk_tag_activity_context(),
+                validate=self.validate_bulk_tag_changes,
+                on_tags_changed=self.on_bulk_tags_changed,
+            ),
         )
         return response.Response({"updated": updated, "skipped": errors})
 

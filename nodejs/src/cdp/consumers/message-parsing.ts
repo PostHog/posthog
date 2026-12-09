@@ -1,7 +1,8 @@
 import { Message } from 'node-rdkafka'
 
-import { TEAM_ID_HEADER } from '~/common/kafka/headers'
+import { EVENT_NAME_HEADER, TEAM_ID_HEADER } from '~/common/kafka/headers'
 import { logger } from '~/common/utils/logger'
+import { settleAll } from '~/common/utils/settle-all'
 import { isValidTeamId } from '~/common/utils/team-manager'
 
 import { Team } from '../../types'
@@ -26,13 +27,25 @@ export function assertTeamId<T extends { team_id: unknown }>(message: T): T {
  * the body instead, because a value that is not a usable team id must never become one.
  */
 export function readTeamIdHeader(message: Message): number | null {
+    const value = readHeader(message, TEAM_ID_HEADER)
+    if (value === null) {
+        return null
+    }
+    const teamId = Number(value)
+    return isValidTeamId(teamId) ? teamId : null
+}
+
+/** Like the team id header: a caller may skip the body on this name, but reads the event from the body. */
+export function readEventNameHeader(message: Message): string | null {
+    return readHeader(message, EVENT_NAME_HEADER)
+}
+
+function readHeader(message: Message, name: string): string | null {
     for (const header of message.headers ?? []) {
-        const value = header[TEAM_ID_HEADER]
-        if (value === undefined) {
-            continue
+        const value = header[name]
+        if (value !== undefined) {
+            return value.toString()
         }
-        const teamId = Number(value.toString())
-        return isValidTeamId(teamId) ? teamId : null
     }
     return null
 }
@@ -62,7 +75,8 @@ export function skipIfMalformed<T>(errorLog: string, step: () => T, onError?: (e
 // the team has loaded.
 type ParsedMessage<TLoaded> = {
     teamId: unknown
-    toGlobals: (loaded: TLoaded) => HogFunctionInvocationGlobals
+    /** Returns null to skip a message the loaded team has no use for. */
+    toGlobals: (loaded: TLoaded) => HogFunctionInvocationGlobals | null
 }
 
 export type ParseBatchOptions<TLoaded = Team> = {
@@ -90,7 +104,7 @@ export type ParseBatchOptions<TLoaded = Team> = {
  * also skips a team id that `loadTeam` cannot query, for the reason `assertTeamId` gives.
  *
  * `loadTeam` reads Postgres. A retriable error from it fails the batch, so the consumer does not store
- * the batch's offsets and reads the batch again after the pod restarts. Skipping the message instead
+ * the batch's offsets and reads the batch again. Skipping the message instead
  * would lose the event. Any other lookup error fails the batch too, unless `parkLookupError` keeps the
  * message.
  */
@@ -98,7 +112,9 @@ export async function parseBatch<TLoaded = Team>(
     messages: Message[],
     { errorLog, parse, loadTeam, onInvalidTeamId, onError, parkLookupError }: ParseBatchOptions<TLoaded>
 ): Promise<HogFunctionInvocationGlobals[]> {
-    const results = await Promise.all(
+    // Every message settles before a failure fails the batch, so no message reports a parse error
+    // after the consumer discards the errors of the failed batch.
+    const parsed = await settleAll(
         messages.map(async (message) => {
             const reportError = onError && ((error: string) => onError(message, error))
             const parsed = skipIfMalformed(
@@ -136,5 +152,5 @@ export async function parseBatch<TLoaded = Team>(
             return skipIfMalformed(errorLog, () => parsed.toGlobals(loaded), reportError)
         })
     )
-    return results.filter((globals): globals is HogFunctionInvocationGlobals => globals !== null)
+    return parsed.filter((globals) => globals !== null)
 }

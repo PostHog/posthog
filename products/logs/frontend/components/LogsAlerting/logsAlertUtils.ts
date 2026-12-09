@@ -18,10 +18,8 @@ import {
     SlackChannelType,
 } from '~/types'
 
-import {
-    AlertPagerDutyRegion,
-    AlertPagerDutySeverity,
-} from 'products/alerts/frontend/components/AlertNotificationDestinationEditor'
+import { pagerDutyDestinationLabel } from 'products/alerts/frontend/components/AlertNotificationDestinationEditor'
+import { hogFunctionStringInput, listedDestinationKey } from 'products/alerts/frontend/logic/alertNotifications'
 import { LogsAlertConfigurationApi } from 'products/logs/frontend/generated/api.schemas'
 
 export type LogsAlertEventKind = 'firing' | 'resolved' | 'broken' | 'errored' | 'incident_opened' | 'incident_closed'
@@ -135,32 +133,6 @@ export type LogsAlertNotificationType =
     | typeof LOGS_ALERT_NOTIFICATION_TYPE_TEAMS
     | typeof LOGS_ALERT_NOTIFICATION_TYPE_PAGERDUTY
 
-// Mirrors the backend check, so a mistyped key is caught before the alert is saved instead
-// of failing in the background after it.
-export const PAGERDUTY_ROUTING_KEY_PATTERN = /^[A-Za-z0-9]{32}$/
-
-export type PendingLogsAlertNotification =
-    | {
-          type: typeof LOGS_ALERT_NOTIFICATION_TYPE_SLACK
-          slackWorkspaceId: number
-          slackChannelId: string
-          slackChannelName?: string
-      }
-    | {
-          type: typeof LOGS_ALERT_NOTIFICATION_TYPE_WEBHOOK
-          webhookUrl: string
-      }
-    | {
-          type: typeof LOGS_ALERT_NOTIFICATION_TYPE_TEAMS
-          webhookUrl: string
-      }
-    | {
-          type: typeof LOGS_ALERT_NOTIFICATION_TYPE_PAGERDUTY
-          routingKey: string
-          severity: AlertPagerDutySeverity
-          region: AlertPagerDutyRegion
-      }
-
 // Filter used to list every HogFunction tied to a given alert, regardless of which
 // event kind it handles. Deliberately omits the `events` array: the backend
 // create endpoint fans out into one HogFunction per event kind, and JSONB `@>`
@@ -236,14 +208,15 @@ export function resolveGroupLabel(group: LogsAlertDestinationGroup, slackChannel
 
 export function groupLogsAlertDestinations(
     hogFunctions: HogFunctionType[],
-    resolveSlackLabel: (channelValue: string) => string | null
+    resolveSlackLabel: (channelValue: string) => string | null,
+    destinationIds: string[][] = []
 ): LogsAlertDestinationGroup[] {
     const groups = new Map<string, LogsAlertDestinationGroup>()
     for (const hf of hogFunctions) {
         const templateId = hf.template_id ?? hf.template?.id
-        const slackChannelValue = hf.inputs?.channel?.value as string | undefined
-        const destinationWebhookUrl = hf.inputs?.webhookUrl?.value as string | undefined
-        const webhookUrl = hf.inputs?.url?.value as string | undefined
+        const slackChannelValue = hogFunctionStringInput(hf, 'channel')
+        const destinationWebhookUrl = hogFunctionStringInput(hf, 'webhookUrl')
+        const webhookUrl = hogFunctionStringInput(hf, 'url')
         let key: string
         let type: LogsAlertNotificationType
         let label: string
@@ -262,10 +235,7 @@ export function groupLogsAlertDestinations(
             key = `webhook:${webhookUrl ?? hf.id}`
             label = webhookUrl ? `Webhook ${webhookUrl}` : 'Webhook'
         } else if (templateId === 'template-pagerduty') {
-            // The integration key is a secret input, so the API never returns it. The name's
-            // destination segment carries the key's tail and is what tells two PagerDuty
-            // destinations apart.
-            const destinationSegment = hf.name?.split(' → ').pop()
+            const destinationSegment = pagerDutyDestinationLabel(hf)
             type = LOGS_ALERT_NOTIFICATION_TYPE_PAGERDUTY
             key = `pagerduty:${destinationSegment ?? hf.id}`
             label = destinationSegment ?? 'PagerDuty'
@@ -274,6 +244,7 @@ export function groupLogsAlertDestinations(
             key = `unknown:${hf.id}`
             label = hf.name
         }
+        key = listedDestinationKey(hf.id, destinationIds) ?? key
 
         const existing = groups.get(key)
         if (existing) {

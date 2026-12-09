@@ -374,6 +374,10 @@ impl ExceptionEvent<Fingerprinted> {
         &self.state.fingerprint
     }
 
+    pub fn release(&self) -> Option<&ReleaseInfo> {
+        self.state.metadata.release.as_ref()
+    }
+
     pub(crate) fn exception_handled(&self) -> Option<bool> {
         self.exception_list
             .first()
@@ -657,6 +661,13 @@ impl TryFrom<AnyEvent> for ExceptionEvent<Parsed> {
             recursively_sanitize_properties(event.uuid, value, 0)?;
             normalize_legacy_tags(value);
         }
+        // Native resolution binds each image's debug_id as Postgres text, which rejects NUL.
+        if let Some(value) = properties
+            .as_object_mut()
+            .and_then(|object| object.get_mut("$debug_images"))
+        {
+            recursively_sanitize_properties(event.uuid, value, 0)?;
+        }
 
         let mut raw: RawExceptionProperties = serde_json::from_value(properties)
             .map_err(|error| EventError::InvalidProperties(event.uuid, error.to_string()))?;
@@ -670,12 +681,19 @@ impl TryFrom<AnyEvent> for ExceptionEvent<Parsed> {
             exception.exception_id = Some(Uuid::now_v7().to_string());
         }
 
+        // A new issue stores these as its name and description, and Postgres rejects NUL in
+        // text columns.
         if let Some(name) = raw.issue_name.as_mut() {
+            *name = name.replace('\u{0000}', "\u{FFFD}");
             truncate_with_ellipsis(name, MAX_ISSUE_NAME_LENGTH);
         }
         if let Some(description) = raw.issue_description.as_mut() {
+            *description = description.replace('\u{0000}', "\u{FFFD}");
             truncate_with_ellipsis(description, MAX_ISSUE_DESCRIPTION_LENGTH);
         }
+
+        raw.other
+            .retain(|key, _| !key.starts_with("$adaptive_ingestion_"));
 
         for key in [
             "$exception_sources",
@@ -801,7 +819,10 @@ mod tests {
                 event: "$exception".to_string(),
                 team_id: 42,
                 timestamp: "2026-01-01T00:00:00Z".to_string(),
-                properties: serde_json::json!({"$exception_list": exceptions}),
+                properties: serde_json::json!({
+                    "$exception_list": exceptions,
+                    "$adaptive_ingestion_over_issue_line": true
+                }),
                 others: HashMap::new(),
             })
             .unwrap();
@@ -813,6 +834,10 @@ mod tests {
                 name: None,
                 description: None,
                 created_at: chrono::Utc::now(),
+                receipt_age_ms: None,
+                latest_release_id: None,
+                latest_release_created_at: None,
+                resolved_until: None,
             };
             let processed = parsed
                 .into_resolved()
@@ -821,6 +846,9 @@ mod tests {
                 .into_rate_checked()
                 .into_finalized()
                 .into_clickhouse_properties();
+            assert!(processed
+                .get("$adaptive_ingestion_over_issue_line")
+                .is_none());
             let output = processed["$exception_list"].as_array().unwrap();
             assert_eq!(output.len(), exceptions.len());
             for (index, exception) in output.iter().enumerate() {
@@ -891,6 +919,10 @@ mod tests {
             name: None,
             description: None,
             created_at: chrono::Utc::now(),
+            receipt_age_ms: None,
+            latest_release_id: None,
+            latest_release_created_at: None,
+            resolved_until: None,
         };
         let assignment = serde_json::to_value(fingerprinted.processed_properties(&issue)).unwrap();
         assert_eq!(assignment["$exception_issue_id"], issue.id.to_string());
@@ -924,6 +956,10 @@ mod tests {
             name: None,
             description: None,
             created_at: chrono::Utc::now(),
+            receipt_age_ms: None,
+            latest_release_id: None,
+            latest_release_created_at: None,
+            resolved_until: None,
         };
         let mut record = release_record("hash-abc");
         record.metadata = Some(serde_json::json!({

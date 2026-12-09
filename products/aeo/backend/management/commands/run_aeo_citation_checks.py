@@ -1,18 +1,19 @@
 import json
 import dataclasses
+from collections.abc import Callable
 from typing import Any
 
 from django.core.management.base import BaseCommand, CommandError, CommandParser
 
 from posthog.models.team import Team
 
-from products.aeo.backend.engines import ClaudeWebSearchEngine, ExaAnswerEngine, OpenAIWebSearchEngine
+from products.aeo.backend.engines import CitationEngine, ClaudeWebSearchEngine, OpenAIWebSearchEngine
+from products.aeo.backend.facade.api import hold_run_lease
 from products.aeo.backend.runner import run_citation_checks
 
-ENGINES_BY_NAME = {
+ENGINES_BY_NAME: dict[str, Callable[[], CitationEngine]] = {
     "claude": ClaudeWebSearchEngine,
     "openai": OpenAIWebSearchEngine,
-    "exa": ExaAnswerEngine,
 }
 
 
@@ -29,16 +30,11 @@ class Command(BaseCommand):
         parser.add_argument(
             "--engines",
             type=str,
-            help="Comma-separated subset of: claude,openai,exa. Default: all configured.",
+            help="Comma-separated subset of: claude,openai. Default: all configured.",
         )
         parser.add_argument("--dry-run", action="store_true", help="Run engines but record no checks.")
 
     def handle(self, *args: Any, **options: Any) -> None:
-        try:
-            team = Team.objects.get(id=options["team_id"])
-        except Team.DoesNotExist:
-            raise CommandError(f"Team {options['team_id']} does not exist")
-
         engines = None
         if options["engines"]:
             engines = []
@@ -46,14 +42,23 @@ class Command(BaseCommand):
                 name = name.strip()
                 if name not in ENGINES_BY_NAME:
                     raise CommandError(f"Unknown engine '{name}' — choose from {sorted(ENGINES_BY_NAME)}")
-                engines.append(ENGINES_BY_NAME[name]())
+                try:
+                    engines.append(ENGINES_BY_NAME[name]())
+                except ValueError as e:
+                    raise CommandError(str(e))
 
-        summary, checks = run_citation_checks(
-            team,
-            engines=engines,
-            limit=options["limit"],
-            record=not options["dry_run"],
-        )
+        try:
+            team = Team.objects.get(id=options["team_id"])
+        except Team.DoesNotExist:
+            raise CommandError(f"Team {options['team_id']} does not exist")
+
+        if options["dry_run"]:
+            summary, checks = run_citation_checks(team, engines=engines, limit=options["limit"], record=False)
+        else:
+            with hold_run_lease(team.id) as stop:
+                if stop is None:
+                    raise CommandError(f"A citation run is already in progress for team {team.id}")
+                summary, checks = run_citation_checks(team, engines=engines, limit=options["limit"], stop=stop)
 
         for check in checks:
             marker = "CITED" if check["cited"] else ("FAILED" if check["check_failed"] else "not cited")
@@ -62,5 +67,9 @@ class Command(BaseCommand):
                 self.stdout.write(f"    {url}")
             if check.get("error"):
                 self.stdout.write(self.style.ERROR(f"    error: {check['error']}"))
+
+        costs = [check["cost_usd"] for check in checks if check.get("cost_usd") is not None]
+        if costs:
+            self.stdout.write(f"\nEngine-reported cost: ${sum(costs):.4f} over {len(costs)} checks")
 
         self.stdout.write(self.style.SUCCESS(f"\n{json.dumps(dataclasses.asdict(summary), indent=2)}"))

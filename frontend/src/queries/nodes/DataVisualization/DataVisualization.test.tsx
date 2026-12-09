@@ -4,6 +4,7 @@ import { useState } from 'react'
 
 import type { RadialSlicePayload } from '@posthog/quill-charts'
 
+import { useMocks } from '~/mocks/jest'
 import { BIField } from '~/queries/schema/schema-business-intelligence'
 import { VisualizationNode, HogQLQueryResponse, NodeKind } from '~/queries/schema/schema-general'
 import { initKeaTests } from '~/test/init'
@@ -16,16 +17,7 @@ import type { SqlChartProps } from './Components/Charts/SqlChart'
 import { buildPieSeries, buildPieSlices } from './Components/Charts/sqlPieGraphAdapter'
 import { DataTableVisualization } from './DataVisualization'
 
-type LemonTableMockProps = {
-    embedded?: boolean
-    allowContentScroll?: boolean
-}
-
-let mockLatestLemonTableProps: LemonTableMockProps | null = null
-const mockLemonTable = jest.fn((props: LemonTableMockProps): null => {
-    mockLatestLemonTableProps = props
-    return null
-})
+const mockLemonTable = jest.fn()
 
 jest.mock('@posthog/lemon-ui', () => ({
     ...jest.requireActual('@posthog/lemon-ui'),
@@ -72,7 +64,6 @@ describe('DataTableVisualization', () => {
 
     beforeEach(() => {
         initKeaTests()
-        mockLatestLemonTableProps = null
         mockLemonTable.mockClear()
     })
 
@@ -217,33 +208,45 @@ describe('DataTableVisualization', () => {
     })
 
     test.each([
-        { embedded: true, expectedAllowContentScroll: true },
-        { embedded: false, expectedAllowContentScroll: false },
-    ])(
-        'sets table scroll mode to $expectedAllowContentScroll when embedded is $embedded',
-        async ({ embedded, expectedAllowContentScroll }) => {
-            render(
-                <DataTableVisualization
-                    uniqueKey={`data-visualization-scroll-${embedded}`}
-                    query={query}
-                    setQuery={jest.fn()}
-                    cachedResults={cachedResults}
-                    readOnly
-                    embedded={embedded}
-                />
-            )
+        { display: ChartDisplayType.ActionsLineGraph, hasMore: true, warns: true },
+        { display: ChartDisplayType.ActionsLineGraph, hasMore: false, warns: false },
+        { display: ChartDisplayType.ActionsTable, hasMore: true, warns: false },
+    ])('warns=$warns for a $display with hasMore=$hasMore', async ({ display, hasMore, warns }) => {
+        render(
+            <DataTableVisualization
+                uniqueKey={`data-visualization-row-limit-${display}-${hasMore}`}
+                query={{ ...query, display }}
+                setQuery={jest.fn()}
+                cachedResults={{ ...cachedResults, hasMore, limit: 100 }}
+                readOnly
+                embedded
+            />
+        )
+        await waitFor(() =>
+            expect(mockLemonTable.mock.calls.length > 0 || !!screen.queryByText(/Chart with goal lines/)).toBe(true)
+        )
+        expect(!!screen.queryByText(/This chart shows only the first 100 rows/)).toBe(warns)
+    })
 
-            await waitFor(() => {
-                if (!mockLatestLemonTableProps) {
-                    throw new Error('Expected LemonTable to render')
-                }
-            })
+    it('loads the results again when a failed query is retried', async () => {
+        let attempts = 0
+        useMocks({
+            post: {
+                '/api/environments/:team_id/query/:kind/': () =>
+                    ++attempts === 1 ? [500, { detail: 'Server error' }] : [200, cachedResults],
+            },
+        })
+        render(
+            <DataTableVisualization
+                uniqueKey="data-visualization-retry"
+                query={query}
+                setQuery={jest.fn()}
+                readOnly
+                embedded
+            />
+        )
 
-            if (!mockLatestLemonTableProps) {
-                throw new Error('Expected LemonTable props to be recorded')
-            }
-            expect(mockLatestLemonTableProps.embedded).toBe(embedded)
-            expect(mockLatestLemonTableProps.allowContentScroll).toBe(expectedAllowContentScroll)
-        }
-    )
+        await userEvent.click(await screen.findByText('Try again'))
+        await waitFor(() => expect(mockLemonTable).toHaveBeenCalled())
+    })
 })

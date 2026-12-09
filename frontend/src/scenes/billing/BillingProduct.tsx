@@ -16,9 +16,9 @@ import { billingLogic } from 'lib/logic/billing/billingLogic'
 import { billingProductDisplayName } from 'lib/logic/billing/billingProductDisplayName'
 import { isUsageAtOrOverLimit } from 'lib/logic/billing/usageLimits'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { getProductIcon } from 'lib/onboarding/utils'
 import { humanFriendlyCurrency } from 'lib/utils/numbers'
 import { capitalizeFirstLetter } from 'lib/utils/strings'
-import { getProductIcon } from 'scenes/onboarding/shared/utils'
 
 import { ProductKey } from '~/queries/schema/schema-general'
 import { BillingProductV2AddonType, BillingProductV2Type, BillingTierType } from '~/types'
@@ -77,6 +77,7 @@ export const BillingProduct = ({ product }: { product: BillingProductV2Type }): 
         productVariants,
         combinedMonetaryData,
         combinedMonetaryGaugeItems,
+        legacyInboxPricingNotice,
     } = useValues(billingProductLogic({ product }))
     const {
         setShowTierBreakdown,
@@ -147,6 +148,13 @@ export const BillingProduct = ({ product }: { product: BillingProductV2Type }): 
                                     {displayProductName}{' '}
                                     {isTemporaryFreeProduct && (
                                         <LemonTag type="highlight">included with your plan</LemonTag>
+                                    )}
+                                    {legacyInboxPricingNotice && (
+                                        <Tooltip title={legacyInboxPricingNotice}>
+                                            <LemonTag type="highlight" icon={<IconInfo />}>
+                                                Legacy pricing
+                                            </LemonTag>
+                                        </Tooltip>
                                     )}
                                 </h3>
                                 <div>{product.description}</div>

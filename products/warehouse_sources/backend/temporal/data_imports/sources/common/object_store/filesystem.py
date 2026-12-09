@@ -1,15 +1,24 @@
+import asyncio
+import tempfile
 import functools
 import dataclasses
 from collections.abc import Mapping
+from contextlib import closing
 from datetime import UTC, datetime
-from typing import IO, Any, cast
+from typing import IO, TYPE_CHECKING, Any, cast
+from urllib.parse import urlsplit
 
 import s3fs
 import boto3
+import pyarrow.fs as pa_fs
+import botocore.session
 from adlfs import AzureBlobFileSystem
+from aiobotocore.credentials import AioRefreshableCredentials
+from aiobotocore.session import AioSession
 from azure.core.exceptions import ClientAuthenticationError, HttpResponseError, ResourceNotFoundError
 from azure.storage.blob import ContainerClient
 from botocore import UNSIGNED
+from botocore.awsrequest import AWSRequest
 from botocore.config import Config as BotoConfig
 from botocore.exceptions import ClientError
 from fsspec import AbstractFileSystem
@@ -25,6 +34,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.obj
     valid_bucket_name,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.object_store.errors import (
+    FILE_PARSE_ERROR,
     INVALID_CONFIG_ERROR,
     NO_SUCH_BUCKET_ERROR,
     TOO_MANY_FILES_ERROR,
@@ -35,10 +45,16 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.obj
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.object_store.settings import (
     CONNECT_TIMEOUT_SECONDS,
+    COPY_CHUNK_BYTES,
     MAX_LISTED_KEYS,
     MAX_REQUEST_ATTEMPTS,
+    MAX_UNSIZED_OBJECT_BYTES,
     READ_TIMEOUT_SECONDS,
+    SPOOL_MEMORY_BYTES,
 )
+
+if TYPE_CHECKING:
+    from products.warehouse_sources.backend.temporal.data_imports.sources.common.aws_auth import RoleCredentials
 
 S3_MAX_PAGE_SIZE = 1000
 AZURE_PAGE_SIZE = 1000
@@ -67,12 +83,25 @@ class ObjectStore:
     root: str
     delta_uri_prefix: str
     delta_storage_options: dict[str, str] = dataclasses.field(repr=False)
+    # Read Delta data files through `fs`, so they follow its credentials instead of the fixed storage options.
+    delta_data_through_fs: bool = False
 
     def path(self, relative: str) -> str:
         return f"{self.root}/{relative}" if relative else self.root
 
     def delta_uri(self, relative: str) -> str:
         return f"{self.delta_uri_prefix}{self.path(relative)}"
+
+    def delta_data_filesystem(self, relative: str) -> pa_fs.FileSystem | None:
+        """The filesystem for a Delta table's data files, or None to let delta-rs read them itself.
+
+        Rooted at the table folder, so the fragment paths match the ones delta-rs gives.
+        """
+        if not self.delta_data_through_fs:
+            return None
+        # The pyarrow stubs declare FSSpecHandler abstract, but pyarrow implements every method.
+        handler = pa_fs.FSSpecHandler(self.fs)  # type: ignore[abstract]
+        return pa_fs.SubTreeFileSystem(self.path(relative), pa_fs.PyFileSystem(handler))
 
     def list_objects(self, relative_prefix: str, max_objects: int) -> list[StoredObject]:
         """List up to `max_objects` files under the prefix, in path order.
@@ -139,11 +168,31 @@ def _request_config(config: ObjectStoreConfig) -> dict[str, Any]:
     return request_config
 
 
+def _aio_role_session(role_credentials: "RoleCredentials") -> AioSession:
+    """An aiobotocore session that refreshes from the same role session as the boto3 client."""
+
+    async def refresh() -> dict[str, str]:
+        # The refresh calls STS through blocking code, so it runs off the event loop.
+        return await asyncio.to_thread(role_credentials.metadata)
+
+    session = AioSession()
+    # botocore sessions take refreshable credentials only through this attribute. The batch exports
+    # S3 client sets them the same way.
+    session._credentials = AioRefreshableCredentials.create_from_metadata(  # type: ignore[attr-defined]
+        role_credentials.metadata(), refresh_using=refresh, method=role_credentials.method
+    )
+    return session
+
+
 def build_s3_filesystem(config: ObjectStoreConfig) -> s3fs.S3FileSystem:
     client_kwargs: dict[str, Any] = {"region_name": config.region}
+    credential_kwargs: dict[str, Any] = (
+        {"session": _aio_role_session(config.role_credentials)}
+        if config.role_credentials is not None
+        else {"key": config.access_key_id, "secret": config.secret_access_key}
+    )
     return s3fs.S3FileSystem(
-        key=config.access_key_id,
-        secret=config.secret_access_key,
+        **credential_kwargs,
         endpoint_url=config.endpoint_url,
         client_kwargs=client_kwargs,
         config_kwargs=_request_config(config),
@@ -155,9 +204,19 @@ def build_s3_filesystem(config: ObjectStoreConfig) -> s3fs.S3FileSystem:
 
 
 def delta_storage_options(config: ObjectStoreConfig) -> dict[str, str]:
+    if config.role_credentials is not None:
+        # delta-rs takes fixed keys, so it reads the Delta log with one snapshot of the role session.
+        # The data files go through s3fs, which refreshes, so a long read outlives the snapshot.
+        metadata = config.role_credentials.metadata()
+        keys = {
+            "AWS_ACCESS_KEY_ID": metadata["access_key"],
+            "AWS_SECRET_ACCESS_KEY": metadata["secret_key"],
+            "AWS_SESSION_TOKEN": metadata["token"],
+        }
+    else:
+        keys = {"AWS_ACCESS_KEY_ID": config.access_key_id, "AWS_SECRET_ACCESS_KEY": config.secret_access_key}
     options = {
-        "AWS_ACCESS_KEY_ID": config.access_key_id,
-        "AWS_SECRET_ACCESS_KEY": config.secret_access_key,
+        **keys,
         "AWS_REGION": config.region,
         "connect_timeout": f"{CONNECT_TIMEOUT_SECONDS}s",
         "timeout": f"{READ_TIMEOUT_SECONDS}s",
@@ -192,6 +251,42 @@ class S3ObjectStore(ObjectStore):
         if self.prefix and not key_prefix:
             key = f"{self.prefix}/"
         return self._list(key, max_objects)
+
+    def open(self, relative: str) -> IO[bytes]:
+        try:
+            return ObjectStore.open(self, relative)
+        except KeyError as e:
+            if e.args != ("ContentLength",):
+                raise
+        return self._download(relative)
+
+    def _download(self, relative: str) -> IO[bytes]:
+        """Copy an object to a local file with one plain GET.
+
+        Cloud Storage unpacks an object stored with `Content-Encoding: gzip` when it sends it. For such an
+        object it gives no size and ignores ranges, and s3fs needs both to read a file in parts.
+        """
+        key = "/".join(part for part in (self.prefix, relative) if part)
+        copy = tempfile.SpooledTemporaryFile(max_size=SPOOL_MEMORY_BYTES)
+        try:
+            with closing(self.client.get_object(Bucket=self.bucket, Key=key)["Body"]) as body:
+                copied_bytes = 0
+                while chunk := body.read(COPY_CHUNK_BYTES):
+                    copied_bytes += len(chunk)
+                    if copied_bytes > MAX_UNSIZED_OBJECT_BYTES:
+                        raise ObjectStorageError(
+                            f"{FILE_PARSE_ERROR} '{relative}': the storage provider sends it without a size, and "
+                            f"it is more than {MAX_UNSIZED_OBJECT_BYTES:,} bytes. Remove the file's "
+                            "Content-Encoding metadata, or split it into smaller files."
+                        )
+                    copy.write(chunk)
+        except BaseException as e:
+            copy.close()
+            if isinstance(e, ClientError):
+                raise translate_boto_error(e) from e
+            raise
+        copy.seek(0)
+        return cast(IO[bytes], copy)
 
     def _list(self, key_prefix: str, max_objects: int) -> list[StoredObject]:
         root_key = f"{self.prefix}/" if self.prefix else ""
@@ -230,15 +325,34 @@ class S3ObjectStore(ObjectStore):
         return objects
 
 
+def _preserve_gzip_encoding(request: AWSRequest, **kwargs: Any) -> None:
+    # GCS must keep .gz objects compressed because the parsers use the filename suffix.
+    if request.url and urlsplit(request.url).path.lower().endswith(".gz"):
+        request.headers["Accept-Encoding"] = "gzip"
+
+
 def build_s3_client(config: ObjectStoreConfig) -> Any:
-    return boto3.client(
-        "s3",
-        aws_access_key_id=config.access_key_id,
-        aws_secret_access_key=config.secret_access_key,
-        region_name=config.region,
-        endpoint_url=config.endpoint_url,
-        config=BotoConfig(**_request_config(config)),
-    )
+    if config.role_credentials is not None:
+        botocore_session = botocore.session.get_session()
+        botocore_session._credentials = config.role_credentials  # type: ignore[attr-defined]
+        client = boto3.session.Session(botocore_session=botocore_session).client(
+            "s3",
+            region_name=config.region,
+            endpoint_url=config.endpoint_url,
+            config=BotoConfig(**_request_config(config)),
+        )
+    else:
+        client = boto3.client(
+            "s3",
+            aws_access_key_id=config.access_key_id,
+            aws_secret_access_key=config.secret_access_key,
+            region_name=config.region,
+            endpoint_url=config.endpoint_url,
+            config=BotoConfig(**_request_config(config)),
+        )
+    if config.provider == ObjectStoreProvider.GCS:
+        client.meta.events.register("before-sign.s3.GetObject", _preserve_gzip_encoding)
+    return client
 
 
 @functools.lru_cache(maxsize=1024)
@@ -287,6 +401,7 @@ def open_s3_store(config: ObjectStoreConfig) -> S3ObjectStore:
         root=f"{config.bucket}/{config.prefix}" if config.prefix else config.bucket,
         delta_uri_prefix="s3://",
         delta_storage_options=delta_storage_options(config),
+        delta_data_through_fs=config.role_credentials is not None,
         client=build_s3_client(config),
         bucket=config.bucket,
         prefix=config.prefix,

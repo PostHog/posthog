@@ -43,6 +43,10 @@ const REASON_TEXT: Record<string, string> = {
     recipient_suppressed: 'The recipient is on the suppression list',
     sending_paused: 'Sending is paused for this email',
     sending_suspended: 'Email sending is suspended for this project',
+    transactional_email_paused: "This email's workflow was disabled or archived",
+    sandbox_recipient_not_member:
+        "The PostHog test sender only sends to your organization members' verified email addresses",
+    sender_not_verified: 'No verified sender in this project could send this email',
     recipient_unreachable: "The recipient's address can't receive email",
     missing_recipient: 'The send had no recipient address',
     recipient_opted_out: 'The recipient opted out',
@@ -50,6 +54,36 @@ const REASON_TEXT: Record<string, string> = {
     canceled: 'The send was canceled',
     workflow_unavailable: 'The transactional email was deleted before it went out',
     attachments_missing: "The email's attachments couldn't be found",
+}
+
+// pinned: values of the log's `reason` filter - kept in sync with EmailStatusReason in nodejs/src/cdp/services/messaging/email-status.service.ts
+const REASON_FILTER_OPTIONS: Partial<Record<EmailDeliveryStatusEnumApi, { value: string; label: string }[]>> = {
+    bounced: [
+        { value: 'hard', label: 'Hard bounce' },
+        { value: 'soft', label: 'Soft bounce' },
+        { value: 'unknown', label: 'Unknown bounce' },
+    ],
+    failed: [
+        { value: 'recipient_unreachable', label: "Address can't receive email" },
+        { value: 'recipient_suppressed', label: 'On the suppression list' },
+        { value: 'missing_recipient', label: 'No recipient address' },
+        { value: 'recipient_opted_out', label: 'Opted out' },
+        { value: 'frequency_capped', label: 'Frequency capped' },
+        { value: 'sending_paused', label: 'Sending paused' },
+        { value: 'sending_suspended', label: 'Sending suspended' },
+        { value: 'transactional_email_paused', label: 'Workflow disabled' },
+        { value: 'sandbox_recipient_not_member', label: 'Not a verified member' },
+        { value: 'sender_not_verified', label: 'No verified sender' },
+        { value: 'provider_error', label: 'Provider error' },
+        { value: 'provider_rejected', label: 'Refused by the provider' },
+    ],
+}
+
+export function emailReasonOptions(
+    status: EmailDeliveryStatusEnumApi | null
+): { value: string; label: string }[] | null {
+    // A shared link can carry any status, such as `constructor`, so only the map's own keys count.
+    return (status && Object.hasOwn(REASON_FILTER_OPTIONS, status) && REASON_FILTER_OPTIONS[status]) || null
 }
 
 export function emailReasonText(reason: string | null | undefined): string | null {

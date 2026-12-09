@@ -1,45 +1,72 @@
-import clsx from 'clsx'
-import { useValues } from 'kea'
+import { useActions, useValues } from 'kea'
+import { useState } from 'react'
+
+import { IconChevronDown } from '@posthog/icons'
+import { Button } from '@posthog/quill'
 
 import { playerSettingsLogic } from 'scenes/session-recordings/player/playerSettingsLogic'
 
 import { aiConsentLogic } from '~/layout/ai/aiConsentLogic'
 
 import { QuillSummarizeRecordingBar } from 'products/replay_vision/frontend/components/QuillSummarizeRecordingBar'
-import { visionSurfaceShown } from 'products/replay_vision/frontend/utils/visionSurface'
+import { useVisionSurfaceShown } from 'products/replay_vision/frontend/utils/useVisionSurfaceShown'
 
 import { sessionRecordingPlayerLogic } from '../sessionRecordingPlayerLogic'
-import { DebugModeBanner } from './DebugModeBanner'
+import { OverviewHint } from './OverviewHint'
 import { RecordingCommentsList } from './RecordingCommentsList'
 import { RecordingTitleBlock } from './RecordingTitleBlock'
-import { WatchPanelTabs } from './WatchPanelTabs'
-import { WatchPanelTabsWithObservations } from './WatchPanelTabsWithObservations'
+import { WatchPanelSections } from './WatchPanelSections'
+import { WatchPanelSectionsWithObservations } from './WatchPanelSectionsWithObservations'
 
-export function WatchPanel(): JSX.Element | null {
-    const { logicProps, sessionRecordingId } = useValues(sessionRecordingPlayerLogic)
-    const { debugMode, watchDebugDock, watchPanelCollapsed } = useValues(playerSettingsLogic)
+export function WatchPanel({ stacked = false }: { stacked?: boolean }): JSX.Element | null {
+    const { sessionRecordingId, isFullScreen } = useValues(sessionRecordingPlayerLogic)
+    const vision = useVisionSurfaceShown()
+    const { debugMode, watchDebugDock, watchPanelCollapsed, overviewHintShown } = useValues(playerSettingsLogic)
+    const { setWatchPanelCollapsed } = useActions(playerSettingsLogic)
     const { dataProcessingAccepted } = useValues(aiConsentLogic)
+    const [collapseToggleEl, setCollapseToggleEl] = useState<HTMLElement | null>(null)
     if (!sessionRecordingId) {
         return null
     }
-    const vision = visionSurfaceShown(logicProps)
-    const debugDocked = debugMode && watchDebugDock === 'bottom'
+    const debugDocked = debugMode && watchDebugDock === 'bottom' && !stacked && !isFullScreen
+    const actions = vision ? <QuillSummarizeRecordingBar /> : undefined
+    const collapseToggle = (
+        <span ref={setCollapseToggleEl} className="flex">
+            <Button
+                size="icon"
+                onClick={() => setWatchPanelCollapsed(!watchPanelCollapsed)}
+                tooltip={watchPanelCollapsed ? 'Expand' : 'Collapse'}
+                aria-label={watchPanelCollapsed ? 'Expand' : 'Collapse'}
+                data-attr="watch-panel-collapse"
+            >
+                <IconChevronDown className={watchPanelCollapsed ? undefined : 'rotate-180'} />
+            </Button>
+        </span>
+    )
+    if (watchPanelCollapsed) {
+        return (
+            <>
+                <RecordingTitleBlock compact stacked={stacked} actions={actions} trailingActions={collapseToggle} />
+                {overviewHintShown && <OverviewHint anchor={collapseToggleEl} />}
+            </>
+        )
+    }
 
     return (
         <div
             data-quill
-            className={clsx(
-                'flex flex-col gap-4 px-1 pt-3 pb-6 text-foreground isolate min-h-0 overflow-y-auto [&>*]:shrink-0',
-                watchPanelCollapsed ? 'shrink-0' : 'flex-1'
-            )}
+            className="flex flex-col gap-3 px-1 pt-2 pb-1.5 text-foreground isolate [&>*]:shrink-0"
             data-attr="watch-panel"
         >
-            <DebugModeBanner />
-            <RecordingTitleBlock actions={vision ? <QuillSummarizeRecordingBar /> : undefined} />
+            <RecordingTitleBlock stacked={stacked} actions={actions} trailingActions={collapseToggle} />
             {vision && dataProcessingAccepted ? (
-                <WatchPanelTabsWithObservations sessionId={sessionRecordingId} debug={debugDocked} />
+                <WatchPanelSectionsWithObservations
+                    sessionId={sessionRecordingId}
+                    debug={debugDocked}
+                    hintAnchor={collapseToggleEl}
+                />
             ) : (
-                <WatchPanelTabs debug={debugDocked} />
+                <WatchPanelSections debug={debugDocked} hintAnchor={collapseToggleEl} />
             )}
             <RecordingCommentsList sessionId={sessionRecordingId} />
         </div>

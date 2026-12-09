@@ -304,6 +304,7 @@ function SingleEventDetail({ item }: ItemEventProps): JSX.Element {
                             />
                         )
                     case 'properties':
+                    case 'mcp':
                         return (
                             <SimpleKeyValueList
                                 item={properties}

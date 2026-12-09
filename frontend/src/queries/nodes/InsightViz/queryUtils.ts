@@ -72,10 +72,10 @@ export const syncSelectedVariablesToQuery = (
     selectedVariables: HogQLVariable[]
 ): HogQLVariable[] => {
     const queryCodeNames = Array.from(new Set(getVariablesFromQuery(query ?? '')))
-    const queryCodeNamesSet = new Set(queryCodeNames)
     const variablesByCodeName = new Map(variables.map((variable) => [variable.code_name, variable]))
 
-    const syncedVariables = selectedVariables.filter((variable) => queryCodeNamesSet.has(variable.code_name))
+    const availableIds = new Set(variables.map((variable) => variable.id))
+    const syncedVariables = selectedVariables.filter((variable) => availableIds.has(variable.variableId))
     const selectedVariableIds = new Set(syncedVariables.map((variable) => variable.variableId))
 
     queryCodeNames.forEach((codeName) => {
@@ -276,6 +276,7 @@ const groupedChartDisplayTypes: Record<ChartDisplayType, ChartDisplayType> = {
 
 /** clean insight queries so that we can check for semantic equality with a deep equality check */
 export const cleanInsightQuery = (query: InsightQueryNode, opts?: CompareQueryOpts): InsightQueryNode => {
+    // oxlint-disable-next-line react-doctor/no-json-parse-stringify-clone
     const dupQuery = JSON.parse(JSON.stringify(query))
 
     // remove undefined values, empty arrays and empty objects
@@ -298,6 +299,7 @@ export const cleanInsightQuery = (query: InsightQueryNode, opts?: CompareQueryOp
         const sanitizedInsightFilter = {
             ...insightFilter,
             showLegend: undefined,
+            showSummaryOnDashboards: undefined,
             showPercentStackView: undefined,
             stackBreakdownValues: undefined,
             showValuesOnSeries: undefined,
@@ -333,6 +335,7 @@ export const cleanInsightQuery = (query: InsightQueryNode, opts?: CompareQueryOp
             excludeBoxPlotOutliers: undefined,
             showAnnotations: undefined,
             annotationsScope: undefined,
+            annotationsStyle: undefined,
             showFullUrls: undefined,
             selectedInterval: undefined,
             funnelStepReference: undefined,

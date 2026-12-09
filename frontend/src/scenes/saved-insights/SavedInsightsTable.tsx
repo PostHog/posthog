@@ -19,7 +19,7 @@ import { InsightModel } from '~/types'
 import { addSavedInsightsModalLogic } from './addSavedInsightsModalLogic'
 import { InsightIcon } from './InsightIcon'
 
-interface SavedInsightsTableProps {
+export interface SavedInsightsTableProps {
     isSelected?: (insight: InsightModel) => boolean
     onToggle?: (insight: InsightModel) => void
     isToggling?: (insight: InsightModel) => boolean
@@ -111,6 +111,7 @@ export function SavedInsightsTable({
                                   <IconX className="text-danger text-xl absolute inset-0 opacity-0 transition-opacity duration-150 group-hover/status:opacity-100" />
                               </div>
                           ) : (
+                              // oxlint-disable-next-line react-doctor/no-transition-all
                               <IconPlus className="text-muted text-xl opacity-40 group-hover:opacity-100 group-hover:text-success transition-all" />
                           )
                       },

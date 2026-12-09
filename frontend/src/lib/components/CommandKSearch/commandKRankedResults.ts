@@ -9,19 +9,30 @@ import {
     SERVER_CREATED_INDEX,
     SERVER_FRECENCY_INDEX,
     compareRanks,
+    idMatchRank,
     isIdentityQuery,
     rankCandidate,
-    rankLocalItem,
     searchWords,
+    serverOnlyRank,
     tokenTypos,
 } from './commandKRanking'
-import type { CommandKRow, CommandKSection } from './commandKSections'
+import type { CommandKRow, CommandKSection, CommandKSectionKey } from './commandKSections'
 import { RESULTS_LIMIT } from './commandKSources'
 
 const BEST_MATCHES_LIMIT = 3
 const GROUP_LIMIT = 3
 const FLAT_LIST_LIMIT = 8
-const LOCAL_GROUPS = ['products', 'persons', 'settings', 'accounts']
+const LOCAL_GROUPS = ['products', 'sidebar', 'persons', 'settings', 'accounts']
+const ROW_SECTIONS = new Set<string>([
+    'results',
+    'persons',
+    'settings',
+    'accounts',
+    'sidebar',
+    'people',
+    'data-management',
+    'health',
+])
 
 interface RankedItem {
     item: SearchItem
@@ -39,74 +50,10 @@ function groupLabel(groupKey: string): string {
     if (groupKey === 'settings') {
         return 'Settings'
     }
+    if (groupKey === 'sidebar') {
+        return 'Sidebar'
+    }
     return capitalizeFirstLetter(pluralTypeName(getItemTypeDisplayName(groupKey) ?? groupKey.replace(/_/g, ' ')))
-}
-
-const RANKED_LOCAL_CACHE_SIZE = 50
-const rankedLocalCache = new WeakMap<SearchItem[], Map<string, RankedItem[]>>()
-
-function rankLocalItems(items: SearchItem[], query: string, groupKey: string): RankedItem[] {
-    const key = `${groupKey}:${query}`
-    let byQuery = rankedLocalCache.get(items)
-    if (!byQuery) {
-        byQuery = new Map()
-        rankedLocalCache.set(items, byQuery)
-    }
-    const cached = byQuery.get(key)
-    if (cached) {
-        return cached
-    }
-    const ranked = rankItems(items, query, groupKey)
-    if (byQuery.size >= RANKED_LOCAL_CACHE_SIZE) {
-        byQuery.delete(byQuery.keys().next().value!)
-    }
-    byQuery.set(key, ranked)
-    return ranked
-}
-
-function rankItems(items: SearchItem[], query: string, groupKey: string): RankedItem[] {
-    return items.flatMap((item) => {
-        const name = String(item.displayName || item.name)
-        const aliases =
-            groupKey === 'settings'
-                ? [
-                      ...(item.searchKeywords ?? []),
-                      [
-                          name,
-                          ...(item.searchKeywords ?? []),
-                          item.parentName ?? '',
-                          ...(item.contextKeywords ?? []),
-                      ].join(' '),
-                  ]
-                : item.searchKeywords
-        const ranked = rankLocalItem(query, name, aliases, !!item.parentName, groupKey === 'settings')
-        return ranked
-            ? [
-                  {
-                      item:
-                          ranked.matchedAlias && !item.hideMatchedKeyword
-                              ? { ...item, matchedSearchKeyword: ranked.matchedAlias }
-                              : item,
-                      rank: ranked.rank,
-                      groupKey,
-                  },
-              ]
-            : []
-    })
-}
-
-function rankAccounts(accounts: SearchItem[], query: string): RankedItem[] {
-    const queryMatch = rankLocalItem(query, query)
-    if (!queryMatch) {
-        return []
-    }
-    return accounts.map((item) => {
-        const nameMatch = rankLocalItem(query, String(item.displayName || item.name))
-        // The Accounts API matches the full query, including identities that the display name does not contain.
-        const rank =
-            nameMatch?.rank[0] === queryMatch.rank[0] && nameMatch.rank[1] === 0 ? nameMatch.rank : queryMatch.rank
-        return { item, rank, groupKey: 'accounts' }
-    })
 }
 
 const IDENTITY_GROUPS = ['accounts', 'persons']
@@ -155,23 +102,15 @@ function candidateFor(item: SearchItem, groupKey: string, query: string): RankCa
     }
 }
 
-function rankUnified(items: SearchItem[], query: string, groupKey: (item: SearchItem) => string): RankedItem[] {
+function rankItems(items: SearchItem[], query: string, groupKey: (item: SearchItem) => string): RankedItem[] {
     return items.flatMap((item) => {
         const key = groupKey(item)
-        const ranked = rankCandidate(query, candidateFor(item, key, query))
-        if (!ranked) {
-            return item.rankKey ? [{ item, rank: item.rankKey, groupKey: key }] : []
-        }
-        return [
-            {
-                item:
-                    ranked.matchedAlias && !item.hideMatchedKeyword
-                        ? { ...item, matchedSearchKeyword: ranked.matchedAlias }
-                        : item,
-                rank: ranked.rank,
-                groupKey: key,
-            },
-        ]
+        const candidate = candidateFor(item, key, query)
+        const rank =
+            item.idMatch && item.rankKey
+                ? idMatchRank(item.rankKey, candidate)
+                : (rankCandidate(query, candidate) ?? (item.rankKey && serverOnlyRank(item.rankKey, candidate)))
+        return rank ? [{ item, rank, groupKey: key }] : []
     })
 }
 
@@ -186,13 +125,7 @@ const itemRow = (
     kind: 'item',
     key: `${section}/${item.id}`,
     item,
-    section:
-        item.category === 'results' ||
-        item.category === 'persons' ||
-        item.category === 'settings' ||
-        item.category === 'accounts'
-            ? item.category
-            : 'products',
+    section: ROW_SECTIONS.has(item.category) ? (item.category as CommandKSectionKey) : 'products',
     highlightWords,
     ranked: true,
     showType,
@@ -307,6 +240,7 @@ interface RankedResultsInput {
     highlightWords: string[]
     results: SearchItem[]
     products: SearchItem[]
+    sidebar?: SearchItem[]
     persons?: SearchItem[]
     settings?: SearchItem[]
     unrankedSettings?: SearchItem[]
@@ -314,7 +248,6 @@ interface RankedResultsInput {
     accounts?: SearchItem[]
     state: CommandKSection['state']
     scoped: boolean
-    unifiedRanking?: boolean
 }
 
 export function buildRankedResults({
@@ -322,6 +255,7 @@ export function buildRankedResults({
     highlightWords,
     results,
     products,
+    sidebar = [],
     persons = [],
     settings = [],
     unrankedSettings = [],
@@ -329,25 +263,15 @@ export function buildRankedResults({
     accounts = [],
     state,
     scoped,
-    unifiedRanking = false,
 }: RankedResultsInput): CommandKSection[] {
-    const candidates: RankedItem[] = (
-        unifiedRanking
-            ? [
-                  ...rankUnified(results, query, groupKeyFor),
-                  ...rankUnified(products, query, () => 'products'),
-                  ...rankUnified(persons, query, () => 'persons'),
-                  ...rankUnified(settings, query, () => 'settings'),
-                  ...rankUnified(accounts, query, () => 'accounts'),
-              ]
-            : [
-                  ...results.map((item) => ({ item, rank: item.rankKey ?? [], groupKey: groupKeyFor(item) })),
-                  ...rankLocalItems(products, query, 'products'),
-                  ...rankLocalItems(persons, query, 'persons'),
-                  ...rankLocalItems(settings, query, 'settings'),
-                  ...rankAccounts(accounts, query),
-              ]
-    ).sort((a, b) => compareRanks(a.rank, b.rank))
+    const candidates: RankedItem[] = [
+        ...rankItems(results, query, groupKeyFor),
+        ...rankItems(products, query, () => 'products'),
+        ...rankItems(sidebar, query, () => 'sidebar'),
+        ...rankItems(persons, query, () => 'persons'),
+        ...rankItems(settings, query, () => 'settings'),
+        ...rankItems(accounts, query, () => 'accounts'),
+    ].sort((a, b) => compareRanks(a.rank, b.rank))
     if (!candidates.length) {
         return []
     }

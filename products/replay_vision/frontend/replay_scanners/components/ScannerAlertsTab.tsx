@@ -12,6 +12,7 @@ import { getReplayVisionEditDisabledReason } from '../../utils/accessControl'
 import { replayScannerLogic } from '../replayScannerLogic'
 import { scannerAlertsLogic } from '../scannerAlertsLogic'
 import { alertTagOptions, conditionSummary, selectionSummary } from '../scannerAlertUtils'
+import { scannerObservationStatsLogic } from '../scannerObservationStatsLogic'
 import { ScannerAlertCreateModal } from './ScannerAlertCreateModal'
 import { ScannerAlertEditModal } from './ScannerAlertEditModal'
 import { ScannerAlertStateTag } from './ScannerAlertStateTag'
@@ -34,7 +35,8 @@ function ScannerAlertsTabContent({ scannerId }: { scannerId: string }): JSX.Elem
         openEditAlertModal,
         closeEditAlertModal,
     } = useActions(scannerAlertsLogic)
-    const { scanner, availableTags } = useValues(replayScannerLogic({ id: scannerId }))
+    const { scanner } = useValues(replayScannerLogic({ id: scannerId }))
+    const { availableTags } = useValues(scannerObservationStatsLogic({ id: scannerId }))
     const scannerType = scanner?.scanner_type
     // Configured categories plus the freeform tags observations have carried, so the alert's tag
     // field suggests every tag this scanner can match instead of asking for them from memory.

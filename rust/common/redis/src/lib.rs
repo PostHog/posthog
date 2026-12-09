@@ -290,6 +290,12 @@ pub trait Client: Send + Sync {
     async fn hget(&self, k: String, field: String) -> Result<String, CustomRedisError>;
     async fn scard(&self, k: String) -> Result<u64, CustomRedisError>;
     async fn mget(&self, keys: Vec<String>) -> Result<Vec<Option<Vec<u8>>>, CustomRedisError>;
+    /// Like `mget`, but sends one pipelined `GET` per key, so the keys do not need to share a
+    /// cluster hash slot.
+    async fn get_multiple(
+        &self,
+        keys: Vec<String>,
+    ) -> Result<Vec<Option<Vec<u8>>>, CustomRedisError>;
     async fn scard_multiple(&self, keys: Vec<String>) -> Result<Vec<u64>, CustomRedisError>;
     async fn batch_sadd_expire(
         &self,
@@ -300,6 +306,7 @@ pub trait Client: Send + Sync {
         &self,
         items: Vec<(String, String, usize)>, // (key, value, ttl_seconds)
     ) -> Result<Vec<bool>, CustomRedisError>;
+    /// Sends one pipelined `DEL` per key, so the keys do not need to share a cluster hash slot.
     async fn batch_del(&self, keys: Vec<String>) -> Result<(), CustomRedisError>;
     /// Execute a batch of pipeline commands atomically in a single round-trip.
     ///
@@ -364,12 +371,14 @@ impl<T: Client + Clone> ClientPipelineExt for T {}
 
 // Module declarations
 mod client;
+mod lazy;
 mod mock;
 mod pipeline;
 mod read_write;
 
 // Re-export public APIs
 pub use client::{RedisClient, ScriptRunner};
+pub use lazy::LazyQuotaRedisClient;
 pub use mock::{MockRedisCall, MockRedisClient, MockRedisValue};
 pub use read_write::{ReadWriteClient, ReadWriteClientConfig};
 

@@ -10,6 +10,10 @@ from products.warehouse_sources.backend.temporal.data_imports.cdc.adapters impor
     get_cdc_adapter,
     source_type_supports_cdc,
 )
+from products.warehouse_sources.backend.temporal.data_imports.cdc.target import (
+    management_connection_for_source,
+    read_cdc_config,
+)
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.base import ConfigType, _BaseSource
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.typings import SourceInputs, SourceResponse
 
@@ -54,7 +58,7 @@ class CDCSourceMixin(_BaseSource[ConfigType]):
         if not source_type_supports_cdc(source.source_type):
             return
         adapter = get_cdc_adapter(source)
-        cdc_config = adapter.parse_cdc_config(source)
+        cdc_config = read_cdc_config(adapter, source)
         if not cdc_config.enabled:
             return
 
@@ -73,13 +77,42 @@ class CDCSourceMixin(_BaseSource[ConfigType]):
             return
 
         try:
-            with adapter.management_connection(source, connect_timeout=10) as conn:
-                adapter.drop_stream(conn, source)
+            with management_connection_for_source(adapter, source, connect_timeout=10) as (conn, target):
+                adapter.drop_stream(conn, target)
         except Exception:
             log.exception(
                 "Failed to drop CDC slot/publication on source DB (best-effort)",
                 extra={"source_id": str(source.id), "slot_name": cdc_config.stream_name},
             )
+
+    def _record_cdc_snapshot_position(
+        self, schema: ExternalDataSchema, inputs: SourceInputs, *, rebuild: bool, resuming: bool
+    ) -> None:
+        """Record the source's log position before a snapshot in a history mode reads the table.
+
+        Only a rebuild replaces a recorded position, because an earlier attempt may already have
+        written rows. A position that cannot be read is recorded as unknown, and the history lane
+        then replays the whole buffer.
+        """
+        from products.warehouse_sources.backend.models.external_data_schema import update_sync_type_config_keys
+        from products.warehouse_sources.backend.temporal.data_imports.cdc.batcher import is_history_table_mode
+        from products.warehouse_sources.backend.temporal.data_imports.cdc.snapshot_lane import CDC_SNAPSHOT_POSITION_KEY
+
+        if not is_history_table_mode(schema.cdc_table_mode):
+            return
+        recorded = CDC_SNAPSHOT_POSITION_KEY in (schema.sync_type_config or {})
+        if not rebuild and (recorded or resuming):
+            return
+        try:
+            adapter = get_cdc_adapter(schema.source)
+            with management_connection_for_source(adapter, schema.source) as (conn, _target):
+                position = adapter.position_to_seq(adapter.current_position(conn))
+        except Exception:
+            inputs.logger.warning("cdc_snapshot_position_unread", schema_id=str(schema.id), exc_info=True)
+            update_sync_type_config_keys(schema.id, schema.team_id, updates={CDC_SNAPSHOT_POSITION_KEY: None})
+            return
+        update_sync_type_config_keys(schema.id, schema.team_id, updates={CDC_SNAPSHOT_POSITION_KEY: position})
+        inputs.logger.info("cdc_snapshot_position_recorded", schema_id=str(schema.id), position=position)
 
     def _buffered_cdc_source(self, schema: ExternalDataSchema, inputs: SourceInputs) -> SourceResponse:
         """A `SourceResponse` reading this streaming, seeded schema's S3 change buffer."""
@@ -89,6 +122,7 @@ class CDCSourceMixin(_BaseSource[ConfigType]):
         from products.warehouse_sources.backend.temporal.data_imports.cdc.companion_jobs import (
             retire_orphaned_companions,
         )
+        from products.warehouse_sources.backend.temporal.data_imports.cdc.dispatch import buffer_generation
         from products.warehouse_sources.backend.temporal.data_imports.cdc.history_table import kept_history_naming
         from products.warehouse_sources.backend.temporal.data_imports.cdc.snapshot_lane import hand_reset_to_capture
         from products.warehouse_sources.backend.temporal.data_imports.cdc.source_manager import (
@@ -175,6 +209,7 @@ class CDCSourceMixin(_BaseSource[ConfigType]):
             inputs.logger,
             deletion_floor=deletion_floor,
             proof=proof,
+            generation_seen=buffer_generation(schema.sync_type_config),
         )
         return SourceResponse(
             name=lanes[0].name,

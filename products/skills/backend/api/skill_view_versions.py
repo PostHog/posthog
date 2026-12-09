@@ -14,10 +14,12 @@ from rest_framework.response import Response
 from posthog.api.monitoring import monitor
 from posthog.models import User
 
-from products.ai_observability.backend.api.metrics import llma_track_latency
+from products.signals.backend.facade.api import ScoutSkillVariantFile
+from products.skills.backend.api.metrics import skills_track_latency
 
 from ..marketplace.packaging import frontmatter_document, render_skill_md
 from ..models.skills import LLMSkill
+from .archive_guards import SkillPublishRefused
 from .skill_analytics import publish_analytics_props, record_skill_event
 from .skill_error_responses import skill_write_error_response, version_conflict_response
 from .skill_manifest import build_skill_manifests
@@ -64,7 +66,7 @@ class SkillVersionActionsMixin(SkillAccessMixin):
         responses={200: LLMSkillSerializer},
     )
     @action(methods=["GET"], detail=False, url_path=r"name/(?P<skill_name>[^/]+)")
-    @llma_track_latency("llma_skills_get_by_name")
+    @skills_track_latency("llma_skills_get_by_name")
     @monitor(feature=None, endpoint="llma_skills_get_by_name", method="GET")
     def get_by_name(self, request: Request, skill_name: str = "", **kwargs) -> Response:
         version_params = self._validated_query(LLMSkillBodyFetchQuerySerializer, request)
@@ -79,6 +81,14 @@ class SkillVersionActionsMixin(SkillAccessMixin):
         if skill is None:
             return self._skill_not_found_response(skill_name, version)
 
+        file_overrides: dict[str, ScoutSkillVariantFile] = {}
+        variant = self._run_skill_variant(skill)
+        if variant is not None:
+            if variant.body is not None:
+                skill.body = variant.body
+                skill.stamp_digest()
+            file_overrides = {file.path: file for file in variant.files}
+
         # Cap the first page when the caller doesn't page explicitly, so body_next_offset is a
         # valid continuation offset even when the full body would be truncated in transit.
         body_length = cast(int | None, version_params.get("body_length"))
@@ -90,6 +100,7 @@ class SkillVersionActionsMixin(SkillAccessMixin):
                 skill,
                 body_offset=cast(int | None, version_params.get("body_offset")),
                 body_length=body_length,
+                file_overrides=file_overrides,
             )
         )
 
@@ -107,7 +118,7 @@ class SkillVersionActionsMixin(SkillAccessMixin):
 
     @extend_schema(request=LLMSkillPublishSerializer, responses={200: LLMSkillSerializer})
     @get_by_name.mapping.patch
-    @llma_track_latency("llma_skills_publish_by_name")
+    @skills_track_latency("llma_skills_publish_by_name")
     @monitor(feature=None, endpoint="llma_skills_publish_by_name", method="PATCH")
     def update_by_name(self, request: Request, skill_name: str = "", **kwargs) -> Response:
         guard_error = self._guard_write(request, skill_name)
@@ -134,6 +145,7 @@ class SkillVersionActionsMixin(SkillAccessMixin):
             LLMSkillVersionLimitError,
             LLMSkillDescriptionTooLongError,
             LLMSkillEditError,
+            SkillPublishRefused,
         ) as err:
             error_response = skill_write_error_response(
                 err, skill_name, not_found_response=self._skill_not_found_response
@@ -247,7 +259,7 @@ class SkillVersionActionsMixin(SkillAccessMixin):
         url_path=r"resolve/name/(?P<skill_name>[^/]+)",
         required_scopes=["llm_skill:read"],
     )
-    @llma_track_latency("llma_skills_resolve_by_name")
+    @skills_track_latency("llma_skills_resolve_by_name")
     @monitor(feature=None, endpoint="llma_skills_resolve_by_name", method="GET")
     def resolve_by_name(self, request: Request, skill_name: str = "", **kwargs) -> Response:
         auth_error = self._ensure_web_authenticated(request)
@@ -296,7 +308,7 @@ class SkillVersionActionsMixin(SkillAccessMixin):
         url_path=r"name/(?P<skill_name>[^/]+)/skill-md",
         required_scopes=["llm_skill:read"],
     )
-    @llma_track_latency("llma_skills_skill_md")
+    @skills_track_latency("llma_skills_skill_md")
     @monitor(feature=None, endpoint="llma_skills_skill_md", method="GET")
     def skill_md(self, request: Request, skill_name: str = "", **kwargs) -> Response:
         """The rendered SKILL.md plus its frontmatter as JSON, for a host that serves the file.
@@ -332,7 +344,7 @@ class SkillVersionActionsMixin(SkillAccessMixin):
         url_path=r"name/(?P<skill_name>[^/]+)/manifest",
         required_scopes=["llm_skill:read"],
     )
-    @llma_track_latency("llma_skills_manifest")
+    @skills_track_latency("llma_skills_manifest")
     @monitor(feature=None, endpoint="llma_skills_manifest", method="GET")
     def manifest(self, request: Request, skill_name: str = "", **kwargs) -> Response:
         """Every file of one skill with the digest and size of the bytes the store serves for it.

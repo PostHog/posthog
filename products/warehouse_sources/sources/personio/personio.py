@@ -282,9 +282,12 @@ def personio_source(
             parent_endpoint_extra={"data_selector": "_data", "paginator": PersonioPaginator()},
             child_endpoint_extra={"data_selector": "_data", "paginator": PersonioPaginator()},
             child_params_extra=incremental_params,
+            parent_data_map=config.parent_data_map,
             resume_hook=save_fanout_checkpoint,
             initial_paginator_state=resume.fanout_state if resume else None,
         )
+        if config.row_map is not None:
+            resource = cast(Resource, resource).add_map(config.row_map)
         items = lambda: resource
     elif config.monthly_windows or config.query_variants:
         segmented = _segmented_resource(endpoint, config, auth, team_id, job_id, resumable_source_manager, resume)

@@ -1,6 +1,7 @@
 import re
 import json
 import uuid
+import asyncio
 import functools
 import contextlib
 from collections.abc import AsyncIterable, AsyncIterator
@@ -78,6 +79,9 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.con
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.maintenance import DeltaMaintenance
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.table import DeltaTableRef
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.writer import DeltaWriter
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.row_transforms import (
+    TransformResult,
+)
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.pipeline import PipelineV3
 from products.warehouse_sources.backend.temporal.data_imports.post_import_job import (
     PostImportWorkflow,
@@ -134,7 +138,17 @@ from products.warehouse_sources.backend.types import (
     IncrementalSyncBlockedReason,
 )
 
+from ee.billing.quota_limiting import (
+    QuotaLimitingCaches,
+    QuotaResource,
+    add_limited_team_tokens,
+    remove_limited_team_tokens,
+)
+
 BUCKET_NAME = "test-pipeline"
+IS_TEAM_LIMITED = (
+    "products.warehouse_sources.backend.temporal.data_imports.workflow_activities.check_billing_limits.is_team_limited"
+)
 SESSION = aioboto3.Session()
 create_test_client = functools.partial(SESSION.client, endpoint_url=settings.OBJECT_STORAGE_ENDPOINT)
 
@@ -220,7 +234,7 @@ def _create_worker(activity_environment: WorkflowEnvironment, activity_executor:
             DuckLakeRegisterDataImportsWorkflow,
             PostImportWorkflow,
         ],
-        activities=ACTIVITIES + DUCKLAKE_ACTIVITIES,  # type: ignore
+        activities=ACTIVITIES + DUCKLAKE_ACTIVITIES,
         workflow_runner=UnsandboxedWorkflowRunner(),
         activity_executor=activity_executor,
         max_concurrent_activities=50,
@@ -454,22 +468,21 @@ async def _execute_workflow(
         retry_policy=RetryPolicy(maximum_attempts=1),
     )
 
-    # The load-dependent post-import steps run in an abandoned child, so
-    # assertions on its side effects (e.g. storage_delta_mib) would race
-    # worker shutdown — await it before leaving the worker context. Absent
-    # on paths that never start it (V3 consumer-owned, non-completed jobs).
+    # Post-import and CDP run in abandoned children. Wait for their side effects
+    # before shutting down the worker; some import paths start neither child.
     job = await sync_to_async(
         ExternalDataJob.objects.filter(team_id=inputs.team_id, schema_id=inputs.external_data_schema_id)
         .order_by("-created_at")
         .first
     )()
     if job is not None:
-        handle = activity_environment.client.get_workflow_handle(build_post_import_workflow_id(str(job.id)))
-        try:
-            await handle.result()
-        except RPCError as e:
-            if e.status != RPCStatusCode.NOT_FOUND:
-                raise
+        for child_id in (build_post_import_workflow_id(str(job.id)), f"dwh-cdp-producer-job-{job.id}"):
+            handle = activity_environment.client.get_workflow_handle(child_id)
+            try:
+                await handle.result()
+            except RPCError as e:
+                if e.status != RPCStatusCode.NOT_FOUND:
+                    raise
 
 
 async def _execute_run(
@@ -912,15 +925,7 @@ async def test_sql_database_missing_incremental_values(team, postgres_config, po
         schema_name="test_table",
         table_name="postgres_test_table",
         source_type="Postgres",
-        job_inputs={
-            "host": postgres_config["host"],
-            "port": postgres_config["port"],
-            "database": postgres_config["database"],
-            "user": postgres_config["user"],
-            "password": postgres_config["password"],
-            "schema": postgres_config["schema"],
-            "ssh_tunnel_enabled": "False",
-        },
+        job_inputs=_postgres_job_inputs(postgres_config),
         mock_data_response=[],
         sync_type=ExternalDataSchemaSyncType.INCREMENTAL,
         sync_type_config={"incremental_field": "id", "incremental_field_type": "integer"},
@@ -954,15 +959,7 @@ async def test_sql_database_incremental_initial_value(team, postgres_config, pos
         schema_name="test_table",
         table_name="postgres_test_table",
         source_type="Postgres",
-        job_inputs={
-            "host": postgres_config["host"],
-            "port": postgres_config["port"],
-            "database": postgres_config["database"],
-            "user": postgres_config["user"],
-            "password": postgres_config["password"],
-            "schema": postgres_config["schema"],
-            "ssh_tunnel_enabled": "False",
-        },
+        job_inputs=_postgres_job_inputs(postgres_config),
         mock_data_response=[],
         sync_type=ExternalDataSchemaSyncType.INCREMENTAL,
         sync_type_config={"incremental_field": "id", "incremental_field_type": "integer"},
@@ -979,9 +976,7 @@ async def test_sql_database_incremental_initial_value(team, postgres_config, pos
     assert len(res.results) == 1
 
 
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.asyncio
-async def test_billing_limits(team, stripe_customer, mock_stripe_client):
+async def _create_stripe_customer_schema(team: Team) -> tuple[str, ExternalDataSchema, ExternalDataWorkflowInputs]:
     with time_machine.travel("2024-01-01T12:00:00Z", tick=False):
         source = await sync_to_async(ExternalDataSource.objects.create)(
             source_id=uuid.uuid4(),
@@ -990,10 +985,7 @@ async def test_billing_limits(team, stripe_customer, mock_stripe_client):
             team=team,
             status="running",
             source_type="Stripe",
-            job_inputs={
-                "auth_method": {"selection": "api_key", "stripe_secret_key": "test-key"},
-                "stripe_account_id": "acct_id",
-            },
+            job_inputs=_STRIPE_JOB_INPUTS,
         )
 
     schema = await sync_to_async(ExternalDataSchema.objects.create)(
@@ -1004,19 +996,29 @@ async def test_billing_limits(team, stripe_customer, mock_stripe_client):
         sync_type_config={},
     )
 
-    workflow_id = str(uuid.uuid4())
     inputs = ExternalDataWorkflowInputs(
         team_id=team.id,
         external_data_source_id=source.pk,
         external_data_schema_id=schema.id,
     )
+    return str(uuid.uuid4()), schema, inputs
 
-    with mock.patch(
-        "ee.billing.quota_limiting.list_limited_team_attributes",
-    ) as mock_list_limited_team_attributes:
-        mock_list_limited_team_attributes.return_value = [team.api_token]
 
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_billing_limits(team, stripe_customer, mock_stripe_client):
+    workflow_id, schema, inputs = await _create_stripe_customer_schema(team)
+
+    limited_until = int(timezone.now().timestamp()) + 3600
+    add_limited_team_tokens(
+        QuotaResource.ROWS_SYNCED, {team.api_token: limited_until}, QuotaLimitingCaches.QUOTA_LIMITER_CACHE_KEY
+    )
+    try:
         await _execute_run(workflow_id, inputs, stripe_customer["data"])
+    finally:
+        remove_limited_team_tokens(
+            QuotaResource.ROWS_SYNCED, [team.api_token], QuotaLimitingCaches.QUOTA_LIMITER_CACHE_KEY
+        )
 
     job: ExternalDataJob = await sync_to_async(ExternalDataJob.objects.get)(team_id=team.id, schema_id=schema.pk)
 
@@ -1029,40 +1031,9 @@ async def test_billing_limits(team, stripe_customer, mock_stripe_client):
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
 async def test_create_external_job_failure(team, stripe_customer, mock_stripe_client):
-    with time_machine.travel("2024-01-01T12:00:00Z", tick=False):
-        source = await sync_to_async(ExternalDataSource.objects.create)(
-            source_id=uuid.uuid4(),
-            connection_id=uuid.uuid4(),
-            destination_id=uuid.uuid4(),
-            team=team,
-            status="running",
-            source_type="Stripe",
-            job_inputs={
-                "auth_method": {"selection": "api_key", "stripe_secret_key": "test-key"},
-                "stripe_account_id": "acct_id",
-            },
-        )
+    workflow_id, schema, inputs = await _create_stripe_customer_schema(team)
 
-    schema = await sync_to_async(ExternalDataSchema.objects.create)(
-        name="Customer",
-        team_id=team.pk,
-        source_id=source.pk,
-        sync_type=ExternalDataSchemaSyncType.FULL_REFRESH,
-        sync_type_config={},
-    )
-
-    workflow_id = str(uuid.uuid4())
-    inputs = ExternalDataWorkflowInputs(
-        team_id=team.id,
-        external_data_source_id=source.pk,
-        external_data_schema_id=schema.id,
-    )
-
-    with mock.patch(
-        "ee.billing.quota_limiting.list_limited_team_attributes",
-    ) as mock_list_limited_team_attributes:
-        mock_list_limited_team_attributes.side_effect = Exception("Ruhoh!")
-
+    with mock.patch(IS_TEAM_LIMITED, side_effect=Exception("Ruhoh!")):
         with pytest.raises(Exception):
             await _execute_run(workflow_id, inputs, stripe_customer["data"])
 
@@ -1162,13 +1133,9 @@ async def test_non_retryable_error(team, zendesk_brands):
     )
 
     with (
-        mock.patch(
-            "ee.billing.quota_limiting.list_limited_team_attributes",
-        ) as mock_list_limited_team_attributes,
+        mock.patch(IS_TEAM_LIMITED, side_effect=Exception("404 Client Error: Not Found for url")),
         mock.patch.object(posthoganalytics, "capture") as capture_mock,
     ):
-        mock_list_limited_team_attributes.side_effect = Exception("404 Client Error: Not Found for url")
-
         with pytest.raises(Exception):
             await _execute_run(workflow_id, inputs, zendesk_brands["brands"])
 
@@ -1187,45 +1154,14 @@ async def test_non_retryable_error(team, zendesk_brands):
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
 async def test_non_retryable_error_with_special_characters(team, stripe_customer, mock_stripe_client):
-    with time_machine.travel("2024-01-01T12:00:00Z", tick=False):
-        source = await sync_to_async(ExternalDataSource.objects.create)(
-            source_id=uuid.uuid4(),
-            connection_id=uuid.uuid4(),
-            destination_id=uuid.uuid4(),
-            team=team,
-            status="running",
-            source_type="Stripe",
-            job_inputs={
-                "auth_method": {"selection": "api_key", "stripe_secret_key": "test-key"},
-                "stripe_account_id": "acct_id",
-            },
-        )
-
-    schema = await sync_to_async(ExternalDataSchema.objects.create)(
-        name="Customer",
-        team_id=team.pk,
-        source_id=source.pk,
-        sync_type=ExternalDataSchemaSyncType.FULL_REFRESH,
-        sync_type_config={},
-    )
-
-    workflow_id = str(uuid.uuid4())
-    inputs = ExternalDataWorkflowInputs(
-        team_id=team.id,
-        external_data_source_id=source.pk,
-        external_data_schema_id=schema.id,
-    )
+    workflow_id, schema, inputs = await _create_stripe_customer_schema(team)
 
     with (
         mock.patch(
-            "ee.billing.quota_limiting.list_limited_team_attributes",
-        ) as mock_list_limited_team_attributes,
+            IS_TEAM_LIMITED, side_effect=Exception("401 Client Error:\nUnauthorized for url: https://api.stripe.com")
+        ),
         mock.patch.object(posthoganalytics, "capture") as capture_mock,
     ):
-        mock_list_limited_team_attributes.side_effect = Exception(
-            "401 Client Error:\nUnauthorized for url: https://api.stripe.com"
-        )
-
         with pytest.raises(Exception):
             await _execute_run(workflow_id, inputs, stripe_customer["data"])
 
@@ -1550,7 +1486,7 @@ async def test_delta_no_merging_on_first_sync(
         mock.patch.object(DeltaTable, "merge") as mock_merge,
         mock.patch.object(deltalake, "write_deltalake") as mock_write,
         mock.patch(
-            "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.processor.run_post_load_operations",
+            "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.run_completion.run_post_load_operations",
             new_callable=AsyncMock,
         ) as mock_v3_post_load,
     ):
@@ -1630,7 +1566,7 @@ async def test_delta_no_merging_on_first_sync_uncapped_chunk_size(team, postgres
         mock.patch.object(DeltaTable, "merge") as mock_merge,
         mock.patch.object(deltalake, "write_deltalake") as mock_write,
         mock.patch(
-            "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.processor.run_post_load_operations",
+            "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.run_completion.run_post_load_operations",
             new_callable=AsyncMock,
         ),
     ):
@@ -1723,7 +1659,7 @@ async def test_delta_no_merging_on_first_sync_after_reset(
         mock.patch.object(DeltaTable, "merge") as mock_merge,
         mock.patch.object(deltalake, "write_deltalake") as mock_write,
         mock.patch(
-            "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.processor.run_post_load_operations",
+            "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.run_completion.run_post_load_operations",
             new_callable=AsyncMock,
         ) as mock_v3_post_load,
     ):
@@ -2453,13 +2389,13 @@ async def test_partition_folders_with_existing_table(team, postgres_config, post
     )
     await postgres_connection.commit()
 
-    def mock_apply_partitioning(export_signal, pa_table, existing_delta_table, schema):
-        return pa_table
+    def mock_apply_partitioning(export_signal, pa_table, existing_delta_table):
+        return TransformResult(table=pa_table)
 
     # Emulate an existing table with no partitions
     with (
         mock.patch(
-            "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.processor._apply_partitioning",
+            "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.row_transforms.apply_partitioning",
             mock_apply_partitioning,
         ),
     ):
@@ -2546,13 +2482,13 @@ async def test_partition_folders_with_existing_table_and_pipeline_reset(
     )
     await postgres_connection.commit()
 
-    def mock_apply_partitioning(export_signal, pa_table, existing_delta_table, schema):
-        return pa_table
+    def mock_apply_partitioning(export_signal, pa_table, existing_delta_table):
+        return TransformResult(table=pa_table)
 
     # Emulate an existing table with no partitions
     with (
         mock.patch(
-            "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.processor._apply_partitioning",
+            "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.row_transforms.apply_partitioning",
             mock_apply_partitioning,
         ),
     ):
@@ -2686,7 +2622,7 @@ async def test_partition_folders_delta_merge_called_with_partition_predicate(
         mock.patch.object(DeltaTable, "merge") as mock_merge,
         mock.patch.object(deltalake, "write_deltalake") as mock_write,
         mock.patch(
-            "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.processor.run_post_load_operations",
+            "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.run_completion.run_post_load_operations",
             new_callable=AsyncMock,
         ) as mock_v3_post_load,
         # This test asserts on the delta-rs MERGE call itself (predicate, call count), so force
@@ -2741,7 +2677,7 @@ async def test_row_tracking_incrementing(team, postgres_config, postgres_connect
         ) as mock_decrement_rows,
         mock.patch("products.warehouse_sources.backend.temporal.data_imports.external_data_job.finish_row_tracking"),
         mock.patch(
-            "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.processor.finish_row_tracking"
+            "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.run_completion.finish_row_tracking"
         ) as mock_finish_row_tracking_consumer,
     ):
         _, inputs = await _run(
@@ -3683,7 +3619,9 @@ async def test_cdp_producer_push_to_kafka(
     )
 
     mock_kafka_producer = mock.MagicMock()
-    mock_kafka_producer.produce = mock.AsyncMock()
+    acknowledged = asyncio.get_running_loop().create_future()
+    acknowledged.set_result(None)
+    mock_kafka_producer.produce = mock.AsyncMock(return_value=acknowledged)
     mock_kafka_producer.flush = mock.AsyncMock()
     mock_kafka_producer.close = mock.AsyncMock()
 
@@ -3784,10 +3722,15 @@ async def test_stripe_webhook_s3_charges(team, stripe_charge, mock_stripe_client
         enabled=True,
         deleted=False,
         type="warehouse_source_webhook",
-        inputs_schema=[{"key": "schema_mapping", "type": "json"}, {"key": "source_id", "type": "string"}],
+        inputs_schema=[
+            {"key": "schema_mapping", "type": "json"},
+            {"key": "source_id", "type": "string"},
+            {"key": "signing_secret", "type": "string", "secret": True},
+        ],
         inputs={
             "schema_mapping": {"value": {"charge": schema_id_str}},
             "source_id": {"value": str(inputs.external_data_source_id)},
+            "signing_secret": {"value": "whsec_test"},
         },
     )
 
@@ -3951,10 +3894,15 @@ async def test_stripe_webhook_consumer_e2e(team, stripe_charge, mock_stripe_clie
         enabled=True,
         deleted=False,
         type="warehouse_source_webhook",
-        inputs_schema=[{"key": "schema_mapping", "type": "json"}, {"key": "source_id", "type": "string"}],
+        inputs_schema=[
+            {"key": "schema_mapping", "type": "json"},
+            {"key": "source_id", "type": "string"},
+            {"key": "signing_secret", "type": "string", "secret": True},
+        ],
         inputs={
             "schema_mapping": {"value": {"charge": schema_id_str}},
             "source_id": {"value": str(inputs.external_data_source_id)},
+            "signing_secret": {"value": "whsec_test"},
         },
     )
 

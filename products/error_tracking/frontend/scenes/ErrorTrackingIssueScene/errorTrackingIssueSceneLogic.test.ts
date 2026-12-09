@@ -1,5 +1,6 @@
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
+import posthog from 'posthog-js'
 
 import { ErrorTrackingFingerprint } from 'lib/components/Errors/types'
 import type { ErrorEventType } from 'lib/components/Errors/types'
@@ -16,6 +17,7 @@ import { issueRecordingFilterLogic } from './issueRecordingFilterLogic'
 import { linkedReportsLogic } from './linkedReportsLogic'
 
 const VALID_ISSUE_ID = '01890a1b-2c3d-4e4f-8a9b-0c1d2e3f4a5b'
+const OTHER_ISSUE_ID = '01890a1b-2c3d-4e4f-8a9b-0c1d2e3f4a5c'
 const ISSUE: ErrorTrackingRelationalIssue = {
     id: VALID_ISSUE_ID,
     name: 'TypeError',
@@ -114,7 +116,85 @@ describe('errorTrackingIssueSceneLogic', () => {
             logic.actions.loadInitialEvent('2026-01-01T00:00:00Z')
         })
             .toDispatchActions(['loadInitialEventSuccess'])
-            .toMatchValues({ initialEvent: null })
+            .toMatchValues({ initialEvent: null, initialEventLoading: false })
+    })
+
+    it('shows the last exception of the summary without a second query', async () => {
+        const queryKinds: string[] = []
+        logic.unmount()
+        useMocks({
+            post: {
+                '/api/environments/:team_id/query/:kind/': async ({ request }) => {
+                    const { query } = (await request.json()) as { query: { kind: string } }
+                    queryKinds.push(query.kind)
+                    return [
+                        200,
+                        {
+                            results: [
+                                {
+                                    last_seen: '2026-01-02T00:00:00Z',
+                                    last_event: {
+                                        uuid: 'last-event',
+                                        distinct_id: 'last-person',
+                                        timestamp: '2026-01-02T00:00:00Z',
+                                        properties: '{"$exception_list":[]}',
+                                    },
+                                    aggregations: { occurrences: 2, sessions: 2, users: 2, volume_buckets: [] },
+                                },
+                            ],
+                        },
+                    ]
+                },
+            },
+        })
+        const capture = jest.spyOn(posthog, 'capture')
+        logic = errorTrackingIssueSceneLogic({ id: OTHER_ISSUE_ID })
+        logic.mount()
+
+        await expectLogic(logic).toDispatchActions(['loadSummarySuccess']).toFinishAllListeners()
+
+        expect(logic.values).toMatchObject({
+            initialEvent: { uuid: 'last-event', properties: { $exception_list: [] } },
+            selectedEvent: { uuid: 'last-event' },
+            exceptionLoading: false,
+        })
+        expect(queryKinds).toEqual(['ErrorTrackingQuery'])
+        const shownCaptures = (): unknown[][] =>
+            capture.mock.calls.filter(([name]) => name === 'error_tracking_issue_exception_shown')
+        expect(shownCaptures()).toEqual([])
+
+        logic.actions.exceptionViewMounted()
+
+        expect(shownCaptures()).toEqual([
+            [
+                'error_tracking_issue_exception_shown',
+                { issue_id: OTHER_ISSUE_ID, duration_since_mount_ms: expect.any(Number) },
+            ],
+        ])
+    })
+
+    it('stops the exception loading state when an exception is selected before the initial event loads', async () => {
+        let releaseQueries = (): void => {}
+        const queriesReleased = new Promise<void>((resolve) => (releaseQueries = resolve))
+        logic.unmount()
+        useMocks({
+            post: {
+                '/api/environments/:team_id/query/:kind/': async () => {
+                    await queriesReleased
+                    return [200, { results: [] }]
+                },
+            },
+        })
+        logic = errorTrackingIssueSceneLogic({ id: OTHER_ISSUE_ID })
+        logic.mount()
+        await expectLogic(logic).toDispatchActions(['loadIssueSuccess'])
+        expect(logic.values.exceptionLoading).toBe(true)
+
+        logic.actions.selectEvent({ uuid: 'event-1', timestamp: '2026-01-02T00:00:00Z' } as ErrorEventType)
+
+        expect(logic.values.exceptionLoading).toBe(false)
+        releaseQueries()
+        await expectLogic(logic).toFinishAllListeners()
     })
 
     it('allows the event selection to close', () => {
@@ -133,6 +213,135 @@ describe('errorTrackingIssueSceneLogic', () => {
             .toDispatchActions(['updateIssueSeverity'])
             .toMatchValues({ issue: expect.objectContaining({ severity: 'critical' }) })
     })
+
+    it.each([
+        {
+            from: 'active' as const,
+            fromTime: null,
+            status: 'resolved' as const,
+            resolvedUntil: 'new_release' as const,
+            serverTime: '2026-01-02T03:04:05Z',
+            expectedBody: { status: 'resolved', resolved_until: 'new_release' },
+        },
+        {
+            from: 'resolved' as const,
+            fromTime: '2026-01-01T00:00:00Z',
+            status: 'active' as const,
+            resolvedUntil: undefined,
+            serverTime: null,
+            expectedBody: { status: 'active' },
+        },
+    ])(
+        'sends the mode and shows what the server returns after a change to $status',
+        async ({ from, fromTime, status, resolvedUntil, serverTime, expectedBody }) => {
+            const latestRelease = {
+                id: 'release-b',
+                version: '2.4.0',
+                project: 'web',
+                created_at: '2026-01-01T12:00:00Z',
+            }
+            let sentBody: unknown = null
+            useMocks({
+                patch: {
+                    '/api/projects/:team_id/error_tracking/issues/:id/': async ({ request }) => {
+                        sentBody = await request.json()
+                        return [
+                            200,
+                            {
+                                ...ISSUE,
+                                status,
+                                resolved_at: serverTime,
+                                resolved_until: resolvedUntil ?? null,
+                                latest_release: latestRelease,
+                            },
+                        ]
+                    },
+                },
+            })
+            await expectLogic(logic).toFinishAllListeners()
+            logic.actions.setIssue({ ...ISSUE, status: from, resolved_at: fromTime })
+
+            logic.actions.updateStatus(status, resolvedUntil)
+
+            await expectLogic(logic)
+                .toDispatchActions([issueActionsLogic.actionTypes.issueStatusUpdated])
+                .toFinishAllListeners()
+            expect(sentBody).toEqual(expectedBody)
+            expect(logic.values.issue).toMatchObject({
+                status,
+                resolved_at: serverTime,
+                resolved_until: resolvedUntil ?? null,
+                latest_release: latestRelease,
+            })
+        }
+    )
+
+    it('restores the persisted issue when a status change fails', async () => {
+        const persisted = {
+            ...ISSUE,
+            status: 'resolved' as const,
+            resolved_at: '2026-01-01T00:00:00Z',
+            resolved_until: 'next_occurrence' as const,
+        }
+        useMocks({
+            get: { '/api/environments/:team_id/error_tracking/issues/:id/': persisted },
+            patch: { '/api/projects/:team_id/error_tracking/issues/:id/': () => [500, { detail: 'Server error' }] },
+        })
+        await expectLogic(logic).toFinishAllListeners()
+        logic.actions.setIssue(persisted)
+
+        logic.actions.updateStatus('resolved', 'new_release')
+
+        await expectLogic(logic)
+            .toDispatchActions([issueActionsLogic.actionTypes.mutationFailure, 'loadIssueSuccess'])
+            .toFinishAllListeners()
+        expect(logic.values.issue).toMatchObject({
+            resolved_at: persisted.resolved_at,
+            resolved_until: 'next_occurrence',
+        })
+    })
+
+    it.each([
+        {
+            name: 'seen after a resolve until a new release',
+            status: 'resolved' as const,
+            resolvedUntil: 'new_release' as const,
+            resolvedAt: '2026-01-02T00:00:00Z',
+            expected: true,
+        },
+        {
+            name: 'seen after a resolve until the next occurrence',
+            status: 'resolved' as const,
+            resolvedUntil: 'next_occurrence' as const,
+            resolvedAt: '2026-01-02T00:00:00Z',
+            expected: false,
+        },
+        {
+            name: 'last seen before the resolve',
+            status: 'resolved' as const,
+            resolvedUntil: 'new_release' as const,
+            resolvedAt: '2026-01-04T00:00:00Z',
+            expected: false,
+        },
+        {
+            name: 'resolved before the resolve time was recorded',
+            status: 'resolved' as const,
+            resolvedUntil: null,
+            resolvedAt: null,
+            expected: false,
+        },
+        { name: 'active', status: 'active' as const, resolvedUntil: null, resolvedAt: null, expected: false },
+    ])(
+        'flags an issue that is still seen after its resolve: $name',
+        async ({ status, resolvedUntil, resolvedAt, expected }) => {
+            await expectLogic(logic).toFinishAllListeners()
+            logic.actions.setIssue({ ...ISSUE, status, resolved_until: resolvedUntil, resolved_at: resolvedAt })
+            logic.actions.setLastSeen('2026-01-03T00:00:00Z')
+
+            await expectLogic(logic).toFinishAllListeners()
+            expect(logic.values.stillSeenAfterResolve).toBe(expected)
+        }
+    )
 
     it('restores the persisted severity when an update fails', async () => {
         await expectLogic(logic).toFinishAllListeners()

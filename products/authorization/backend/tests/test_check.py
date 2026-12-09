@@ -1,12 +1,17 @@
+import itertools
 from collections.abc import Callable
+from contextlib import nullcontext
 from typing import Any
 from uuid import UUID
 
 import pytest
 from posthog.test.base import BaseTest
+from unittest.mock import PropertyMock, patch
 
+from django.apps import apps
 from django.contrib.auth.models import AnonymousUser
 from django.db import transaction
+from django.db.models import Model
 from django.http import HttpRequest, HttpResponse
 from django.test import RequestFactory
 
@@ -14,11 +19,21 @@ from parameterized import parameterized
 
 from posthog.constants import AvailableFeature
 from posthog.models import Organization, OrganizationMembership, Team, User
+from posthog.scopes.catalog import API_SCOPE_OBJECTS, APIScopeObject
 from posthog.user_permissions import UserPermissions
 
 from products.access_control.backend.facade.contracts import FallbackParent, ObjectAccessRef
-from products.access_control.backend.facade.testing import create_access_control, create_role
-from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.access_control.backend.facade.testing import (
+    add_role_member,
+    create_access_control,
+    create_property_access_control,
+    create_role,
+)
+from products.access_control.backend.facade.user_access_control import (
+    AccessControlLevel,
+    UserAccessControl,
+    model_to_resource,
+)
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import CheckRequest, Context, Parent, Resource, Subject
 from products.authorization.backend.facade.enums import Action, ResourceType
@@ -26,11 +41,38 @@ from products.authorization.backend.logic import session
 from products.authorization.backend.middleware import AuthorizationSessionMiddleware
 from products.authorization.backend.presentation.resources import resource_for_object
 from products.dashboards.backend.models.dashboard import Dashboard
+from products.event_definitions.backend.models import PropertyDefinition
 from products.warehouse_sources.backend.facade.models import DataWarehouseTable, ExternalDataSource
 
 V1_LEVELS = {Action.VIEW: "viewer", Action.CREATE: "editor", Action.EDIT: "editor", Action.DELETE: "editor"}
 OBJECT_ACTIONS = [Action.VIEW, Action.EDIT, Action.DELETE, Action.MANAGE_ACCESS]
 CATEGORY_ACTIONS = [Action.VIEW, Action.CREATE, Action.MANAGE_ACCESS]
+
+MEMBERSHIP_SCOPES: frozenset[APIScopeObject] = frozenset({"project", "organization"})
+MATRIX_LEVELS: dict[Action, tuple[AccessControlLevel, AccessControlLevel]] = {
+    Action.VIEW: ("viewer", "member"),
+    Action.EDIT: ("editor", "admin"),
+}
+# Rule states on every scope that give view and edit different answers. The rule semantics
+# themselves are checked against an oracle in access_control's property tests.
+SCOPE_RULES = {"no_rules": None, "closed": "none", "member_viewer": "viewer"}
+MATRIX_CASES = [
+    (f"{'rbac' if rbac else 'no_rbac'}_org_{org_level.name.lower()}_{rules}", rbac, org_level, member_level)
+    for rbac, org_level, (rules, member_level) in itertools.product(
+        (True, False),
+        (OrganizationMembership.Level.MEMBER, OrganizationMembership.Level.ADMIN),
+        SCOPE_RULES.items(),
+    )
+]
+
+
+def _model_for_each_scope() -> dict[APIScopeObject, type[Model]]:
+    models: dict[APIScopeObject, type[Model]] = {}
+    for model in apps.get_models():
+        scope = model_to_resource(model)
+        if scope is not None and scope not in MEMBERSHIP_SCOPES:
+            models.setdefault(scope, model)
+    return models
 
 
 class TestCheckMatchesCurrentRules(BaseTest):
@@ -123,6 +165,69 @@ class TestCheckMatchesCurrentRules(BaseTest):
         ]
 
         assert results == [self._v1(action) for action in CATEGORY_ACTIONS]
+
+    @parameterized.expand(
+        [
+            ("denied", True, "none", None, False, False),
+            ("read_only", True, "read", None, True, False),
+            ("member_override", True, "none", "read_write", True, True),
+            ("role_denies", True, "read_write", "none", False, False),
+            ("role_grants", True, "none", "read_write", True, True),
+            ("feature_disabled", False, "none", None, True, True),
+            ("outsider", True, "none", None, False, False),
+            ("project_denied", True, "read_write", None, False, False),
+            ("org_admin", True, "none", None, True, True),
+        ]
+    )
+    def test_property_value_checks_agree_with_query_list(
+        self, scenario: str, enabled: bool, default: str, override: str | None, readable: bool, writable: bool
+    ) -> None:
+        if enabled:
+            self.organization.available_product_features = [
+                {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+                {"key": AvailableFeature.PROPERTY_ACCESS_CONTROL, "name": AvailableFeature.PROPERTY_ACCESS_CONTROL},
+                {"key": AvailableFeature.ROLE_BASED_ACCESS, "name": AvailableFeature.ROLE_BASED_ACCESS},
+            ]
+            self.organization.save()
+
+        definition = PropertyDefinition.objects.create(team=self.team, name="plan", type=PropertyDefinition.Type.PERSON)
+        create_property_access_control(team_id=self.team.id, property_definition_id=definition.id, access_level=default)
+        if override is not None:
+            role_id = None
+            if scenario.startswith("role_"):
+                role_id = create_role(organization_id=self.organization.id, name="Property readers")
+                add_role_member(role_id=role_id, user_id=self.user.id)
+            create_property_access_control(
+                team_id=self.team.id,
+                property_definition_id=definition.id,
+                access_level=override,
+                organization_member_id=self.organization_membership.id if role_id is None else None,
+                role_id=role_id,
+            )
+        if scenario == "outsider":
+            self.organization_membership.delete()
+        elif scenario == "project_denied":
+            self._rule("project", "none", str(self.team.id), member=True)
+        elif scenario == "org_admin":
+            self.organization_membership.level = OrganizationMembership.Level.ADMIN
+            self.organization_membership.save(update_fields=["level"])
+        subject = Subject(user_id=self.user.id)
+        resource = Resource(type=ResourceType.PROPERTY_VALUES, project_id=self.team.id, id=str(definition.id))
+
+        assert authorization.check(
+            [CheckRequest(resource=resource, action=action, subject=subject) for action in (Action.QUERY, Action.EDIT)]
+        ) == [readable, writable]
+        listed = authorization.list_objects(
+            resource=Resource(type=resource.type, project_id=self.team.id), action=Action.QUERY, subject=subject
+        )
+        assert listed.allows(str(definition.id)) is readable
+        if scenario in {"outsider", "project_denied"}:
+            assert listed.complete and not listed.excluded and not listed.ids
+        if scenario == "denied":
+            definition_resource = Resource(
+                type=ResourceType.PROPERTY_DEFINITION, project_id=self.team.id, id=str(definition.id)
+            )
+            assert authorization.check(resource=definition_resource, action=Action.EDIT, subject=subject)
 
     @parameterized.expand([("sourced_table", True, False), ("self_managed_table", False, True)])
     def test_warehouse_table_falls_back_to_its_source(self, _name: str, sourced: bool, expected: bool) -> None:
@@ -364,11 +469,127 @@ class TestCheckMatchesCurrentRules(BaseTest):
 
     @parameterized.expand(
         [
+            ("project_member", ResourceType.PROJECT, OrganizationMembership.Level.MEMBER, None, [True, True]),
+            ("project_admin", ResourceType.PROJECT, OrganizationMembership.Level.ADMIN, None, [True, True]),
+            (
+                "organization_member",
+                ResourceType.ORGANIZATION,
+                OrganizationMembership.Level.MEMBER,
+                None,
+                [True, False],
+            ),
+            ("organization_owner", ResourceType.ORGANIZATION, OrganizationMembership.Level.OWNER, None, [True, False]),
+            ("scope_without_rules", ResourceType.PERSON, OrganizationMembership.Level.MEMBER, None, [True, True]),
+            (
+                "scope_closed_by_a_rule",
+                ResourceType.PERSON,
+                OrganizationMembership.Level.MEMBER,
+                "none",
+                [False, False],
+            ),
+            (
+                "scope_read_only_by_a_rule",
+                ResourceType.COHORT,
+                OrganizationMembership.Level.MEMBER,
+                "viewer",
+                [True, False],
+            ),
+        ]
+    )
+    def test_type_check_matches_v1(
+        self,
+        _name: str,
+        resource_type: ResourceType,
+        org_level: OrganizationMembership.Level,
+        rule: str | None,
+        expected: list[bool],
+    ) -> None:
+        self.organization_membership.level = org_level
+        self.organization_membership.save()
+        if rule:
+            self._rule(resource_type.value, rule)
+        membership_type = resource_type in (ResourceType.PROJECT, ResourceType.ORGANIZATION)
+        v1_levels = ("member", "admin") if membership_type else ("viewer", "editor")
+        resource = Resource(type=resource_type, project_id=self.team.id)
+
+        results = [
+            authorization.check(resource=resource, action=action, subject=Subject(user_id=self.user.id))
+            for action in (Action.VIEW, Action.EDIT)
+        ]
+
+        access = UserAccessControl(self.user, self.team)
+        assert results == expected
+        assert results == [access.check_access_level_for_resource(resource_type.value, level) for level in v1_levels]  # type: ignore[arg-type]
+
+    def _unsaved_object(self, model: type[Model]) -> Model:
+        pk = model._meta.pk
+        assert pk is not None
+        values: dict[str, Any] = {
+            "pk": pk.to_python(str(UUID(int=424242)) if pk.get_internal_type() == "UUIDField" else "424242")
+        }
+        if any(field.attname == "team_id" for field in model._meta.concrete_fields):
+            values["team_id"] = self.team.id
+        # Base init, because some models derive fields in their own __init__ from values a bare instance lacks.
+        obj = model.__new__(model)
+        Model.__init__(obj, **values)
+        return obj
+
+    @parameterized.expand(MATRIX_CASES)
+    def test_every_scope_matches_v1(
+        self, _name: str, rbac: bool, org_level: OrganizationMembership.Level, member_level: str | None
+    ) -> None:
+        if not rbac:
+            self.organization.available_product_features = []
+            self.organization.save()
+        self.organization_membership.level = org_level
+        self.organization_membership.save()
+        if member_level is not None:
+            for scope in API_SCOPE_OBJECTS:
+                self._rule(scope, "none")
+                self._rule(scope, member_level, member=True)
+        models = _model_for_each_scope()
+        subject = Subject(user_id=self.user.id)
+        access = UserAccessControl(self.user, self.team)
+
+        mismatches: list[str] = []
+        with authorization.authorization_session():
+            for scope in API_SCOPE_OBJECTS:
+                model = models.get(scope)
+                obj = self._unsaved_object(model) if model is not None else None
+                for action, (resource_level, member_level) in MATRIX_LEVELS.items():
+                    level = member_level if scope in MEMBERSHIP_SCOPES else resource_level
+                    sdk = authorization.check(
+                        resource=Resource(type=ResourceType(scope), project_id=self.team.id),
+                        action=action,
+                        subject=subject,
+                    )
+                    v1 = access.check_access_level_for_resource(scope, level)
+                    if sdk != v1:
+                        mismatches.append(f"{scope} type check at {level}: sdk={sdk} v1={v1}")
+                    if obj is None:
+                        continue
+                    sdk = authorization.check(
+                        resource=resource_for_object(obj, team=self.team), action=action, subject=subject
+                    )
+                    v1 = access.check_access_level_for_object(obj, level)
+                    if sdk != v1:
+                        mismatches.append(f"{type(obj).__name__} object check at {level}: sdk={sdk} v1={v1}")
+
+        assert mismatches == []
+
+    @parameterized.expand(
+        [
             ("member", OrganizationMembership.Level.MEMBER, {Action.VIEW}),
             (
                 "admin",
                 OrganizationMembership.Level.ADMIN,
                 {Action.VIEW, Action.EDIT, Action.CREATE, Action.SHARE, Action.MANAGE_ACCESS},
+            ),
+            (
+                "effective_admin",
+                OrganizationMembership.Level.MEMBER,
+                {Action.VIEW, Action.EDIT, Action.CREATE, Action.SHARE, Action.MANAGE_ACCESS},
+                OrganizationMembership.Level.ADMIN,
             ),
             (
                 "owner",
@@ -386,14 +607,25 @@ class TestCheckMatchesCurrentRules(BaseTest):
         ]
     )
     def test_organization_permissions_follow_the_membership_level(
-        self, _name: str, org_level: OrganizationMembership.Level, expected: set[Action]
+        self,
+        _name: str,
+        org_level: OrganizationMembership.Level,
+        expected: set[Action],
+        effective_level: OrganizationMembership.Level | None = None,
     ) -> None:
         self.organization_membership.level = org_level
         self.organization_membership.save()
 
-        allowed = authorization.permissions(
-            resource=resource_for_object(self.organization), subject=Subject(user_id=self.user.id)
-        )
+        with (
+            patch.object(
+                OrganizationMembership, "effective_level", new_callable=PropertyMock, return_value=effective_level
+            )
+            if effective_level is not None
+            else nullcontext()
+        ):
+            allowed = authorization.permissions(
+                resource=resource_for_object(self.organization), subject=Subject(user_id=self.user.id)
+            )
 
         assert allowed == expected
 
@@ -405,14 +637,29 @@ class TestCheckMatchesCurrentRules(BaseTest):
             authorization.permissions(resource=resource_for_object(self.organization), subject=subject) == frozenset()
         )
         assert authorization.permissions(resource=resource_for_object(self.team), subject=subject) == frozenset()
+        for resource_type in (ResourceType.PROJECT, ResourceType.ORGANIZATION):
+            type_resource = Resource(type=resource_type, project_id=self.team.id)
+            assert authorization.check(resource=type_resource, action=Action.VIEW, subject=subject) is False
 
-    def test_role_check_needs_the_role_in_that_organization(self) -> None:
-        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+    @parameterized.expand([("assigned_admin", False), ("effective_admin", True)])
+    def test_role_check_needs_the_role_in_that_organization(self, _name: str, effective_admin: bool) -> None:
+        self.organization_membership.level = (
+            OrganizationMembership.Level.MEMBER if effective_admin else OrganizationMembership.Level.ADMIN
+        )
         self.organization_membership.save()
         other_organization = Organization.objects.create(name="Other")
         subject = Subject(user_id=self.user.id)
         role_id = create_role(organization_id=self.organization.id, name="Engineers")
         foreign_role_id = create_role(organization_id=other_organization.id, name="Engineers")
+        if effective_admin:
+            self.enterContext(
+                patch.object(
+                    OrganizationMembership,
+                    "effective_level",
+                    new_callable=PropertyMock,
+                    return_value=OrganizationMembership.Level.ADMIN,
+                )
+            )
 
         own, foreign = (
             authorization.check(
@@ -493,13 +740,23 @@ class TestCheckMatchesCurrentRules(BaseTest):
                 ValueError,
             ),
             ("organization_without_an_id", {"resource": Resource(type=ResourceType.ORGANIZATION)}, ValueError),
-            ("project_without_an_id", {"resource": Resource(type=ResourceType.PROJECT, project_id=1)}, ValueError),
+            ("project_without_an_id_or_a_project", {"resource": Resource(type=ResourceType.PROJECT)}, ValueError),
             (
                 "role_without_an_organization",
                 {"resource": Resource(type=ResourceType.ROLE, id=str(UUID(int=1)))},
                 ValueError,
             ),
             ("action_without_a_level", {"action": Action.JOIN}, ValueError),
+            (
+                "view_property_values",
+                {"resource": Resource(type=ResourceType.PROPERTY_VALUES, project_id=1, id="1"), "action": Action.VIEW},
+                ValueError,
+            ),
+            (
+                "property_values_without_an_id",
+                {"resource": Resource(type=ResourceType.PROPERTY_VALUES, project_id=1), "action": Action.QUERY},
+                ValueError,
+            ),
             ("no_project", {"resource": Resource(type=ResourceType.DASHBOARD, id="1")}, ValueError),
             (
                 "warehouse_table_without_parent_in_a_missing_team",

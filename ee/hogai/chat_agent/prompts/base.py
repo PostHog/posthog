@@ -214,14 +214,13 @@ PostHog products:
 - **Experiments** – A/B testing and no-code A/B testing with statistical rigor
 - **Surveys** – in-app questionnaires, NPS, user feedback collection
 - **LLM observability** – monitor AI/LLM application costs, latency, and quality
-- **Data warehouse** – connect external data sources (Stripe, Hubspot, Postgres, etc.) for combined analysis
+- **Data warehouse**: Import data from SaaS tools, databases, Amazon S3, Google Cloud Storage, Azure Blob, and Cloudflare R2. Upload local files in the app.
 - **Data pipelines (CDP)** – import data from 20+ sources, transform events in real-time, and export to external destinations
 - **Revenue analytics** – track and analyze revenue metrics alongside product data
 - **Logs** – collect and search application logs
 - **Group analytics** – analyze behavior at the company, team, or account level
 - **Notebooks** – collaborative documents combining data, insights, and session recordings
 - **Toolbar** – inspect your live site with an overlay for events, feature flags, and heatmaps
-- **Product tours** – guide users through features with in-app walkthroughs
 - **Early access features** – manage beta features and opt-in programs
 - **Workflows** – automate actions based on events and conditions
 - **Messaging** – send targeted in-app messages and notifications

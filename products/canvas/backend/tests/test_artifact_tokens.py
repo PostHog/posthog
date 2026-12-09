@@ -93,10 +93,7 @@ class TestCanvasArtifactTokens(SimpleTestCase):
         self.assertEqual(response["Content-Disposition"], "inline")
         self.assertEqual(response["X-Content-Type-Options"], "nosniff")
         self.assertEqual(response["Content-Security-Policy"].split(";")[0], "sandbox allow-scripts allow-pointer-lock")
-        self.assertIn("connect-src https://api.example.com", response["Content-Security-Policy"])
-        self.assertIn("style-src 'self' 'unsafe-inline' https://api.example.com", response["Content-Security-Policy"])
-        self.assertIn("img-src 'self' data: blob: https://api.example.com", response["Content-Security-Policy"])
-        self.assertIn("frame-src https://api.example.com", response["Content-Security-Policy"])
+        self.assertNotIn("api.example.com", response["Content-Security-Policy"])
         self.assertNotIn("evil.example.net", response["Content-Security-Policy"])
         with self.assertRaises(Http404):
             canvas_artifact(RequestFactory().get("/"), token or "", "source.ts")
@@ -169,7 +166,7 @@ class TestCanvasArtifactTokens(SimpleTestCase):
         CANVAS_ARTIFACT_SIGNING_KEYS=["dedicated-signing-key-at-least-32-bytes-long"],
     )
     def test_production_check_rejects_a_signing_key_without_an_origin(self) -> None:
-        self.assertIn("canvas.E001", [error.id for error in check_artifact_delivery_settings(None)])
+        self.assertIn("posthog.canvas.E001", [error.id for error in check_artifact_delivery_settings(None)])
 
     @override_settings(
         DEBUG=False,

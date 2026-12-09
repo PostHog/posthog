@@ -60,7 +60,7 @@ describe('DisplayTab', () => {
         expect(screen.queryByText('Show labels')).not.toBeInTheDocument()
     })
 
-    it('keeps annotations off by default and persists the toggle', async () => {
+    it('saves annotations, a moving average and an incomplete last point on the same SQL line chart', async () => {
         initKeaTests()
 
         const key = 'display-tab-annotations-test'
@@ -116,6 +116,17 @@ describe('DisplayTab', () => {
 
         await waitFor(() => {
             expect(query.chartSettings?.showAnnotations).toBe(true)
+        })
+
+        await userEvent.click(screen.getByText('Lines'))
+        await userEvent.click(await screen.findByText('Show moving average'))
+        await userEvent.click(screen.getByText('Show last point as incomplete'))
+        await waitFor(() => {
+            expect(query.chartSettings).toMatchObject({
+                showAnnotations: true,
+                showMovingAverage: true,
+                showLastPointAsIncomplete: true,
+            })
         })
     })
 

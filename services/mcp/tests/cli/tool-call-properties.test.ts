@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { buildToolCallProperties } from '@/cli/tool-call-properties'
-import { MCPToolResultError, PostHogValidationError } from '@/lib/errors'
+import { MCPToolResultError, PostHogRefusalError, PostHogValidationError } from '@/lib/errors'
 import type { ExecInnerCallProperties } from '@/tools/exec'
 import { getToolCategory, getToolDescription } from '@/tools/toolDefinitions'
 
@@ -29,15 +29,15 @@ describe('buildToolCallProperties', () => {
     }
 
     it('never forwards error_message or input, only a value-free classification', () => {
-        expect(buildToolCallProperties('notebook-edit', base)).toEqual({
-            tool_name: 'notebook-edit',
-            $mcp_tool_name: 'notebook-edit',
+        expect(buildToolCallProperties('notebooks-update-cell', base)).toEqual({
+            tool_name: 'notebooks-update-cell',
+            $mcp_tool_name: 'notebooks-update-cell',
             $mcp_duration_ms: 42,
             $mcp_is_error: true,
             output_format: 'text',
             error_class: 'error',
             $mcp_error_type: 'internal',
-            ...catalogMetadata('notebook-edit'),
+            ...catalogMetadata('notebooks-update-cell'),
         })
     })
 
@@ -54,6 +54,25 @@ describe('buildToolCallProperties', () => {
             'rate-limited API failure',
             { error_status: 429 },
             { error_class: 'api_error', error_status: 429, $mcp_error_type: 'rate_limited', $mcp_error_status: 429 },
+        ],
+        [
+            'API refusal',
+            {
+                error_status: 429,
+                error: new PostHogRefusalError({
+                    code: 'scout_spend_limit_reached',
+                    body: '{}',
+                    url: 'https://us.posthog.com/api/projects/2/signals/scout/configs/1/run/',
+                    method: 'POST',
+                }),
+            },
+            {
+                error_class: 'api_error',
+                error_status: 429,
+                $mcp_error_type: 'api_4xx',
+                $mcp_error_code: 'scout_spend_limit_reached',
+                $mcp_error_status: 429,
+            },
         ],
         [
             'permission API failure',

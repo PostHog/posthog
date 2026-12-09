@@ -11,7 +11,7 @@ import structlog
 
 from posthog.clickhouse.query_tagging import Feature, Product, tags_context
 from posthog.dataclasses import frozen
-from posthog.egress.google_workspace import google_workspace_request
+from posthog.egress.google_workspace import GoogleWorkspaceApi, google_workspace_request
 from posthog.integrations import IntegrationManager, IntegrationRecord
 from posthog.models.integration import ERROR_TOKEN_REFRESH_FAILED, OauthIntegration
 from posthog.models.team import Team
@@ -21,7 +21,7 @@ from products.customer_analytics.backend.models import Account, Meeting, Meeting
 
 logger = structlog.get_logger(__name__)
 
-EVENTS_URL = "https://www.googleapis.com/calendar/v3/calendars/primary/events"
+EVENTS_PATH = "/v3/calendars/primary/events"
 BACKFILL_DAYS = 365
 PAGE_SIZE = 250
 SYNC_TOKEN_CONFIG_KEY = "calendar_sync_token"
@@ -215,7 +215,8 @@ def _sync_events(
 def _get_events_page(access_token: str, google_account_id: str, params: dict[str, Any]) -> dict[str, Any]:
     response = google_workspace_request(
         "GET",
-        EVENTS_URL,
+        EVENTS_PATH,
+        api=GoogleWorkspaceApi.CALENDAR,
         access_token=access_token,
         account_id=google_account_id,
         source="customer_analytics_calendar_sync",
@@ -454,7 +455,7 @@ def _person_uuids_by_email(team: Team, emails: list[str]) -> dict[str, str]:
 def _get_fresh_access_token(integration: IntegrationRecord) -> str:
     oauth = OauthIntegration(integration)
     if integration.errors != ERROR_TOKEN_REFRESH_FAILED and oauth.access_token_expired():
-        oauth.refresh_access_token()
+        integration = oauth.refresh_access_token()
     if integration.errors == ERROR_TOKEN_REFRESH_FAILED:
         raise CalendarSyncError(f"Token refresh failed for integration {integration.id}; reconnect the calendar")
     token = integration.access_token

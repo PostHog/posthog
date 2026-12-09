@@ -27,7 +27,6 @@ import {
     createApplyEventRestrictionsStep,
     createEnrichSurveyPersonPropertiesStep,
     createRateLimitToOverflowStep,
-    createValidateHistoricalMigrationStep,
 } from '~/ingestion/common/steps/event-preprocessing'
 import { EventPipelineRunnerOptions } from '~/ingestion/common/steps/event-processing/event-pipeline-options'
 import { createFlushBatchStoresStep } from '~/ingestion/common/steps/event-processing/flush-batch-stores-step'
@@ -43,15 +42,7 @@ import { IngestionOverflowMode } from '~/ingestion/config'
 import { TopHogRegistry, createTopHogWrapper } from '~/ingestion/framework/extensions/tophog'
 
 import { EventSubpipelineConfig, EventSubpipelineInput, createEventSubpipeline } from './event-subpipeline'
-import {
-    AsyncOutput,
-    EventOutput,
-    FlagEvaluationsOutput,
-    PersonDistinctIdsOutput,
-    PersonMergeEventsOutput,
-    PersonsOutput,
-    RealtimeOnlyEventsOutput,
-} from './outputs'
+import { EventOutput, FlagEvaluationsOutput, RealtimeOnlyEventsOutput } from './outputs'
 import {
     PostTeamPreprocessingSubpipelineConfig,
     createPostTeamPreprocessingSubpipeline,
@@ -73,11 +64,7 @@ export interface JoinedIngestionPipelineConfig {
         | IngestionWarningsOutput
         | DlqOutput
         | OverflowOutput
-        | AsyncOutput
         | GroupsOutput
-        | PersonsOutput
-        | PersonDistinctIdsOutput
-        | PersonMergeEventsOutput
         | AppMetricsOutput
     >
     perDistinctIdOptions: EventPipelineRunnerOptions
@@ -192,7 +179,7 @@ export function createJoinedIngestionPipeline<
     const mergeFoldPlanningStep = createMergeFoldPlanningStep<EventSubpipelineInput>(perDistinctIdOptions)
 
     return (
-        newCommonIngestionPipeline<TInput, TContext, OverflowOutput | AsyncOutput>({
+        newCommonIngestionPipeline<TInput, TContext, OverflowOutput>({
             teamManager,
             outputs,
             promiseScheduler,
@@ -233,7 +220,6 @@ export function createJoinedIngestionPipeline<
             .pipeChunk(prefetchTeamsStep(teamManager, teamsPrefetchEnabled))
             .parseMessage()
             .resolveTeam()
-            .pipe(createValidateHistoricalMigrationStep())
             .pipe(createEnrichSurveyPersonPropertiesStep())
             .compose((b) => createPostTeamPreprocessingSubpipeline(b, postTeamConfig))
             // Group by token:distinctId and process each group concurrently.

@@ -98,6 +98,20 @@ class TestComputeScannerImpact(_ImpactTestCase):
 
         assert compute_scanner_impact(scanner, tag="bug").affected_sessions == 2
 
+    def test_classifier_tags_compare_by_slug(self) -> None:
+        # Fixed tags are stored as the person typed them, so a differently spelled tag names the same category.
+        scanner = self._make_scanner(ScannerType.CLASSIFIER)
+        ReplayScanner.objects.filter(pk=scanner.pk).update(scanner_config={"prompt": "p", "tags": ["Checkout Flow"]})
+        scanner.refresh_from_db()
+        self._make_observation(
+            scanner, session_id="s1", distinct_id="u1", result={"model_output": {"tags": ["Checkout Flow"]}}
+        )
+        self._make_observation(
+            scanner, session_id="s2", distinct_id="u2", result={"model_output": {"tags_freeform": ["checkout_flow"]}}
+        )
+
+        assert compute_scanner_impact(scanner, tag="checkout flow").affected_sessions == 2
+
     def test_scorer_counts_only_sessions_within_score_bounds(self) -> None:
         scanner = self._make_scanner(ScannerType.SCORER)
         self._make_observation(scanner, session_id="s1", distinct_id="u1", result={"model_output": {"score": 8}})
@@ -255,6 +269,30 @@ class TestImpactEndpoints(_ImpactTestCase):
         assert body["users_in_cohort"] == 1
         assert body["window_days"] == 7
         assert Cohort.objects.filter(pk=body["cohort_id"], is_static=True).exists()
+
+    @parameterized.expand(
+        [
+            ("impact_history", "get", "impact", False, 200),
+            ("cohort_history", "post", "affected_cohort", False, 400),
+            ("impact_current_targeting", "get", "impact", True, 404),
+            ("cohort_current_targeting", "post", "affected_cohort", True, 404),
+        ]
+    )
+    def test_unreadable_experiment_observations_are_not_counted_or_exported(
+        self, _name: str, method: str, action: str, scanner_targets_it: bool, expected_status: int
+    ) -> None:
+        targeting = {"experiment_id": 999_999}
+        scanner = self._make_scanner(ScannerType.MONITOR)
+        observation = self._make_observation(scanner, session_id="s1", distinct_id="u1")
+        ReplayObservation.objects.filter(pk=observation.pk).update(scanner_snapshot={"experiment_targeting": targeting})
+        if scanner_targets_it:
+            ReplayScanner.objects.filter(pk=scanner.pk).update(experiment_targeting=targeting)
+
+        resp = getattr(self.client, method)(f"/api/environments/{self.team.id}/vision/scanners/{scanner.id}/{action}/")
+
+        assert resp.status_code == expected_status, resp.json()
+        assert resp.json().get("affected_sessions", 0) == 0
+        assert not Cohort.objects.exists()
 
     def test_affected_cohort_400_when_no_users(self) -> None:
         scanner = self._make_scanner(ScannerType.MONITOR)

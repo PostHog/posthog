@@ -2,14 +2,14 @@ from collections.abc import Iterable
 from typing import Any, Optional, cast
 
 from drf_spectacular.utils import extend_schema, extend_schema_view
-from rest_framework import exceptions, serializers, viewsets
-from rest_framework.permissions import IsAuthenticated
+from rest_framework import exceptions, serializers
+from rest_framework.request import Request
 from rest_framework.response import Response
 
-from posthog.auth import OAuthAccessTokenAuthentication, PersonalAPIKeyAuthentication, SessionAuthentication
+from posthog.api.user_settings_viewset import UserSettingsViewSet
 from posthog.models import Team, User, UserHomeSettings
-from posthog.permissions import APIScopePermission
-from posthog.rate_limit import UserAuthenticationThrottle
+
+from products.dashboards.backend.facade.api import viewable_dashboard_ref
 
 
 class PinnedSceneTabSerializer(serializers.Serializer):
@@ -91,63 +91,53 @@ class PinnedSceneTabsSerializer(serializers.Serializer):
             "back to the project default."
         ),
     )
+    primary_dashboard = serializers.IntegerField(
+        required=False,
+        allow_null=True,
+        help_text=(
+            "ID of the dashboard on the user's Today page in the current project. Setting it, or sending `null` "
+            "for no dashboard, applies to this user only and replaces the project's `primary_dashboard` for them. "
+            "The dashboard must belong to the current project and be visible to the user."
+        ),
+    )
+    primary_dashboard_is_personal = serializers.BooleanField(
+        read_only=True,
+        help_text=(
+            "Whether the user has chosen their own Today dashboard. When false, `primary_dashboard` is null and "
+            "the project's `primary_dashboard` applies."
+        ),
+    )
 
 
 @extend_schema(extensions={"x-product": "platform_features"})
 @extend_schema_view(
     retrieve=extend_schema(
         description=(
-            "Get the authenticated user's pinned sidebar tabs and configured homepage for the current team. "
-            "Pass `@me` as the UUID."
+            "Get the authenticated user's pinned sidebar tabs, configured homepage and Today dashboard for the "
+            "current team. Pass `@me` as the UUID."
         ),
         responses={200: PinnedSceneTabsSerializer},
     ),
     partial_update=extend_schema(
         description=(
-            "Update the authenticated user's pinned sidebar tabs and/or homepage for the current team. "
-            "Pass `@me` as the UUID. Send `tabs` to replace the pinned tab list, `homepage` to set the home "
-            "destination (any PostHog URL — dashboard, insight, search results, scene). Either field may be "
-            "omitted to leave it unchanged; sending `homepage: null` or `{}` clears the homepage."
+            "Update the authenticated user's pinned sidebar tabs, homepage and/or Today dashboard for the current "
+            "team. Pass `@me` as the UUID. Send `tabs` to replace the pinned tab list, `homepage` to set the home "
+            "destination (any PostHog URL — dashboard, insight, search results, scene), and `primary_dashboard` to "
+            "choose the user's own Today dashboard. Any field may be omitted to leave it unchanged; sending "
+            "`homepage: null` or `{}` clears the homepage."
         ),
         request=PinnedSceneTabsSerializer,
         responses={200: PinnedSceneTabsSerializer},
     ),
 )
-class UserHomeSettingsViewSet(viewsets.GenericViewSet):
-    scope_object = "user"
+class UserHomeSettingsViewSet(UserSettingsViewSet):
     serializer_class = PinnedSceneTabsSerializer
-    permission_classes = [IsAuthenticated, APIScopePermission]
-    authentication_classes = [SessionAuthentication, PersonalAPIKeyAuthentication, OAuthAccessTokenAuthentication]
-    throttle_classes = [UserAuthenticationThrottle]
-    queryset = User.objects.filter(is_active=True)
-    lookup_field = "uuid"
 
-    def get_object(self) -> User:
-        lookup_value = self.kwargs[self.lookup_field]
-        request_user = cast(User, self.request.user)
-
-        if lookup_value == "@me":
-            self.check_object_permissions(self.request, request_user)
-            return request_user
-
-        if not request_user.is_staff:
-            raise exceptions.PermissionDenied(
-                "As a non-staff user you're only allowed to access the `@me` user instance."
-            )
-
-        return super().get_object()
-
-    def get_queryset(self):
-        queryset = super().get_queryset()
-        if not self.request.user.is_staff:
-            queryset = queryset.filter(id=self.request.user.id)
-        return queryset
-
-    def retrieve(self, request, *args, **kwargs):
+    def retrieve(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         instance = self.get_object()
         return self._get_response(instance)
 
-    def partial_update(self, request, *args, **kwargs):
+    def partial_update(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         instance = self.get_object()
 
         serializer = self.get_serializer(data=request.data)
@@ -163,30 +153,41 @@ class UserHomeSettingsViewSet(viewsets.GenericViewSet):
         homepage_provided = "homepage" in serializer.validated_data
         homepage_payload = serializer.validated_data.get("homepage") if homepage_provided else None
 
-        team = instance.current_team
-        if not team:
-            raise serializers.ValidationError("Current team is required to manage pinned scene tabs.")
+        team = self._current_team(instance)
+
+        primary_dashboard_provided = "primary_dashboard" in serializer.validated_data
+        primary_dashboard_id = serializer.validated_data.get("primary_dashboard")
+        if (
+            primary_dashboard_id is not None
+            and viewable_dashboard_ref(primary_dashboard_id, team=team, user=instance) is None
+        ):
+            raise exceptions.ValidationError({"primary_dashboard": "Dashboard not found in this project."})
 
         pinned_tabs = self._get_settings(instance, team)
+
+        if primary_dashboard_provided and (
+            not pinned_tabs.primary_dashboard_is_personal or pinned_tabs.primary_dashboard_id != primary_dashboard_id
+        ):
+            pinned_tabs.primary_dashboard_id = primary_dashboard_id
+            pinned_tabs.primary_dashboard_is_personal = True
+            pinned_tabs.save(update_fields=["primary_dashboard", "primary_dashboard_is_personal", "updated_at"])
 
         if tabs_payload is not None:
             sanitized_tabs, tabs_changed = self._sanitize_tabs(tabs_payload)
             if tabs_changed or sanitized_tabs != pinned_tabs.tabs:
                 pinned_tabs.tabs = sanitized_tabs
-                pinned_tabs.save()
+                pinned_tabs.save(update_fields=["tabs", "updated_at"])
 
         if homepage_provided:
             sanitized_homepage, homepage_changed = self._sanitize_tab(homepage_payload)
             if homepage_changed or sanitized_homepage != pinned_tabs.homepage:
                 pinned_tabs.homepage = sanitized_homepage
-                pinned_tabs.save()
+                pinned_tabs.save(update_fields=["homepage", "updated_at"])
 
         return self._get_response(instance)
 
     def _get_response(self, instance: User) -> Response:
-        team = instance.current_team
-        if not team:
-            raise serializers.ValidationError("Current team is required to manage pinned scene tabs.")
+        team = self._current_team(instance)
 
         pinned_tabs = self._get_settings(instance, team)
 
@@ -194,19 +195,35 @@ class UserHomeSettingsViewSet(viewsets.GenericViewSet):
         tabs, changed = self._sanitize_tabs(tabs_raw)
         if changed:
             pinned_tabs.tabs = tabs
-            pinned_tabs.save()
+            pinned_tabs.save(update_fields=["tabs", "updated_at"])
 
         homepage, homepage_changed = self._sanitize_tab(pinned_tabs.homepage)
         if homepage_changed or homepage != pinned_tabs.homepage:
             pinned_tabs.homepage = homepage
-            pinned_tabs.save()
+            pinned_tabs.save(update_fields=["homepage", "updated_at"])
+
+        primary_dashboard_id = pinned_tabs.primary_dashboard_id
+        primary_dashboard_is_personal = pinned_tabs.primary_dashboard_is_personal
+        # A pick the user can no longer view, such as a deleted dashboard, falls back to the project's dashboard.
+        if (
+            primary_dashboard_is_personal
+            and primary_dashboard_id is not None
+            and viewable_dashboard_ref(primary_dashboard_id, team=team, user=instance) is None
+        ):
+            primary_dashboard_id, primary_dashboard_is_personal = None, False
 
         return Response(
             {
                 "tabs": tabs,
                 "homepage": homepage,
+                "primary_dashboard": primary_dashboard_id,
+                "primary_dashboard_is_personal": primary_dashboard_is_personal,
             }
         )
+
+    def _current_team(self, instance: User) -> Team:
+        self._current_team_id(instance, "Current team is required to manage pinned scene tabs.")
+        return cast(Team, instance.current_team)
 
     def _sanitize_tabs(self, tabs: Iterable[Optional[dict[str, Any]]]) -> tuple[list[dict[str, Any]], bool]:
         sanitized_tabs: list[dict[str, Any]] = []

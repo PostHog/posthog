@@ -5,18 +5,17 @@ import { router } from 'kea-router'
 
 import * as readingIsMagicPng from '@posthog/brand/hoggies/png/reading-is-magic'
 import { IconPlus, IconTrash } from '@posthog/icons'
-import { LemonCheckbox } from '@posthog/lemon-ui'
+import { LemonButton, LemonCheckbox } from '@posthog/lemon-ui'
 
 import { pngHoggie } from 'lib/brand/hoggies'
 import { MemberSelect } from 'lib/components/MemberSelect'
 import { ProductIntroduction } from 'lib/components/ProductIntroduction/ProductIntroduction'
 import { TagSelect } from 'lib/components/TagSelect'
-import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
+import { TagsInputSelect } from 'lib/components/TagsInputSelect'
 import { More } from 'lib/lemon-ui/LemonButton/More'
 import { LemonDialog } from 'lib/lemon-ui/LemonDialog'
 import { LemonField } from 'lib/lemon-ui/LemonField'
 import { LemonInput } from 'lib/lemon-ui/LemonInput'
-import { LemonInputSelect } from 'lib/lemon-ui/LemonInputSelect/LemonInputSelect'
 import { LemonMenuOverlay } from 'lib/lemon-ui/LemonMenu/LemonMenu'
 import { lemonToast } from 'lib/lemon-ui/LemonToast'
 import { Spinner } from 'lib/lemon-ui/Spinner'
@@ -35,30 +34,33 @@ const HedgehogReadingIsMagic = pngHoggie(readingIsMagicPng)
 export function MessageTemplatesTable(): JSX.Element {
     useMountedLogic(messageTemplatesLogic)
     const {
-        filteredTemplates,
         templates,
         templatesLoading,
+        hasActiveFilters,
+        canLoadMoreTemplates,
+        canRetryTemplates,
+        moreTemplatesLoading,
         search,
         createdByFilter,
         transactionalOnly,
         tagsFilter,
-        tags: allTags,
     } = useValues(messageTemplatesLogic)
     const {
         deleteTemplate,
         createTemplate,
         duplicateTemplate,
+        loadMoreTemplates,
+        loadTemplates,
         setSearch,
         setCreatedByFilter,
         setTransactionalOnly,
         setTagsFilter,
     } = useActions(messageTemplatesLogic)
-    const transactionalEmailsEnabled = useFeatureFlag('WORKFLOWS_TRANSACTIONAL_EMAIL_API')
     const { startNewTemplate } = useActions(newTemplateAgentLogic)
 
-    const showProductIntroduction = !templatesLoading && templates.length === 0
+    const showProductIntroduction = !templatesLoading && templates.length === 0 && !hasActiveFilters
     // Same check as the "New template" button in the header: the template API needs Editor access.
-    const newTemplateDisabledReason = getAccessControlDisabledReason(
+    const editTemplatesDisabledReason = getAccessControlDisabledReason(
         AccessControlResourceType.Workflow,
         AccessControlLevel.Editor
     )
@@ -106,18 +108,16 @@ export function MessageTemplatesTable(): JSX.Element {
                         listDataAttr="templates-tags-filter-list"
                     />
                 </div>
-                {transactionalEmailsEnabled && (
-                    <LemonCheckbox
-                        label="Transactional only"
-                        checked={transactionalOnly}
-                        onChange={setTransactionalOnly}
-                        bordered
-                        size="small"
-                        data-attr="templates-transactional-only"
-                    />
-                )}
+                <LemonCheckbox
+                    label="Transactional only"
+                    checked={transactionalOnly}
+                    onChange={setTransactionalOnly}
+                    bordered
+                    size="small"
+                    data-attr="templates-transactional-only"
+                />
             </div>
-            {templatesLoading ? (
+            {templatesLoading && templates.length === 0 ? (
                 <Spinner className="text-6xl" />
             ) : (
                 <div className="MessageTemplatesGrid">
@@ -125,25 +125,25 @@ export function MessageTemplatesTable(): JSX.Element {
                         <button
                             type="button"
                             className={
-                                newTemplateDisabledReason
+                                editTemplatesDisabledReason
                                     ? 'MessageTemplateItem cursor-not-allowed'
                                     : 'MessageTemplateItem cursor-pointer'
                             }
                             onClick={startNewTemplate}
-                            disabled={!!newTemplateDisabledReason}
-                            title={newTemplateDisabledReason ?? undefined}
+                            disabled={!!editTemplatesDisabledReason}
+                            title={editTemplatesDisabledReason ?? undefined}
                             data-attr="message-templates-new-card"
                         >
                             <div className="MessageTemplateItemInner flex flex-col items-center justify-center gap-2 rounded border border-dashed bg-surface-primary px-4 text-center text-secondary hover:text-primary">
                                 <IconPlus className="text-3xl" />
                                 <span className="font-semibold">New template</span>
-                                {newTemplateDisabledReason && (
-                                    <span className="text-xs">{newTemplateDisabledReason}</span>
+                                {editTemplatesDisabledReason && (
+                                    <span className="text-xs">{editTemplatesDisabledReason}</span>
                                 )}
                             </div>
                         </button>
                     )}
-                    {filteredTemplates.map((template, index) => (
+                    {templates.map((template, index) => (
                         <MessageTemplateCard
                             key={template.id}
                             template={template}
@@ -166,9 +166,11 @@ export function MessageTemplatesTable(): JSX.Element {
                                                 {
                                                     label: 'Duplicate',
                                                     onClick: () => duplicateTemplate(template),
+                                                    disabledReason: editTemplatesDisabledReason,
                                                 },
                                                 {
                                                     label: 'Edit tags',
+                                                    disabledReason: editTemplatesDisabledReason,
                                                     onClick: () =>
                                                         LemonDialog.openForm({
                                                             title: 'Edit tags',
@@ -178,17 +180,15 @@ export function MessageTemplatesTable(): JSX.Element {
                                                             initialValues: { tags: [...(template.tags ?? [])] },
                                                             content: (
                                                                 <LemonField name="tags">
-                                                                    <LemonInputSelect
-                                                                        mode="multiple"
-                                                                        allowCustomValues
-                                                                        options={allTags.map((tag) => ({
-                                                                            key: tag,
-                                                                            label: tag,
-                                                                        }))}
-                                                                        placeholder='try "growth"'
-                                                                        autoFocus
-                                                                        data-attr="template-tags-input"
-                                                                    />
+                                                                    {({ value, onChange }) => (
+                                                                        <TagsInputSelect
+                                                                            value={value}
+                                                                            onChange={onChange}
+                                                                            placeholder='try "growth"'
+                                                                            autoFocus
+                                                                            data-attr="template-tags-input"
+                                                                        />
+                                                                    )}
                                                                 </LemonField>
                                                             ),
                                                             onSubmit: async ({ tags }) => {
@@ -208,6 +208,7 @@ export function MessageTemplatesTable(): JSX.Element {
                                                     status: 'danger' as const,
                                                     icon: <IconTrash />,
                                                     onClick: () => deleteTemplate(template),
+                                                    disabledReason: editTemplatesDisabledReason,
                                                 },
                                             ]}
                                         />
@@ -216,6 +217,30 @@ export function MessageTemplatesTable(): JSX.Element {
                             }
                         />
                     ))}
+                </div>
+            )}
+            {!templatesLoading && templates.length === 0 && hasActiveFilters && (
+                <p className="text-secondary mt-4" data-attr="templates-no-matches">
+                    No templates match. Try another search or clear the filters.
+                </p>
+            )}
+            {canRetryTemplates && (
+                <div className="flex justify-center mt-4">
+                    <LemonButton type="secondary" onClick={() => loadTemplates()} data-attr="templates-reload">
+                        Reload templates
+                    </LemonButton>
+                </div>
+            )}
+            {canLoadMoreTemplates && (
+                <div className="flex justify-center mt-4">
+                    <LemonButton
+                        type="secondary"
+                        onClick={loadMoreTemplates}
+                        loading={moreTemplatesLoading}
+                        data-attr="templates-load-more"
+                    >
+                        Load more templates
+                    </LemonButton>
                 </div>
             )}
         </div>

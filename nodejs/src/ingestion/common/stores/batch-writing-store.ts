@@ -4,7 +4,7 @@ export interface BatchWritingStoreFlushStats {
     cacheEntryCount: number
 }
 
-export interface BatchWritingStore<TFlushResult = unknown> {
+export interface BatchWritingStore<TFlushResult> {
     /*
      * Returns a point-in-time summary of entries that would be captured by
      * flush(), plus the batch IDs that currently reference those dirty entries.
@@ -12,10 +12,10 @@ export interface BatchWritingStore<TFlushResult = unknown> {
     getFlushStats(): BatchWritingStoreFlushStats
 
     /*
-     * Flushes all batch data that needs to be written
-     * Returns Kafka messages that need to be sent
+     * Flushes all batch data that needs to be written. A store that leaves
+     * its Kafka produces to the caller returns their messages.
      */
-    flush(): Promise<TFlushResult[]>
+    flush(): Promise<TFlushResult>
 
     /*
      * Releases cache entries associated with the given batch ID.

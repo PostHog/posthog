@@ -1,27 +1,22 @@
 import { useActions, useValues } from 'kea'
-import type { ReactNode } from 'react'
 
 import { materializationJobsLogic } from 'scenes/data-warehouse/saved_queries/materializationJobsLogic'
-import {
-    CADENCE_LABELS,
-    inheritedCadence,
-    modeDisabledReason,
-    SyncFrequencyValue,
-} from 'scenes/data-warehouse/saved_queries/SyncFrequencySelect'
+import { inheritedCadence, SyncFrequencyValue } from 'scenes/data-warehouse/saved_queries/SyncFrequencySelect'
 import { urls } from 'scenes/urls'
 
-import { DataModelingSyncInterval } from '~/types'
-
 import { SERVING_ENGINE } from '../suspension'
-import { ModelHealthSummary } from './ModelHealthSummary'
-import { ModelTableSummary } from './ModelTableSummary'
-import { ModelViewSummary } from './ModelViewSummary'
+import { modelScheduleLabel } from './modelScheduleLabel'
 import { nodeDetailSceneLogic } from './nodeDetailSceneLogic'
+import { QuillModelHealthSummary } from './QuillModelHealthSummary'
+import { QuillModelMetadata } from './QuillModelMetadata'
+import { QuillModelTableSummary } from './QuillModelTableSummary'
+import { QuillModelViewSummary } from './QuillModelViewSummary'
 
-export function NodeDetailOverview({ id, metadata }: { id: string; metadata?: ReactNode }): JSX.Element | null {
+export function NodeDetailOverview({ id }: { id: string }): JSX.Element | null {
     const sceneLogic = nodeDetailSceneLogic({ id })
     const {
         node,
+        modelMetadata,
         savedQuery: sceneSavedQuery,
         isMaterialized,
         savedQueryError,
@@ -32,6 +27,7 @@ export function NodeDetailOverview({ id, metadata }: { id: string; metadata?: Re
         tableDetailsError,
     } = useValues(sceneLogic)
     const { loadTableDetails } = useActions(sceneLogic)
+    const metadata = modelMetadata && <QuillModelMetadata {...modelMetadata} />
     const materializationLogic = materializationJobsLogic({
         viewId: node?.saved_query_id ?? '',
         kind: node?.type === 'endpoint' ? 'endpoint' : 'view',
@@ -54,7 +50,7 @@ export function NodeDetailOverview({ id, metadata }: { id: string; metadata?: Re
     }
     if (node.type === 'table') {
         return (
-            <ModelTableSummary
+            <QuillModelTableSummary
                 id={id}
                 node={node}
                 table={tableDetails?.table ?? null}
@@ -70,7 +66,7 @@ export function NodeDetailOverview({ id, metadata }: { id: string; metadata?: Re
     }
     if (!(savedQuery?.is_materialized ?? isMaterialized)) {
         return (
-            <ModelViewSummary
+            <QuillModelViewSummary
                 downstreamCount={node.downstream_count}
                 lineageUrl={urls.nodeDetail(id, 'lineage')}
                 metadata={metadata}
@@ -90,24 +86,17 @@ export function NodeDetailOverview({ id, metadata }: { id: string; metadata?: Re
                   savedQuery?.sync_frequency_bounds,
                   (savedQuery?.sync_frequency as SyncFrequencyValue | undefined) ?? null
               )
-    const cadence = inherited?.cadence ?? savedQuery?.sync_frequency
-    const schedule = suspended
-        ? 'Suspended after repeated failures'
-        : node.type === 'endpoint'
-          ? 'Managed by endpoint'
-          : modeDisabledReason(savedQuery?.sync_frequency_bounds)
-            ? 'Managed by PostHog'
-            : !savedQuery
-              ? savedQueryError
-                  ? 'Schedule unavailable'
-                  : null
-              : !cadence || cadence === 'never'
-                ? 'Paused'
-                : `Every ${CADENCE_LABELS[cadence as DataModelingSyncInterval] ?? cadence}`
+    const schedule = modelScheduleLabel({
+        suspended,
+        nodeType: node.type,
+        savedQuery,
+        savedQueryError,
+        cadence: inherited?.cadence ?? savedQuery?.sync_frequency,
+    })
     const latestJob = dataModelingJobs?.results?.[0]
 
     return (
-        <ModelHealthSummary
+        <QuillModelHealthSummary
             metadata={metadata}
             status={latestJob?.status ?? savedQuery?.status ?? effectiveLastRunStatus}
             suspended={suspended}

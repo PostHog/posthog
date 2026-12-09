@@ -88,4 +88,148 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "active": "Whether the webhook is currently active.",
         },
     },
+    "deliverability_time_series": {
+        "description": "Daily deliverability totals for the account from the SparkPost Metrics API, one row per UTC day. Retained for 6 months.",
+        "docs_url": "https://developers.sparkpost.com/api/metrics/",
+        "columns": {
+            "ts": "Start of the UTC day the totals cover.",
+            "count_targeted": "Messages injected into SparkPost as well as rejected by it.",
+            "count_injected": "Messages injected to or received by SparkPost.",
+            "count_sent": "Messages SparkPost attempted to deliver, including deliveries and bounces.",
+            "count_accepted": "Messages a mailbox provider accepted, less out-of-band bounces.",
+            "count_delivered": "Messages delivered.",
+            "count_bounce": "Messages that bounced.",
+            "count_rejected": "Messages rejected by SparkPost.",
+            "count_delayed": "Delivery attempts that were delayed.",
+            "count_clicked": "Total clicks on tracked links.",
+            "count_unique_clicked": "Messages with at least one tracked link click.",
+            "count_spam_complaint": "Spam complaints received from mailbox providers.",
+            "total_msg_volume": "Total size of delivered messages, in bytes.",
+        },
+    },
+    "deliverability_by_template": {
+        "description": "Daily deliverability totals per stored template, one row per UTC day and template.",
+        "docs_url": "https://developers.sparkpost.com/api/metrics/",
+        "columns": {
+            "date": "UTC day (YYYY-MM-DD) the totals cover.",
+            "template_id": "Stored template the messages were generated from. Joins to the templates table.",
+        },
+    },
+    "deliverability_by_domain": {
+        "description": "Daily deliverability totals per recipient domain, one row per UTC day and domain.",
+        "docs_url": "https://developers.sparkpost.com/api/metrics/",
+        "columns": {
+            "date": "UTC day (YYYY-MM-DD) the totals cover.",
+            "domain": "Domain part of the recipient address, such as gmail.com.",
+        },
+    },
+    "deliverability_by_sending_domain": {
+        "description": "Daily deliverability totals per sending domain, one row per UTC day and sending domain.",
+        "docs_url": "https://developers.sparkpost.com/api/metrics/",
+        "columns": {
+            "date": "UTC day (YYYY-MM-DD) the totals cover.",
+            "sending_domain": "Domain the messages were sent from. Joins to the sending_domains table on domain.",
+        },
+    },
+    "deliverability_by_campaign": {
+        "description": "Daily deliverability totals per campaign, one row per UTC day and campaign.",
+        "docs_url": "https://developers.sparkpost.com/api/metrics/",
+        "columns": {
+            "date": "UTC day (YYYY-MM-DD) the totals cover.",
+            "campaign_id": "Campaign name the messages were sent with.",
+        },
+    },
+    "deliverability_by_subaccount": {
+        "description": "Daily deliverability totals per subaccount, one row per UTC day and subaccount.",
+        "docs_url": "https://developers.sparkpost.com/api/metrics/",
+        "columns": {
+            "date": "UTC day (YYYY-MM-DD) the totals cover.",
+            "subaccount_id": "Subaccount that sent the messages; 0 is the primary account. Joins to the subaccounts table on id.",
+        },
+    },
+    "deliverability_by_mailbox_provider": {
+        "description": "Daily deliverability totals per mailbox provider, one row per UTC day and provider.",
+        "docs_url": "https://developers.sparkpost.com/api/metrics/",
+        "columns": {
+            "date": "UTC day (YYYY-MM-DD) the totals cover.",
+            "mailbox_provider": "Mailbox provider that hosts the recipient addresses, such as Gmail or Hotmail / Outlook.",
+        },
+    },
+    "deliverability_by_mailbox_provider_region": {
+        "description": "Daily deliverability totals per mailbox provider region, one row per UTC day and region.",
+        "docs_url": "https://developers.sparkpost.com/api/metrics/",
+        "columns": {
+            "date": "UTC day (YYYY-MM-DD) the totals cover.",
+            "mailbox_provider_region": "Region of the recipient mailbox providers, such as Global or Europe - Sweden.",
+        },
+    },
+    "bounce_reasons": {
+        "description": "Daily bounce totals grouped by bounce reason, one row per UTC day and group.",
+        "docs_url": "https://developers.sparkpost.com/api/metrics/",
+        "columns": {
+            "date": "UTC day (YYYY-MM-DD) the totals cover.",
+            "reason": "Response text that explains the bounce.",
+            "classification_id": "Numeric bounce classification.",
+            "bounce_class_name": "Name of the bounce classification.",
+            "bounce_category_name": "Bounce category: Hard, Soft, Block, Admin or Undetermined.",
+            "count_bounce": "Messages that bounced.",
+        },
+    },
+    "bounce_reasons_by_domain": {
+        "description": "Daily bounce totals grouped by bounce reason and recipient domain, one row per UTC day and group.",
+        "docs_url": "https://developers.sparkpost.com/api/metrics/",
+        "columns": {
+            "date": "UTC day (YYYY-MM-DD) the totals cover.",
+            "reason": "Response text that explains the bounce.",
+            "domain": "Recipient domain.",
+            "classification_id": "Numeric bounce classification.",
+            "bounce_class_name": "Name of the bounce classification.",
+            "bounce_category_name": "Bounce category: Hard, Soft, Block, Admin or Undetermined.",
+            "count_bounce": "Messages that bounced.",
+        },
+    },
+    "rejection_reasons": {
+        "description": "Daily rejection totals grouped by rejection reason, one row per UTC day and group.",
+        "docs_url": "https://developers.sparkpost.com/api/metrics/",
+        "columns": {
+            "date": "UTC day (YYYY-MM-DD) the totals cover.",
+            "reason": "Response text that explains the rejection.",
+            "rejection_category_id": "Numeric rejection category.",
+            "rejection_type": "Rejection type, for example Policy Rejection or Generation Rejection.",
+            "count_rejected": "Messages rejected.",
+        },
+    },
+    "rejection_reasons_by_domain": {
+        "description": "Daily rejection totals grouped by rejection reason and recipient domain, one row per UTC day and group.",
+        "docs_url": "https://developers.sparkpost.com/api/metrics/",
+        "columns": {
+            "date": "UTC day (YYYY-MM-DD) the totals cover.",
+            "reason": "Response text that explains the rejection.",
+            "domain": "Recipient domain.",
+            "rejection_category_id": "Numeric rejection category.",
+            "rejection_type": "Rejection type, for example Policy Rejection or Generation Rejection.",
+            "count_rejected": "Messages rejected.",
+        },
+    },
+    "delay_reasons": {
+        "description": "Daily delay totals grouped by delay reason, one row per UTC day and group.",
+        "docs_url": "https://developers.sparkpost.com/api/metrics/",
+        "columns": {
+            "date": "UTC day (YYYY-MM-DD) the totals cover.",
+            "reason": "Response text that explains the delay.",
+            "count_delayed": "Delivery attempts that were delayed.",
+            "count_delayed_first": "Messages delayed on the first delivery attempt.",
+        },
+    },
+    "delay_reasons_by_domain": {
+        "description": "Daily delay totals grouped by delay reason and recipient domain, one row per UTC day and group.",
+        "docs_url": "https://developers.sparkpost.com/api/metrics/",
+        "columns": {
+            "date": "UTC day (YYYY-MM-DD) the totals cover.",
+            "reason": "Response text that explains the delay.",
+            "domain": "Recipient domain.",
+            "count_delayed": "Delivery attempts that were delayed.",
+            "count_delayed_first": "Messages delayed on the first delivery attempt.",
+        },
+    },
 }

@@ -99,6 +99,76 @@ USERVOICE_ENDPOINTS: dict[str, UservoiceEndpointConfig] = {
         supports_incremental=True,
         incremental_fields=_updated_at_incremental_fields(),
     ),
+    "supporters": UservoiceEndpointConfig(
+        name="supporters",
+        path="/supporters",
+        response_key="supporters",
+        supports_incremental=True,
+        incremental_fields=_updated_at_incremental_fields(),
+    ),
+    "features": UservoiceEndpointConfig(
+        name="features",
+        path="/features",
+        response_key="features",
+        supports_incremental=True,
+        incremental_fields=_updated_at_incremental_fields(),
+    ),
+    "status_updates": UservoiceEndpointConfig(
+        name="status_updates",
+        path="/status_updates",
+        response_key="status_updates",
+        supports_incremental=True,
+        incremental_fields=_updated_at_incremental_fields(),
+    ),
+    "feedback_records": UservoiceEndpointConfig(
+        name="feedback_records",
+        path="/feedback_records",
+        response_key="feedback_records",
+        supports_incremental=True,
+        incremental_fields=_updated_at_incremental_fields(),
+    ),
+    "external_users": UservoiceEndpointConfig(
+        name="external_users",
+        path="/external_users",
+        response_key="external_users",
+        supports_incremental=True,
+        incremental_fields=_updated_at_incremental_fields(),
+    ),
+    "external_accounts": UservoiceEndpointConfig(
+        name="external_accounts",
+        path="/external_accounts",
+        response_key="external_accounts",
+        supports_incremental=True,
+        incremental_fields=_updated_at_incremental_fields(),
+    ),
+    "segments": UservoiceEndpointConfig(
+        name="segments",
+        path="/segments",
+        response_key="segments",
+        supports_incremental=True,
+        incremental_fields=_updated_at_incremental_fields(),
+    ),
+    "segmented_values": UservoiceEndpointConfig(
+        name="segmented_values",
+        path="/segmented_values",
+        response_key="segmented_values",
+        supports_incremental=True,
+        incremental_fields=_updated_at_incremental_fields(),
+    ),
+    "internal_statuses": UservoiceEndpointConfig(
+        name="internal_statuses",
+        path="/internal_statuses",
+        response_key="internal_statuses",
+        supports_incremental=True,
+        incremental_fields=_updated_at_incremental_fields(),
+    ),
+    "product_areas": UservoiceEndpointConfig(
+        name="product_areas",
+        path="/product_areas",
+        response_key="product_areas",
+        supports_incremental=True,
+        incremental_fields=_updated_at_incremental_fields(),
+    ),
     # Small, config-like reference tables — cheap to pull in full every run, so no incremental filter.
     "suggestion_statuses": UservoiceEndpointConfig(
         name="suggestion_statuses",
@@ -111,6 +181,40 @@ USERVOICE_ENDPOINTS: dict[str, UservoiceEndpointConfig] = {
         path="/labels",
         response_key="labels",
         supports_incremental=False,
+    ),
+    "categories": UservoiceEndpointConfig(
+        name="categories",
+        path="/categories",
+        response_key="categories",
+        supports_incremental=False,
+    ),
+    # Neither list action accepts `updated_after`.
+    "importance_scores": UservoiceEndpointConfig(
+        name="importance_scores",
+        path="/importance_scores",
+        response_key="importance_scores",
+        supports_incremental=False,
+    ),
+    "importance_responses": UservoiceEndpointConfig(
+        name="importance_responses",
+        path="/importance_responses",
+        response_key="importance_responses",
+        supports_incremental=False,
+    ),
+    # The list action accepts `updated_after`, but the object has no `updated_at` to use as a cursor.
+    "internal_status_updates": UservoiceEndpointConfig(
+        name="internal_status_updates",
+        path="/internal_status_updates",
+        response_key="internal_status_updates",
+        supports_incremental=False,
+    ),
+    # Team objects carry no created_at/updated_at, so there is nothing to partition or filter on.
+    "teams": UservoiceEndpointConfig(
+        name="teams",
+        path="/teams",
+        response_key="teams",
+        supports_incremental=False,
+        partition_key=None,
     ),
 }
 

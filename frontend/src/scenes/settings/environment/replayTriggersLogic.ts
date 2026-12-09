@@ -5,19 +5,17 @@ import type { DeepPartial, DeepPartialMap, FieldName, ValidationErrorType } from
 import { actionToUrl, router, urlToAction } from 'kea-router'
 import { subscriptions } from 'kea-subscriptions'
 
+import { TRIGGER_GROUPS_MIN_SDK_VERSION } from 'lib/components/IngestionControls/triggers/triggerGroups/triggerGroupSdkVersions'
 import { UrlTriggerConfig } from 'lib/components/IngestionControls/types'
 import { compareVersion } from 'lib/utils/semver'
-import { sdkHealthLogic } from 'scenes/onboarding/shared/sdkHealth/sdkHealthLogic'
+import { sdkHealthLogic } from 'scenes/sdk-health/sdkHealthLogic'
 import { teamLogic } from 'scenes/teamLogic'
 
 import { TeamPublicType, TeamType } from '~/types'
 
-import type { AugmentedTeamSdkVersionsInfo } from '../../onboarding/shared/sdkHealth/sdkHealthLogic'
+import type { AugmentedTeamSdkVersionsInfo } from '../../sdk-health/sdkHealthLogic'
 
 export type ReplayPlatform = 'web' | 'mobile'
-
-/** Minimum posthog-js version that understands V2 trigger groups. Older web SDKs fall back to legacy conditions. */
-export const TRIGGER_GROUPS_MIN_SDK_VERSION = '1.369.0'
 
 /**
  * Share of recent web traffic that must be on outdated SDKs before we warn / keep the legacy UI prominent.
@@ -545,9 +543,8 @@ export const replayTriggersLogic = kea<replayTriggersLogicType>([
     selectors({
         webTrafficIsRecent: [
             (s) => [s.augmentedData],
-            (
-                augmentedData: import('scenes/onboarding/shared/sdkHealth/sdkHealthLogic').AugmentedTeamSdkVersionsInfo
-            ): boolean => legacyConditionsAreInactive(augmentedData?.web?.allReleases ?? []),
+            (augmentedData: import('scenes/sdk-health/sdkHealthLogic').AugmentedTeamSdkVersionsInfo): boolean =>
+                legacyConditionsAreInactive(augmentedData?.web?.allReleases ?? []),
         ],
         hasV2TriggerGroups: [
             (s) => [s.currentTeam],
@@ -557,20 +554,19 @@ export const replayTriggersLogic = kea<replayTriggersLogicType>([
         shouldMinimizeLegacyConditions: [
             (s) => [s.augmentedData, s.hasV2TriggerGroups],
             (
-                augmentedData: import('scenes/onboarding/shared/sdkHealth/sdkHealthLogic').AugmentedTeamSdkVersionsInfo,
+                augmentedData: import('scenes/sdk-health/sdkHealthLogic').AugmentedTeamSdkVersionsInfo,
                 hasV2TriggerGroups: boolean
             ): boolean => legacyUiShouldBeMinimized(augmentedData?.web?.allReleases ?? [], hasV2TriggerGroups),
         ],
         hasOutdatedWebSdk: [
             (s) => [s.augmentedData],
-            (
-                augmentedData: import('scenes/onboarding/shared/sdkHealth/sdkHealthLogic').AugmentedTeamSdkVersionsInfo
-            ): boolean => hasOutdatedWebSdk(augmentedData?.web?.allReleases ?? []),
+            (augmentedData: import('scenes/sdk-health/sdkHealthLogic').AugmentedTeamSdkVersionsInfo): boolean =>
+                hasOutdatedWebSdk(augmentedData?.web?.allReleases ?? []),
         ],
         outdatedWebTraffic: [
             (s) => [s.augmentedData],
             (
-                augmentedData: import('scenes/onboarding/shared/sdkHealth/sdkHealthLogic').AugmentedTeamSdkVersionsInfo
+                augmentedData: import('scenes/sdk-health/sdkHealthLogic').AugmentedTeamSdkVersionsInfo
             ): { outdatedCount: number; totalCount: number; share: number } =>
                 outdatedWebTrafficShare(augmentedData?.web?.allReleases ?? []),
         ],

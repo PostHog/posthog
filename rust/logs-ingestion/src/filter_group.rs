@@ -6,7 +6,7 @@ use crate::attribute_value::decode_log_attribute_value;
 use crate::avro::AvroMap;
 use crate::js::{number_to_string, JsString, JsValue};
 use crate::property_filter::coerce::{js_to_string_opt, JsTypeError};
-use crate::property_filter::{match_property_filter, PropertyFilterLeaf};
+use crate::property_filter::{match_property_filter_with, PropertyFilterLeaf};
 use crate::record::LogRecord;
 
 /// Past this depth a group never matches. `parse_filter_group` rejects deeper trees.
@@ -122,13 +122,23 @@ pub fn match_filter_group(
     group: &FilterGroupNode,
     record: &LogRecord,
 ) -> Result<bool, JsTypeError> {
-    match_group_at(group, record, 0)
+    match_group_at(group, record, 0, false)
+}
+
+/// See `match_property_filter_with` for `missing_matches_negated`.
+pub fn match_filter_group_with(
+    group: &FilterGroupNode,
+    record: &LogRecord,
+    missing_matches_negated: bool,
+) -> Result<bool, JsTypeError> {
+    match_group_at(group, record, 0, missing_matches_negated)
 }
 
 fn match_group_at(
     group: &FilterGroupNode,
     record: &LogRecord,
     depth: usize,
+    negated: bool,
 ) -> Result<bool, JsTypeError> {
     if depth >= MAX_FILTER_GROUP_DEPTH || group.values.is_empty() {
         return Ok(false);
@@ -136,7 +146,7 @@ fn match_group_at(
     match group.group_type {
         GroupType::Or => {
             for child in &group.values {
-                if match_one(child, record, depth + 1)? {
+                if match_one(child, record, depth + 1, negated)? {
                     return Ok(true);
                 }
             }
@@ -144,7 +154,7 @@ fn match_group_at(
         }
         GroupType::And => {
             for child in &group.values {
-                if !match_one(child, record, depth + 1)? {
+                if !match_one(child, record, depth + 1, negated)? {
                     return Ok(false);
                 }
             }
@@ -153,12 +163,17 @@ fn match_group_at(
     }
 }
 
-fn match_one(node: &FilterNode, record: &LogRecord, depth: usize) -> Result<bool, JsTypeError> {
+fn match_one(
+    node: &FilterNode,
+    record: &LogRecord,
+    depth: usize,
+    negated: bool,
+) -> Result<bool, JsTypeError> {
     match node {
-        FilterNode::Group(g) => match_group_at(g, record, depth),
+        FilterNode::Group(g) => match_group_at(g, record, depth, negated),
         FilterNode::Leaf(leaf) => {
             let value = lookup_record_value(leaf, record)?;
-            match_property_filter(leaf, value.as_ref())
+            match_property_filter_with(leaf, value.as_ref(), negated)
         }
     }
 }

@@ -1,4 +1,6 @@
+from collections.abc import Mapping
 from dataclasses import replace
+from datetime import date, timedelta
 
 from unittest import TestCase
 
@@ -21,23 +23,40 @@ PAGE = ExposureSegmentDimension.PAGE
 SCREEN = ExposureSegmentDimension.SCREEN
 MISMATCH = "The distribution of users across variants doesn't match your configured rollout percentages (p < 0.001)."
 NO_LOCATION = f"{MISMATCH} This may indicate issues with randomization or data collection."
+STARTED_ON_OCTOBER_6 = (
+    f"{MISMATCH} The users first exposed before October 6, 2026 match the split. From that day on, "
+    '"test" has 37.5% of the users first exposed, against 50% planned. A mismatch that starts on one day '
+    'often follows a release, so check what changed in the code or tracking of "test" on that day.'
+)
 NEXT_STEP = "Check that the code there sends the exposure for every user in every variant."
+OWN_PAGE = (
+    "When each variant has its own page or site, users who leave before their variant's exposure is sent are missing "
+    "from that variant, which can cause this. Send the exposure at the same point in every variant, before any "
+    "redirect."
+)
 
 
-def _segment(dimension: ExposureSegmentDimension, value: str, control: int, test: int) -> ExposureSegment:
-    return ExposureSegment(dimension=dimension, value=value, exposed_by_variant={"control": control, "test": test})
+def _segment(
+    dimension: ExposureSegmentDimension, value: str, control: int, test: int, blue: int | None = None
+) -> ExposureSegment:
+    exposed = {"control": control, "test": test, **({"blue": blue} if blue is not None else {})}
+    return ExposureSegment(dimension=dimension, value=value, exposed_by_variant=exposed)
 
 
 def _version(library: str, version: str, control: int, test: int) -> ExposureSegment:
     return replace(_segment(LIBRARY_VERSION, version, control, test), library=library)
 
 
-def _exposures(segments: tuple[ExposureSegment, ...] | None) -> ExposureTotals:
+def _exposures(
+    segments: tuple[ExposureSegment, ...] | None,
+    exposed: Mapping[str, int] | None = None,
+    expected: Mapping[str, float] | None = None,
+) -> ExposureTotals:
     return ExposureTotals(
-        total_exposures={"control": 600, "test": 900},
+        total_exposures=exposed or {"control": 600, "test": 900},
         multiple_variant_handling=MultipleVariantHandling.EXCLUDE,
         sample_ratio_mismatch_p_value=0.00001,
-        sample_ratio_expected={"control": 750, "test": 750},
+        sample_ratio_expected=expected or {"control": 750, "test": 750},
         daily_exposures={},
         hours_since_launch=72,
         counts_groups=False,
@@ -142,6 +161,57 @@ class TestSrmSegments(TestCase):
                 f'{MISMATCH} The mismatch comes from users first exposed on the screen "Checkout". {NEXT_STEP}',
             ),
             (
+                "a_page_that_one_variant_reaches",
+                (
+                    _segment(LIBRARY, "web", 900, 600),
+                    _segment(PAGE, "/plans", 895, 105),
+                    _segment(PAGE, "/plans-redesign", 5, 495),
+                ),
+                "variant_segments",
+                f'{MISMATCH} Users first exposed on the page "/plans-redesign" are almost all in "test", so the '
+                f"variants send their exposures from different places. {OWN_PAGE}",
+                {"control": 900, "test": 600},
+            ),
+            (
+                "a_page_of_the_variant_in_excess",
+                (
+                    _segment(LIBRARY, "web", 600, 900),
+                    _segment(PAGE, "/plans", 595, 405),
+                    _segment(PAGE, "/plans-redesign", 5, 495),
+                ),
+                None,
+                NO_LOCATION,
+            ),
+            (
+                "a_page_far_from_an_uneven_split",
+                (
+                    _segment(LIBRARY, "web", 7600, 2400),
+                    _segment(PAGE, "/pricing", 2850, 2150),
+                    _segment(PAGE, "/checkout", 2375, 125),
+                    _segment(PAGE, "/cart", 2375, 125),
+                ),
+                None,
+                NO_LOCATION,
+                {"control": 7600, "test": 2400},
+                {"control": 8000, "test": 2000},
+            ),
+            (
+                "the_largest_page_of_each_short_variant",
+                (
+                    _segment(LIBRARY, "web", 600, 1500, 600),
+                    _segment(PAGE, "/tour-new", 5, 1490, 5),
+                    _segment(PAGE, "/tour-b", 5, 5, 590),
+                    _segment(PAGE, "/tour", 390, 5, 5),
+                    _segment(PAGE, "/tour-fr", 200, 0, 0),
+                ),
+                "variant_segments",
+                f'{MISMATCH} Users first exposed on the page "/tour-b" are almost all in "blue", and users first '
+                f'exposed on the page "/tour" are almost all in "control", so the variants send their exposures from '
+                f"different places. {OWN_PAGE}",
+                {"control": 600, "test": 1500, "blue": 600},
+                {"control": 900, "test": 900, "blue": 900},
+            ),
+            (
                 "the_same_skew_everywhere",
                 (_segment(LIBRARY, "web", 96900, 93100), _segment(LIBRARY, "posthog-node", 5100, 4900)),
                 "uniform",
@@ -164,9 +234,15 @@ class TestSrmSegments(TestCase):
         ]
     )
     def test_names_the_segment_with_the_mismatch(
-        self, _name: str, segments: tuple[ExposureSegment, ...] | None, reason: str | None, detail: str
+        self,
+        _name: str,
+        segments: tuple[ExposureSegment, ...] | None,
+        reason: str | None,
+        detail: str,
+        exposed: Mapping[str, int] | None = None,
+        expected: Mapping[str, float] | None = None,
     ) -> None:
-        outcome = srm(replace(RUNNING_CONTEXT, exposures=_exposures(segments)))
+        outcome = srm(replace(RUNNING_CONTEXT, exposures=_exposures(segments, exposed, expected)))
 
         assert isinstance(outcome, ExperimentHealthFinding)
         self.assertEqual(
@@ -315,6 +391,44 @@ class TestSrmCauses(TestCase):
 
     @parameterized.expand(
         [
+            ("starts_on_the_sixth_day", [(100, 100)] * 5 + [(100, 60)] * 5, "2026-10-06", STARTED_ON_OCTOBER_6),
+            (
+                "too_many_users_for_the_p_value_to_rank_the_days",
+                [(50000, 50000)] * 5 + [(50000, 30000)] * 5,
+                "2026-10-06",
+                STARTED_ON_OCTOBER_6,
+            ),
+            ("off_the_split_before_the_change_too", [(100, 40)] * 5 + [(100, 80)] * 5, None, NO_LOCATION),
+            ("first_days_too_few_to_differ", [(60, 50)] * 2 + [(100, 80)] * 8, None, NO_LOCATION),
+            (
+                "earlier_stretches_on_both_sides_of_the_split",
+                [(140, 60)] * 4 + [(60, 140)] * 4 + [(100, 100)] * 8 + [(100, 60)] * 6,
+                None,
+                NO_LOCATION,
+            ),
+        ]
+    )
+    def test_names_the_day_a_mismatch_starts(
+        self, _name: str, days: list[tuple[int, int]], started_on: str | None, detail: str
+    ) -> None:
+        dates = [date(2026, 10, 1) + timedelta(days=index) for index in range(len(days))]
+        daily = {
+            "control": {day: control for day, (control, _) in zip(dates, days)},
+            "test": {day: test for day, (_, test) in zip(dates, days)},
+        }
+        exposures = replace(
+            _exposures(None),
+            total_exposures={variant: sum(counts.values()) for variant, counts in daily.items()},
+            daily_exposures=daily,
+        )
+
+        outcome = srm(replace(RUNNING_CONTEXT, exposures=exposures))
+
+        assert isinstance(outcome, ExperimentHealthFinding)
+        self.assertEqual((outcome.evidence.get("mismatch_started_on"), outcome.detail), (started_on, detail))
+
+    @parameterized.expand(
+        [
             (
                 "override_of_the_variant_in_excess",
                 [_pinned_to("test"), EVERYONE],
@@ -339,6 +453,18 @@ class TestSrmCauses(TestCase):
                 (None, True),
                 f'{MISMATCH} The mismatch comes from users whose first exposure was sent by the "posthog-node" '
                 f"library. {NEXT_STEP}",
+            ),
+            (
+                "override_and_a_page_per_variant",
+                [_pinned_to("test"), EVERYONE],
+                False,
+                (
+                    _segment(LIBRARY, "web", 600, 900),
+                    _segment(PAGE, "/plans", 590, 5),
+                    _segment(PAGE, "/plans-redesign", 10, 895),
+                ),
+                ("some_conditions_pinned", True),
+                PINNED_TEST,
             ),
             (
                 "override_of_the_other_variant",

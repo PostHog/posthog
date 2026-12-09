@@ -329,10 +329,6 @@ def bigquery_config() -> dict[str, str]:
     """Return a BigQuery configuration dictionary to use in tests."""
     return {
         "project_id": "project",
-        "private_key": "private_key",
-        "private_key_id": "private_key_id",
-        "token_uri": "token_uri",
-        "client_email": "client_email",
         "dataset_id": "dataset",
     }
 
@@ -460,7 +456,11 @@ def test_can_run_databricks_test_step_for_new_destination(
                 "server_hostname": "my-server-hostname",
                 "client_id": "my-client-id",
                 "client_secret": "my-client-secret",
-                "integration": databricks_integration,
+                "integration": {
+                    "config": databricks_integration.config,
+                    "sensitive_config": databricks_integration.sensitive_config,
+                    "organization_id": str(team.organization_id),
+                },
             }
         )
 

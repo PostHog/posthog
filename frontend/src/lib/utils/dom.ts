@@ -59,6 +59,10 @@ export function isMobile(): boolean {
     return navigator.userAgent.includes('Mobile')
 }
 
+export function isFirefox(): boolean {
+    return navigator.userAgent.includes('Firefox')
+}
+
 export function isMac(): boolean {
     return navigator.platform.includes('Mac')
 }
@@ -84,6 +88,7 @@ export function downloadFile(file: File): void {
     // Create a link and set the URL using `createObjectURL`
     const link = document.createElement('a')
     link.style.display = 'none'
+    // oxlint-disable-next-line react-doctor/no-create-object-url-without-revoke
     link.href = URL.createObjectURL(file)
     link.download = file.name
 
@@ -104,9 +109,11 @@ export function inStorybookTestRunner(): boolean {
 }
 
 export function inStorybook(): boolean {
+    // The runner sets its user agent before any page script runs, while the preview globals appear only after
+    // Storybook boots, so the runner check also covers code that runs at module scope.
     // `__STORYBOOK_CLIENT_API__` was removed in Storybook 8; `__STORYBOOK_PREVIEW__` is its
     // modern counterpart. Keep both so this works across versions.
-    return '__STORYBOOK_CLIENT_API__' in window || '__STORYBOOK_PREVIEW__' in window
+    return inStorybookTestRunner() || '__STORYBOOK_CLIENT_API__' in window || '__STORYBOOK_PREVIEW__' in window
 }
 
 export const shouldIgnoreInput = (e: KeyboardEvent): boolean => {

@@ -14,7 +14,7 @@ from posthog.schema import MarketingAnalyticsAttributionBreakdown, SessionTableV
 from posthog.hogql import ast
 from posthog.hogql.modifiers import create_default_modifiers_for_team
 from posthog.hogql.parser import parse_select
-from posthog.hogql.transforms.preaggregated_table_transformation import is_integer_timezone
+from posthog.hogql.utils import is_integer_timezone
 from posthog.hogql.visitor import TraversingVisitor
 
 from posthog.dataclasses import frozen
@@ -22,9 +22,9 @@ from posthog.hogql_queries.utils.query_date_range import QueryDateRange
 
 from products.access_control.backend.facade.api import team_has_property_access_rules
 
-from .attribution_base import MAX_CONVERSIONS_PER_PERSON, MAX_TOUCHPOINTS_PER_PERSON, PERSON_CONVERSION_COUNT
+from .attribution_base import MAX_CONVERSIONS_PER_PERSON, PERSON_CONVERSION_COUNT
 from .attribution_session_dimensions import SEARCH_SESSION_COLUMNS, session_dimensions
-from .constants import UNKNOWN_CHANNEL
+from .constants import MAX_TOUCHPOINTS_PER_PERSON, UNKNOWN_CHANNEL
 from .session_breakdown_base import UNATTRIBUTED_SESSION_VALUES
 
 if TYPE_CHECKING:

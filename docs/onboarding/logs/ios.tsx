@@ -1,4 +1,7 @@
-import { OnboardingComponentsContext, createInstallation } from 'scenes/onboarding/shared/OnboardingDocsContentWrapper'
+import {
+    OnboardingComponentsContext,
+    createInstallation,
+} from 'scenes/settings/environment/OnboardingDocsContentWrapper'
 
 import { getIOSSteps as getIOSStepsPA } from '../product-analytics/ios'
 import { StepDefinition } from '../steps'
@@ -6,10 +9,7 @@ import { StepDefinition } from '../steps'
 export const getIOSSteps = (ctx: OnboardingComponentsContext): StepDefinition[] => {
     const { CodeBlock, Markdown, dedent } = ctx
 
-    const installSteps = getIOSStepsPA(ctx, {
-        minVersionPod: '3.58',
-        minVersionSPM: '3.58.0',
-    })
+    const installSteps = getIOSStepsPA(ctx)
 
     const sendLogStep: StepDefinition = {
         title: 'Send a log',

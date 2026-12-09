@@ -719,10 +719,7 @@ export const insightNavLogic = kea<insightNavLogicType>([
                     })
                 }
 
-                if (
-                    (featureFlags[FEATURE_FLAGS.METRICS] && featureFlags[FEATURE_FLAGS.METRICS_INSIGHT_BUILDER]) ||
-                    activeView === InsightType.METRICS
-                ) {
+                if (featureFlags[FEATURE_FLAGS.METRICS_INSIGHT_BUILDER] || activeView === InsightType.METRICS) {
                     tabs.push({
                         label: 'Metrics',
                         type: InsightType.METRICS,
@@ -818,6 +815,7 @@ const cachePropertiesFromDataTable = (query: DataTableNode): QueryPropertyCache 
     const cache: Partial<QueryPropertyCache> = {}
 
     if (source.properties?.length) {
+        // oxlint-disable-next-line react-doctor/no-json-parse-stringify-clone
         cache.properties = JSON.parse(JSON.stringify(source.properties))
     }
     if (source.after || source.before) {
@@ -840,6 +838,7 @@ const cachePropertiesFromDataTable = (query: DataTableNode): QueryPropertyCache 
 }
 
 const cachePropertiesFromQuery = (query: InsightQueryNode, cache: QueryPropertyCache | null): QueryPropertyCache => {
+    // oxlint-disable-next-line react-doctor/no-json-parse-stringify-clone
     const newCache = JSON.parse(JSON.stringify(query)) as QueryPropertyCache
 
     if (isWebAnalyticsInsightQuery(query)) {
@@ -847,6 +846,7 @@ const cachePropertiesFromQuery = (query: InsightQueryNode, cache: QueryPropertyC
     }
 
     // Preserve explicit removals for global filters when merging with the existing cache.
+    // oxlint-disable-next-line react-doctor/no-json-parse-stringify-clone
     newCache.properties = query.properties === undefined ? undefined : JSON.parse(JSON.stringify(query.properties))
 
     // Preserve cached values that the current query type doesn't fully support,

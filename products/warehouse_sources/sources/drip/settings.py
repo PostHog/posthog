@@ -31,9 +31,10 @@ class DripEndpointConfig:
     scalar_row_key: Optional[str] = None
     # Set when the endpoint is scoped to one parent resource and has to be fanned out over it.
     fanout: Optional[DependentEndpointConfig] = None
+    # False for the few endpoints that sit under /v2 itself rather than /v2/{account_id}.
+    account_scoped: bool = True
 
-    # Both read by the shared fan-out helper. Every endpoint taking part in a fan-out sets
-    # per_page, and no Drip endpoint has a usable cursor field.
+    # Both read by the shared fan-out helper. No Drip endpoint has a usable cursor field.
     @property
     def page_size(self) -> int:
         return self.per_page if self.per_page is not None else DEFAULT_PAGE_SIZE
@@ -43,7 +44,7 @@ class DripEndpointConfig:
         return None
 
 
-# Top-level, account-scoped endpoints (all require account_id as a path segment). We ship full refresh
+# Top-level endpoints, account-scoped unless marked otherwise. We ship full refresh
 # for every endpoint: Drip's only documented server-side timestamp filter is `subscribed_after` on
 # subscribers, which filters on subscription (creation) date and so would silently miss updates to
 # existing subscribers — not a safe incremental cursor. See PR notes.
@@ -124,6 +125,38 @@ DRIP_ENDPOINTS: dict[str, DripEndpointConfig] = {
         data_key="custom_field_identifiers",
         primary_keys=["identifier"],
         scalar_row_key="identifier",
+    ),
+    # Paged through meta.total_pages; the docs list no page-size argument, so none is sent.
+    "event_actions": DripEndpointConfig(
+        name="event_actions",
+        path="/event_actions",
+        data_key="event_actions",
+        primary_keys=["event_action"],
+        scalar_row_key="event_action",
+    ),
+    # Trigger ids are only documented per workflow, so the key pairs them with the workflow.
+    "workflow_triggers": DripEndpointConfig(
+        name="workflow_triggers",
+        path="/workflows/{workflow_id}/triggers",
+        data_key="triggers",
+        primary_keys=["workflow_id", "id"],
+        fanout=DependentEndpointConfig(
+            parent_name="workflows",
+            resolve_param="workflow_id",
+            resolve_field="id",
+            include_from_parent=["id"],
+            parent_field_renames={"id": "workflow_id"},
+            # A workflow deleted between the listing and its triggers request has no triggers to sync.
+            child_response_actions=[{"status_code": 404, "action": "ignore"}],
+        ),
+    ),
+    # Every account the API token can access, not only the connected account_id.
+    "accounts": DripEndpointConfig(
+        name="accounts",
+        path="/accounts",
+        data_key="accounts",
+        primary_keys=["id"],
+        account_scoped=False,
     ),
 }
 

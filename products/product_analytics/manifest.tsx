@@ -63,13 +63,13 @@ export const manifest: ProductManifest = {
             }
             // Redirect HogQL queries to SQL editor
             if (isHogQLQuery(query)) {
-                return urls.sqlEditor({ query: query.query })
+                return urls.sqlEditor({ query: query.query, dashboard: dashboardId ?? undefined, tileGroupKey })
             }
 
             // Redirect DataNode and DataViz queries with HogQL source to SQL editor,
             // passing the whole node so display/chartSettings/filters survive the trip
             if ((isDataVisualizationNode(query) || isDataTableNode(query)) && isHogQLQuery(query.source)) {
-                return urls.sqlEditor({ query })
+                return urls.sqlEditor({ query, dashboard: dashboardId ?? undefined, tileGroupKey })
             }
 
             return combineUrl(
@@ -126,7 +126,7 @@ export const manifest: ProductManifest = {
             href: (ref: string) => urls.insightView(ref as InsightShortId),
             listHref: () => urls.savedInsights(),
             listSearchParam: 'search',
-            iconColor: ['var(--color-product-product-analytics-light)'],
+            iconColor: ['var(--color-product-product-analytics-light)', 'var(--color-product-product-analytics-dark)'],
             filterKey: 'insight',
         },
     },
@@ -223,9 +223,15 @@ export const manifest: ProductManifest = {
                 { name: 'My insights', href: urls.savedInsights(SavedInsightsTabs.Yours) },
                 { name: 'Alerts', href: urls.alerts() },
                 { name: 'Notifications', href: urls.savedInsights(SavedInsightsTabs.Notifications) },
+                {
+                    name: 'Collections',
+                    href: urls.analyticsSpaces(),
+                    flag: FEATURE_FLAGS.TODAY_RAIL_NAV,
+                    searchKeywords: ['spaces'],
+                },
             ],
             iconType: 'product_analytics',
-            iconColor: ['var(--color-product-product-analytics-light)'],
+            iconColor: ['var(--color-product-product-analytics-light)', 'var(--color-product-product-analytics-dark)'],
             sceneKey: 'SavedInsights',
             sceneKeys: ['SavedInsights', 'Insight'],
         },
@@ -248,6 +254,15 @@ export const manifest: ProductManifest = {
         },
     ],
     treeItemsMetadata: [
+        {
+            path: 'Tags',
+            category: 'Schema',
+            iconType: 'tag',
+            href: urls.tagDefinitions(),
+            flag: FEATURE_FLAGS.TAG_MANAGEMENT,
+            requiresOrganizationAdmin: true,
+            searchKeywords: ['labels', 'merge', 'rename'],
+        },
         {
             path: 'Event definitions',
             category: 'Schema',

@@ -3,15 +3,17 @@ import { z } from 'zod'
 
 import type { ApiKeyAccess } from '@posthog/mcp/src/cli/library-types'
 
-import { HogError } from '@/core/errors'
+import { errnoDetails, HogError, wrapFailure } from '@/core/errors'
 import { withFileLock } from '@/core/file-lock'
+import { hogDirHint } from '@/core/paths'
 import type { Runtime } from '@/core/runtime'
 import { parseOrThrow } from '@/core/schema'
+import { itemName, type LoginTarget } from '@/posthog/credential-store/item-name'
 import type { OAuthSecret, StoreChoice } from '@/posthog/credential-store/types'
 
 import type { AccessKey, AccessKeyStatus, AccessKeyStorage, LogoutOutcome } from './access-key'
 import { sendRequest, type HttpResponse } from './api'
-import { hostKey, hostUrl, type Host } from './host'
+import { hostUrl, type Host } from './host'
 import { ProjectIdSchema, type ProjectId } from './ids'
 import type { LoginRecord } from './settings'
 import {
@@ -38,12 +40,25 @@ export const TokenResponse = z.object({
 
 export type TokenResponse = z.output<typeof TokenResponse>
 
+export function grantLifetime(
+    runtime: Runtime,
+    body: Pick<TokenResponse, 'expires_in' | 'scope'>,
+    scopes: string[]
+): { expiresAt: number; scopes: string[] } {
+    return {
+        expiresAt: runtime.now() + body.expires_in * 1000,
+        scopes: body.scope ? body.scope.split(' ').filter(Boolean) : scopes,
+    }
+}
+
 // An RFC 6749 error answer. hog reads `error` only when the answer is one.
 export const OAuthErrorBody = z.object({
     error: z.string().optional().catch(undefined),
     error_description: z.string().optional().catch(undefined),
 })
 
+// Every OAuth request carries a credential, such as a refresh token, a device code or an OIDC token. A
+// followed redirect would send it again to an address hog didn't choose, so a 3xx comes back as an answer.
 export function oauthPost(
     runtime: Runtime,
     host: Host,
@@ -55,6 +70,8 @@ export function oauthPost(
         method: 'POST',
         form,
         timeoutMs,
+        posthog: true,
+        redirect: 'manual',
     })
 }
 
@@ -71,11 +88,17 @@ interface OAuthLoginFields {
     loginId: string
 }
 
-// Serializes the processes that renew or remove the login to one host.
-export function withLoginLock<T>(runtime: Runtime, host: Host, work: () => Promise<T>): Promise<T> {
+// Serializes the processes that renew or remove the login to one host and project.
+export function withLoginLock<T>(runtime: Runtime, target: LoginTarget, work: () => Promise<T>): Promise<T> {
     // By origin, so `https://eu.posthog.com/` and `https://eu.posthog.com` take the same lock.
-    const name = createHash('sha256').update(hostKey(host)).digest('hex').slice(0, 16)
+    const name = createHash('sha256').update(itemName(target.host, target.projectId)).digest('hex').slice(0, 16)
     return withFileLock(runtime, `refresh-${name}.lock`, work)
+}
+
+// A file hog can't read or write, such as settings.json in a folder a sandbox blocks, would otherwise end
+// as an internal_error. A HogError, such as a keychain that refused access, already says what to do.
+function storageError(cause: unknown, code: string, context: string, hint: string): HogError {
+    return cause instanceof HogError ? cause : wrapFailure(code, context, cause, hint, errnoDetails(cause))
 }
 
 // What `hog auth login` gets from the OAuth device grant. The access token works in one project.
@@ -87,6 +110,7 @@ export class OAuthLogin implements AccessKey {
     readonly expiresAt: number
     readonly scopes: string[]
     readonly loginId: string
+    readonly identifiesPerson = true
 
     constructor(fields: OAuthLoginFields) {
         this.host = fields.host
@@ -121,10 +145,17 @@ export class OAuthLogin implements AccessKey {
             projectId: previous.projectId,
             accessToken: body.access_token,
             refreshToken,
-            expiresAt: runtime.now() + body.expires_in * 1000,
-            scopes: body.scope ? body.scope.split(' ').filter(Boolean) : previous.scopes,
+            ...grantLifetime(runtime, body, previous.scopes),
             loginId: previous.loginId ?? randomUUID(),
         })
+    }
+
+    // In the same project a step-up keeps the stored login's id, so running commands pick up these
+    // tokens. A personal API key's login key is the secret itself, which settings.json must never hold.
+    continuing(stored: AccessKey): OAuthLogin {
+        return stored instanceof OAuthLogin && stored.projectId === this.projectId
+            ? new OAuthLogin({ ...this, loginId: stored.loginId })
+            : this
     }
 
     get token(): OAuthAccessToken {
@@ -150,8 +181,10 @@ export class OAuthLogin implements AccessKey {
         if (!needsRenewal(this)) {
             return this
         }
-        return withLoginLock(runtime, this.host, async () => {
-            const current = await storage.reread()
+        return withLoginLock(runtime, this, async () => {
+            const current = await storage.reread().catch((error: unknown) => {
+                throw storageError(error, 'login_unreadable', "hog couldn't read your login", hogDirHint(runtime))
+            })
             if (!(current instanceof OAuthLogin)) {
                 throw new HogError(
                     'not_authenticated',
@@ -159,8 +192,8 @@ export class OAuthLogin implements AccessKey {
                     'Run `hog auth login` to log in again.'
                 )
             }
-            // A new login, possibly to another project, replaced this one. Using it would send the
-            // rest of the command to a project it didn't plan against.
+            // A new login to this project replaced this one. It can have other scopes than the ones
+            // the command planned against, so the command stops instead of switching to it.
             if (current.loginId !== this.loginId) {
                 throw new HogError(
                     'login_changed',
@@ -184,7 +217,14 @@ export class OAuthLogin implements AccessKey {
             } catch {
                 // PostHog already replaced the refresh token, so a lost write ends the login once the
                 // grace period passes. One more try covers a keychain that failed for a moment.
-                await storage.save(renewed)
+                await storage.save(renewed).catch((error: unknown) => {
+                    throw storageError(
+                        error,
+                        'login_not_saved',
+                        "PostHog renewed your login, but hog couldn't save it",
+                        `${hogDirHint(runtime)} Then run \`hog auth login\` to log in again.`
+                    )
+                })
             }
             return renewed
         })
@@ -229,6 +269,8 @@ export class OAuthLogin implements AccessKey {
             scopes: this.scopes,
             expiresAt: this.expiresAt,
             rejected: 'PostHog rejected the token. Someone may have revoked it.',
+            fix: 'hog auth login',
+            provider: null,
         }
     }
 

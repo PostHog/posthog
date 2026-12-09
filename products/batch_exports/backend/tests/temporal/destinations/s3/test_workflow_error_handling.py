@@ -304,7 +304,7 @@ async def test_s3_export_workflow_with_request_timeouts(
     ):
         with (
             mock.patch(
-                "products.batch_exports.backend.temporal.destinations.s3_batch_export.aioboto3.Session",
+                "posthog.storage.customer_s3.aioboto3.Session",
                 FakeSession,
             ),
             mock.patch.object(ConcurrentS3Consumer, "MAX_RETRY_DELAY", 0.01),

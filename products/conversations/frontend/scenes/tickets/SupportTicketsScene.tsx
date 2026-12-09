@@ -3,8 +3,9 @@ import { useActions, useMountedLogic, useValues } from 'kea'
 import { combineUrl, router } from 'kea-router'
 import { useEffect, useMemo, useRef } from 'react'
 
-import { LemonBanner, LemonButton, LemonCheckbox, LemonTable, LemonTableColumns } from '@posthog/lemon-ui'
+import { LemonButton, LemonCheckbox, LemonTable, LemonTableColumns } from '@posthog/lemon-ui'
 
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { useBulkSelection } from 'lib/lemon-ui/LemonTable/useBulkSelection'
 import { newInternalTab } from 'lib/utils/newInternalTab'
 import { SceneExport } from 'scenes/sceneTypes'
@@ -13,10 +14,14 @@ import { urls } from 'scenes/urls'
 
 import { SceneContent } from '~/layout/scenes/components/SceneContent'
 import { SceneTitleSection } from '~/layout/scenes/components/SceneTitleSection'
+import { useTodayPeopleTitle } from '~/layout/today/todayPeopleRows'
 import { ProductKey } from '~/queries/schema/schema-general'
 
 import { ComposeTicketButton } from '../../components/ComposeTicket/ComposeTicketButton'
+import { QuillTicketsTable } from '../../components/QuillTicketsTable/QuillTicketsTable'
 import { ScenesTabs } from '../../components/ScenesTabs'
+import { SupportTicketsBanner } from '../../components/SupportTicketsBanner/SupportTicketsBanner'
+import { TicketListBulkActions } from '../../components/TicketListBulkActions/TicketListBulkActions'
 import { TicketListFilters } from '../../components/TicketListFilters/TicketListFilters'
 import { supportEmptyState } from '../../emptyState/supportEmptyState'
 import { type Ticket } from '../../types'
@@ -196,30 +201,29 @@ export function SupportTicketsTable({ embedded = false }: SupportTicketsTablePro
 
 export function SupportTicketsScene(): JSX.Element {
     const { aiEnabled } = useValues(supportTicketsSceneLogic)
+    const ticketsTitle = useTodayPeopleTitle('support')
+    const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
 
     return (
         <SceneContent className="pb-4">
             <SceneTitleSection
-                name="Support"
+                name={ticketsTitle?.name ?? 'Support'}
                 description=""
-                resourceType={{
-                    type: 'conversation',
-                }}
+                resourceType={ticketsTitle?.resourceType ?? { type: 'conversation' }}
                 actions={<ComposeTicketButton />}
             />
-            {/* pinned: survey 01a17c76-69b3-0000-bb24-4adfd734f406 targets #ai-support-feedback-button */}
-            {aiEnabled && (
-                <LemonBanner
-                    type="info"
-                    dismissKey="ai-support-feedback-banner"
-                    action={{ children: 'Send feedback', id: 'ai-support-feedback-button' }}
-                >
-                    <p>Tell us how the AI agent is working, or report any issues.</p>
-                </LemonBanner>
-            )}
+            <SupportTicketsBanner aiEnabled={aiEnabled} />
             <ScenesTabs />
             <TicketListFilters />
-            <SupportTicketsTable />
+            {/* Under the new navigation the bulk actions float over the list, in QuillTicketsTable. */}
+            {todayRailNav ? (
+                <QuillTicketsTable />
+            ) : (
+                <>
+                    <TicketListBulkActions />
+                    <SupportTicketsTable />
+                </>
+            )}
         </SceneContent>
     )
 }

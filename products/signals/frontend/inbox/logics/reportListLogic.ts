@@ -5,6 +5,7 @@ import posthog from 'posthog-js'
 import { lemonToast } from '@posthog/lemon-ui'
 
 import api, { ApiConfig, CountedPaginatedResponse } from 'lib/api'
+import { ApiError, shouldReportApiFailure } from 'lib/api-error'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import type { FeatureFlagsSet } from 'lib/logic/featureFlagLogic'
 import { derivePrState } from 'lib/signals/prState'
@@ -22,18 +23,26 @@ import {
 } from 'products/signals/frontend/generated/api'
 import type {
     PaginatedSignalReportListListApi,
+    PaginatedSignalReportListListApiPersonalRankingStatus,
     ReviewerRemovalReasonEnumApi,
     SignalReportMetricSnapshotsApi,
 } from 'products/signals/frontend/generated/api.schemas'
 
 import type { SignalReportAssigneeApi } from '../../generated/api.schemas'
-import { createdAfterForWindow } from '../filterOptions'
-import { captureInboxReportAction, type InboxReportActionSurface, setInboxServedRanker } from '../inboxAnalytics'
+import { createdAfterForWindow, isMergeKeySortField } from '../filterOptions'
+import {
+    captureInboxReportAction,
+    captureInboxReportListRetryRecovered,
+    type InboxReportActionSurface,
+    setInboxServedRanker,
+} from '../inboxAnalytics'
 import {
     INBOX_PRIMARY_REPORT_SECTION_KEY,
+    INBOX_REPORT_SECTION_KEYS,
     INBOX_SCOPE_ENTIRE_PROJECT,
     INBOX_SCOPE_CLAIMED_BY_YOU,
     INBOX_SCOPE_FOR_YOU,
+    INBOX_SCOPE_NEEDS_YOU,
     InboxReportSectionKey,
     InboxScope,
     SignalReport,
@@ -41,18 +50,32 @@ import {
 import type { SignalReportPriority } from '../types'
 import { DismissalFeedback, ResolveReasonValue, suppressDismissalPayload } from '../utils/dismissalReasons'
 import { requestReportClaim } from '../utils/reportClaim'
+import { listLeadsWithForYou } from '../utils/reportFacts'
 import { keepRowFieldsWrittenDuringFetch } from '../utils/reportFreshness'
 import { isReportMetricsEnabled, mergeReportMetricSnapshots, reportNeedsMetricRefresh } from '../utils/reportMetrics'
 import { reportPullRequests, primaryReportPullRequest } from '../utils/reportPullRequests'
+import { isSelfDrivingQuillUi } from '../utils/selfDrivingQuillUi'
 import { setReportState } from '../utils/writeTimeout'
 import { inboxBulkActionsLogic } from './inboxBulkActionsLogic'
 import { appliedInboxSearch, buildSignalReportListSortParams, inboxFiltersLogic } from './inboxFiltersLogic'
 import type { InboxCreatedWindow, InboxFilterState, InboxSortDirection, InboxSortField } from './inboxFiltersLogic'
+import type { InboxSourceSelection } from './inboxFiltersLogic'
 import { prCiStatusLogic } from './prCiStatusLogic'
 
 const PAGE_SIZE = 50
+// Connection drops come in bursts of several seconds, so a retry soon after the failure fails too.
+const REPORT_LIST_RETRY_DELAYS_MS = [1000, 3000]
 // The refresh endpoint's own id cap per call.
 const METRIC_REFRESH_PAGE_SIZE = 20
+
+// A status-less `ApiError` is a dropped connection or a truncated or malformed 2xx body. A 504 is
+// not retried because the gateway already waited its full timeout, and a 500 is an application bug.
+function isRetryableReportListError(error: unknown): boolean {
+    return (
+        error instanceof ApiError &&
+        (error.status === undefined || error.status === 408 || error.status === 502 || error.status === 503)
+    )
+}
 
 /** The row fields the list leaves empty (`include_source_metadata=false`) and `source_metadata` fills in. */
 export type ReportSourceMeta = Pick<SignalReport, 'source_products' | 'scout_name'>
@@ -71,10 +94,10 @@ export interface ReportListRequestContext {
 
 /** A list response stamped with the query params and display context that produced it (see the loader). */
 export type ReportListResponse = CountedPaginatedResponse<SignalReport> &
-    Pick<PaginatedSignalReportListListApi, 'count_is_capped'> & {
-        /** The ranker the server used for `sort=recommended`. Null for every other sort. */
+    Pick<PaginatedSignalReportListListApi, 'count_is_capped' | 'ranking_id' | 'personal_ranking_status'> & {
+        /** The ranker the server used for `sort=recommended` or `sort=personal`. Null for every other sort. */
         ranker?: string | null
-        /** Whether the client shows a ranking score pill on each card, for `sort=recommended`. Null for every other sort. */
+        /** Whether the client shows a ranking score pill on each card, for `sort=recommended` or `sort=personal`. Null for every other sort. */
         ranking_pill?: boolean | null
         requestParams?: Record<string, unknown>
         requestContext?: ReportListRequestContext
@@ -119,6 +142,22 @@ export function sectionListLogicProps(sectionKey: InboxReportSectionKey): Report
     return { sectionKey, listParams: INBOX_REPORT_SECTION_LIST_PARAMS[sectionKey] }
 }
 
+/**
+ * The personal ranking a state already loaded with. The flat list merges the states by
+ * `inbox_merge_key`, and keys from two rankings do not compare. A state that loads later, such as one
+ * the user selects after a rebuild, must request the same ranking as the states already on screen.
+ * Recommended always serves the user's own ranking, also under a teammate scope.
+ */
+function loadedPersonalRankingId(): string | undefined {
+    for (const sectionKey of INBOX_REPORT_SECTION_KEYS) {
+        const response = reportListLogic.findMounted(sectionListLogicProps(sectionKey))?.values.reportsResponse
+        if (response?.ranker === 'personal' && response.ranking_id) {
+            return response.ranking_id
+        }
+    }
+    return undefined
+}
+
 function teammateUuidFromScope(scope: string): string | undefined {
     return scope.startsWith('teammate:') ? scope.slice('teammate:'.length).trim() || undefined : undefined
 }
@@ -129,6 +168,7 @@ function requestContextFromValues(values: {
     searchQuery: string
     activeSourceProductFilter: string[]
     activeScoutFilter: string[]
+    activeTagFilter: string[]
     priorityFilter: SignalReportPriority[]
     activeSortField: InboxSortField
     activeSortDirection: InboxSortDirection
@@ -140,6 +180,7 @@ function requestContextFromValues(values: {
             appliedInboxSearch(values.searchQuery) !== undefined ||
             values.activeSourceProductFilter.length > 0 ||
             values.activeScoutFilter.length > 0 ||
+            values.activeTagFilter.length > 0 ||
             values.priorityFilter.length > 0 ||
             values.activeCreatedWindow !== null,
         sortField: values.activeSortField,
@@ -215,6 +256,8 @@ export interface reportListLogicValues {
     activeSortDirection: InboxSortDirection // inboxFiltersLogic
     activeSortField: InboxSortField // inboxFiltersLogic
     activeSourceProductFilter: string[] // inboxFiltersLogic
+    activeTagFilter: string[] // inboxFiltersLogic
+    hasActiveFilters: boolean // inboxFiltersLogic
     hasUserChosenScope: boolean // inboxFiltersLogic
     isScopedToMe: boolean // inboxFiltersLogic
     priorityFilter: SignalReportPriority[] // inboxFiltersLogic
@@ -234,6 +277,8 @@ export interface reportListLogicValues {
     listApiParams: any
     livePrReportIds: string[]
     loadedContext: ReportListRequestContext | null
+    loadedPersonalOrder: boolean
+    loadedPersonalRankingStatus: PaginatedSignalReportListListApiPersonalRankingStatus
     loadedQueryKey: string | null
     loadedRanker: string | null
     loadedRankingPill: boolean
@@ -261,6 +306,9 @@ export interface reportListLogicActions {
     clearFilters: () => {
         value: true
     } // inboxFiltersLogic
+    needsYouScopeAvailabilityChanged: () => {
+        value: true
+    } // inboxFiltersLogic
     resetUnavailableSort: () => {
         value: true
     } // inboxFiltersLogic
@@ -286,10 +334,16 @@ export interface reportListLogicActions {
         direction: InboxSortDirection
         field: InboxSortField
     } // inboxFiltersLogic
-    setSourceFilter: (selection: null | import('./inboxFiltersLogic').InboxSourceSelection) => {
-        selection: null | import('./inboxFiltersLogic').InboxSourceSelection
+    setSourceFilter: (selection: InboxSourceSelection | null) => {
+        selection: InboxSourceSelection | null
+    } // inboxFiltersLogic
+    setTagFilter: (tags: string[]) => {
+        tags: string[]
     } // inboxFiltersLogic
     sourceFilterAvailabilityChanged: () => {
+        value: true
+    } // inboxFiltersLogic
+    tagFilterAvailabilityChanged: () => {
         value: true
     } // inboxFiltersLogic
     togglePriority: (priority: SignalReportPriority) => {
@@ -300,6 +354,9 @@ export interface reportListLogicActions {
     } // inboxFiltersLogic
     toggleSourceProduct: (source: string) => {
         source: string
+    } // inboxFiltersLogic
+    toggleTag: (tag: string) => {
+        tag: string
     } // inboxFiltersLogic
     trackReports: (
         source: string,
@@ -425,14 +482,32 @@ export interface reportListLogicActions {
     setReportClaimed: (
         report: SignalReport,
         claimed: boolean,
+        surface: InboxReportActionSurface,
+        takeover?: boolean
+    ) => {
+        claimed: boolean
+        report: SignalReport
+        surface: InboxReportActionSurface
+        takeover: boolean
+    }
+    setReportClaimedFinished: (reportId: string) => {
+        reportId: string
+    }
+    setReportClaimedSuccess: (
+        report: SignalReport,
+        claimed: boolean,
         surface: InboxReportActionSurface
     ) => {
         claimed: boolean
         report: SignalReport
         surface: InboxReportActionSurface
     }
-    setReportClaimedFinished: (reportId: string) => {
+    setReviewerCount: (
+        reportId: string,
+        reviewerCount: number
+    ) => {
         reportId: string
+        reviewerCount: number
     }
     setSuggestedToMe: (
         reportIds: string[],
@@ -475,10 +550,14 @@ export interface reportListLogicMeta {
             activeSortDirection: InboxSortDirection,
             activeSourceProductFilter: string[],
             activeScoutFilter: string[],
+            activeTagFilter: string[],
             priorityFilter: SignalReportPriority[],
             scopeReviewerUuid: string | undefined,
+            scope: InboxScope,
             scopeAssignee: 'mine' | undefined,
             activeCreatedWindow: InboxCreatedWindow | null,
+            hasActiveFilters: boolean,
+            featureFlags: FeatureFlagsSet,
             arg: any
         ) => any
         reports: (
@@ -503,6 +582,10 @@ export interface reportListLogicMeta {
         loadedContext: (reportsResponse: ReportListResponse | null) => ReportListRequestContext | null
         loadedRanker: (reportsResponse: ReportListResponse | null) => string | null
         loadedRankingPill: (reportsResponse: ReportListResponse | null) => boolean
+        loadedPersonalOrder: (reportsResponse: ReportListResponse | null) => boolean
+        loadedPersonalRankingStatus: (
+            reportsResponse: ReportListResponse | null
+        ) => PaginatedSignalReportListListApiPersonalRankingStatus
     }
 }
 
@@ -533,7 +616,7 @@ export const reportListLogic = kea<reportListLogicType>([
         values: [
             inboxFiltersLogic,
             [
-                'scope',
+                'activeScope as scope',
                 'isScopedToMe',
                 'hasUserChosenScope',
                 'searchQuery',
@@ -541,8 +624,10 @@ export const reportListLogic = kea<reportListLogicType>([
                 'activeSortDirection',
                 'activeSourceProductFilter',
                 'activeScoutFilter',
+                'activeTagFilter',
                 'priorityFilter',
                 'activeCreatedWindow',
+                'hasActiveFilters',
             ],
             userLogic,
             ['user'],
@@ -561,6 +646,10 @@ export const reportListLogic = kea<reportListLogicType>([
                 'toggleScout',
                 'setSourceFilter',
                 'sourceFilterAvailabilityChanged',
+                'toggleTag',
+                'setTagFilter',
+                'tagFilterAvailabilityChanged',
+                'needsYouScopeAvailabilityChanged',
                 'togglePriority',
                 'setPriorityFilter',
                 'setScope',
@@ -587,13 +676,25 @@ export const reportListLogic = kea<reportListLogicType>([
             reason,
         }),
         unassignMeFinished: (reportId: string) => ({ reportId }),
-        setReportClaimed: (report: SignalReport, claimed: boolean, surface: InboxReportActionSurface) => ({
+        setReportClaimed: (
+            report: SignalReport,
+            claimed: boolean,
+            surface: InboxReportActionSurface,
+            takeover: boolean = false
+        ) => ({
+            report,
+            claimed,
+            surface,
+            takeover,
+        }),
+        setReportClaimedFinished: (reportId: string) => ({ reportId }),
+        setReportClaimedSuccess: (report: SignalReport, claimed: boolean, surface: InboxReportActionSurface) => ({
             report,
             claimed,
             surface,
         }),
-        setReportClaimedFinished: (reportId: string) => ({ reportId }),
         setSuggestedToMe: (reportIds: string[], isSuggested: boolean) => ({ reportIds, isSuggested }),
+        setReviewerCount: (reportId: string, reviewerCount: number) => ({ reportId, reviewerCount }),
         setReportAssignee: (reportId: string, assignee: SignalReport['assignee']) => ({ reportId, assignee }),
         removeReport: (reportId: string) => ({ reportId }),
         refresh: true,
@@ -663,14 +764,41 @@ export const reportListLogic = kea<reportListLogicType>([
                     const requestContext = requestContextFromValues(values)
                     cache.firstPageRequestId = (cache.firstPageRequestId ?? 0) + 1
                     const rowsBefore = values.reportsResponse?.results
-                    // nosemgrep: prefer-codegen-api-namespaced-signals -- the Inbox renders the handwritten SignalReport. The generated report type is wider (string status and priority, read-only arrays), so the list calls move to generated types together with the Inbox.
-                    const response = await api.signalReports.list({
-                        ...listRequestParams(params),
-                        offset: 0,
-                        limit: PAGE_SIZE,
-                    })
+                    const request = (): Promise<CountedPaginatedResponse<SignalReport>> =>
+                        // nosemgrep: prefer-codegen-api-namespaced-signals -- the Inbox renders the handwritten SignalReport. The generated report type is wider (string status and priority, read-only arrays), so the list calls move to generated types together with the Inbox.
+                        api.signalReports.list({
+                            ...listRequestParams(params),
+                            offset: 0,
+                            limit: PAGE_SIZE,
+                            ranking_id: isMergeKeySortField(requestContext.sortField)
+                                ? loadedPersonalRankingId()
+                                : undefined,
+                        })
+                    let response: CountedPaginatedResponse<SignalReport> | undefined
+                    let firstError: unknown
+                    let retryCount = 0
+                    while (response === undefined) {
+                        try {
+                            response = await request()
+                        } catch (error) {
+                            const delay = REPORT_LIST_RETRY_DELAYS_MS[retryCount]
+                            if (delay === undefined || !isRetryableReportListError(error)) {
+                                throw error
+                            }
+                            firstError ??= error
+                            retryCount++
+                            await breakpoint(delay)
+                        }
+                    }
                     // A newer first-page request for a changed query supersedes this one.
                     breakpoint()
+                    if (retryCount > 0) {
+                        captureInboxReportListRetryRecovered({
+                            sectionKey: props.sectionKey,
+                            retryCount,
+                            error: firstError,
+                        })
+                    }
                     return {
                         ...response,
                         results: keepRowFieldsWrittenDuringFetch(
@@ -687,24 +815,26 @@ export const reportListLogic = kea<reportListLogicType>([
                     const requestContext = requestContextFromValues(values)
                     const firstPageRequestId = cache.firstPageRequestId
                     const current = values.reportsResponse?.results ?? []
-                    // `removeReport` records ids here while the request is in flight. `current` predates
-                    // those removals, so filter them out or a removed report comes back when the page lands.
-                    const removedWhilePending = new Set<string>()
-                    cache.removedWhilePageLoads = removedWhilePending
                     // nosemgrep: prefer-codegen-api-namespaced-signals -- the Inbox renders the handwritten SignalReport. The generated report type is wider (string status and priority, read-only arrays), so the list calls move to generated types together with the Inbox.
+                    // oxlint-disable-next-line react-doctor/async-defer-await
                     const response = await api.signalReports.list({
                         ...listRequestParams(params),
                         offset: current.length,
                         limit: PAGE_SIZE,
+                        // A personal ranking rebuilt between pages would reorder the pages already on screen.
+                        ranking_id: values.reportsResponse?.ranking_id ?? undefined,
                     })
                     // A first-page load for a changed query started meanwhile. Its rows win, so this
                     // page of the old query must not land on top of them.
                     if (cache.firstPageRequestId !== firstPageRequestId && values.reportsResponse) {
                         return values.reportsResponse
                     }
+                    const latest = values.reportsResponse?.results ?? []
                     return {
                         ...response,
-                        results: [...current.filter((r) => !removedWhilePending.has(r.id)), ...response.results],
+                        results: [...latest, ...keepRowFieldsWrittenDuringFetch(response.results, current, latest)],
+                        // Only the first page reads the status, so a later page must not blank it.
+                        personal_ranking_status: values.reportsResponse?.personal_ranking_status ?? null,
                         requestParams: params,
                         requestContext,
                     }
@@ -755,6 +885,15 @@ export const reportListLogic = kea<reportListLogicType>([
                 state?.results.some((r) => r.id === reportId)
                     ? { ...state, results: state.results.map((r) => (r.id === reportId ? { ...r, assignee } : r)) }
                     : state,
+            setReviewerCount: (state, { reportId, reviewerCount }) =>
+                state?.results.some((r) => r.id === reportId && r.suggested_reviewer_count !== reviewerCount)
+                    ? {
+                          ...state,
+                          results: state.results.map((r) =>
+                              r.id === reportId ? { ...r, suggested_reviewer_count: reviewerCount } : r
+                          ),
+                      }
+                    : state,
             setSuggestedToMe: (state, { reportIds, isSuggested }) => {
                 const ids = new Set(reportIds)
                 // Keep the same state when no row changes, so an unrelated edit does not re-render the list.
@@ -762,7 +901,16 @@ export const reportListLogic = kea<reportListLogicType>([
                     ? {
                           ...state,
                           results: state.results.map((r) =>
-                              ids.has(r.id) ? { ...r, is_suggested_reviewer: isSuggested } : r
+                              ids.has(r.id) && r.is_suggested_reviewer !== isSuggested
+                                  ? {
+                                        ...r,
+                                        is_suggested_reviewer: isSuggested,
+                                        suggested_reviewer_count:
+                                            r.suggested_reviewer_count == null
+                                                ? r.suggested_reviewer_count
+                                                : Math.max(0, r.suggested_reviewer_count + (isSuggested ? 1 : -1)),
+                                    }
+                                  : r
                           ),
                       }
                     : state
@@ -821,10 +969,14 @@ export const reportListLogic = kea<reportListLogicType>([
                 s.activeSortDirection,
                 s.activeSourceProductFilter,
                 s.activeScoutFilter,
+                s.activeTagFilter,
                 s.priorityFilter,
                 s.scopeReviewerUuid,
+                s.scope,
                 s.scopeAssignee,
                 s.activeCreatedWindow,
+                s.hasActiveFilters,
+                s.featureFlags,
                 (_, p) => p.listParams,
             ],
             (
@@ -833,22 +985,40 @@ export const reportListLogic = kea<reportListLogicType>([
                 sortDirection: import('./inboxFiltersLogic').InboxSortDirection,
                 sourceProductFilter: string[],
                 scoutFilter: string[],
+                tagFilter: string[],
                 priorityFilter: import('../types').SignalReportPriority[],
                 suggestedReviewer: string | undefined,
+                scope: InboxScope,
                 assignee: 'mine' | undefined,
                 activeCreatedWindow: InboxCreatedWindow | null,
+                hasActiveFilters: boolean,
+                featureFlags: FeatureFlagsSet,
                 listParams
             ) => {
+                const teammateUuid = teammateUuidFromScope(scope)
                 return {
                     ...listParams,
                     search: appliedInboxSearch(searchQuery),
                     ...buildSignalReportListSortParams(sortField, sortDirection),
                     source_product: sourceProductFilter.length > 0 ? sourceProductFilter.join(',') : undefined,
                     scout: scoutFilter.length > 0 ? scoutFilter.join(',') : undefined,
+                    tags: tagFilter.length > 0 ? tagFilter.join(',') : undefined,
                     priority: priorityFilter.length > 0 ? priorityFilter.join(',') : undefined,
                     suggested_reviewers: suggestedReviewer,
+                    // `suggested_reviewers` only filters. These make `sort=personal` read the teammate's ranking.
+                    scope: teammateUuid ? 'teammate' : undefined,
+                    teammate_uuid: teammateUuid,
                     assignee,
+                    needs_you: scope === INBOX_SCOPE_NEEDS_YOU ? 'true' : undefined,
                     created_window: activeCreatedWindow ?? undefined,
+                    // Pages the "For you" group before the rest, so a later page never adds to a group above it.
+                    for_you_first: listLeadsWithForYou({
+                        quillUi: isSelfDrivingQuillUi(featureFlags),
+                        scope,
+                        hasActiveFilters,
+                    })
+                        ? 'true'
+                        : undefined,
                     // Rows render from Postgres alone; `loadReportSourceMeta` fills the source line after.
                     include_source_metadata: 'false',
                 }
@@ -951,15 +1121,27 @@ export const reportListLogic = kea<reportListLogicType>([
             (reportsResponse: ReportListResponse | null): ReportListRequestContext | null =>
                 reportsResponse?.requestContext ?? null,
         ],
-        // The ranker the server used for a Recommended list: `priority` or a model head. Null for other sorts.
+        // The ranker the server used for a Recommended list: `priority`, a model head or `personal`.
+        // Null for other sorts.
         loadedRanker: [
             (s) => [s.reportsResponse],
             (reportsResponse: ReportListResponse | null): string | null => reportsResponse?.ranker ?? null,
         ],
-        // Whether the server put this user in a Recommended arm that shows score pills on the cards.
+        // Whether the cards show score pills: the server put this user in a Recommended arm that shows them.
         loadedRankingPill: [
             (s) => [s.reportsResponse],
             (reportsResponse: ReportListResponse | null): boolean => reportsResponse?.ranking_pill === true,
+        ],
+        // A stored personal ranking ordered the list: the Recommended sort in the arm that serves the personal order.
+        loadedPersonalOrder: [
+            (s) => [s.reportsResponse],
+            (reportsResponse: ReportListResponse | null): boolean => reportsResponse?.ranker === 'personal',
+        ],
+        // The user's own stored personal ranking as the first page found it. Null when personal ranking is off.
+        loadedPersonalRankingStatus: [
+            (s) => [s.reportsResponse],
+            (reportsResponse: ReportListResponse | null): PaginatedSignalReportListListApiPersonalRankingStatus =>
+                reportsResponse?.personal_ranking_status ?? null,
         ],
     }),
 
@@ -1010,13 +1192,12 @@ export const reportListLogic = kea<reportListLogicType>([
                     )
                 )
             } catch (error) {
-                posthog.captureException(error)
+                if (shouldReportApiFailure(error)) {
+                    posthog.captureException(error)
+                }
             } finally {
                 requested.forEach((id) => inFlight.delete(id))
             }
-        },
-        removeReport: ({ reportId }) => {
-            cache.removedWhilePageLoads?.add(reportId)
         },
         // One page of ids per request, sent one after the other so a page open never fans out into
         // parallel query bursts. A newer page load supersedes an in-flight refresh at the breakpoint.
@@ -1082,6 +1263,10 @@ export const reportListLogic = kea<reportListLogicType>([
         toggleScout: () => actions.refresh(),
         setSourceFilter: () => actions.refresh(),
         sourceFilterAvailabilityChanged: () => actions.refresh(),
+        toggleTag: () => actions.refresh(),
+        setTagFilter: () => actions.refresh(),
+        tagFilterAvailabilityChanged: () => actions.refresh(),
+        needsYouScopeAvailabilityChanged: () => actions.refresh(),
         togglePriority: () => actions.refresh(),
         setPriorityFilter: () => actions.refresh(),
         setScope: () => actions.refresh(),
@@ -1162,7 +1347,7 @@ export const reportListLogic = kea<reportListLogicType>([
         [inboxBulkActionsLogic.actionTypes.reportWriteFailed]: () => actions.refresh(),
         // A reviewer edit can take a report out of this list's reviewer scope. Drop the row in place
         // rather than refetch: a refetch reloads only the first page, which loses the scroll position.
-        [inboxBulkActionsLogic.actionTypes.reportReviewersChanged]: ({ reportId, reviewerUuids }) => {
+        [inboxBulkActionsLogic.actionTypes.reportReviewersChanged]: ({ reportId, reviewerUuids, reviewerCount }) => {
             const scopeUuid = values.scopeReviewerUuid
             if (scopeUuid && !reviewerUuids.includes(scopeUuid) && values.reports.some((r) => r.id === reportId)) {
                 actions.removeReport(reportId)
@@ -1173,13 +1358,19 @@ export const reportListLogic = kea<reportListLogicType>([
             if (userUuid) {
                 actions.setSuggestedToMe([reportId], reviewerUuids.includes(userUuid))
             }
+            actions.setReviewerCount(reportId, reviewerCount)
         },
         // The Claimed by you list holds only the user's claims: a release drops the row in place, and a
-        // new claim reloads the list so the row joins it. Every other list updates the claim tag.
+        // new claim reloads the list so the row joins it. In Needs you a released report can still wait on
+        // the user's input, so a release reloads too. Every other list updates the claim tag.
         [inboxBulkActionsLogic.actionTypes.reportClaimChanged]: ({ reportId, assignee }) => {
             const isLoaded = values.reports.some((r) => r.id === reportId)
+            const isMine = !!values.user?.uuid && assignee?.responsible_user?.uuid === values.user.uuid
+            if (values.scope === INBOX_SCOPE_NEEDS_YOU && isMine !== isLoaded) {
+                actions.refresh()
+                return
+            }
             if (values.scopeAssignee) {
-                const isMine = !!values.user?.uuid && assignee?.responsible_user?.uuid === values.user.uuid
                 if (!isMine && isLoaded) {
                     actions.removeReport(reportId)
                     return
@@ -1223,9 +1414,17 @@ export const reportListLogic = kea<reportListLogicType>([
             // The list that started the request can unmount while it runs, for example when triage closes.
             inboxBulkActionsLogic.findMounted()?.actions.unassignedMe([reportId])
         },
-        setReportClaimed: async ({ report, claimed, surface }) => {
-            captureInboxReportAction({ report, actionType: claimed ? 'claim' : 'unclaim', surface })
-            const outcome = await requestReportClaim(String(values.currentTeamId), report, claimed)
+        setReportClaimed: async ({ report, claimed, surface, takeover }) => {
+            captureInboxReportAction({
+                report,
+                actionType: claimed ? 'claim' : 'unclaim',
+                surface,
+                extra: takeover ? { takeover: true } : undefined,
+            })
+            const outcome = await requestReportClaim(String(values.currentTeamId), report, claimed, {
+                currentUserUuid: values.user?.uuid ?? null,
+                takeover,
+            })
             actions.setReportClaimedFinished(report.id)
             if (!outcome.ok) {
                 lemonToast.error(outcome.message)
@@ -1241,6 +1440,7 @@ export const reportListLogic = kea<reportListLogicType>([
             } else {
                 actions.setReportAssignee(report.id, outcome.updated.assignee)
             }
+            actions.setReportClaimedSuccess(report, claimed, surface)
         },
     })),
 

@@ -29,12 +29,8 @@ from products.tasks.backend.logic.services.run_actor import (
     is_slack_interaction_state,
     loop_owner_eligible_for_credentials,
 )
-from products.tasks.backend.models import (
-    INTERACTIVE_SIGNALS_AI_STAGE_BY_ORIGIN,
-    TASK_OWNERSHIP_VERSION_STATE_KEY,
-    Task,
-    TaskRun,
-)
+from products.tasks.backend.models import INTERACTIVE_SIGNALS_AI_STAGE_BY_ORIGIN, Task, TaskRun
+from products.tasks.backend.state_accessors import OwnershipVersion
 
 if TYPE_CHECKING:
     from posthog.models.user import User
@@ -85,8 +81,13 @@ def _oauth_application_for_task(task: Task, state: dict[str, Any] | None) -> San
     profile = task.stored_profile
     if profile is not None:
         return cast(SandboxOAuthApplication, profile.oauth_app.value)
-    # A metrics import bills the `posthog_ai` gateway product, which accepts only this application.
-    if task.origin_product in (Task.OriginProduct.POSTHOG_AI, Task.OriginProduct.METRICS_IMPORT):
+    # Metrics import and feature flag tasks bill the `posthog_ai` gateway product, which accepts only this
+    # application.
+    if task.origin_product in (
+        Task.OriginProduct.POSTHOG_AI,
+        Task.OriginProduct.METRICS_IMPORT,
+        Task.OriginProduct.FEATURE_FLAGS,
+    ):
         return "posthog_ai"
     if task.origin_product in SIGNALS_ORIGIN_PRODUCTS:
         return "signals"
@@ -303,7 +304,7 @@ def create_oauth_access_token_for_run(
             .select_related("created_by", "team")
             .get(id=task.id, team_id=task.team_id)
         )
-        run_ownership_version = (state or {}).get(TASK_OWNERSHIP_VERSION_STATE_KEY)
+        run_ownership_version = OwnershipVersion.raw(state)
         if run_ownership_version != locked_task.ownership_version:
             raise TaskInvalidStateError(
                 f"Task run for {task.id} belongs to a previous task owner",

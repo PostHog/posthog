@@ -1,0 +1,5 @@
+/* Quill draws an extra small button's icon at 10px, too small to read on a tile. */
+.EditTileButton__icon {
+    width: 0.875rem;
+    height: 0.875rem;
+}

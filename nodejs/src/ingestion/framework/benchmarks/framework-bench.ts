@@ -1,4 +1,4 @@
-// The workloads and sizes match `rust/ingestion-framework/benches/framework.rs`, so the two can be compared.
+// The workloads and sizes match `rust/ingestion-framework-node-port/benches/framework.rs`, so the two can be compared.
 import {
     newBatchingPipeline,
     newChunkPipelineBuilder,

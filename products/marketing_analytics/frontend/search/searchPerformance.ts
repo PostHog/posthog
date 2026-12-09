@@ -281,6 +281,7 @@ export function searchPerformanceSourceNotice(
     const names = searchTableNames(source, breakdown, detail)
     const tablesByStatus = new Map<Exclude<SearchTableStatus, 'ready' | 'empty'>, string[]>()
     for (const name of names) {
+        // oxlint-disable-next-line react-doctor/js-index-maps
         const status = searchTableStatus(source.schemas.find((schema) => schema.name === name))
         if (status !== 'ready' && status !== 'empty') {
             tablesByStatus.set(status, [...(tablesByStatus.get(status) ?? []), name])
@@ -307,6 +308,7 @@ export function searchPerformanceSourceNotice(
 }
 
 export const SEARCH_SOURCE_TYPES = ['GoogleAds', 'BingAds', 'GoogleSearchConsole']
+export const RECOMMENDED_SEARCH_PLATFORMS: SearchPlatform[] = ['GoogleAds', 'GoogleSearchConsole']
 
 export function selectedSearchSources(
     sources: ExternalDataSource[],

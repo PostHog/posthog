@@ -7,7 +7,7 @@ import asyncio
 import logging
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID, uuid4
 
 from django.conf import settings
@@ -18,18 +18,21 @@ from pydantic import JsonValue
 
 from posthog.dataclasses import frozen
 from posthog.models.team.team import Team
-from posthog.storage import object_storage
 from posthog.storage.object_storage import ObjectStorageError
 from posthog.temporal.oauth import PosthogMcpScopes
 
+from products.tasks.backend.constants import UPSTREAM_RETRYABLE_ERROR_CATEGORIES
 from products.tasks.backend.facade.api import upload_task_run_artifacts
 from products.tasks.backend.facade.contracts import AgentStartupFailure, AgentTaskRunDTO, SessionFile
+from products.tasks.backend.facade.profiles import GithubAccess, TaskProfile, TaskRunOptions, TaskSource
 from products.tasks.backend.logic.services.startup_failure import (
     AgentStartupFailed,
     SandboxRunFailed as SandboxRunFailed,
     read_startup_failure,
 )
-from products.tasks.backend.models import MCPBuiltInAgentKey, Task, TaskRun, stamp_pending_user_message_id
+from products.tasks.backend.models import Task, TaskRun, stamp_pending_user_message_id
+from products.tasks.backend.storage import read_run_log
+from products.tasks.backend.task_run_sync import sync_task_statuses_on_commit
 
 if TYPE_CHECKING:
     from temporalio.client import WorkflowHandle
@@ -73,8 +76,10 @@ AGENT_ERROR_METHOD = "_posthog/error"
 TRANSIENT_SIDE_CHANNEL_METHODS = frozenset(
     {
         "_posthog/console",
+        "_posthog/event_stream_loss",
         "_posthog/progress",
         "_posthog/sandbox_output",
+        "_posthog/session_log_gap",
     }
 )
 
@@ -170,6 +175,11 @@ class CustomPromptSandboxContext:
     ``contents: read``, so a run that pins repositories still clones them and just cannot push.
     Best-effort: if no team GitHub integration exists or the mint fails, the sandbox starts
     without a token."""
+    github_read_repositories: tuple[str, ...] = ()
+    github_token_scope: Literal["read", "push"] | None = None
+    github_access: GithubAccess | None = None
+    """Lower the GitHub access the profile allows for this run. ``GithubAccess.NONE`` attaches no GitHub credential,
+    for a run whose input is untrusted content and that has no repository work to do."""
     interaction_origin: str | None = None
     """Surface the run is answering on (e.g. ``"slack"``). The agent server branches its system
     prompt on this, so evals that grade surface-specific behavior must set it to exercise the
@@ -179,6 +189,7 @@ class CustomPromptSandboxContext:
     """Tool names to omit from the PostHog MCP catalog for this run (``x-posthog-exclude-tools``).
     Used when a scope grant is broader than the tools this caller should advertise, e.g. hiding
     ``docs-search`` from a non-PostHog support draft."""
+    custom_image_id: str | None = None
 
 
 class TurnPollTimeout(RuntimeError):
@@ -247,19 +258,6 @@ class EmptyAgentTurnError(RuntimeError):
         self.printed_lines = printed_lines
 
 
-# Mirrored from RETRYABLE_UPSTREAM_ERROR_CLASSIFICATIONS in
-# packages/agent/packages/agent/src/adapters/error-classification.ts, which is the source of
-# truth. A category added there must be added here too, or a retryable failure reads as permanent.
-UPSTREAM_RETRYABLE_ERROR_CATEGORIES = frozenset(
-    {
-        "upstream_stream_terminated",
-        "upstream_connection_error",
-        "upstream_timeout",
-        "upstream_provider_failure",
-    }
-)
-
-
 class AgentTurnFailed(RuntimeError):
     """The sandbox agent reported a terminal error for the turn.
 
@@ -280,6 +278,13 @@ class AgentTurnFailed(RuntimeError):
     @property
     def retryable_upstream(self) -> bool:
         return self.category in UPSTREAM_RETRYABLE_ERROR_CATEGORIES
+
+
+class AgentTurnRefused(AgentTurnFailed):
+    def __init__(self, message: str, *, total_lines: int, printed_lines: int) -> None:
+        super().__init__(message, category="upstream_request_rejected", agent_message=message)
+        self.total_lines = total_lines
+        self.printed_lines = printed_lines
 
 
 class RepositoryContextUnavailable(SandboxRunFailed):
@@ -330,15 +335,14 @@ def _with_session_files(
 async def _create_task_and_trigger(
     description: str,
     context: CustomPromptSandboxContext,
+    *,
+    profile: TaskProfile,
     branch: str | None = None,
     step_name: str = "",
-    origin_product: Task.OriginProduct | None = None,
-    signal_report_id: str | None = None,
+    source: TaskSource | None = None,
     ai_stage: str | None = None,
     ai_agent_name: str | None = None,
-    internal: bool = False,
     workflow_id_prefix: str | None = None,
-    mcp_builtin_agent_key: MCPBuiltInAgentKey | None = None,
     mcp_credential_owner_id: int | None = None,
     mcp_gateway_server_ids: list[str] | None = None,
     mcp_tool_allowlist: list[str] | None = None,
@@ -351,12 +355,18 @@ async def _create_task_and_trigger(
 ) -> tuple[Task, TaskRun]:
     title = f"[sandbox_prompt:{step_name}] {description[:80]}" if step_name else description[:100]
     team = await sync_to_async(Team.objects.get)(id=context.team_id)
-    # Mirror Task.create_and_run's "full" default when the caller didn't set scopes — passing
-    # None would clobber it. sandbox_environment_id already accepts None.
-    posthog_mcp_scopes: PosthogMcpScopes = (
-        context.posthog_mcp_scopes if context.posthog_mcp_scopes is not None else "full"
+    options = TaskRunOptions(
+        adapter=context.runtime_adapter,
+        model=context.model,
+        reasoning_effort=context.reasoning_effort,
+        output_schema=output_schema,
+        mcp_scopes=context.posthog_mcp_scopes,
+        permission_mode=context.initial_permission_mode,
+        github_access=context.github_access,
     )
     extra_run_state: dict[str, Any] = {}
+    if (context.github_read_access or context.github_access == GithubAccess.READ) and context.github_read_repositories:
+        extra_run_state["github_access_repositories"] = list(context.github_read_repositories)
     if context.system_prompt is not None:
         extra_run_state["systemPrompt"] = context.system_prompt
     if context.mcp_exclude_tools:
@@ -371,6 +381,8 @@ async def _create_task_and_trigger(
         extra_run_state["disable_skills"] = True
     if context.disable_repo_hooks:
         extra_run_state["disable_repo_hooks"] = True
+    if context.custom_image_id is not None:
+        extra_run_state["custom_image_id"] = context.custom_image_id
     if analytics_query_context is not None:
         queries = [query for query in analytics_query_context if query is not None]
         if queries:
@@ -381,32 +393,24 @@ async def _create_task_and_trigger(
         team=team,
         title=title,
         description=description,
-        origin_product=origin_product or Task.OriginProduct.USER_CREATED,
         user_id=context.user_id,
         repository=context.repository,
         repositories=list(context.repositories) or None,
         create_pr=False,
         mode="background",
         branch=branch,
-        signal_report_id=signal_report_id,
         spend_signal_id=spend_signal_id,
         ai_stage=ai_stage,
         ai_agent_name=ai_agent_name,
-        posthog_mcp_scopes=posthog_mcp_scopes,
         sandbox_environment_id=context.sandbox_environment_id,
-        model=context.model,
-        runtime_adapter=context.runtime_adapter,
         runtime=context.runtime,
         pending_user_message=description if context.runtime == "pi" else None,
-        reasoning_effort=context.reasoning_effort,
         service_tier=context.service_tier,
-        initial_permission_mode=context.initial_permission_mode,
-        internal=internal,
         sandbox_resources=context.sandbox_resources,
         sandbox_timeout_seconds=context.sandbox_timeout_seconds,
         workflow_id_prefix=workflow_id_prefix,
         github_read_access=context.github_read_access,
-        mcp_builtin_agent_key=mcp_builtin_agent_key,
+        github_token_scope=context.github_token_scope,
         mcp_credential_owner_id=mcp_credential_owner_id,
         mcp_gateway_server_ids=mcp_gateway_server_ids,
         mcp_tool_allowlist=mcp_tool_allowlist,
@@ -414,7 +418,9 @@ async def _create_task_and_trigger(
         extra_run_state=extra_run_state,
         origin_key=origin_key,
         before_task_dispatch=before_task_dispatch,
-        output_schema=output_schema,
+        profile=profile,
+        source=source,
+        options=options,
     )
     # lambda wrap: task.latest_run is a lazy ORM property; sync_to_async needs a callable
     task_run = await sync_to_async(lambda: task.latest_run)()
@@ -426,15 +432,14 @@ async def _create_task_and_trigger(
 async def create_task_and_trigger(
     description: str,
     context: CustomPromptSandboxContext,
+    *,
+    profile: TaskProfile,
     branch: str | None = None,
     step_name: str = "",
-    origin_product: Task.OriginProduct | None = None,
-    signal_report_id: str | None = None,
+    source: TaskSource | None = None,
     ai_stage: str | None = None,
     ai_agent_name: str | None = None,
-    internal: bool = False,
     workflow_id_prefix: str | None = None,
-    mcp_builtin_agent_key: MCPBuiltInAgentKey | None = None,
     mcp_credential_owner_id: int | None = None,
     mcp_gateway_server_ids: list[str] | None = None,
     output_schema: dict[str, Any] | None = None,
@@ -444,16 +449,14 @@ async def create_task_and_trigger(
     task, task_run = await _create_task_and_trigger(
         description,
         context,
+        profile=profile,
         branch=branch,
         step_name=step_name,
-        origin_product=origin_product,
-        signal_report_id=signal_report_id,
+        source=source,
         spend_signal_id=spend_signal_id,
         ai_stage=ai_stage,
         ai_agent_name=ai_agent_name,
-        internal=internal,
         workflow_id_prefix=workflow_id_prefix,
-        mcp_builtin_agent_key=mcp_builtin_agent_key,
         mcp_credential_owner_id=mcp_credential_owner_id,
         mcp_gateway_server_ids=mcp_gateway_server_ids,
         output_schema=output_schema,
@@ -622,18 +625,15 @@ async def poll_for_turn(
             )
         # Detect how many lines were printed in this poll
         printed_lines = _stream_new_lines(log_state.full_log, printed_lines, verbose=verbose, output_fn=output_fn)
-        # Fail the turn immediately on a provider refusal — the EmptyAgentTurnError channel gives
-        # it the in-session nudge retry, then the caller's activity retry, instead of a dead poll.
         if log_state.refused:
             logger.warning(
-                "custom_prompt - poll_for_turn: agent refused the turn (stopReason=refusal), run=%s total_lines=%d",
+                "custom_prompt - poll_for_turn: agent refused the turn (stopReason=refusal), run=%s total_lines=%d category=%s",
                 task_run.id,
                 log_state.total_lines,
+                log_state.refusal_category,
             )
-            raise EmptyAgentTurnError(
-                f"Agent refused the turn (stopReason=refusal) for run={task_run.id}",
-                total_lines=log_state.total_lines,
-                printed_lines=printed_lines,
+            raise _refused_turn_error(
+                f"Agent refused the turn (stopReason=refusal) for run={task_run.id}", log_state, printed_lines
             )
         if log_state.last_message:
             latest_assistant_text = log_state.last_message
@@ -962,6 +962,12 @@ async def _drain_final_log(
                 category=agent_error.category,
                 agent_message=agent_error.message,
             )
+        if final_state.refusal_category == "upstream_request_rejected":
+            raise AgentTurnRefused(
+                f"custom_prompt - drain_final_log: agent refused the turn (stopReason=refusal) for run={task_run.id}",
+                total_lines=final_state.total_lines,
+                printed_lines=printed_lines,
+            )
     reason = "end_turn with empty response" if final_state.empty_end_turn else "no agent message"
     cause = f" (cause: {error_message})" if error_message else ""
     message = f"custom_prompt - drain_final_log: TaskRun reached terminal status={refreshed_status}{cause} — {reason}"
@@ -1014,7 +1020,9 @@ def _extract_agent_error(log_content: str | None, skip_lines: int = 0) -> AgentE
 
 
 def _update_task_run_error_message(run_id: str, message: str) -> None:
-    TaskRun.objects.filter(id=run_id).update(error_message=message)
+    runs = TaskRun.objects.filter(id=run_id)
+    runs.update(error_message=message)
+    sync_task_statuses_on_commit(runs.values_list("task_id", flat=True))
 
 
 async def _persist_task_run_error_message(run_id: str, message: str) -> None:
@@ -1073,6 +1081,28 @@ class TurnLogState:
     total_lines: int
     empty_end_turn: bool
     refused: bool
+    refusal_category: str | None = None
+
+
+_ERROR_CATEGORY_PATTERN = re.compile(r"[a-z_]{1,64}")
+
+
+def _meta_error_category(result: object) -> str | None:
+    meta = result.get("_meta") if isinstance(result, dict) else None
+    category = meta.get("errorCategory") if isinstance(meta, dict) else None
+    if isinstance(category, str) and _ERROR_CATEGORY_PATTERN.fullmatch(category):
+        return category
+    return None
+
+
+def _refused_turn_error(
+    message: str, log_state: TurnLogState, printed_lines: int
+) -> AgentTurnRefused | EmptyAgentTurnError:
+    # A content refusal draws the same refusal on a resend. Other refusals get the
+    # in-session nudge retry, then the caller's activity retry.
+    if log_state.refusal_category == "upstream_request_rejected":
+        return AgentTurnRefused(message, total_lines=log_state.total_lines, printed_lines=printed_lines)
+    return EmptyAgentTurnError(message, total_lines=log_state.total_lines, printed_lines=printed_lines)
 
 
 def _is_subagent_update(update: dict[str, object]) -> bool:
@@ -1146,7 +1176,7 @@ def _check_logs(task_run, skip_lines: int = 0) -> TurnLogState:
     `refused` flags a provider refusal (stopReason "refusal") — a terminal turn
     state: without it the poll loop would wait out its whole budget on a turn that already died.
     """
-    log_content = object_storage.read(task_run.log_url, missing_ok=True) or ""
+    log_content = read_run_log(task_run.log)
     if not log_content.strip():
         return TurnLogState(
             agent_finished=False,
@@ -1172,6 +1202,7 @@ def _check_logs(task_run, skip_lines: int = 0) -> TurnLogState:
     agent_finished = False
     pi_turn_ended = False
     refused = False
+    refusal_category: str | None = None
     # Collect all parsed session updates so we can walk backwards at the end.
     parsed_updates: list[dict] = []
     for line in lines_to_parse:
@@ -1206,6 +1237,7 @@ def _check_logs(task_run, skip_lines: int = 0) -> TurnLogState:
             refused = False
         elif stop_reason == "refusal" and not agent_finished:
             refused = True
+            refusal_category = _meta_error_category(result)
         if notification.get("method") != "session/update":
             continue
         params = notification.get("params")
@@ -1248,6 +1280,7 @@ def _check_logs(task_run, skip_lines: int = 0) -> TurnLogState:
             total_lines=total_lines,
             empty_end_turn=False,
             refused=True,
+            refusal_category=refusal_category,
         )
     # If we found end_turn but no agent message in the new lines, flag it as an empty turn.
     if agent_finished and latest_text is None:

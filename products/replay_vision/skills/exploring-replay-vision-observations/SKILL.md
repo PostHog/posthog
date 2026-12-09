@@ -1,5 +1,7 @@
 ---
 name: exploring-replay-vision-observations
+metadata:
+  audience: customer
 description: "Guides agents through pulling a Replay Vision scanner's observations, reading the findings, and acting on them — summarizing patterns across sessions, drilling into individual recordings, and turning real, corroborated issues into PostHog tasks, insights, or an investigating-replay hand-off.\nTRIGGER when: user wants to pull/read/triage Replay Vision observations, asks \"what has my scanner found\", wants to act on or summarize scanner findings, turn observations into tasks/work, or points at a /replay-vision/<scanner-id> URL.\nDO NOT TRIGGER when: creating or sizing a scanner (use creating-replay-vision-scanners), running a one-off scan you don't then analyse, or authoring a signals scout."
 ---
 
@@ -88,7 +90,7 @@ Triage `status` so you don't mistake a non-result for "nothing wrong":
 A scanner that looks like it "found nothing" is often producing mostly `ineligible` observations — check the
 mix before concluding.
 
-A `failed` or `ineligible` observation can be re-run with `vision-observations-retry`, which deletes it and scans the same recording again at the normal credit price.
+A `failed` or `ineligible` observation can be re-run with `vision-observations-retry`, which scans the same recording again at the normal credit price and keeps the observation id.
 Retry transient failures (`provider_transient`, `orphaned`, `internal_error`).
 
 ## Step 3 — Read the findings

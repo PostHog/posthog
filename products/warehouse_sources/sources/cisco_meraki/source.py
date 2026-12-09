@@ -87,7 +87,10 @@ class CiscoMerakiSource(ResumableSource[CiscoMerakiSourceConfig, CiscoMerakiResu
             INCREMENTAL_FIELDS,
             names,
             merge_only=INCREMENTAL_FIELDS.keys(),
-            default_incremental_lookback_seconds={"network_events": EVENTS_LOOKBACK_SECONDS},
+            default_incremental_lookback_seconds={
+                "network_events": EVENTS_LOOKBACK_SECONDS,
+                "appliance_security_events": EVENTS_LOOKBACK_SECONDS,
+            },
         )
 
     def validate_credentials(
@@ -130,9 +133,12 @@ class CiscoMerakiSource(ResumableSource[CiscoMerakiSourceConfig, CiscoMerakiResu
             caption=(
                 "In Meraki Dashboard, open **Organization > API & Webhooks > API keys and access**. Create an API key. "
                 "Enable API access for your organization. Use an administrator account with read access to the selected tables. "
-                "Each connection imports one organization. Network events, uplink usage history, and client usage histories support incremental sync. "
+                "Each connection imports one organization. Network events, uplink usage history, client usage histories, and appliance security events support incremental sync. "
                 "Other tables use full refresh. Network clients include clients seen in the last 31 days. "
-                "The first sync of client usage histories reads the last 31 days, and the first sync of uplink usage history reads the last 30 days. "
+                "The first sync of client usage histories reads the last 31 days, the first sync of uplink usage history reads the last 30 days, "
+                "and the first sync of appliance security events reads the last 365 days. "
+                "Network traffic totals the last 30 days and needs traffic analysis with hostname visibility on the network. "
+                "Wireless client connection stats total the last 7 days. "
                 "Health alerts include active alerts only."
             ),
             fields=cast(

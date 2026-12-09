@@ -3,6 +3,8 @@ import json
 from contextlib import nullcontext
 from datetime import timedelta
 from types import SimpleNamespace
+from typing import Literal
+from uuid import UUID, uuid4
 
 import pytest
 from unittest.mock import MagicMock, patch
@@ -10,6 +12,7 @@ from unittest.mock import MagicMock, patch
 from django.apps import apps
 from django.utils import timezone
 
+import posthoganalytics
 from asgiref.sync import async_to_sync, sync_to_async
 from social_django.models import UserSocialAuth
 
@@ -54,6 +57,7 @@ from products.signals.backend.auto_start import (
     maybe_autostart_implementation_task,
 )
 from products.signals.backend.enums import ReportLinkKind
+from products.signals.backend.implementation_authorization import ImplementationAuthorization
 from products.signals.backend.issue_dependencies import IssueRef
 from products.signals.backend.models import (
     MAX_SCOUT_CONTENT_REVISIONS,
@@ -79,21 +83,110 @@ from products.signals.backend.report_generation.research import (
     PriorityAssessment,
 )
 from products.signals.backend.report_generation.resolve_reviewers import ReviewerIdentitySet
+from products.signals.backend.report_generation.select_repo import DiscoveryTargets
 from products.signals.backend.reviewer_rules import ReviewerProposal, ReviewerRules
-from products.signals.backend.signal_metadata import SignalSourceReference
+from products.signals.backend.scout_harness.tools.report import set_scout_report_reviewers
+from products.signals.backend.signal_metadata import ReportSignalMeta, SignalSourceReference
+from products.signals.backend.task_profiles import IMPLEMENTATION
 from products.signals.backend.task_run_artefacts import TASK_RUN_TYPE_IMPLEMENTATION, signals_task_ids
+from products.signals.backend.temporal.agentic.report import ArtefactDraft, _append_agentic_report_artefacts
 from products.signals.backend.test.test_billing import _seed_canonical_scout_skill
+from products.signals.backend.trial.funding import TrialFunding
 from products.skills.backend.models.skills import LLMSkill
 from products.tasks.backend.facade import api as tasks_facade
+from products.tasks.backend.facade.profiles import SourceKind, TaskSource
+from products.tasks.backend.facade.repo_selection_types import RepoSelectionResult, RepositoryDiscoveryScope
 
 SCOUT_SKILL = "signals-scout-error-tracking"
 
 
 @pytest.fixture
+def reachable_implementation_repository():
+    with patch("products.signals.backend.github_optional.ResearchAccessPolicy.repository_available", return_value=True):
+        yield
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    "enabled,initial,verified",
+    [
+        (False, None, False),
+        (True, None, False),
+        (False, "example/old", False),
+        (True, "example/old", False),
+        (True, "example/app", True),
+    ],
+)
+def test_settled_report_can_choose_an_implementation_target(
+    team, organization, enabled, initial, verified, reachable_implementation_repository
+):
+    enabler = _create_org_member_with_github("enabler@example.com", organization, "example-enabler")
+    SignalSourceConfig.objects.create(
+        team=team, source_product="error_tracking", source_type="issue_created", created_by=enabler
+    )
+    SignalTeamConfig.objects.update_or_create(team=team, defaults={"autostart_enabled": enabled})
+    report = SignalReport.objects.create(
+        team=team, status=SignalReport.Status.READY, title="Example", summary="The renderer drops an event."
+    )
+    scope = RepositoryDiscoveryScope(
+        source_repositories=[],
+        require_private_destination=False,
+        provisional_repository="example/old" if verified else initial,
+        target_verified_by_research=verified,
+    )
+    for kind, content in (
+        ("repo_selection", RepoSelectionResult(repository=initial, reason="First lookup", discovery_scope=scope)),
+        ("priority_judgment", PriorityAssessment(priority=Priority.P2, explanation="Affects sessions")),
+        (
+            "actionability_judgment",
+            ActionabilityAssessment(
+                actionability=ActionabilityChoice.IMMEDIATELY_ACTIONABLE,
+                already_addressed=False,
+                explanation="Reproducible rendering bug",
+            ),
+        ),
+    ):
+        SignalReportArtefact.objects.create(team=team, report=report, type=kind, content=content.model_dump_json())
+    target = "example/app"
+    with (
+        patch(
+            "products.signals.backend.report_generation.select_repo.discovery_targets",
+            return_value=DiscoveryTargets(scope=scope, candidates=[target]),
+        ),
+        patch("products.signals.backend.auto_start.discovery_candidates", return_value=[target]),
+        patch(
+            "products.signals.backend.report_generation.select_repo.select_repository_for_team",
+            return_value=RepoSelectionResult(repository=target, reason="Contains the renderer"),
+        ) as select,
+        patch.object(tasks_facade, "create_and_run_task") as launch,
+    ):
+
+        def create_task(**kwargs):
+            task = apps.get_model("tasks", "Task").objects.create(
+                team=team, title=kwargs["title"], description=kwargs["description"]
+            )
+            run = apps.get_model("tasks", "TaskRun").objects.create(team=team, task=task)
+            return SimpleNamespace(task_id=task.id, team_id=team.id, latest_run=SimpleNamespace(id=run.id))
+
+        launch.side_effect = create_task
+        outcome = async_to_sync(maybe_autostart_from_report_artefacts)(
+            team_id=team.id, report_id=str(report.id), can_run_repository_selector=True
+        )
+    assert select.await_count == int(enabled and not verified)
+    if enabled:
+        assert outcome.status == "started"
+        assert launch.call_args.kwargs["repository"] == target
+        assert ("/tmp/posthog-self-driving-provisional" in launch.call_args.kwargs["description"]) == bool(initial)
+        assert "example/old" not in (launch.call_args.kwargs.get("github_access_repositories") or [])
+    else:
+        assert outcome.status == "blocked"
+        launch.assert_not_called()
+
+
+@pytest.fixture
 def organization():
     org = Organization.objects.create(name="test-auto-start-org")
-    yield org
-    org.delete()
+    return org
 
 
 @pytest.fixture
@@ -115,13 +208,14 @@ def _reviewer(
     is_skill_owner: bool = False,
     is_research_selected: bool = False,
     source_skill: str | None = None,
+    reason: str | None = None,
 ) -> ReviewerContent:
     return ReviewerContent(
         github_login=login,
         user_uuid=user_uuid,
         github_name=None,
         relevant_commits=[],
-        reason=None,
+        reason=reason,
         is_skill_owner=is_skill_owner,
         is_research_selected=is_research_selected,
         source_skill=source_skill,
@@ -212,14 +306,23 @@ def test_resolve_autostart_assignee_never_runs_as_a_skill_owner(organization, te
 
 
 @pytest.mark.django_db
-def test_resolve_autostart_assignee_skips_research_selected_reviewer(organization, team):
+@pytest.mark.parametrize(
+    "excluded_kwargs",
+    [
+        {"is_research_selected": True},
+        {"reason": "Best match: authored 2 of the last 5 substantive changes to this file."},
+        {"reason": "  best match: on the owning team."},
+    ],
+    ids=["research_selected", "best_match", "best_match_loose_case"],
+)
+def test_resolve_autostart_assignee_skips_reviewer_without_behavior_evidence(organization, team, excluded_kwargs):
     _create_org_member_with_github("research@example.com", organization, "researcher")
     author = _create_org_member_with_github("author@example.com", organization, "author")
 
     assignee = _resolve_autostart_assignee(
         team_id=team.id,
         report_priority=Priority.P0,
-        reviewers_content=[_reviewer("researcher", is_research_selected=True), _reviewer("author")],
+        reviewers_content=[_reviewer("researcher", **excluded_kwargs), _reviewer("author")],
         team_default_priority=Priority.P4,
     )
 
@@ -229,7 +332,7 @@ def test_resolve_autostart_assignee_skips_research_selected_reviewer(organizatio
         _resolve_autostart_assignee(
             team_id=team.id,
             report_priority=Priority.P0,
-            reviewers_content=[_reviewer("researcher", is_research_selected=True)],
+            reviewers_content=[_reviewer("researcher", **excluded_kwargs)],
             team_default_priority=Priority.P4,
         )
         is None
@@ -250,6 +353,11 @@ def test_resolve_autostart_assignee_skips_research_selected_reviewer(organizatio
         ("inactive", Priority.P0, "second"),
         ("private_project", Priority.P0, None),
         ("stale_login", Priority.P0, None),
+        ("pipeline_task", Priority.P0, "first"),
+        ("scout_task", Priority.P0, "first"),
+        ("missing_authorization", Priority.P0, None),
+        ("invalid_authorization", Priority.P0, None),
+        ("deleted_user", Priority.P0, None),
     ],
 )
 def test_persisted_research_reviewers_require_confirmation(organization, team, case, team_threshold, expected_runner):
@@ -291,15 +399,38 @@ def test_persisted_research_reviewers_require_confirmation(organization, team, c
     ]
     if case == "stale_login":
         selected.pop()
-    SignalReportArtefact.append_status(
-        team_id=team.id,
-        report_id=str(report.id),
-        content=SuggestedReviewers.model_validate(selected),
-        attribution=ArtefactAttribution.system(),
-        reevaluate_autostart=False,
-    )
-    reviewers, editor_user_id = async_to_sync(_latest_reviewers_content)(str(report.id))
-    assert editor_user_id is None
+    content = SuggestedReviewers.model_validate(selected)
+    if case in {"pipeline_task", "scout_task"}:
+        task = apps.get_model("tasks", "Task").objects.create(team=team, title="Research task")
+        attribution = ArtefactAttribution.from_task(str(task.id))
+        if case == "pipeline_task":
+            _append_agentic_report_artefacts(
+                team_id=team.id,
+                report_id=str(report.id),
+                artefacts=[ArtefactDraft(content=content, attribution=attribution)],
+            )
+        else:
+            set_scout_report_reviewers(
+                team_id=team.id, report_id=str(report.id), suggested_reviewers=content, attribution=attribution
+            )
+    else:
+        SignalReportArtefact.append_status(
+            team_id=team.id,
+            report_id=str(report.id),
+            content=content,
+            implementation_authorization=ImplementationAuthorization(mode="reviewer"),
+            attribution=ArtefactAttribution.system(),
+            reevaluate_autostart=False,
+        )
+    if case in {"missing_authorization", "invalid_authorization", "deleted_user"}:
+        SignalReportArtefact.objects.filter(report=report, type="suggested_reviewers").update(
+            implementation_authorization={
+                "missing_authorization": None,
+                "invalid_authorization": {"mode": "user"},
+                "deleted_user": {"mode": "user", "user_id": 2147483647},
+            }[case]
+        )
+    reviewers, _ = async_to_sync(_latest_reviewers_content)(str(report.id))
     github = MagicMock()
     owners = "/src/ @first\n"
     github.list_team_members.return_value = {"success": True, "logins": ["second"]}
@@ -317,6 +448,7 @@ def test_persisted_research_reviewers_require_confirmation(organization, team, c
         return SimpleNamespace(task_id=task.id, latest_run=SimpleNamespace(id=run.id))
 
     with (
+        patch("products.signals.backend.github_optional.ResearchAccessPolicy.repository_available", return_value=True),
         patch(
             "products.signals.backend.auto_start.database_sync_to_async",
             side_effect=lambda f, **kw: sync_to_async(f, thread_sensitive=True),
@@ -350,13 +482,14 @@ def test_persisted_research_reviewers_require_confirmation(organization, team, c
                 already_addressed=False,
             ),
             priority=PriorityAssessment(explanation="Affects the component.", priority=Priority.P2),
-            reviewers_content=reviewers,
+            reviewers_content=[_reviewer("stale-reviewer")] if case in {"pipeline_task", "scout_task"} else reviewers,
         )
 
     if expected_runner is None:
         assert outcome.status == "blocked"
         create.assert_not_called()
-        assert any(c.kwargs.get("properties", {}).get("skip_reason") == "no_runner" for c in capture.call_args_list)
+        if case not in {"missing_authorization", "invalid_authorization"}:
+            assert any(c.kwargs.get("properties", {}).get("skip_reason") == "no_runner" for c in capture.call_args_list)
     else:
         assert outcome.status == "started"
         assert (
@@ -369,6 +502,57 @@ def test_persisted_research_reviewers_require_confirmation(organization, team, c
             if c.kwargs.get("event") == "signals_autostart_steering_attached"
         ]
         assert started[0]["runner_source"] == ("team_fallback" if expected_runner == "fallback" else "reviewer")
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("in_trial", [False, True], ids=["outside_trial", "in_trial"])
+@pytest.mark.usefixtures("reachable_implementation_repository")
+def test_reviewer_selection_trial_never_runs_as_an_unlabeled_scout_pick(organization, team, in_trial):
+    picked = _create_org_member_with_github("picked@example.com", organization, "pickedcat")
+    fallback = _create_org_member_with_github("fallback@example.com", organization, "fallback")
+    SignalSourceConfig.objects.create(
+        team=team, source_product="error_tracking", source_type="issue_created", created_by=fallback
+    )
+    report = SignalReport.objects.create(team=team, status=SignalReport.Status.READY, title="Report", summary="Summary")
+    Task = apps.get_model("tasks", "Task")
+    TaskRun = apps.get_model("tasks", "TaskRun")
+
+    def create_task(**kwargs):
+        task = Task.objects.create(team=team, title=kwargs["title"], created_by_id=kwargs["user_id"])
+        run = TaskRun.objects.create(team=team, task=task)
+        return SimpleNamespace(task_id=task.id, latest_run=SimpleNamespace(id=run.id))
+
+    with (
+        patch(
+            "products.signals.backend.auto_start.database_sync_to_async",
+            side_effect=lambda f, **kw: sync_to_async(f, thread_sensitive=True),
+        ),
+        patch("products.signals.backend.auto_start.team_may_be_in_research_reviewer_selection", return_value=in_trial),
+        patch.object(tasks_facade, "create_and_run_task", side_effect=create_task) as create,
+    ):
+        outcome = async_to_sync(maybe_autostart_implementation_task)(
+            team_id=team.id,
+            report_id=str(report.id),
+            repository="example/app",
+            title="Report",
+            summary="Summary",
+            actionability=ActionabilityAssessment(
+                explanation="A code fix is available.",
+                actionability=ActionabilityChoice.IMMEDIATELY_ACTIONABLE,
+                already_addressed=False,
+            ),
+            priority=PriorityAssessment(explanation="Affects the component.", priority=Priority.P2),
+            reviewers_content=[
+                _reviewer(
+                    "pickedcat",
+                    source_skill="signals-scout-errors",
+                    reason="Authored a change to the affected file.",
+                )
+            ],
+        )
+
+    assert outcome.status == "started"
+    assert create.call_args.kwargs["user_id"] == (fallback if in_trial else picked).id
 
 
 @pytest.mark.django_db
@@ -600,6 +784,49 @@ def test_create_implementation_task_rejects_a_changed_reviewer_list(organization
         create_task.assert_not_called()
 
 
+@pytest.mark.django_db
+def test_autostart_blocks_a_repository_the_installation_no_longer_reaches(team: Team) -> None:
+    # A saved repository from a removed installation, or one a scout named, fails at clone. The
+    # dispatch paths that read the saved artefact without new research must not start on it.
+    Integration.objects.create(
+        team=team,
+        kind="github",
+        integration_id="current",
+        config={"installation_id": "current"},
+        repository_cache=[{"id": 1, "name": "new-app", "full_name": "example/new-app", "private": True}],
+        repository_cache_updated_at=timezone.now(),
+    )
+    report = SignalReport.objects.create(team=team, status=SignalReport.Status.READY, title="t", summary="s")
+
+    with (
+        patch(
+            "products.signals.backend.auto_start.database_sync_to_async",
+            side_effect=lambda f, **kw: sync_to_async(f, thread_sensitive=True),
+        ),
+        patch("products.signals.backend.auto_start.assignment_side_effects_allowed", return_value=True),
+        patch.object(tasks_facade, "create_and_run_task") as create_task,
+    ):
+        outcome = async_to_sync(maybe_autostart_implementation_task)(
+            team_id=team.id,
+            report_id=str(report.id),
+            repository="example/old-app",
+            title="t",
+            summary="s",
+            actionability=ActionabilityAssessment(
+                explanation="A clear fix",
+                actionability=ActionabilityChoice.IMMEDIATELY_ACTIONABLE,
+                already_addressed=False,
+            ),
+            priority=PriorityAssessment(explanation="Affects sessions", priority=Priority.P2),
+            reviewers_content=[_reviewer("example-reviewer")],
+        )
+
+    assert outcome == AutostartOutcome(
+        status="blocked", reason="Connect or repair GitHub access to the selected repository"
+    )
+    create_task.assert_not_called()
+
+
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("has_automatic_reviewer,enrolled", [(False, True), (True, True), (False, False)])
 def test_human_pin_does_not_authorize_automatic_execution(
@@ -630,6 +857,7 @@ def test_human_pin_does_not_authorize_automatic_execution(
                 root=[SuggestedReviewerEntry(user_uuid=str(automatic.uuid))] if has_automatic_reviewer else []
             ),
             attribution=ArtefactAttribution.system(),
+            implementation_authorization=ImplementationAuthorization(mode="reviewer"),
             reviewer_proposal=ReviewerProposal(
                 expected_state=ReviewerRules.read_for_report(team_id=team.id, report_id=str(report.id)).state
             ),
@@ -659,10 +887,7 @@ def test_human_pin_does_not_authorize_automatic_execution(
         )
         assert result.status == "blocked"
         resolve_editor.assert_not_called()
-        if has_automatic_reviewer:
-            assert [entry["user_uuid"] for entry in resolve_reviewer.call_args.args[2]] == [str(automatic.uuid)]
-        else:
-            resolve_reviewer.assert_not_called()
+        resolve_reviewer.assert_not_called()
         create_task.assert_not_called()
 
 
@@ -682,8 +907,13 @@ def test_create_implementation_task_if_absent_is_idempotent(organization, team, 
     report = SignalReport.objects.create(
         team=team, status=SignalReport.Status.READY, title="t", summary="s", signal_count=0, total_weight=0.0
     )
+    image_id = uuid4()
     SignalTeamConfig.objects.update_or_create(
-        team=team, defaults={"implementation_repositories": ["owner/assets", "other/assets", "owner/repo"]}
+        team=team,
+        defaults={
+            "implementation_repositories": ["owner/assets", "other/assets", "owner/repo"],
+            "implementation_custom_image_id": image_id,
+        },
     )
 
     created_tasks = []
@@ -733,13 +963,13 @@ def test_create_implementation_task_if_absent_is_idempotent(organization, team, 
     assert second is False
     assert mock_create.call_count == 1
     call_kwargs = mock_create.call_args.kwargs
-    assert call_kwargs["origin_product"] == tasks_facade.TaskOriginProduct.SIGNAL_REPORT
+    assert call_kwargs["profile"] == IMPLEMENTATION
+    assert call_kwargs["source"] == TaskSource(kind=SourceKind.SIGNAL_REPORT, id=str(report.id))
     assert call_kwargs["ai_stage"] == "implementation"
     assert call_kwargs["implementation_spend_kind"] == spend_kind
-    assert call_kwargs["internal"] is True
     # The description's memory protocol is rendered from this same posture, so a posture that stops
     # granting the scratchpad would leave the run told to remember with no tool to remember with.
-    assert grants_scratchpad_write(call_kwargs["posthog_mcp_scopes"])
+    assert grants_scratchpad_write(call_kwargs["options"].mcp_scopes)
     # The server-generated head branch is the unforgeable end of the run->PR link the review
     # carve-out matches on; dropping the stamp or the description instruction silently kills
     # self-driving reviews (the agent pushes to a name the server never stamped).
@@ -749,6 +979,7 @@ def test_create_implementation_task_if_absent_is_idempotent(organization, team, 
     assert call_kwargs["github_access_repositories"] == ["owner/assets"]
     assert "`owner/assets`" in call_kwargs["description"]
     assert call_kwargs["repository"] == "owner/repo"
+    assert call_kwargs["extra_run_state"] == {"custom_image_id": str(image_id)}
     # The gate the second evaluation observed is the legacy SignalReportTask implementation link,
     # written in the same transaction as the task; the task_run artefact is the work-log entry
     # alongside.
@@ -866,27 +1097,29 @@ def test_create_implementation_task_threads_resolved_runtime(organization, team)
     ):
         _create_implementation_task_if_absent(**kwargs)
 
-    call_kwargs = mock_create.call_args.kwargs
-    assert call_kwargs["runtime_adapter"] == "codex"
-    assert call_kwargs["model"] == "gpt-5.6-terra"
-    assert call_kwargs["reasoning_effort"] == "medium"
+    options = mock_create.call_args.kwargs["options"]
+    assert options.adapter == "codex"
+    assert options.model == "gpt-5.6-terra"
+    assert options.reasoning_effort == "medium"
 
 
 @pytest.mark.asyncio
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize(
-    ("autostart_enabled", "concurrent_edit", "pilot", "repository_available"),
+    ("autostart_enabled", "concurrent_edit", "pilot", "repository_available", "report_priority"),
     [
-        (True, False, False, True),
-        (False, False, False, True),
-        (None, False, False, True),
-        (True, True, False, True),
-        (True, False, True, False),
-        (True, False, True, True),
+        (True, False, False, True, Priority.P2),
+        (False, False, False, True, Priority.P2),
+        (None, False, False, True, Priority.P2),
+        (True, True, False, True, Priority.P2),
+        (True, False, True, False, Priority.P2),
+        (True, False, False, False, Priority.P2),
+        (True, False, True, True, Priority.P2),
+        (None, False, False, True, Priority.P3),
     ],
 )
 async def test_team_autostart_switch_gates_reviewerless_fallback(
-    autostart_enabled, concurrent_edit, pilot, repository_available
+    autostart_enabled, concurrent_edit, pilot, repository_available, report_priority
 ):
     # The master switch must gate the reviewer-less fallback — the path email-login teams (no linked
     # GitHub) hit. An actionable, prioritized report with no resolvable reviewer auto-starts under the
@@ -942,9 +1175,16 @@ async def test_team_autostart_switch_gates_reviewerless_fallback(
             SignalReport.objects.filter(id=report.id).update(summary="A newer fix", content_revision_count=1)
         return pinned
 
+    real_flag = posthoganalytics.get_feature_flag
     with (
         patch.object(tasks_facade, "create_and_run_task", side_effect=_fake_create_and_run_task) as mock_create,
         patch("products.signals.backend.auto_start.resolve_agent_runtime", side_effect=resolve_runtime),
+        patch(
+            "posthoganalytics.get_feature_flag",
+            side_effect=lambda key, *args, **kwargs: (
+                "plain" if key == "scout-report-writing-style" else real_flag(key, *args, **kwargs)
+            ),
+        ),
         patch("products.signals.backend.github_optional.ResearchAccessPolicy.enabled", return_value=pilot),
         patch(
             "products.signals.backend.github_optional.ResearchAccessPolicy.repository_available",
@@ -963,10 +1203,19 @@ async def test_team_autostart_switch_gates_reviewerless_fallback(
                 already_addressed=False,
             ),
             reviewers_content=[],
-            priority=PriorityAssessment(explanation="Affects many sessions.", priority=Priority.P2),
+            priority=PriorityAssessment(explanation="Affects many sessions.", priority=report_priority),
         )
 
-    assert (mock_create.call_count == 1) is (autostart_enabled is not False and (not pilot or repository_available))
+    # The row keeps the P4 column default, so a team with a null switch runs on P2 and holds back a P3 report.
+    held_back_as_unchosen = autostart_enabled is None and report_priority == Priority.P3
+    assert (mock_create.call_count == 1) is (
+        autostart_enabled is not False and repository_available and not held_back_as_unchosen
+    )
+
+    if mock_create.call_count:
+        description = mock_create.call_args.kwargs["description"]
+        assert "Write everything you produce in plain, direct language." in description
+        assert "Simplified Technical English" not in description
 
     if concurrent_edit:
         assert "A newer fix" in mock_create.call_args.kwargs["description"]
@@ -977,6 +1226,7 @@ async def test_team_autostart_switch_gates_reviewerless_fallback(
 @pytest.mark.asyncio
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("already_addressed", [True, False])
+@pytest.mark.usefixtures("reachable_implementation_repository")
 async def test_already_addressed_report_does_not_autostart(already_addressed):
     # `already_addressed` covers work in flight (an open PR, an active branch, an assigned ticket) as
     # well as a landed fix, and this gate is the only thing standing between such a report and a PR
@@ -1238,6 +1488,7 @@ def _link(team_id: int, source: SignalReport, target: SignalReport, kind: Report
     ],
 )
 @pytest.mark.parametrize("link_before_lock", [False, True])
+@pytest.mark.usefixtures("reachable_implementation_repository")
 async def test_typed_links_hold_back_autostart(link, expect_skip_reason, link_before_lock):
     # A duplicate opening its own pull request, or a child stacking on a branch that does not
     # exist yet, is billable work the team throws away. The `plan_parent` case is the inverse: the
@@ -1429,7 +1680,13 @@ async def test_a_non_link_skip_is_counted_under_its_own_reason_without_a_log_ent
 
     team, report = await sync_to_async(_setup)()
 
-    with patch("products.signals.backend.auto_start.posthoganalytics.capture") as capture_mock:
+    with (
+        patch("products.signals.backend.auto_start.posthoganalytics.capture") as capture_mock,
+        patch(
+            "products.signals.backend.auto_start.fetch_source_products_for_reports",
+            return_value={str(report.id): ReportSignalMeta(source_products=["github"], scout_name=None)},
+        ),
+    ):
         await maybe_autostart_implementation_task(
             team_id=team.id,
             report_id=str(report.id),
@@ -1445,12 +1702,13 @@ async def test_a_non_link_skip_is_counted_under_its_own_reason_without_a_log_ent
             priority=PriorityAssessment(explanation="Affects many sessions.", priority=Priority.P2),
         )
 
-    reasons = [
-        call.kwargs["properties"]["skip_reason"]
+    skipped = [
+        (call.kwargs["properties"]["skip_reason"], call.kwargs["properties"]["source_products"])
         for call in capture_mock.call_args_list
         if call.kwargs.get("event") == "signals_autostart_skipped"
     ]
-    assert reasons == [expect_skip_reason]
+    # The source lets a breakdown read whether reports from GitHub issues stop being held back.
+    assert skipped == [(expect_skip_reason, ["github"])]
     logged = await sync_to_async(
         SignalReportArtefact.objects.filter(team_id=team.id, report_id=report.id, type="autostart_skip").count
     )()
@@ -1468,6 +1726,7 @@ async def test_a_non_link_skip_is_counted_under_its_own_reason_without_a_log_ent
         (SignalReport.Status.CANDIDATE, 0, False, False),
     ],
 )
+@pytest.mark.usefixtures("reachable_implementation_repository")
 async def test_autostart_requires_admission_or_available_quota(
     status: str, run_count: int, enforced: bool, should_block: bool
 ) -> None:
@@ -1529,21 +1788,32 @@ async def test_autostart_requires_admission_or_available_quota(
 @pytest.mark.asyncio
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize(
-    ("on_trial", "repository_autostart_eligible", "expect_task", "expect_pause_event"),
+    ("on_trial", "repository_autostart_eligible", "expect_task", "expect_pause_event", "funding", "allowed"),
     [
-        (True, True, False, True),
-        (False, True, True, False),
+        (True, True, True, False, None, True),
+        (True, True, False, True, "existing", False),
+        (False, True, False, True, "existing", False),
+        (True, True, True, False, "existing", True),
+        (True, True, True, False, "trial", True),
+        (True, True, True, False, "paid", True),
+        (False, True, True, False, None, True),
         # An inferred repository blocks the reviewer-less fallback, so no runner resolves and the
         # report opens no pull request off the trial either. The trial held nothing back, so the
         # sales count must not carry it.
-        (True, False, False, False),
+        (True, False, False, False, None, True),
     ],
 )
-async def test_free_trial_gate_blocks_autostart(
-    on_trial, repository_autostart_eligible, expect_task, expect_pause_event
-):
-    # A trial org gets reports, not pull requests: the implementation task is the step that opens
-    # one, so auto-start creates none while the flag is on, and counts the held-back PR.
+@pytest.mark.usefixtures("reachable_implementation_repository")
+async def test_free_trial_gate_preserves_admitted_implementation_eligibility(
+    on_trial: bool,
+    repository_autostart_eligible: bool,
+    expect_task: bool,
+    expect_pause_event: bool,
+    funding: Literal["trial", "paid", "existing"] | None,
+    allowed: bool,
+) -> None:
+    # Eligibility belongs to the accepted report. Later flag changes cannot interrupt it;
+    # older reports without a snapshot are allowed to implement.
     Task = apps.get_model("tasks", "Task")
     TaskRun = apps.get_model("tasks", "TaskRun")
 
@@ -1558,6 +1828,15 @@ async def test_free_trial_gate_blocks_autostart(
         report = SignalReport.objects.create(
             team=team, status=SignalReport.Status.READY, title="t", summary="s", signal_count=0, total_weight=0.0
         )
+        if funding is not None:
+            report.self_driving_funding = TrialFunding(
+                funding=funding,
+                grant_id=UUID("11111111-1111-1111-1111-111111111111") if funding == "trial" else None,
+                report_pass_key="accepted",
+                implementation_allowed=allowed,
+            ).as_dict()
+            report.save(update_fields=["self_driving_funding"])
+            SignalUserAutonomyConfig.objects.create(user=enabler, autostart_priority=Priority.P2)
         return team, report
 
     team, report = await sync_to_async(_setup)()
@@ -1575,7 +1854,10 @@ async def test_free_trial_gate_blocks_autostart(
     with (
         patch.object(tasks_facade, "create_and_run_task", side_effect=_fake_create_and_run_task) as mock_create,
         patch("products.signals.backend.auto_start.resolve_agent_runtime", return_value=AgentRuntime()),
-        patch("products.signals.backend.auto_start.self_driving_free_trial_enabled", return_value=on_trial),
+        patch(
+            "products.signals.backend.free_trial.posthoganalytics.feature_enabled",
+            side_effect=lambda key, *args, **kwargs: on_trial if key == "self-driving-free-trial" else False,
+        ),
         patch("products.signals.backend.auto_start.capture_signal_report_free_trial_paused") as capture_mock,
     ):
         await maybe_autostart_implementation_task(
@@ -1656,7 +1938,6 @@ async def test_reviewer_reevaluation_checks_quota_only_for_a_fresh_user_edit(aut
             "products.signals.backend.auto_start.self_driving_quota_gate",
             return_value=SelfDrivingQuotaGate(limited=True, enforced=enforced),
         ),
-        patch("products.signals.backend.auto_start._latest_reviewers_content", return_value=([], 123)),
     ):
         outcome = await maybe_autostart_from_report_artefacts(
             team_id=team.id, report_id=str(report.id), triggering_user_id=123 if user_edit else None
@@ -1743,19 +2024,26 @@ async def test_background_scout_reports_never_reach_autostart(run_origin, config
 @pytest.mark.asyncio
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize(
-    ("repository_autostart_eligible", "user_triggered", "expect_task"),
+    ("repository_autostart_eligible", "user_triggered", "with_reviewer", "expect_task"),
     [
-        (True, False, True),
-        (False, False, False),
-        (False, True, True),
+        (True, False, False, True),
+        (False, False, False, False),
+        (False, False, True, False),
+        (False, True, False, True),
     ],
 )
 @pytest.mark.parametrize("monitoring,private_destination", [(False, False), (True, False), (True, True)])
-async def test_inferred_repository_only_blocks_the_reviewerless_fallback(
-    repository_autostart_eligible, user_triggered, expect_task, monitoring: bool, private_destination: bool
+@pytest.mark.usefixtures("reachable_implementation_repository")
+async def test_inferred_repository_starts_only_for_a_triggering_user(
+    repository_autostart_eligible,
+    user_triggered,
+    with_reviewer,
+    expect_task,
+    monitoring: bool,
+    private_destination: bool,
 ):
-    # A repo read out of the report's own text is a target for whoever clicks Create PR, so it must not
-    # reach the reviewer-less fallback — the one path where nobody named the destination or the runner.
+    # A repo read out of the report's own text is a target for whoever clicks Create PR, so no automatic
+    # path may start on it: a suggested reviewer authorizes the runner, not the destination.
     # It must still yield to a person: a later reviewer edit re-runs autostart as the editing user, and
     # the documented contract is that the report can open a draft PR then.
     Task = apps.get_model("tasks", "Task")
@@ -1764,8 +2052,7 @@ async def test_inferred_repository_only_blocks_the_reviewerless_fallback(
     def _setup() -> tuple[Team, SignalReport, User]:
         organization = Organization.objects.create(name="inferred-org")
         team = Team.objects.create(organization=organization, name="inferred-team")
-        enabler = User.objects.create(email="inferred-enabler@example.com")
-        OrganizationMembership.objects.create(user=enabler, organization=organization)
+        enabler = _create_org_member_with_github("inferred-enabler@example.com", organization, "InferredCat")
         SignalSourceConfig.objects.create(
             team=team, source_product="error_tracking", source_type="issue_created", created_by=enabler
         )
@@ -1833,7 +2120,7 @@ async def test_inferred_repository_only_blocks_the_reviewerless_fallback(
                 actionability=ActionabilityChoice.IMMEDIATELY_ACTIONABLE,
                 already_addressed=False,
             ),
-            reviewers_content=[],
+            reviewers_content=[_reviewer("inferredcat")] if with_reviewer else [],
             priority=PriorityAssessment(explanation="Affects many sessions.", priority=Priority.P2),
             triggering_user_id=enabler.id if user_triggered else None,
             repository_autostart_eligible=repository_autostart_eligible,

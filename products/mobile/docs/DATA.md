@@ -11,7 +11,7 @@ Each interface names the serializer it mirrors.
 
 | Use                     | Request                                                                                                         | Serializer                                                              | Scope                      |
 | ----------------------- | --------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- | -------------------------- |
-| Inbox list              | `GET signals/reports/?view=for_you&sort=priority&limit=20&offset=<n>`                                           | Paginated `SignalReportListSerializer`                                  | `task:read`                |
+| Inbox list              | `GET signals/reports/?view=for_you&sort=recommended&limit=20&offset=<n>`                                        | Paginated `SignalReportListSerializer`                                  | `task:read`                |
 | Read states of the list | `POST signals/reports/read_state/` `{report_ids}` (one call per page)                                           | `ReportReadStateResponseSerializer`                                     | `task:read`                |
 | Report                  | `GET signals/reports/{id}/`                                                                                     | `SignalReportSerializer`                                                | `task:read`                |
 | Work log                | `GET signals/reports/{id}/artefacts/?limit=100` (newest first)                                                  | `SignalReportArtefactSerializer`                                        | `task:read`                |
@@ -28,6 +28,9 @@ Each interface names the serializer it mirrors.
 
 Query keys (`reportKeys` in `src/api/reports.ts`) carry the host and project id, so a project switch never shows another project's cache.
 `useProjectScope()` reads both from the auth store and returns null until the session is signed in.
+Inside a `ProjectScopeOverride` (`src/auth/projectScope.ts`) it returns that project instead. A report a web link opened provides the link's project, so the report pane and its details screen read and write that project, and the session's project stays the same.
+The helpers those screens call take the scope from `useProjectScope()`, so a request goes to the project of its query key.
+Chat runs in the session's project, so Ask and the task chat on such a report switch the session to the report's project first (`mobile_project_switched` with `from: link`).
 
 ## Connectivity
 
@@ -42,16 +45,26 @@ Expo Network requires new iOS and Android binaries. Do not deploy this dependenc
 
 ## The inbox list
 
-`useInboxItems()` reads `signals/reports/?view=for_you&sort=priority` one page of 20 reports at a time, with `useInfiniteQuery`.
+`useInboxItems()` reads `signals/reports/?view=for_you&sort=recommended` one page of 20 reports at a time, with `useInfiniteQuery`.
 The `for_you` view holds only the open, actionable reports that wait for the user's input, that the user claimed, or that name the user as a reviewer. It excludes unowned P0 reports.
-The priority sort matches the Today briefing: priority first, then status, then most recently updated.
+The recommended sort matches the web and desktop inbox: the user's stored personal ranking first, then every other report in priority order (priority, then status, then most recently updated).
+With no stored personal ranking, it is the priority order. The app only reads the ranking. The web and desktop inbox build it.
+Later pages send the first page's `ranking_id`, so a ranking rebuilt between pages does not reorder the list.
 
 The list asks for the next page when the user scrolls within half a screen of its end, and while the response has a `next` link.
 Each page orders the reports again, so a report that moved can come back on a later page; `reportsFromPages()` keeps its first place.
 A next page that fails shows "Couldn't load more reports." and "Try again" under the list.
 `mobile_inbox_page_requested` carries the page number of each next-page request.
 `mobile_inbox_error_shown` carries `during` (`load` for the full-screen error, `next_page` for the footer) and, for `load`, `kind` (`scope`, `auth`, `forbidden`, `not_found`, `server`, `network`, `unknown`).
-`mobile_inbox_empty_shown` is sent each time the list shows "Nothing needs you right now".
+`mobile_inbox_empty_shown` is sent when the personal inbox has no reports. `mobile_inbox_state_shown` adds the resolved project state and whether the viewer can configure it.
+
+### Empty inbox setup
+
+An empty `for_you` result does not tell us whether self-driving is configured. While the empty inbox is visible, `useInboxStatus()` reads `GET signals/inbox_status/` with the existing `inbox:read` scope. This summary includes current setup, project-wide report history, the first investigation outcome, and configuration access without returning scout details.
+
+New projects get a setup action; unfinished setup gets a resume action; projects with no active sources or scouts get settings when they previously completed setup or received reports. AI data processing being off is explained separately. Active projects without report history show the first investigation's progress or outcome. Active projects with history keep the caught-up state. Filtered results, loading, and failed status requests never imply that setup is missing.
+
+Setup opens the selected project's web app in its own region. The link can also be copied for a computer or a project admin. Web setup remembers an allowlisted mobile return scheme for one hour, scoped to the project. Returning to mobile or pulling to refresh reloads status; pending and running investigations refresh every 15 seconds while the empty inbox is in the foreground. When status detects a report, it refreshes the project’s inbox list so the report appears without a manual reload. `mobile_inbox_setup_opened` and `mobile_inbox_setup_link_copied` record the state that prompted the action.
 
 **Filter and sort.**
 `useInboxItems({ filters })` filters and sorts on the device over the reports returned by the `for_you` view.
@@ -73,6 +86,7 @@ A change made on the report screen (resolve, dismiss, reviewers, priority, hand-
 
 `inboxFromReports(reports)`:
 
+- `description` uses the list response's plain-text `summary_lead`. Settings → Inbox view → Detailed shows up to three lines when available. Compact is the default. The offline cache does not store descriptions;
 - `needsInput` is `status === 'pending_input'`; `agent` is the PostHog badge when `assignee.kind` is `task` or `agent`;
 - `state` is `done` for resolved, `dismissed` for suppressed or deleted, else `open`;
 - `sourceProduct` is the first source that is not `signals_scout` or `signals_check`, else the first;
@@ -100,8 +114,9 @@ The screen and the prefetcher share the query factories in `src/features/report/
 The report screen renders the cached copy at once and refetches it on every open, and on Prev/Next.
 A failed background refetch keeps the cached copy.
 `mobile_report_opened` carries `from_cache`, true when the report detail was in the cache when the screen opened.
-It also carries `from`, read from the route's `from` param: `inbox` (a row tap), `push` (a notification), `adjacent` (Prev/Next) or `deep_link` (no param or an unknown one).
+It also carries `from`, read from the route's `from` param: `inbox` (a row tap), `push` (a notification), `adjacent` (Prev/Next), `slack` (a web report link with `link_source=slack` or `slack_scout`), `link` (any other web report link) or `deep_link` (no param or an unknown one).
 `mobile_report_load_failed` is sent when the screen shows "Couldn't load this report", with `report_id` and `kind` as for the inbox error, or with `kind: invalid_id` and no id for "Couldn't find this report".
+It carries `kind: other_project` when a report link names a region the session is not signed in to, or a project that refuses the report with a 403 or 404. The screen then offers to open the link in an in-app browser.
 `mobile_report_read` is sent once when the report body unmounts (Back or Prev/Next), with `report_id`, `dwell_s` (whole seconds the screen had focus with the app in the foreground) and `scrolled_to_end` (the deepest scroll came within 160 px of the content end, or the content fit on screen).
 `mobile_report_replay_opened` carries `report_id` and `replay_count` when "See the moment" opens the session screen (the recording on the web in demo mode).
 

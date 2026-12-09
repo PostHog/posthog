@@ -1,15 +1,21 @@
-import uuid
+import re
+import math
 import asyncio
+import hashlib
 import contextlib
 import dataclasses
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from decimal import Decimal
 from enum import StrEnum
 from typing import Any, Optional, Union
 
+from django.core.cache import cache
+
 import structlog
 from openai.lib._pydantic import to_strict_json_schema
+from pydantic import BaseModel
 
 from posthog.schema import AssistantHogQLQuery
 
@@ -19,13 +25,17 @@ from posthog.dataclasses import frozen
 from posthog.exceptions_capture import capture_exception
 from posthog.models import Team, User
 from posthog.ph_client import ph_background_capture
-from posthog.security.llm_prompt_sanitization import sanitize_user_text, strip_llm_framing_markers
+from posthog.security.llm_prompt_sanitization import (
+    sanitize_core_memory_text,
+    sanitize_user_text,
+    strip_llm_framing_markers,
+)
 from posthog.slo.context import SloSpec, slo_operation
 from posthog.slo.types import SloArea, SloOperation
 from posthog.sync import database_sync_to_async
 
 from products.subscriptions.backend.facade.contracts import PromptRejectedError
-from products.subscriptions.backend.logic.report_text import REPORT_TEXT_INSTRUCTIONS, ReportDocument
+from products.subscriptions.backend.logic.report_text import REPORT_TEXT_INSTRUCTIONS, ReportDocument, inline_code
 from products.subscriptions.backend.models.subscription import AIQueryPlanStatus
 from products.subscriptions.backend.temporal.ai_subscription.charts import (
     SPEC_INVALID_DROP_REASONS,
@@ -37,6 +47,7 @@ from products.subscriptions.backend.temporal.ai_subscription.charts import (
     validate_chart,
 )
 from products.subscriptions.backend.temporal.ai_subscription.prompts import (
+    AI_SUBSCRIPTION_SYNTHESIS_MEMORY_PROMPT,
     AI_SUBSCRIPTION_SYNTHESIS_PROMPT,
     HOGQL_FIX_PROMPT,
     HOGQL_FIX_PROMPT_NAME,
@@ -50,11 +61,16 @@ from products.subscriptions.backend.temporal.ai_subscription.schemas import (
     MAX_CHART_TITLE_LENGTH,
     MAX_CHARTS_PER_REPORT,
     MAX_QUERY_PLAN_STEPS,
+    TEMPLATE_SLOT_TOKEN,
     EnrichedPromptSpec,
     HogQLFix,
     QueryPlan,
     QueryPlanStep,
+    ReportTemplate,
+    SlotBinding,
     StepChart,
+    parse_slot_token,
+    slot_markdown_contexts,
 )
 from products.subscriptions.backend.temporal.ai_subscription.spec_generator import (
     AI_QUERY_PLAN_VERSION,
@@ -62,12 +78,15 @@ from products.subscriptions.backend.temporal.ai_subscription.spec_generator impo
     COMPARE_WINDOW_START_PLACEHOLDER,
     DEFAULT_PLANNER_MODEL,
     DEFAULT_SYNTHESIS_MODEL,
+    LLM_REASONING_EFFORT,
     WINDOW_BOUND_PLACEHOLDERS,
     WINDOW_FILTER_PLACEHOLDERS,
     WINDOW_PLACEHOLDERS,
     WINDOW_START_PLACEHOLDER,
     ReportWindow,
     StoredPlanInvalidError,
+    ai_subscription_llm_trace,
+    ai_subscription_llm_tracing,
     build_enriched_prompt,
     build_frozen_prompt,
     get_ai_query_plan_status,
@@ -88,10 +107,26 @@ from ee.hogai.tool_errors import MaxToolRetryableError
 
 logger = structlog.get_logger(__name__)
 
+_PROMPT_DATE_BOUND_RE = re.compile(
+    r"\b(?:today|yesterday|now)\s*\(\s*\)|[-+]\s*INTERVAL\s+\d+\s+(?:SECOND|MINUTE|HOUR|DAY|WEEK|MONTH|QUARTER|YEAR)S?\b",
+    re.IGNORECASE,
+)
+
+
+def _prompt_sets_own_date_bounds(prompt: Optional[str]) -> bool:
+    return prompt is not None and _PROMPT_DATE_BOUND_RE.search(prompt) is not None
+
+
 # Wall-clock bounds for the in-band LLM + HogQL pipeline. The caller's outer deadline (Temporal
 # activity timeout for scheduled, request timeout for ad-hoc) is the ultimate cap; these prevent a
 # single slow upstream from soaking it.
 _SYNTHESIS_LLM_TIMEOUT_SECONDS = 90.0
+# Kept memory notes past this size still pulled synthesis off the user's output template in evals.
+SYNTHESIS_MEMORY_CHAR_LIMIT = 1500
+_SYNTHESIS_MEMORY_CACHE_TTL_SECONDS = 7 * 24 * 60 * 60
+_SYNTHESIS_MEMORY_LOCK_TTL_SECONDS = 120
+_SYNTHESIS_MEMORY_LOCK_POLL_SECONDS = 2
+_CORE_MEMORY_BLOCK = re.compile(r"\n*<core_memory>\n(.*?)\n</core_memory>", re.DOTALL)
 _SYNTHESIS_SOURCE_URL_CHAR_BUDGET = 60_000
 _HOGQL_STEP_TIMEOUT_SECONDS = 60.0
 # Backstop length cap on a single step's formatted results before they enter the synthesis prompt.
@@ -240,12 +275,23 @@ class QueryStepDiagnostic:
 
 
 @dataclass(frozen=True)
+class StepValues:
+    """What a template slot can read from one step. A failed step has no columns."""
+
+    columns: tuple[str, ...] = ()
+    # Column values by alias when the step returned at most one row; no rows reads as NULLs.
+    single_row: Optional[dict[str, Any]] = None
+    rewritten: bool = False
+
+
+@dataclass(frozen=True)
 class StepOutcome:
     rendered: str
     diagnostic: QueryStepDiagnostic
     has_rows: bool
     chart: Optional[ValidatedChart] = None
     source_urls: tuple[str, ...] = ()
+    values: StepValues = dataclasses.field(default_factory=StepValues)
 
 
 @dataclass(frozen=True)
@@ -256,6 +302,7 @@ class PlanExecution:
     charts: list[ValidatedChart]
     source_urls: tuple[str, ...] = ()
     no_rows_count: int = 0
+    step_values: list[StepValues] = dataclasses.field(default_factory=list)
 
 
 @frozen
@@ -270,6 +317,7 @@ class AiReportResult:
     # Immutable account of the plan state for this delivery. The delivery activity persists this
     # after confirming that a newly generated plan was actually saved on the subscription.
     query_plan_status: AIQueryPlanStatus = AIQueryPlanStatus.NOT_FROZEN
+    drop_frozen_plan: bool = False
 
 
 async def generate_ai_report(
@@ -288,16 +336,19 @@ async def generate_ai_report(
 
     initial_query_plan_status = get_ai_query_plan_status(ai_query_plan)
 
-    with slo_operation(
-        spec=SloSpec(
-            distinct_id=str(user.distinct_id),
-            area=SloArea.ANALYTIC_PLATFORM,
-            operation=SloOperation.AI_SUBSCRIPTION_PROMPT_GENERATION,
-            team_id=team.id,
-            resource_id=str(trace_correlation_id) if trace_correlation_id is not None else None,
-        ),
-        properties={"window_start": window.start_literal, "window_end": window.end_literal},
-    ) as slo:
+    with (
+        ai_subscription_llm_trace(),
+        slo_operation(
+            spec=SloSpec(
+                distinct_id=str(user.distinct_id),
+                area=SloArea.ANALYTIC_PLATFORM,
+                operation=SloOperation.AI_SUBSCRIPTION_PROMPT_GENERATION,
+                team_id=team.id,
+                resource_id=str(trace_correlation_id) if trace_correlation_id is not None else None,
+            ),
+            properties={"window_start": window.start_literal, "window_end": window.end_literal},
+        ) as slo,
+    ):
         try:
             # A stored plan that no longer validates self-heals by re-planning live.
             if ai_query_plan is not None:
@@ -319,10 +370,13 @@ async def generate_ai_report(
                 spec = await _plan(team=team, user=user, prompt=prompt, window=window, trace_id=trace_correlation_id)
                 freshly_planned = True
             # A report that will not show its charts must not build or render them: each render is a
-            # headless PNG export holding a slot in a pool every concurrent report shares.
-            charts_enabled_for_team = include_charts and await database_sync_to_async(
-                charts_enabled, thread_sensitive=False
-            )(team, user)
+            # headless PNG export holding a slot in a pool every concurrent report shares. A template is
+            # the whole report, so it shows no charts.
+            charts_enabled_for_team = (
+                spec.template is None
+                and include_charts
+                and await database_sync_to_async(charts_enabled, thread_sensitive=False)(team, user)
+            )
             execution = await _execute_plan(
                 spec, team, user, window, trace_correlation_id, charts_enabled_for_team=charts_enabled_for_team
             )
@@ -330,6 +384,10 @@ async def generate_ai_report(
             chart_spec_failures = sum(
                 1 for diagnostic in diagnostics if diagnostic.chart_dropped_reason in SPEC_INVALID_DROP_REASONS
             )
+            binding = _bound_template(spec, execution, freshly_planned=freshly_planned)
+            template = binding.template
+            if binding.stale:
+                logger.warning("ai_report.frozen_template_slot_renamed", trace_correlation_id=trace_correlation_id)
             ranked = sorted(charts, key=lambda chart: chart.spec.importance, reverse=True)
             selected, dropped = ranked[:MAX_CHARTS_PER_REPORT], ranked[MAX_CHARTS_PER_REPORT:]
             if dropped:
@@ -342,14 +400,16 @@ async def generate_ai_report(
             no_step_has_rows = execution.no_rows_count > 0 and (
                 execution.no_rows_count + failed_count == len(spec.plan.steps)
             )
-            synthesis_task = asyncio.ensure_future(
-                _no_rows_report(execution.rendered, include_manage_link=include_manage_link)
-                if no_step_has_rows
-                else _synthesize(spec, execution.rendered, team, user, trace_correlation_id, execution.source_urls)
-            )
             render_task = asyncio.ensure_future(render_charts(selected, team=team, user=user))
             try:
-                report = await synthesis_task
+                if template is not None:
+                    report = _fill_report_template(template, execution.step_values)
+                elif no_step_has_rows:
+                    report = await _no_rows_report(execution.rendered, include_manage_link=include_manage_link)
+                else:
+                    report = await _synthesize(
+                        spec, execution.rendered, team, user, trace_correlation_id, execution.source_urls
+                    )
             except BaseException:
                 render_task.cancel()
                 with contextlib.suppress(BaseException):
@@ -405,6 +465,10 @@ async def generate_ai_report(
             trace_correlation_id=trace_correlation_id,
             chart_failure_count=chart_spec_failures,
             no_rows_count=execution.no_rows_count,
+            coverage_complete=spec.coverage_complete,
+            prompt_sets_own_date_bounds=_prompt_sets_own_date_bounds(prompt),
+            template=template,
+            retry_template=spec.template_retry or binding.retry,
         )
         query_plan_status = resolve_ai_query_plan_status(
             initial_status=initial_query_plan_status,
@@ -418,6 +482,7 @@ async def generate_ai_report(
             plan_to_persist=plan_to_persist,
             charts=tuple(rendered_charts),
             query_plan_status=query_plan_status,
+            drop_frozen_plan=binding.stale,
         )
 
 
@@ -448,6 +513,10 @@ def _plan_to_freeze(
     trace_correlation_id: Optional[Union[int, str]],
     chart_failure_count: int = 0,
     no_rows_count: int = 0,
+    coverage_complete: bool = True,
+    prompt_sets_own_date_bounds: bool = False,
+    template: Optional[ReportTemplate] = None,
+    retry_template: bool = False,
 ) -> Optional[dict]:
     # Steps already carry their final HogQL by this point — see the write-back in `run_step`.
     # Never freeze a plan the next delivery is better off re-planning: a plan with any failed step would
@@ -476,6 +545,17 @@ def _plan_to_freeze(
             total_steps=total_steps,
         )
         return None
+    if prompt_sets_own_date_bounds:
+        logger.warning("ai_report.prompt_sets_own_date_bounds_not_frozen", trace_correlation_id=trace_correlation_id)
+        return None
+    if not coverage_complete:
+        logger.warning("ai_report.plan_coverage_incomplete_not_frozen", trace_correlation_id=trace_correlation_id)
+        return None
+    # The next delivery may still fill the template, and a frozen plan without one would send every later
+    # report through the synthesis model.
+    if retry_template:
+        logger.warning("ai_report.template_fell_back_not_frozen", trace_correlation_id=trace_correlation_id)
+        return None
     if chart_failure_count:
         logger.warning(
             "ai_report.plan_had_chart_failures_not_frozen",
@@ -492,7 +572,14 @@ def _plan_to_freeze(
     # Versioned envelope: bumping AI_QUERY_PLAN_VERSION lazily re-plans every frozen subscription.
     # relevant_events travels with the plan so the reuse path rebuilds the same property-aware
     # context_blob the fixer relies on (an events-only blob makes the fixer schema-blind).
-    return {"version": AI_QUERY_PLAN_VERSION, "plan": plan.model_dump(), "relevant_events": list(relevant_events)}
+    envelope: dict = {
+        "version": AI_QUERY_PLAN_VERSION,
+        "plan": plan.model_dump(),
+        "relevant_events": list(relevant_events),
+    }
+    if template is not None:
+        envelope["template"] = template.model_dump()
+    return envelope
 
 
 async def _plan(
@@ -546,6 +633,170 @@ async def _execute_plan(
         raise AiReportStageError(ReportStage.QUERY, exc) from exc
 
 
+SLOT_NOT_COMPUTED = "could not be computed"
+SLOT_NO_DATA = "no data"
+_SLOT_TEXT_MAX_LENGTH = 200
+# Numbers, dates and ids returned as strings. No `_`, because `_x_` renders as italics.
+_PLAIN_SLOT_TEXT = re.compile(r"(?:[^\W_]|[.,:/%\- ])*")
+_LIST_MARKER = re.compile(r"[-+*]|\d+[.)]")
+_URL_START = re.compile(r"https?://|www\.", re.IGNORECASE)
+# Slack autolinks a bare domain such as `123.com`. A top-level domain starts with a letter, so `1.5` stays plain.
+_DOTTED_WORD = re.compile(r"[^\W_]\.[^\W\d_]")
+_IPV4_HOST = re.compile(r"(?<![\w.])\d{1,3}(?:\.\d{1,3}){3}(?![\w.])")
+
+
+def _slot_text(
+    value: Any,
+    decimal_places: Optional[int] = None,
+    *,
+    in_code_span: bool = False,
+    in_table: bool = False,
+    beside_dot: bool = False,
+) -> str:
+    """Return the text a slot shows, or an empty string when the value cannot be shown."""
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return str(value).lower()
+    if isinstance(value, int | float | Decimal):
+        return _number_slot_text(value, decimal_places)
+    text = _untrusted_slot_text(value)
+    if in_table:
+        # The table parser splits cells on every unescaped pipe, even inside a code span.
+        text = text.replace("|", "\\|")
+    if not text or in_code_span or _is_plain_slot_text(text, beside_dot=beside_dot):
+        return text
+    # A code span, as the synthesis path uses for names, shows `#`, `*` and `[link](url)` as typed.
+    return inline_code(text)
+
+
+def _number_slot_text(value: int | float | Decimal, decimal_places: Optional[int]) -> str:
+    if isinstance(value, Decimal):
+        value = float(value)
+    if decimal_places is not None:
+        # ClickHouse drops trailing zeros, so a query cannot return "1,234.50" itself.
+        return f"{value:,.{decimal_places}f}" if math.isfinite(value) else ""
+    if isinstance(value, int):
+        return f"{value:,}"
+    if not math.isfinite(value):
+        return ""
+    # Keep the query's digits (0.012 must not become 0.01). Rounding hides float noise such as
+    # 0.30000000000000004, and Decimal keeps 1e12 out of scientific notation.
+    text = format(Decimal(repr(round(value, 10))), ",f")
+    return text.rstrip("0").rstrip(".") if "." in text else text
+
+
+def _untrusted_slot_text(value: Any) -> str:
+    # Anyone with the public project token can write event values, and no model sits between a slot and
+    # its recipients. Slack reads `<!channel>` as a mention. Delivery defangs a URL by wrapping it in
+    # backticks, which would close this slot's code span, so drop the scheme; strip it after sanitizing,
+    # and repeatedly, because removing a character can join the text around it into a new scheme.
+    text = sanitize_user_text(re.sub(r"[<>`]", "", str(value)), _SLOT_TEXT_MAX_LENGTH)
+    while (stripped := _URL_START.sub("", text)) != text:
+        text = stripped
+    return text.strip()
+
+
+def _is_plain_slot_text(text: str, *, beside_dot: bool) -> bool:
+    return (
+        bool(_PLAIN_SLOT_TEXT.fullmatch(text))
+        and not _LIST_MARKER.fullmatch(text.split(" ", 1)[0])
+        and not _DOTTED_WORD.search(text)
+        and not _IPV4_HOST.search(text)
+        # The text beside a slot can complete a domain, such as `evil` + `.com/login`.
+        and not (beside_dot or text.startswith(".") or text.endswith("."))
+    )
+
+
+def _fill_report_template(template: ReportTemplate, step_values: Sequence[StepValues]) -> str:
+    layout = template.layout
+    in_code = slot_markdown_contexts(layout).in_code
+
+    def slot(match: re.Match[str]) -> str:
+        text = slot_value(match)
+        backslashes = len(layout[: match.start()]) - len(layout[: match.start()].rstrip("\\"))
+        if backslashes % 2 and match.start() not in in_code:
+            # The layout's backslash would escape the slot's first character, such as a code span's opening
+            # backtick. Escaping the backslash itself shows it as typed and leaves the slot text intact.
+            return "\\" + text
+        return text
+
+    def slot_value(match: re.Match[str]) -> str:
+        slot_id, decimal_places = parse_slot_token(match)
+        binding = template.bindings.get(slot_id)
+        # Only the bound step counts: another step's column with the same name measures something else.
+        row = step_values[binding.step_index].single_row if binding else None
+        if binding is None or row is None or binding.column not in row:
+            return SLOT_NOT_COMPUTED
+        line_start = layout.rfind("\n", 0, match.start()) + 1
+        line_end = layout.find("\n", match.end())
+        if line_end == -1:
+            line_end = len(layout)
+        line = layout[line_start:line_end]
+        in_table = "|" in TEMPLATE_SLOT_TOKEN.sub("", line)
+        beside_dot = layout[match.start() - 1 : match.start()] == "." or layout[match.end() : match.end() + 1] == "."
+        return (
+            _slot_text(
+                row[binding.column],
+                decimal_places,
+                # A second pair of backticks inside the template's own code span would close it early.
+                in_code_span=match.start() in in_code,
+                in_table=in_table,
+                beside_dot=beside_dot,
+            )
+            or SLOT_NO_DATA
+        )
+
+    return TEMPLATE_SLOT_TOKEN.sub(slot, layout)
+
+
+@dataclass(frozen=True)
+class TemplateBinding:
+    template: Optional[ReportTemplate] = None
+    retry: bool = False
+    # The query fixer rewrote a frozen step and the new query lost a slot column or its single row.
+    stale: bool = False
+
+
+def _bound_template(spec: EnrichedPromptSpec, execution: PlanExecution, *, freshly_planned: bool) -> TemplateBinding:
+    if spec.template is None:
+        return TemplateBinding()
+    if not freshly_planned:
+        # A frozen template stays in use when a query fails, so the layout does not change between deliveries.
+        # An unchanged query that returns several rows only shows the slot as not computed: event data
+        # decides the row count, and must not force a billable re-plan.
+        stale = any(
+            execution.step_values[binding.step_index].rewritten
+            and (
+                binding.column not in execution.step_values[binding.step_index].columns
+                or execution.step_values[binding.step_index].single_row is None
+            )
+            for binding in spec.template.bindings.values()
+        )
+        return TemplateBinding(template=spec.template, stale=stale)
+    # Each slot needs exactly one source step: with none it would show a placeholder forever, and with two
+    # it could switch metrics when one fails. A NULL value still binds.
+    bindings: dict[str, SlotBinding] = {}
+    missing: list[str] = []
+    ambiguous: list[str] = []
+    for slot_id in spec.template.slot_ids():
+        sources = [index for index, values in enumerate(execution.step_values) if slot_id in values.columns]
+        if not sources:
+            missing.append(slot_id)
+        elif len(sources) == 1:
+            # A step that returned several rows this run still binds: the row count comes from event data,
+            # so the slot shows as not computed now instead of freezing the plan without its template.
+            bindings[slot_id] = SlotBinding(step_index=sources[0], column=slot_id)
+        else:
+            ambiguous.append(slot_id)
+    if missing or ambiguous:
+        logger.warning("ai_report.template_slots_unbound", missing=missing, ambiguous=ambiguous)
+        # A plan that splits a slot across steps is frozen for synthesis, so later
+        # deliveries do not compile and plan again only to fail the same way.
+        return TemplateBinding(retry=bool(missing))
+    return TemplateBinding(template=spec.template.model_copy(update={"bindings": bindings}))
+
+
 async def _synthesize(
     spec: EnrichedPromptSpec,
     rendered_results: list[str],
@@ -554,13 +805,10 @@ async def _synthesize(
     trace_correlation_id: Optional[Union[int, str]],
     source_urls: tuple[str, ...] = (),
 ) -> str:
-    posthog_properties: dict[str, Union[str, int]] = {
-        "feature": "ai_subscription",
-        "stage": "synthesis",
-        "trace_id": str(uuid.uuid4()),
-    }
-    if trace_correlation_id is not None:
-        posthog_properties["subscription_id"] = trace_correlation_id
+    # The privacy-mode flag check can make a blocking HTTP request.
+    posthog_properties, llm_config = await database_sync_to_async(ai_subscription_llm_tracing, thread_sensitive=False)(
+        team=team, user=user, stage="synthesis", trace_correlation_id=trace_correlation_id
+    )
 
     report_schema = to_strict_json_schema(ReportDocument)
     allowed_urls: list[str] = []
@@ -578,6 +826,7 @@ async def _synthesize(
         report_schema["$defs"]["ReportText"]["properties"]["items"]["items"] = {"$ref": "#/$defs/ReportTextItem"}
     chat = MaxChatOpenAI(
         model=DEFAULT_SYNTHESIS_MODEL,
+        reasoning_effort=LLM_REASONING_EFFORT,
         timeout=_SYNTHESIS_LLM_TIMEOUT_SECONDS,
         user=user,
         team=team,
@@ -599,12 +848,16 @@ section headings for related findings, and subsection headings only for a meanin
 Headings are topic labels, not sentences or findings. Put every result, value, date, and explanation
 in a finding under its heading. Each finding becomes one bullet. Do not put heading or bullet
 markers inside finding text. Use visuals for tables, code, or other Markdown blocks when useful.
+Put a whole table in one visual: header, separator, and every row, with one newline between rows.
 Leave unused lists empty. Do not add empty sections or repeat findings to create hierarchy.
 Use custom_layout only when the user explicitly requests a fixed template; otherwise leave it empty.
 """
     )
 
-    human_message = _compose_synthesis_human_message(spec, rendered_results)
+    synthesis_spec = spec.model_copy(
+        update={"context_blob": await _synthesis_context(spec.context_blob, team, user, trace_correlation_id)}
+    )
+    human_message = _compose_synthesis_human_message(synthesis_spec, rendered_results)
 
     try:
         # database_sync_to_async (not to_thread): MaxChatOpenAI reads billing/quota from the ORM
@@ -613,6 +866,7 @@ Use custom_layout only when the user explicitly requests a fixed template; other
                 ("system", synthesis_prompt),
                 ("human", human_message),
             ],
+            config=llm_config,
         )
         result = ReportDocument.model_validate(response)
     except Exception as exc:
@@ -620,16 +874,126 @@ Use custom_layout only when the user explicitly requests a fixed template; other
     return result.render()
 
 
+class _SynthesisMemoryNotes(BaseModel):
+    notes: str
+
+
+def _cap_lines(text: str, limit: int) -> str:
+    kept: list[str] = []
+    size = 0
+    for line in text.splitlines():
+        if size + len(line) > limit:
+            break
+        kept.append(line)
+        size += len(line) + 1
+    return "\n".join(kept)
+
+
+def _note_key(line: str) -> str:
+    return line.strip().lstrip("-*• ").strip()
+
+
+def _lines_from_memory(notes: str, memory: str) -> str:
+    # The filter may only select saved notes, so a note in memory can't steer it into writing a new claim.
+    saved = {_note_key(line) for line in memory.splitlines()}
+    return "\n".join(line for line in notes.splitlines() if _note_key(line) and _note_key(line) in saved)
+
+
+async def _synthesis_memory_notes(
+    memory: str, team: Team, user: User, trace_correlation_id: Optional[Union[int, str]]
+) -> str:
+    # Memory changes rarely, so one filter call per memory version keeps a team's reports consistent.
+    cache_key = f"ai_subscription:synthesis_memory:{team.pk}:{hashlib.sha256(memory.encode()).hexdigest()}"
+    lock_key = f"{cache_key}:lock"
+    try:
+        cached = await asyncio.to_thread(cache.get, cache_key)
+        if isinstance(cached, str):
+            return cached
+        if not await asyncio.to_thread(cache.add, lock_key, 1, _SYNTHESIS_MEMORY_LOCK_TTL_SECONDS):
+            # Another report is filtering this memory version; reuse its result, not a second billable call.
+            for _ in range(_SYNTHESIS_MEMORY_LOCK_TTL_SECONDS // _SYNTHESIS_MEMORY_LOCK_POLL_SECONDS):
+                await asyncio.sleep(_SYNTHESIS_MEMORY_LOCK_POLL_SECONDS)
+                lock_released = await asyncio.to_thread(cache.get, lock_key) is None
+                cached = await asyncio.to_thread(cache.get, cache_key)
+                if isinstance(cached, str):
+                    return cached
+                if lock_released:
+                    break
+            return ""
+        try:
+            posthog_properties, llm_config = await database_sync_to_async(
+                ai_subscription_llm_tracing, thread_sensitive=False
+            )(team=team, user=user, stage="synthesis_memory", trace_correlation_id=trace_correlation_id)
+            chat = MaxChatOpenAI(
+                model=DEFAULT_SYNTHESIS_MODEL,
+                reasoning_effort=LLM_REASONING_EFFORT,
+                timeout=_SYNTHESIS_LLM_TIMEOUT_SECONDS,
+                max_completion_tokens=4096,
+                user=user,
+                team=team,
+                billable=True,
+                inject_context=False,
+                posthog_properties=posthog_properties,
+            ).with_structured_output(_SynthesisMemoryNotes, method="json_schema", strict=True)
+            response = await database_sync_to_async(chat.invoke, thread_sensitive=False)(
+                [("system", AI_SUBSCRIPTION_SYNTHESIS_MEMORY_PROMPT), ("human", memory)],
+                config=llm_config,
+            )
+            notes = _cap_lines(
+                _lines_from_memory(
+                    sanitize_core_memory_text(_SynthesisMemoryNotes.model_validate(response).notes),
+                    sanitize_core_memory_text(memory),
+                ),
+                SYNTHESIS_MEMORY_CHAR_LIMIT,
+            )
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(cache.set, cache_key, notes, _SYNTHESIS_MEMORY_CACHE_TTL_SECONDS)
+            return notes
+        finally:
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(cache.delete, lock_key)
+    except Exception as exc:
+        # The report stays correct without memory; it only loses background for explaining changes.
+        logger.warning("ai_report.synthesis_memory_filter_failed", team_id=team.pk, error_type=type(exc).__name__)
+        return ""
+
+
+async def _synthesis_context(
+    context_blob: str, team: Team, user: User, trace_correlation_id: Optional[Union[int, str]]
+) -> str:
+    """Swap the full core memory for the notes that can explain or word a report.
+
+    The full memory is mostly notes on writing queries. In synthesis those notes made the model drop
+    the user's output template for the default report layout, so only the planner sees all of it.
+    """
+    match = _CORE_MEMORY_BLOCK.search(context_blob)
+    if match is None:
+        return context_blob
+    notes = await _synthesis_memory_notes(match.group(1), team, user, trace_correlation_id)
+    replacement = f"\n\n<core_memory>\n{notes}\n</core_memory>" if notes else ""
+    return context_blob[: match.start()] + replacement + context_blob[match.end() :]
+
+
 def _compose_synthesis_human_message(spec: EnrichedPromptSpec, rendered_results: list[str]) -> str:
     results_block = "\n".join(rendered_results) if rendered_results else "_No query results were available._"
     # planner output from user-controlled context — strip framing markers so it can't inject
     safe_intent = strip_llm_framing_markers(spec.plan.overall_intent, max_len=500)
+    # The user's prompt goes last, nearest the answer, so the context above can't crowd out its template.
     return (
-        f"<user_prompt>\n{spec.cleaned_prompt}\n</user_prompt>\n\n"
         f"<project_context>\n{spec.context_blob}\n</project_context>\n\n"
         f"<plan_intent>\n{safe_intent}\n</plan_intent>\n\n"
-        f"<query_results>\n{results_block}\n</query_results>"
+        f"<query_results>\n{results_block}\n</query_results>\n\n"
+        f"<user_prompt>\n{spec.cleaned_prompt}\n</user_prompt>"
     )
+
+
+def _slot_row(
+    columns: Sequence[str], results: Sequence[Sequence[Any]], slot_columns: frozenset[str]
+) -> Optional[dict[str, Any]]:
+    if len(results) > 1:
+        return None
+    row = results[0] if results else [None] * len(columns)
+    return {column: value for column, value in zip(columns, row) if column in slot_columns}
 
 
 async def _run_steps(
@@ -641,6 +1005,8 @@ async def _run_steps(
     charts_enabled_for_team: bool = False,
 ) -> PlanExecution:
     executor = AssistantQueryExecutor(team, datetime.now(tz=UTC), user=user)
+    # Only slot columns are kept, so a wide single row is not held in memory until the report finishes.
+    slot_columns = frozenset(spec.template.slot_ids()) if spec.template else frozenset()
     # Cap simultaneous ClickHouse scans per report; excess steps queue until a slot frees.
     step_semaphore = asyncio.Semaphore(_MAX_CONCURRENT_STEPS)
 
@@ -672,6 +1038,7 @@ async def _run_steps(
                 # Write the succeeding query (post any fix-LLM rewrite, still window-agnostic) back onto
                 # the step so `_plan_to_freeze` freezes what actually ran — a no-op unless the fix LLM
                 # rewrote it. A failed step keeps the planner's original, never a broken rewrite.
+                rewritten = current_hogql != step.hogql
                 step.hogql = current_hogql
                 try:
                     chart, chart_dropped_reason = _validate_step_chart(
@@ -684,7 +1051,9 @@ async def _run_steps(
                 except Exception:
                     logger.warning("ai_report.chart_validation_error", step_index=step_index, exc_info=True)
                     chart, chart_dropped_reason = None, ChartFailureReason.VALIDATION_ERROR
-                has_rows = bool(query_result.response.get("results"))
+                results = query_result.response.get("results") or []
+                columns = query_result.response.get("columns") or []
+                has_rows = bool(results)
                 if has_rows:
                     # result values are attacker-influenceable (public project tokens) — strip framing markers
                     safe_formatted = strip_llm_framing_markers(query_result.formatted, per_step_cap)
@@ -712,6 +1081,11 @@ async def _run_steps(
                     ),
                     chart=chart,
                     has_rows=has_rows,
+                    values=StepValues(
+                        columns=tuple(columns),
+                        single_row=_slot_row(columns, results, slot_columns),
+                        rewritten=rewritten,
+                    ),
                     source_urls=tuple(
                         dict.fromkeys(
                             value
@@ -792,6 +1166,7 @@ async def _run_steps(
         charts=[outcome.chart for outcome in step_results if outcome.chart is not None],
         source_urls=tuple(dict.fromkeys(url for outcome in step_results for url in outcome.source_urls))[:100],
         no_rows_count=sum(1 for outcome in step_results if outcome.diagnostic.ok and not outcome.has_rows),
+        step_values=[outcome.values for outcome in step_results],
     )
 
 
@@ -819,12 +1194,14 @@ async def _arequest_hogql_fix(
     user: User,
     trace_correlation_id: Optional[Union[int, str]],
 ) -> Optional[str]:
-    posthog_properties: dict[str, Union[str, int]] = {"feature": "ai_subscription", "stage": "query_fix"}
-    if trace_correlation_id is not None:
-        posthog_properties["subscription_id"] = trace_correlation_id
+    # The privacy-mode flag check can make a blocking HTTP request.
+    posthog_properties, llm_config = await database_sync_to_async(ai_subscription_llm_tracing, thread_sensitive=False)(
+        team=team, user=user, stage="query_fix", trace_correlation_id=trace_correlation_id
+    )
 
     llm = MaxChatOpenAI(
         model=DEFAULT_PLANNER_MODEL,
+        reasoning_effort=LLM_REASONING_EFFORT,
         timeout=_FIX_LLM_TIMEOUT_SECONDS,
         user=user,
         team=team,
@@ -846,7 +1223,9 @@ async def _arequest_hogql_fix(
     rendered = f"{rendered}\n\n{_fix_project_context_block(context_blob)}"
 
     try:
-        result = await database_sync_to_async(llm.invoke, thread_sensitive=False)([("system", rendered)])
+        result = await database_sync_to_async(llm.invoke, thread_sensitive=False)(
+            [("system", rendered)], config=llm_config
+        )
     except Exception as exc:
         logger.warning(
             "ai_report.query_fix_llm_failed",

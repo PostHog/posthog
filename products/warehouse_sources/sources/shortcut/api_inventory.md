@@ -66,6 +66,43 @@ A window under three seconds wide cannot split; if it still hits the threshold, 
 silently ignored, (b) the accepted date format (we send RFC 3339 `...Z`), and (c) whether the `created_at_*`
 bounds are inclusive (the windows overlap either way, so this only affects request count).
 
+## Additional tables (full refresh)
+
+The official v3 reference confirms these endpoints and defines no pagination or timestamp filters for them.
+
+| Table         | Path                          | Response                   | Primary key      | Partition key |
+| ------------- | ----------------------------- | -------------------------- | ---------------- | ------------- |
+| story_history | `/stories/{story_id}/history` | Array of `History`         | `story_id`, `id` | `changed_at`  |
+| epic_workflow | `/epic-workflow`              | One `EpicWorkflow` object  | `id`             | `created_at`  |
+| epic_comments | `/epics/{epic_id}/comments`   | Array of `ThreadedComment` | `epic_id`, `id`  | `created_at`  |
+| documents     | `/documents`                  | Array of `DocSlim`         | `id`             | None          |
+
+| Table               | Path                              | Response                | Primary key          | Partition key |
+| ------------------- | --------------------------------- | ----------------------- | -------------------- | ------------- |
+| story_comments      | `/stories/{story_id}/comments`    | Array of `StoryComment` | `story_id`, `id`     | `created_at`  |
+| key_results         | `/key-results/{key_result_id}`    | One `KeyResult` object  | `objective_id`, `id` | None          |
+| epic_health_history | `/epics/{epic_id}/health-history` | Array of `Health`       | `epic_id`, `id`      | `created_at`  |
+
+Story comments reads stories through the search windows, like history.
+It skips stories whose `comment_ids` array is empty, because their comments request can only return an empty array.
+Key results have no list endpoint, so the table reads objectives and requests each ID in `key_result_ids`.
+A `404` for a listed key result is ignored, because an objective can still list a key result that was deleted.
+Epic health history reads epics and requests each epic's health records.
+The spec marks the `Health` ID as nullable, so rows without an ID are dropped.
+`GET /milestones` is not synced: the spec marks it deprecated in favour of objectives, which the `objectives` table already syncs.
+
+History reads stories through the existing search windows and requests each story's history.
+Repeated stories across windows trigger one history request each.
+Comments reads epics and requests each epic's comments.
+Both tables add the parent ID to each row.
+Threaded replies stay in the `comments` field.
+
+The workflow row retains the `epic_states` array, which maps state IDs to names and types.
+Documents contains `id`, `title`, and `app_url` only.
+Document content and epic links require separate endpoints and are outside this table's scope.
+These shapes were verified against the official OpenAPI reference through Context7 on 2026-11-06.
+No live workspace token was available.
+
 ## Webhooks (deferred)
 
 Shortcut supports a single programmatic "generic integration" webhook

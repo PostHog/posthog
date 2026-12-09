@@ -1,4 +1,18 @@
 #!/usr/bin/env python3
+# Inline script metadata (PEP 723). `uv run toolbox.py` reads it and installs the
+# dependencies in an isolated environment. Plain `python toolbox.py` ignores it.
+# The floor is the current SDK major, not the newest release. 8.0 has every SDK call
+# that telemetry.py makes. The 7-day exclude-newer cutoff matches the monorepo
+# pyproject.toml, so a floor on a newer release cannot resolve.
+# /// script
+# requires-python = ">=3.10"
+# dependencies = [
+#     "posthog>=8,<9",
+# ]
+#
+# [tool.uv]
+# exclude-newer = "7 days"
+# ///
 """
 Toolbox command for connecting to PostHog toolbox pods in a Kubernetes environment.
 """
@@ -23,10 +37,11 @@ from toolbox.user import get_current_user
 # `default_namespace` is where the pool lives when KUBE_NAMESPACE isn't set.
 #
 # `extra_selectors_by_namespace` ANDs onto the base
-# `app.kubernetes.io/name=<app_label>` selector. Keyed by namespace because the
-# golden-chart deployment co-locates the toolbox release's own pgbouncer pods
-# under the same `name` label, so we need `component=app` there to pick only
-# the main pool pods. The legacy `posthog` namespace doesn't need a
+# `app.kubernetes.io/name=<app_label>` selector when the wrapper looks for an
+# unclaimed pod. Keyed by namespace because the golden-chart deployment
+# co-locates the toolbox release's own pgbouncer pods under the same `name`
+# label, so we need `component=app` there to pick only the main pool pods.
+# The legacy `posthog` namespace doesn't need a
 # discriminator because its pgbouncers carry a different `name`.
 POOLS = {
     "toolbox-django": {

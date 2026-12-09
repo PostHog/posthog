@@ -18,11 +18,20 @@ import { emailDomainStatusLogic } from '../emailDomainStatusLogic'
 import { HedgehogHourglass, HedgehogPanic } from '../hoggies'
 
 function Heading(): JSX.Element {
-    const { status, pollingStopped, missingRecords, foundCount, records, allRecordsFound } =
+    const { status, pollingStopped, missingRecords, foundCount, expectedRecords, allRecordsFound, sendingStopped } =
         useValues(emailDomainStatusLogic)
     const { hostName } = useValues(emailDomainAutoConfigureLogic)
     const { recordsAdded } = useValues(emailDomainManualSetupLogic)
     const host = hostName ?? 'your DNS host'
+    if (sendingStopped) {
+        return (
+            <StepHeading
+                Hoggie={HedgehogPanic}
+                title="Sending stopped"
+                lead="Emails from this domain fail until its settings check out again. Make sure each setting below is in place, then check again."
+            />
+        )
+    }
     if (status?.status === 'failed') {
         return (
             <StepHeading
@@ -56,7 +65,7 @@ function Heading(): JSX.Element {
             <StepHeading
                 Hoggie={HedgehogPanic}
                 title={missing === 1 ? 'One setting is still missing' : `${missing} settings are still missing`}
-                lead={`We found ${foundCount} of ${records.length}. Check the highlighted ones at ${host}, then check again.`}
+                lead={`We found ${foundCount} of ${expectedRecords.length}. Check the highlighted ones at ${host}, then check again.`}
             />
         )
     }
@@ -84,10 +93,10 @@ function SecondaryActions(): JSX.Element {
 }
 
 function Actions(): JSX.Element {
-    const { status, pollingStopped, allRecordsFound, rechecking, restartResultLoading } =
+    const { status, pollingStopped, sendingStopped, allRecordsFound, rechecking, restartResultLoading } =
         useValues(emailDomainStatusLogic)
     const { checkAgain, restartVerification } = useActions(emailDomainStatusLogic)
-    if (status?.status === 'failed') {
+    if (status?.status === 'failed' && !sendingStopped) {
         return (
             <div className="flex flex-col items-center gap-2">
                 <BigAction
@@ -103,10 +112,11 @@ function Actions(): JSX.Element {
             </div>
         )
     }
-    if (pollingStopped) {
+    // A check can adopt the provider's current settings, which polling never does, so a stopped sender gets it at once.
+    if (pollingStopped || sendingStopped) {
         return (
             <div className="flex flex-col items-center gap-2">
-                {!allRecordsFound && (
+                {pollingStopped && !allRecordsFound && (
                     <LemonBanner type="warning" className="w-full">
                         Still waiting on DNS. We stopped checking automatically, so check again once you have added the
                         missing settings.
@@ -129,7 +139,7 @@ function Actions(): JSX.Element {
 }
 
 export function VerifyingStep(): JSX.Element {
-    const { status, pollingStopped, missingRecords, foundCount, records, allRecordsFound } =
+    const { status, pollingStopped, missingRecords, foundCount, records, expectedRecords, allRecordsFound } =
         useValues(emailDomainStatusLogic)
     const { verificationSteps } = useValues(emailDomainLogic)
     const stuck = (pollingStopped && !allRecordsFound) || status?.status === 'failed'
@@ -139,12 +149,12 @@ export function VerifyingStep(): JSX.Element {
             <Heading />
             <div className="flex flex-col gap-2">
                 <LemonProgress
-                    percent={records.length ? (foundCount / records.length) * 100 : 0}
+                    percent={expectedRecords.length ? (foundCount / expectedRecords.length) * 100 : 0}
                     size="large"
                     strokeColor={stuck ? 'var(--danger)' : 'var(--success)'}
                     bgColor="var(--border-primary)"
                 />
-                <span className="text-sm text-secondary text-center">{`${foundCount} of ${records.length} found`}</span>
+                <span className="text-sm text-secondary text-center">{`${foundCount} of ${expectedRecords.length} found`}</span>
             </div>
             <VerificationStepsStrip steps={verificationSteps} />
             {temporaryFailure && (

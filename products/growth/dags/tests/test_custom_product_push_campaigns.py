@@ -12,6 +12,7 @@ import dagster
 from parameterized import parameterized
 
 from posthog.models.organization import Organization
+from posthog.models.user import User
 
 from products.growth.backend.models import ProductPushCampaign
 from products.growth.dags.custom_product_push_campaigns import custom_product_push_campaigns_job
@@ -28,6 +29,10 @@ def _mock_capture() -> Iterator[MagicMock]:
 
 
 class TestCustomProductPushCampaignsJob(BaseTest):
+    def setUp(self) -> None:
+        super().setUp()
+        User.objects.filter(id=self.user.id).update(last_login=timezone.now())
+
     def _run_job(self, raise_on_error: bool = True, **config: Any) -> dagster.ExecuteInProcessResult:
         today = timezone.now().date()
         run_config = {

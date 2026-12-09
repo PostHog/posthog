@@ -71,6 +71,17 @@ export interface MinimalFeatureFlagApi {
 }
 
 /**
+ * * `human` - Human
+ * * `service_account` - Service account
+ */
+export type UserTypeEnumApi = (typeof UserTypeEnumApi)[keyof typeof UserTypeEnumApi]
+
+export const UserTypeEnumApi = {
+    Human: 'human',
+    ServiceAccount: 'service_account',
+} as const
+
+/**
  * * `engineering` - Engineering
  * * `data` - Data
  * * `product` - Product Management
@@ -108,6 +119,11 @@ export interface UserBasicApi {
      * @nullable
      */
     distinct_id?: string | null
+    /** Whether this user is a human or a service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    readonly type: UserTypeEnumApi
     /** @maxLength 150 */
     first_name?: string
     /** @maxLength 150 */
@@ -249,24 +265,6 @@ export interface PatchedProductTourSerializerCreateUpdateOnlyApi {
 export interface DraftStatusResponseApi {
     updated_at: string
     has_draft: boolean
-}
-
-export type GenerateRequestApiStepsItem = { [key: string]: unknown }
-
-export interface GenerateRequestApi {
-    title?: string
-    goal?: string
-    steps?: GenerateRequestApiStepsItem[]
-}
-
-export interface GenerateStepResponseApi {
-    step_id: string
-    title: string
-    description: string
-}
-
-export interface GenerateResponseApi {
-    steps: GenerateStepResponseApi[]
 }
 
 export type ProductToursListParams = {

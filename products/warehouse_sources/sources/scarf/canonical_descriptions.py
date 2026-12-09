@@ -1,6 +1,7 @@
 from products.warehouse_sources.sources.sdk import CanonicalDescriptions
 
 _EXPORT_DOCS = "https://docs.scarf.sh/data-export/"
+_API_DOCS = "https://api-docs.scarf.sh/v2.html"
 
 _EVENT_COLUMNS = {
     "id": "Identifier of the event. Scarf exports are at-least-once, so the same id can arrive twice.",
@@ -56,6 +57,54 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "updated_at": "When the pixel was last updated.",
         },
     },
+    "collections": {
+        "description": "Collections that group container images under one public domain and name pattern.",
+        "docs_url": _API_DOCS,
+        "columns": {
+            "id": "Unique identifier of the collection.",
+            "owner": "Scarf user or organization that owns the collection.",
+            "pattern": "Image name pattern the collection matches, for example my-images/*.",
+            "public_domain": "Domain users pull the images from.",
+            "backend_domain": "Registry the images are served from, for example docker.io.",
+            "type": "Kind of collection. Only docker collections exist today.",
+            "created_at": "When the collection was created.",
+            "updated_at": "When the collection was last updated.",
+        },
+    },
+    "organization_members": {
+        "description": "Members of the organization and their roles.",
+        "docs_url": _API_DOCS,
+        "columns": {
+            "user_id": "Unique identifier of the Scarf user.",
+            "username": "Scarf user name of the member.",
+            "role": "Role of the member in the organization: owner, admin or member.",
+            "email": "Email address of the member.",
+        },
+    },
+    "package_domains": {
+        "description": "Custom domains of each package.",
+        "docs_url": _API_DOCS,
+        "columns": {
+            "id": "Unique identifier of the domain.",
+            "name": "Domain name.",
+            "owner": "Scarf user or organization that owns the package.",
+            "package_id": "Identifier of the package the domain belongs to.",
+            "created_at": "When the domain was added to the package.",
+        },
+    },
+    "package_routes": {
+        "description": "Download routes of each file package.",
+        "docs_url": _API_DOCS,
+        "columns": {
+            "id": "Unique identifier of the route.",
+            "type": "Kind of route, for example uri-template.",
+            "incoming_path": "Public path that Scarf serves, with template variables such as {version}.",
+            "outgoing_url": "Location Scarf sends the download to.",
+            "owner": "Scarf user or organization that owns the package.",
+            "package_id": "Identifier of the file package the route belongs to.",
+            "created_at": "When the route was created.",
+        },
+    },
     "package_events": {
         "description": "Raw package download events.",
         "docs_url": _EXPORT_DOCS,
@@ -82,6 +131,47 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "company_industry": "Industry of the company.",
             "company_size": "Approximate employee count of the company.",
             "company_country": "Country of the company.",
+        },
+    },
+    "company_package_rollup": {
+        "description": "Daily package downloads per matched company and package.",
+        "docs_url": _API_DOCS,
+        "columns": {
+            "date": "Day the downloads happened, in UTC.",
+            "package": "Identifier of the package.",
+            "package_name": "Name of the package.",
+            "company": "Name of the company Scarf matched to the downloads.",
+            "company_domain": "Web domain of the matched company.",
+            "total": "Downloads of the package matched to the company on that day.",
+            "total_unique": "Unique downloads of the package matched to the company on that day.",
+        },
+    },
+    "company_pixel_rollup": {
+        "description": "Daily tracking pixel views per matched company and pixel.",
+        "docs_url": _API_DOCS,
+        "columns": {
+            "date": "Day the views happened, in UTC.",
+            "pixel": "Identifier of the tracking pixel.",
+            "pixel_name": "Name of the tracking pixel.",
+            "company": "Name of the company Scarf matched to the views.",
+            "company_domain": "Web domain of the matched company.",
+            "total": "Views of the pixel matched to the company on that day.",
+            "total_unique": "Unique views of the pixel matched to the company on that day.",
+        },
+    },
+    "daily_aggregates": {
+        "description": "Daily download and view totals per package and tracking pixel.",
+        "docs_url": _API_DOCS,
+        "columns": {
+            "date": "Day the totals cover, in UTC.",
+            "artifact": "Identifier of the package or tracking pixel.",
+            "artifact_name": "Name of the package or tracking pixel.",
+            "artifact_type": "Whether the row is for a package or a tracking pixel.",
+            "rollup": "Time period of the row, always daily here.",
+            "breakdown": "Breakdown of the row, always by-total here.",
+            "total": "Downloads or views on that day.",
+            "unique_origins": "Unique users behind the downloads or views on that day.",
+            "unique_endpoints": "Unique public-facing devices behind the downloads or views on that day.",
         },
     },
 }

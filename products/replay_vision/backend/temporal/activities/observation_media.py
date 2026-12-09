@@ -13,10 +13,9 @@ from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
 from posthog.dataclasses import frozen
-from posthog.temporal.session_replay.rasterize_recording.storage_keys import content_location_from_s3_uri
 
 from products.exports.backend.models.exported_asset import ExportedAsset
-from products.replay_vision.backend.models.replay_observation import ReplayObservation
+from products.replay_vision.backend.models.replay_observation import ObservationStatus, ReplayObservation
 from products.replay_vision.backend.models.replay_observation_media import ReplayObservationMedia
 from products.replay_vision.backend.temporal.decorators import track_activity
 from products.replay_vision.backend.temporal.media_types import (
@@ -31,6 +30,7 @@ from products.replay_vision.backend.temporal.media_types import (
     PrepareObservationMediaOutput,
 )
 from products.replay_vision.backend.temporal.video_clock import VideoClock, video_clock_from_export_context
+from products.session_replay.backend.facade.api import content_location_from_s3_uri
 
 logger = structlog.get_logger(__name__)
 
@@ -73,13 +73,14 @@ def _first_citation_video_s(model_output: dict[str, Any] | None, clock: VideoClo
 def _clamp_to_video(picked_s: float, duration_s: float) -> float:
     if duration_s <= 2 * _EDGE_MARGIN_S:
         return duration_s / 2
-    return min(max(picked_s, _EDGE_MARGIN_S), duration_s - _EDGE_MARGIN_S)
+    return float(min(max(picked_s, _EDGE_MARGIN_S), duration_s - _EDGE_MARGIN_S))
 
 
 def _pick_video_time_s(
     inputs: ObservationMediaInputs, model_output: dict[str, Any] | None, clock: VideoClock | None, duration_s: float
 ) -> float:
-    picked = float(inputs.thumbnail_video_s) if inputs.thumbnail_video_s is not None else None
+    # Not cast to float here: the model can return an integer too large for one, and the clamp below bounds it.
+    picked: float | None = inputs.thumbnail_video_s
     if picked is None:
         picked = _first_citation_video_s(model_output, clock)
     if picked is None and inputs.signal_video_times:
@@ -132,14 +133,17 @@ async def _load_render_source(inputs: ObservationMediaInputs) -> _RenderSource:
     if duration_s <= 0:
         raise ApplicationError(f"Analysis asset {asset.id} has no video duration", non_retryable=True)
 
-    # Read before any media asset is created, so a deleted observation leaves no asset behind.
+    # Read before any media asset is created, so a deleted observation leaves no asset behind. Only a succeeded
+    # row gets frames: a row its run failed, or a retry has since reset, holds no result these frames belong to.
     observation = (
-        await ReplayObservation.objects.filter(pk=inputs.observation_id, team_id=inputs.team_id)
+        await ReplayObservation.objects.filter(
+            pk=inputs.observation_id, team_id=inputs.team_id, status=ObservationStatus.SUCCEEDED
+        )
         .values_list("scanner_result", flat=True)
         .afirst()
     )
     if observation is None:
-        raise ApplicationError(f"Observation {inputs.observation_id} is gone", non_retryable=True)
+        raise ApplicationError(f"Observation {inputs.observation_id} is gone or has no result", non_retryable=True)
     scanner_result = observation or {}
     return _RenderSource(
         source_s3_uri=f"s3://{settings.OBJECT_STORAGE_BUCKET}/{asset.content_location}",

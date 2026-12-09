@@ -60,6 +60,20 @@ MAX_URLS_PER_SOURCE = 5000
 # Default recursion depth for `same_origin` BFS.
 DEFAULT_CRAWL_MAX_DEPTH = 2
 CRAWL_HARD_MAX_DEPTH = 5
+# A Notion sync fetches pages one at a time under Notion's rate limit, so its page cap is lower
+# than the crawl cap to keep one sync inside the crawl activity timeout.
+NOTION_MAX_PAGES = 1000
+# Pages one sync lists to learn which pages are still shared. A stored page that is absent from a
+# complete listing is removed. Past this many, the listing is not complete and removes nothing.
+NOTION_MAX_LISTED_PAGES = 10_000
+# Raw Notion JSON one page may use. It is several times the size of the text it renders to,
+# which MAX_TEXT_SIZE_BYTES then bounds.
+NOTION_MAX_PAGE_RESPONSE_BYTES = 16 * 1024 * 1024
+# Stored as `source_url` on a Notion source. The sync reads the Notion API and never fetches it.
+NOTION_SOURCE_URL = "https://www.notion.so"
+# A sync stops here and keeps what it wrote, so it ends before the crawl activity timeout
+# discards the run. The next refresh skips the pages already stored.
+NOTION_SYNC_TIME_BUDGET = datetime.timedelta(minutes=45)
 # Pages one crawl writes per transaction. A crawl holds at most this many parsed
 # pages plus the fetches in flight, not the whole source.
 CRAWL_WRITE_BATCH_SIZE = 50
@@ -194,6 +208,12 @@ BK_RERANK_MODEL = "claude-haiku-4-5"
 # Max chars of chunk content included in the rerank prompt per candidate.
 BK_RERANK_SNIPPET_CHARS = 500
 BK_RERANK_TIMEOUT = httpx.Timeout(30.0, connect=5.0)
+BK_RERANK_MAX_RETRIES = 3
+# Rerank budget for a search a caller waits on. Every attempt at the default budget
+# can add up to more than an MCP or HTTP client waits for one request, and then the
+# caller times out before the fused-order fallback returns.
+BK_RERANK_REQUEST_TIMEOUT = httpx.Timeout(10.0, connect=5.0)
+BK_RERANK_REQUEST_MAX_RETRIES = 1
 # Timeout (seconds) for the async embedding call on the query path. If the
 # embedding service is slow, FTS alone fires (graceful degradation).
 BK_QUERY_EMBEDDING_TIMEOUT = 5.0
@@ -204,6 +224,9 @@ BK_QUERY_EMBEDDING_TIMEOUT = 5.0
 # `search_knowledge` also clamps its anchor count to the max.
 BK_SEARCH_DEFAULT_LIMIT = 10
 BK_SEARCH_MAX_LIMIT = 20
+# The whole query goes to the embedding worker and into the full-text search, so the cap bounds the
+# work one request can ask for. A query in a POST body has no URL length limit to bound it.
+BK_SEARCH_MAX_QUERY_CHARS = 2000
 # A library-scoped semantic query filters ClickHouse by document id. The query
 # already carries a 1,536-float embedding (~30 KB). Past this many ids the IN
 # list is dropped and the Postgres rejoin does the filter instead.
@@ -249,8 +272,7 @@ MAX_OPEN_RUNS_PER_OWNER = 3
 
 BK_MCP_SCOPE = "business_knowledge:read"
 # The PostHog MCP server reads /api/users/@me/ to start a session, so without user:read it never connects.
-# It reads the project to find its organization, and the business knowledge tools sit behind a flag
-# targeted by organization, so without project:read the search tool is hidden.
+# It reads the project to find its organization, which it needs to evaluate feature flags.
 BK_MCP_SCOPES = [BK_MCP_SCOPE, "user:read", "project:read"]
 
 DOCS_SEARCH_TOOL = "docs-search"

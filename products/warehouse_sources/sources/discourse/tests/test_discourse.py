@@ -27,6 +27,7 @@ from products.warehouse_sources.sources.sdk.testing import (
     ScriptedResponse,
     SourceDriver,
     always,
+    error_message_matches,
     scripted_network,
 )
 
@@ -303,6 +304,54 @@ class TestUserActions:
         assert result.paths == ["/admin/users.json", "/user_actions.json", "/admin/users.json"]
 
 
+class TestUserBadges:
+    def test_tags_grants_with_their_user_drops_the_post_and_skips_unreadable_users(self) -> None:
+        grant = {"id": 501, "badge_id": 3, "granted_at": "2026-01-02T00:00:00.000Z"}
+        post = {"topic_id": 9, "topic_title": "Private message title", "post_number": 2}
+        result = _driver().run(
+            "user_badges",
+            [
+                ScriptedResponse(json=[{"id": 7, "username": "alice"}, {"id": 8, "username": "gone"}]),
+                ScriptedResponse(json={"user_badges": [{**grant, **post}]}),
+                ScriptedResponse(status=404, json={"errors": ["nope"]}),
+                ScriptedResponse(json=[]),
+            ],
+        )
+        assert result.raised is None
+        assert result.rows == [{**grant, "user_id": 7, "username": "alice"}]
+        assert result.paths == [
+            "/admin/users.json",
+            "/user-badges/alice.json",
+            "/user-badges/gone.json",
+            "/admin/users.json",
+        ]
+
+    def test_resumes_the_member_listing_at_the_saved_page(self) -> None:
+        state: dict[str, Any] = {"parent": {"page": 3}, "completed": [], "current": None, "child_state": None}
+        result = _driver().run(
+            "user_badges",
+            [
+                ScriptedResponse(json=[{"id": 7, "username": "alice"}]),
+                ScriptedResponse(json={"user_badges": []}),
+                ScriptedResponse(json=[]),
+            ],
+            resume_state=DiscourseResumeConfig(fanout_state=state),
+        )
+        assert result.raised is None
+        assert result.paths[0] == "/admin/users.json"
+        assert result.requests[0].param("page") == "3"
+
+
+class TestTagGroups:
+    def test_reads_the_whole_list_in_one_request(self) -> None:
+        # The endpoint ignores paging params, so a second request would read the same groups again.
+        group = {"id": 1, "name": "Products", "tags": [{"id": 4, "name": "ios", "slug": "ios"}]}
+        result = _driver().run("tag_groups", always(ScriptedResponse(json={"tag_groups": [group]})))
+        assert result.raised is None
+        assert result.rows == [group]
+        assert len(result.requests) == 1
+
+
 class TestErrorHandling:
     @parameterized.expand([("rate_limited", 429), ("server_error", 500), ("unavailable", 503)])
     def test_retryable_statuses_are_retried_then_succeed(self, _name: str, status: int) -> None:
@@ -321,6 +370,21 @@ class TestErrorHandling:
         result = _driver().run("categories", always(ScriptedResponse(status=500, json={})))
         assert isinstance(result.raised, RESTClientRetryableError)
         assert len(result.requests) == 5
+        assert not error_message_matches(str(result.raised), DiscourseSource().get_non_retryable_errors())
+
+    @parameterized.expand([("categories",), ("tags",), ("admin_users",)])
+    def test_not_found_is_non_retryable_with_a_url_hint(self, endpoint: str) -> None:
+        source = DiscourseSource()
+        result = SourceDriver(
+            source, DiscourseSourceConfig(base_url=BASE_URL, api_key=API_KEY, api_username=API_USERNAME)
+        ).run(endpoint, always(ScriptedResponse(status=404, json={"errors": ["nope"]})))
+        assert isinstance(result.raised, requests.HTTPError)
+        assert len(result.requests) == 1
+        raised = str(result.raised)
+        messages = [
+            m for key, m in source.get_non_retryable_errors().items() if m and error_message_matches(raised, [key])
+        ]
+        assert messages and "instance URL" in messages[0]
 
     @parameterized.expand([("unauthorized", 401), ("forbidden", 403), ("not_found", 404)])
     def test_permanent_statuses_raise_http_error(self, _name: str, status: int) -> None:

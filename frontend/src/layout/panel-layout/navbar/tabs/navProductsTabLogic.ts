@@ -11,7 +11,8 @@ import { FeatureFlagsSet, featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { preflightLogic } from 'lib/logic/preflightLogic'
 import { getProductAccessDisabledReason } from 'lib/utils/accessControlUtils'
 import { withTimeout } from 'lib/utils/async'
-import { inStorybook, inStorybookTestRunner } from 'lib/utils/dom'
+import { inStorybook } from 'lib/utils/dom'
+import { organizationLogic } from 'scenes/organizationLogic'
 import { teamLogic } from 'scenes/teamLogic'
 
 import { fileSystemShortcutBulkUpdateCreate } from '~/generated/core/api'
@@ -21,7 +22,7 @@ import type { PreflightStatus, TeamPublicType, TeamType } from '~/types'
 
 import * as decisionsApi from 'products/ml_inference/frontend/generated/api'
 
-import { withProductShortcutHref } from '../../ProjectTree/defaultTree'
+import { withProductShortcutHrefs } from '../../ProjectTree/defaultTree'
 import { projectTreeDataLogic } from '../../ProjectTree/projectTreeDataLogic'
 import { projectTreeLogic } from '../../ProjectTree/projectTreeLogic'
 import { findProductShortcut, shortcutFromEntry } from '../../ProjectTree/utils'
@@ -38,6 +39,7 @@ export const SUGGESTED_GROUP_LABEL = 'Suggested'
 export interface navProductsTabLogicValues {
     dataProcessingAccepted: boolean // aiConsentLogic
     featureFlags: FeatureFlagsSet // featureFlagLogic
+    isAdminOrOwner: boolean | null // organizationLogic
     preflight: PreflightStatus | null // preflightLogic
     shortcutData: FileSystemEntry[] // projectTreeDataLogic
     shortcutDataHasLoaded: boolean // projectTreeDataLogic
@@ -226,7 +228,7 @@ export interface navProductsTabLogicMeta {
             appRecommendationQuery: string,
             appRecommendationsEnabled: boolean
         ) => AppMatchGroups | null
-        allItems: (featureFlags: FeatureFlagsSet) => FileSystemImport[]
+        allItems: (featureFlags: FeatureFlagsSet, isAdminOrOwner: boolean | null) => FileSystemImport[]
         pinnedItems: (allItems: FileSystemImport[], search: string) => FileSystemImport[]
         groupedItems: (allItems: FileSystemImport[], search: string) => ProductsItemGroup[]
         configurableProducts: (allItems: FileSystemImport[]) => FileSystemImport[]
@@ -275,6 +277,8 @@ export const navProductsTabLogic = kea<navProductsTabLogicType>([
             ['preflight'],
             featureFlagLogic,
             ['featureFlags'],
+            organizationLogic,
+            ['isAdminOrOwner'],
             aiConsentLogic,
             ['dataProcessingAccepted'],
             projectTreeDataLogic,
@@ -421,11 +425,7 @@ export const navProductsTabLogic = kea<navProductsTabLogicType>([
         ],
         // pinned: persisted under this logic's path, so renaming the reducer resets everyone's choice.
         // Storybook starts open so visual snapshots cover the full list.
-        allProductsOpen: [
-            inStorybook() || inStorybookTestRunner(),
-            { persist: true },
-            { setAllProductsOpen: (_, { open }) => open },
-        ],
+        allProductsOpen: [inStorybook(), { persist: true }, { setAllProductsOpen: (_, { open }) => open }],
         // The browser's find-in-page opened the list to show a match. Not persisted, so the list
         // closes again on the next navigation instead of staying open for good.
         allProductsRevealedByFind: [
@@ -475,8 +475,9 @@ export const navProductsTabLogic = kea<navProductsTabLogicType>([
                     : null,
         ],
         allItems: [
-            (s) => [s.featureFlags],
-            (featureFlags: FeatureFlagsSet): FileSystemImport[] => getNavProductItems(featureFlags),
+            (s) => [s.featureFlags, s.isAdminOrOwner],
+            (featureFlags: FeatureFlagsSet, isAdminOrOwner: boolean | null): FileSystemImport[] =>
+                getNavProductItems(featureFlags, !!isAdminOrOwner),
         ],
         pinnedItems: [
             (s) => [s.allItems, s.search],
@@ -645,7 +646,7 @@ export const navProductsTabLogic = kea<navProductsTabLogicType>([
                             actions.saveStarredProductsFailure()
                             return
                         }
-                        actions.loadShortcutsSuccess((shortcuts as FileSystemEntry[]).map(withProductShortcutHref))
+                        actions.loadShortcutsSuccess(withProductShortcutHrefs(shortcuts as FileSystemEntry[]))
                     } catch (error) {
                         console.error('Failed to save starred products:', error)
                         lemonToast.error('Could not save your starred products. Try again.')

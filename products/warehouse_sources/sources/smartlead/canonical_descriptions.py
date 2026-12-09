@@ -112,6 +112,21 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "updated_at": "ISO 8601 timestamp of the last modification.",
         },
     },
+    "campaign_email_accounts": {
+        "description": "A sender email account attached to a campaign, which Smartlead rotates between when it sends the campaign's emails.",
+        "docs_url": "https://api.smartlead.ai/api-reference/campaigns/get-email-accounts",
+        "columns": {
+            "campaign_id": "ID of the campaign the email account is attached to.",
+            "id": "Email account ID, matching id in the email accounts table.",
+            "from_name": "Display name for outgoing emails.",
+            "from_email": "Email address the account sends from.",
+            "type": "Account type: SMTP, GMAIL, or OUTLOOK.",
+            "warmup_enabled": "Whether warmup is active for the account.",
+            "warmup_reputation": "Current warmup reputation of the account.",
+            "is_smtp_success": "Whether the SMTP connection is working.",
+            "is_imap_success": "Whether the IMAP connection is working.",
+        },
+    },
     "clients": {
         "description": "A whitelabel client sub-account under the main Smartlead account.",
         "docs_url": "https://api.smartlead.ai/api-reference/clients/get-all",
@@ -156,6 +171,18 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "spam_count": "Warmup emails that landed in spam in the last 7 days.",
             "reputation_score": "Warmup reputation score of the account (0-100).",
             "daily_stats": "Per-day warmup counts for the last 7 days: date, sent, spam, delivered, opened, and replied.",
+        },
+    },
+    "day_wise_overall_stats": {
+        "description": "Account-wide email engagement totals for one day (UTC), with each metric counted on the day its event happened.",
+        "docs_url": "https://api.smartlead.ai/api-reference/analytics/day-wise-stats",
+        "columns": {
+            "date": "Day the counts cover, in YYYY-MM-DD format.",
+            "sent": "Emails sent that day.",
+            "opened": "Opens that happened that day. A lead opening twice counts twice.",
+            "replied": "Replies that arrived that day.",
+            "bounced": "Always 0 on this endpoint.",
+            "unsubscribed": "Always 0 on this endpoint.",
         },
     },
 }

@@ -32,7 +32,7 @@ from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.query_tagging import get_query_tag_value, reset_query_tags
 from posthog.constants import AvailableFeature
 from posthog.hogql_queries.serialized_actors import get_serialized_people
-from posthog.models import Organization, Person, PropertyDefinition, Team
+from posthog.models import Organization, Person, Team
 from posthog.models.async_deletion import AsyncDeletion, DeletionType
 from posthog.models.person.bulk_delete import PersonDeletionFailure, PersonDeletionStep, PersonProfileDeletionResult
 from posthog.models.person.missing_person import uuidFromDistinctId
@@ -51,6 +51,7 @@ from posthog.test.persons import add_distinct_id, create_person, delete_person
 from products.access_control.backend.models.property_access_control import PropertyAccessControl
 from products.access_control.backend.property_access_control import PropertyAccessLevel
 from products.cohorts.backend.models.cohort import Cohort
+from products.event_definitions.backend.models import PropertyDefinition
 
 
 class TestPerson(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
@@ -69,7 +70,7 @@ class TestPerson(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.json()["id"], person.pk)
 
-    @also_test_with_materialized_columns(event_properties=["email"], person_properties=["email"])
+    @also_test_with_materialized_columns(event_properties=["email"], person_properties=["email", "name"])
     @snapshot_clickhouse_queries
     def test_search(self) -> None:
         _create_person(
@@ -727,11 +728,6 @@ class TestPerson(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
             ],
         )
 
-        ch_persons = sync_execute(
-            "SELECT version, is_deleted, properties FROM person FINAL WHERE team_id = %(team_id)s and id = %(uuid)s",
-            {"team_id": self.team.pk, "uuid": person.uuid},
-        )
-        self.assertEqual([(1, 1, "{}")], ch_persons)
         # No async deletion is scheduled
         self.assertEqual(AsyncDeletion.objects.filter(team_id=self.team.id).count(), 0)
         ch_events = sync_execute(
@@ -742,7 +738,12 @@ class TestPerson(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
 
     @parameterized.expand(
         [
-            ("postgres_tombstone_fails", "posthog.models.person.bulk_delete.tombstone_persons_in_postgres", 503, False),
+            (
+                "postgres_tombstone_fails",
+                "posthog.models.person.bulk_delete.tombstone_persons_via_lifecycle",
+                503,
+                False,
+            ),
             ("activity_log_fails", "posthog.models.person.bulk_delete.bulk_log_activity", 202, True),
         ]
     )
@@ -766,7 +767,7 @@ class TestPerson(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
         if held:
             fake.hold_lifecycle_mark(team_id=self.team.pk, person_id=person.pk)
 
-        with self.settings(PERSONHOG_WRITE_PATH="leader", PERSON_DELETE_LIFECYCLE_REQUEST_TIMEOUT_MS=4_000):
+        with self.settings(PERSON_DELETE_LIFECYCLE_REQUEST_TIMEOUT_MS=4_000):
             response = self.client.delete(f"/api/person/{person.uuid}/")
 
         self.assertEqual(response.status_code, expected)
@@ -776,7 +777,7 @@ class TestPerson(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
 
     @parameterized.expand(
         [
-            ("publish_failed", PersonDeletionStep.PUBLISH_CLICKHOUSE_TOMBSTONE, 1, status.HTTP_202_ACCEPTED),
+            ("activity_log_failed", PersonDeletionStep.LOG_ACTIVITY, 1, status.HTTP_202_ACCEPTED),
             ("tombstone_call_failed", PersonDeletionStep.TOMBSTONE_POSTGRES, 0, 503),
         ]
     )
@@ -802,17 +803,12 @@ class TestPerson(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
         _create_event(event="test", team=self.team, distinct_id="person_1")
         _create_event(event="test", team=self.team, distinct_id="anonymous_id")
         _create_event(event="test", team=self.team, distinct_id="someone_else")
+        flush_persons_and_events()
 
         response = self.client.delete(f"/api/person/{person.uuid}/?delete_events=true")
         self.assertEqual(response.status_code, status.HTTP_202_ACCEPTED)
         self.assertEqual(response.content, b"")  # Empty response
         self.assertIsNone(get_person_by_uuid(self.team.pk, str(person.uuid)))
-
-        ch_persons = sync_execute(
-            "SELECT version, is_deleted, properties FROM person FINAL WHERE team_id = %(team_id)s and id = %(uuid)s",
-            {"team_id": self.team.pk, "uuid": person.uuid},
-        )
-        self.assertEqual([(1, 1, "{}")], ch_persons)
 
         # async deletion scheduled and executed
         async_deletion = cast(AsyncDeletion, AsyncDeletion.objects.filter(team_id=self.team.id).first())
@@ -848,18 +844,13 @@ class TestPerson(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
         _create_event(event="test", team=self.team, distinct_id="person_1")
         _create_event(event="test", team=self.team, distinct_id="anonymous_id")
         _create_event(event="test", team=self.team, distinct_id="someone_else")
+        flush_persons_and_events()
 
         response = self.client.delete(f"/api/person/{person.uuid}/?delete_recordings=true&delete_events=true")
 
         self.assertEqual(response.status_code, status.HTTP_202_ACCEPTED)
         self.assertEqual(response.content, b"")  # Empty response
         self.assertIsNone(get_person_by_uuid(self.team.pk, str(person.uuid)))
-
-        ch_persons = sync_execute(
-            "SELECT version, is_deleted, properties FROM person FINAL WHERE team_id = %(team_id)s and id = %(uuid)s",
-            {"team_id": self.team.pk, "uuid": person.uuid},
-        )
-        self.assertEqual([(1, 1, "{}")], ch_persons)
 
         # async deletion scheduled and executed
         async_deletion = cast(AsyncDeletion, AsyncDeletion.objects.filter(team_id=self.team.id).first())
@@ -884,6 +875,7 @@ class TestPerson(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
         _create_event(event="test", team=self.team, distinct_id="person_1")
         _create_event(event="test", team=self.team, distinct_id="anonymous_id")
         _create_event(event="test", team=self.team, distinct_id="someone_else")
+        flush_persons_and_events()
 
         response = self.client.post(
             f"/api/person/bulk_delete/", {"ids": [person.uuid, person2.uuid], "delete_events": True}
@@ -901,12 +893,6 @@ class TestPerson(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
 
         response = self.client.delete(f"/api/person/{person.uuid}/")
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
-
-        ch_persons = sync_execute(
-            "SELECT version, is_deleted, properties FROM person FINAL WHERE team_id = %(team_id)s and id = %(uuid)s",
-            {"team_id": self.team.pk, "uuid": person.uuid},
-        )
-        self.assertEqual([(1, 1, "{}")], ch_persons)
 
         # async deletion scheduled and executed
         async_deletion = cast(AsyncDeletion, AsyncDeletion.objects.filter(team_id=self.team.id).first())
@@ -947,11 +933,6 @@ class TestPerson(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
         response = self.client.delete(f"/api/person/{person.uuid}/")
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
 
-        ch_persons = sync_execute(
-            "SELECT version, is_deleted, properties FROM person FINAL WHERE team_id = %(team_id)s and id = %(uuid)s",
-            {"team_id": self.team.pk, "uuid": person.uuid},
-        )
-        self.assertEqual([(1, 1, "{}")], ch_persons)
         # No async deletion is scheduled
         self.assertEqual(AsyncDeletion.objects.filter(team_id=self.team.id).count(), 0)
         ch_events = sync_execute(
@@ -1157,38 +1138,22 @@ class TestPerson(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
         self.assertEqual(data["count"], 1)
         self.assertEqual(data["results"][0]["person_uuid"], str(person1.uuid))
 
-    @mock.patch("posthog.models.person.util.publish_person_tombstone")
-    def test_bulk_delete_partial_publish_failure_reports_the_person_and_still_counts_it_deleted(self, mock_publish):
-        person1 = _create_person(
-            team=self.team,
-            distinct_ids=["person_1"],
-            immediate=True,
-        )
-        person2 = _create_person(
-            team=self.team,
-            distinct_ids=["person_2"],
-            immediate=True,
-        )
+    def test_bulk_delete_partial_failure_reports_the_person_another_operation_holds(self):
+        held = _create_person(team=self.team, distinct_ids=["person_1"], immediate=True)
+        free = _create_person(team=self.team, distinct_ids=["person_2"], immediate=True)
+        get_active_fake().hold_lifecycle_mark(team_id=self.team.pk, person_id=held.pk)
 
-        mock_publish.side_effect = [Exception("Kafka produce failed"), []]
-
-        response = self.client.post(
-            f"/api/person/bulk_delete/",
-            {"ids": [person1.uuid, person2.uuid]},
-        )
+        response = self.client.post("/api/person/bulk_delete/", {"ids": [held.uuid, free.uuid]})
 
         self.assertEqual(response.status_code, status.HTTP_202_ACCEPTED)
         data = response.json()
-        self.assertEqual(data["persons_found"], 2)
-        # Both Postgres tombstones landed; the failed publish is reported, not counted as a missed delete.
-        self.assertEqual(data["persons_deleted"], 2)
-        self.assertEqual(len(data["deletion_errors"]), 1)
-        self.assertEqual(data["deletion_errors"][0]["person_uuid"], str(person1.uuid))
-        self.assertEqual(data["deletion_errors"][0]["step"], "publish_clickhouse_tombstone")
-        self.assertNotIn("detail", data["deletion_errors"][0])
+        self.assertEqual((data["persons_found"], data["persons_deleted"]), (2, 1))
+        self.assertEqual(data["deletion_errors"], [{"person_uuid": str(held.uuid), "step": "tombstone_postgres"}])
+        self.assertIsNotNone(get_person_by_uuid(self.team.pk, str(held.uuid)))
+        self.assertIsNone(get_person_by_uuid(self.team.pk, str(free.uuid)))
 
     @mock.patch(
-        "posthog.models.person.bulk_delete.tombstone_persons_in_postgres",
+        "posthog.models.person.bulk_delete.tombstone_persons_via_lifecycle",
         side_effect=Exception("DB connection lost"),
     )
     def test_bulk_delete_total_failure_reports_every_person(self, _mock_tombstone):
@@ -2266,8 +2231,9 @@ class TestPerson(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
         # saved-expressions fetch in the HogQL database build. +1 each for the shared-database
         # kill-switch, projection kill-switch, properties-narrowing and flag-cache TTL instance
         # settings, cold-cache here but TTL-cached per worker in production. +1 for the organization's flag_evaluations mode
-        # lookup in the HogQL database build.
-        with self.assertNumQueries(19):
+        # lookup in the HogQL database build. +1 for the MCP custom harness fetch in the HogQL database build, which later
+        # requests read from Redis.
+        with self.assertNumQueries(18):
             response = self.client.get("/api/person/?limit=10").json()
         self.assertEqual(len(response["results"]), 9)
         returned_ids += [x["distinct_ids"][0] for x in response["results"]]
@@ -2282,7 +2248,7 @@ class TestPerson(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
         # HogQL database build, which pays the saved-expressions fetch again. +2 because each of
         # the two HogQL database builds looks up the organization's flag_evaluations mode. +1 for the
         # revenue analytics config, which each request reads on its own Team instance.
-        with self.assertNumQueries(21):
+        with self.assertNumQueries(20):
             response_include_total = self.client.get("/api/person/?limit=10&include_total").json()
         self.assertEqual(response_include_total["count"], 20)  #  With `include_total`, the total count is returned too
 
@@ -2671,6 +2637,138 @@ class TestPersonBatchRestrictedProperties(ClickhouseTestMixin, APIBaseTest):
         self.assertEqual(properties.get("email"), "visible@example.com")
         self.assertNotIn("ssn", properties)
 
+    @parameterized.expand(
+        [
+            ("restricted_user", None, False),
+            ("allowed_user", PropertyAccessLevel.READ, True),
+        ]
+    )
+    def test_properties_at_time_respects_property_access_control(
+        self, _name: str, member_access_level: Optional[PropertyAccessLevel], ssn_visible: bool
+    ) -> None:
+        if member_access_level is not None:
+            PropertyAccessControl.objects.create(
+                team=self.team,
+                property_definition=PropertyDefinition.objects.get(team=self.team, name="ssn"),
+                organization_member=self.organization_membership,
+                access_level=member_access_level.value,
+            )
+
+        _create_person(
+            team=self.team,
+            distinct_ids=["pit_user"],
+            properties={"email": "visible@example.com", "ssn": "123-45-6789"},
+            immediate=True,
+        )
+        _create_event(
+            event="$set",
+            team=self.team,
+            distinct_id="pit_user",
+            properties={"$set": {"email": "visible@example.com", "ssn": "123-45-6789"}},
+            timestamp="2024-06-01T10:00:00Z",
+        )
+        _create_event(
+            event="$set_once",
+            team=self.team,
+            distinct_id="pit_user",
+            properties={"$set_once": {"ssn": "999-99-9999", "plan": "free"}},
+            timestamp="2024-06-01T09:00:00Z",
+        )
+        flush_persons_and_events()
+
+        response = self.client.get(
+            f"/api/environments/{self.team.id}/persons/properties_at_time/",
+            {"distinct_id": "pit_user", "timestamp": "2024-06-01T12:00:00Z", "include_set_once": "true"},
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+        properties = response.json()["properties"]
+        self.assertEqual(properties.get("email"), "visible@example.com")
+        self.assertEqual(properties.get("plan"), "free")
+        if ssn_visible:
+            self.assertEqual(properties.get("ssn"), "123-45-6789")
+        else:
+            self.assertNotIn("ssn", properties)
+            self.assertNotIn("123-45-6789", response.content.decode())
+            self.assertNotIn("999-99-9999", response.content.decode())
+
+    def test_properties_at_time_hides_nested_restricted_property(self) -> None:
+        self._restrict_person_property("profile.tax_id")
+        _create_person(team=self.team, distinct_ids=["pit_nested"], properties={}, immediate=True)
+        _create_event(
+            event="$set",
+            team=self.team,
+            distinct_id="pit_nested",
+            properties={"$set": {"profile": {"tax_id": "T-1", "plan": "pro"}}},
+            timestamp="2024-06-01T10:00:00Z",
+        )
+        flush_persons_and_events()
+
+        response = self.client.get(
+            f"/api/environments/{self.team.id}/persons/properties_at_time/",
+            {"distinct_id": "pit_nested", "timestamp": "2024-06-01T12:00:00Z"},
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+        self.assertEqual(response.json()["properties"], {"profile": {"plan": "pro"}})
+        self.assertNotIn("T-1", response.content.decode())
+
+    @mock.patch("posthog.models.person.point_in_time_properties.execute_hogql_query")
+    def test_properties_at_time_passes_requesting_user_to_hogql(self, mock_execute_hogql_query) -> None:
+        mock_execute_hogql_query.return_value = mock.Mock(results=[])
+        _create_person(team=self.team, distinct_ids=["pit_user"], properties={}, immediate=True)
+        flush_persons_and_events()
+
+        response = self.client.get(
+            f"/api/environments/{self.team.id}/persons/properties_at_time/",
+            {"distinct_id": "pit_user", "timestamp": "2024-06-01T12:00:00Z"},
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+        kwargs = mock_execute_hogql_query.call_args.kwargs
+        self.assertEqual(kwargs["user"], self.user)
+        self.assertEqual(kwargs["context"].user, self.user)
+
+    def test_list_filter_and_total_apply_a_member_scoped_restriction(self) -> None:
+        tier = PropertyDefinition.objects.create(
+            team=self.team, name="tier", property_type="String", type=PropertyDefinition.Type.PERSON
+        )
+        PropertyAccessControl.objects.create(
+            team=self.team,
+            property_definition=tier,
+            organization_member=self.organization_membership,
+            access_level=PropertyAccessLevel.NONE.value,
+        )
+        _create_person(team=self.team, distinct_ids=["gold_user"], properties={"tier": "gold"}, immediate=True)
+        flush_persons_and_events()
+        filters = json.dumps([{"key": "tier", "value": "gold", "type": "person", "operator": "exact"}])
+
+        response = self.client.get("/api/person/", {"properties": filters, "include_total": ""})
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+        self.assertEqual(response.json()["results"], [])
+        self.assertEqual(response.json()["count"], 0)
+
+    @parameterized.expand(
+        [
+            ("person_read_cannot_run_hogql_filter", ["person:read"], status.HTTP_403_FORBIDDEN),
+            ("query_read_can_run_hogql_filter", ["person:read", "query:read"], status.HTTP_200_OK),
+        ]
+    )
+    def test_hogql_property_filter_needs_query_read_scope(self, _name, scopes, expected_status) -> None:
+        key = self.create_personal_api_key_with_scopes(scopes)
+        filters = json.dumps([{"type": "hogql", "key": "1 = 1"}])
+
+        response = self.client.get(
+            f"/api/environments/{self.team.id}/persons/",
+            {"properties": filters},
+            headers={"authorization": f"Bearer {key}"},
+        )
+
+        self.assertEqual(response.status_code, expected_status, response.content)
+        if expected_status == status.HTTP_403_FORBIDDEN:
+            self.assertEqual(response.json()["extra"], {"missing_scopes": ["query:read"]})
+
     def test_search_does_not_tag_a_restricted_property(self) -> None:
         email = PropertyDefinition.objects.create(
             team=self.team, name="email", property_type="String", type=PropertyDefinition.Type.PERSON
@@ -2692,3 +2790,58 @@ class TestPersonBatchRestrictedProperties(ClickhouseTestMixin, APIBaseTest):
             [(result["properties"], result["matched_fields"]) for result in response.json()["results"]],
             [({}, ["distinct_id"])],
         )
+
+    def _restrict_person_property(self, name: str) -> None:
+        definition = PropertyDefinition.objects.create(
+            team=self.team, name=name, property_type="String", type=PropertyDefinition.Type.PERSON
+        )
+        PropertyAccessControl.objects.create(
+            team=self.team, property_definition=definition, access_level=PropertyAccessLevel.NONE.value
+        )
+
+    def test_nested_restriction_hides_child_value(self) -> None:
+        self._restrict_person_property("profile.tax_id")
+        person = _create_person(
+            team=self.team,
+            distinct_ids=["nested_user"],
+            properties={
+                "profile": {"tax_id": "T-1", "plan": "pro"},
+                "accounts": [{"id": 1}],
+                "profile.tax_id": "T-1",
+            },
+            immediate=True,
+        )
+        flush_persons_and_events()
+
+        retrieved = self.client.get(f"/api/environments/{self.team.id}/persons/{person.uuid}/")
+        listed = self.client.get(f"/api/environments/{self.team.id}/persons/")
+
+        self.assertEqual(retrieved.status_code, status.HTTP_200_OK)
+        self.assertEqual(listed.status_code, status.HTTP_200_OK)
+        expected = {"profile": {"plan": "pro"}, "accounts": [{"id": 1}]}
+        self.assertEqual(retrieved.json()["properties"], expected)
+        self.assertEqual([result["properties"] for result in listed.json()["results"]], [expected])
+
+    def test_display_name_skips_restricted_property(self) -> None:
+        self._restrict_person_property("email")
+        person = _create_person(
+            team=self.team,
+            distinct_ids=["display_user"],
+            properties={"email": "hidden@example.com"},
+            immediate=True,
+        )
+        flush_persons_and_events()
+
+        retrieved = self.client.get(f"/api/environments/{self.team.id}/persons/{person.uuid}/")
+        listed = self.client.get(f"/api/environments/{self.team.id}/persons/")
+
+        self.assertEqual(retrieved.json()["name"], "display_user")
+        self.assertEqual([result["name"] for result in listed.json()["results"]], ["display_user"])
+
+    def test_values_for_parent_of_restricted_property_are_empty(self) -> None:
+        self._restrict_person_property("profile.tax_id")
+
+        response = self.client.get("/api/person/values/?key=profile")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.json(), {"results": [], "refreshing": False})

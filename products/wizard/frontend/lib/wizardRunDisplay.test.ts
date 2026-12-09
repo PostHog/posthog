@@ -1,10 +1,13 @@
-import type { WizardRunApi } from '../generated/api.schemas'
+import type { WizardRunApi, WizardRunTaskApi } from '../generated/api.schemas'
 import {
     WizardRunProgressStep,
     wizardGithubRepositoryUrl,
+    wizardRunActivityLabel,
     wizardRunCanCancel,
+    wizardRunCurrentState,
     selectWizardInstallRun,
     wizardRunFailureStage,
+    wizardRunProgressFraction,
     wizardRunProgressStates,
     wizardRunProgressStep,
 } from './wizardRunDisplay'
@@ -110,6 +113,25 @@ describe('wizardRunProgressStates', () => {
     })
 })
 
+describe('wizardRunProgressFraction', () => {
+    const tasks = (['completed', 'completed', 'running', 'created'] as const).map(
+        (status) => ({ name: status, status }) as WizardRunTaskApi
+    )
+
+    test.each([
+        ['created', null, [], 0],
+        ['running', 'preparing_workspace', [], 0.05],
+        ['running', 'executing_wizard', [], 0.15],
+        ['running', 'executing_wizard', tasks, 0.525],
+        ['running', 'creating_artifacts', tasks, 0.9],
+        ['completed', null, tasks, 1],
+    ])('places a %s run at stage %s with %j tasks at %s', (status, stage, runTasks, expected) => {
+        const run = makeRun({ status: status as WizardRunApi['status'], stage: stage as WizardRunApi['stage'] })
+
+        expect(wizardRunProgressFraction(run, runTasks)).toBeCloseTo(expected)
+    })
+})
+
 describe('selectWizardInstallRun', () => {
     test('shows the newest run regardless of environment or status', () => {
         const completedCloud = makeRun({
@@ -197,5 +219,37 @@ describe('wizardRunCanCancel', () => {
         })
 
         expect(wizardRunCanCancel(run, currentUserId)).toBe(expected)
+    })
+})
+
+describe('wizardRunCurrentState', () => {
+    const selection = {
+        selected_app: null,
+        expires_at: null,
+        nothing_to_set_up_message: null,
+    } as WizardRunApi['app_selection']
+    const pendingSelection = { ...selection, expires_at: '2026-08-26T10:05:00Z' } as WizardRunApi['app_selection']
+
+    test.each([
+        [
+            'a run that waits for an app',
+            { status: 'running', app_selection: pendingSelection },
+            'Waiting for an app to be chosen',
+        ],
+        [
+            'a completed run with nothing to set up',
+            { status: 'completed', app_selection: selection },
+            'Nothing to set up',
+        ],
+        ['a completed run that changed code', { status: 'completed', app_selection: null }, 'Completed successfully'],
+    ] as const)('labels %s', (_label, overrides, expected) => {
+        expect(wizardRunCurrentState(makeRun(overrides))).toBe(expected)
+    })
+
+    test('names the wait for an app over the task the agent paused in', () => {
+        const run = makeRun({ status: 'running', stage: 'executing_wizard', app_selection: pendingSelection })
+        const tasks = [{ name: 'Install SDK', status: 'running' }] as WizardRunTaskApi[]
+
+        expect(wizardRunActivityLabel(run, tasks)).toBe('Waiting for an app to be chosen')
     })
 })

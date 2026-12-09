@@ -1,6 +1,8 @@
 import re
 import errno
+from urllib.parse import urlparse
 
+from django.conf import settings
 from django.db import InterfaceError, InternalError, OperationalError
 
 import psycopg.errors
@@ -37,6 +39,9 @@ _EREMOTEIO = getattr(errno, "EREMOTEIO", errno.EIO)
 #   with a custom `endpoint_url` (e.g. Alibaba Cloud OSS's S3-compatible API, addressed virtual-hosted
 #   per products/data_warehouse/backend/s3_proxy.py) rather than AWS's own endpoints - that path never
 #   goes through s3fs/aiobotocore, so it can't surface as one of the typed botocore exceptions below.
+# - "Failed to flush response stream" is pyarrow's S3FileSystem (the AWS SDK for C++) reporting a
+#   GetObject response body that broke off while it was being read, under the SDK's client-side
+#   INTERNAL_FAILURE code. The object is intact, so a fresh read of the same range succeeds.
 # A retry (of the same idempotent operation) clears these, so they shouldn't be treated the same as a
 # bug in our logic.
 TRANSIENT_OBJECT_STORE_ERRORS = (
@@ -48,6 +53,7 @@ TRANSIENT_OBJECT_STORE_ERRORS = (
     "The difference between the request time and the current time is too large.",
     "connection closed before message completed",
     "Connection timed out",
+    "Failed to flush response stream",
 )
 
 # pyarrow's S3FileSystem (the AWS SDK for C++) reports a response it can't classify as the fixed
@@ -210,6 +216,35 @@ def is_transient_object_store_error(error: BaseException) -> bool:
     )
 
 
+# Prefixes the object-store clients put on an error from a bucket: delta-rs's Rust `object_store`
+# crate ("Generic S3 error") and pyarrow's S3FileSystem ("AWS Error <CODE>").
+_OBJECT_STORE_ERROR_SHAPES = ("generic s3 error", "aws error ")
+
+
+def _warehouse_bucket_names() -> set[str]:
+    names = {settings.DATAWAREHOUSE_BUCKET, urlparse(settings.BUCKET_URL).netloc}
+    return {name.lower() for name in names if name}
+
+
+def is_warehouse_bucket_error(error_text: str) -> bool:
+    """True when an object-store error text names PostHog's own data-warehouse bucket.
+
+    Source error maps match on loose words such as "not authorized" or "forbidden", and a 403 or a
+    region redirect from our own bucket contains those words in its URL and XML body. The error is
+    then PostHog's to fix, so it must never select a source's non-retryable message or disable the
+    schema. Both signals are required: the object-store prefix and our bucket name as a whole token.
+    An object-storage source reads a customer's bucket, so its errors never name ours and keep their
+    own classification.
+
+    A builder error is excluded. It names a static client configuration that every retry rebuilds
+    the same way (see `_is_object_store_builder_error`), so it must not become an endless retry.
+    """
+    text = error_text.lower()
+    if not any(shape in text for shape in _OBJECT_STORE_ERROR_SHAPES) or _OBJECT_STORE_BUILDER_ERROR_NEEDLE in text:
+        return False
+    return any(re.search(rf"(?<![a-z0-9.-]){re.escape(name)}(?![a-z0-9-])", text) for name in _warehouse_bucket_names())
+
+
 def _is_exhausted_head_bucket_forbidden(error: BaseException) -> bool:
     """True for the `ClientError` `ensure_bucket_exists` raises once its own `HeadBucket` 403 retries
     are exhausted (see its `_HEAD_BUCKET_MAX_ATTEMPTS` loop).
@@ -317,6 +352,18 @@ def is_transient_delta_log_listing_race(error: BaseException) -> bool:
     return isinstance(error, deltalake.exceptions.DeltaError) and any(
         needle in str(error) for needle in DELTA_LOG_LISTING_RACE_ERRORS
     )
+
+
+# Kept separate from DELTA_LOG_LISTING_RACE_ERRORS, which feeds
+# DeltaTableRef._capture_unless_transient: that helper runs ahead of _open_delta_table's own
+# wipe-and-resync for this exact message (table.py). Folding this needle in there would raise
+# TransientObjectStoreError before the wipe runs, silently disabling the self-heal for a
+# genuinely orphaned table.
+PARENT_SNAPSHOT_LOG_SEGMENT_RACE_NEEDLE = "No files in log segment"
+
+
+def is_transient_parent_snapshot_log_race(error: BaseException) -> bool:
+    return isinstance(error, deltalake.exceptions.DeltaError) and PARENT_SNAPSHOT_LOG_SEGMENT_RACE_NEEDLE in str(error)
 
 
 # `optimize.compact` bins files to rewrite by their on-disk (compressed) size, targeting

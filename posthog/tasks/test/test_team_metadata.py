@@ -1,9 +1,14 @@
+from typing import Any
+
 from posthog.test.base import BaseTest
 from unittest.mock import Mock, patch
 
+from django.db import OperationalError
+from django.db.models import QuerySet
 from django.test import override_settings
 
 from posthog.models.project import Project
+from posthog.models.team import Team
 from posthog.storage import object_storage
 from posthog.tasks.team_metadata import (
     clear_team_metadata_cache_for_token_task,
@@ -38,6 +43,29 @@ class TestRelatedTeamsMetadataFanoutTask(BaseTest):
 
         mock_update.delay.assert_not_called()
 
+    def test_retries_fanout_after_dropped_database_connection(self) -> None:
+        _, second_team = Project.objects.create_with_team(
+            organization=self.organization, initiating_user=self.user, name="Second project"
+        )
+        real_filter = Team.objects.filter
+        failures = [OperationalError("server closed the connection unexpectedly")]
+
+        def filter_failing_once(*args: Any, **kwargs: Any) -> QuerySet[Team]:
+            if failures:
+                raise failures.pop()
+            return real_filter(*args, **kwargs)
+
+        with (
+            patch("posthog.tasks.team_metadata.update_team_metadata_cache_task") as mock_update,
+            patch.object(Team.objects, "filter", side_effect=filter_failing_once),
+        ):
+            update_related_teams_metadata_cache_task.apply(
+                kwargs={"organization_id": self.organization.id}, throw=False
+            )
+
+        enqueued_team_ids = {call.args[0] for call in mock_update.delay.call_args_list}
+        self.assertEqual(enqueued_team_ids, {self.team.id, second_team.id})
+
     def test_logs_and_reraises_on_failure(self) -> None:
         with (
             patch("posthog.tasks.team_metadata.update_team_metadata_cache_task") as mock_update,
@@ -51,6 +79,12 @@ class TestRelatedTeamsMetadataFanoutTask(BaseTest):
 
 
 class TestClearTeamMetadataCacheForTokenTask(BaseTest):
+    def test_skips_a_token_that_belongs_to_a_team(self) -> None:
+        with patch.object(team_metadata_hypercache, "delete_cache_entry") as mock_delete:
+            clear_team_metadata_cache_for_token_task(self.team.api_token)
+
+        mock_delete.assert_not_called()
+
     def test_failed_mirror_delete_raises_so_the_task_retries(self) -> None:
         mirror = Mock()
         mirror.delete.side_effect = ConnectionError("mirror down")
@@ -60,4 +94,4 @@ class TestClearTeamMetadataCacheForTokenTask(BaseTest):
             patch.object(object_storage, "delete"),
             self.assertRaises(ConnectionError),
         ):
-            clear_team_metadata_cache_for_token_task(self.team.api_token)
+            clear_team_metadata_cache_for_token_task("phc_retired_token")

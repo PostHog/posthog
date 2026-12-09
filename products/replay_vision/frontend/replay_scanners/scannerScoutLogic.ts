@@ -16,6 +16,8 @@ import type {
     SignalScoutConfigApi,
     SignalScoutOutputDestinationsApi,
 } from 'products/signals/frontend/generated/api.schemas'
+import type { PatchedSignalScoutConfigUpdateApi } from 'products/signals/frontend/generated/api.schemas'
+import type { ScoutDeleteEntryPoint, ScoutSurface } from 'products/signals/frontend/inbox/inboxAnalytics'
 import type { ScoutReportAction } from 'products/signals/frontend/inbox/logics/scoutDetailLogic'
 import { scoutFleetLogic } from 'products/signals/frontend/inbox/logics/scoutFleetLogic'
 import type { SignalScoutConfig } from 'products/signals/frontend/inbox/logics/scoutFleetLogic'
@@ -156,24 +158,22 @@ export interface scannerScoutLogicValues {
 export interface scannerScoutLogicActions {
     deleteScout: (
         configId: string,
-        surface?: import('products/signals/frontend/inbox/inboxAnalytics').ScoutSurface | undefined
+        surface?: ScoutSurface | undefined,
+        entryPoint?: ScoutDeleteEntryPoint | null | undefined
     ) => {
         configId: string
-        surface: import('products/signals/frontend/inbox/inboxAnalytics').ScoutSurface
+        entryPoint: ScoutDeleteEntryPoint | null
+        surface: ScoutSurface
     } // scoutFleetLogic
     loadScoutConfigs: (_?: void | undefined) => void // scoutFleetLogic
     loadScoutMetadata: () => any // scoutFleetLogic
     loadScoutRuns: (_?: void | undefined) => void // scoutFleetLogic
     patchScoutConfigLocally: (
         configId: string,
-        updates:
-            | Partial<SignalScoutConfigApi>
-            | import('products/signals/frontend/generated/api.schemas').PatchedSignalScoutConfigUpdateApi
+        updates: Partial<SignalScoutConfigApi> | PatchedSignalScoutConfigUpdateApi
     ) => {
         configId: string
-        updates:
-            | Partial<SignalScoutConfigApi>
-            | import('products/signals/frontend/generated/api.schemas').PatchedSignalScoutConfigUpdateApi
+        updates: Partial<SignalScoutConfigApi> | PatchedSignalScoutConfigUpdateApi
     } // scoutFleetLogic
     runScoutNow: (
         configId: string,
@@ -184,10 +184,10 @@ export interface scannerScoutLogicActions {
     } // scoutFleetLogic
     updateScoutConfig: (
         configId: string,
-        updates: import('products/signals/frontend/generated/api.schemas').PatchedSignalScoutConfigUpdateApi
+        updates: PatchedSignalScoutConfigUpdateApi
     ) => {
         configId: string
-        updates: import('products/signals/frontend/generated/api.schemas').PatchedSignalScoutConfigUpdateApi
+        updates: PatchedSignalScoutConfigUpdateApi
     } // scoutFleetLogic
     closeCreateModal: () => {
         value: true
@@ -222,7 +222,7 @@ export interface scannerScoutLogicActions {
     createScoutFinished: () => {
         value: true
     }
-    loadOpenedReport: () => any
+    loadOpenedReport: (_: void) => void
     loadOpenedReportFailure: (
         error: string,
         errorObject?: any
@@ -232,12 +232,12 @@ export interface scannerScoutLogicActions {
     }
     loadOpenedReportSuccess: (
         openedReport: ScoutReportApi | null,
-        payload?: any
+        payload?: void
     ) => {
         openedReport: ScoutReportApi | null
-        payload?: any
+        payload?: void
     }
-    loadScoutDelivery: () => any
+    loadScoutDelivery: (_: void) => void
     loadScoutDeliveryFailure: (
         error: string,
         errorObject?: any
@@ -253,7 +253,7 @@ export interface scannerScoutLogicActions {
                 url: string
             } | null
         } | null,
-        payload?: any
+        payload?: void
     ) => {
         scoutDelivery: {
             skillName: string
@@ -262,7 +262,7 @@ export interface scannerScoutLogicActions {
                 url: string
             } | null
         } | null
-        payload?: any
+        payload?: void
     }
     loadScoutReports: () => any
     loadScoutReportsFailure: (
@@ -495,17 +495,17 @@ export const scannerScoutLogic = kea<scannerScoutLogicType>([
         scoutDelivery: [
             null as ScoutDelivery | null,
             {
-                loadScoutDelivery: async () => {
+                loadScoutDelivery: async (_: void, breakpoint: BreakPointFunction) => {
                     const projectId = teamLogic.values.currentProjectId
                     const skillName = values.settingsSkillName
                     if (!projectId || !skillName) {
                         return null
                     }
                     const config = values.scoutConfigsForScanner.find((candidate) => candidate.skill_name === skillName)
-                    return {
-                        skillName,
-                        ...(await findScoutDelivery(String(projectId), skillName, config?.output_destinations)),
-                    }
+                    const delivery = await findScoutDelivery(String(projectId), skillName, config?.output_destinations)
+                    // The form waits for the delivery of the scout it shows, so a slower read for the previous scout must not land last.
+                    breakpoint()
+                    return { skillName, ...delivery }
                 },
             },
         ],
@@ -514,7 +514,7 @@ export const scannerScoutLogic = kea<scannerScoutLogicType>([
             null as ScoutReportApi | null,
             {
                 closeReport: () => null,
-                loadOpenedReport: async () => {
+                loadOpenedReport: async (_: void, breakpoint: BreakPointFunction) => {
                     const projectId = teamLogic.values.currentProjectId
                     const reportId = values.openReportId
                     if (!projectId || !reportId) {
@@ -528,7 +528,13 @@ export const scannerScoutLogic = kea<scannerScoutLogicType>([
                     // Scanner-scoped on purpose: the project-wide report endpoint cannot tell which
                     // scanner produced a report, so it would serve one from a scanner the user
                     // has no access to.
-                    return await visionScannersScoutReportsRetrieve(String(projectId), props.scannerId, reportId)
+                    const report = await visionScannersScoutReportsRetrieve(
+                        String(projectId),
+                        props.scannerId,
+                        reportId
+                    )
+                    breakpoint()
+                    return report
                 },
             },
         ],
@@ -746,7 +752,7 @@ export const scannerScoutLogic = kea<scannerScoutLogicType>([
          * not read as the whole save failing. */
         const reconcileDelivery = async (
             config: Pick<SignalScoutConfigApi, 'id' | 'skill_name' | 'output_destinations'>,
-            form: Pick<ScannerScoutForm, 'webhookUrl' | 'outputDestinations'>
+            form: Pick<ScannerScoutForm, 'name' | 'webhookUrl' | 'outputDestinations'>
         ): Promise<boolean> => {
             const projectId = teamLogic.values.currentProjectId
             const teamId = teamLogic.values.currentTeamId
@@ -754,7 +760,7 @@ export const scannerScoutLogic = kea<scannerScoutLogicType>([
                 return false
             }
             const skillName = config.skill_name
-            const label = prettifyScoutSkillName(skillName)
+            const label = form.name.trim() || prettifyScoutSkillName(skillName)
             const url = form.webhookUrl.trim()
             try {
                 const existing = await findScoutDelivery(

@@ -21,7 +21,6 @@ from posthog.models.product_intent.product_intent import (
     enqueue_product_activation_calc_debounced,
 )
 from posthog.models.team.team import Team
-from posthog.session_recordings.models.session_recording import SessionRecording
 from posthog.utils import get_instance_realm
 
 from products.dashboards.backend.models.dashboard import Dashboard
@@ -29,6 +28,7 @@ from products.event_definitions.backend.models.event_definition import EventDefi
 from products.experiments.backend.facade.testing import create_experiment
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.product_analytics.backend.facade.models import Insight
+from products.session_replay.backend.facade import api as session_replay_api
 from products.surveys.backend.models import Survey
 from products.workflows.backend.facade.testing import create_workflow_for_test
 
@@ -255,14 +255,10 @@ class TestProductIntent(BaseTest):
 
     @time_machine.travel("2024-06-15T12:00:00Z", tick=False)
     def test_has_activated_session_replay_with_five_recordings_viewed_and_filters_set(self):
-        # Create 5 recordings and mark them as viewed
-        for i in range(5):
-            recording = SessionRecording.objects.create(
-                team=self.team,
-                session_id=f"session-{i}",
-            )
-
-            recording.check_viewed_for_user(self.user, save_viewed=True)
+        # Mark 5 recordings as viewed
+        session_replay_api.mark_recordings_viewed(
+            team=self.team, user=self.user, session_ids=[f"session-{i}" for i in range(5)], bulk_viewed=False
+        )
 
         # Create a product intent with the filters set
         ProductIntent.objects.create(
@@ -282,41 +278,10 @@ class TestProductIntent(BaseTest):
             contexts={ProductIntentContext.SESSION_REPLAY_SET_FILTERS: 1},
         )
 
-        # Create only 4 recordings and mark them as viewed
-        for i in range(4):
-            recording = SessionRecording.objects.create(
-                team=self.team,
-                session_id=f"session-{i}",
-            )
-
-            recording.check_viewed_for_user(self.user, save_viewed=True)
-
-        assert self.product_intent.has_activated_session_replay() is False
-
-    @time_machine.travel("2024-06-15T12:00:00Z", tick=False)
-    def test_has_not_activated_session_replay_with_unviewed_recordings(self):
-        # Create a product intent with the filters set
-        ProductIntent.objects.create(
-            team=self.team,
-            product_type=ProductKey.SESSION_REPLAY,
-            contexts={ProductIntentContext.SESSION_REPLAY_SET_FILTERS: 1},
+        # Mark only 4 recordings as viewed
+        session_replay_api.mark_recordings_viewed(
+            team=self.team, user=self.user, session_ids=[f"session-{i}" for i in range(4)], bulk_viewed=False
         )
-
-        for i in range(3):
-            recording = SessionRecording.objects.create(
-                team=self.team,
-                session_id=f"session-{i}",
-            )
-
-            recording.check_viewed_for_user(self.user, save_viewed=True)
-
-        for i in range(4, 6):
-            recording = SessionRecording.objects.create(
-                team=self.team,
-                session_id=f"session-{i}",
-            )
-
-            recording.check_viewed_for_user(self.user, save_viewed=False)
 
         assert self.product_intent.has_activated_session_replay() is False
 
@@ -325,14 +290,10 @@ class TestProductIntent(BaseTest):
 
         assert self.product_intent.has_activated_session_replay() is False
 
-        # Create 5 recordings and mark them as viewed
-        for i in range(5):
-            recording = SessionRecording.objects.create(
-                team=self.team,
-                session_id=f"session-{i}",
-            )
-
-            recording.check_viewed_for_user(self.user, save_viewed=True)
+        # Mark 5 recordings as viewed
+        session_replay_api.mark_recordings_viewed(
+            team=self.team, user=self.user, session_ids=[f"session-{i}" for i in range(5)], bulk_viewed=False
+        )
 
         assert self.product_intent.has_activated_session_replay() is False
 
@@ -765,6 +726,8 @@ class TestProductIntent(BaseTest):
             # No engagement and no data is not activation.
             ("first-ingested context but no data found", {"metrics_first_ingested": 1}, False, False),
             ("no engagement at all", {}, False, False),
+            # Derived series are computed from spans and logs, so charting them is not metrics use.
+            ("charted only derived series", {"metrics_derived_query_run": 4}, False, False),
         ]
     )
     def test_has_activated_metrics(self, _name: str, contexts: dict, has_data: bool, expected: bool) -> None:
@@ -784,12 +747,24 @@ class TestProductIntent(BaseTest):
         intent.refresh_from_db()
         assert intent.activated_at is not None
 
-    def test_has_activated_workflows_with_active_workflow(self):
+    @parameterized.expand(
+        [
+            ("no_steps", None, True),
+            ("automation_only", ["function"], True),
+            ("sandbox_email_only", ["email_sandbox"], False),
+            ("sandbox_email_with_automation", ["email_sandbox", "function"], False),
+            ("sandbox_email_with_own_email", ["email_sandbox", "function_email"], True),
+        ]
+    )
+    def test_has_activated_workflows_with_active_workflow(
+        self, _name: str, step_types: list[str] | None, expected: bool
+    ) -> None:
         self.product_intent.product_type = ProductKey.WORKFLOWS
         self.product_intent.save()
-        create_workflow_for_test(team_id=self.team.id, name="Test workflow", status="active")
+        actions = None if step_types is None else [{"id": t, "type": t} for t in ["trigger", *step_types]]
+        create_workflow_for_test(team_id=self.team.id, name="Test workflow", status="active", actions=actions)
 
-        assert self.product_intent.has_activated_workflows() is True
+        assert self.product_intent.has_activated_workflows() is expected
 
     def test_has_not_activated_workflows_with_draft_workflow_only(self):
         self.product_intent.product_type = ProductKey.WORKFLOWS

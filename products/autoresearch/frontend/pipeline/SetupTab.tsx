@@ -1,16 +1,19 @@
 import { useActions, useValues } from 'kea'
 
-import { LemonButton, LemonInput, LemonSelect, LemonSkeleton } from '@posthog/lemon-ui'
+import { LemonButton, LemonInput, LemonSelect, LemonSkeleton, Link } from '@posthog/lemon-ui'
 
 import { dayjs } from 'lib/dayjs'
+import { urls } from 'scenes/urls'
 
 import { autoresearchPipelineLogic } from '../autoresearchPipelineLogic'
 import {
     AgentModelOptionsApi,
     AgentReasoningEffortOptionApi,
     AutoresearchPipelineApi,
+    ProjectLimitsApi,
     ResearchIntervalDaysEnumApi,
 } from '../generated/api.schemas'
+import { budgetResetDate } from '../trainingBudgetLogic'
 import {
     MAX_ITERATIONS_PER_RUN,
     MIN_ITERATIONS_PER_RUN,
@@ -108,8 +111,15 @@ export function SetupTab(): JSX.Element {
 }
 
 function TrainingScheduleSetting({ pipeline }: { pipeline: AutoresearchPipelineApi }): JSX.Element {
-    const { schedule, savingSchedule, saveDisabledReason, agentModelOptions, agentModelOptionsLoading, effortOptions } =
-        useValues(trainingScheduleLogic({ id: pipeline.id }))
+    const {
+        schedule,
+        savingSchedule,
+        saveDisabledReason,
+        agentModelOptions,
+        agentModelOptionsLoading,
+        effortOptions,
+        projectLimits,
+    } = useValues(trainingScheduleLogic({ id: pipeline.id }))
     const { setResearchIntervalDays, setIterationsPerRun, setAgentModel, setAgentReasoningEffort, saveSchedule } =
         useActions(trainingScheduleLogic({ id: pipeline.id }))
     return (
@@ -126,7 +136,10 @@ function TrainingScheduleSetting({ pipeline }: { pipeline: AutoresearchPipelineA
                     />
                 </label>
                 <label className="flex flex-col gap-1">
-                    <span className="text-sm font-semibold">Experiments per run</span>
+                    <span className="text-sm font-semibold">
+                        Experiments per run
+                        {projectLimits ? ` (up to ${projectLimits.max_iterations_per_run})` : ''}
+                    </span>
                     <LemonInput
                         size="small"
                         type="number"
@@ -174,9 +187,25 @@ function TrainingScheduleSetting({ pipeline }: { pipeline: AutoresearchPipelineA
                 </LemonButton>
             </div>
             <p className="text-xs text-secondary mb-0">
-                {trainingScheduleStatus(pipeline)} A larger model or more thinking effort costs more per training run.
+                {trainingScheduleStatus(pipeline, projectLimits)} A larger model or more thinking effort costs more per
+                training run.
             </p>
+            {projectLimits && <ProjectUsage limits={projectLimits} />}
         </div>
+    )
+}
+
+function ProjectUsage({ limits }: { limits: ProjectLimitsApi }): JSX.Element {
+    return (
+        <p className="text-xs text-secondary mb-0" data-attr="autoresearch-project-limits">
+            This project has used {limits.training_runs_used} of its daily limit of {limits.max_training_runs_per_day}{' '}
+            training runs, and has {limits.live_pipelines} of {limits.max_live_pipelines} active models. This month it
+            has spent ${limits.training_spend_usd.toFixed(2)} of its ${limits.max_training_spend_usd_per_month} training
+            budget, which resets on {budgetResetDate(limits)}.{' '}
+            <Link to={urls.autoresearch()} data-attr="autoresearch-setup-change-training-budget">
+                Change the budget
+            </Link>
+        </p>
     )
 }
 

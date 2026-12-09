@@ -2,7 +2,10 @@ import { MOCK_USER_UUID } from 'lib/api.mock'
 
 /* oxlint-disable react-hooks/rules-of-hooks -- useMocks is a test helper, not a React hook */
 import { expectLogic } from 'kea-test-utils'
+import posthog from 'posthog-js'
 
+import api from 'lib/api'
+import { ApiError, NetworkError, ResponseBodyReadError } from 'lib/api-error'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 
@@ -12,6 +15,7 @@ import { initKeaTests } from '~/test/init'
 import { myClaim } from '../__mocks__/inboxMocks'
 import {
     INBOX_SCOPE_CLAIMED_BY_YOU,
+    INBOX_SCOPE_NEEDS_YOU,
     INBOX_SCOPE_ENTIRE_PROJECT,
     INBOX_SCOPE_FOR_YOU,
     InboxReportSectionKey,
@@ -53,6 +57,86 @@ function makeReport(id: string): SignalReport {
 }
 
 describe('reportListLogic', () => {
+    test.each([
+        {
+            name: 'two dropped connections',
+            failures: [new NetworkError('network'), new NetworkError('network')],
+            attempts: 3,
+            recovered: { retry_count: 2, error_type: 'NetworkError', status: null },
+        },
+        {
+            name: 'a truncated body',
+            failures: [new ResponseBodyReadError('body stream failed')],
+            attempts: 2,
+            recovered: { retry_count: 1, error_type: 'ResponseBodyReadError', status: null },
+        },
+        {
+            name: 'a malformed 200 body',
+            failures: [new ApiError('Malformed JSON response')],
+            attempts: 2,
+            recovered: { retry_count: 1, status: null },
+        },
+        {
+            name: 'a 503',
+            failures: [new ApiError('unavailable', 503)],
+            attempts: 2,
+            recovered: { retry_count: 1, status: 503 },
+        },
+        {
+            name: 'a 504',
+            failures: [new ApiError('gateway timeout', 504)],
+            attempts: 1,
+            recovered: null,
+        },
+        {
+            name: 'a drop that outlasts both retries',
+            failures: [new NetworkError('network'), new NetworkError('network'), new NetworkError('network')],
+            attempts: 3,
+            recovered: null,
+        },
+    ])('first page after $name', async ({ failures, attempts, recovered }) => {
+        useMocks({
+            get: {
+                '/api/projects/:team_id/signals/reports/available_reviewers': {},
+                [REPORTS_URL]: { count: 1, next: null, previous: null, results: [makeReport('recovered')] },
+            },
+        })
+        initKeaTests()
+        const pending = [...failures]
+        let pageAttempts = 0
+        const realList = api.signalReports.list.bind(api.signalReports)
+        const listSpy = jest.spyOn(api.signalReports, 'list').mockImplementation((params) => {
+            if (params?.limit === 1) {
+                return realList(params)
+            }
+            pageAttempts++
+            const failure = pending.shift()
+            return failure ? Promise.reject(failure) : realList(params)
+        })
+        const captureSpy = jest.spyOn(posthog, 'capture').mockImplementation(() => undefined as any)
+        jest.useFakeTimers()
+        const logic = reportListLogic(sectionListLogicProps('needs-decision'))
+        logic.mount()
+        try {
+            logic.actions.ensureLoaded()
+            await jest.advanceTimersByTimeAsync(10_000)
+            await expectLogic(logic).toFinishAllListeners()
+
+            expect(pageAttempts).toBe(attempts)
+            expect(logic.values.reportsLoadFailed).toBe(recovered === null)
+            expect(logic.values.reports).toEqual(recovered === null ? [] : [makeReport('recovered')])
+            const recoveries = captureSpy.mock.calls.filter(([event]) => event === 'Inbox report list retry recovered')
+            expect(recoveries.map(([, properties]) => properties)).toEqual(
+                recovered === null ? [] : [expect.objectContaining({ section_key: 'needs-decision', ...recovered })]
+            )
+        } finally {
+            logic.unmount()
+            jest.useRealTimers()
+            listSpy.mockRestore()
+            captureSpy.mockRestore()
+        }
+    })
+
     it('loads monitoring from the server without a browser rollout flag', async () => {
         const requests: string[] = []
         useMocks({
@@ -117,10 +201,12 @@ describe('reportListLogic', () => {
         const FIRST_PAGE = Array.from({ length: 10 }, (_, i) => makeReport(`page-1-${i}`))
         const SECOND_PAGE = [makeReport('page-2-0')]
         let requestedOffsets: (string | null)[]
+        let requestedRankingIds: (string | null)[]
         let logic: ReturnType<typeof reportListLogic.build>
 
         beforeEach(async () => {
             requestedOffsets = []
+            requestedRankingIds = []
             useMocks({
                 get: {
                     // Reviewer scope loads alongside the list; an empty map keeps it out of the way.
@@ -131,6 +217,7 @@ describe('reportListLogic', () => {
                         // The header count fires a separate count-only request; not a page.
                         if (searchParams.get('limit') !== '1') {
                             requestedOffsets.push(offset)
+                            requestedRankingIds.push(searchParams.get('ranking_id'))
                         }
                         const firstPage = offset === '0' || offset === null
                         return [
@@ -141,6 +228,8 @@ describe('reportListLogic', () => {
                                 next: firstPage ? 'http://localhost/api/projects/997/signals/reports/?offset=50' : null,
                                 previous: null,
                                 results: firstPage ? FIRST_PAGE : SECOND_PAGE,
+                                ranker: 'personal',
+                                ranking_id: 'personal-ranking-1',
                             },
                         ]
                     },
@@ -177,6 +266,8 @@ describe('reportListLogic', () => {
             await expectLogic(logic).toFinishAllListeners()
 
             expect(requestedOffsets).toEqual(['0', String(FIRST_PAGE.length)])
+            // A personal ranking rebuilt between pages must not reorder the rows already on screen.
+            expect(requestedRankingIds).toEqual([null, 'personal-ranking-1'])
             expect(logic.values.reports).toHaveLength(FIRST_PAGE.length + SECOND_PAGE.length)
 
             // The second page came back with `next: null`, so a further loadMore fires no request.
@@ -185,19 +276,70 @@ describe('reportListLogic', () => {
             expect(requestedOffsets).toEqual(['0', String(FIRST_PAGE.length)])
         })
 
+        // The flat list merges the states by merge key, so a state loaded after a rebuild must use the
+        // ranking of the states already on screen. Recommended gets a personal ranking in one flag arm.
+        it('loads a later state from the personal ranking the loaded states use', async () => {
+            expect(logic.values.loadedPersonalOrder).toBe(true)
+            const laterLogic = reportListLogic(sectionListLogicProps('monitoring'))
+            laterLogic.mount()
+            requestedRankingIds = []
+
+            laterLogic.actions.ensureLoaded()
+            await expectLogic(laterLogic).toFinishAllListeners()
+
+            expect(requestedRankingIds).toEqual(['personal-ranking-1'])
+            laterLogic.unmount()
+        })
+
+        // A Needs you scope stored while its flag is off falls back to For you.
         it.each([
-            { scope: INBOX_SCOPE_FOR_YOU, suggested_reviewers: MOCK_USER_UUID, assignee: undefined },
-            { scope: INBOX_SCOPE_CLAIMED_BY_YOU, suggested_reviewers: undefined, assignee: 'mine' },
-            { scope: 'teammate:t-1', suggested_reviewers: 't-1', assignee: undefined },
-            { scope: INBOX_SCOPE_ENTIRE_PROJECT, suggested_reviewers: undefined, assignee: undefined },
-        ] as { scope: InboxScope; suggested_reviewers?: string; assignee?: string }[])(
-            'narrows the $scope request to suggested_reviewers=$suggested_reviewers and assignee=$assignee',
-            ({ scope, suggested_reviewers, assignee }) => {
+            { scope: INBOX_SCOPE_FOR_YOU, sent: { suggested_reviewers: MOCK_USER_UUID } },
+            { scope: INBOX_SCOPE_CLAIMED_BY_YOU, sent: { assignee: 'mine' } },
+            { scope: INBOX_SCOPE_NEEDS_YOU, needsYouFlag: true, sent: { needs_you: 'true' } },
+            { scope: INBOX_SCOPE_NEEDS_YOU, needsYouFlag: false, sent: { suggested_reviewers: MOCK_USER_UUID } },
+            {
+                scope: 'teammate:t-1',
+                sent: { suggested_reviewers: 't-1', scope: 'teammate', teammate_uuid: 't-1' },
+            },
+            { scope: INBOX_SCOPE_ENTIRE_PROJECT, sent: {} },
+            // The Quill list leads with a For you group here, so the server pages that group first.
+            { scope: INBOX_SCOPE_ENTIRE_PROJECT, quillUi: true, sent: { for_you_first: 'true' } },
+            { scope: INBOX_SCOPE_FOR_YOU, quillUi: true, sent: { suggested_reviewers: MOCK_USER_UUID } },
+        ] as { scope: InboxScope; needsYouFlag?: boolean; quillUi?: boolean; sent: Record<string, string> }[])(
+            'narrows the $scope request to $sent with the Needs you flag $needsYouFlag and Quill $quillUi',
+            ({ scope, needsYouFlag, quillUi, sent }) => {
+                featureFlagLogic.actions.setFeatureFlags(
+                    [FEATURE_FLAGS.INBOX_NEEDS_YOU_SCOPE, FEATURE_FLAGS.TODAY_RAIL_NAV],
+                    {
+                        [FEATURE_FLAGS.INBOX_NEEDS_YOU_SCOPE]: !!needsYouFlag,
+                        [FEATURE_FLAGS.TODAY_RAIL_NAV]: !!quillUi,
+                        [FEATURE_FLAGS.SELF_DRIVING_QUILL_UI]: quillUi ? 'test' : 'control',
+                    }
+                )
                 logic.actions.setScope(scope)
-                const { suggested_reviewers: sentReviewers, assignee: sentAssignee } = logic.values.listApiParams
-                expect({ suggested_reviewers: sentReviewers, assignee: sentAssignee }).toEqual({
+                const {
                     suggested_reviewers,
                     assignee,
+                    needs_you,
+                    scope: sentScope,
+                    teammate_uuid,
+                    for_you_first,
+                } = logic.values.listApiParams
+                expect({
+                    suggested_reviewers,
+                    assignee,
+                    needs_you,
+                    scope: sentScope,
+                    teammate_uuid,
+                    for_you_first,
+                }).toEqual({
+                    suggested_reviewers: undefined,
+                    assignee: undefined,
+                    needs_you: undefined,
+                    scope: undefined,
+                    teammate_uuid: undefined,
+                    for_you_first: undefined,
+                    ...sent,
                 })
             }
         )
@@ -340,27 +482,66 @@ describe('reportListLogic', () => {
             bulkLogic.unmount()
         })
 
-        it('keeps a claim made while the first page reloads, which the reload read before the claim saved', async () => {
-            let releasePage: () => void = () => {}
-            const heldPage = new Promise<void>((resolve) => {
-                releasePage = resolve
-            })
-            useMocks({
-                get: {
-                    [REPORTS_URL]: async () => {
-                        await heldPage
-                        return [200, { count: FIRST_PAGE.length, next: null, previous: null, results: FIRST_PAGE }]
-                    },
+        it.each(
+            [
+                { name: 'claim', scope: INBOX_SCOPE_ENTIRE_PROJECT, before: null, after: myClaim },
+                { name: 'release', scope: INBOX_SCOPE_ENTIRE_PROJECT, before: myClaim, after: null },
+                {
+                    name: 'release from Claimed by you',
+                    scope: INBOX_SCOPE_CLAIMED_BY_YOU,
+                    before: myClaim,
+                    after: null,
                 },
-            })
+            ].flatMap((testCase) => ['first', 'next'].map((page) => ({ ...testCase, page })))
+        )('keeps a $name while the $page page loads', async ({ scope, before, after, page }) => {
+            const bulkLogic = inboxBulkActionsLogic()
+            bulkLogic.mount()
+            try {
+                logic.actions.setScope(scope)
+                await expectLogic(logic).toFinishAllListeners()
+                logic.actions.setReportAssignee(FIRST_PAGE[0].id, before)
+                const staleRows = page === 'first' ? logic.values.reportsResponse!.results : SECOND_PAGE
+                let releasePage: () => void = () => {}
+                const heldPage = new Promise<void>((resolve) => {
+                    releasePage = resolve
+                })
+                useMocks({
+                    get: {
+                        [REPORTS_URL]: async () => {
+                            await heldPage
+                            return [
+                                200,
+                                {
+                                    count: FIRST_PAGE.length + SECOND_PAGE.length,
+                                    next: null,
+                                    previous: null,
+                                    results: staleRows,
+                                },
+                            ]
+                        },
+                    },
+                })
 
-            logic.actions.loadReports()
-            logic.actions.setReportAssignee(FIRST_PAGE[0].id, myClaim)
-            releasePage()
-            await expectLogic(logic).toFinishAllListeners()
+                if (page === 'first') {
+                    logic.actions.loadReports()
+                } else {
+                    logic.actions.loadMore()
+                }
+                bulkLogic.actions.reportClaimChanged(FIRST_PAGE[0].id, after)
+                const expectedRow = scope === INBOX_SCOPE_CLAIMED_BY_YOU ? undefined : { assignee: after }
+                if (expectedRow) {
+                    expect(logic.values.reports.find((r) => r.id === FIRST_PAGE[0].id)).toMatchObject(expectedRow)
+                } else {
+                    expect(logic.values.reports.find((r) => r.id === FIRST_PAGE[0].id)).toBeUndefined()
+                }
+                const rowsAfterWrite = logic.values.reports
+                releasePage()
+                await expectLogic(logic).toFinishAllListeners()
 
-            expect(logic.values.reports.find((r) => r.id === FIRST_PAGE[0].id)?.assignee).toEqual(myClaim)
-            expect(logic.values.reports.find((r) => r.id === FIRST_PAGE[1].id)?.assignee).toBeUndefined()
+                expect(logic.values.reports).toEqual([...rowsAfterWrite, ...(page === 'next' ? SECOND_PAGE : [])])
+            } finally {
+                bulkLogic.unmount()
+            }
         })
 
         it('keeps a row removed while the next page is in flight out of the appended list', async () => {
@@ -378,7 +559,7 @@ describe('reportListLogic', () => {
                                 count: FIRST_PAGE.length + SECOND_PAGE.length,
                                 next: null,
                                 previous: null,
-                                results: SECOND_PAGE,
+                                results: [FIRST_PAGE[3], ...SECOND_PAGE],
                             },
                         ]
                     },
@@ -435,14 +616,16 @@ describe('reportListLogic', () => {
                 await expectLogic(logic).toFinishAllListeners()
                 requestedOffsets = []
 
-                bulkLogic.actions.reportReviewersChanged(FIRST_PAGE[3].id, after)
+                // One more reviewer than `after` names, as a reviewer known only by a GitHub login carries no uuid.
+                bulkLogic.actions.reportReviewersChanged(FIRST_PAGE[3].id, after, after.length + 1)
                 await expectLogic(logic).toFinishAllListeners()
 
                 const loadedCount = FIRST_PAGE.length + SECOND_PAGE.length
                 expect(logic.values.reports.map((r) => r.id).includes(FIRST_PAGE[3].id)).toBe(!dropped)
                 expect(logic.values.reports).toHaveLength(dropped ? loadedCount - 1 : loadedCount)
-                expect(logic.values.reports.find((r) => r.id === FIRST_PAGE[3].id)?.is_suggested_reviewer).toBe(
-                    dropped ? undefined : suggestedToMe
+                const row = logic.values.reports.find((r) => r.id === FIRST_PAGE[3].id)
+                expect(row ? [row.is_suggested_reviewer, row.suggested_reviewer_count] : 'dropped').toEqual(
+                    dropped ? 'dropped' : [suggestedToMe, after.length + 1]
                 )
                 expect(requestedOffsets).toEqual([])
                 bulkLogic.unmount()
@@ -457,7 +640,9 @@ describe('reportListLogic', () => {
         ] as { scope: InboxScope; dropped: boolean }[])(
             'unassigning me under $scope drops the row: $dropped',
             async ({ scope, dropped }) => {
-                const mine = FIRST_PAGE.map((r, i) => (i === 3 ? { ...r, is_suggested_reviewer: true } : r))
+                const mine = FIRST_PAGE.map((r, i) =>
+                    i === 3 ? { ...r, is_suggested_reviewer: true, suggested_reviewer_count: 1 } : r
+                )
                 useMocks({
                     get: { [REPORTS_URL]: { count: mine.length, next: null, previous: null, results: mine } },
                 })
@@ -470,7 +655,9 @@ describe('reportListLogic', () => {
                 await expectLogic(logic).toFinishAllListeners()
 
                 const row = logic.values.reports.find((r) => r.id === mine[3].id)
-                expect(row ? row.is_suggested_reviewer : 'dropped').toEqual(dropped ? 'dropped' : false)
+                expect(row ? [row.is_suggested_reviewer, row.suggested_reviewer_count] : 'dropped').toEqual(
+                    dropped ? 'dropped' : [false, 0]
+                )
                 bulkLogic.unmount()
             }
         )
@@ -684,6 +871,23 @@ describe('reportListLogic', () => {
             ])
             expect(logic.values.reports[0].scout_name).toEqual('signals-scout-billing')
         })
+
+        test.each([
+            { status: 500, reported: true },
+            { status: 504, reported: false },
+        ])('files a $status from the source line as an exception: $reported', async ({ status, reported }) => {
+            useMocks({ post: { '/api/projects/:team_id/signals/reports/source_metadata/': () => [status, {}] } })
+            const captureExceptionSpy = jest
+                .spyOn(posthog, 'captureException')
+                .mockImplementation(() => undefined as any)
+            try {
+                logic.actions.loadReportSourceMeta(['scouted'])
+                await expectLogic(logic).toFinishAllListeners()
+                expect(captureExceptionSpy).toHaveBeenCalledTimes(reported ? 1 : 0)
+            } finally {
+                captureExceptionSpy.mockRestore()
+            }
+        })
     })
 
     // Which rows get a CI glyph, and which pull requests the batch endpoint is asked about. A landed
@@ -733,7 +937,7 @@ describe('reportListLogic', () => {
         afterEach(() => logic.unmount())
 
         it('counts the rows whose pull request is still in flight, drafts included', () => {
-            expect(logic.values.livePrReportIds).toEqual(['1', '3', '5'])
+            expect(logic.values.livePrReportIds).toEqual(['1', '5'])
         })
     })
     // Snapshots refresh on read, like error tracking counts: a loaded page sends the ids whose saved

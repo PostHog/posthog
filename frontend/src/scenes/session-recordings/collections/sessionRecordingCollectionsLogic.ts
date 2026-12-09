@@ -57,9 +57,9 @@ export interface sessionRecordingCollectionsLogicActions {
     deletePlaylistSuccess: (
         playlists: {
             count: number
-            filters?: SavedSessionRecordingPlaylistsFilters | null | undefined
-            next?: string | null | undefined
-            previous?: string | null | undefined
+            filters?: SavedSessionRecordingPlaylistsFilters | null
+            next?: string | null
+            previous?: string | null
             results: SessionRecordingPlaylistType[]
         },
         payload?: {
@@ -68,9 +68,9 @@ export interface sessionRecordingCollectionsLogicActions {
     ) => {
         playlists: {
             count: number
-            filters?: SavedSessionRecordingPlaylistsFilters | null | undefined
-            next?: string | null | undefined
-            previous?: string | null | undefined
+            filters?: SavedSessionRecordingPlaylistsFilters | null
+            next?: string | null
+            previous?: string | null
             results: SessionRecordingPlaylistType[]
         }
         payload?: {
@@ -160,9 +160,9 @@ export interface sessionRecordingCollectionsLogicActions {
     updatePlaylistSuccess: (
         playlists: {
             count: number
-            filters?: SavedSessionRecordingPlaylistsFilters | null | undefined
-            next?: string | null | undefined
-            previous?: string | null | undefined
+            filters?: SavedSessionRecordingPlaylistsFilters | null
+            next?: string | null
+            previous?: string | null
             results: SessionRecordingPlaylistType[]
         },
         payload?: {
@@ -172,9 +172,9 @@ export interface sessionRecordingCollectionsLogicActions {
     ) => {
         playlists: {
             count: number
-            filters?: SavedSessionRecordingPlaylistsFilters | null | undefined
-            next?: string | null | undefined
-            previous?: string | null | undefined
+            filters?: SavedSessionRecordingPlaylistsFilters | null
+            next?: string | null
+            previous?: string | null
             results: SessionRecordingPlaylistType[]
         }
         payload?: {
@@ -254,7 +254,7 @@ export const sessionRecordingCollectionsLogic = kea<sessionRecordingCollectionsL
         builtInPlaylists: {
             __default: [] as SessionRecordingPlaylistType[],
             loadBuiltInPlaylists: async () => {
-                // nosemgrep: prefer-codegen-api-namespaced-replay
+                // nosemgrep: prefer-codegen-api-namespaced-session_replay
                 const response = await api.recordings.listPlaylists(
                     toParams({ type: 'collection', collection_type: 'synthetic', limit: 100 })
                 )

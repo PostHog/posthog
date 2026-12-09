@@ -68,6 +68,7 @@ export const USAGE_ONLY_TYPES = [
     { label: 'Cloud compute spend (USD)', value: 'sandbox_compute_credits_used_in_period' },
     { label: 'Cloud compute CPU (core-seconds)', value: 'sandbox_compute_cpu_millicore_seconds_in_period' },
     { label: 'Cloud compute memory (GiB-seconds)', value: 'sandbox_compute_memory_mib_seconds_in_period' },
+    { label: 'MCP analytics events', value: 'mcp_event_count_in_period' },
 ] as const
 
 export const USAGE_TYPES = [...SPEND_TYPES, ...USAGE_ONLY_TYPES] as const
@@ -80,6 +81,10 @@ export const ALL_USAGE_TYPES: UsageTypeValue[] = USAGE_TYPES.map((opt) => opt.va
 // Date after which billing for data pipelines ends and add-on upgrades/downgrades are disabled,
 // in sync with billing_end_date of data_pipelines in billing plans config
 export const DATA_PIPELINES_CUTOFF_DATE = '2025-09-10'
+
+// Last day of PR-based pricing on the legacy Inbox product, in sync with billing_end_date of the
+// inbox plans in billing plans config. Self-driving inbox (usage-based) bills from the next day.
+export const INBOX_PR_PRICING_END_DATE = '2026-12-09'
 
 /** The label billing gives the series that folds the projects beyond the cap; a count follows it. */
 export const FOLDED_SERIES_LABEL = 'All other projects'

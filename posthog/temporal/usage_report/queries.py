@@ -47,6 +47,7 @@ from django.db.models import Count
 
 from posthog.models.group_type_mapping import count_group_type_mappings_per_team
 from posthog.tasks.usage_report import (
+    MCP_TOOL_CALL_QUALITY_METRICS,
     TeamUsageRows,
     get_all_event_metrics_in_period,
     get_teams_with_active_batch_exports_in_period,
@@ -55,12 +56,14 @@ from posthog.tasks.usage_report import (
     get_teams_with_active_hog_transformations_in_period,
     get_teams_with_ai_credits_used_in_period,
     get_teams_with_ai_event_count_in_period,
+    get_teams_with_ai_overage_bytes_in_period,
     get_teams_with_api_queries_metrics,
     get_teams_with_apm_tracing_usage_in_period,
     get_teams_with_billable_enhanced_persons_event_count_in_period,
     get_teams_with_billable_event_count_in_period,
     get_teams_with_billable_sandbox_compute_usage_in_period,
     get_teams_with_business_knowledge_usage_in_period,
+    get_teams_with_dashboard_count,
     get_teams_with_dwh_mat_views_storage_in_s3,
     get_teams_with_dwh_tables_storage_in_s3,
     get_teams_with_dwh_total_storage_in_s3,
@@ -97,10 +100,10 @@ from posthog.tasks.usage_report import (
 )
 from posthog.usage_counters import UsageCounter, UsageCounterService
 
-from products.dashboards.backend.models.dashboard import Dashboard
+from products.dashboards.backend.facade.enums import DashboardUsageCount
 from products.error_tracking.backend.facade import api as error_tracking_api
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
-from products.replay_vision.backend.models.replay_scanner import ReplayScanner
+from products.replay_vision.backend.facade import api as replay_vision_api
 from products.surveys.backend.models import Survey
 
 # ---- Postgres ORM / API helpers ---------------------------------------------
@@ -113,36 +116,19 @@ def _group_types_total() -> list[dict[str, int]]:
 
 
 def _dashboard_count() -> list[dict[str, int]]:
-    return cast(
-        list[dict[str, int]], list(Dashboard.objects.values("team_id").annotate(total=Count("id")).order_by("team_id"))
-    )
+    return get_teams_with_dashboard_count(DashboardUsageCount.ALL)
 
 
 def _dashboard_template_count() -> list[dict[str, int]]:
-    return list(
-        Dashboard.objects.filter(creation_mode="template")
-        .values("team_id")
-        .annotate(total=Count("id"))
-        .order_by("team_id")
-    )
+    return get_teams_with_dashboard_count(DashboardUsageCount.FROM_TEMPLATE)
 
 
 def _dashboard_shared_count() -> list[dict[str, int]]:
-    return list(
-        Dashboard.objects.filter(sharingconfiguration__enabled=True)
-        .values("team_id")
-        .annotate(total=Count("id"))
-        .order_by("team_id")
-    )
+    return get_teams_with_dashboard_count(DashboardUsageCount.SHARED)
 
 
 def _dashboard_tagged_count() -> list[dict[str, int]]:
-    return list(
-        Dashboard.objects.filter(tagged_items__isnull=False)
-        .values("team_id")
-        .annotate(total=Count("id"))
-        .order_by("team_id")
-    )
+    return get_teams_with_dashboard_count(DashboardUsageCount.TAGGED)
 
 
 def _ff_count() -> list[dict[str, int]]:
@@ -165,19 +151,11 @@ def _survey_count() -> list[dict[str, int]]:
 
 
 def _replay_vision_scanner_count() -> list[dict[str, int]]:
-    return cast(
-        list[dict[str, int]],
-        list(ReplayScanner.objects.values("team_id").annotate(total=Count("id")).order_by("team_id")),
-    )
+    return replay_vision_api.scanner_count_by_team()
 
 
 def _replay_vision_scanner_active_count() -> list[dict[str, int]]:
-    return cast(
-        list[dict[str, int]],
-        list(
-            ReplayScanner.objects.filter(enabled=True).values("team_id").annotate(total=Count("id")).order_by("team_id")
-        ),
-    )
+    return replay_vision_api.enabled_scanner_count_by_team()
 
 
 def _issues_created_total() -> list[dict[str, int]]:
@@ -255,6 +233,7 @@ def _sandbox_compute_usage(begin: datetime, end: datetime) -> dict[str, list[tup
         "credits": usage.credits,
         "cpu_millicore_seconds": usage.cpu_millicore_seconds,
         "memory_mib_seconds": usage.memory_mib_seconds,
+        "ai_credits": usage.ai_credits,
     }
 
 
@@ -321,6 +300,7 @@ QUERIES: list[QuerySpec] = [
             "rust_mcp_events": "teams_with_rust_mcp_events_count_in_period",
             "go_mcp_events": "teams_with_go_mcp_events_count_in_period",
             "ruby_mcp_events": "teams_with_ruby_mcp_events_count_in_period",
+            "web_mcp_events": "teams_with_web_mcp_events_count_in_period",
             "mcp_tool_call_events": "teams_with_mcp_tool_call_events_count_in_period",
             "mcp_missing_capability_events": "teams_with_mcp_missing_capability_events_count_in_period",
             "mcp_initialize_events": "teams_with_mcp_initialize_events_count_in_period",
@@ -329,6 +309,7 @@ QUERIES: list[QuerySpec] = [
             "mcp_resources_list_events": "teams_with_mcp_resources_list_events_count_in_period",
             "mcp_prompt_get_events": "teams_with_mcp_prompt_get_events_count_in_period",
             "mcp_prompts_list_events": "teams_with_mcp_prompts_list_events_count_in_period",
+            **{metric: f"teams_with_{metric}_count_in_period" for metric in MCP_TOOL_CALL_QUALITY_METRICS},
             "openclaw_events": "teams_with_openclaw_events_count_in_period",
             "opencode_events": "teams_with_opencode_events_count_in_period",
             "posthog_pi_events": "teams_with_posthog_pi_events_count_in_period",
@@ -355,6 +336,8 @@ QUERIES: list[QuerySpec] = [
             "unreal_events": "teams_with_unreal_events_count_in_period",
             "roblox_events": "teams_with_roblox_events_count_in_period",
             "rust_events": "teams_with_rust_events_count_in_period",
+            "rust_ffi_events": "teams_with_rust_ffi_events_count_in_period",
+            "electron_events": "teams_with_electron_events_count_in_period",
         },
         timeout_minutes=30,
     ),
@@ -540,6 +523,10 @@ QUERIES: list[QuerySpec] = [
         fn=get_teams_with_ai_event_count_in_period,
     ),
     QuerySpec(
+        name="teams_with_ai_overage_bytes_in_period",
+        fn=get_teams_with_ai_overage_bytes_in_period,
+    ),
+    QuerySpec(
         name="teams_with_ai_credits_used_in_period",
         fn=get_teams_with_ai_credits_used_in_period,
     ),
@@ -574,6 +561,7 @@ QUERIES: list[QuerySpec] = [
             "credits": "teams_with_sandbox_compute_credits_used_in_period",
             "cpu_millicore_seconds": "teams_with_sandbox_compute_cpu_millicore_seconds_in_period",
             "memory_mib_seconds": "teams_with_sandbox_compute_memory_mib_seconds_in_period",
+            "ai_credits": "teams_with_ai_compute_credits_used_in_period",
         },
     ),
     # ---- Postgres: business knowledge usage ledger --------------------------

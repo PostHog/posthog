@@ -22,6 +22,7 @@ from products.warehouse_sources.sources.sim._config import SimSourceConfig
 from products.warehouse_sources.sources.sim.canonical_descriptions import CANONICAL_DESCRIPTIONS
 from products.warehouse_sources.sources.sim.settings import ENDPOINTS, INCREMENTAL_FIELDS
 from products.warehouse_sources.sources.sim.sim import (
+    AUDIT_LOG_PERMISSION_ERROR,
     AUTH_ERROR,
     PERMISSION_ERROR,
     WORKSPACE_ERROR,
@@ -49,7 +50,9 @@ class SimSource(ResumableSource[SimSourceConfig, SimResumeConfig]):
         return ExternalDataSourceType.SIM
 
     def get_non_retryable_errors(self) -> dict[str, str | None]:
+        # The first matching key gives the message, so the audit log 403 comes before the generic one.
         return {
+            "403 Client Error: Forbidden for url: https://www.sim.ai/api/v2/audit-logs": AUDIT_LOG_PERMISSION_ERROR,
             "401 Client Error:": AUTH_ERROR,
             "403 Client Error:": PERMISSION_ERROR,
             "404 Client Error:": WORKSPACE_ERROR,
@@ -108,7 +111,8 @@ class SimSource(ResumableSource[SimSourceConfig, SimResumeConfig]):
             docsUrl="https://posthog.com/docs/cdp/sources/sim",
             caption="Create a personal or workspace API key in Sim settings with read access to the workspace. "
             "Find the workspace ID in the URL: `https://www.sim.ai/workspace/{workspaceId}/w/{workflowId}`. "
-            "The usage events table needs a personal API key from an organization admin.",
+            "The usage events table needs a personal API key from an organization admin. "
+            "The audit logs table also needs an Enterprise plan.",
             fields=cast(
                 list[FieldType],
                 [

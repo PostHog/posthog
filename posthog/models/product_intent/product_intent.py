@@ -17,10 +17,8 @@ from posthog.models.user import User
 from posthog.models.utils import RootTeamMixin, UUIDTModel
 from posthog.schema_enums import ProductIntentContext, ProductKey
 from posthog.scoping_audit import skip_team_scope_audit
-from posthog.session_recordings.models.session_recording_event import SessionRecordingViewed
 from posthog.utils import get_instance_realm, get_safe_cache, safe_cache_delete, safe_cache_set
 
-from products.dashboards.backend.models.dashboard import Dashboard
 from products.event_definitions.backend.models.event_definition import EventDefinition
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.product_analytics.backend.facade.models import Insight
@@ -162,7 +160,11 @@ class ProductIntent(UUIDTModel, RootTeamMixin):
         return total_groups >= 2
 
     def has_activated_session_replay(self) -> bool:
-        has_viewed_five_recordings = SessionRecordingViewed.objects.filter(team=self.team).count() >= 5
+        from products.session_replay.backend.facade import (
+            api as session_replay_api,  # noqa: PLC0415 -- breaks the posthog.models import cycle
+        )
+
+        has_viewed_five_recordings = session_replay_api.recordings_viewed_count(self.team_id) >= 5
 
         intent = ProductIntent.objects.filter(
             team=self.team,
@@ -182,14 +184,15 @@ class ProductIntent(UUIDTModel, RootTeamMixin):
         return False
 
     def has_activated_product_analytics(self) -> bool:
+        # Local import: the dashboards facade pulls in posthog.event_usage -> posthog.models (circular).
+        from products.dashboards.backend.facade import api as dashboards  # noqa: PLC0415
+
         insights = Insight.objects.filter(team=self.team, created_by__isnull=False)
 
         if insights.count() < 3:
             return False
 
-        dashboards = Dashboard.objects.filter(team=self.team, created_by__isnull=False)
-
-        if dashboards.count() < 1:
+        if not dashboards.has_user_created_dashboard(team_id=self.team_id):
             return False
 
         return self.team.ingested_event

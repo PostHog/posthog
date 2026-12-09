@@ -1,4 +1,5 @@
 import { Message } from 'node-rdkafka'
+import { Counter } from 'prom-client'
 
 import { sanitizeEvent } from '~/common/utils/event'
 import { parseJSON } from '~/common/utils/json-parse'
@@ -7,7 +8,32 @@ import { UUID } from '~/common/utils/utils'
 import { TopHogMetricFactory, count, max, sum, timer } from '~/ingestion/framework/extensions/tophog'
 import { dlq, ok } from '~/ingestion/framework/results'
 import { ProcessingStep } from '~/ingestion/framework/steps'
+import { Properties } from '~/plugin-scaffold'
 import { EventHeaders, IncomingEvent, PipelineEvent } from '~/types'
+
+export const v1OptionsAppliedTotal = new Counter({
+    name: 'ingestion_v1_options_applied_total',
+    help: 'Capture v1 outbound options applied to event properties, by option key and outcome',
+    labelNames: ['key', 'outcome'],
+})
+
+export const v1GatewayProvenanceTotal = new Counter({
+    name: 'ingestion_v1_gateway_provenance_total',
+    help: 'AI gateway provenance that capture v1 published in options, by what ingestion did to the $ai_gateway* properties',
+    labelNames: ['outcome'],
+})
+
+const GATEWAY_PROPERTY_PREFIX = '$ai_gateway'
+
+/** Capture v1 option keys that always override the matching client property. The key names are the capture contract. */
+const CAPTURE_OPTION_OVERRIDES: ReadonlyArray<[key: string, property: string, type: 'string' | 'boolean']> = [
+    ['session_id', '$session_id', 'string'],
+    ['window_id', '$window_id', 'string'],
+    ['cookieless_mode', '$cookieless_mode', 'boolean'],
+    ['disable_skew_correction', '$ignore_sent_at', 'boolean'],
+    ['product_tour_id', '$product_tour_id', 'string'],
+    ['process_person_profile', '$process_person_profile', 'boolean'],
+]
 
 /**
  * TopHog metrics for the parse step: parse timing and raw message sizes,
@@ -35,10 +61,26 @@ export function parseMessageTopHogMetrics<
     ]
 }
 
-export function createParseKafkaMessageStep<T extends { message: Message }>(): ProcessingStep<
-    T,
-    T & { event: IncomingEvent }
-> {
+export interface ParsedKafkaMessage {
+    event: IncomingEvent
+}
+
+export interface MeasuredEventBytes {
+    eventBytes: number
+}
+
+export interface ParseKafkaMessageOptions {
+    measureEventBytes: true
+}
+
+// Measuring is opt-in so pipelines that never read the size skip a pass over every event body.
+export function createParseKafkaMessageStep<T extends { message: Message }>(
+    parseOptions: ParseKafkaMessageOptions
+): ProcessingStep<T, T & ParsedKafkaMessage & MeasuredEventBytes>
+export function createParseKafkaMessageStep<T extends { message: Message }>(): ProcessingStep<T, T & ParsedKafkaMessage>
+export function createParseKafkaMessageStep<T extends { message: Message }>(
+    parseOptions?: ParseKafkaMessageOptions
+): ProcessingStep<T, T & ParsedKafkaMessage & Partial<MeasuredEventBytes>> {
     return function parseKafkaMessageStep(input) {
         const { message } = input
 
@@ -46,9 +88,11 @@ export function createParseKafkaMessageStep<T extends { message: Message }>(): P
             const {
                 data: dataStr,
                 token: _token,
+                options,
                 ...rawEvent
             } = requireObject(parseJSON(message.value!.toString()), 'outer message')
-            const data = requireObject(parseJSON(requireString(dataStr, 'data')), 'data field')
+            const eventJson = requireString(dataStr, 'data')
+            const data = requireObject(parseJSON(eventJson), 'data field')
             const combinedEvent: Record<string, unknown> = { ...data, ...rawEvent }
 
             if (!combinedEvent.uuid || !UUID.validateString(combinedEvent.uuid, false)) {
@@ -58,9 +102,12 @@ export function createParseKafkaMessageStep<T extends { message: Message }>(): P
 
             // Use sanitize-only normalization here. Full normalization (including
             // personInitialAndUTMProperties) happens after transformations in normalizeEventStep.
-            const event: PipelineEvent = sanitizeEvent(parsePipelineEvent(combinedEvent))
+            const parsed = parsePipelineEvent(combinedEvent)
+            applyCaptureOptions(options, parsed.properties!)
+            const event: PipelineEvent = sanitizeEvent(parsed)
 
-            return Promise.resolve(ok({ ...input, event: { event } }))
+            const measured = parseOptions?.measureEventBytes ? { eventBytes: Buffer.byteLength(eventJson, 'utf8') } : {}
+            return Promise.resolve(ok({ ...input, event: { event }, ...measured }))
         } catch (error) {
             logger.warn('Failed to parse Kafka message', { error })
             return Promise.resolve(
@@ -68,6 +115,99 @@ export function createParseKafkaMessageStep<T extends { message: Message }>(): P
             )
         }
     }
+}
+
+/**
+ * Applies the server-side values that capture v1 publishes in the outer message's `options`.
+ * Only the outer message is read: `data` is client-controlled, and `/i/v0/ai` puts the whole client event there.
+ */
+function applyCaptureOptions(options: unknown, properties: Properties): void {
+    if (options === undefined) {
+        return
+    }
+    const count = (key: string, outcome: string): void => {
+        v1OptionsAppliedTotal.labels({ key, outcome }).inc()
+    }
+    if (typeof options !== 'object' || options === null || Array.isArray(options)) {
+        count('options', 'invalid_type')
+        return
+    }
+    const values = options as Record<string, unknown>
+
+    applyGatewayProvenance(values, properties)
+
+    for (const [key, property, type] of CAPTURE_OPTION_OVERRIDES) {
+        if (!Object.hasOwn(values, key)) {
+            continue
+        }
+        const value = values[key]
+        if (typeof value !== type) {
+            count(key, 'invalid_type')
+            continue
+        }
+        const current = properties[property]
+        count(key, current == null ? 'filled' : current === value ? 'same' : 'overridden')
+        properties[property] = value
+    }
+
+    if (!Object.hasOwn(values, 'req_lib') && !Object.hasOwn(values, 'req_lib_version')) {
+        return
+    }
+    const lib = values.req_lib
+    const libVersion = values.req_lib_version
+    if (typeof lib !== 'string' || typeof libVersion !== 'string') {
+        count('req_lib', 'invalid_type')
+        return
+    }
+    if (lib.trim() === '' || libVersion.trim() === '') {
+        count('req_lib', 'empty')
+        return
+    }
+    if (!isNonEmptyString(properties.$lib)) {
+        properties.$lib = lib
+        properties.$lib_version = libVersion
+        count('req_lib', 'filled')
+    } else if (properties.$lib !== lib) {
+        count('req_lib', 'kept')
+    } else if (!isNonEmptyString(properties.$lib_version)) {
+        properties.$lib_version = libVersion
+        count('req_lib', 'version_filled')
+    } else {
+        count('req_lib', properties.$lib_version === libVersion ? 'same' : 'kept')
+    }
+}
+
+/**
+ * Applies capture v1's AI gateway signature result. Anything but a verified result strips `$ai_gateway*`,
+ * so a forged `$ai_gateway_verified` cannot skip AI billing. Without the key, the properties are kept.
+ */
+function applyGatewayProvenance(values: Record<string, unknown>, properties: Properties): void {
+    if (!Object.hasOwn(values, 'ai_gateway_verified')) {
+        return
+    }
+    const verified = values.ai_gateway_verified
+    const requestId = values.ai_gateway_request_id
+    if (verified === true && isNonEmptyString(requestId)) {
+        properties.$ai_gateway_verified = true
+        properties.$ai_gateway_request_id = requestId
+        v1GatewayProvenanceTotal.labels({ outcome: 'stamped' }).inc()
+        return
+    }
+
+    const forged = Object.hasOwn(properties, '$ai_gateway_verified')
+    let stripped = false
+    for (const key of Object.keys(properties)) {
+        if (key.startsWith(GATEWAY_PROPERTY_PREFIX)) {
+            delete properties[key]
+            stripped = true
+        }
+    }
+    const outcome = verified !== false ? 'invalid' : forged ? 'stripped_forged' : stripped ? 'stripped' : 'unverified'
+    v1GatewayProvenanceTotal.labels({ outcome }).inc()
+}
+
+function isNonEmptyString(value: unknown): value is string {
+    return typeof value === 'string' && value !== ''
 }
 
 function parsePipelineEvent(raw: Record<string, unknown>): PipelineEvent {

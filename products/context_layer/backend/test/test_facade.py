@@ -1,7 +1,9 @@
 from posthog.test.base import BaseTest
 from unittest.mock import patch
 
-from django.test import override_settings
+from django.test import SimpleTestCase, override_settings
+
+from parameterized import parameterized
 
 import posthog.storage.object_storage as object_storage_module
 from posthog.storage.object_storage import UnavailableStorage
@@ -32,12 +34,47 @@ class TestContextLayerFacade(BaseTest):
     def test_flag_check_fails_closed(self, _flag) -> None:
         assert facade.is_context_layer_enabled(organization_id=str(self.organization.id), distinct_id="u") is False
 
-    def test_get_sandbox_mount_presigns_current_head(self) -> None:
+    def test_get_sandbox_mount_reads_the_bundle_at_current_head(self) -> None:
         config = store.initialize_repo(self.organization.id)
         mount = facade.get_sandbox_mount(self.organization.id)
         assert mount is not None
         assert mount.head_sha == config.head_sha
-        assert mount.bundle_url.startswith("http")
+        assert mount.bundle.startswith(b"# v2 git bundle")
+
+    def test_get_sandbox_mount_is_none_when_storage_fails(self) -> None:
+        store.initialize_repo(self.organization.id)
+        with patch.object(
+            store.object_storage, "read_bytes", side_effect=object_storage_module.ObjectStorageError("boom")
+        ):
+            assert facade.get_sandbox_mount(self.organization.id) is None
+
+    def test_get_sandbox_mount_is_none_past_the_size_limit(self) -> None:
+        store.initialize_repo(self.organization.id)
+        with patch.object(store, "BUNDLE_MAX_MOUNT_BYTES", 1):
+            assert facade.get_sandbox_mount(self.organization.id) is None
 
     def test_get_sandbox_mount_is_none_without_wiki(self) -> None:
         assert facade.get_sandbox_mount(self.organization.id) is None
+
+
+class TestSlackChannelPagePath(SimpleTestCase):
+    def test_path_is_named_by_channel_id_under_its_project(self) -> None:
+        assert facade.slack_channel_page_path(7, "C0456EFGH") == "projects/7/slack-channels/C0456EFGH.md"
+
+    @parameterized.expand(
+        [
+            ("traversal", 7, "../../areas/x"),
+            ("lowercase", 7, "c0456efgh"),
+            ("empty", 7, ""),
+            ("reserved_word", 7, "AGENTS"),
+            ("instruction_file", 7, "CLAUDE"),
+            ("workspace_id", 7, "T0123ABCD"),
+            ("team_id_with_a_path", "1/spaces", "C0456EFGH"),
+            ("team_id_zero", 0, "C0456EFGH"),
+        ]
+    )
+    def test_rejects_ids_that_are_not_project_and_slack_channel_ids(
+        self, _name: str, team_id: object, slack_channel_id: str
+    ) -> None:
+        with self.assertRaises(facade.InvalidPagePathError):
+            facade.slack_channel_page_path(team_id, slack_channel_id)  # type: ignore[arg-type]

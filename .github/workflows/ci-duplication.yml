@@ -2,6 +2,7 @@ name: Duplication lint
 
 on:
     pull_request:
+        types: [opened, synchronize, reopened, ready_for_review]
         paths:
             - '**.py'
             - '**.ts'
@@ -24,11 +25,24 @@ permissions:
 jobs:
     duplication:
         name: Duplication lint
-        runs-on: depot-ubuntu-24.04
+        if: >-
+            github.event_name != 'pull_request' || (
+            !startsWith(github.head_ref, 'trunk-merge/') &&
+            (github.event.pull_request.draft != true || !contains(github.event.pull_request.labels.*.name, 'no-ci'))
+            )
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 10
         steps:
             # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-            - uses: actions/checkout@v6.0.2
+            - uses: actions/checkout@v6.1.0
+              with:
+                  sparse-checkout: |
+                      /.nvmrc
+                      /bin/lint_duplication.py
+                      /bin/lint-duplication.limits.json
+                      /.github/scripts/post-duplication-section.mjs
+                      /frontend/bin/ci-report/
+                  sparse-checkout-cone-mode: false
             - name: Fetch PR base for the clone baseline
               env:
                   BASE_REF: ${{ github.event.pull_request.base.ref || 'master' }}
@@ -47,7 +61,7 @@ jobs:
                   done
                   git merge-base "origin/$BASE_REF" HEAD || echo "merge-base unresolved at depth $depth; the lint falls back to the base tip"
             # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-            - uses: actions/setup-node@v6.2.0
+            - uses: actions/setup-node@v6.5.0
               with:
                   node-version-file: .nvmrc
             - name: Lint for new duplication
@@ -55,6 +69,10 @@ jobs:
               continue-on-error: true
               env:
                   BASE_REF: ${{ github.event.pull_request.base.ref || 'master' }}
+                  # Worktree creation inherits sparse settings; the scanner needs every source file.
+                  GIT_CONFIG_COUNT: '1'
+                  GIT_CONFIG_KEY_0: core.sparseCheckout
+                  GIT_CONFIG_VALUE_0: 'false'
               run: |
                   if [ ! -f bin/lint_duplication.py ]; then
                       echo "bin/lint_duplication.py not present on this branch; skipping"

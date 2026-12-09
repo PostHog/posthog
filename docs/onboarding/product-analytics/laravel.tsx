@@ -1,4 +1,7 @@
-import { OnboardingComponentsContext, createInstallation } from 'scenes/onboarding/shared/OnboardingDocsContentWrapper'
+import {
+    OnboardingComponentsContext,
+    createInstallation,
+} from 'scenes/settings/environment/OnboardingDocsContentWrapper'
 
 import { StepDefinition } from '../steps'
 
@@ -18,7 +21,7 @@ export const getLaravelInstallSteps = (ctx: OnboardingComponentsContext): StepDe
                                 language: 'bash',
                                 file: 'Terminal',
                                 code: dedent`
-                                composer require posthog/posthog-php
+                                composer require "posthog/posthog-php:^4.0"
                             `,
                             },
                         ]}

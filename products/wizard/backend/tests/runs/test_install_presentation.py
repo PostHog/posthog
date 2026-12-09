@@ -16,6 +16,7 @@ from posthog.models import PersonalAPIKey
 from posthog.models.integration import Integration
 from posthog.models.oauth import OAuthAccessToken, OAuthApplication
 from posthog.models.utils import generate_random_token_personal, hash_key_value
+from posthog.test.id_jag import id_jag_access_token
 from posthog.utils import absolute_uri
 
 from products.wizard.backend.facade import api as wizard_facade
@@ -87,6 +88,7 @@ class TestWizardInstallViewSet(APIBaseTest):
             ("oauth_task_write", "task:write", status.HTTP_201_CREATED),
             ("oauth_task_read_only", "task:read", status.HTTP_403_FORBIDDEN),
             ("oauth_other_scope", "insight:write", status.HTTP_403_FORBIDDEN),
+            ("id_jag_task_write", "id_jag", status.HTTP_201_CREATED),
             ("personal_api_key", "personal_api_key", status.HTTP_403_FORBIDDEN),
         ]
     )
@@ -95,6 +97,11 @@ class TestWizardInstallViewSet(APIBaseTest):
     ) -> None:
         if credential == "personal_api_key":
             self._authenticate_personal_api_key()
+        elif credential == "id_jag":
+            self.client.logout()
+            self.client.credentials(
+                HTTP_AUTHORIZATION=f"Bearer {id_jag_access_token(self.user, self.organization, 'task:write')}"
+            )
         elif credential is not None:
             self._authenticate_oauth(credential)
 
@@ -122,6 +129,23 @@ class TestWizardInstallViewSet(APIBaseTest):
         response = self.client.get(self._url(run_id))
 
         self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+
+    @parameterized.expand(["oauth", "id_jag"])
+    def test_agent_reads_cloud_runs_with_wizard_run_read(self, credential: str) -> None:
+        run_id = self._start(idempotency_key="status-scope").json()["run_id"]
+        if credential == "oauth":
+            self._authenticate_oauth("wizard_run:read")
+        else:
+            self.client.logout()
+            self.client.credentials(
+                HTTP_AUTHORIZATION=f"Bearer {id_jag_access_token(self.user, self.organization, 'wizard_run:read')}"
+            )
+
+        runs_url = f"/api/projects/{self.team.id}/wizard/runs/"
+        run = self.client.get(f"{runs_url}{run_id}/").json()
+        self.assertEqual(run["environment"], "cloud")
+        self.assertEqual(self.client.get(runs_url).json()["results"], [run])
+        self.assertEqual(self.client.get(self._url(run_id)).status_code, status.HTTP_403_FORBIDDEN)
 
     def test_disabled_cloud_execution_hides_both_endpoints(self) -> None:
         run_id = self._start(idempotency_key="before-cloud-off").json()["run_id"]

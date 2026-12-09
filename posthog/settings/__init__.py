@@ -14,6 +14,13 @@ https://docs.djangoproject.com/en/2.2/ref/settings/
 
 import os
 
+# The connector gateway worker's settings module sits in this package, so this file runs before it.
+# Its environment defaults must be in place before the modules below read the environment.
+if os.environ.get("DJANGO_SETTINGS_MODULE") == "posthog.settings.connector_gateway":
+    from posthog.settings.connector_gateway_env import set_environment_defaults
+
+    set_environment_defaults()
+
 # :TRICKY: Imported before anything else to support overloads
 from posthog.settings.overrides import *
 
@@ -23,7 +30,6 @@ from posthog.settings.canvas import *
 
 from posthog.settings.access import *
 from posthog.settings.activity_log import *
-from posthog.settings.async_migrations import *
 from posthog.settings.batch_exports import *
 from posthog.settings.celery import *
 from posthog.settings.cohorts import *
@@ -33,6 +39,7 @@ from posthog.settings.dagster import *
 from posthog.settings.demo import *
 from posthog.settings.dynamic_settings import *
 from posthog.settings.ee import *
+from posthog.settings.experiments import *
 from posthog.settings.ingestion import *
 from posthog.settings.feature_flags import *
 from posthog.settings.geoip import *
@@ -45,6 +52,7 @@ from posthog.settings.object_storage import *
 from posthog.settings.temporal import *
 from posthog.settings.web import *
 from posthog.settings.web_bot_auth import *
+from posthog.settings.mobile_app_links import *
 from posthog.settings.data_warehouse import *
 from posthog.settings.managed_migrations import *
 from posthog.settings.nextgensquash import *
@@ -148,6 +156,8 @@ EVENTS_DATA_RETENTION_ENFORCED: bool | None = get_from_env(
     "EVENTS_DATA_RETENTION_ENFORCED", optional=True, type_cast=str_to_bool
 )
 
+EVENTS_DELETION_EXEMPT_TEAM_IDS: list[int] = [2] if CLOUD_DEPLOYMENT == "US" else []
+
 # Support creating multiple organizations in a single instance. Requires a premium license.
 MULTI_ORG_ENABLED: bool = get_from_env("MULTI_ORG_ENABLED", False, type_cast=str_to_bool)
 
@@ -163,6 +173,10 @@ PROM_PUSHGATEWAY_ADDRESS: str | None = os.getenv("PROM_PUSHGATEWAY_ADDRESS", Non
 HOGQL_MATERIALIZED_CTE_SUPPORTED: bool = get_from_env("HOGQL_MATERIALIZED_CTE_SUPPORTED", False, type_cast=str_to_bool)
 
 HOGQL_INCREASED_MAX_EXECUTION_TIME: int = get_from_env("HOGQL_INCREASED_MAX_EXECUTION_TIME", 600, type_cast=int)
+
+HOGQL_EXECUTE_THROUGH_REQUEST: bool = TEST and get_from_env(
+    "HOGQL_EXECUTE_THROUGH_REQUEST", False, type_cast=str_to_bool
+)
 
 # Extend and override these settings with EE's ones
 if "ee.apps.EnterpriseConfig" in INSTALLED_APPS:

@@ -49,6 +49,7 @@ export function IconWithPlus({ children }: IconWithPlusProps): JSX.Element {
             <div className="absolute flex place-items-center justify-center [&_svg]:size-2.5 [&_path]:fill-[currentColor] [&_path]:stroke-[#E5E7E0] dark:[&_path]:stroke-[black] bottom-0 right-[-3px]">
                 <svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
                     <path
+                        // oxlint-disable-next-line react-doctor/rendering-svg-precision
                         d="M8 1C8.9665 1 9.75 1.7835 9.75 2.75V6.25H13.25C14.2165 6.25 15 7.0335 15 8C15 8.9665 14.2165 9.75 13.25 9.75H9.75V13.25C9.75 14.2165 8.9665 15 8 15C7.0335 15 6.25 14.2165 6.25 13.25V9.75H2.75C1.7835 9.75 1 8.9665 1 8C1 7.0335 1.7835 6.25 2.75 6.25H6.25V2.75C6.25 1.7835 7.0335 1 8 1Z"
                         fill="currentColor"
                         stroke="currentColor"
@@ -140,6 +141,21 @@ export function IconAnalyticsBars(props: LemonIconProps): JSX.Element {
     return (
         <LemonIconBase stroke="currentColor" strokeWidth="1.5" strokeLinecap="square" strokeLinejoin="round" {...props}>
             <path d="M9.25 20.25V13.75H4.75C4.19772 13.75 3.75 14.1977 3.75 14.75V19.25C3.75 19.8023 4.19772 20.25 4.75 20.25H9.25ZM9.25 20.25H14.75M9.25 20.25V4.75C9.25 4.19772 9.69772 3.75 10.25 3.75H13.75C14.3023 3.75 14.75 4.19772 14.75 4.75V20.25M14.75 20.25H19.75C20.0261 20.25 20.25 20.0261 20.25 19.75V9.75C20.25 9.19772 19.8023 8.75 19.25 8.75H14.75V20.25Z" />
+        </LemonIconBase>
+    )
+}
+
+export function IconBurst(props: LemonIconProps): JSX.Element {
+    return (
+        <LemonIconBase
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            {...props}
+        >
+            <path d="M12 1.75V8.25M12 15.75V22.25M8.25 12H1.75M15.75 12H22.25M8 8L6 6M16 8L18 6M16 16L18 18M8 16L6 18" />
         </LemonIconBase>
     )
 }

@@ -38,6 +38,10 @@ class GorgiasSource(ResumableSource[GorgiasSourceConfig, GorgiasResumeConfig]):
     def source_type(self) -> ExternalDataSourceType:
         return ExternalDataSourceType.GORGIAS
 
+    @property
+    def connection_host_fields(self) -> list[str]:
+        return ["gorgias_domain"]
+
     def get_canonical_descriptions(self) -> CanonicalDescriptions:
         from products.warehouse_sources.sources.gorgias.canonical_descriptions import (
             CANONICAL_DESCRIPTIONS,  # noqa: PLC0415
@@ -131,7 +135,7 @@ class GorgiasSource(ResumableSource[GorgiasSourceConfig, GorgiasResumeConfig]):
 
 Create an API key in your Gorgias account under **Settings → REST API**. Use the email of the account that owns the key together with the key itself.
 
-This source authenticates with HTTP Basic Auth (email + API key) and requires read access to the endpoints you want to sync (tickets, messages, customers, users, satisfaction surveys, tags, views, teams, macros, custom fields, events, voice calls, voice call events, voice call recordings).""",
+This source authenticates with HTTP Basic Auth (email + API key) and requires read access to the endpoints you want to sync (tickets, messages, customers, users, satisfaction surveys, tags, views, teams, macros, custom fields, events, voice calls, voice call events, voice call recordings, view items, integrations, rules, widgets).""",
             iconPath="/static/services/gorgias.png",
             docsUrl="https://posthog.com/docs/cdp/sources/gorgias",
             releaseStatus=ReleaseStatus.GA,

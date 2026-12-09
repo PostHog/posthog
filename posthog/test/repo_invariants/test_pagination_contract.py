@@ -11,7 +11,6 @@ from posthog.api.pagination import BoundedLimitOffsetPagination, BoundedPageNumb
 from posthog.api.routing import TeamAndOrgViewSetMixin
 
 LIST_VIEWSETS_WITHOUT_DIRECT_SHARED_PAGINATION = {
-    "posthog.api.async_migration.AsyncMigrationsViewset",
     "posthog.api.authentication.DevLoginViewSet",
     "posthog.api.dead_letter_queue.DeadLetterQueueViewSet",
     "posthog.api.instance_settings.InstanceSettingsViewset",

@@ -3,6 +3,7 @@ export enum AnalyticsEvent {
     MCP_ORGANIZATION_SWITCHED = 'mcp organization switched',
     MCP_TOOL_CALL = '$mcp_tool_call',
     MCP_FEEDBACK_SUBMITTED = 'mcp feedback submitted',
+    MCP_EXPERIMENT_HEALTH_RETURNED = 'mcp experiment health returned',
 }
 
 // Emitted as `$mcp_version` / `mcp_version` on analytics events. The MCP server
@@ -26,6 +27,10 @@ export type MCPAnalyticsContext = {
  * in `posthog/event_usage.py` so MCP events join with the rest of the product
  * in group-level analytics.
  */
+// Events from an impersonated key, or from a call that returned private content, are never sent.
+export const isSuppressedEvent = (properties: Record<string, unknown> | undefined): boolean =>
+    properties?.is_impersonated === true || properties?.suppress_analytics === true
+
 export const buildMCPAnalyticsGroups = ({
     organizationId,
     projectUuid,

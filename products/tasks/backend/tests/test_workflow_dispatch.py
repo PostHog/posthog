@@ -5,6 +5,7 @@ import threading
 from datetime import timedelta
 from typing import cast
 
+import time_machine
 from unittest.mock import AsyncMock, Mock, patch
 
 from django.conf import settings
@@ -28,7 +29,9 @@ from products.tasks.backend.facade.api import (
     maintain_workflow_dispatch_outbox,
     resume_task_run_in_cloud,
 )
+from products.tasks.backend.facade.profiles import get_task_profile
 from products.tasks.backend.logic.services.code_usage_gate import CodeUsageStatus
+from products.tasks.backend.logic.services.staged_artifacts import prepare_scheduled_artifacts
 from products.tasks.backend.logic.services.workflow_dispatch import (
     RestartSnapshot,
     WorkflowDispatchOptions,
@@ -52,10 +55,13 @@ from products.tasks.backend.management.commands.run_task_workflow_dispatcher imp
     _user_can_dispatch,
     dispatch_attempt_already_started,
 )
-from products.tasks.backend.metrics import WORKFLOW_DISPATCH_ATTEMPT_TOTAL
+from products.tasks.backend.metrics import SCHEDULED_TASK_RUN_DUE, WORKFLOW_DISPATCH_ATTEMPT_TOTAL
 from products.tasks.backend.models import Channel, ChannelMembership, Task, TaskRun, TaskWorkflowDispatch
 from products.tasks.backend.temporal.client import execute_task_processing_workflow
 from products.tasks.backend.temporal.process_task.workflow import PendingFollowup
+
+SIGNAL_REPORT_PROFILE = get_task_profile("signals.custom_agent")
+SLACK_PROFILE = get_task_profile("slack")
 
 
 class TestWorkflowDispatchPayload(SimpleTestCase):
@@ -525,7 +531,7 @@ class TestWorkflowDispatchPersistence(TestCase):
             team=self.team,
             title="Deferred start",
             description="Created without starting the workflow",
-            origin_product=Task.OriginProduct.SLACK,
+            profile=SLACK_PROFILE,
             user_id=creator_id,
             create_pr=False,
             mode="interactive",
@@ -549,7 +555,7 @@ class TestWorkflowDispatchPersistence(TestCase):
             team=self.team,
             title="Scheduled follow-up",
             description="Review the report after more data arrives",
-            origin_product=Task.OriginProduct.SIGNAL_REPORT,
+            profile=SIGNAL_REPORT_PROFILE,
             user_id=creator_id,
             create_pr=False,
             scheduled_at=scheduled_at,
@@ -571,7 +577,9 @@ class TestWorkflowDispatchPersistence(TestCase):
         self.assertFalse(TaskWorkflowDispatch.objects.unscoped().filter(task_run=run).exists())
         enqueue.assert_not_called()
 
-    def test_due_materializer_leaves_future_runs_dormant(self) -> None:
+    @parameterized.expand([("fresh", False), ("expired", True)])
+    @time_machine.travel("2026-09-18T12:00:00Z", tick=False)
+    def test_due_materializer_leaves_future_runs_dormant(self, _name: str, expired: bool) -> None:
         now = django_timezone.now()
         state = {
             "pending_dispatch": {
@@ -604,6 +612,18 @@ class TestWorkflowDispatchPersistence(TestCase):
             scheduled_at=now - timedelta(minutes=1),
             state=state,
         )
+        pending_retention = TaskRun.objects.create(
+            task=self.task_run.task,
+            team=self.team,
+            status=TaskRun.Status.NOT_STARTED,
+            scheduled_at=now - timedelta(minutes=1),
+            state={**state, "pending_artifact_retention": True},
+        )
+        TaskRun.objects.filter(id=pending_retention.id).update(
+            created_at=now - timedelta(minutes=5) + timedelta(seconds=0 if expired else 1)
+        )
+        sample_dispatch_metrics()
+        self.assertEqual(next(iter(SCHEDULED_TASK_RUN_DUE.collect())).samples[0].value, 2)
 
         with patch("products.tasks.backend.models.log_run_started_beside_live_run") as log_started:
             self.assertEqual(materialize_due_scheduled_task_runs(100), 1)
@@ -623,6 +643,31 @@ class TestWorkflowDispatchPersistence(TestCase):
         self.assertFalse(TaskWorkflowDispatch.objects.unscoped().filter(task_run=future).exists())
         self.assertEqual(local.status, TaskRun.Status.NOT_STARTED)
         self.assertFalse(TaskWorkflowDispatch.objects.unscoped().filter(task_run=local).exists())
+        pending_retention.refresh_from_db()
+        self.assertEqual(pending_retention.status, TaskRun.Status.FAILED if expired else TaskRun.Status.NOT_STARTED)
+        self.assertFalse(TaskWorkflowDispatch.objects.unscoped().filter(task_run=pending_retention).exists())
+        sample_dispatch_metrics()
+        self.assertEqual(next(iter(SCHEDULED_TASK_RUN_DUE.collect())).samples[0].value, 0 if expired else 1)
+        artifact = {"id": "scheduled-file", "storage_path": "tasks/artifacts/scheduled-file.txt"}
+        with patch("posthog.storage.object_storage.tag"):
+            if expired:
+                completed_at, error_message = pending_retention.completed_at, pending_retention.error_message
+                with self.assertRaisesRegex(ValueError, "preparation is no longer active"):
+                    prepare_scheduled_artifacts(pending_retention, [artifact], ["scheduled-file"])
+                pending_retention.refresh_from_db()
+                self.assertEqual(pending_retention.status, TaskRun.Status.FAILED)
+                self.assertEqual(
+                    (pending_retention.completed_at, pending_retention.error_message), (completed_at, error_message)
+                )
+                self.assertTrue(pending_retention.state["pending_artifact_retention"])
+                self.assertFalse(pending_retention.artifacts)
+                self.assertEqual(materialize_due_scheduled_task_runs(100), 0)
+            else:
+                prepare_scheduled_artifacts(pending_retention, [artifact], ["scheduled-file"])
+                self.assertEqual(materialize_due_scheduled_task_runs(100), 1)
+                pending_retention.refresh_from_db()
+                self.assertEqual(pending_retention.status, TaskRun.Status.QUEUED)
+                self.assertEqual(pending_retention.artifacts, [artifact])
 
     def test_due_materializer_pages_in_schedule_order_without_duplicates(self) -> None:
         now = django_timezone.now()
@@ -826,6 +871,50 @@ class TestWorkflowDispatchPersistence(TestCase):
         self.assertEqual(due.status, TaskRun.Status.CANCELLED)
         self.assertEqual(future.status, TaskRun.Status.CANCELLED)
         self.assertEqual(dispatch.status, TaskWorkflowDispatch.Status.DEAD)
+        self.assertEqual(materialize_due_scheduled_task_runs(10), 0)
+
+    def test_due_run_on_task_deleted_out_of_band_is_cancelled(self) -> None:
+        now = django_timezone.now()
+        deleted_task = Task.objects.create(
+            team=self.team,
+            created_by=self.task_run.task.created_by,
+            title="Deleted task",
+            description="Deleted without the scheduled-run cleanup",
+            origin_product=Task.OriginProduct.USER_CREATED,
+        )
+        state = {
+            "pending_dispatch": {
+                "user_id": self.task_run.task.created_by_id,
+                "create_pr": False,
+                "posthog_mcp_scopes": "full",
+            }
+        }
+        orphaned = TaskRun.objects.create(
+            task=deleted_task,
+            team=self.team,
+            status=TaskRun.Status.NOT_STARTED,
+            scheduled_at=now - timedelta(minutes=2),
+            state=state,
+        )
+        live = TaskRun.objects.create(
+            task=self.task_run.task,
+            team=self.team,
+            status=TaskRun.Status.NOT_STARTED,
+            scheduled_at=now - timedelta(minutes=1),
+            state=state,
+        )
+        Task.objects.filter(id=deleted_task.id).update(deleted=True, deleted_at=now)
+
+        self.assertEqual(materialize_due_scheduled_task_runs(10), 1)
+
+        orphaned.refresh_from_db()
+        live.refresh_from_db()
+        self.assertEqual(orphaned.status, TaskRun.Status.CANCELLED)
+        self.assertIsNotNone(orphaned.completed_at)
+        assert orphaned.error_message is not None
+        self.assertIn("canceled because the task was deleted", orphaned.error_message)
+        self.assertFalse(TaskWorkflowDispatch.objects.unscoped().filter(task_run=orphaned).exists())
+        self.assertEqual(live.status, TaskRun.Status.QUEUED)
         self.assertEqual(materialize_due_scheduled_task_runs(10), 0)
 
     @parameterized.expand(

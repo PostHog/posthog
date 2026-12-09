@@ -71,6 +71,27 @@ class TestPagination:
         assert result.raised is None
         assert result.requests[0].param("query") == "createdAt >= 1767225600000"
 
+    @pytest.mark.parametrize(
+        "endpoint,path,body",
+        [
+            ("teams", "/v2/teams", {"data": [{"id": "t1"}, {"id": "t2"}]}),
+            ("maintenance", "/v1/maintenance", {"data": [{"id": "t1"}, {"id": "t2"}]}),
+            ("heartbeats", "/v2/heartbeats", {"data": {"heartbeats": [{"name": "t1"}, {"name": "t2"}]}}),
+            ("alert_policies", "/v2/policies/alert", {"data": [{"id": "t1"}, {"id": "t2"}]}),
+        ],
+    )
+    def test_single_page_endpoint_reads_rows_under_its_selector(
+        self, endpoint: str, path: str, body: dict[str, Any]
+    ) -> None:
+        result = _driver().run(endpoint, [ScriptedResponse(json=body)])
+
+        assert result.raised is None
+        assert result.paths == [path]
+        assert result.params("limit") == [None]
+        assert result.params("offset") == [None]
+        key = OPSGENIE_ENDPOINTS[endpoint].primary_keys[0]
+        assert [row[key] for row in result.rows] == ["t1", "t2"]
+
     def test_empty_page_stops_iteration(self) -> None:
         result = _driver().run("alerts", [_page([], has_next=True)])
 
@@ -133,36 +154,78 @@ class TestFanout:
         assert [(row["incident_id"], row["id"]) for row in result.rows] == [("inc-1", "e1"), ("inc-1", "e2")]
         assert result.saved_states == []
 
-    def test_alert_logs_follow_each_alerts_next_link(self) -> None:
-        next_url = "https://api.opsgenie.com/v2/alerts/a1/logs?offset=o1&direction=next&limit=100&order=asc"
+    @pytest.mark.parametrize(
+        "endpoint,parent_path,child_path,parent_key,text_field",
+        [
+            ("alert_logs", "/v2/alerts", "/v2/alerts/p1/logs", "alert_id", "log"),
+            ("alert_notes", "/v2/alerts", "/v2/alerts/p1/notes", "alert_id", "note"),
+            ("incident_logs", "/v1/incidents", "/v1/incidents/p1/logs", "incident_id", "log"),
+            ("incident_notes", "/v1/incidents", "/v1/incidents/p1/notes", "incident_id", "note"),
+        ],
+    )
+    def test_child_follows_each_parents_next_link(
+        self, endpoint: str, parent_path: str, child_path: str, parent_key: str, text_field: str
+    ) -> None:
+        next_url = f"https://api.opsgenie.com{child_path}?offset=o1&direction=next&limit=100&order=asc"
         result = _driver().run(
-            "alert_logs",
+            endpoint,
             [
-                _page([{"id": "a1"}]),
-                ScriptedResponse(json={"data": [{"offset": "o1", "log": "created"}], "paging": {"next": next_url}}),
-                ScriptedResponse(json={"data": [{"offset": "o2", "log": "closed"}], "paging": {"first": next_url}}),
+                _page([{"id": "p1"}]),
+                ScriptedResponse(json={"data": [{"offset": "o1", text_field: "first"}], "paging": {"next": next_url}}),
+                ScriptedResponse(
+                    json={"data": [{"offset": "o2", text_field: "second"}], "paging": {"first": next_url}}
+                ),
             ],
         )
 
         assert result.raised is None
-        assert result.paths == ["/v2/alerts", "/v2/alerts/a1/logs", "/v2/alerts/a1/logs"]
+        assert result.paths == [parent_path, child_path, child_path]
         assert result.requests[0].param("sort") == "createdAt"
         assert result.requests[1].param("order") == "asc"
+        assert result.requests[1].param("direction") == "next"
         assert result.params("offset") == ["0", None, "o1"]
-        assert [(row["alert_id"], row["offset"]) for row in result.rows] == [("a1", "o1"), ("a1", "o2")]
+        assert [(row[parent_key], row["offset"]) for row in result.rows] == [("p1", "o1"), ("p1", "o2")]
 
-    def test_alert_logs_skip_alert_deleted_after_listing(self) -> None:
+    @pytest.mark.parametrize(
+        "endpoint,child_row,key_fields,expected_key",
+        [
+            ("alert_logs", {"offset": "o1", "log": "created"}, ("alert_id", "offset"), ("p2", "o1")),
+            ("alert_notes", {"offset": "o1", "note": "rollback started"}, ("alert_id", "offset"), ("p2", "o1")),
+            (
+                "alert_recipients",
+                {"user": {"id": "u1", "username": "a@example.com"}, "state": "action", "method": "Acknowledge"},
+                ("alert_id", "user_id", "username"),
+                ("p2", "u1", "a@example.com"),
+            ),
+            ("alert_recipients", {"state": "notactive", "method": ""}, ("alert_id", "user_id"), ("p2", None)),
+            ("incident_logs", {"offset": "o1", "log": "Incident resolved"}, ("incident_id", "offset"), ("p2", "o1")),
+            ("incident_notes", {"offset": "o1", "note": "paged db team"}, ("incident_id", "offset"), ("p2", "o1")),
+            (
+                "user_contacts",
+                {"id": "c1", "method": "sms", "to": "1-5550100", "status": {"enabled": True}},
+                ("user_id", "id", "method"),
+                ("p2", "c1", "sms"),
+            ),
+        ],
+    )
+    def test_child_skips_parent_deleted_after_listing(
+        self,
+        endpoint: str,
+        child_row: dict[str, Any],
+        key_fields: tuple[str, ...],
+        expected_key: tuple[Any, ...],
+    ) -> None:
         result = _driver().run(
-            "alert_logs",
+            endpoint,
             [
-                _page([{"id": "gone"}, {"id": "a2"}]),
-                ScriptedResponse(status=404, json={"message": "Alert does not exist"}),
-                ScriptedResponse(json={"data": [{"offset": "o1", "log": "created"}]}),
+                _page([{"id": "gone"}, {"id": "p2"}]),
+                ScriptedResponse(status=404, json={"message": "Not found"}),
+                ScriptedResponse(json={"data": [child_row]}),
             ],
         )
 
         assert result.raised is None
-        assert [(row["alert_id"], row["offset"]) for row in result.rows] == [("a2", "o1")]
+        assert [tuple(row[field] for field in key_fields) for row in result.rows] == [expected_key]
 
     def test_alert_logs_refuse_next_link_to_another_host(self) -> None:
         result = _driver().run(

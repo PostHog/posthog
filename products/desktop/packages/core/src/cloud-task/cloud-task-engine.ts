@@ -1,3 +1,7 @@
+import {
+  parseLogEntriesPage,
+  type TaskRunSessionLogsPage,
+} from "@posthog/api-client/log-entries";
 import type { RootLogger, ScopedLogger } from "@posthog/di/logger";
 import type { IAnalytics } from "@posthog/platform/analytics";
 import {
@@ -74,12 +78,6 @@ const MCP_RELAY_METHODS_WITHOUT_APPROVAL = new Set([
 // The client stops on it without consulting run status.
 const STREAM_END_EVENT_NAME = "stream-end";
 const END_EVENT_NAME = "end";
-
-interface SessionLogsPage {
-  entries: StoredLogEntry[];
-  hasMore: boolean;
-  matchingCount: number | null;
-}
 
 interface SessionLogsWindow {
   entries: StoredLogEntry[];
@@ -818,6 +816,7 @@ export class CloudTaskEngine extends TypedEventEmitter<CloudTaskEvents> {
     ): void => {
       this.markRelayRequestHandled(requestKey);
       this.analytics.track(ANALYTICS_EVENTS.CLOUD_CREDENTIAL_RELAY, {
+        $update_person_last_seen_at: false,
         credential: data.credential,
         outcome,
       });
@@ -1529,8 +1528,8 @@ export class CloudTaskEngine extends TypedEventEmitter<CloudTaskEvents> {
       // A terminal run whose persisted chain comes back empty can still have
       // a complete archived log (persistence raced teardown); fall back to it
       // rather than emitting an empty final transcript.
-      if (window?.entries.length === 0 && run.log_url) {
-        const archived = await this.fetchArchivedLogs(run.log_url);
+      if (window?.entries.length === 0) {
+        const archived = await this.fetchArchivedLogs(watcher);
         window = archived
           ? { entries: archived, windowStart: 0, chainTotal: archived.length }
           : null;
@@ -1743,6 +1742,7 @@ export class CloudTaskEngine extends TypedEventEmitter<CloudTaskEvents> {
       });
       if (idleWatcher) {
         this.analytics.track(ANALYTICS_EVENTS.CLOUD_STREAM_IDLE_TIMEOUT, {
+          $update_person_last_seen_at: false,
           task_id: idleWatcher.taskId,
           run_id: idleWatcher.runId,
           team_id: idleWatcher.teamId,
@@ -2402,6 +2402,7 @@ export class CloudTaskEngine extends TypedEventEmitter<CloudTaskEvents> {
     });
 
     this.analytics.track(ANALYTICS_EVENTS.CLOUD_STREAM_DISCONNECTED, {
+      $update_person_last_seen_at: false,
       task_id: watcher.taskId,
       run_id: watcher.runId,
       team_id: watcher.teamId,
@@ -2693,12 +2694,12 @@ export class CloudTaskEngine extends TypedEventEmitter<CloudTaskEvents> {
     watcher: WatcherState,
     offset: number,
     limit: number = SESSION_LOG_PAGE_LIMIT,
-  ): Promise<SessionLogsPage | null> {
+  ): Promise<TaskRunSessionLogsPage | null> {
     const url = new URL(
-      `${watcher.apiHost}/api/projects/${watcher.teamId}/tasks/${watcher.taskId}/runs/${watcher.runId}/session_logs/`,
+      `${watcher.apiHost}/api/projects/${watcher.teamId}/tasks/${watcher.taskId}/runs/${watcher.runId}/log_entries/`,
     );
     url.searchParams.set("limit", limit.toString());
-    url.searchParams.set("offset", offset.toString());
+    url.searchParams.set("start", offset.toString());
 
     const timeout = createBootstrapTimeout();
     try {
@@ -2727,18 +2728,7 @@ export class CloudTaskEngine extends TypedEventEmitter<CloudTaskEvents> {
       }
 
       const raw = await authedResponse.text();
-      // Number(null) is 0, so an absent header must stay null.
-      const matchingHeader = authedResponse.headers.get("X-Matching-Count");
-      const matchingCount =
-        matchingHeader === null ? null : Number(matchingHeader);
-      return {
-        entries: JSON.parse(raw) as StoredLogEntry[],
-        hasMore: authedResponse.headers.get("X-Has-More") === "true",
-        matchingCount:
-          matchingCount !== null && Number.isFinite(matchingCount)
-            ? matchingCount
-            : null,
-      };
+      return parseLogEntriesPage(raw, authedResponse.headers, offset);
     } catch (error) {
       this.log.warn("Cloud task session logs fetch error", {
         taskId: watcher.taskId,
@@ -2842,13 +2832,25 @@ export class CloudTaskEngine extends TypedEventEmitter<CloudTaskEvents> {
   }
 
   private async fetchArchivedLogs(
-    logUrl: string,
+    watcher: WatcherState,
   ): Promise<StoredLogEntry[] | null> {
+    const url = new URL(
+      `${watcher.apiHost}/api/projects/${watcher.teamId}/tasks/${watcher.taskId}/runs/${watcher.runId}/log_entries/`,
+    );
+    url.searchParams.set("scope", "run");
     try {
-      const response = await this.streamFetch(logUrl, {
+      const response = await this.auth.authenticatedFetch(url.toString(), {
+        method: "GET",
         signal: AbortSignal.timeout(ARCHIVED_LOG_FETCH_TIMEOUT_MS),
       });
-      if (!response.ok) return null;
+      if (!response.ok) {
+        this.log.warn("Cloud task archived logs fetch failed", {
+          status: response.status,
+          taskId: watcher.taskId,
+          runId: watcher.runId,
+        });
+        return null;
+      }
       const content = await response.text();
       if (!content.trim()) return [];
       return content

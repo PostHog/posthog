@@ -4,7 +4,7 @@ import { Counter } from 'prom-client'
 import { logger } from '~/common/utils/logger'
 
 import type { CdpOutputs } from '../../cdp-services'
-import type { CdpEventsDlqOutput } from '../../outputs/outputs'
+import type { CdpEventsDlqOutput, CdpIntakeDlqOutput } from '../../outputs/outputs'
 import type { DeadLetterStep, HogFunctionInvocationGlobals, InvocationBuildFailure } from '../../types'
 import type { HogErrorClass } from '../../utils/hog-error-classification'
 
@@ -29,7 +29,7 @@ const PARKED_CLASSES: ReadonlySet<HogErrorClass> = new Set<HogErrorClass>(['drif
 export const isOurFailure = (failure: { errorClass?: HogErrorClass }): boolean =>
     failure.errorClass === undefined || PARKED_CLASSES.has(failure.errorClass)
 
-export type CdpDlqOutput = CdpEventsDlqOutput
+export type CdpDlqOutput = CdpEventsDlqOutput | CdpIntakeDlqOutput
 
 const counterDeadLetterMessages = new Counter({
     name: 'cdp_dead_letter_messages_total',
@@ -67,12 +67,14 @@ const MAX_REASON_BYTES = 1024
 /** A ratio says nothing on a small batch: one bad event in a batch of one is 100% of it. */
 const MIN_UNEXPECTED_TO_BREAK = 3
 
+const BREAKER_WINDOW_MESSAGES = 30
+
 /**
  * The steps that count toward the circuit breaker in `produceForBatch`. `filter` and `inputs` never
  * count, because one broken builtin legitimately breaks a whole batch and those records are the point.
- * `parse` never counts either. Most parse errors come from bytes that fail the same way on every read,
- * so a stall would never clear them. A `lookup` error does not come from the bytes, so it counts with
- * `process`.
+ * `parse` counts only when the consumer sets `parseFailuresStallBatch`. Most parse errors come from bytes
+ * that fail the same way on every read, so a stall would never clear them. A `lookup` error does not
+ * come from the bytes, so it counts with `process`.
  */
 const UNEXPECTED_STEPS: ReadonlySet<DeadLetterStep> = new Set<DeadLetterStep>(['lookup', 'process'])
 
@@ -81,11 +83,25 @@ export interface CdpDeadLetterServiceConfig {
     CDP_DLQ_BATCH_FAIL_RATIO: number
 }
 
+type FailureCount = { unexpected: number; messages: number }
+
 export class DeadLetterCircuitBreakerError extends Error {
-    constructor(processFailures: number, lookupFailures: number, batchSize: number) {
+    constructor(
+        processFailures: number,
+        lookupFailures: number,
+        batchSize: number,
+        parseFailures?: number,
+        recent?: FailureCount
+    ) {
+        const counts = [
+            `${processFailures} process`,
+            `${lookupFailures} lookup`,
+            ...(parseFailures === undefined ? [] : [`${parseFailures} parse`]),
+        ]
         super(
-            `Refusing to dead-letter ${processFailures + lookupFailures} of ${batchSize} messages ` +
-                `(${processFailures} process, ${lookupFailures} lookup): an unexpected failure this wide ` +
+            `Refusing to dead-letter ${processFailures + lookupFailures + (parseFailures ?? 0)} of ${batchSize} messages ` +
+                (recent ? `and ${recent.unexpected} of the last ${recent.messages} ` : '') +
+                `(${counts.join(', ')}): an unexpected failure this wide ` +
                 'is a bug in this deployment or data that fails a batched lookup, not poison in the stream'
         )
         this.name = 'DeadLetterCircuitBreakerError'
@@ -96,7 +112,10 @@ export interface CdpDeadLetterServiceOptions {
     outputs: CdpOutputs
     output: CdpDlqOutput
     consumerGroup: string
-    resolveMessage: (globals: HogFunctionInvocationGlobals) => Message | undefined
+    resolveMessage?: (globals: HogFunctionInvocationGlobals) => Message | undefined
+    // For a consumer like intake, whose only failure is an unparseable message: a wide parse failure means a bad
+    // deploy, and stalling keeps the good messages out of the dead letters.
+    parseFailuresStallBatch?: boolean
 }
 
 /**
@@ -129,6 +148,7 @@ export class CdpDeadLetterService implements InvocationFailureSink {
     /** Kept grouped by event, which is the shape the records are written in. */
     private failures: { globals: HogFunctionInvocationGlobals; failures: PendingFailure[] }[] = []
     private messageFailures: { message: Message; failure: PendingFailure }[] = []
+    private recentOutcomesByTopic = new Map<string, boolean[]>()
 
     constructor(
         private config: CdpDeadLetterServiceConfig,
@@ -140,7 +160,7 @@ export class CdpDeadLetterService implements InvocationFailureSink {
         if (!this.config.CDP_DLQ_ENABLED) {
             return
         }
-        const failures = await this.options.outputs.checkTopics()
+        const failures = await this.options.outputs.checkTopics(undefined, [this.options.output])
         if (failures.includes(this.options.output)) {
             throw new Error(
                 `CDP_DLQ_ENABLED is on but the dead-letter topic for ${this.options.output} is not reachable — ` +
@@ -207,6 +227,11 @@ export class CdpDeadLetterService implements InvocationFailureSink {
         return true
     }
 
+    public discardPending(): void {
+        this.failures = []
+        this.messageFailures = []
+    }
+
     /**
      * Produces one record per event and step, then clears the buffer.
      *
@@ -218,7 +243,11 @@ export class CdpDeadLetterService implements InvocationFailureSink {
         this.failures = []
         this.messageFailures = []
 
+        if (!this.config.CDP_DLQ_ENABLED) {
+            return
+        }
         if (!failures.length && !messageFailures.length) {
+            this.remember(this.recentOutcomesWith(messages, new Set()))
             return
         }
 
@@ -231,18 +260,36 @@ export class CdpDeadLetterService implements InvocationFailureSink {
                 .filter((entry) => entry.failures.some((failure) => UNEXPECTED_STEPS.has(failure.step)))
                 .map((entry) => entry.globals)
         )
-        const unexpectedMessages = new Set(
-            messageFailures.filter(({ failure }) => UNEXPECTED_STEPS.has(failure.step)).map(({ message }) => message)
-        )
-        const unexpected = unexpectedEvents.size + unexpectedMessages.size
-        if (
-            unexpected >= MIN_UNEXPECTED_TO_BREAK &&
-            messages.length &&
-            unexpected > messages.length * this.config.CDP_DLQ_BATCH_FAIL_RATIO
-        ) {
+        const messagesFailingAt = (counts: (step: DeadLetterStep) => boolean): Set<Message> =>
+            new Set(messageFailures.filter(({ failure }) => counts(failure.step)).map(({ message }) => message))
+        const unexpectedMessages = messagesFailingAt((step) => UNEXPECTED_STEPS.has(step))
+        const parseMessages = this.options.parseFailuresStallBatch
+            ? messagesFailingAt((step) => step === 'parse')
+            : new Set<Message>()
+        const unexpected = unexpectedEvents.size + unexpectedMessages.size + parseMessages.size
+        const unexpectedSources = new Set([
+            ...unexpectedMessages,
+            ...parseMessages,
+            ...[...unexpectedEvents].flatMap((globals) => this.options.resolveMessage?.(globals) ?? []),
+        ])
+        const recentOutcomes = this.recentOutcomesWith(messages, unexpectedSources)
+        const failingTopics = new Set([...unexpectedSources].map((source) => source.topic))
+        const recent = [...(messages.length < BREAKER_WINDOW_MESSAGES ? recentOutcomes : [])]
+            .filter(([topic]) => failingTopics.has(topic))
+            .map(([, outcomes]) => ({ unexpected: outcomes.filter(Boolean).length, messages: outcomes.length }))
+            .find((count) => this.windowBreaks(count))
+        const batchBreaks = this.batchBreaks({ unexpected, messages: messages.length })
+        if (batchBreaks || recent) {
             counterDeadLetterBatchFailures.labels({ output: this.options.output }).inc()
-            throw new DeadLetterCircuitBreakerError(unexpectedEvents.size, unexpectedMessages.size, messages.length)
+            throw new DeadLetterCircuitBreakerError(
+                unexpectedEvents.size,
+                unexpectedMessages.size,
+                messages.length,
+                this.options.parseFailuresStallBatch ? parseMessages.size : undefined,
+                batchBreaks ? undefined : recent
+            )
         }
+        this.remember(recentOutcomes)
 
         // Grouped on the globals object itself, so one record covers one event and one step. Both
         // pipelines record against the same event, so an event can arrive here more than once.
@@ -264,7 +311,7 @@ export class CdpDeadLetterService implements InvocationFailureSink {
             await Promise.all([
                 ...messageFailures.map(({ message, failure }) => this.produceRecord(message, null, [failure])),
                 ...[...records.entries()].flatMap(([globals, byStep]) => {
-                    const message = this.options.resolveMessage(globals)
+                    const message = this.options.resolveMessage?.(globals)
                     if (!message) {
                         // A consumer that stopped tracking a message it built globals from. There
                         // are no bytes to park, so failing the batch is the only way to keep the
@@ -281,6 +328,40 @@ export class CdpDeadLetterService implements InvocationFailureSink {
             counterDeadLetterProduceFailures.labels({ output: this.options.output }).inc()
             logger.error('🔴', '[CdpDeadLetterService] Failed to produce dead-letter records', { error })
             throw error
+        }
+    }
+
+    private batchBreaks({ unexpected, messages }: FailureCount): boolean {
+        return (
+            unexpected >= MIN_UNEXPECTED_TO_BREAK &&
+            messages > 0 &&
+            unexpected > messages * this.config.CDP_DLQ_BATCH_FAIL_RATIO
+        )
+    }
+
+    private windowBreaks({ unexpected, messages }: FailureCount): boolean {
+        const ratio = this.config.CDP_DLQ_BATCH_FAIL_RATIO
+        return ratio < 1 && unexpected >= MIN_UNEXPECTED_TO_BREAK && unexpected / messages >= ratio
+    }
+
+    private recentOutcomesWith(messages: Message[], unexpected: Set<Message>): Map<string, boolean[]> {
+        const outcomesByTopic = new Map<string, boolean[]>()
+        for (const message of messages) {
+            const outcomes = outcomesByTopic.get(message.topic) ?? [
+                ...(this.recentOutcomesByTopic.get(message.topic) ?? []),
+            ]
+            outcomes.push(unexpected.has(message))
+            if (outcomes.length > BREAKER_WINDOW_MESSAGES) {
+                outcomes.shift()
+            }
+            outcomesByTopic.set(message.topic, outcomes)
+        }
+        return outcomesByTopic
+    }
+
+    private remember(recentOutcomes: Map<string, boolean[]>): void {
+        for (const [topic, outcomes] of recentOutcomes) {
+            this.recentOutcomesByTopic.set(topic, outcomes)
         }
     }
 

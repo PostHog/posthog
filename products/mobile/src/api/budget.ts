@@ -2,7 +2,7 @@
 // exist to stop a client bug, such as a refresh loop, and normal use never empties them. They live in memory, so a cold
 // start refills them.
 
-export type BudgetFamily = 'insights' | 'dashboards' | 'query' | 'replay'
+export type BudgetFamily = 'insights' | 'dashboards' | 'query' | 'replay' | 'live' | 'snapshots' | 'experiments'
 
 interface BucketSpec {
     capacity: number
@@ -12,7 +12,10 @@ interface BucketSpec {
 const MINUTE_MS = 60_000
 const HOUR_MS = 60 * MINUTE_MS
 
-/** Published budgets: insights 240/min and 1,200/h; dashboards and shortcuts 480/min and 4,800/h; query 240/min and 1,200/h. */
+/**
+ * Published budgets: insights 240/min and 1,200/h; dashboards and shortcuts 480/min and 4,800/h; query 240/min and
+ * 1,200/h; experiments 480/min and 4,800/h.
+ */
 export const BUDGETS: Record<BudgetFamily, readonly BucketSpec[]> = {
     insights: [
         { capacity: 60, windowMs: MINUTE_MS },
@@ -30,6 +33,25 @@ export const BUDGETS: Record<BudgetFamily, readonly BucketSpec[]> = {
     replay: [
         { capacity: 60, windowMs: MINUTE_MS },
         { capacity: 300, windowMs: HOUR_MS },
+    ],
+    // The Live screen polls `query/` by design, on buckets of its own, so it never starves Views or replay reads. At 25%
+    // of the budget, the hourly bucket would stop a normal Live session after about half an hour. 900 an hour still caps
+    // a runaway client at 75% of the published query budget.
+    live: [
+        { capacity: 60, windowMs: MINUTE_MS },
+        { capacity: 900, windowMs: HOUR_MS },
+    ],
+    // Snapshot block reads for the WebView replay player: 25% of the server's per-user limit (200/min, 3,000/h), so a
+    // feed of moments, at two or three requests a card, never starves the session screen's `replay` buckets.
+    snapshots: [
+        { capacity: 50, windowMs: MINUTE_MS },
+        { capacity: 750, windowMs: HOUR_MS },
+    ],
+    // The list's lazy row reads and the detail's polls. Writes count too, because the path does not say the method,
+    // and a person never taps 120 writes a minute.
+    experiments: [
+        { capacity: 120, windowMs: MINUTE_MS },
+        { capacity: 1200, windowMs: HOUR_MS },
     ],
 }
 
@@ -62,6 +84,28 @@ export function canSpend(family: BudgetFamily, now: number = Date.now()): boolea
     return bucketsFor(family, now).every((bucket) => bucket.tokens >= 1)
 }
 
+/** Delay until a background read can leave half of every bucket for foreground requests. */
+export function backgroundReadDelay(family: BudgetFamily, now: number = Date.now()): number {
+    const state = bucketsFor(family, now)
+    return Math.max(
+        0,
+        ...BUDGETS[family].map((spec, index) =>
+            Math.ceil(((spec.capacity / 2 + 1 - (state[index]?.tokens ?? 0)) * spec.windowMs) / spec.capacity)
+        )
+    )
+}
+
+/** Milliseconds until every bucket of the family holds a token again. */
+export function budgetRetryAfterMs(family: BudgetFamily, now: number = Date.now()): number {
+    const state = bucketsFor(family, now)
+    return Math.ceil(
+        Math.max(
+            0,
+            ...BUDGETS[family].map((spec, index) => ((1 - (state[index]?.tokens ?? 0)) * spec.windowMs) / spec.capacity)
+        )
+    )
+}
+
 /** Takes one token from every bucket of the family, or none when any bucket is empty. */
 export function trySpend(family: BudgetFamily, now: number = Date.now()): boolean {
     const state = bucketsFor(family, now)
@@ -78,7 +122,8 @@ export function resetBudgets(): void {
     buckets.clear()
 }
 
-const FAMILY_PATH = /^\/api\/(?:projects|environments)\/[^/]+\/(insights|dashboards|file_system_shortcut|query)(?:\/|$)/
+const FAMILY_PATH =
+    /^\/api\/(?:projects|environments)\/[^/]+\/(insights|dashboards|file_system_shortcut|query|experiments)(?:\/|$)/
 
 /** The budget a project path counts against, or null for endpoints outside the Views budgets. */
 export function budgetFamilyFor(path: string): BudgetFamily | null {
@@ -91,6 +136,8 @@ export function budgetFamilyFor(path: string): BudgetFamily | null {
             return 'dashboards'
         case 'query':
             return 'query'
+        case 'experiments':
+            return 'experiments'
         default:
             return null
     }

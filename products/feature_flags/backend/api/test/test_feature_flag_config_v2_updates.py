@@ -28,6 +28,11 @@ from posthog.models.activity_logging.activity_log import ActivityLog
 from products.approvals.backend.models import ApprovalPolicy, ChangeRequest
 from products.approvals.backend.serializers import ApprovalPolicySerializer
 from products.feature_flags.backend.api.feature_flag import FeatureFlagSerializer
+from products.feature_flags.backend.api.test.feature_flag_write_test_helpers import (
+    SALARY,
+    SALARY_CONDITION,
+    restrict_properties,
+)
 from products.feature_flags.backend.facade import (
     api as flag_facade,
     config_writes,
@@ -347,13 +352,7 @@ class TestAdmittedV2Updates(AdmittedV2TestCase):
         assert flag.name == "Renamed"
         assert flag.version == 4
 
-    @parameterized.expand(
-        [
-            ("false_default", {"default_value": False}),
-            ("null_default", {"default_value": None}),
-            ("true_default", {"default_value": True}),
-        ]
-    )
+    @parameterized.expand([("false_default", {"default_value": False}), ("true_default", {"default_value": True})])
     def test_document_level_values_round_trip(self, _name: str, extra: dict) -> None:
         flag = self.flag()
         document = config(targeted(), **extra)
@@ -361,6 +360,29 @@ class TestAdmittedV2Updates(AdmittedV2TestCase):
         assert response.status_code == status.HTTP_200_OK, response.json()
         flag.refresh_from_db()
         assert flag.filters == document
+
+    @parameterized.expand(
+        [
+            ("null_boolean_default", config(targeted(), default_value=None), "filters__default_value"),
+            (
+                "text_under_a_number_comparison",
+                config(
+                    targeted(
+                        targeting={"properties": [{"key": "seats", "type": "person", "operator": "gt", "value": "ten"}]}
+                    )
+                ),
+                "filters__rules__0__targeting__properties__0__value",
+            ),
+        ]
+    )
+    def test_documents_the_contract_rules_out_are_not_stored(self, _name: str, document: dict, attr: str) -> None:
+        flag = self.flag()
+        stored = copy.deepcopy(flag.filters)
+        response = self.patch_flag(flag, {"version": 3, "filters": document})
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert response.json()["attr"] == attr
+        flag.refresh_from_db()
+        assert (flag.filters, flag.version) == (stored, 3)
 
     @parameterized.expand(
         [
@@ -409,6 +431,57 @@ class TestAdmittedV2Updates(AdmittedV2TestCase):
         assert response.status_code == status.HTTP_200_OK, response.json()
         flag.refresh_from_db()
         assert flag.filters["rules"][0]["rollout_percentage"] == percentage
+
+
+class TestV2PropertyAccessControl(AdmittedV2TestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        restrict_properties(self, [SALARY])
+
+    @parameterized.expand(
+        [
+            (
+                "adds_restricted_property",
+                config(targeted()),
+                config(targeted(targeting={"properties": [SALARY_CONDITION]})),
+            ),
+            (
+                "changes_flag_holding_restricted_property",
+                config(targeted(targeting={"properties": [SALARY_CONDITION]}), rollout()),
+                config(targeted(targeting={"properties": [SALARY_CONDITION]})),
+            ),
+        ]
+    )
+    def test_targeting_change_using_a_property_the_member_cannot_read_is_rejected(
+        self, _name: str, stored: dict, replacement: dict
+    ) -> None:
+        flag = self.flag(stored)
+        response = self.patch_flag(flag, {"version": 3, "filters": replacement})
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert response.json()["code"] == "restricted_property"
+        flag.refresh_from_db()
+        assert (flag.filters, flag.version) == (stored, 3)
+
+    @parameterized.expand(
+        [
+            (
+                "without_server_owned_seeds",
+                config(targeted(targeting={"properties": [SALARY_CONDITION]}), rollout()),
+                config(targeted(targeting={"properties": [SALARY_CONDITION]}), rollout(seed=None)),
+            ),
+            (
+                "unchanged",
+                config(targeted(targeting={"properties": [SALARY_CONDITION]})),
+                config(targeted(targeting={"properties": [SALARY_CONDITION]})),
+            ),
+        ]
+    )
+    def test_echo_of_a_flag_holding_a_restricted_property_saves(self, _name: str, stored: dict, echo: dict) -> None:
+        flag = self.flag(stored)
+        response = self.patch_flag(flag, {"version": 3, "name": "Renamed", "filters": echo})
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        flag.refresh_from_db()
+        assert (flag.name, flag.filters) == ("Renamed", stored)
 
 
 class TestServerOwnedIdentity(AdmittedV2TestCase):
@@ -785,18 +858,20 @@ def string_config(value: str, default: str | None, rule_id: str | None = RULE_A)
     return config(targeted(rule_id=rule_id, value=value), return_type="string", default_value=default)
 
 
-RULE_VALUE_DETAIL = 'Must be a non-empty string other than $false, $true or "null".'
-DEFAULT_VALUE_DETAIL = 'Must be null or a non-empty string other than $false, $true or "null".'
+RULE_VALUE_DETAIL = 'Must be a non-empty string other than "false", "null", "true", $false or $true.'
+DEFAULT_VALUE_DETAIL = 'Must be null or a non-empty string other than "false", "null", "true", $false or $true.'
 RESERVED_STRING_VALUES = [
     ("rule_value", "$false", None, "filters__rules__0__value", RULE_VALUE_DETAIL),
     ("default_value", "compact", "$true", "filters__default_value", DEFAULT_VALUE_DETAIL),
     ("null_rule_value", "null", None, "filters__rules__0__value", RULE_VALUE_DETAIL),
     ("null_default_value", "compact", "null", "filters__default_value", DEFAULT_VALUE_DETAIL),
+    ("true_rule_value", "true", None, "filters__rules__0__value", RULE_VALUE_DETAIL),
+    ("false_default_value", "compact", "false", "filters__default_value", DEFAULT_VALUE_DETAIL),
 ]
 
 
 class TestWriterOnlyRules(AdmittedV2TestCase):
-    """The writer reserves `$false`, `$true` and `"null"` as string values. The caches accept them, so a stored one stays replaceable."""
+    """The writer reserves `"false"`, `"null"`, `"true"`, `$false` and `$true` as string values. The caches accept them, so a stored one stays replaceable."""
 
     @parameterized.expand(RESERVED_STRING_VALUES)
     def test_create_rejects_a_reserved_value(

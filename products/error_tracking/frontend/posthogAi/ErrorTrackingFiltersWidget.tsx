@@ -40,6 +40,7 @@ export function ErrorTrackingFiltersWidget({
     const logicProps: MaxErrorTrackingWidgetLogicProps = { toolCallId, filters }
 
     if (!filters) {
+        // oxlint-disable-next-line react-doctor/rendering-hoist-jsx
         const emptyState = (
             <div className="py-2">
                 <EmptyMessage

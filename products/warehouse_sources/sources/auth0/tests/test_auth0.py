@@ -11,7 +11,9 @@ import requests
 from products.warehouse_sources.sources.auth0 import auth0 as auth0_module
 from products.warehouse_sources.sources.auth0._config import Auth0SourceConfig
 from products.warehouse_sources.sources.auth0.auth0 import (
+    OFFSET_LIMIT_ERROR,
     Auth0HostNotAllowedError,
+    Auth0OffsetLimitError,
     Auth0PaginationLimitError,
     Auth0PaginationStalledError,
     Auth0ResponseTooLargeError,
@@ -474,6 +476,127 @@ class TestGetRows:
         assert result.requests[1].param("page") is None
         assert list(zip(result.paths[2:], result.params("from")[2:])) == expected_member_requests
 
+    @pytest.mark.parametrize(
+        "endpoint, data_key, page_1_extra, terminal_page",
+        [
+            # Invitations report no `total`, so only the short page ends the walk.
+            ("organization_invitations", "invitations", {}, 1),
+            # A `total` that the full page reaches ends the walk without an extra request.
+            ("role_permissions", "permissions", {"total": 100}, 0),
+            ("user_permissions", "permissions", {"total": 101}, 1),
+        ],
+    )
+    def test_offset_child_walks_each_parent_by_page(
+        self, endpoint: str, data_key: str, page_1_extra: dict[str, Any], terminal_page: int
+    ) -> None:
+        config = AUTH0_ENDPOINTS[endpoint]
+        parent_config = AUTH0_ENDPOINTS[config.parent or ""]
+        parent_rows = [{config.parent_id_field: "p|1"}, {config.parent_id_field: "p|2"}]
+        parent_body: dict[str, Any] = {parent_config.data_key or "": parent_rows, "total": 2}
+        full_page = [
+            {"id": f"x{i}", "permission_name": f"read:{i}", "resource_server_identifier": "api"} for i in range(100)
+        ]
+        child_pages = [ScriptedResponse(json={data_key: full_page, **page_1_extra})]
+        if terminal_page == 1:
+            child_pages.append(ScriptedResponse(json={data_key: [{"id": "last", "permission_name": "write:last"}]}))
+        result = self._run(
+            endpoint,
+            [
+                ScriptedResponse(json=parent_body),
+                *child_pages,
+                # Deleted after the parent page was read.
+                ScriptedResponse(status=404),
+            ],
+        )
+
+        assert result.raised is None
+        assert len(result.rows) == 100 + terminal_page
+        assert {row[config.parent_id_column or ""] for row in result.rows} == {"p|1"}
+        child_requests = result.requests[2:]
+        assert [r.param("page") for r in child_requests] == [str(p) for p in range(terminal_page + 1)] + ["0"]
+        assert {r.param("per_page") for r in child_requests} == {"100"}
+        assert {r.param("from") for r in child_requests} == {None}
+        # Oldest first, so an invitation sent mid-walk lands after the pages already read.
+        expected_sort = "created_at:1" if endpoint == "organization_invitations" else None
+        assert {r.param("sort") for r in child_requests} == {expected_sort}
+        assert result.saved_states[:terminal_page] == [Auth0ResumeConfig(page=0, child_checkpoint="1")][:terminal_page]
+        assert result.saved_states[terminal_page] == Auth0ResumeConfig(page=0, last_parent_id="p|1")
+
+    def test_offset_child_resumes_at_the_saved_page(self) -> None:
+        roles = {"roles": [{"id": "rol_1"}, {"id": "rol_2"}], "total": 2}
+        permission = {"resource_server_identifier": "api", "permission_name": "read:x"}
+        result = self._run(
+            "role_permissions",
+            [
+                ScriptedResponse(json=roles),
+                ScriptedResponse(json={"permissions": [permission], "total": 301}),
+                ScriptedResponse(json={"permissions": []}),
+            ],
+            resume_state=Auth0ResumeConfig(page=0, last_parent_id=None, child_checkpoint="3"),
+        )
+
+        assert result.raised is None
+        assert result.rows == [{**permission, "role_id": "rol_1"}]
+        assert list(zip(result.paths[2:], result.params("page")[2:])) == [
+            ("/api/v2/roles/rol_1/permissions", "3"),
+            ("/api/v2/roles/rol_2/permissions", "0"),
+        ]
+
+    @pytest.mark.parametrize(
+        "full_pages, refused_status, expected_error",
+        [
+            (10, 400, Auth0OffsetLimitError),
+            # Only Auth0's offset-limit refusal maps to the offset error; other refusals stay HTTP errors.
+            (10, 403, requests.HTTPError),
+            (0, 400, requests.HTTPError),
+        ],
+    )
+    def test_offset_child_fails_loudly_at_the_offset_limit(
+        self, full_pages: int, refused_status: int, expected_error: type[Exception]
+    ) -> None:
+        orgs = {"organizations": [{"id": "org_1"}, {"id": "org_2"}]}
+        full_page = {"invitations": [{"id": f"uinv_{i}"} for i in range(100)]}
+        result = self._run(
+            "organization_invitations",
+            [
+                ScriptedResponse(json=orgs),
+                *[ScriptedResponse(json=full_page)] * full_pages,
+                ScriptedResponse(status=refused_status),
+                ScriptedResponse(json={"invitations": [{"id": "uinv_other"}]}),
+            ],
+        )
+
+        assert type(result.raised) is expected_error
+        # The source maps this message to a non-retryable error, so a full refresh never reports success
+        # with the oversized parent's later rows missing.
+        assert (OFFSET_LIMIT_ERROR in str(result.raised)) == (expected_error is Auth0OffsetLimitError)
+        assert "/api/v2/organizations/org_2/invitations" not in result.paths
+
+    def test_organization_invitations_omit_the_invitation_ticket(self) -> None:
+        orgs = {"organizations": [{"id": "org_1"}]}
+        invitation = {
+            "id": "uinv_1",
+            "organization_id": "org_1",
+            "invitee": {"email": "person@example.com"},
+            "invitation_url": "https://app.example.com/login?invitation=tkt_secret&organization=org_1",
+            "ticket_id": "tkt_secret",
+            "created_at": "2024-01-01T00:00:00.000Z",
+        }
+        result = self._run(
+            "organization_invitations",
+            [ScriptedResponse(json=orgs), ScriptedResponse(json={"invitations": [invitation]})],
+        )
+
+        assert result.raised is None
+        assert result.rows == [
+            {
+                "id": "uinv_1",
+                "organization_id": "org_1",
+                "invitee": {"email": "person@example.com"},
+                "created_at": "2024-01-01T00:00:00.000Z",
+            }
+        ]
+
     def test_role_members_omit_identity_provider_tokens(self) -> None:
         roles = {"roles": [{"id": "rol_1"}], "total": 1}
         member = {"user_id": "auth0|1", "identities": [{"provider": "google-oauth2", "access_token": "shh"}]}
@@ -591,6 +714,24 @@ class TestValidateCredentials:
         assert result == expected
         if child_response is not None:
             assert network.requests_log[-1].path == "/api/v2/organizations/org_1/members"
+
+    def test_scoped_probe_of_an_offset_child_pages_by_offset(self) -> None:
+        script = [
+            ScriptedResponse(json=TOKEN_JSON),
+            ScriptedResponse(json={"roles": [{"id": "rol_1"}], "total": 1}),
+            ScriptedResponse(json={}),
+        ]
+        with scripted_network(script) as network:
+            result = validate_credentials(DOMAIN, "cid", "secret", "v2", schema_name="role_permissions", team_id=1)
+
+        child_request = network.requests_log[-1]
+        assert result == (True, None)
+        assert child_request.path == "/api/v2/roles/rol_1/permissions"
+        assert (child_request.param("page"), child_request.param("per_page"), child_request.param("take")) == (
+            "0",
+            "1",
+            None,
+        )
 
     def test_scoped_probe_refuses_a_redirect(self) -> None:
         ok, error = self._validate(

@@ -7,8 +7,10 @@ from django.db import DatabaseError
 
 import structlog
 
+from posthog.ph_client import ScopedCapture
+
 from products.wizard.backend.facade.contracts import WizardRunArtifactDTO, WizardRunDTO, WizardRunPullRequestArtifactDTO
-from products.wizard.backend.facade.enums import WizardRunStatus
+from products.wizard.backend.facade.enums import WizardRunArtifactType, WizardRunStatus
 from products.wizard.backend.logic.workers.contracts import WizardWorkerTelemetry
 from products.wizard.backend.logic.workers.wizard_error_output import WizardErrorLine
 from products.wizard.backend.observability import events, metrics
@@ -198,6 +200,15 @@ class WizardObservability:
             level=logging.WARNING,
         )
 
+    def artifact_skipped(
+        self, team_id: int, run_id: UUID, *, artifact_type: WizardRunArtifactType, reason: str
+    ) -> None:
+        self._observe(
+            name="wizard_artifact_skipped",
+            context={"team_id": team_id, "run_id": str(run_id), "artifact_type": artifact_type.value, "reason": reason},
+            level=logging.WARNING,
+        )
+
     def artifact_created(self, run: WizardRunDTO, artifact: WizardRunArtifactDTO) -> None:
         self._observe(
             name="wizard_artifact_created",
@@ -218,6 +229,18 @@ class WizardObservability:
                 "repository": artifact.repository,
                 "pull_request_number": artifact.number,
             },
+        )
+
+    def pull_request_finished(
+        self, run: WizardRunDTO, artifact: WizardRunPullRequestArtifactDTO, capture: ScopedCapture
+    ) -> None:
+        # Not through _observe: the Celery task retries a failed capture, so the error must reach it.
+        events.enqueue_pull_request_finished(run, artifact, capture)
+        logger.info(
+            "wizard_pull_request_finished",
+            **self._run_context(run),
+            artifact_id=str(artifact.id),
+            state=str(artifact.state),
         )
 
     def worker_cleanup_finished(

@@ -18,15 +18,18 @@ describe('notebookWidgetTrustLogic', () => {
     function trustFor({
         userId = 12,
         buildHash = BUILD_HASH,
+        inputScope,
     }: {
         userId?: number | null
         buildHash?: string | null
+        inputScope?: string
     } = {}): NotebookWidgetTrust {
         return getNotebookWidgetTrust({
             trustByUser: notebookWidgetTrustLogic.values.trustByUser,
             sessionBuildHashes: notebookWidgetTrustLogic.values.sessionBuildHashes,
             userId,
             buildHash,
+            inputScope,
         })
     }
 
@@ -37,6 +40,17 @@ describe('notebookWidgetTrustLogic', () => {
         expect(trustFor({ buildHash: 'b'.repeat(64) }).buildTrusted).toBe(false)
         expect(trustFor({ userId: 13 }).buildTrusted).toBe(false)
         expect(trustFor({ buildHash: 'not-a-build-hash' }).buildTrusted).toBe(false)
+    })
+
+    it('requires a new decision when a widget gains variable access', () => {
+        notebookWidgetTrustLogic.actions.trustBuild(12, BUILD_HASH)
+        const inputScope = JSON.stringify([1, 'notebook', 'widget', 'country'])
+        expect(trustFor({ inputScope }).buildTrusted).toBe(false)
+        notebookWidgetTrustLogic.actions.trustBuild(12, BUILD_HASH, inputScope)
+        expect(trustFor({ inputScope }).buildTrusted).toBe(true)
+        expect(
+            trustFor({ inputScope: JSON.stringify([1, 'notebook', 'widget', 'country', 'period']) }).buildTrusted
+        ).toBe(false)
     })
 
     it('keeps anonymous approval in the current session only', () => {

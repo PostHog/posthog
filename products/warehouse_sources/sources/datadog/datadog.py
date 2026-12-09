@@ -17,6 +17,7 @@ from products.warehouse_sources.sources.datadog.settings import (
 from products.warehouse_sources.sources.sdk import (
     ResumableSourceManager,
     SourceResponse,
+    flatten_jsonapi,
     make_tracked_session,
     retry_with_deadline,
     schema_for_resource,
@@ -139,7 +140,7 @@ def _build_initial_params(
     if config.pagination == "offset" and config.offset_param:
         params[config.offset_param] = 0
     if config.pagination == "page" and config.page_index_param:
-        params[config.page_index_param] = 0
+        params[config.page_index_param] = config.page_start
 
     if config.sort_param:
         params["sort"] = config.sort_param
@@ -191,16 +192,6 @@ def _extract_items(response_json: Any, config: DatadogEndpointConfig) -> list[di
     return raw
 
 
-def _flatten_item(item: dict[str, Any]) -> dict[str, Any]:
-    """Lift a v2 JSON:API record's ``attributes`` object to the root, keeping ``id``/``type``."""
-    attributes = item.get("attributes")
-    if isinstance(attributes, dict):
-        item.pop("attributes")
-        for key, value in attributes.items():
-            item.setdefault(key, value)
-    return item
-
-
 def _is_same_host(url: str, host: str) -> bool:
     """True only for ``https`` URLs whose netloc matches the resolved Datadog API host."""
     parsed = urlparse(url)
@@ -245,7 +236,7 @@ def _compute_next_url(
     query = dict(parse_qsl(parsed.query, keep_blank_values=True))
 
     if config.pagination == "page" and config.page_index_param:
-        current = int(query.get(config.page_index_param, 0))
+        current = int(query.get(config.page_index_param, config.page_start))
         query[config.page_index_param] = str(current + 1)
     elif config.pagination == "offset" and config.offset_param:
         current = int(query.get(config.offset_param, 0))
@@ -317,7 +308,7 @@ def _walk(
         items = _extract_items(data, config)
         if items:
             if config.flatten_attributes:
-                items = [_flatten_item(item) for item in items]
+                items = [flatten_jsonapi(item, relationships_as_ids=False) for item in items]
             if config.row_transform is not None:
                 items = [config.row_transform(item) for item in items]
             yield items

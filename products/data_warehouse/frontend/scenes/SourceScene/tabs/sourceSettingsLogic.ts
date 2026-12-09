@@ -36,8 +36,11 @@ import {
 } from '~/types'
 
 import { groupTablesBySchema } from 'products/data_warehouse/frontend/shared/components/forms/schemaGroupingUtils'
-import { confirmPendingSelfManagedSync } from 'products/data_warehouse/frontend/shared/confirmPendingSelfManagedSync'
-import { FILE_UPLOAD_SOURCE_LABEL, isFileUploadSource } from 'products/data_warehouse/frontend/shared/fileUploadSources'
+import {
+    confirmPendingSelfManagedReload,
+    confirmPendingSelfManagedSync,
+} from 'products/data_warehouse/frontend/shared/confirmPendingSelfManagedSync'
+import { sourceTypeLabel } from 'products/data_warehouse/frontend/shared/fileUploadSources'
 import {
     clonePayloadPreservingFiles,
     findUploadedFiles,
@@ -50,7 +53,7 @@ import { SourceConfigResponseApi } from 'products/warehouse_sources/frontend/gen
 import { sourcesDataLogic } from '../../../shared/logics/sourcesDataLogic'
 import { availableSourcesLogic } from '../../NewSourceScene/availableSourcesLogic'
 import { SSH_FIELD, getErrorsForFields } from '../../NewSourceScene/sourceWizardLogic'
-import { sourceSceneLogic } from '../SourceScene'
+import { SOURCE_PLACEHOLDER_NAME, sourceSceneLogic } from '../SourceScene'
 
 export interface SourceSettingsLogicProps {
     id: string
@@ -95,7 +98,13 @@ function nextJobsPollDelay(softFailureCount: number): number {
 // dropped edits like sync_frequency.
 // Incremental is missing here on purpose: it merges on a primary key, which differs per table and
 // so cannot come from one batch choice.
-export type BulkSyncMethod = 'full_refresh' | 'append'
+export type BulkSyncMethod = 'full_refresh' | 'append' | 'xmin'
+
+// xmin reads Postgres' system column, so only a source that can sync it gets the option. The schema
+// API still refuses a table that has no physical `xmin`, such as a view.
+export function bulkSyncMethodOptions(sourceSupportsXmin: boolean): BulkSyncMethod[] {
+    return sourceSupportsXmin ? ['full_refresh', 'append', 'xmin'] : ['full_refresh', 'append']
+}
 
 // CDC and webhook tables are held back because moving them off their sync method drops changes
 // that only a full resync recovers.
@@ -108,6 +117,13 @@ export function bulkSyncMethodDisabledReason(
     }
     if (syncType === 'append' && schemas.some((schema) => !schema.incremental_field)) {
         return 'Append needs an incremental field, which some selected tables have not got'
+    }
+    // The schema API refuses a switch to xmin without a key, and a table already on xmin keeps its own.
+    if (
+        syncType === 'xmin' &&
+        schemas.some((schema) => schema.sync_type !== 'xmin' && !schema.primary_key_columns?.length)
+    ) {
+        return 'xmin needs a primary key, which some selected tables have not got'
     }
     return undefined
 }
@@ -348,16 +364,22 @@ export function schemasNeedingLookbackResync(source: ExternalDataSource | null):
 // the backend to discover and fill in default sync settings as part of the same update.
 // Blocked tables are enabled along with the rest on purpose. An operator who fixed the key or the
 // duplicates at the source for many tables at once has to be able to turn them back on in one go.
+// Migrated self-managed tables arrive with a full refresh and the model's default frequency, which
+// nobody chose, so they get the frequency the user picked in the confirm dialog.
 export function buildBulkEnablePayloads(
-    schemas: ExternalDataSourceSchema[]
+    schemas: ExternalDataSourceSchema[],
+    pendingSelfManagedSyncFrequency?: DataWarehouseSyncInterval
 ): (Partial<ExternalDataSourceSchema> & Pick<ExternalDataSourceSchema, 'id'> & { apply_sync_defaults?: boolean })[] {
     return schemas
         .filter((schema) => !schema.should_sync)
-        .map((schema) =>
-            schema.sync_type
-                ? { id: schema.id, should_sync: true }
-                : { id: schema.id, should_sync: true, apply_sync_defaults: true }
-        )
+        .map((schema) => ({
+            id: schema.id,
+            should_sync: true,
+            ...(schema.sync_type ? {} : { apply_sync_defaults: true }),
+            ...(schema.pending_self_managed_table && pendingSelfManagedSyncFrequency
+                ? { sync_frequency: clampSyncFrequency(pendingSelfManagedSyncFrequency) }
+                : {}),
+        }))
 }
 
 function reportBulkResult(verb: string, total: number, failed: number, skipped: number, skipReason = ''): void {
@@ -444,7 +466,11 @@ export interface sourceSettingsLogicActions {
     bulkDisable: (schemas: ExternalDataSourceSchema[]) => {
         schemas: ExternalDataSourceSchema[]
     }
-    bulkEnable: (schemas: ExternalDataSourceSchema[]) => {
+    bulkEnable: (
+        schemas: ExternalDataSourceSchema[],
+        pendingSelfManagedSyncFrequency?: DataWarehouseSyncInterval
+    ) => {
+        pendingSelfManagedSyncFrequency: DataWarehouseSyncInterval | undefined
         schemas: ExternalDataSourceSchema[]
     }
     bulkResync: (schemas: ExternalDataSourceSchema[]) => {
@@ -484,31 +510,31 @@ export interface sourceSettingsLogicActions {
     loadCdcStatusSuccess: (
         cdcStatus: {
             enabled: boolean
-            lag_bytes?: number | null | undefined
-            lag_critical_threshold_mb?: number | undefined
-            lag_warning_threshold_mb?: number | undefined
-            management_mode?: 'posthog' | 'self_managed' | undefined
-            publication_exists?: boolean | undefined
-            publication_name?: string | undefined
-            published_tables?: string[] | undefined
-            schedule_paused?: boolean | undefined
-            slot_exists?: boolean | undefined
-            slot_name?: string | undefined
+            lag_bytes?: number | null
+            lag_critical_threshold_mb?: number
+            lag_warning_threshold_mb?: number
+            management_mode?: 'posthog' | 'self_managed'
+            publication_exists?: boolean
+            publication_name?: string
+            published_tables?: string[]
+            schedule_paused?: boolean
+            slot_exists?: boolean
+            slot_name?: string
         },
         payload?: any
     ) => {
         cdcStatus: {
             enabled: boolean
-            lag_bytes?: number | null | undefined
-            lag_critical_threshold_mb?: number | undefined
-            lag_warning_threshold_mb?: number | undefined
-            management_mode?: 'posthog' | 'self_managed' | undefined
-            publication_exists?: boolean | undefined
-            publication_name?: string | undefined
-            published_tables?: string[] | undefined
-            schedule_paused?: boolean | undefined
-            slot_exists?: boolean | undefined
-            slot_name?: string | undefined
+            lag_bytes?: number | null
+            lag_critical_threshold_mb?: number
+            lag_warning_threshold_mb?: number
+            management_mode?: 'posthog' | 'self_managed'
+            publication_exists?: boolean
+            publication_name?: string
+            published_tables?: string[]
+            schedule_paused?: boolean
+            slot_exists?: boolean
+            slot_name?: string
         }
         payload?: any
     }
@@ -721,7 +747,10 @@ export const sourceSettingsLogic = kea<sourceSettingsLogicType>([
         resyncSchema: (schema: ExternalDataSourceSchema) => ({ schema }),
         cancelSchema: (schema: ExternalDataSourceSchema) => ({ schema }),
         deleteTable: (schema: ExternalDataSourceSchema) => ({ schema }),
-        bulkEnable: (schemas: ExternalDataSourceSchema[]) => ({ schemas }),
+        bulkEnable: (
+            schemas: ExternalDataSourceSchema[],
+            pendingSelfManagedSyncFrequency?: DataWarehouseSyncInterval
+        ) => ({ schemas, pendingSelfManagedSyncFrequency }),
         setBulkEnableLoading: (loading: boolean) => ({ loading }),
         bulkDisable: (schemas: ExternalDataSourceSchema[]) => ({ schemas }),
         bulkSetFrequency: (schemas: ExternalDataSourceSchema[], frequency: DataWarehouseSyncInterval) => ({
@@ -1224,6 +1253,23 @@ export const sourceSettingsLogic = kea<sourceSettingsLogicType>([
     listeners(({ values, actions, props, cache }) => {
         const schemaUpdateCache = getSchemaUpdateCache(cache)
 
+        const setSceneBreadcrumbName = (): void => {
+            const { source } = values
+            const label = source
+                ? sourceTypeLabel(source.source_type, values.availableSources)
+                : SOURCE_PLACEHOLDER_NAME
+            const breadcrumbName = source?.access_method === 'direct' ? source.prefix || label : label
+
+            const sceneLogicInstance =
+                sourceSceneLogic.findMounted({ id: `managed-${props.id}` }) ??
+                sourceSceneLogic.findMounted({ id: props.id })
+
+            sceneLogicInstance?.actions.setBreadcrumbName(breadcrumbName)
+            if (source) {
+                sceneLogicInstance?.actions.setRecentName(source.prefix ? `${label} (${source.prefix})` : label)
+            }
+        }
+
         const scheduleSchemaUpdateFlush = (): void => {
             if (schemaUpdateCache.schemaUpdateFlushTimer) {
                 clearTimeout(schemaUpdateCache.schemaUpdateFlushTimer)
@@ -1284,6 +1330,7 @@ export const sourceSettingsLogic = kea<sourceSettingsLogicType>([
                         }
                     } catch (error: any) {
                         for (const failedUpdate of batchSchemaUpdates) {
+                            // oxlint-disable-next-line react-doctor/js-cache-property-access
                             delete schemaUpdateCache.inFlightSchemaUpdates[failedUpdate.schema.id]
 
                             // If a newer edit for this schema is queued, fold the failed fields into it
@@ -1348,7 +1395,9 @@ export const sourceSettingsLogic = kea<sourceSettingsLogicType>([
                 const current = values.source?.schemas.find((s) => s.id === schema.id)
                 const turnsSyncingOn = schema.should_sync && !current?.should_sync
                 if (turnsSyncingOn && schema.pending_self_managed_table) {
-                    confirmPendingSelfManagedSync(1, () => queueSchemaUpdates([schema]))
+                    confirmPendingSelfManagedSync(schema.sync_type, (syncFrequency) =>
+                        queueSchemaUpdates([{ ...schema, sync_frequency: syncFrequency }])
+                    )
                     return
                 }
                 queueSchemaUpdates([schema])
@@ -1378,13 +1427,6 @@ export const sourceSettingsLogic = kea<sourceSettingsLogicType>([
                     actions.loadCdcStatus()
                 }
 
-                const breadcrumbName =
-                    values.source?.access_method === 'direct'
-                        ? values.source?.prefix || values.source?.source_type || 'Source'
-                        : isFileUploadSource(values.source)
-                          ? FILE_UPLOAD_SOURCE_LABEL
-                          : values.source?.source_type || 'Source'
-
                 if (values.pollPauseCount === 0) {
                     cache.disposables.add(() => {
                         const timerId = setTimeout(() => {
@@ -1394,12 +1436,9 @@ export const sourceSettingsLogic = kea<sourceSettingsLogicType>([
                     }, 'sourceRefreshTimeout')
                 }
 
-                const sceneLogicInstance =
-                    sourceSceneLogic.findMounted({ id: `managed-${props.id}` }) ??
-                    sourceSceneLogic.findMounted({ id: props.id })
-
-                sceneLogicInstance?.actions.setBreadcrumbName(breadcrumbName)
+                setSceneBreadcrumbName()
             },
+            [availableSourcesLogic.actionTypes.loadSuccess]: setSceneBreadcrumbName,
             loadSourceFailure: () => {
                 if (values.pollPauseCount === 0) {
                     cache.disposables.add(() => {
@@ -1519,6 +1558,7 @@ export const sourceSettingsLogic = kea<sourceSettingsLogicType>([
             reloadSchema: async ({ schema }) => {
                 const runReload = async (): Promise<void> => {
                     // Optimistic UI updates before sending updates to the backend
+                    // oxlint-disable-next-line react-doctor/no-json-parse-stringify-clone
                     const clonedSource = JSON.parse(JSON.stringify(values.source)) as ExternalDataSource
                     const schemaIndex = clonedSource.schemas.findIndex((n) => n.id === schema.id)
                     clonedSource.status = ExternalDataJobStatus.Running
@@ -1539,13 +1579,14 @@ export const sourceSettingsLogic = kea<sourceSettingsLogicType>([
                     }
                 }
                 if (schema.pending_self_managed_table) {
-                    confirmPendingSelfManagedSync(1, () => void runReload())
+                    confirmPendingSelfManagedReload(schema.sync_type, () => void runReload())
                     return
                 }
                 await runReload()
             },
             resyncSchema: async ({ schema }) => {
                 // Optimistic UI updates before sending updates to the backend
+                // oxlint-disable-next-line react-doctor/no-json-parse-stringify-clone
                 const clonedSource = JSON.parse(JSON.stringify(values.source)) as ExternalDataSource
                 const schemaIndex = clonedSource.schemas.findIndex((n) => n.id === schema.id)
                 clonedSource.status = ExternalDataJobStatus.Running
@@ -1556,7 +1597,10 @@ export const sourceSettingsLogic = kea<sourceSettingsLogicType>([
                 try {
                     await api.externalDataSchemas.resync(schema.id)
 
-                    posthog.capture('schema resynced', { sourceType: clonedSource.source_type })
+                    posthog.capture('schema resynced', {
+                        sourceType: clonedSource.source_type,
+                        resyncHistoryLimitDays: schema.resync_history_limit_days ?? null,
+                    })
                 } catch (e: any) {
                     if (e.message) {
                         lemonToast.error(e.message)
@@ -1582,6 +1626,7 @@ export const sourceSettingsLogic = kea<sourceSettingsLogicType>([
             },
             deleteTable: async ({ schema }) => {
                 // Optimistic UI updates before sending updates to the backend
+                // oxlint-disable-next-line react-doctor/no-json-parse-stringify-clone
                 const clonedSource = JSON.parse(JSON.stringify(values.source)) as ExternalDataSource
                 const schemaIndex = clonedSource.schemas.findIndex((n) => n.id === schema.id)
                 if (schemaIndex === -1) {
@@ -1607,7 +1652,7 @@ export const sourceSettingsLogic = kea<sourceSettingsLogicType>([
                     }
                 }
             },
-            bulkEnable: async ({ schemas }) => {
+            bulkEnable: async ({ schemas, pendingSelfManagedSyncFrequency }) => {
                 // Guard against concurrent submissions — a rapid double-click (e.g. on the
                 // imperative dialog's Enable button, which can't reactively disable) would
                 // otherwise fire the PATCH twice and prepare duplicate schedule side effects.
@@ -1615,7 +1660,7 @@ export const sourceSettingsLogic = kea<sourceSettingsLogicType>([
                     return
                 }
                 cache.bulkEnableInFlight = true
-                const payloads = buildBulkEnablePayloads(schemas)
+                const payloads = buildBulkEnablePayloads(schemas, pendingSelfManagedSyncFrequency)
                 if (payloads.length === 0) {
                     lemonToast.info('All selected schemas are already enabled')
                     actions.setBulkEnableLoading(false)
@@ -1634,6 +1679,10 @@ export const sourceSettingsLogic = kea<sourceSettingsLogicType>([
                         sourceType: values.source?.source_type,
                         count: payloads.length,
                         defaultsApplied: defaultsCount,
+                        pendingSelfManagedCount: schemas.filter(
+                            (schema) => !schema.should_sync && schema.pending_self_managed_table
+                        ).length,
+                        pendingSelfManagedSyncFrequency,
                     })
                     lemonToast.success(
                         defaultsCount > 0
@@ -1705,6 +1754,7 @@ export const sourceSettingsLogic = kea<sourceSettingsLogicType>([
                 posthog.capture('schemas bulk resynced', {
                     sourceType: values.source?.source_type,
                     count: schemas.length,
+                    historyLimitedCount: schemas.filter((schema) => schema.resync_history_limit_days != null).length,
                 })
                 reportBulkResult('Resyncing', schemas.length, failed, 0)
             },

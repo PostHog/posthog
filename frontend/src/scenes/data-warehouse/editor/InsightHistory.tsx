@@ -9,11 +9,16 @@ import { LemonButton, LemonTag } from '@posthog/lemon-ui'
 import { SkeletonLog } from 'lib/components/ActivityLog/ActivityLog'
 import { CodeSnippet, Language } from 'lib/components/CodeSnippet'
 import MonacoDiffEditor from 'lib/components/MonacoDiffEditor'
+import { PayGateMini } from 'lib/components/PayGateMini/PayGateMini'
 import { TZLabel } from 'lib/components/TZLabel'
+import { FEATURE_FLAGS } from 'lib/constants'
 import { ProfilePicture } from 'lib/lemon-ui/ProfilePicture'
+import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { fullName } from 'lib/utils/strings'
+import { userLogic } from 'scenes/userLogic'
 
-import { InsightModel } from '~/types'
+import type { UserTypeEnumApi } from '~/generated/core/api.schemas'
+import { AvailableFeature, InsightModel } from '~/types'
 
 import { editorSceneLogic } from './editorSceneLogic'
 import { InsightQueryVersion, insightHistoryLogic } from './insightHistoryLogic'
@@ -23,6 +28,7 @@ interface VersionRowShellProps {
     createdAt: string
     authorName: string
     email?: string | null
+    authorType?: UserTypeEnumApi
     isSystem?: boolean
     tags?: JSX.Element
     onRestore?: () => void
@@ -33,6 +39,7 @@ function VersionRowShell({
     createdAt,
     authorName,
     email,
+    authorType,
     isSystem,
     tags,
     onRestore,
@@ -59,6 +66,7 @@ function VersionRowShell({
                             user={{
                                 first_name: isSystem ? authorName : undefined,
                                 email: email ?? undefined,
+                                type: authorType,
                             }}
                             type={isSystem ? 'system' : 'person'}
                             size="xs"
@@ -96,6 +104,7 @@ function EditVersionRow({ version, isCurrent }: { version: InsightQueryVersion; 
             createdAt={version.createdAt}
             authorName={version.authorName}
             email={version.email}
+            authorType={version.authorType}
             isSystem={version.isSystem}
             tags={
                 isCurrent ? (
@@ -137,6 +146,7 @@ function OriginalVersionRow({
             createdAt={insight.created_at}
             authorName={insight.created_by ? fullName(insight.created_by) : 'Unknown'}
             email={insight.created_by?.email}
+            authorType={insight.created_by?.type}
             tags={
                 <>
                     <LemonTag size="small">Original</LemonTag>
@@ -174,7 +184,6 @@ function SqlDiffViewer({ before, after }: { before: string; after: string }): JS
                 language="hogQL"
                 width={width}
                 options={{
-                    renderOverviewRuler: false,
                     scrollBeyondLastLine: false,
                     renderGutterMenu: false,
                     scrollbar: {
@@ -187,11 +196,22 @@ function SqlDiffViewer({ before, after }: { before: string; after: string }): JS
 }
 
 export function InsightHistory({ insight }: { insight: InsightModel | null }): JSX.Element {
-    return insight ? (
-        <InsightHistoryContent insight={insight} />
-    ) : (
-        // The insight itself is still loading — the tab shows immediately, the content follows
-        <InsightHistorySkeleton />
+    const { user } = useValues(userLogic)
+    const { featureFlags } = useValues(featureFlagLogic)
+
+    return (
+        <PayGateMini
+            feature={AvailableFeature.AUDIT_LOGS}
+            featureDetail="sql-editor-insight-history"
+            overrideShouldShowGate={user?.is_impersonated || !!featureFlags[FEATURE_FLAGS.AUDIT_LOGS_ACCESS]}
+        >
+            {insight ? (
+                <InsightHistoryContent insight={insight} />
+            ) : (
+                // The insight itself is still loading — the tab shows immediately, the content follows
+                <InsightHistorySkeleton />
+            )}
+        </PayGateMini>
     )
 }
 

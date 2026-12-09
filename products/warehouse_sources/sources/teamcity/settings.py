@@ -7,6 +7,10 @@ from products.warehouse_sources.sources.sdk import IncrementalField, Incremental
 # but accepts larger counts. Occurrence rows are small, so we fetch them in bigger pages.
 DEFAULT_PAGE_SIZE = 100
 OCCURRENCE_PAGE_SIZE = 1000
+# Investigations and mutes change while a walk pages by offset, which can skip or repeat rows,
+# so they use large pages. One row can list hundreds of tests (tens of KB), so 2000 rows stay
+# well under MAX_RESPONSE_BYTES. A longer list still pages by offset.
+OPEN_STATE_PAGE_SIZE = 2_000
 
 # Hard cap on pages fetched per parent build during occurrence fan-out, to bound runaway
 # pagination. A structured warning is logged if the cap is reached.
@@ -97,11 +101,17 @@ class TeamCityEndpointConfig:
     primary_keys: list[str] = field(default_factory=lambda: ["id"])
     # TeamCity list endpoints return newest-first and expose no sort control.
     sort_mode: Literal["asc", "desc"] = "desc"
-    page_size: int = DEFAULT_PAGE_SIZE
+    # None for collections the server returns whole, with no nextHref to follow: sending
+    # a `count` there would silently truncate the list.
+    page_size: Optional[int] = DEFAULT_PAGE_SIZE
     # Fan-out: occurrences can only be listed scoped to a build, so they are fetched by
-    # walking the builds endpoint and querying this child once per build.
+    # walking the builds endpoint and querying this child once per build. A child path with
+    # a {build_id} placeholder addresses the build in the path instead of the locator.
     fan_out_over_builds: bool = False
     should_sync_default: bool = True
+    # False for lists that change during a walk: a stored `start:N` offset can be stale by the
+    # time a later attempt uses it, so an interrupted run starts again from the first page.
+    resumable: bool = True
 
 
 TEAMCITY_ENDPOINTS: dict[str, TeamCityEndpointConfig] = {
@@ -222,6 +232,83 @@ TEAMCITY_ENDPOINTS: dict[str, TeamCityEndpointConfig] = {
         page_size=OCCURRENCE_PAGE_SIZE,
         fan_out_over_builds=True,
         should_sync_default=False,
+    ),
+    "build_statistics": TeamCityEndpointConfig(
+        name="build_statistics",
+        path="/builds/id:{build_id}/statistics",
+        response_key="property",
+        fields="count,property(name,value)",
+        supports_incremental=True,
+        incremental_fields=_build_finish_date_incremental_fields(),
+        partition_key=FAN_OUT_BUILD_FINISH_DATE_FIELD,
+        # Statistic names are only unique within a build.
+        primary_keys=[FAN_OUT_BUILD_ID_FIELD, "name"],
+        page_size=None,
+        fan_out_over_builds=True,
+        should_sync_default=False,
+    ),
+    "users": TeamCityEndpointConfig(
+        name="users",
+        path="/users",
+        response_key="user",
+        fields="count,nextHref,user(id,username,name,email,lastLogin)",
+        supports_incremental=False,
+        timestamp_fields=["lastLogin"],
+        page_size=None,
+        # Listing users needs the global "View user profile" permission, which most project
+        # roles lack; on by default it would fail the sync for those tokens with a 403.
+        should_sync_default=False,
+    ),
+    # TeamCity deletes a mute when it is unmuted and an investigation when it is removed; a
+    # FIXED or GIVEN_UP investigation stays listed. No locator filters on a change time, so
+    # both are full refresh.
+    "investigations": TeamCityEndpointConfig(
+        name="investigations",
+        path="/investigations",
+        response_key="investigation",
+        fields=(
+            "count,nextHref,investigation(id,state,assignee(id,username,name),"
+            "assignment(timestamp,text,user(id,username,name)),resolution(type,time),"
+            "scope(project(id,name),buildTypes(buildType(id,name,projectId))),"
+            "target(anyProblem,tests(test(id,name)),problems(problem(id,type,identity))))"
+        ),
+        supports_incremental=False,
+        page_size=OPEN_STATE_PAGE_SIZE,
+        resumable=False,
+    ),
+    "mutes": TeamCityEndpointConfig(
+        name="mutes",
+        path="/mutes",
+        response_key="mute",
+        fields=(
+            "count,nextHref,mute(id,assignment(timestamp,text,user(id,username,name)),resolution(type,time),"
+            "scope(project(id,name),buildTypes(buildType(id,name,projectId))),"
+            "target(tests(test(id,name)),problems(problem(id,type,identity))))"
+        ),
+        supports_incremental=False,
+        page_size=OPEN_STATE_PAGE_SIZE,
+        resumable=False,
+    ),
+    "agent_pools": TeamCityEndpointConfig(
+        name="agent_pools",
+        path="/agentPools",
+        response_key="agentPool",
+        fields="count,nextHref,agentPool(id,name,maxAgents,ownerProject(id,name),projects(project(id,name)),agents(agent(id,name)))",
+        supports_incremental=False,
+        # The agent pool locator documents no count/start dimensions; the list comes back whole.
+        page_size=None,
+    ),
+    "vcs_root_instances": TeamCityEndpointConfig(
+        name="vcs_root_instances",
+        path="/vcs-root-instances",
+        response_key="vcs-root-instance",
+        # `properties` is left out: it carries the VCS connection settings (URLs, usernames).
+        fields=(
+            "count,nextHref,vcs-root-instance(id,vcs-root-id,name,vcsName,modificationCheckInterval,"
+            "commitHookMode,lastVersion,vcs-root(id,name,project(id,name)),"
+            "status(current(status,timestamp),previous(status,timestamp)),repositoryState(timestamp,count))"
+        ),
+        supports_incremental=False,
     ),
 }
 

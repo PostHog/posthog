@@ -1,6 +1,6 @@
 from datetime import datetime
 from functools import lru_cache
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import structlog
 import posthoganalytics
@@ -13,14 +13,17 @@ from posthog.dataclasses import frozen
 from products.data_modeling.backend.facade.api import (
     IncrementalConfig,
     definition_fingerprint,
+    deserialize_watermark,
     get_incremental_config,
     get_incremental_state,
     is_materialization_fresh,
 )
 from products.data_modeling.backend.facade.models import DataModelingJob, DataWarehouseSavedQuery
 from products.engineering_analytics.backend.facade.contracts import MATERIALIZED_VIEWS_FEATURE_FLAG, CIDataFreshness
+from products.engineering_analytics.backend.logic.queries._workflow_filters import WIDEST_SCAN_FLOOR_SLACK
 from products.engineering_analytics.backend.logic.sources import GitHubTables, resolve_job_source_tables
 from products.engineering_analytics.backend.logic.views import ci_rows, depot_ci, workflow_jobs, workflow_runs
+from products.engineering_analytics.backend.logic.views.incremental_floor import SEED_LOOKBACK
 from products.warehouse_sources.backend.facade.api import import_started_before
 from products.warehouse_sources.backend.facade.types import DataWarehouseManagedViewSetKind
 
@@ -35,7 +38,6 @@ MAX_MATERIALIZATION_AGE = ci_rows.SYNC_FREQUENCY * 2
 
 
 def ci_tables(tables: GitHubTables, depot: depot_ci.DepotJobAttempts | None) -> list[str]:
-    """Every raw table a CI read of this repository touches."""
     names = [tables.pull_requests, tables.workflow_runs, tables.workflow_jobs]
     if depot is not None:
         names.append(depot.table)
@@ -68,12 +70,25 @@ def materialized_views_enabled(team: "Team") -> bool | None:
         return None
 
 
+def _log_fallback(
+    team: "Team",
+    tables: GitHubTables,
+    view: str,
+    gate: Literal["build_missing_or_stale", "definition_mismatch", "catalog_table_mismatch"],
+) -> None:
+    logger.warning(
+        "engineering_analytics_stored_ci_fallback", team_id=team.id, source_id=tables.source_id, view=view, gate=gate
+    )
+
+
 @frozen
 class MaterializedCI:
     source_id: str
     repository: str
     freshness: CIDataFreshness
     cache_scope: str
+    # The creation time of the oldest row both views hold.
+    covers_from: datetime
 
     @classmethod
     def resolve(
@@ -108,7 +123,6 @@ class MaterializedCI:
         if not all(_readable(catalog, name) for name in raw_tables):
             return None
 
-        # Read completion and its published table in one snapshot, so publication cannot race readiness.
         # A refresh publishes only on completion, so a running or failed one leaves the previous build readable.
         newest_build = {
             job.saved_query.name: job
@@ -120,8 +134,6 @@ class MaterializedCI:
                 saved_query__origin=DataWarehouseSavedQuery.Origin.MANAGED_VIEWSET,
                 saved_query__managed_viewset__kind=DataWarehouseManagedViewSetKind.ENGINEERING_ANALYTICS,
                 saved_query__deleted=False,
-                saved_query__is_materialized=True,
-                saved_query__table__deleted=False,
                 saved_query__name__in=(ci_rows.RUNS_VIEW_NAME, ci_rows.JOBS_VIEW_NAME),
             )
             .select_related("saved_query__table")
@@ -129,9 +141,12 @@ class MaterializedCI:
             .distinct("saved_query__name")
             if job.saved_query is not None
         }
+        if not newest_build:
+            return None
         expected = ci_rows.build_views(sources)
         materialized_at: dict[str, datetime] = {}
         started_at: dict[str, datetime] = {}
+        seeded_at: list[datetime] = []
         for name, fields, config, sql in (
             (ci_rows.RUNS_VIEW_NAME, ci_rows.RUN_FIELDS, ci_rows.RUN_INCREMENTAL_CONFIG, expected.runs),
             (ci_rows.JOBS_VIEW_NAME, ci_rows.JOB_FIELDS, ci_rows.JOB_INCREMENTAL_CONFIG, expected.jobs),
@@ -141,13 +156,30 @@ class MaterializedCI:
             if (
                 job is None
                 or view is None
+                or not view.is_materialized
                 or view.table is None
-                or view.table.team_id != team.id
+                or view.table.deleted
+                or not is_materialization_fresh(job.last_run_at, int(MAX_MATERIALIZATION_AGE.total_seconds()))
+            ):
+                _log_fallback(team, tables, name, "build_missing_or_stale")
+                return None
+            incremental = get_incremental_config(view)
+            fingerprint = _definition_fingerprint(sql, incremental) if incremental is not None else None
+            state = get_incremental_state(view)
+            # Recorded after the full build computed its seed floor, so SEED_LOOKBACK before it stays inside the seed.
+            full_refresh_at = deserialize_watermark(state.last_full_refresh_at, "datetime")
+            if (
+                view.table.team_id != team.id
                 or not fields.keys() <= (view.table.columns or {}).keys()
                 or view.query != {"kind": "HogQLQuery", "query": sql}
                 or view.incremental_config != config
-                or not _readable(catalog, name)
+                or fingerprint is None
+                or fingerprint != state.definition_fingerprint
+                or full_refresh_at is None
             ):
+                _log_fallback(team, tables, name, "definition_mismatch")
+                return None
+            if not _readable(catalog, name):
                 return None
             table = catalog.get_table(name)
             if (
@@ -158,16 +190,11 @@ class MaterializedCI:
                 or table.queryable_folder != view.table.queryable_folder
                 or not fields.keys() <= table.fields.keys()
             ):
+                _log_fallback(team, tables, name, "catalog_table_mismatch")
                 return None
-            incremental = get_incremental_config(view)
-            fingerprint = _definition_fingerprint(sql, incremental) if incremental is not None else None
-            if fingerprint is None or fingerprint != get_incremental_state(view).definition_fingerprint:
-                return None
-            completed_at = job.last_run_at
-            if not is_materialization_fresh(completed_at, int(MAX_MATERIALIZATION_AGE.total_seconds())):
-                return None
-            materialized_at[name] = completed_at
+            materialized_at[name] = job.last_run_at
             started_at[name] = job.created_at
+            seeded_at.append(full_refresh_at)
 
         runs_at = materialized_at[ci_rows.RUNS_VIEW_NAME]
         jobs_at = materialized_at[ci_rows.JOBS_VIEW_NAME]
@@ -186,7 +213,18 @@ class MaterializedCI:
                 runs_synced_at=synced_at(tables.workflow_runs), jobs_synced_at=synced_at(tables.workflow_jobs)
             ),
             cache_scope=f"materialized:{runs_at.isoformat()}:{jobs_at.isoformat()}",
+            covers_from=max(seeded_at) - SEED_LOOKBACK,
         )
+
+    def covers(self, since: datetime) -> bool:
+        """True when every row a read windowed from ``since`` scans was created inside the coverage.
+
+        Coverage is by creation time, so a run created before it and rerun inside the window is
+        missing from the stored rows. A naive ``since`` returns False.
+        """
+        if since.tzinfo is None:
+            return False
+        return since - WIDEST_SCAN_FLOOR_SLACK >= self.covers_from
 
     def _scope(self) -> str:
         return (

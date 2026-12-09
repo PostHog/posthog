@@ -8,6 +8,27 @@ import { withToolHooks } from '@/tools/tool-hooks'
 import { withPostHogUrl, type WithPostHogUrl } from '@/tools/tool-utils'
 import type { Context, ToolBase, ZodObjectAny } from '@/tools/types'
 
+const DataWarehouseDataHealthIssuesRetrieveSchema = () => z.object({})
+
+const dataWarehouseDataHealthIssuesRetrieve = (): ToolBase<
+    ReturnType<typeof DataWarehouseDataHealthIssuesRetrieveSchema>,
+    Schemas.DataHealthIssuesResponse
+> => ({
+    name: 'data-warehouse-data-health-issues-retrieve',
+    schema: DataWarehouseDataHealthIssuesRetrieveSchema(),
+    handler: async (
+        context: Context,
+        _params: z.infer<ReturnType<typeof DataWarehouseDataHealthIssuesRetrieveSchema>>
+    ) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<Schemas.DataHealthIssuesResponse>({
+            method: 'GET',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/data_warehouse/data_health_issues/`,
+        })
+        return result
+    },
+})
+
 const ManagedWarehouseMetricHistoryGetSchema = () => {
     const DataWarehouseManagedWarehouseMonitoringTimeseriesRetrieveQueryParams =
         orvalSchemas.DataWarehouseManagedWarehouseMonitoringTimeseriesRetrieveQueryParams()
@@ -339,6 +360,9 @@ const viewCreate = (): ToolBase<
         if (params.folder_id !== undefined) {
             body['folder_id'] = params.folder_id
         }
+        if (params.acknowledge_breaking_changes !== undefined) {
+            body['acknowledge_breaking_changes'] = params.acknowledge_breaking_changes
+        }
         if (params.is_test !== undefined) {
             body['is_test'] = params.is_test
         }
@@ -445,6 +469,67 @@ const viewMaterialize = (): ToolBase<ReturnType<typeof ViewMaterializeSchema>, u
         const result = await context.api.request<unknown>({
             method: 'POST',
             path: `/api/projects/${encodeURIComponent(String(projectId))}/warehouse_saved_queries/${encodeURIComponent(String(params.id))}/materialize/`,
+            body,
+        })
+        return await withPostHogUrl(context, result, `/sql?open_view=${params.id}`)
+    },
+})
+
+const ViewRenameSchema = () => {
+    const WarehouseSavedQueriesRenameCreateBody = orvalSchemas.WarehouseSavedQueriesRenameCreateBody()
+    const WarehouseSavedQueriesRenameCreateParams = orvalSchemas.WarehouseSavedQueriesRenameCreateParams()
+    return WarehouseSavedQueriesRenameCreateParams.omit({ project_id: true }).extend(
+        WarehouseSavedQueriesRenameCreateBody.shape
+    )
+}
+
+const viewRename = (): ToolBase<
+    ReturnType<typeof ViewRenameSchema>,
+    WithPostHogUrl<Schemas.DataWarehouseSavedQuery>
+> => ({
+    name: 'view-rename',
+    schema: ViewRenameSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof ViewRenameSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const body: Record<string, unknown> = {}
+        if (params.name !== undefined) {
+            body['name'] = params.name
+        }
+        if (params.plan_token !== undefined) {
+            body['plan_token'] = params.plan_token
+        }
+        const result = await context.api.request<Schemas.DataWarehouseSavedQuery>({
+            method: 'POST',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/warehouse_saved_queries/${encodeURIComponent(String(params.id))}/rename/`,
+            body,
+        })
+        return await withPostHogUrl(context, result, `/sql?open_view=${params.id}`)
+    },
+})
+
+const ViewRenamePlanSchema = () => {
+    const WarehouseSavedQueriesRenamePlanCreateBody = orvalSchemas.WarehouseSavedQueriesRenamePlanCreateBody()
+    const WarehouseSavedQueriesRenamePlanCreateParams = orvalSchemas.WarehouseSavedQueriesRenamePlanCreateParams()
+    return WarehouseSavedQueriesRenamePlanCreateParams.omit({ project_id: true }).extend(
+        WarehouseSavedQueriesRenamePlanCreateBody.shape
+    )
+}
+
+const viewRenamePlan = (): ToolBase<
+    ReturnType<typeof ViewRenamePlanSchema>,
+    WithPostHogUrl<Schemas.SavedQueryRenamePlan>
+> => ({
+    name: 'view-rename-plan',
+    schema: ViewRenamePlanSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof ViewRenamePlanSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const body: Record<string, unknown> = {}
+        if (params.name !== undefined) {
+            body['name'] = params.name
+        }
+        const result = await context.api.request<Schemas.SavedQueryRenamePlan>({
+            method: 'POST',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/warehouse_saved_queries/${encodeURIComponent(String(params.id))}/rename_plan/`,
             body,
         })
         return await withPostHogUrl(context, result, `/sql?open_view=${params.id}`)
@@ -573,6 +658,9 @@ const viewUnmaterialize = (): ToolBase<
         if (params.soft_update !== undefined) {
             body['soft_update'] = params.soft_update
         }
+        if (params.acknowledge_breaking_changes !== undefined) {
+            body['acknowledge_breaking_changes'] = params.acknowledge_breaking_changes
+        }
         if (params.is_test !== undefined) {
             body['is_test'] = params.is_test
         }
@@ -629,6 +717,9 @@ const viewUpdate = (): ToolBase<
         }
         if (params.edited_history_id !== undefined) {
             body['edited_history_id'] = params.edited_history_id
+        }
+        if (params.acknowledge_breaking_changes !== undefined) {
+            body['acknowledge_breaking_changes'] = params.acknowledge_breaking_changes
         }
         if (params.is_test !== undefined) {
             body['is_test'] = params.is_test
@@ -764,6 +855,7 @@ const warehouseTablesRefreshSchemaCreate = (): ToolBase<
 })
 
 export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
+    'data-warehouse-data-health-issues-retrieve': dataWarehouseDataHealthIssuesRetrieve,
     'managed-warehouse-metric-history-get': managedWarehouseMetricHistoryGet,
     'managed-warehouse-monitoring-get': managedWarehouseMonitoringGet,
     'managed-warehouse-trino-metric-history-get': managedWarehouseTrinoMetricHistoryGet,
@@ -779,6 +871,8 @@ export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'view-get': viewGet,
     'view-list': viewList,
     'view-materialize': viewMaterialize,
+    'view-rename': viewRename,
+    'view-rename-plan': viewRenamePlan,
     'view-resume': viewResume,
     'view-run': viewRun,
     'view-run-history': viewRunHistory,

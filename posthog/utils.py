@@ -25,6 +25,7 @@ from zoneinfo import ZoneInfo
 
 from django.apps import apps
 from django.conf import settings
+from django.contrib.auth import SESSION_KEY
 from django.core.cache import cache
 from django.db import ProgrammingError, models
 from django.db.models.functions import Coalesce
@@ -59,7 +60,7 @@ from posthog.exceptions import RequestParsingError, UnspecifiedCompressionFallba
 from posthog.exceptions_capture import capture_exception
 from posthog.git import get_git_branch, get_git_commit_short
 from posthog.metrics import KLUDGES_COUNTER
-from posthog.redis import get_client
+from posthog.redis import get_celery_broker_client, get_client
 from posthog.run_mode import run_mode
 from posthog.security.url_validation import has_ambiguous_authority
 from posthog.stable_chunks import stable_chunks_for_request
@@ -84,8 +85,7 @@ if TYPE_CHECKING:
 
     from posthog.models import Organization, Team, User
 
-    from products.dashboards.backend.models.dashboard import Dashboard
-    from products.dashboards.backend.models.dashboard_tile import DashboardTile
+    from products.dashboards.backend.facade.contracts import AppliedDashboard
     from products.feature_flags.backend.sdk_cache_provider import HyperCacheFlagProvider
     from products.product_analytics.backend.facade.contracts import InsightVariableDefinition
 
@@ -106,6 +106,10 @@ logger = structlog.get_logger(__name__)
 
 # https://stackoverflow.com/questions/4060221/how-to-reliably-open-a-file-in-the-same-directory-as-a-python-script
 __location__ = os.path.realpath(os.path.join(os.getcwd(), os.path.dirname(__file__)))
+
+
+# C0 controls anywhere, and a leading space: characters URL parsers strip or drop before reading the authority.
+_URL_CONTROL_CHARS = re.compile(r"^[\x00-\x20]|[\x00-\x1f]")
 
 
 class PotentialSecurityProblemException(Exception):
@@ -131,18 +135,29 @@ def absolute_uri(url: Optional[str] = None) -> str:
     if has_ambiguous_authority(url):
         raise PotentialSecurityProblemException(f"It is forbidden to provide an absolute URI using {url}")
 
+    # urlparse and urljoin drop tabs and newlines and strip leading control characters and
+    # spaces, so the value they resolve can differ from the one checked below.
+    if _URL_CONTROL_CHARS.search(url):
+        raise PotentialSecurityProblemException(f"It is forbidden to provide an absolute URI using {url}")
+
     provided_url = urlparse(url)
     if provided_url.hostname and provided_url.scheme:
         site_url = urlparse(settings.SITE_URL)
-        provided_url = provided_url
         if (
             site_url.hostname != provided_url.hostname
             or site_url.port != provided_url.port
             or site_url.scheme != provided_url.scheme
         ):
             raise PotentialSecurityProblemException(f"It is forbidden to provide an absolute URI using {url}")
+        return urljoin(settings.SITE_URL.rstrip("/") + "/", url.lstrip("/"))
 
-    return urljoin(settings.SITE_URL.rstrip("/") + "/", url.lstrip("/"))
+    relative_url = url.lstrip("/")
+    # A relative value must stay on SITE_URL: anything still carrying an authority after the
+    # slashes are stripped would be read by urljoin as a protocol-relative URL.
+    if urlparse(relative_url).netloc:
+        raise PotentialSecurityProblemException(f"It is forbidden to provide an absolute URI using {url}")
+
+    return urljoin(settings.SITE_URL.rstrip("/") + "/", relative_url)
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True, slots=True)
@@ -402,6 +417,14 @@ def pluralize(count: int, singular: str, plural: str | None = None) -> str:
     return f"{count} {singular if count == 1 else plural}"
 
 
+def ordinal(number: int) -> str:
+    """English ordinal of a whole number, such as "1st", "12th" or "22nd"."""
+    if 11 <= number % 100 <= 13:
+        return f"{number}th"
+    suffix = {1: "st", 2: "nd", 3: "rd"}.get(number % 10, "th")
+    return f"{number}{suffix}"
+
+
 def human_list(items: Sequence[str]) -> str:
     """Join iterable of strings into a human-readable list ("a, b, and c").
     Uses the Oxford comma only when there are at least 3 items."""
@@ -433,27 +456,38 @@ def get_js_url(request: HttpRequest) -> str:
     return settings.JS_URL
 
 
+@frozen
+class EntryAssets:
+    """Asset URLs for the <head> preload tags, relative to JS_URL."""
+
+    css_url: str
+    js_preload_urls: tuple[str, ...]
+    font_url: str
+
+
+NO_ENTRY_ASSETS = EntryAssets(css_url="", js_preload_urls=(), font_url="")
+
+
 @lru_cache(maxsize=2)
-def _resolve_entry_assets(include_authenticated_shell: bool) -> tuple[str, tuple[str, ...], str]:
+def _resolve_entry_assets(is_authenticated: bool) -> EntryAssets:
     """
-    Return (css_url, js_preload_urls, font_url) for <head> preload tags, relative to JS_URL.
-    Preloading lets the browser fetch the boot chain (entry -> App -> AuthenticatedShell chunks,
-    the CSS bundle, and the Inter font, which is otherwise discovered only once the CSS is parsed)
-    in parallel instead of as a waterfall.
+    Preloading lets the browser fetch the boot chain (entry -> App -> AuthenticatedShell chunks, or the
+    login scene chunks for a logged-out page, the CSS bundle, and the Inter font, which is otherwise
+    discovered only once the CSS is parsed) in parallel instead of as a waterfall.
 
     Reads the esbuild preload manifest (see writePreloadManifest in frontend/build.mjs). Returns
     empty values in debug/test mode and when no manifest exists (e.g. a Vite build, which isn't
     wired for production serving). Cached per process: manifests are immutable within a deploy.
     """
     if settings.DEBUG or settings.TEST:
-        return ("", (), "")
+        return NO_ENTRY_ASSETS
     return _read_preload_manifest(
         os.path.join(settings.BASE_DIR, "frontend", "dist", "preload-manifest.json"),
-        include_authenticated_shell,
+        is_authenticated,
     )
 
 
-def _read_preload_manifest(manifest_path: str, include_authenticated_shell: bool) -> tuple[str, tuple[str, ...], str]:
+def _read_preload_manifest(manifest_path: str, is_authenticated: bool) -> EntryAssets:
     """
     Parse preload-manifest.json defensively: hints are an optimization, so any failure must
     degrade to "no hints" rather than break page rendering — but loudly, because the caller
@@ -462,31 +496,28 @@ def _read_preload_manifest(manifest_path: str, include_authenticated_shell: bool
     """
     try:
         if not os.path.isfile(manifest_path):
-            return ("", (), "")
+            return NO_ENTRY_ASSETS
         with open(manifest_path) as f:
             manifest = json.load(f)
         css = manifest.get("css", "")
         font = manifest.get("font", "")
         js = manifest.get("js", [])
-        authenticated_js = manifest.get("authenticatedJs", []) if include_authenticated_shell else []
+        session_js = manifest.get("authenticatedJs" if is_authenticated else "loggedOutJs", [])
         if not (
-            isinstance(css, str)
-            and isinstance(font, str)
-            and isinstance(js, list)
-            and isinstance(authenticated_js, list)
+            isinstance(css, str) and isinstance(font, str) and isinstance(js, list) and isinstance(session_js, list)
         ):
             raise ValueError("preload manifest fields have unexpected types")
         js_urls: list[str] = []
-        for url in [*js, *authenticated_js]:
+        for url in [*js, *session_js]:
             if not isinstance(url, str):
                 raise ValueError("preload manifest fields have unexpected types")
             if url not in js_urls:
                 js_urls.append(url)
-        return (css, tuple(js_urls), font)
+        return EntryAssets(css_url=css, js_preload_urls=tuple(js_urls), font_url=font)
     except Exception as e:
         logger.warning("preload_manifest_unreadable", manifest_path=manifest_path, error=str(e))
         capture_exception(e)
-        return ("", (), "")
+        return NO_ENTRY_ASSETS
 
 
 APP_EVALUATION_CONTEXT = "posthog-web-app"
@@ -582,6 +613,21 @@ def flag_identity(
         groups=groups,
         group_properties=group_properties,
     )
+
+
+def signed_out_session_reason(request: HttpRequest) -> Optional[str]:
+    """
+    Why a request that carries a session cookie is still signed out, or None without the cookie.
+    The app can find a user through the API straight after such a page renders, and nobody knows why yet.
+    """
+    if settings.SESSION_COOKIE_NAME not in request.COOKIES:
+        return None
+    if SESSION_KEY in request.session:
+        return "user_not_resolved"
+    # Auth flushes a session whose hash fails before this runs, so only the loaded row tells it apart from a miss.
+    if getattr(request.session, "loaded_row", None) is None:
+        return "session_not_found"
+    return "session_without_user"
 
 
 @tracer.start_as_current_span("template.context")
@@ -710,6 +756,7 @@ def _build_template_context(
             "project_access_denied": getattr(request, "project_access_denied", None),
             "commit_sha": context["git_rev"],
             "livestream_host": settings.LIVESTREAM_HOST,
+            "uploaded_media_origin": settings.UPLOADED_MEDIA_PUBLIC_URL or None,
             **posthog_app_context,
         }
 
@@ -720,10 +767,7 @@ def _build_template_context(
             ).data
         elif request.user.pk:
             user = cast("User", request.user)
-            variant = deferred_app_context_variant(request, user) if template_name == "index.html" else None
-            if variant:
-                posthog_app_context["deferred_app_context_variant"] = variant
-            if variant == "test":
+            if template_name == "index.html" and defers_user_app_context(request):
                 # The page fetches the user's data from `app_context` while its JS loads.
                 posthog_app_context["deferred"] = True
                 posthog_distinct_id = user.distinct_id
@@ -744,6 +788,10 @@ def _build_template_context(
         "oauth_mcp_consent",
         "oauth_consent_access_controls_apply",
         "oauth_scope_resolution",
+        "oauth_ema_issuer_consent",
+        "oauth_reauthentication_required",
+        "oauth_connect_setup_step",
+        "toolbar_oauth_error",
     ):
         if caller_key in context:
             posthog_app_context[caller_key] = context.pop(caller_key)
@@ -760,9 +808,13 @@ def _build_template_context(
     # Only the SPA shell references these; other templates (exporter, layout, ...) load different bundles
     if template_name == "index.html":
         is_authenticated = bool(request.user and request.user.is_authenticated)
-        context["preload_css_url"], context["preload_js_urls"], context["preload_font_url"] = _resolve_entry_assets(
-            is_authenticated
-        )
+        if not is_authenticated and (reason := signed_out_session_reason(request)):
+            # Never log the path or the cookie: both can carry a credential.
+            logger.info("signed_out_page_with_session_cookie", reason=reason)
+        entry_assets = _resolve_entry_assets(is_authenticated)
+        context["preload_css_url"] = entry_assets.css_url
+        context["preload_js_urls"] = entry_assets.js_preload_urls
+        context["preload_font_url"] = entry_assets.font_url
         stable_chunks = stable_chunks_for_request(request)
         if stable_chunks:
             context["stable_chunks"] = True
@@ -783,9 +835,7 @@ def _build_template_context(
         context["boot_theme"] = user_theme_mode or "light"
 
     if posthog_distinct_id:
-        from posthog.models.instance_setting import get_instance_setting
-
-        support_secret = get_instance_setting("CONVERSATIONS_HMAC_SIGNING_SECRET")
+        support_secret = settings.CONVERSATIONS_HMAC_SIGNING_SECRET
         if support_secret:
             from products.conversations.backend.services.identity import (
                 IDENTITY_CLAIM_MAX_AGE_SECONDS,
@@ -828,39 +878,15 @@ def _build_template_context(
     return context
 
 
-DEFERRED_APP_CONTEXT_FLAG = "deferred-app-context"
 DEFERRED_APP_CONTEXT_PARAM = "deferred_app_context"
 
 
-def deferred_app_context_variant(request: HttpRequest, user: "User") -> Optional[str]:
+def defers_user_app_context(request: HttpRequest) -> bool:
     """
-    The variant of the app page. "test" leaves out the user's data and fetches it from `app_context` instead.
-    None means the user is outside the experiment.
-    The query param wins over the experiment, so a lab run can pick a side and a failed fetch can reload without it.
+    Whether the app page leaves out the user's data. The page then fetches it from `app_context` while its JS loads.
+    `?deferred_app_context=0` keeps the data in the page: the app reloads with it when that fetch fails.
     """
-    param = request.GET.get(DEFERRED_APP_CONTEXT_PARAM)
-    if param is not None:
-        return "test" if param == "1" else "control"
-    try:
-        variant = posthoganalytics.get_feature_flag(
-            DEFERRED_APP_CONTEXT_FLAG,
-            str(user.distinct_id),
-            person_properties={"email": user.email},
-            only_evaluate_locally=True,
-            # The SDK would report every signed-in user, so only the experiment's users are reported below.
-            send_feature_flag_events=False,
-        )
-        if isinstance(variant, str):
-            posthoganalytics.capture(
-                "$feature_flag_called",
-                distinct_id=str(user.distinct_id),
-                properties={"$feature_flag": DEFERRED_APP_CONTEXT_FLAG, "$feature_flag_response": variant},
-            )
-            return variant
-        return None
-    except Exception as e:
-        capture_exception(e)
-        return None
+    return request.GET.get(DEFERRED_APP_CONTEXT_PARAM) != "0"
 
 
 def feature_flag_bootstrap(user: "User", current_user: dict[str, Any]) -> Optional[dict[str, Any]]:
@@ -1226,7 +1252,7 @@ def _default_event_info_cache_key(team_id: int) -> str:
 
 @tracer.start_as_current_span("template.default_event_info")
 def get_default_event_info(team: "Team") -> dict:
-    from posthog.models import EventDefinition
+    from products.event_definitions.backend.models import EventDefinition
 
     cache_key = _default_event_info_cache_key(team.id)
     cached = get_safe_cache(cache_key)
@@ -1305,8 +1331,7 @@ def _has_person_email_ttl(team: "Team", has_person_email: bool) -> int:
 
 @tracer.start_as_current_span("template.has_person_email")
 def get_has_person_email(team: "Team") -> bool:
-    from posthog.models import PropertyDefinition
-
+    from products.event_definitions.backend.models import PropertyDefinition
     from products.event_definitions.backend.models.property_definition import PERSON_EMAIL_PROPERTY_NAME
 
     cache_key = _has_person_email_cache_key(team.project_id)
@@ -1765,7 +1790,7 @@ def get_redis_info() -> Mapping[str, Any]:
 
 
 def get_redis_queue_depth() -> int:
-    return get_client().llen("celery")
+    return get_celery_broker_client().llen("celery")
 
 
 def get_instance_realm() -> str:
@@ -1830,6 +1855,8 @@ def get_instance_available_sso_providers() -> dict[str, bool]:
         "github": bool(settings.SOCIAL_AUTH_GITHUB_KEY and settings.SOCIAL_AUTH_GITHUB_SECRET),
         "gitlab": bool(settings.SOCIAL_AUTH_GITLAB_KEY and settings.SOCIAL_AUTH_GITLAB_SECRET),
         "google-oauth2": False,
+        # Demo social signups get is_staff, and ChatGPT has no trusted-domain restriction like Google has there
+        "chatgpt": not settings.DEMO and bool(settings.SOCIAL_AUTH_CHATGPT_KEY and settings.SOCIAL_AUTH_CHATGPT_SECRET),
     }
 
     # Get license information
@@ -1998,10 +2025,10 @@ class GenericEmails:
             self.emails = {x.rstrip(): True for x in f}
 
     def is_generic(self, email: str) -> bool:
-        at_location = email.find("@")
-        if at_location == -1:
+        _, separator, domain = email.rpartition("@")
+        if not separator:
             return False
-        return self.is_generic_domain(email[(at_location + 1) :])
+        return self.is_generic_domain(domain)
 
     def is_generic_domain(self, domain: str) -> bool:
         return self.emails.get(domain, False)
@@ -2036,6 +2063,7 @@ def refresh_requested_by_client(request: Request) -> bool | str:
         request,
         allowed_values=[
             "async",
+            "async_except_on_cache_miss",
             "blocking",
             "force_async",
             "force_blocking",
@@ -2071,8 +2099,51 @@ def _with_saved_metric_variables(request_filters: dict, dashboard_filters: dict)
     return {**request_filters, "metricVariables": metric_variables}
 
 
+# Breakdown types whose value is parsed as a HogQL expression.
+_EXPRESSION_BREAKDOWN_TYPES = frozenset({"hogql", "event_metadata", "data_warehouse", "data_warehouse_person_property"})
+
+
+def override_carries_hogql(value: Any) -> bool:
+    """Whether a client-supplied override holds anything compiled as HogQL, at any depth."""
+    from posthog.models.property.property import QUERY_SCOPED_PROPERTY_TYPES
+
+    if isinstance(value, list):
+        return any(override_carries_hogql(item) for item in value)
+    if not isinstance(value, dict):
+        return False
+    # A value tagged this way is turned into AST when it fills a placeholder.
+    if "__hx_tag" in value or "__hx_ast" in value:
+        return True
+    kind, breakdown_type = value.get("type"), value.get("breakdown_type")
+    # A user-named key such as a variable called `type` can hold a dict, which isn't hashable.
+    kind = kind if isinstance(kind, str) else None
+    if kind in QUERY_SCOPED_PROPERTY_TYPES or (
+        isinstance(breakdown_type, str) and breakdown_type in _EXPRESSION_BREAKDOWN_TYPES
+    ):
+        return True
+    # A client-supplied metric variable definition carries an options query and text spliced into queries.
+    if "name" in value and "source" in value:
+        return True
+    # An item of `breakdowns` names its type in `type`, next to `property`.
+    if "property" in value and kind in _EXPRESSION_BREAKDOWN_TYPES:
+        return True
+    return any(override_carries_hogql(item) for item in value.values())
+
+
+def require_query_scope_for_hogql_override(request: Request, override: Any, param: str) -> None:
+    from posthog.permissions import scopes_caller_lacks
+
+    if not override_carries_hogql(override):
+        return
+    missing = scopes_caller_lacks(request, ["query:read"])
+    if missing:
+        from posthog.exceptions import InsufficientScope
+
+        raise InsufficientScope(missing, detail=f"HogQL in {param} also needs: query:read.")
+
+
 def filters_override_requested_by_client(
-    request: Request, dashboard: Optional["Dashboard"], is_shared: bool = False
+    request: Request, dashboard: Optional["AppliedDashboard"], is_shared: bool = False
 ) -> dict:
     from posthog.auth import SharingAccessTokenAuthentication, SharingPasswordProtectedAuthentication
 
@@ -2097,6 +2168,8 @@ def filters_override_requested_by_client(
     except Exception:
         raise serializers.ValidationError({"filters_override": "Invalid JSON passed in filters_override parameter"})
 
+    # Scan before saved definitions are merged in, so selecting a value on a saved variable stays allowed.
+    require_query_scope_for_hogql_override(request, request_filters, "filters_override")
     if isinstance(request_filters, dict):
         request_filters = _with_saved_metric_variables(request_filters, dashboard_filters or {})
     validate_filters_override(request_filters)
@@ -2138,7 +2211,7 @@ def validate_filters_override(request_filters: Any) -> None:
 
 def variables_override_requested_by_client(
     request: Optional[Request],
-    dashboard: Optional["Dashboard"],
+    dashboard: Optional["AppliedDashboard"],
     variables: list["InsightVariableDefinition"],
     is_shared: bool = False,
 ) -> Optional[dict[str, dict]]:
@@ -2169,16 +2242,18 @@ def variables_override_requested_by_client(
         request_variables = json.loads(raw_override)
     except Exception:
         raise serializers.ValidationError({"variables_override": "Invalid JSON passed in variables_override parameter"})
+    if request:
+        require_query_scope_for_hogql_override(request, request_variables, "variables_override")
 
     return map_stale_to_latest({**dashboard_variables, **request_variables}, variables)
 
 
 def tile_filters_override_requested_by_client(
-    request: Request, tile: Optional["DashboardTile"], is_shared: bool = False
+    request: Request, tile_filters: dict | None, is_shared: bool = False
 ) -> dict:
     from posthog.auth import SharingAccessTokenAuthentication, SharingPasswordProtectedAuthentication
 
-    tile_filters = tile.filters_overrides if tile and tile.filters_overrides else {}
+    tile_filters = tile_filters or {}
     raw_override = request.query_params.get("tile_filters_override")
 
     # Security: never honor client-supplied overrides for shared/embedded access. The
@@ -2200,6 +2275,7 @@ def tile_filters_override_requested_by_client(
         raise serializers.ValidationError(
             {"tile_filters_override": "Invalid JSON passed in tile_filters_override parameter"}
         )
+    require_query_scope_for_hogql_override(request, request_filters, "tile_filters_override")
 
     return {**tile_filters, **request_filters}
 
@@ -2348,19 +2424,24 @@ def cast_timestamp_or_now(timestamp: Optional[Union[datetime.datetime, str]]) ->
     return timestamp.strftime("%Y-%m-%d %H:%M:%S.%f")
 
 
+def parse_crontab(schedule: str) -> crontab:
+    """Parse a five-field cron string. Raises for a wrong field count or an invalid field."""
+    minute, hour, day_of_month, month_of_year, day_of_week = schedule.strip().split(" ")
+    return crontab(
+        minute=minute,
+        hour=hour,
+        day_of_month=day_of_month,
+        month_of_year=month_of_year,
+        day_of_week=day_of_week,
+    )
+
+
 def get_crontab(schedule: Optional[str]) -> Optional[crontab]:
     if schedule is None or schedule == "":
         return None
 
     try:
-        minute, hour, day_of_month, month_of_year, day_of_week = schedule.strip().split(" ")
-        return crontab(
-            minute=minute,
-            hour=hour,
-            day_of_month=day_of_month,
-            month_of_year=month_of_year,
-            day_of_week=day_of_week,
-        )
+        return parse_crontab(schedule)
     except Exception as err:
         capture_exception(err)
         return None

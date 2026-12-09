@@ -1,7 +1,7 @@
 import './PersonsModal.scss'
 
 import { useActions, useValues } from 'kea'
-import React, { useCallback, useState } from 'react'
+import React, { useState } from 'react'
 import { createRoot } from 'react-dom/client'
 
 import { IconCollapse, IconExpand } from '@posthog/icons'
@@ -25,41 +25,42 @@ import { PropertiesTimeline } from 'lib/components/PropertiesTimeline'
 import { consumePersonsModalClick } from 'lib/components/ResultMenu/personsModalCapture'
 import ViewRecordingButton, { RecordingPlayerType } from 'lib/components/ViewRecordingButton/ViewRecordingButton'
 import ViewRecordingsPlaylistButton from 'lib/components/ViewRecordingButton/ViewRecordingsPlaylistButton'
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { IconPlayCircle } from 'lib/lemon-ui/icons'
 import { LemonTabs } from 'lib/lemon-ui/LemonTabs'
 import { ProfilePicture } from 'lib/lemon-ui/ProfilePicture'
 import { Spinner } from 'lib/lemon-ui/Spinner/Spinner'
 import { Tooltip } from 'lib/lemon-ui/Tooltip'
-import { getAccessControlDisabledReason } from 'lib/utils/accessControlUtils'
 import { isGroupType, isSessionType } from 'lib/utils/guards'
-import { capitalizeFirstLetter, midEllipsis, pluralize } from 'lib/utils/strings'
+import { midEllipsis, pluralize } from 'lib/utils/strings'
 import { InsightErrorState, InsightValidationError } from 'scenes/insights/EmptyStates'
-import { isOtherBreakdown } from 'scenes/insights/utils'
+import type { SessionPlayerModalRecordingList } from 'scenes/session-recordings/player/modal/sessionPlayerModalLogic'
 import { teamLogic } from 'scenes/teamLogic'
 
 import { isSharedView } from '~/exporter/exporterViewLogic'
 import { Noun } from '~/models/groupsModel'
 import { MAX_SELECT_RETURNED_ROWS } from '~/queries/nodes/DataTable/DataTableExport'
 import { extractValidationErrorCode } from '~/queries/nodes/InsightViz/utils'
-import { FunnelsActorsQuery, InsightActorsQuery, NodeKind } from '~/queries/schema/schema-general'
-import {
-    AccessControlLevel,
-    AccessControlResourceType,
-    ActorType,
-    ExporterFormat,
-    PropertyDefinitionType,
-} from '~/types'
+import { InsightActorsQuery } from '~/queries/schema/schema-general'
+import { ActorType, ExporterFormat, PropertyDefinitionType } from '~/types'
 
-import { GroupActorDisplay, groupDisplayId } from 'products/persons/frontend/components/GroupActorDisplay'
+import { GroupActorDisplay } from 'products/persons/frontend/components/GroupActorDisplay'
 import { PersonDisplay } from 'products/persons/frontend/components/PersonDisplay'
-import { asDisplay, pickBestPersonDistinctId } from 'products/persons/frontend/person-utils'
 
 import {
-    cleanedInsightActorsQueryOptions,
-    funnelBreakdownSelectValue,
-    funnelStepBreakdownFromSelectValue,
+    actorIdentity,
+    actorPropertiesTimelineQuery,
+    actorRecordingList,
+    actorsExportContext,
+    actorsExportDisabledReason,
+    actorsQuerySelects,
+    actorsSearchPlaceholder,
+    actorsSummary,
+    personsModalTitle,
+    recordingListAt,
 } from './persons-modal-utils'
 import { PersonModalLogicProps, personsModalLogic } from './personsModalLogic'
+import { QuillPersonsModal } from './QuillPersonsModal'
 import { SaveCohortModal } from './SaveCohortModal'
 import { SessionActorDisplay } from './SessionActorDisplay'
 
@@ -87,12 +88,8 @@ export function PersonsModal({
     const [selectedUrlIndex, setSelectedUrlIndex] = useState(urlsIndex || 0)
     const originalUrl = (urls || [])[selectedUrlIndex]?.value || _url || ''
 
-    const logic = personsModalLogic({
-        url: originalUrl,
-        query: _query,
-        additionalSelect,
-        orderBy,
-    })
+    const logicProps: PersonModalLogicProps = { url: originalUrl, query: _query, additionalSelect, orderBy }
+    const logic = personsModalLogic(logicProps)
 
     const {
         query,
@@ -112,38 +109,32 @@ export function PersonsModal({
         exploreUrl,
         actorsQuery,
         recordingFilters,
+        playerRecordingList,
+        hasMoreActorsToLoad,
     } = useValues(logic)
     const { updateActorsQuery, setSearchTerm, saveAsCohort, setIsCohortModalOpen, closeModal, loadNextActors } =
         useActions(logic)
     const { currentTeam } = useValues(teamLogic)
     const { startExport } = useActions(exportsLogic)
 
-    // Creating an export requires editor access to the export resource.
-    const exportAccessControlDisabledReason = getAccessControlDisabledReason(
-        AccessControlResourceType.Export,
-        AccessControlLevel.Editor
-    )
+    const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
 
-    const totalActorsCount = missingActorsCount + actors.length
-    type ActorsQuery = NonNullable<typeof query>
+    const modalTitle = personsModalTitle(title, actorLabel)
+    const { totalActorsCount, hasGroups, hasSessions, canSaveAsCohort } = actorsSummary(actors, missingActorsCount)
 
-    const asLemonSelectValue = (value: unknown): string | number | boolean | null =>
-        typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean' ? value : null
-
-    const getTitle = useCallback(() => {
-        if (typeof title === 'function') {
-            return title(capitalizeFirstLetter(actorLabel.plural))
-        }
-
-        if (isOtherBreakdown(title)) {
-            return 'Other'
-        }
-
-        return title
-    }, [title, actorLabel.plural])
-
-    const hasGroups = actors.some((actor) => isGroupType(actor))
-    const hasSessions = actors.some((actor) => isSessionType(actor))
+    if (todayRailNav) {
+        return (
+            <QuillPersonsModal
+                urlsIndex={selectedUrlIndex}
+                urls={urls}
+                onUrlsIndexChange={setSelectedUrlIndex}
+                originalUrl={originalUrl}
+                title={modalTitle}
+                logicProps={logicProps}
+                onAfterClose={onAfterClose}
+            />
+        )
+    }
 
     return (
         <>
@@ -158,7 +149,7 @@ export function PersonsModal({
                 inline={inline}
             >
                 <LemonModal.Header>
-                    <h3>{getTitle()}</h3>
+                    <h3>{modalTitle}</h3>
                 </LemonModal.Header>
                 <div className="px-4 py-2">
                     {actorsResponse && !!missingActorsCount && !hasGroups && (
@@ -167,13 +158,7 @@ export function PersonsModal({
 
                     <LemonInput
                         type="search"
-                        placeholder={
-                            hasGroups
-                                ? 'Search for groups by name or ID'
-                                : hasSessions
-                                  ? 'Search for sessions by person email or name'
-                                  : 'Search for persons by email, name, or ID'
-                        }
+                        placeholder={actorsSearchPlaceholder(hasGroups, hasSessions)}
                         fullWidth
                         value={searchTerm}
                         onChange={setSearchTerm}
@@ -198,81 +183,17 @@ export function PersonsModal({
                     ) : null}
 
                     {query &&
-                        cleanedInsightActorsQueryOptions(insightActorsQueryOptions, query).map(([key, options]) => {
-                            if (query.kind === NodeKind.FunnelsActorsQuery) {
-                                // Funnel actor queries use their own field names (funnelStepBreakdown),
-                                // and Baseline maps to "no breakdown filter".
-                                if (key === 'breakdown' && options.length > 1) {
-                                    return (
-                                        <div key={key}>
-                                            <LemonSelect
-                                                fullWidth
-                                                className="mb-2"
-                                                value={funnelBreakdownSelectValue(query.funnelStepBreakdown, options)}
-                                                onChange={(v) =>
-                                                    updateActorsQuery({
-                                                        funnelStepBreakdown: funnelStepBreakdownFromSelectValue(v),
-                                                    })
-                                                }
-                                                options={options}
-                                            />
-                                        </div>
-                                    )
-                                }
-                                if (key === 'compare' && options.length > 1) {
-                                    return (
-                                        <div key={key}>
-                                            <LemonSelect
-                                                fullWidth
-                                                className="mb-2"
-                                                value={query.compare ?? 'current'}
-                                                onChange={(v) =>
-                                                    v &&
-                                                    updateActorsQuery({
-                                                        compare: v as FunnelsActorsQuery['compare'],
-                                                    })
-                                                }
-                                                options={options}
-                                            />
-                                        </div>
-                                    )
-                                }
-                                // The step (and converted/dropped status) is fixed at click time.
-                                return null
-                            }
-                            return key === 'breakdowns'
-                                ? options.map(({ values }, index) => (
-                                      <div key={`${key}_${index}`}>
-                                          <LemonSelect
-                                              fullWidth
-                                              className="mb-2"
-                                              value={Array.isArray(query.breakdown) ? query.breakdown[index] : null}
-                                              onChange={(v) => {
-                                                  if (!v) {
-                                                      return
-                                                  }
-                                                  const breakdown = Array.isArray(query.breakdown)
-                                                      ? [...query.breakdown]
-                                                      : []
-                                                  breakdown[index] = v.toString()
-                                                  updateActorsQuery({ breakdown })
-                                              }}
-                                              options={values}
-                                          />
-                                      </div>
-                                  ))
-                                : options.length > 1 && (
-                                      <div key={key}>
-                                          <LemonSelect
-                                              fullWidth
-                                              className="mb-2"
-                                              value={asLemonSelectValue(query[key as keyof ActorsQuery])}
-                                              onChange={(v) => updateActorsQuery({ [key]: v })}
-                                              options={options}
-                                          />
-                                      </div>
-                                  )
-                        })}
+                        actorsQuerySelects(insightActorsQueryOptions, query, updateActorsQuery).map((select) => (
+                            <div key={select.key}>
+                                <LemonSelect
+                                    fullWidth
+                                    className="mb-2"
+                                    value={select.value}
+                                    onChange={select.onChange}
+                                    options={select.options}
+                                />
+                            </div>
+                        ))}
 
                     <div className="flex items-center justify-between gap-2 text-secondary">
                         <div className="flex items-center gap-2">
@@ -283,7 +204,7 @@ export function PersonsModal({
                                 </>
                             ) : (
                                 <span>
-                                    {actorsResponse?.next || actorsResponse?.offset ? 'More than ' : ''}
+                                    {hasMoreActorsToLoad ? 'More than ' : ''}
                                     <span className="font-semibold text-default">
                                         {totalActorsCount || 'No'} unique{' '}
                                         {pluralize(totalActorsCount, actorLabel.singular, actorLabel.plural, false)}
@@ -297,7 +218,7 @@ export function PersonsModal({
                             type="secondary"
                             tooltip={
                                 <>
-                                    View all recordings for <strong>{getTitle()}</strong>
+                                    View all recordings for <strong>{modalTitle}</strong>
                                 </>
                             }
                             onClick={() => {}}
@@ -322,16 +243,16 @@ export function PersonsModal({
                                     <ActorRow
                                         key={actor.id}
                                         actor={actor}
-                                        // created_at is null for actors without a PostgreSQL Person record
-                                        // (personless mode, merged, or deleted persons) — skip the
-                                        // timeline which would 404, and show static properties instead.
-                                        propertiesTimelineQuery={
-                                            actor.type == 'person' &&
-                                            actor.created_at &&
+                                        recordingList={actorRecordingList(
+                                            actor,
+                                            playerRecordingList,
+                                            hasMoreActorsToLoad
+                                        )}
+                                        propertiesTimelineQuery={actorPropertiesTimelineQuery(
+                                            actor,
+                                            propertiesTimelineQuery,
                                             currentTeam?.person_on_events_querying_enabled
-                                                ? (propertiesTimelineQuery ?? undefined)
-                                                : undefined
-                                        }
+                                        )}
                                     />
                                 ))}
                             </>
@@ -346,7 +267,7 @@ export function PersonsModal({
                             </div>
                         )}
 
-                        {(actorsResponse?.next || actorsResponse?.offset) && (
+                        {hasMoreActorsToLoad && (
                             <div className="m-4 flex justify-center">
                                 <LemonButton type="primary" onClick={loadNextActors} loading={actorsResponseLoading}>
                                     Load more {actorLabel.plural}
@@ -364,27 +285,17 @@ export function PersonsModal({
                                     onClick={() => {
                                         startExport({
                                             export_format: ExporterFormat.CSV,
-                                            export_context: query
-                                                ? {
-                                                      source: {
-                                                          ...actorsQuery,
-                                                          select: actorsQuery!.select?.filter(
-                                                              (c) => c !== 'matched_recordings'
-                                                          ),
-                                                          source: { ...actorsQuery!.source, includeRecordings: false },
-                                                      },
-                                                  }
-                                                : { path: originalUrl },
+                                            export_context: actorsExportContext(query, actorsQuery, originalUrl),
                                         })
                                     }}
                                     tooltip={`Up to ${MAX_SELECT_RETURNED_ROWS} persons will be exported`}
-                                    disabledReason={exportAccessControlDisabledReason ?? undefined}
+                                    disabledReason={actorsExportDisabledReason()}
                                     data-attr="person-modal-download-csv"
                                 >
                                     Download CSV
                                 </LemonButton>
                             )}
-                            {actors.length > 0 && !isGroupType(actors[0]) && !hasSessions && (
+                            {canSaveAsCohort && (
                                 <LemonButton
                                     onClick={() => setIsCohortModalOpen(true)}
                                     type="secondary"
@@ -437,34 +348,25 @@ export function PersonsModal({
 
 interface ActorRowProps {
     actor: ActorType
+    recordingList?: SessionPlayerModalRecordingList
     /** The clicked data point's actors query, when the timeline supports it and the actor is a person. */
     propertiesTimelineQuery?: InsightActorsQuery
 }
 
-export function ActorRow({ actor, propertiesTimelineQuery }: ActorRowProps): JSX.Element {
+export function ActorRow({ actor, recordingList, propertiesTimelineQuery }: ActorRowProps): JSX.Element {
     const [expanded, setExpanded] = useState(false)
     const [tab, setTab] = useState('properties')
     const isSession = isSessionType(actor)
-    const name = isGroupType(actor)
-        ? groupDisplayId(actor.group_key, actor.properties)
-        : isSession && actor.person
-          ? asDisplay(actor.person)
-          : asDisplay(actor)
-    // The most human-readable distinct ID, for the person row's copyable subtitle
-    const bestDistinctId =
-        !isGroupType(actor) && !isSessionType(actor) ? pickBestPersonDistinctId(actor.distinct_ids) : undefined
+    const { name, bestDistinctId } = actorIdentity(actor)
+
+    const matchedRecordings = actor.matched_recordings || []
 
     const onOpenRecordingClick = (): void => {
-        if (!actor.matched_recordings) {
-            return
-        }
-        if (actor.matched_recordings?.length > 1) {
+        if (matchedRecordings.length > 1) {
             setExpanded(true)
             setTab('recordings')
         }
     }
-
-    const matchedRecordings = actor.matched_recordings || []
 
     return (
         <div className="relative border rounded bg-surface-primary">
@@ -514,6 +416,7 @@ export function ActorRow({ actor, propertiesTimelineQuery }: ActorRowProps): JSX
                         size="small"
                         openPlayerIn={RecordingPlayerType.Modal}
                         hasRecording={true}
+                        recordingList={recordingList}
                     />
                 ) : matchedRecordings.length > 1 ? (
                     <div className="shrink-0">
@@ -545,6 +448,7 @@ export function ActorRow({ actor, propertiesTimelineQuery }: ActorRowProps): JSX
                         size="small"
                         openPlayerIn={RecordingPlayerType.Modal}
                         hasRecording={matchedRecordings.length > 0}
+                        recordingList={recordingList}
                     />
                 )}
             </div>
@@ -609,6 +513,11 @@ export function ActorRow({ actor, propertiesTimelineQuery }: ActorRowProps): JSX
                                                                             label={`View recording ${i + 1}`}
                                                                             checkIfViewed={true}
                                                                             openPlayerIn={RecordingPlayerType.Modal}
+                                                                            recordingList={recordingListAt(
+                                                                                recordingList,
+                                                                                matchedRecordings,
+                                                                                i
+                                                                            )}
                                                                             fullWidth={true}
                                                                         />
                                                                     </li>

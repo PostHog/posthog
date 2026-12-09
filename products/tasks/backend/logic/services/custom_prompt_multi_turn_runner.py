@@ -13,13 +13,15 @@ from pydantic import BaseModel, JsonValue, ValidationError
 
 from products.tasks.backend.facade.api import record_run_failure_cause
 from products.tasks.backend.facade.contracts import SessionFile
-from products.tasks.backend.models import MCPBuiltInAgentKey, Task, TaskRun
+from products.tasks.backend.facade.profiles import TaskProfile, TaskSource
+from products.tasks.backend.models import Task, TaskRun
 
 if TYPE_CHECKING:
     from temporalio.client import WorkflowHandle
 from posthog.temporal.common.client import async_connect
 
 from products.tasks.backend.logic.services.custom_prompt_internals import (
+    AgentTurnRefused,
     CustomPromptSandboxContext,
     EmptyAgentTurnError,
     OutputFn,
@@ -52,6 +54,8 @@ def _required_model_keys(model: type[BaseModel]) -> set[str]:
 def turn_failure_error_type(error: BaseException) -> str | None:
     if isinstance(error, TurnPollTimeout):
         return "poll_timeout"
+    if isinstance(error, AgentTurnRefused):
+        return error.category
     if isinstance(error, (EmptyAgentTurnError, ValidationError, ValueError)):
         return "output_parse_failed"
     return None
@@ -77,6 +81,7 @@ class MultiTurnSession:
     max_poll_seconds: int | None = None
     poll_deadline: float | None = None
     _workflow_handle: WorkflowHandle | None = field(default=None, repr=False)
+    _last_turn_error_type: str | None = field(default=None, repr=False)
 
     @classmethod
     async def start(
@@ -85,16 +90,15 @@ class MultiTurnSession:
         context: CustomPromptSandboxContext,
         model: type[_ModelT],
         *,
+        profile: TaskProfile,
         branch: str | None = None,
         step_name: str = "",
         verbose: bool = False,
         output_fn: OutputFn = None,
-        origin_product: Task.OriginProduct | None = None,
-        signal_report_id: str | None = None,
+        source: TaskSource | None = None,
         spend_signal_id: str | None = None,
         ai_stage: str | None = None,
         ai_agent_name: str | None = None,
-        internal: bool = False,
         on_task_run_created: Callable[[TaskRun], Awaitable[None]] | None = None,
         before_task_dispatch: Callable[[UUID], dict[str, JsonValue] | None] | None = None,
         origin_key: str | None = None,
@@ -102,7 +106,6 @@ class MultiTurnSession:
         fallback_from_text: Callable[[str], _ModelT] | None = None,
         json_retry_prompt: str | None = None,
         workflow_id_prefix: str | None = None,
-        mcp_builtin_agent_key: MCPBuiltInAgentKey | None = None,
         mcp_credential_owner_id: int | None = None,
         mcp_gateway_server_ids: list[str] | None = None,
         mcp_tool_allowlist: list[str] | None = None,
@@ -134,22 +137,20 @@ class MultiTurnSession:
         session, last_message = await cls.start_raw(
             prompt=prompt,
             context=context,
+            profile=profile,
             branch=branch,
             step_name=step_name,
             verbose=verbose,
             output_fn=output_fn,
-            origin_product=origin_product,
-            signal_report_id=signal_report_id,
+            source=source,
             spend_signal_id=spend_signal_id,
             ai_stage=ai_stage,
             ai_agent_name=ai_agent_name,
-            internal=internal,
             on_task_run_created=on_task_run_created,
             before_task_dispatch=before_task_dispatch,
             origin_key=origin_key,
             max_poll_seconds=max_poll_seconds,
             workflow_id_prefix=workflow_id_prefix,
-            mcp_builtin_agent_key=mcp_builtin_agent_key,
             mcp_credential_owner_id=mcp_credential_owner_id,
             mcp_gateway_server_ids=mcp_gateway_server_ids,
             mcp_tool_allowlist=mcp_tool_allowlist,
@@ -216,23 +217,21 @@ class MultiTurnSession:
         prompt: str,
         context: CustomPromptSandboxContext,
         *,
+        profile: TaskProfile,
         branch: str | None = None,
         step_name: str = "",
         verbose: bool = False,
         output_fn: OutputFn = None,
-        origin_product: Task.OriginProduct | None = None,
-        signal_report_id: str | None = None,
+        source: TaskSource | None = None,
         spend_signal_id: str | None = None,
         ai_stage: str | None = None,
         ai_agent_name: str | None = None,
-        internal: bool = False,
         on_task_run_created: Callable[[TaskRun], Awaitable[None]] | None = None,
         before_task_dispatch: Callable[[UUID], dict[str, JsonValue] | None] | None = None,
         origin_key: str | None = None,
         max_poll_seconds: int | None = None,
         poll_deadline: float | None = None,
         workflow_id_prefix: str | None = None,
-        mcp_builtin_agent_key: MCPBuiltInAgentKey | None = None,
         mcp_credential_owner_id: int | None = None,
         mcp_gateway_server_ids: list[str] | None = None,
         mcp_tool_allowlist: list[str] | None = None,
@@ -267,16 +266,14 @@ class MultiTurnSession:
         task, task_run = await create_task_and_trigger(
             prompt,
             context,
+            profile=profile,
             branch=branch,
             step_name=step_name,
-            origin_product=origin_product,
-            signal_report_id=signal_report_id,
+            source=source,
             spend_signal_id=spend_signal_id,
             ai_stage=ai_stage,
             ai_agent_name=ai_agent_name,
-            internal=internal,
             workflow_id_prefix=workflow_id_prefix,
-            mcp_builtin_agent_key=mcp_builtin_agent_key,
             mcp_credential_owner_id=mcp_credential_owner_id,
             mcp_gateway_server_ids=mcp_gateway_server_ids,
             mcp_tool_allowlist=mcp_tool_allowlist,
@@ -418,6 +415,7 @@ class MultiTurnSession:
     async def _send_and_poll(self, message: str, *, label: str, attempt: int) -> str | None:
         """Signal the followup and poll for the next turn. Returns None on empty end_turn."""
         assert self._workflow_handle is not None
+        self._last_turn_error_type = None
         if self.poll_deadline is not None and time.monotonic() >= self.poll_deadline:
             raise TimeoutError("The case time budget expired before the next turn")
         await self._workflow_handle.signal(ProcessTaskWorkflow.send_followup_message, message)
@@ -442,6 +440,11 @@ class MultiTurnSession:
             self.printed_lines = turn.printed_lines
             self.last_full_log = turn.full_log or ""
             return turn.last_message
+        except AgentTurnRefused as e:
+            self.log_lines_seen = e.total_lines
+            self.printed_lines = e.printed_lines
+            self._last_turn_error_type = turn_failure_error_type(e)
+            raise
         # Catch empty turns, raise everything else
         except EmptyAgentTurnError as e:
             # Advance log offsets to read from the current tail instead of re-reading the empty-turn lines
@@ -483,6 +486,8 @@ class MultiTurnSession:
         """
         if not self._workflow_handle:
             raise RuntimeError("Workflow handle is not available in this session.")
+        if error_type is None and status == "failed":
+            error_type = self._last_turn_error_type
         try:
             if error_type is not None:
                 await asyncio.to_thread(record_run_failure_cause, self.task_run.id, error_type)

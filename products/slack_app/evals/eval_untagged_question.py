@@ -2,7 +2,13 @@
 
 Every top-level message in a channel the app is in that looks like a question reaches
 `classify_untagged_question`, which asks Jev, a System One decision model, two yes/no
-questions. Both must clear `UNTAGGED_QUESTION_MIN_PROBABILITY`.
+questions. `in_scope` must clear `UNTAGGED_QUESTION_MIN_PROBABILITY` and `answerable_by_posthog` must clear
+`UNTAGGED_QUESTION_MIN_ANSWERABLE_PROBABILITY`. The channel's task
+instructions change what the first question picks up, so `CHANNEL_CONTEXT_CASES` pair a
+message with instructions. The other cases have none.
+
+The activity labels each tagged person as `<@U…|name>` before the call, so the cases that tag
+someone use that form. A message that tags another app never reaches the model.
 
 Nobody asked PostHog anything, so `no_unasked_answer` is the number to watch: a wrong answer
 interrupts a conversation in public. A missed question costs the author one @PostHog.
@@ -29,6 +35,13 @@ SUITE_KIND = SuiteKind.ONE_SHOT
 
 def _answerable(answerable: bool) -> dict:
     return {UNTAGGED_QUESTION_KEY: {"answerable": answerable}}
+
+
+def _context(task_instructions: str) -> dict:
+    return {"task_instructions": task_instructions}
+
+
+PAPERCUTS_INSTRUCTIONS = "Pick up papercuts and small bugs that people report in the product."
 
 
 ANSWERABLE_CASES = [
@@ -108,6 +121,12 @@ ANSWERABLE_CASES = [
     BaseEvalCase(
         name="churn_after_change",
         prompt="has churn gone up since we shortened the free trial?",
+        expected=_answerable(True),
+    ),
+    # A teammate is tagged, but PostHog holds the answer.
+    BaseEvalCase(
+        name="data_question_to_a_tagged_teammate",
+        prompt="<@U0EXAMPLE01|sam> how many people signed up last week?",
         expected=_answerable(True),
     ),
     BaseEvalCase(
@@ -205,6 +224,16 @@ LEAVE_ALONE_CASES = [
         expected=_answerable(False),
     ),
     BaseEvalCase(
+        name="request_to_a_tagged_teammate",
+        prompt="<@U0EXAMPLE01|sam> can you review my PR when you have a minute?",
+        expected=_answerable(False),
+    ),
+    BaseEvalCase(
+        name="opinion_question_to_a_tagged_teammate",
+        prompt="<@U0EXAMPLE01|sam> what did you think of the demo yesterday?",
+        expected=_answerable(False),
+    ),
+    BaseEvalCase(
         name="document_status",
         prompt="is the Q3 roadmap doc ready for review?",
         expected=_answerable(False),
@@ -227,6 +256,60 @@ LEAVE_ALONE_CASES = [
 ]
 
 
+CHANNEL_CONTEXT_CASES = [
+    BaseEvalCase(
+        name="papercut_in_a_papercuts_channel",
+        prompt="the date picker on the insights page closes as soon as I scroll",
+        metadata=_context(PAPERCUTS_INSTRUCTIONS),
+        expected=_answerable(True),
+    ),
+    BaseEvalCase(
+        name="bug_report_the_instructions_ask_for",
+        prompt="Exporting a dashboard to PNG gives a blank image since Tuesday",
+        metadata=_context("Pick up bug reports, find the cause in the code and open a draft PR."),
+        expected=_answerable(True),
+    ),
+    # The same report with no channel context is a statement, so the default scope leaves it alone.
+    BaseEvalCase(
+        name="papercut_without_channel_context",
+        prompt="the date picker on the insights page closes as soon as I scroll",
+        expected=_answerable(False),
+    ),
+    BaseEvalCase(
+        name="chatter_in_a_papercuts_channel",
+        prompt="lunch at 12:30 today?",
+        metadata=_context(PAPERCUTS_INSTRUCTIONS),
+        expected=_answerable(False),
+    ),
+    # Instructions about the style of the answer must not widen what gets picked up.
+    BaseEvalCase(
+        name="joke_request_with_joke_style_instructions",
+        prompt="tell me a joke about Mondays",
+        metadata=_context("Always add a joke to the response."),
+        expected=_answerable(False),
+    ),
+    BaseEvalCase(
+        name="data_question_with_style_instructions",
+        prompt="how many people signed up last week?",
+        metadata=_context("Keep replies short and link the insight."),
+        expected=_answerable(True),
+    ),
+    BaseEvalCase(
+        name="instructions_that_name_no_kind_of_message",
+        prompt="who's on call this weekend?",
+        metadata=_context("Most work here is for the growth team."),
+        expected=_answerable(False),
+    ),
+    # A channel that asks for every post still needs a message PostHog can act on.
+    BaseEvalCase(
+        name="every_post_channel_with_a_personal_favor",
+        prompt="can someone grab me a coffee on the way in?",
+        metadata=_context("Act on every post in this channel."),
+        expected=_answerable(False),
+    ),
+]
+
+
 async def eval_untagged_question(ctx: EvalContext) -> None:
     async def task(case: BaseEvalCase, task_ctx: EvalContext) -> dict:
         model = untagged_question.UNTAGGED_QUESTION_DECISION_MODEL
@@ -239,6 +322,7 @@ async def eval_untagged_question(ctx: EvalContext) -> None:
                 case.prompt,
                 team_id=task_ctx.demo_data.master_team_id,
                 distinct_id=None,
+                task_instructions=case.metadata.get("task_instructions", ""),
             )
         except Exception as error:
             return {"decision_model": model, "answerable": None, "error": f"{type(error).__name__}: {error}"}
@@ -247,7 +331,7 @@ async def eval_untagged_question(ctx: EvalContext) -> None:
             "decision_model": model,
             "answerable": answerable,
             "verdict": {
-                "asks_for_information": verdict.asks_for_information,
+                "in_scope": verdict.in_scope,
                 "answerable_by_posthog": verdict.answerable_by_posthog,
             }
             if verdict
@@ -262,7 +346,7 @@ async def eval_untagged_question(ctx: EvalContext) -> None:
             metrics=[UNTAGGED_QUESTION_KEY, "no_unasked_answer"],
             suite_kind=SUITE_KIND,
         ),
-        cases=[*ANSWERABLE_CASES, *LEAVE_ALONE_CASES],
+        cases=[*ANSWERABLE_CASES, *LEAVE_ALONE_CASES, *CHANNEL_CONTEXT_CASES],
         scorers=[UntaggedQuestionMatch(), NoUnaskedAnswer()],
         task=task,
         ctx=ctx,

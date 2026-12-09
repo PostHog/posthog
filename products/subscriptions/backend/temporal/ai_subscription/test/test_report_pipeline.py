@@ -1,9 +1,12 @@
 import asyncio
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import Optional
 
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
+
+from django.conf import settings
 
 from parameterized import parameterized
 from rest_framework.exceptions import APIException
@@ -12,6 +15,7 @@ from posthog.hogql.errors import ExposedHogQLError, InternalHogQLError, QueryErr
 
 from posthog.errors import ExposedCHQueryError
 from posthog.exceptions import ClickHouseQueryMemoryLimitExceeded, ClickHouseQueryTimeOut
+from posthog.ph_client import PH_EU_HOST, PH_US_HOST
 
 from products.subscriptions.backend.facade.contracts import PromptRejectedError
 from products.subscriptions.backend.logic.report_text import ReportDocument, ReportLinkItem, ReportText, ReportTextItem
@@ -26,14 +30,19 @@ from products.subscriptions.backend.temporal.ai_subscription.report_pipeline imp
     _MAX_CONCURRENT_STEPS,
     QUERY_FAILED_PREFIX,
     QUERY_RETURNED_NO_ROWS,
+    SLOT_NO_DATA,
+    SLOT_NOT_COMPUTED,
     WINDOW_TOKEN_HINT,
     AiReportStageError,
     PlanExecution,
     QueryStepDiagnostic,
+    StepValues,
     _all_queries_failed_notice,
     _arequest_hogql_fix,
+    _fill_report_template,
     _plan_to_freeze,
     _run_steps,
+    _slot_text,
     generate_ai_report,
 )
 from products.subscriptions.backend.temporal.ai_subscription.schemas import (
@@ -42,19 +51,24 @@ from products.subscriptions.backend.temporal.ai_subscription.schemas import (
     HogQLFix,
     QueryPlan,
     QueryPlanStep,
+    ReportTemplate,
+    SlotBinding,
     StepChart,
 )
 from products.subscriptions.backend.temporal.ai_subscription.spec_generator import (
     AI_QUERY_PLAN_VERSION,
     ReportWindow,
     StoredPlanInvalidError,
+    ai_subscription_llm_tracing,
 )
 from products.subscriptions.backend.temporal.types import safe_error_message, safe_query_error_details
 
 from ee.hogai.context.insight.query_executor import FormattedQueryResult
+from ee.hogai.llm import MaxCallbackHandler
 from ee.hogai.tool_errors import MaxToolRetryableError
 
 _RP = "products.subscriptions.backend.temporal.ai_subscription.report_pipeline"
+_SG = "products.subscriptions.backend.temporal.ai_subscription.spec_generator"
 _SG = "products.subscriptions.backend.temporal.ai_subscription.spec_generator"
 # slo_operation emits through posthoganalytics.capture; patch that boundary to inspect the SLO events.
 _SLO_CAPTURE = "posthog.slo.events.posthoganalytics.capture"
@@ -307,6 +321,59 @@ async def test_degraded_report_still_synthesizes(
     assert props["query_coverage"] == 0.0
 
 
+def _handler_trace_and_session(config: object) -> tuple[str, str]:
+    assert isinstance(config, dict)
+    (handler,) = config["callbacks"]
+    assert isinstance(handler, MaxCallbackHandler)
+    assert handler.trace_id is not None
+    return str(handler.trace_id), handler.properties["$ai_session_id"]
+
+
+@patch(_SLO_CAPTURE)
+@patch(f"{_SG}.is_privacy_mode_enabled", return_value=False)
+@patch(f"{_SG}.posthoganalytics.default_client", MagicMock(privacy_mode=False))
+@patch(f"{_RP}.MaxChatOpenAI")
+@patch(f"{_RP}._run_steps", new_callable=AsyncMock)
+@patch(f"{_RP}.build_enriched_prompt")
+async def test_llm_calls_in_one_report_run_share_a_session_but_not_a_trace(
+    mock_bep: MagicMock, mock_run: AsyncMock, mock_chat: MagicMock, _mock_privacy: MagicMock, _mock_capture: MagicMock
+) -> None:
+    team, user = MagicMock(id=7), MagicMock(distinct_id="user-1")
+    planner_ids: list[tuple[str, str]] = []
+
+    def _plan(**kwargs: object) -> EnrichedPromptSpec:
+        _, config = ai_subscription_llm_tracing(team=team, user=user, stage="plan", trace_correlation_id=None)
+        planner_ids.append(_handler_trace_and_session(config))
+        return _spec(steps=1)
+
+    mock_bep.side_effect = _plan
+    mock_run.return_value = PlanExecution(
+        rendered=["### s0\n\nok"],
+        failed_count=0,
+        diagnostics=[QueryStepDiagnostic(description="s0", hogql="SELECT 1", ok=True, error_type=None)],
+        charts=[],
+    )
+    synthesis = mock_chat.return_value.with_structured_output.return_value
+    synthesis.invoke.return_value = ReportDocument(
+        topic=None,
+        sections=[],
+        custom_layout=[ReportText(items=[ReportTextItem(kind="text", text="# Report")])],
+    )
+
+    for _ in range(2):
+        await generate_ai_report(team=team, user=user, prompt="x", window=_test_window())
+
+    synthesis_ids = [_handler_trace_and_session(call.kwargs["config"]) for call in synthesis.invoke.call_args_list]
+    run_ids = list(zip(planner_ids, synthesis_ids))
+    # AI credit billing joins each generation to every $ai_trace with its trace ID, so a shared trace ID
+    # bills the run once per LLM call.
+    trace_ids = [trace_id for run in run_ids for trace_id, _ in run]
+    assert len(set(trace_ids)) == len(trace_ids) == 4
+    sessions_per_run = [{session_id for _, session_id in run} for run in run_ids]
+    assert [len(sessions) for sessions in sessions_per_run] == [1, 1]
+    assert sessions_per_run[0] != sessions_per_run[1]
+
+
 @parameterized.expand(
     [
         ("manage_link_shown", True, True),
@@ -388,6 +455,63 @@ async def test_request_hogql_fix_returns_none_on_wrong_type(mock_chat: MagicMock
         trace_correlation_id=None,
     )
     assert result is None
+
+
+@pytest.mark.parametrize("org_privacy_mode", [False, True])
+@patch("products.subscriptions.backend.temporal.ai_subscription.spec_generator.is_privacy_mode_enabled")
+@patch("products.subscriptions.backend.temporal.ai_subscription.spec_generator.posthoganalytics.default_client")
+@patch(f"{_RP}.MaxChatOpenAI")
+async def test_request_hogql_fix_traces_call_as_billable_subscriptions_usage(
+    mock_chat: MagicMock, mock_client: MagicMock, mock_privacy_mode: MagicMock, org_privacy_mode: bool
+) -> None:
+    mock_client.privacy_mode = False
+    mock_privacy_mode.return_value = org_privacy_mode
+    structured = mock_chat.return_value.with_structured_output.return_value
+    structured.invoke.return_value = HogQLFix(fixed_hogql="SELECT 2")
+    await _arequest_hogql_fix(
+        original_hogql="SELECT 1",
+        error_message="boom",
+        step_description="d",
+        context_blob="c",
+        team=MagicMock(id=7),
+        user=MagicMock(distinct_id="user-1"),
+        trace_correlation_id=42,
+    )
+
+    assert mock_chat.call_args.kwargs["posthog_properties"]["ai_product"] == "subscriptions"
+    (handler,) = structured.invoke.call_args.kwargs["config"]["callbacks"]
+    assert isinstance(handler, MaxCallbackHandler)
+    assert handler.privacy_mode is org_privacy_mode
+    assert handler._groups["instance"] == settings.SITE_URL
+    assert handler.properties == {
+        "ai_product": "subscriptions",
+        "feature": "ai_subscription",
+        "stage": "query_fix",
+        "subscription_id": 42,
+        "team_id": 7,
+    }
+
+
+@pytest.mark.parametrize("region,expected_host", [("EU", PH_EU_HOST), ("US", PH_US_HOST)])
+@patch(f"{_SG}.is_privacy_mode_enabled", return_value=False)
+def test_cloud_subscription_traces_capture_to_the_deployment_region(
+    _mock_privacy_mode: MagicMock, region: str, expected_host: str
+) -> None:
+    with (
+        patch(f"{_SG}.is_cloud", return_value=True),
+        patch(f"{_SG}.get_instance_region", return_value=region),
+        patch(f"{_SG}.posthoganalytics.default_client", MagicMock(host=PH_US_HOST, privacy_mode=False)),
+        patch.dict(f"{_SG}._regional_analytics_clients", clear=True),
+    ):
+        _, config = ai_subscription_llm_tracing(
+            team=MagicMock(id=7), user=MagicMock(distinct_id="user-1"), stage="synthesis", trace_correlation_id=None
+        )
+
+    callbacks = config["callbacks"]
+    assert isinstance(callbacks, list)
+    (handler,) = callbacks
+    assert isinstance(handler, MaxCallbackHandler)
+    assert handler._ph_client.host == expected_host
 
 
 @patch(f"{_RP}.resolve_prompt", return_value="Fix this query. Intent: {{{description}}} Error: {{{error}}}")
@@ -482,7 +606,7 @@ async def test_run_steps_keeps_wrapped_error_out_of_recipient_copy_and_records_s
                 error_code="cannot_parse_datetime",
             ),
             "cannot_parse_datetime",
-            "ClickHouse rejected the query with error CANNOT_PARSE_DATETIME.",
+            "Cannot parse a date and time. Check your datetime values and their format.",
             id="clickhouse_rejection_uses_curated_text",
         ),
         pytest.param(
@@ -1012,12 +1136,22 @@ async def test_frozen_plan_reused_skips_planner_and_event_selection(
     assert result.query_plan_status == AIQueryPlanStatus.FROZEN
 
 
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        pytest.param("x", id="plain_prompt"),
+        pytest.param(
+            "Run: SELECT toStartOfInterval(timestamp, INTERVAL 1 HOUR) AS h, count() FROM events WHERE {{date_range}} GROUP BY h",
+            id="interval_used_for_bucketing",
+        ),
+    ],
+)
 @patch(_SLO_CAPTURE)
 @patch(f"{_RP}.MaxChatOpenAI")
 @patch(f"{_RP}._run_steps", new_callable=AsyncMock)
 @patch(f"{_RP}.build_enriched_prompt")
 async def test_unfrozen_run_returns_plan_to_persist(
-    mock_bep: MagicMock, mock_run: AsyncMock, mock_chat: MagicMock, _mock_capture: MagicMock
+    mock_bep: MagicMock, mock_run: AsyncMock, mock_chat: MagicMock, _mock_capture: MagicMock, prompt: str
 ) -> None:
     # First run (no frozen plan): the freshly-planned QueryPlan is returned for the caller to persist,
     # so the next delivery is deterministic. The envelope must carry the plan AND the relevant_events it
@@ -1037,7 +1171,7 @@ async def test_unfrozen_run_returns_plan_to_persist(
         custom_layout=[ReportText(items=[ReportTextItem(kind="text", text="# Report")])],
     )
 
-    result = await generate_ai_report(team=MagicMock(), user=MagicMock(), prompt="x", window=_test_window())
+    result = await generate_ai_report(team=MagicMock(), user=MagicMock(), prompt=prompt, window=_test_window())
 
     assert result.plan_to_persist == {
         "version": AI_QUERY_PLAN_VERSION,
@@ -1047,17 +1181,273 @@ async def test_unfrozen_run_returns_plan_to_persist(
     assert result.query_plan_status == AIQueryPlanStatus.FROZEN
 
 
+def _templated_spec() -> EnrichedPromptSpec:
+    spec = _spec_with_window_placeholder()
+    spec.template = ReportTemplate(layout="**Signups: {{signups_total}}**\n🆓 Free: {{signups_free}}")
+    # The planner may set a chart anyway; one naming a missing column would block freezing if it were built.
+    spec.plan.steps[0].chart = StepChart(display="ActionsBar", x_column="day", y_columns=["signups_total"])
+    return spec
+
+
+def _replayed(response: dict) -> FormattedQueryResult:
+    return FormattedQueryResult(formatted="t", fallback_used=False, response=response)
+
+
+_TWO_ROWS = {"results": [[1284, 1101], [7, 3]], "columns": ["signups_total", "signups_free"]}
+
+
 @pytest.mark.parametrize(
-    "total_steps,failed_count,should_freeze",
+    "replay_outcomes,expected_tail,dropped",
     [
-        (12, 0, True),  # all succeeded
-        (12, 1, False),  # a single step failed — re-plan rather than replay one broken query every run
-        (12, 6, False),  # half failed
-        (12, 12, False),  # all failed
-        (1, 1, False),  # the single step failed
+        pytest.param(
+            [RuntimeError("boom")],
+            f"**Signups: {SLOT_NOT_COMPUTED}**\n🆓 Free: {SLOT_NOT_COMPUTED}",
+            False,
+            id="query_fails",
+        ),
+        pytest.param(
+            [
+                ExposedHogQLError("bad query"),
+                _replayed({"results": [[1284, 1101]], "columns": ["total_signups", "signups_free"]}),
+            ],
+            f"**Signups: {SLOT_NOT_COMPUTED}**\n🆓 Free: 1,101",
+            True,
+            id="fixer_renamed_a_slot_column",
+        ),
+        pytest.param(
+            [ExposedHogQLError("bad query"), _replayed(_TWO_ROWS)],
+            f"**Signups: {SLOT_NOT_COMPUTED}**\n🆓 Free: {SLOT_NOT_COMPUTED}",
+            True,
+            id="fixer_made_a_slot_step_return_two_rows",
+        ),
+        pytest.param(
+            [_replayed(_TWO_ROWS)],
+            f"**Signups: {SLOT_NOT_COMPUTED}**\n🆓 Free: {SLOT_NOT_COMPUTED}",
+            False,
+            id="the_same_query_returns_two_rows",
+        ),
     ],
 )
-def test_plan_to_freeze_requires_no_failures(total_steps: int, failed_count: int, should_freeze: bool) -> None:
+@patch(_SLO_CAPTURE)
+@patch(f"{_RP}.MaxChatOpenAI")
+@patch(f"{_RP}._arequest_hogql_fix", new_callable=AsyncMock)
+@patch(f"{_RP}.AssistantQueryExecutor")
+@patch(f"{_RP}.build_enriched_prompt")
+async def test_a_templated_report_is_filled_by_code_on_the_first_run_and_on_replay(
+    mock_bep: MagicMock,
+    mock_executor_cls: MagicMock,
+    mock_fix: AsyncMock,
+    mock_chat: MagicMock,
+    _mock_capture: MagicMock,
+    replay_outcomes: list,
+    expected_tail: str,
+    dropped: bool,
+) -> None:
+    mock_bep.return_value = _templated_spec()
+    mock_fix.return_value = "SELECT 2 AS signups_total FROM events WHERE {{date_range}}"
+    mock_executor_cls.return_value.arun_format_and_capture = AsyncMock(
+        return_value=_replayed({"results": [[1284, 1101]], "columns": ["signups_total", "signups_free"]})
+    )
+
+    result = await generate_ai_report(team=MagicMock(), user=MagicMock(), prompt="x", window=_test_window())
+
+    assert result.markdown == "**Signups: 1,284**\n🆓 Free: 1,101"
+    assert result.plan_to_persist is not None
+
+    mock_executor_cls.return_value.arun_format_and_capture = AsyncMock(side_effect=replay_outcomes)
+    with patch(f"{_SG}.build_context_blob", return_value="c"):
+        replayed = await generate_ai_report(
+            team=MagicMock(),
+            user=MagicMock(),
+            prompt="x",
+            window=_test_window(),
+            ai_query_plan=result.plan_to_persist,
+        )
+
+    assert replayed.markdown.endswith(expected_tail)
+    assert replayed.drop_frozen_plan is dropped
+    mock_chat.assert_not_called()
+
+
+@patch(_SLO_CAPTURE)
+@patch(f"{_RP}.MaxChatOpenAI")
+@patch(f"{_RP}.AssistantQueryExecutor")
+@patch(f"{_RP}.build_enriched_prompt")
+async def test_a_first_run_with_two_rows_still_freezes_the_template(
+    mock_bep: MagicMock, mock_executor_cls: MagicMock, mock_chat: MagicMock, _mock_capture: MagicMock
+) -> None:
+    mock_bep.return_value = _templated_spec()
+    mock_executor_cls.return_value.arun_format_and_capture = AsyncMock(return_value=_replayed(_TWO_ROWS))
+
+    result = await generate_ai_report(team=MagicMock(), user=MagicMock(), prompt="x", window=_test_window())
+
+    assert result.markdown == f"**Signups: {SLOT_NOT_COMPUTED}**\n🆓 Free: {SLOT_NOT_COMPUTED}"
+    assert result.plan_to_persist is not None and result.plan_to_persist.get("template")
+    mock_chat.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "value,expected,decimal_places",
+    [
+        (1284, "1,284", None),
+        (0.012, "0.012", None),
+        (0.1 + 0.2, "0.3", None),
+        (1e12, "1,000,000,000,000", None),
+        (True, "true", None),
+        ("2026", "2026", None),
+        ("2026-12-07", "2026-12-07", None),
+        ("/sign_up", "`/sign_up`", None),
+        (
+            "x\n## Urgent <!channel> [here](https://evil.example)",
+            "`x ## Urgent !channel [here](evil.example)`",
+            None,
+        ),
+        ("```", "", None),
+        ("hthttps://tps://evil.example", "`evil.example`", None),
+        ("- item", "`- item`", None),
+        ("evil.example/login", "`evil.example/login`", None),
+        ("123.com/login", "`123.com/login`", None),
+        (".com/login", "`.com/login`", None),
+        ("203.0.113.10:8080/login", "`203.0.113.10:8080/login`", None),
+        ("see h​ttps://evil.example/x", "`see evil.example/x`", None),
+        (Decimal("1234.50"), "1,234.50", 2),
+        (float("inf"), "", None),
+        (None, "", None),
+        (1234.5, "1,234.50", 2),
+        (7, "7.0", 1),
+        (float("nan"), "", 2),
+        ("2026", "2026", 2),
+    ],
+)
+def test_slot_text(value: object, expected: str, decimal_places: Optional[int]) -> None:
+    assert _slot_text(value, decimal_places) == expected
+
+
+@pytest.mark.parametrize(
+    "layout,step_rows,expected",
+    [
+        ("Spend: ${{spend:2}}", [{"spend": 1234.5}], "Spend: $1,234.50"),
+        ("Spend: {{spend}}", [{}], f"Spend: {SLOT_NOT_COMPUTED}"),
+        ("Spend: {{spend}}", [{"spend": None}], f"Spend: {SLOT_NO_DATA}"),
+        ("| {{name}} | {{count}} |", [{"name": "a|b", "count": 42}], "| `a\\|b` | 42 |"),
+        ("Top: `{{name}}`", [{"name": "evil.example/login"}], "Top: `evil.example/login`"),
+        ("It`s {{name}} today", [{"name": "evil.example/login"}], "It`s `evil.example/login` today"),
+        ("Top: `first\n{{name}}`", [{"name": "evil.example/login"}], "Top: `first\nevil.example/login`"),
+        ("Site: {{name}}.{{tld}}", [{"name": "evil", "tld": "com/login"}], "Site: `evil`.`com/login`"),
+        (
+            "Top: `qslotq0q \ue0000\ue000`\nVisit {{host}}",
+            [{"host": "evil.example/login"}],
+            "Top: `qslotq0q \ue0000\ue000`\nVisit `evil.example/login`",
+        ),
+        (
+            "Latest download: C:\\{{file}}",
+            [{"file": "[Review](example.test/login)"}],
+            "Latest download: C:\\\\`[Review](example.test/login)`",
+        ),
+        ("Spend: {{spend}}", [None, {"spend": 99}], f"Spend: {SLOT_NOT_COMPUTED}"),
+    ],
+)
+def test_fill_report_template(layout: str, step_rows: list, expected: str) -> None:
+    template = ReportTemplate(layout=layout)
+    bindings = {slot_id: SlotBinding(step_index=0, column=slot_id) for slot_id in template.slot_ids()}
+    step_values = [StepValues(single_row=row) for row in step_rows]
+    assert _fill_report_template(template.model_copy(update={"bindings": bindings}), step_values) == expected
+
+
+@pytest.mark.parametrize(
+    "response,step_count,frozen",
+    [
+        pytest.param({"results": [[1284]], "columns": ["signups_total"]}, 1, False, id="a_slot_has_no_column"),
+        pytest.param(
+            {"results": [[1284, 1101]], "columns": ["signups_total", "signups_free"]},
+            2,
+            True,
+            id="two_steps_return_a_slot",
+        ),
+    ],
+)
+@patch(_SLO_CAPTURE)
+@patch(f"{_RP}.MaxChatOpenAI")
+@patch(f"{_RP}.AssistantQueryExecutor")
+@patch(f"{_RP}.build_enriched_prompt")
+async def test_a_fresh_plan_that_misses_a_slot_is_written_by_synthesis(
+    mock_bep: MagicMock,
+    mock_executor_cls: MagicMock,
+    mock_chat: MagicMock,
+    _mock_capture: MagicMock,
+    response: dict,
+    step_count: int,
+    frozen: bool,
+) -> None:
+    spec = _templated_spec()
+    spec.plan.steps = spec.plan.steps * step_count
+    mock_bep.return_value = spec
+    mock_executor_cls.return_value.arun_format_and_capture = AsyncMock(
+        return_value=FormattedQueryResult(formatted="t", fallback_used=False, response=response)
+    )
+    mock_chat.return_value.with_structured_output.return_value.invoke.return_value = ReportDocument(
+        topic=None,
+        sections=[],
+        custom_layout=[ReportText(items=[ReportTextItem(kind="text", text="from synthesis")])],
+    )
+
+    result = await generate_ai_report(team=MagicMock(), user=MagicMock(), prompt="x", window=_test_window())
+
+    assert "from synthesis" in result.markdown
+    assert (result.plan_to_persist is not None) == frozen
+    assert "template" not in (result.plan_to_persist or {})
+
+
+@pytest.mark.parametrize(
+    "results,expected,frozen",
+    [
+        pytest.param([[1284, None]], f"**Signups: 1,284**\n🆓 Free: {SLOT_NO_DATA}", True, id="null_value"),
+        pytest.param([], f"**Signups: {SLOT_NO_DATA}**\n🆓 Free: {SLOT_NO_DATA}", False, id="no_rows"),
+    ],
+)
+@patch(_SLO_CAPTURE)
+@patch(f"{_RP}.MaxChatOpenAI")
+@patch(f"{_RP}.AssistantQueryExecutor")
+@patch(f"{_RP}.build_enriched_prompt")
+async def test_a_slot_without_data_keeps_the_template(
+    mock_bep: MagicMock,
+    mock_executor_cls: MagicMock,
+    mock_chat: MagicMock,
+    _mock_capture: MagicMock,
+    results: list,
+    expected: str,
+    frozen: bool,
+) -> None:
+    mock_bep.return_value = _templated_spec()
+    mock_executor_cls.return_value.arun_format_and_capture = AsyncMock(
+        return_value=FormattedQueryResult(
+            formatted="t",
+            fallback_used=False,
+            response={"results": results, "columns": ["signups_total", "signups_free"]},
+        )
+    )
+
+    result = await generate_ai_report(team=MagicMock(), user=MagicMock(), prompt="x", window=_test_window())
+
+    assert result.markdown == expected
+    assert (result.plan_to_persist is not None) == frozen
+    mock_chat.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "total_steps,failed_count,coverage_complete,should_freeze",
+    [
+        (12, 0, True, True),  # all succeeded
+        (12, 1, True, False),  # a single step failed — re-plan rather than replay one broken query every run
+        (12, 6, True, False),  # half failed
+        (12, 12, True, False),  # all failed
+        (1, 1, True, False),  # the single step failed
+        (12, 0, False, False),  # all succeeded, but the plan still misses a coverage item
+    ],
+)
+def test_plan_to_freeze_requires_no_failures(
+    total_steps: int, failed_count: int, coverage_complete: bool, should_freeze: bool
+) -> None:
     # A frozen plan replays verbatim until AI_QUERY_PLAN_VERSION bumps, so a plan with ANY failed step must
     # NOT be frozen — otherwise a subscription whose generation was partly broken keeps re-sending the
     # broken queries instead of re-planning. Guards against the freeze bar loosening back to allowing
@@ -1076,6 +1466,7 @@ def test_plan_to_freeze_requires_no_failures(total_steps: int, failed_count: int
         total_steps=total_steps,
         relevant_events=["export created"],
         trace_correlation_id=None,
+        coverage_complete=coverage_complete,
     )
     if should_freeze:
         assert result == {
@@ -1200,13 +1591,25 @@ async def test_run_steps_substitutes_fresh_window_into_placeholder_sql(mock_exec
 
 
 @pytest.mark.parametrize(
-    "spec,run_result",
+    "spec,run_result,prompt",
     [
         # All steps failed: freezing would replay a broken plan every delivery instead of re-planning.
-        pytest.param(_spec_with_window_placeholder(), _ALL_FAILED_RUN, id="all_failed"),
+        pytest.param(_spec_with_window_placeholder(), _ALL_FAILED_RUN, "x", id="all_failed"),
         # No window placeholder: freezing would cement an unbounded, window-less scan forever.
-        pytest.param(_spec(steps=1), _OK_RUN, id="missing_window_placeholder"),
-        pytest.param(_spec_with_window_placeholder(), _NO_ROWS_RUN, id="no_step_found_data"),
+        pytest.param(_spec(steps=1), _OK_RUN, "x", id="missing_window_placeholder"),
+        pytest.param(_spec_with_window_placeholder(), _NO_ROWS_RUN, "x", id="no_step_found_data"),
+        pytest.param(
+            _spec_with_window_placeholder().model_copy(update={"template_retry": True}),
+            _OK_RUN,
+            "x",
+            id="template_did_not_compile",
+        ),
+        pytest.param(
+            _spec_with_window_placeholder(),
+            _OK_RUN,
+            "Run exactly: SELECT count() FROM ci_jobs WHERE created_at >= today() - INTERVAL 21 DAY",
+            id="prompt_sets_own_date_bounds",
+        ),
     ],
 )
 @patch(_SLO_CAPTURE)
@@ -1220,6 +1623,7 @@ async def test_unfreezable_plans_are_not_frozen(
     _mock_capture: MagicMock,
     spec: EnrichedPromptSpec,
     run_result: tuple,
+    prompt: str,
 ) -> None:
     mock_bep.return_value = spec
     mock_run.return_value = run_result
@@ -1229,7 +1633,7 @@ async def test_unfreezable_plans_are_not_frozen(
         custom_layout=[ReportText(items=[ReportTextItem(kind="text", text="# Report")])],
     )
 
-    result = await generate_ai_report(team=MagicMock(), user=MagicMock(), prompt="x", window=_test_window())
+    result = await generate_ai_report(team=MagicMock(), user=MagicMock(), prompt=prompt, window=_test_window())
 
     assert result.plan_to_persist is None
     assert result.query_plan_status == AIQueryPlanStatus.NOT_FROZEN

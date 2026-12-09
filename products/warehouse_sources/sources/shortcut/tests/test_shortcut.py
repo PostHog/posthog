@@ -114,6 +114,184 @@ class TestBuildSearchBody:
 
 
 class TestRequests:
+    @pytest.mark.parametrize(
+        "endpoint, path, body, expected",
+        [
+            (
+                "epic_workflow",
+                "/epic-workflow",
+                {"id": 1, "epic_states": [{"id": 20, "name": "Started"}], "default_epic_state_id": 20},
+                [{"id": 1, "epic_states": [{"id": 20, "name": "Started"}], "default_epic_state_id": 20}],
+            ),
+            (
+                "documents",
+                "/documents",
+                [
+                    {
+                        "id": "00000000-0000-4000-8000-000000000001",
+                        "title": "Example plan",
+                        "app_url": "https://example.com/doc",
+                    }
+                ],
+                [
+                    {
+                        "id": "00000000-0000-4000-8000-000000000001",
+                        "title": "Example plan",
+                        "app_url": "https://example.com/doc",
+                    }
+                ],
+            ),
+            ("documents", "/documents", [], []),
+        ],
+    )
+    def test_additional_top_level_shapes(
+        self, endpoint: str, path: str, body: Any, expected: list[dict[str, Any]]
+    ) -> None:
+        result = _driver().run(endpoint, [ScriptedResponse(json=body)])
+
+        assert result.raised is None
+        assert result.rows == expected
+        assert result.paths == [f"/api/v3{path}"]
+        assert result.requests[0].method == "GET"
+
+    @pytest.mark.parametrize("parent_ids", [[], [1, 2, 3]])
+    def test_epic_comments_retains_parent_ids_and_threaded_replies(self, parent_ids: list[int]) -> None:
+        def respond(request: RecordedRequest) -> ScriptedResponse:
+            path = request.path
+            if path == "/api/v3/epics":
+                return ScriptedResponse(json=[{"id": parent_id} for parent_id in parent_ids])
+            epic_id = int(path.split("/")[-2])
+            assert path == f"/api/v3/epics/{epic_id}/comments"
+            return ScriptedResponse(
+                json=[] if epic_id == 2 else [{"id": 10, "text": "Example comment", "comments": [{"id": 11}]}]
+            )
+
+        result = _driver().run("epic_comments", respond)
+
+        assert result.raised is None
+        assert result.rows == [
+            {"epic_id": epic_id, "id": 10, "text": "Example comment", "comments": [{"id": 11}]}
+            for epic_id in parent_ids
+            if epic_id != 2
+        ]
+        assert result.paths == ["/api/v3/epics", *[f"/api/v3/epics/{epic_id}/comments" for epic_id in parent_ids]]
+        assert all(not request.query for request in result.requests)
+
+    def test_story_history_reads_all_parents_once_across_search_windows(self) -> None:
+        stories = [_story(i, f"2025-0{i}-01T00:00:00Z") for i in range(1, 5)]
+        search = _stories_search_fake(stories, cap=2, order="desc")
+
+        def respond(request: RecordedRequest) -> ScriptedResponse:
+            path = request.path
+            if path == "/api/v3/stories/search":
+                assert request.method == "POST"
+                assert request.json()["created_at_start"]
+                assert request.json()["includes_description"] is True
+                return search(request)
+            story_id = int(path.split("/")[-2])
+            assert path == f"/api/v3/stories/{story_id}/history"
+            assert request.method == "GET"
+            assert request.json() is None
+            return ScriptedResponse(
+                json=[{"id": "change-1", "changed_at": "2025-05-01T00:00:00Z", "actions": [{"action": "update"}]}]
+            )
+
+        result = _driver().run("story_history", respond)
+
+        assert result.raised is None
+        assert sorted(result.rows, key=lambda row: row["story_id"]) == [
+            {
+                "story_id": i,
+                "id": "change-1",
+                "changed_at": "2025-05-01T00:00:00Z",
+                "actions": [{"action": "update"}],
+            }
+            for i in range(1, 5)
+        ]
+        history_paths = [path for path in result.paths if path.endswith("/history")]
+        assert sorted(history_paths) == [f"/api/v3/stories/{i}/history" for i in range(1, 5)]
+
+    def test_story_comments_requests_only_stories_with_comments_once(self) -> None:
+        stories = [
+            {**_story(1, "2025-01-01T00:00:00Z"), "comment_ids": [11, 12]},
+            {**_story(2, "2025-02-01T00:00:00Z"), "comment_ids": []},
+            # A story without the field is still requested rather than silently skipped.
+            _story(3, "2025-03-01T00:00:00Z"),
+            {**_story(4, "2025-04-01T00:00:00Z"), "comment_ids": [41]},
+        ]
+        search = _stories_search_fake(stories, cap=2, order="desc")
+
+        def respond(request: RecordedRequest) -> ScriptedResponse:
+            if request.path == "/api/v3/stories/search":
+                return search(request)
+            story_id = int(request.path.split("/")[-2])
+            assert request.path == f"/api/v3/stories/{story_id}/comments"
+            assert request.method == "GET"
+            return ScriptedResponse(
+                json=[{"id": story_id * 10, "story_id": story_id, "text": "Example", "blocker": False}]
+            )
+
+        result = _driver().run("story_comments", respond)
+
+        assert result.raised is None
+        assert sorted(result.rows, key=lambda row: row["story_id"]) == [
+            {"story_id": i, "id": i * 10, "text": "Example", "blocker": False} for i in (1, 3, 4)
+        ]
+        comment_paths = [path for path in result.paths if path.endswith("/comments")]
+        assert sorted(comment_paths) == [f"/api/v3/stories/{i}/comments" for i in (1, 3, 4)]
+
+    def test_key_results_hydrates_each_listed_id_and_ignores_deleted_ones(self) -> None:
+        objectives = [
+            {"id": 1, "key_result_ids": ["kr-a", "kr-b"]},
+            {"id": 2, "key_result_ids": []},
+            {"id": 3, "key_result_ids": ["kr-gone"]},
+        ]
+
+        def respond(request: RecordedRequest) -> ScriptedResponse:
+            if request.path == "/api/v3/objectives":
+                return ScriptedResponse(json=objectives)
+            key_result_id = request.path.rsplit("/", 1)[-1]
+            if key_result_id == "kr-gone":
+                return ScriptedResponse(status=404, json={"message": "Resource not found."})
+            return ScriptedResponse(
+                json={"id": key_result_id, "objective_id": 1, "type": "percent", "progress": 40},
+            )
+
+        result = _driver().run("key_results", respond)
+
+        assert result.raised is None
+        assert result.rows == [
+            {"objective_id": 1, "id": "kr-a", "type": "percent", "progress": 40},
+            {"objective_id": 1, "id": "kr-b", "type": "percent", "progress": 40},
+        ]
+        assert result.paths == [
+            "/api/v3/objectives",
+            "/api/v3/key-results/kr-a",
+            "/api/v3/key-results/kr-b",
+            "/api/v3/key-results/kr-gone",
+        ]
+
+    def test_epic_health_history_keeps_epic_id_and_drops_rows_without_id(self) -> None:
+        def respond(request: RecordedRequest) -> ScriptedResponse:
+            if request.path == "/api/v3/epics":
+                return ScriptedResponse(json=[{"id": 7}])
+            assert request.path == "/api/v3/epics/7/health-history"
+            return ScriptedResponse(
+                json=[
+                    {"id": "h-2", "epic_id": 7, "status": "At Risk", "created_at": "2025-02-01T00:00:00Z"},
+                    {"id": "h-1", "epic_id": 7, "status": "On Track", "created_at": "2025-01-01T00:00:00Z"},
+                    {"id": None, "epic_id": 7, "status": "No Health"},
+                ]
+            )
+
+        result = _driver().run("epic_health_history", respond)
+
+        assert result.raised is None
+        assert [(row["epic_id"], row["id"], row["status"]) for row in result.rows] == [
+            (7, "h-2", "At Risk"),
+            (7, "h-1", "On Track"),
+        ]
+
     def test_auth_uses_shortcut_token_header_and_content_headers(self) -> None:
         result = _driver().run("members", [ScriptedResponse(json=[{"id": 1}])])
 

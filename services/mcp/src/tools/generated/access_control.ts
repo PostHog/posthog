@@ -127,6 +127,7 @@ const accessControlDefaultRuleSetPrepare = (): ToolBase<
         return await prepareConfirmedAction(context, {
             args: { ...params, id },
             purpose: 'access-control-default-rule-set',
+            inputSchema: AccessControlDefaultRuleSetSchema(),
             actionLabel: 'change the default access rule',
             messageTemplate:
                 "About to set the default {resource} access rule in project {id} to {access_level}, for object {resource_id} (null means the whole tool; a null level clears the rule). A project level of `none` blocks access to the project and its resources. Reply 'confirm' to proceed.\n",
@@ -151,8 +152,9 @@ const accessControlDefaultRuleSetExecute = (): ToolBase<
             {
                 incomingArgs: confirmationParams,
                 purpose: 'access-control-default-rule-set',
+                inputSchema: AccessControlDefaultRuleSetSchema(),
+                resolvedArgs: ['id'],
                 codec: __runtime.codec,
-                ledger: __runtime.ledger,
                 stash: __runtime.stash,
                 expectedScope: { orgId: String(__scopeOrgId) },
             }
@@ -362,6 +364,7 @@ const accessControlMemberRuleSetPrepare = (): ToolBase<
         return await prepareConfirmedAction(context, {
             args: { ...params, id },
             purpose: 'access-control-member-rule-set',
+            inputSchema: AccessControlMemberRuleSetSchema(),
             actionLabel: "change a member's access rule",
             messageTemplate:
                 "About to set the {resource} access rule for member {member_id} in project {id} to {access_level}, for object {resource_id} (null means the whole tool; a null level clears the rule). Reply 'confirm' to proceed.\n",
@@ -386,8 +389,9 @@ const accessControlMemberRuleSetExecute = (): ToolBase<
             {
                 incomingArgs: confirmationParams,
                 purpose: 'access-control-member-rule-set',
+                inputSchema: AccessControlMemberRuleSetSchema(),
+                resolvedArgs: ['id'],
                 codec: __runtime.codec,
-                ledger: __runtime.ledger,
                 stash: __runtime.stash,
                 expectedScope: { orgId: String(__scopeOrgId) },
             }
@@ -438,7 +442,7 @@ const AccessControlMembersListSchema = () => {
                 .describe('Project id. If omitted, uses the active project.')
                 .optional(),
             member_id: OrganizationsProjectsAccessControlMembersRetrieveQueryParams.shape['member_id'].describe(
-                'Optional. Narrow the result to one member, by organization membership id.'
+                'Filter by organization membership ID.'
             ),
         })
 }
@@ -460,6 +464,7 @@ const accessControlMembersList = (): ToolBase<
             path: `/api/organizations/${encodeURIComponent(String(orgId))}/projects/${encodeURIComponent(String(id))}/access_control_members/`,
             query: {
                 member_id: params.member_id,
+                user_type: params.user_type,
             },
         })
         const filtered = {
@@ -475,7 +480,7 @@ const accessControlMembersList = (): ToolBase<
         } as typeof result
         return withAgentNote(
             await withPostHogUrl(context, filtered, '/settings/environment-access-control'),
-            'For a question about one object, for example a dashboard or a table, call access-control-member-objects-list; for a person or event property, access-control-member-properties-list. Rules a role sets on objects or properties are only on the role-objects and role-properties tools. Level bounds per tool are on access-control-defaults-get.\n'
+            "For permissions on individual objects, use access-control-member-objects-list. For person or event properties, use access-control-member-properties-list. These tools return the member's own rules; check the corresponding role and default tools for rules inherited from those sources. Use access-control-defaults-get to find the allowed permission levels.\n"
         )
     },
 })
@@ -612,6 +617,7 @@ const accessControlRoleRuleSetPrepare = (): ToolBase<
         return await prepareConfirmedAction(context, {
             args: { ...params, id },
             purpose: 'access-control-role-rule-set',
+            inputSchema: AccessControlRoleRuleSetSchema(),
             actionLabel: "change a role's access rule",
             messageTemplate:
                 "About to set the {resource} access rule for role {role_id} in project {id} to {access_level}, for object {resource_id} (null means the whole tool; a null level clears the rule). This affects every member of the role. Reply 'confirm' to proceed.\n",
@@ -636,8 +642,9 @@ const accessControlRoleRuleSetExecute = (): ToolBase<
             {
                 incomingArgs: confirmationParams,
                 purpose: 'access-control-role-rule-set',
+                inputSchema: AccessControlRoleRuleSetSchema(),
+                resolvedArgs: ['id'],
                 codec: __runtime.codec,
-                ledger: __runtime.ledger,
                 stash: __runtime.stash,
                 expectedScope: { orgId: String(__scopeOrgId) },
             }

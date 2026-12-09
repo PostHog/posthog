@@ -1,14 +1,19 @@
 from datetime import timedelta
+from typing import Any
+from uuid import uuid4
 
 import time_machine
 from posthog.test.base import BaseTest
 from unittest.mock import MagicMock, patch
 
-from django.db import IntegrityError
+from django.db import IntegrityError, connection
+from django.test import SimpleTestCase
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from parameterized import parameterized
 
+from products.messaging.backend.models.message_category import MessageCategory, MessageCategoryType
 from products.messaging.backend.models.message_preferences import (
     ALL_MESSAGE_PREFERENCE_CATEGORY_ID,
     MessageRecipientPreference,
@@ -16,8 +21,15 @@ from products.messaging.backend.models.message_preferences import (
 from products.messaging.backend.models.message_suppression import MessageSuppression
 from products.messaging.backend.models.provider_import_run import ProviderImportRun
 from products.messaging.backend.provider_imports import runs
-from products.messaging.backend.provider_imports.base import ImportProviderUnavailable
+from products.messaging.backend.provider_imports.base import (
+    ImportProviderUnavailable,
+    ImportSettingChoice,
+    ImportSettingSpec,
+)
+from products.messaging.backend.provider_imports.resend import ResendImportProvider
+from products.messaging.backend.services import imported_data
 from products.messaging.backend.services.customerio_client import CustomerIOAPIError
+from products.messaging.backend.services.imported_data import ImportedCategory
 
 SERVICE = "products.messaging.backend.services.customerio_import_service"
 
@@ -207,20 +219,36 @@ class TestProviderImportRuns(BaseTest):
     ) -> None:
         mock_client_class.return_value.get_subscription_topics.return_value = [
             {"id": 1, "identifier": "topic_1", "name": "Newsletter"},
-            {"id": 2, "identifier": "topic_2", "name": "Product updates"},
+            {"id": 2, "identifier": "topic_2", "name": "Product updates", "subscribed_by_default": False},
         ]
         run = self._start(["categories"])
 
         with patch(
-            f"{SERVICE}.MessageCategory.objects.update_or_create",
+            f"{SERVICE}.MessageCategory.objects.get_or_create",
             side_effect=IntegrityError("Key (key)=(internal-detail) already exists."),
         ):
             runs.run_step(self.team.id, run.id, "categories", attempt=1)
 
         run.refresh_from_db()
-        assert run.progress["categories"]["warnings"] == [
-            "2 subscription topics couldn't be imported. Run the import again to retry them."
+        warnings = run.progress["categories"]["warnings"]
+        assert warnings[0] == "2 subscription topics couldn't be imported. Run the import again to retry them."
+        assert "internal-detail" not in str(warnings)
+
+    def test_warns_about_topics_people_are_not_in_by_default(
+        self, mock_client_class: MagicMock, _start_workflow: MagicMock
+    ) -> None:
+        mock_client_class.return_value.get_subscription_topics.return_value = [
+            {"id": 1, "identifier": "topic_1", "name": "Newsletter", "subscribed_by_default": True},
+            {"id": 2, "identifier": "topic_2", "name": "Partner news", "subscribed_by_default": False},
         ]
+        run = self._start(["categories"])
+
+        runs.run_step(self.team.id, run.id, "categories", attempt=1)
+
+        run.refresh_from_db()
+        (warning,) = run.progress["categories"]["warnings"]
+        assert "Partner news" in warning
+        assert "Newsletter" not in warning
 
     @parameterized.expand(
         [
@@ -268,9 +296,9 @@ class TestProviderImportRuns(BaseTest):
 
     @parameterized.expand(
         [
-            ("every_step_completed", ["completed", "completed"], "completed", ["completed", "completed"]),
-            ("a_step_still_running", ["completed", "running"], "failed", ["completed", "failed"]),
-            ("a_step_never_started", ["pending", "completed"], "failed", ["failed", "completed"]),
+            ("every_step_completed", ["completed", "completed"], "completed", ["completed", "completed"], None),
+            ("a_step_still_running", ["completed", "running"], "failed", ["completed", "failed"], "StepNotFinished"),
+            ("a_step_never_started", ["pending", "completed"], "failed", ["failed", "completed"], "StepNotFinished"),
         ]
     )
     def test_finish_sets_the_run_status_from_its_steps_once(
@@ -281,13 +309,15 @@ class TestProviderImportRuns(BaseTest):
         step_statuses: list[str],
         expected_run_status: str,
         expected_step_statuses: list[str],
+        error_class: str | None,
     ) -> None:
         run = self._start(["suppressions", "opt_outs"])
         for step, step_status in zip(run.steps, step_statuses):
             run.progress[step]["status"] = step_status
+        run.progress["suppressions"].update(processed=6, imported=3, counts={"failed": 1, "already_present": 2})
         run.save()
 
-        with patch("products.messaging.backend.provider_imports.runs.report_team_action") as report:
+        with patch("products.messaging.backend.provider_imports.runs.report_user_action") as report:
             runs.finish_run(self.team.id, run.id)
             runs.finish_run(self.team.id, run.id)
 
@@ -295,7 +325,23 @@ class TestProviderImportRuns(BaseTest):
         assert run.status == expected_run_status
         assert [run.progress[step]["status"] for step in run.steps] == expected_step_statuses
         assert run.finished_at is not None
-        assert report.call_count == 1
+        [(user, event, properties)] = [call.args for call in report.call_args_list]
+        assert (user, event) == (self.user, "workflows import run")
+        assert properties["stage"] == expected_run_status
+        assert properties.get("error_class") == error_class
+        assert properties["counts"]["suppressions"] == {"imported": 3, "skipped": 2, "failed": 1}
+        assert properties["failed_steps"] == [
+            step for step, status in zip(run.steps, expected_step_statuses) if status != "completed"
+        ]
+        assert {key: value for key, value in properties.items() if key.startswith("suppressions_")} == {
+            "suppressions_status": expected_step_statuses[0],
+            "suppressions_processed": 6,
+            "suppressions_imported": 3,
+            "suppressions_skipped": 2,
+            "suppressions_failed": 1,
+            "suppressions_already_present": 2,
+        }
+        assert report.call_args.kwargs["organization"] == self.organization
 
     @time_machine.travel("2026-03-02T12:00:00Z", tick=False)
     def test_reading_an_expired_run_fails_it_and_its_unfinished_steps(
@@ -311,3 +357,122 @@ class TestProviderImportRuns(BaseTest):
         assert expired is not None
         assert expired.status == "failed"
         assert expired.progress["suppressions"]["status"] == "failed"
+
+
+class TestOptOutCarrying(BaseTest):
+    def test_a_long_address_list_is_looked_up_and_written_in_parts(self) -> None:
+        addresses = [f"Person{i}@example.com" for i in range(5)]
+        MessageRecipientPreference.objects.bulk_create(
+            MessageRecipientPreference(
+                team_id=self.team.id, identifier=address.lower(), preferences={"$all": "OPTED_OUT"}
+            )
+            for address in addresses
+        )
+
+        with patch.object(imported_data, "LOOKUP_CHUNK_SIZE", 2), CaptureQueriesContext(connection) as queries:
+            carried = imported_data.carry_opt_outs(self.team.id, addresses, created_by_id=None)
+
+        assert carried == 5
+        # Postgres refuses a query with more than 65,535 values, so no single query may name the whole list.
+        assert max(query["sql"].lower().count("@example.com") for query in queries.captured_queries) <= 4
+        stored = MessageRecipientPreference.objects.filter(team_id=self.team.id, identifier__in=addresses)
+        assert stored.count() == 5
+
+
+class TestCategoryImport(BaseTest):
+    def _category(self, name: str, **fields: object) -> MessageCategory:
+        return MessageCategory.objects.create(team_id=self.team.id, key=f"own_{uuid4().hex}", name=name, **fields)
+
+    @parameterized.expand(
+        [
+            ("live_with_other_case_and_spacing", {}, "reused"),
+            ("transactional", {"category_type": MessageCategoryType.TRANSACTIONAL}, "created"),
+            ("deleted", {"deleted": True}, "created"),
+        ]
+    )
+    def test_a_second_tool_follows_the_existing_category_with_its_name(
+        self, _name: str, fields: dict, outcome: str
+    ) -> None:
+        existing = self._category("Weekly  digest ", **fields)
+
+        first = imported_data.import_categories(
+            self.team.id, [ImportedCategory(key="toola_digest", name="weekly digest")], created_by_id=None
+        )
+        with CaptureQueriesContext(connection) as queries:
+            second = imported_data.import_categories(
+                self.team.id, [ImportedCategory(key="toolb_digest", name="Weekly Digest")], created_by_id=None
+            )
+
+        # A run reads one page at a time, so a page that creates nothing must not wait on the team's import lock.
+        assert not any("pg_advisory_xact_lock" in query["sql"] for query in queries.captured_queries)
+        live = MessageCategory.objects.filter(team_id=self.team.id, deleted=False, category_type="marketing")
+        assert live.count() == 1
+        expected_id = str(existing.id) if outcome == "reused" else str(live.get().id)
+        assert first.ids_by_key == {"toola_digest": expected_id}
+        assert second.ids_by_key == {"toolb_digest": expected_id}
+        assert (first.created, first.matched) == ((0, 1) if outcome == "reused" else (1, 0))
+        assert (second.created, second.matched) == (0, 1)
+
+    @parameterized.expand([("nothing_else_has_the_name", False), ("another_category_has_the_name", True)])
+    def test_two_categories_with_one_name_in_the_same_tool_stay_separate(self, _name: str, other_exists: bool) -> None:
+        if other_exists:
+            self._category("Other")
+
+        first = imported_data.import_categories(
+            self.team.id,
+            [ImportedCategory(key="toola_list_1", name="Other"), ImportedCategory(key="toola_list_2", name="other")],
+            created_by_id=None,
+        )
+        second = imported_data.import_categories(
+            self.team.id,
+            [ImportedCategory(key="toola_list_3", name="OTHER")],
+            created_by_id=None,
+            saved_matches=first.matches,
+        )
+
+        ids = [*first.ids_by_key.values(), *second.ids_by_key.values()]
+        assert len(set(ids)) == 3
+        assert first.matched + second.matched == (1 if other_exists else 0)
+
+    def test_a_category_another_writer_inserts_first_leaves_no_id_pointing_at_nothing(self) -> None:
+        imported = [ImportedCategory(key="toola_launch", name="Launch news")]
+        manager = type(MessageCategory.objects)
+        original = manager.bulk_create
+        theirs: list[MessageCategory] = []
+
+        def insert_first(self_: Any, objs: list, **kwargs: Any) -> list:
+            if self_.model is MessageCategory:
+                theirs.append(MessageCategory.objects.create(team_id=self.team.id, key="toola_launch", name="Launches"))
+            return original(self_, objs, **kwargs)
+
+        with patch.object(manager, "bulk_create", autospec=True, side_effect=insert_first):
+            result = imported_data.import_categories(self.team.id, imported, created_by_id=None)
+
+        assert result.ids_by_key == {"toola_launch": str(theirs[0].id)}
+        assert result.created == 0
+
+
+REGION = ImportSettingSpec(
+    key="region",
+    label="Region",
+    help="",
+    choices=(ImportSettingChoice(value="us", label="US"), ImportSettingChoice(value="eu", label="EU")),
+)
+
+
+class TestImportSettings(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("missing_without_default", {}, "Choose a value for Region"),
+            ("not_a_choice", {"region": "mars"}, "mars isn't a valid value for Region"),
+            ("unknown", {"region": "us", "color": "red"}, "no setting named color"),
+        ]
+    )
+    def test_settings_are_checked_before_the_key_goes_anywhere(self, _name: str, settings: dict, message: str) -> None:
+        with (
+            patch.object(ResendImportProvider, "settings", (REGION,)),
+            patch.object(ResendImportProvider, "check_credentials") as check_credentials,
+            self.assertRaisesRegex(runs.InvalidImportSettings, message),
+        ):
+            runs.start_run(1, "resend", ["suppressions"], "key", None, settings)
+        check_credentials.assert_not_called()

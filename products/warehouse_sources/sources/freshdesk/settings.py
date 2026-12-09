@@ -20,7 +20,7 @@ FreshdeskPagination = Literal["link_header", "paging_next", "custom_objects"]
 
 @dataclass(frozen=True)
 class FreshdeskChainedFanoutConfig:
-    """A second-level fan-out whose parent is itself a fan-out child.
+    """A fan-out whose parent is itself a fan-out child, at any depth.
 
     `build_dependent_resource` resolves its path param from a top-level endpoint, so it cannot
     express `/solutions/folders/{folder_id}/articles`, where the folder rows themselves come
@@ -39,6 +39,12 @@ class FreshdeskEndpointConfig:
     # Server-side incremental filter param name (e.g. "updated_since", "_updated_since").
     # ``None`` means the endpoint has no server-side timestamp filter -> full refresh only.
     updated_since_param: Optional[str] = None
+    # Sent as `updated_since_param` when there is no watermark. The tickets list returns only
+    # tickets created in the last 30 days unless the request sets `updated_since`.
+    default_updated_since: Optional[str] = None
+    # The highest `page` the endpoint serves for one query. Past it, the walk starts a new
+    # `updated_since` window at the `updated_at` of the last row it read.
+    max_pages: Optional[int] = None
     incremental_fields: list[IncrementalField] = field(default_factory=list)
     default_incremental_field: Optional[str] = None
     # Stable field used for datetime partitioning. Always a creation timestamp, never a
@@ -77,10 +83,11 @@ FRESHDESK_ENDPOINTS: dict[str, FreshdeskEndpointConfig] = {
     "tickets": FreshdeskEndpointConfig(
         name="tickets",
         path="/api/v2/tickets",
-        # Freshdesk caps the tickets list at ~300 pages per query. Syncing incrementally on
-        # `updated_since` keeps each window small and lets the watermark advance across runs,
-        # which is the documented way to page beyond that cap.
+        # Freshdesk serves at most 300 pages (30,000 tickets) for one query, and without
+        # `updated_since` only tickets created in the last 30 days.
         updated_since_param="updated_since",
+        default_updated_since="2000-01-01T00:00:00Z",
+        max_pages=300,
         default_incremental_field="updated_at",
         incremental_fields=[_datetime_incremental_field("updated_at")],
         partition_key="created_at",
@@ -178,7 +185,8 @@ FRESHDESK_ENDPOINTS: dict[str, FreshdeskEndpointConfig] = {
         ),
     ),
     "company_fields": FreshdeskEndpointConfig(name="company_fields", path="/api/v2/company_fields"),
-    "ticket_forms": FreshdeskEndpointConfig(name="ticket_forms", path="/api/v2/ticket-forms"),
+    # The ticket forms API rejects `per_page` with 400 `invalid_value`, and documents no paging.
+    "ticket_forms": FreshdeskEndpointConfig(name="ticket_forms", path="/api/v2/ticket-forms", page_size_param=None),
     "custom_object_schemas": FreshdeskEndpointConfig(
         name="custom_object_schemas",
         path="/api/v2/custom_objects/schemas",
@@ -201,6 +209,56 @@ FRESHDESK_ENDPOINTS: dict[str, FreshdeskEndpointConfig] = {
             include_from_parent=["id"],
             parent_field_renames={"id": "schema_id"},
             child_response_actions=IGNORE_DELETED_PARENT,
+        ),
+    ),
+    "ticket_watchers": FreshdeskEndpointConfig(
+        name="ticket_watchers",
+        path="/api/v2/tickets/{ticket_id}/watchers",
+        # The endpoint returns one `{"watcher_ids": [...]}` object per ticket, which becomes one row.
+        primary_keys=["ticket_id"],
+        page_size_param=None,
+        fanout=DependentEndpointConfig(
+            parent_name="tickets",
+            resolve_param="ticket_id",
+            resolve_field="id",
+            # The response names no ticket, so the id has to come from the parent.
+            include_from_parent=["id"],
+            parent_field_renames={"id": "ticket_id"},
+            parent_params={"order_by": "updated_at", "order_type": "asc"},
+            child_response_actions=IGNORE_DELETED_PARENT,
+        ),
+    ),
+    "discussion_categories": FreshdeskEndpointConfig(
+        name="discussion_categories",
+        path="/api/v2/discussions/categories",
+        partition_key="created_at",
+    ),
+    "discussion_forums": FreshdeskEndpointConfig(
+        name="discussion_forums",
+        path="/api/v2/discussions/categories/{category_id}/forums",
+        fanout=DependentEndpointConfig(
+            parent_name="discussion_categories",
+            resolve_param="category_id",
+            resolve_field="id",
+            # Forum rows already carry `forum_category_id`.
+            include_from_parent=[],
+            child_response_actions=IGNORE_DELETED_PARENT,
+        ),
+    ),
+    "discussion_topics": FreshdeskEndpointConfig(
+        name="discussion_topics",
+        path="/api/v2/discussions/forums/{forum_id}/topics",
+        partition_key="created_at",
+        chained_fanout=FreshdeskChainedFanoutConfig(
+            parent_name="discussion_forums", resolve_param="forum_id", resolve_field="id"
+        ),
+    ),
+    "discussion_comments": FreshdeskEndpointConfig(
+        name="discussion_comments",
+        path="/api/v2/discussions/topics/{topic_id}/comments",
+        partition_key="created_at",
+        chained_fanout=FreshdeskChainedFanoutConfig(
+            parent_name="discussion_topics", resolve_param="topic_id", resolve_field="id"
         ),
     ),
     "csat_surveys": FreshdeskEndpointConfig(

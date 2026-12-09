@@ -3,6 +3,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Optional
 
+from posthog.dataclasses import frozen
+
 
 def _parse_research_signal_buckets(raw: str) -> tuple[int, ...]:
     """Parse a comma-separated bucket list into a sorted, deduplicated, strictly positive tuple."""
@@ -78,6 +80,8 @@ class EmitSignalInputs:
     sync_with_source: bool = False
     source_match_signal_id: str | None = None
     source_match_report_id: str | None = None
+    buffered_at: str | None = None
+    observed_at: str | None = None
 
 
 @dataclass
@@ -159,7 +163,25 @@ class TeamSignalGroupingInput:
     pending_signals: list["EmitSignalInputs"] = field(default_factory=list)
 
 
-@dataclass
+@dataclass(frozen=True)
+class FlushBufferInput:
+    team_id: int
+    signals: list[EmitSignalInputs]
+
+
+@dataclass(frozen=False)
+class SignalBacklogState:
+    prefix: str
+    check_at: datetime
+    head: int = 0
+    tail: int = 0
+    head_expires_at: datetime | None = None
+    retained: int = 0
+    head_offset: int = 0
+    replay_at: datetime | None = None
+
+
+@frozen
 class BufferSignalsInput:
     """Inputs for the buffer signals workflow."""
 
@@ -168,15 +190,19 @@ class BufferSignalsInput:
     # Small in practice (only a few signals can sneak in during two activity calls),
     # but must be carried over to avoid dropping them.
     pending_signals: list["EmitSignalInputs"] = field(default_factory=list)
+    provider_usage_limited: bool = False
+
+    backlog: SignalBacklogState | None = None
 
 
-@dataclass
+@dataclass(frozen=False)
 class TeamSignalGroupingV2Input:
     """Inputs for the v2 grouping workflow."""
 
     team_id: int
     pending_batch_keys: list[str] = field(default_factory=list)
     paused_until: Optional[datetime] = None
+    failed_rounds_by_batch_key: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass
@@ -206,6 +232,8 @@ class SignalReportSummaryWorkflowInputs:
     requested_implementation_task_id: str | None = None
     requested_after_run_count: int | None = None
     signal_id: str | None = None
+    operator_rerun: bool = False
+    github_recovery: bool = False
 
 
 @dataclass
@@ -243,7 +271,7 @@ class SignalTypeExample:
     extra: dict = field(default_factory=dict)
 
 
-@dataclass
+@dataclass(frozen=False)
 class SignalData:
     """Normalized signal data used by report workflows.
 
@@ -262,6 +290,7 @@ class SignalData:
     metadata: dict[str, Any] = field(default_factory=dict)
     # Optional fix guidance (separate from `extra`); see EmitSignalInputs.remediation.
     remediation: Optional[dict] = None
+    observed_at: datetime | None = None
 
 
 def _render_extra_to_text(extra: dict) -> list[str]:

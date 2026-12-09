@@ -1,5 +1,7 @@
 ---
 name: analyzing-expensive-users
+metadata:
+  audience: customer
 description: >
   Analyze the most expensive users in AI observability and explain why they cost so much.
   Use when the user asks about top spenders, expensive users, per-user LLM cost,
@@ -271,6 +273,9 @@ posthog:query-llm-trace
   "dateRange": { "date_from": "-30d" }
 }
 ```
+
+If the request times out or fails with a connection error, the trace is too large for this tool.
+Break its cost down with the per-trace SQL under "Cost by trace" in `exploring-llm-costs/references/breakdown-patterns.md`, with the time filter set to the same 30 days.
 
 To list the user's traces with `posthog:query-llm-traces-list`, pass the
 `person_uuid` from step 1 as `personId`. Do not pass the `distinct_id`.

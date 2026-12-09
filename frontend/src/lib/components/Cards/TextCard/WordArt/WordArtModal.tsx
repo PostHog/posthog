@@ -36,7 +36,9 @@ export function WordArtModal({
     initialSize?: string
 }): JSX.Element {
     const [text, setText] = useState(initialText ?? '')
+    // oxlint-disable-next-line react-doctor/rerender-lazy-state-init
     const [style, setStyle] = useState(normalizeWordArtStyle(initialStyle))
+    // oxlint-disable-next-line react-doctor/rerender-lazy-state-init
     const [size, setSize] = useState<WordArtSize>(normalizeWordArtSize(initialSize))
     const isEditing = !!initialText
 

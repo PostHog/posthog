@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field
 from posthog.schema import DateRange
 
 from posthog.models.team.team import Team
-from posthog.scopes import APIScopeObject
+from posthog.scopes.catalog import APIScopeObject
 from posthog.security.llm_prompt_sanitization import GENERIC_VALUE_MAX_LEN, sanitize_user_text
 from posthog.sync import database_sync_to_async
 from posthog.utils import relative_date_parse
@@ -347,7 +347,7 @@ class MarketingSuggestUtmMappingsTool(MaxTool):
 
         Returns:
         - `full_utm_source_catalogue`: every utm_source value seen on events in the window (matched + unmatched), with event count and which integration it resolves to (if any). Use this to answer "which UTMs are arriving" without running SQL.
-        - `source_suggestions`: mapping recommendations where a value's token matches a known alias (e.g. raw `facebook_paid` → MetaAds). For ambiguous values (typos like `fcebook`, novel sources) use `raw_unmatched_samples` and judge them yourself.
+        - `source_suggestions`: mapping recommendations where a value's token matches a known alias and its events carry that platform's paid signals (a paid utm_medium or the platform's click id), e.g. raw `facebook_paid` with utm_medium=cpc → MetaAds. Referrer hosts like `chatgpt.com` are organic and never suggested. For ambiguous values (typos like `fcebook`, novel sources) use `raw_unmatched_samples` and judge them yourself.
         - `raw_unmatched_samples`: every unmatched value (including likely-not-an-ad values like `organic`, `newsletter`, `partner`).
         - `current_mappings`: every alias already in effect (canonical + team_custom) so you don't suggest duplicates.
 

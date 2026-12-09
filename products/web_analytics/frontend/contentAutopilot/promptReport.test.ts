@@ -1,12 +1,23 @@
 import type { AEOPromptStatsApi } from '../generated/api.schemas'
 import { EXAMPLE_PROMPT_STATS } from './contentAutopilotStoryFixtures'
-import { promptConsensusMatrix, promptReportKpis, promptSentimentSummary } from './promptReport'
+import { promptConsensusMatrix, promptEngineRows, promptReportKpis, promptSentimentSummary } from './promptReport'
 
 const day = (
     date: string,
     engine: string,
-    counts: Partial<Pick<AEOPromptStatsApi['daily'][number], 'checks' | 'cited' | 'mentioned' | 'failed'>>
-): AEOPromptStatsApi['daily'][number] => ({ date, engine, checks: 1, cited: 0, mentioned: 0, failed: 0, ...counts })
+    counts: Partial<
+        Pick<AEOPromptStatsApi['daily'][number], 'checks' | 'cited' | 'mentioned' | 'failed' | 'avg_position'>
+    >
+): AEOPromptStatsApi['daily'][number] => ({
+    date,
+    engine,
+    checks: 1,
+    cited: 0,
+    mentioned: 0,
+    failed: 0,
+    avg_position: null,
+    ...counts,
+})
 
 const stats = (daily: AEOPromptStatsApi['daily'], overrides: Partial<AEOPromptStatsApi> = {}): AEOPromptStatsApi => ({
     ...EXAMPLE_PROMPT_STATS,
@@ -21,21 +32,22 @@ describe('promptReport', () => {
         it('pools the window and compares the latest answered day against it', () => {
             const kpis = promptReportKpis(
                 stats([
-                    day('2026-09-01', 'a', { cited: 1, mentioned: 1 }),
+                    day('2026-09-01', 'a', { checks: 3, cited: 3, mentioned: 3, avg_position: 1 }),
                     day('2026-09-01', 'b', { mentioned: 1 }),
                     day('2026-09-02', 'a', { failed: 1 }),
                     day('2026-09-05', 'a', {}),
-                    day('2026-09-05', 'b', { cited: 1, mentioned: 1 }),
+                    day('2026-09-05', 'b', { cited: 1, mentioned: 1, avg_position: 5 }),
                     // The latest day only failed, so the day before it is the latest with an answer.
                     day('2026-09-10', 'a', { failed: 1 }),
                 ])
             )
 
             expect(kpis).toEqual({
-                answers: 4,
+                answers: 6,
                 days: 10,
-                visibility: { average: 0.75, latest: 0.5, latestDate: '2026-09-05', delta: -0.25 },
-                citation: { average: 0.5, latest: 0.5, latestDate: '2026-09-05', delta: 0 },
+                visibility: { average: 5 / 6, latest: 0.5, latestDate: '2026-09-05', delta: 0.5 - 5 / 6 },
+                citation: { average: 4 / 6, latest: 0.5, latestDate: '2026-09-05', delta: 0.5 - 4 / 6 },
+                position: { average: 2, latest: 5, latestDate: '2026-09-05' },
             })
         })
 
@@ -48,6 +60,46 @@ describe('promptReport', () => {
             expect(kpis.visibility).toEqual({ average: null, latest: null, latestDate: null, delta: null })
             expect(kpis.citation).toEqual(kpis.visibility)
         })
+    })
+
+    it('counts each engine over the same days as the tiles, not over the whole history', () => {
+        const report = stats(
+            [
+                day('2026-09-01', 'openai-web-search', { checks: 2, cited: 1, mentioned: 2, avg_position: 3 }),
+                day('2026-09-02', 'claude-web-search', { checks: 2, failed: 1, mentioned: 1 }),
+                day('2026-09-03', 'openai-web-search', { checks: 2, cited: 2, mentioned: 2, avg_position: 1 }),
+                day('2026-09-04', 'exa-answer', { failed: 1 }),
+            ],
+            {
+                engines: EXAMPLE_PROMPT_STATS.engines.map((engine) => ({
+                    ...engine,
+                    checks: engine.checks + 50,
+                    mention_rate: 0.1,
+                })),
+            }
+        )
+
+        expect(promptEngineRows(report)).toEqual([
+            {
+                engine: 'claude-web-search',
+                checks: 2,
+                failed: 1,
+                mention_rate: 1,
+                citation_rate: 0,
+                avg_position: null,
+            },
+            {
+                engine: 'openai-web-search',
+                checks: 4,
+                failed: 0,
+                mention_rate: 1,
+                citation_rate: 0.75,
+                avg_position: 5 / 3,
+            },
+        ])
+        expect(promptEngineRows(report).reduce((sum, row) => sum + row.checks - row.failed, 0)).toBe(
+            promptReportKpis(report).answers
+        )
     })
 
     it('builds the consensus matrix in engine order and drops engines without answers', () => {

@@ -652,6 +652,34 @@ class TestRunOnlineValidationForPipeline(TeamScopedTestMixin, BaseTest):
         assert self.champion.realized_score is None
         assert [p.prediction_date for p in find_pending_validation_dates(self.pipeline)] == [self.prediction_date]
 
+    @parameterized.expand(
+        [
+            ("recent_run_waits_for_ingestion", timedelta(hours=1), 198, "ingestion may not have caught up"),
+            ("old_run_with_a_large_loss_fails", timedelta(days=2), 197, "the missing events are lost, not late"),
+            ("old_run_with_a_small_loss_validates", timedelta(days=2), 198, None),
+        ]
+    )
+    def test_missing_predictions(self, _name, run_age, n_found, error_fragment):
+        AutoresearchRun.objects.filter(pipeline=self.pipeline, run_type=AutoresearchRun.RunType.INFERENCE).update(
+            rows_scored=200, completed_at=django_timezone.now() - run_age
+        )
+        rows = [[str(self.champion.pk), f"user-{i}", 0.9 if i < 5 else 0.1, "champion"] for i in range(n_found)]
+        hogql = _fake_hogql(predictions=rows, labels=[[f"user-{i}"] for i in range(5)])
+
+        with patch.object(online_validation, "run_hogql", hogql):
+            runs = run_online_validation_for_pipeline(self.pipeline)
+
+        if error_fragment is not None:
+            assert [r.status for r in runs] == [AutoresearchRun.Status.FAILED]
+            assert error_fragment in runs[0].error
+            assert [p.prediction_date for p in find_pending_validation_dates(self.pipeline)] == [self.prediction_date]
+            return
+        assert [r.status for r in runs] == [AutoresearchRun.Status.COMPLETED]
+        assert runs[0].rows_scored == 198
+        per_model = runs[0].metrics["per_model"][str(self.champion.pk)]
+        assert (per_model["n_scored"], per_model["n_expected"], per_model["n_missing"]) == (198, 200, 2)
+        assert find_pending_validation_dates(self.pipeline) == []
+
     def test_a_query_failure_fails_that_date_and_continues_to_the_next(self):
         second_date = date(2026, 9, 2)
         _inference_run(self.pipeline, self.champion, second_date, rows_scored=4)

@@ -3,12 +3,12 @@ import { combineUrl, router } from 'kea-router'
 import { LemonDialog } from 'lib/lemon-ui/LemonDialog'
 import { urls } from 'scenes/urls'
 
-import { replayScannerLogic } from '../replayScannerLogic'
+import { scannerWizardLogic } from '../scannerWizardLogic'
 
 /** Starts a blank scanner and opens the details step. A saved draft would be replaced, so the person
  * confirms that first. */
 export function startScannerFromScratch(): void {
-    const logic = replayScannerLogic({ id: 'new' })
+    const logic = scannerWizardLogic({ id: 'new' })
     const start = (): void => {
         logic.actions.startFromScratch()
         router.actions.push(combineUrl(urls.replayVisionScannerDetails('new'), router.values.searchParams).url)

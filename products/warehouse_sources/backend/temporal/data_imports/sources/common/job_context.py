@@ -24,7 +24,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
-from structlog.contextvars import bind_contextvars, clear_contextvars, unbind_contextvars
+from structlog.contextvars import bind_contextvars, bound_contextvars, clear_contextvars
 
 from posthog.exceptions_capture import _ambient_exception_properties, bind_exception_context, exception_context
 
@@ -44,6 +44,8 @@ class JobContext:
     schema_name: str | None = None
     sync_type: str | None = None
     pipeline_version: str | None = None
+    # The Temporal run the sync belongs to. Customer log lines are grouped by it in the sync's log viewer.
+    workflow_run_id: str | None = None
 
     def as_log_fields(self) -> dict[str, int | str]:
         return {
@@ -78,14 +80,6 @@ _current_job_context: contextvars.ContextVar[JobContext | None] = contextvars.Co
 )
 
 
-_BOUND_LOG_FIELD_NAMES: tuple[str, ...] = (
-    "source_type",
-    "external_data_source_id",
-    "external_data_schema_id",
-    "external_data_job_id",
-)
-
-
 def current_job_context() -> JobContext | None:
     return _current_job_context.get()
 
@@ -100,6 +94,7 @@ def _make_context(
     schema_name: str | None = None,
     sync_type: str | None = None,
     pipeline_version: str | None = None,
+    workflow_run_id: str | None = None,
 ) -> JobContext:
     return JobContext(
         team_id=team_id,
@@ -110,6 +105,7 @@ def _make_context(
         schema_name=schema_name,
         sync_type=sync_type,
         pipeline_version=pipeline_version,
+        workflow_run_id=workflow_run_id,
     )
 
 
@@ -123,6 +119,7 @@ def bind_job_context(
     schema_name: str | None = None,
     sync_type: str | None = None,
     pipeline_version: str | None = None,
+    workflow_run_id: str | None = None,
 ) -> JobContext:
     """Set the current `JobContext`, bind matching structlog contextvars, and attach the source
     to every exception captured for the rest of this sync.
@@ -141,6 +138,7 @@ def bind_job_context(
         schema_name=schema_name,
         sync_type=sync_type,
         pipeline_version=pipeline_version,
+        workflow_run_id=workflow_run_id,
     )
     _current_job_context.set(ctx)
     bind_contextvars(
@@ -164,11 +162,12 @@ def scoped_job_context(
     schema_name: str | None = None,
     sync_type: str | None = None,
     pipeline_version: str | None = None,
+    workflow_run_id: str | None = None,
 ) -> Iterator[JobContext]:
-    """Context-manager variant for tests / synthetic call sites.
+    """Binds a sync's job context for one block, such as one batch load inside the queue consumer.
 
-    Resets the contextvar, unbinds structlog contextvars, and clears the exception context on exit
-    so test isolation isn't dependent on subsequent activities overwriting state.
+    Restores the previous job context, structlog contextvars and exception context on exit, so a
+    caller's own log fields survive a nested sync and test isolation doesn't depend on later activities.
     """
     ctx = _make_context(
         team_id=team_id,
@@ -179,20 +178,22 @@ def scoped_job_context(
         schema_name=schema_name,
         sync_type=sync_type,
         pipeline_version=pipeline_version,
+        workflow_run_id=workflow_run_id,
     )
     token = _current_job_context.set(ctx)
-    bind_contextvars(
-        source_type=ctx.source_type,
-        external_data_source_id=ctx.external_data_source_id,
-        external_data_schema_id=ctx.external_data_schema_id,
-        external_data_job_id=ctx.external_data_job_id,
-    )
     try:
-        with exception_context(**ctx.as_exception_properties()):
+        with (
+            bound_contextvars(
+                source_type=ctx.source_type,
+                external_data_source_id=ctx.external_data_source_id,
+                external_data_schema_id=ctx.external_data_schema_id,
+                external_data_job_id=ctx.external_data_job_id,
+            ),
+            exception_context(**ctx.as_exception_properties()),
+        ):
             yield ctx
     finally:
         _current_job_context.reset(token)
-        unbind_contextvars(*_BOUND_LOG_FIELD_NAMES)
 
 
 @contextmanager

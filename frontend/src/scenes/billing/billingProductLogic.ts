@@ -6,14 +6,14 @@ import React from 'react'
 
 import { LemonDialog, lemonToast } from '@posthog/lemon-ui'
 
-import api from 'lib/api'
 import type { FeatureFlagKey } from 'lib/constants'
 import { dayjs } from 'lib/dayjs'
-import { billingLogic } from 'lib/logic/billing/billingLogic'
+import { billingLogic, billingOrganizationId } from 'lib/logic/billing/billingLogic'
 import type { BillingAlertConfig, SwitchPlanPayload, UnsubscribeError } from 'lib/logic/billing/billingLogic'
 import { billingProductRowDisplayName } from 'lib/logic/billing/billingProductDisplayName'
 import { getHeldCompanions } from 'lib/logic/billing/companionProducts'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { organizationLogic } from 'scenes/organizationLogic'
 
 import {
     BillingPlan,
@@ -24,8 +24,15 @@ import {
     SurveyEventName,
 } from '~/types'
 
+import {
+    billingOrganizationPartialUpdate,
+    billingOrganizationTrialsActivateCreate,
+    billingOrganizationTrialsCancelCreate,
+} from 'products/billing/frontend/generated/api'
+
 import type { FeatureFlagsSet } from '../../lib/logic/featureFlagLogic'
-import type { ProductKey } from '../../queries/schema/schema-general'
+import { ProductKey } from '../../queries/schema/schema-general'
+import type { OrganizationType } from '../../types'
 import {
     calculateFreeTier,
     canHaveBillingLimit,
@@ -36,6 +43,8 @@ import {
 import { getBillingLimitConfig } from './billingLimitConfig'
 import type { BillingLimitConfig } from './billingLimitConfig'
 import { DATA_PIPELINES_CUTOFF_DATE } from './constants'
+import { legacyInboxPricingNotice } from './inboxPricing'
+import { getMcpEventsUsage } from './mcpEventsUsage'
 import { paymentEntryLogic } from './paymentEntryLogic'
 import { BillingGaugeItemKind, BillingGaugeItemType } from './types'
 
@@ -100,8 +109,11 @@ export interface BillingProductLogicProps {
 export interface billingProductLogicValues {
     billing: BillingType | null // billingLogic
     currentPlatformAddon: BillingProductV2AddonType | null // billingLogic
+    currentPlatformAddonPlan: BillingPlanType | null // billingLogic
     isUnlicensedDebug: boolean // billingLogic
     platformAddons: BillingProductV2AddonType[] // billingLogic
+    productAnalyticsFreePlan: BillingPlanType | null // billingLogic
+    productAnalyticsPlanAfterPackageDowngrade: BillingPlanType | null // billingLogic
     scrollToProductKey: ProductKey | null // billingLogic
     selfServeBillingNotice: string | null // billingLogic
     timeRemainingInSeconds: number // billingLogic
@@ -109,6 +121,7 @@ export interface billingProductLogicValues {
     unsubscribeError: UnsubscribeError | null // billingLogic
     unusedPlatformAddonAmount: number // billingLogic
     featureFlags: FeatureFlagsSet // featureFlagLogic
+    currentOrganization: OrganizationType | null // organizationLogic
     amountDueBeforeCredits: number
     amountDueToday: number
     appliedCreditBalance: number
@@ -146,6 +159,7 @@ export interface billingProductLogicValues {
         upgradePlan: BillingPlanType
     }
     customLimitUsd: number | null
+    eventsRetentionPlansAfterUnsubscribe: (BillingPlanType | null)[] | null
     freeTier: number
     hasCustomLimitSet: boolean
     hedgehogSatisfied: boolean
@@ -161,6 +175,7 @@ export interface billingProductLogicValues {
     isProductWithVariants: boolean
     isProrated: boolean
     isSubscribedToAnotherAddon: boolean
+    legacyInboxPricingNotice: string | null
     noLimitCompanionAmounts: {
         companion: BillingProductV2Type
         currentAmount: number
@@ -171,6 +186,7 @@ export interface billingProductLogicValues {
         key: string
         product: BillingProductV2AddonType | BillingProductV2Type
     }> | null
+    productsToDeactivate: string
     projectedAmountExcludingAddons: string
     proratedAmount: number
     removingBillingLimitNextPeriod: boolean
@@ -453,6 +469,7 @@ export interface billingProductLogicMeta {
         ) => BillingProductV2AddonType[]
         hasCustomLimitSet: (customLimitUsd: number | null) => boolean
         isDataPipelinesDeprecated: (product: BillingProductV2AddonType | BillingProductV2Type) => boolean
+        legacyInboxPricingNotice: (product: BillingProductV2AddonType | BillingProductV2Type) => string | null
         currentAndUpgradePlans: (product: BillingProductV2AddonType | BillingProductV2Type) => {
             currentPlan: BillingPlanType | null
             upgradePlan: BillingPlanType
@@ -478,6 +495,18 @@ export interface billingProductLogicMeta {
             billing: BillingType | null,
             product: BillingProductV2AddonType | BillingProductV2Type
         ) => boolean
+        productsToDeactivate: (
+            billing: BillingType | null,
+            isAddonProduct: boolean,
+            product: BillingProductV2AddonType | BillingProductV2Type
+        ) => string
+        eventsRetentionPlansAfterUnsubscribe: (
+            product: BillingProductV2AddonType | BillingProductV2Type,
+            productsToDeactivate: string,
+            productAnalyticsFreePlan: BillingPlanType | null,
+            productAnalyticsPlanAfterPackageDowngrade: BillingPlanType | null,
+            currentPlatformAddonPlan: BillingPlanType | null
+        ) => (BillingPlanType | null)[] | null
         unsubscribeReasonQuestions: (surveyResponse: {
             $survey_response: string
             $survey_response_2: string[]
@@ -590,9 +619,14 @@ export const billingProductLogic = kea<billingProductLogicType>([
                 'timeTotalInSeconds',
                 'unusedPlatformAddonAmount',
                 'selfServeBillingNotice',
+                'productAnalyticsFreePlan',
+                'productAnalyticsPlanAfterPackageDowngrade',
+                'currentPlatformAddonPlan',
             ],
             featureFlagLogic,
             ['featureFlags'],
+            organizationLogic,
+            ['currentOrganization'],
         ],
         actions: [
             paymentEntryLogic,
@@ -941,6 +975,12 @@ export const billingProductLogic = kea<billingProductLogicType>([
                 return product.type === 'data_pipelines' && dayjs().isAfter(dayjs(DATA_PIPELINES_CUTOFF_DATE))
             },
         ],
+        legacyInboxPricingNotice: [
+            (_s, p) => [p.product],
+            (product: BillingProductV2Type | BillingProductV2AddonType): string | null => {
+                return legacyInboxPricingNotice(product.type, dayjs())
+            },
+        ],
         currentAndUpgradePlans: [
             (_s, p) => [p.product],
             (product: BillingProductV2AddonType | BillingProductV2Type) => {
@@ -1001,16 +1041,62 @@ export const billingProductLogic = kea<billingProductLogicType>([
                 billing: BillingType | null,
                 billingLimitAsUsage: number
             ): BillingGaugeItemType[] => {
-                return createGaugeItems(product, {
+                const items = createGaugeItems(product, {
                     billing,
                     billingLimitAsUsage,
                 })
+                const mcpEventsUsage =
+                    product.type === ProductKey.PRODUCT_ANALYTICS ? getMcpEventsUsage(billing?.usage_summary) : null
+                if (mcpEventsUsage) {
+                    items.push({
+                        type: BillingGaugeItemKind.IncludedUsage,
+                        text: 'MCP analytics',
+                        value: Math.min(mcpEventsUsage.mcpEvents, product.current_usage || 0),
+                        tooltip: mcpEventsUsage.description,
+                    })
+                }
+                return items
             },
         ],
         isAddonProduct: [
             (s, p) => [s.billing, p.product],
             (billing: BillingType | null, product: BillingProductV2AddonType | BillingProductV2Type): boolean =>
                 !!billing?.products?.some((p) => p.addons?.some((addon) => addon.type === product?.type)),
+        ],
+        productsToDeactivate: [
+            (s, p) => [s.billing, s.isAddonProduct, p.product],
+            (
+                billing: BillingType | null,
+                isAddonProduct: boolean,
+                product: BillingProductV2AddonType | BillingProductV2Type
+            ): string => (billing?.subscription_level === 'paid' && !isAddonProduct ? 'all_products' : product.type),
+        ],
+        eventsRetentionPlansAfterUnsubscribe: [
+            (s, p) => [
+                p.product,
+                s.productsToDeactivate,
+                s.productAnalyticsFreePlan,
+                s.productAnalyticsPlanAfterPackageDowngrade,
+                s.currentPlatformAddonPlan,
+            ],
+            (
+                product: BillingProductV2AddonType | BillingProductV2Type,
+                productsToDeactivate: string,
+                productAnalyticsFreePlan: BillingPlanType | null,
+                productAnalyticsPlanAfterPackageDowngrade: BillingPlanType | null,
+                currentPlatformAddonPlan: BillingPlanType | null
+            ): (BillingPlanType | null)[] | null => {
+                if (isPlatformAndSupportAddon(product)) {
+                    return [productAnalyticsPlanAfterPackageDowngrade]
+                }
+                if (productsToDeactivate === 'all_products') {
+                    return [productAnalyticsFreePlan]
+                }
+                if (productsToDeactivate === ProductKey.PRODUCT_ANALYTICS) {
+                    return [productAnalyticsFreePlan, currentPlatformAddonPlan]
+                }
+                return null
+            },
         ],
         unsubscribeReasonQuestions: [
             (s) => [s.surveyResponse],
@@ -1371,8 +1457,7 @@ export const billingProductLogic = kea<billingProductLogicType>([
         activateTrial: async (_, breakpoint) => {
             actions.setTrialLoading(true)
             try {
-                // nosemgrep: prefer-codegen-api -- Legacy raw API call with a hand-written URL and an unchecked response type. billingTrialsActivateCreate() from 'products/billing/frontend/generated/api' serves this route, but its generated types do not describe this call yet, so fix the endpoint's OpenAPI schema first.
-                await api.create(`api/billing/trials/activate`, {
+                await billingOrganizationTrialsActivateCreate(billingOrganizationId(values.currentOrganization), {
                     type: 'autosubscribe',
                     target: props.product.type,
                 })
@@ -1388,8 +1473,7 @@ export const billingProductLogic = kea<billingProductLogicType>([
         cancelTrial: async (_, breakpoint) => {
             actions.setTrialLoading(true)
             try {
-                // nosemgrep: prefer-codegen-api -- Legacy raw API call with a hand-written URL and an unchecked response type. billingTrialsCancelCreate() from 'products/billing/frontend/generated/api' serves this route, but its generated types do not describe this call yet, so fix the endpoint's OpenAPI schema first.
-                await api.create(`api/billing/trials/cancel`)
+                await billingOrganizationTrialsCancelCreate(billingOrganizationId(values.currentOrganization))
                 lemonToast.success('Your trial has been cancelled!')
                 if (values.surveyID) {
                     actions.reportSurveySent(values.surveyID, values.surveyResponse)
@@ -1411,8 +1495,9 @@ export const billingProductLogic = kea<billingProductLogicType>([
         removeBillingLimitNextPeriod: async ({ productType }) => {
             actions.setRemovingBillingLimitNextPeriod(true)
             try {
-                // nosemgrep: prefer-codegen-api -- Legacy raw API call with a hand-written URL and an unchecked response type. No generated function covers this endpoint yet. Find out why the generated client skips it (no schema, no product tag, or excluded from the spec) and fix that first.
-                await api.update('api/billing', { reset_limit_next_period: productType })
+                await billingOrganizationPartialUpdate(billingOrganizationId(values.currentOrganization), {
+                    reset_limit_next_period: productType,
+                })
                 lemonToast.success('Billing limit for next period has been removed.')
             } catch (error) {
                 console.error(error)

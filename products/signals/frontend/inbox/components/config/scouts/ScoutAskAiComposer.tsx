@@ -4,6 +4,8 @@ import { useRef, useState } from 'react'
 import { IconSparkles } from '@posthog/icons'
 import { LemonButton, LemonInput } from '@posthog/lemon-ui'
 
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
+
 import { captureScoutAction } from '../../../inboxAnalytics'
 import { SCOUT_AI_STARTER_QUESTIONS, scoutAiLogic } from '../../../logics/scoutAiLogic'
 
@@ -16,10 +18,12 @@ export function ScoutAskAiComposer({
     scoutId: string
     skillName: string
     scoutName: string
-}): JSX.Element {
+}): JSX.Element | null {
+    const hasPostHogAiAccess = useFeatureFlag('PHAI_SANDBOX_MODE')
     const { isAsking, aiConsentDisabledReason } = useValues(scoutAiLogic)
     const { askScout } = useActions(scoutAiLogic)
     const [draft, setDraft] = useState('')
+    // oxlint-disable-next-line react-doctor/rerender-state-only-in-handlers
     const [starterId, setStarterId] = useState<string | null>(null)
     const focusCapturedRef = useRef(false)
     const inputRef = useRef<HTMLInputElement>(null)
@@ -40,6 +44,10 @@ export function ScoutAskAiComposer({
         askScout({ scoutId, skillName, scoutName }, draft)
         setDraft('')
         setStarterId(null)
+    }
+
+    if (!hasPostHogAiAccess) {
+        return null
     }
 
     return (

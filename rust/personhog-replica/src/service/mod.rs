@@ -1,6 +1,8 @@
 mod consistency;
 mod error;
 pub mod field_mask;
+mod flag_context;
+mod followed;
 mod types;
 
 #[cfg(test)]
@@ -12,29 +14,30 @@ use std::sync::Arc;
 use personhog_common::persons::COOKIELESS_SENTINEL_VALUE;
 use personhog_proto::personhog::replica::v1::person_hog_replica_server::PersonHogReplica;
 use personhog_proto::personhog::types::v1::{
-    AckPersonTombstonesRequest, AckPersonTombstonesResponse, CheckCohortMembershipRequest,
-    CohortMembership, CohortMembershipResponse, CountCohortMembersRequest,
-    CountCohortMembersResponse, CountGroupTypeMappingsRequest, CountGroupTypeMappingsResponse,
-    CreateGroupRequest, CreateGroupResponse, DeleteCohortMemberRequest, DeleteCohortMemberResponse,
-    DeleteCohortMembersBulkRequest, DeleteCohortMembersBulkResponse, DeleteGroupTypeMappingRequest,
+    CheckCohortMembershipRequest, CohortMembership, CohortMembershipResponse,
+    CountCohortMembersRequest, CountCohortMembersResponse, CountGroupTypeMappingsRequest,
+    CountGroupTypeMappingsResponse, CreateGroupRequest, CreateGroupResponse,
+    DeleteCohortMemberRequest, DeleteCohortMemberResponse, DeleteCohortMembersBulkRequest,
+    DeleteCohortMembersBulkResponse, DeleteCohortMembersByPersonIdsRequest,
+    DeleteCohortMembersByPersonIdsResponse, DeleteGroupTypeMappingRequest,
     DeleteGroupTypeMappingResponse, DeleteGroupTypeMappingsBatchForTeamRequest,
     DeleteGroupTypeMappingsBatchForTeamResponse, DeleteGroupsBatchForTeamRequest,
     DeleteGroupsBatchForTeamResponse, DeleteHashKeyOverridesByTeamsRequest,
     DeleteHashKeyOverridesByTeamsResponse, DeletePersonsBatchForTeamRequest,
-    DeletePersonsBatchForTeamResponse, DeletePersonsMode as ProtoDeletePersonsMode,
-    DeletePersonsRequest, DeletePersonsResponse, DeleteTombstonedPersonsRequest,
+    DeletePersonsBatchForTeamResponse, DeleteTombstonedPersonsRequest,
     DeleteTombstonedPersonsResponse, DistinctIdRow as ProtoDistinctIdRow, DistinctIdWithVersion,
     DistinctIdWriteAction as ProtoDistinctIdWriteAction,
     DistinctIdWriteOutcome as ProtoDistinctIdWriteOutcome,
     DistinctIdWriteResult as ProtoDistinctIdWriteResult, EnsurePersonVersionFloorsRequest,
     EnsurePersonVersionFloorsResponse, GetDistinctIdRowsRequest, GetDistinctIdRowsResponse,
     GetDistinctIdsForPersonRequest, GetDistinctIdsForPersonResponse,
-    GetDistinctIdsForPersonsRequest, GetDistinctIdsForPersonsResponse, GetGroupRequest,
-    GetGroupResponse, GetGroupTypeMappingByDashboardIdRequest,
-    GetGroupTypeMappingByDashboardIdResponse, GetGroupTypeMappingsByProjectIdRequest,
-    GetGroupTypeMappingsByProjectIdsRequest, GetGroupTypeMappingsByTeamIdRequest,
-    GetGroupTypeMappingsByTeamIdsRequest, GetGroupsBatchRequest, GetGroupsBatchResponse,
-    GetGroupsRequest, GetHashKeyOverrideContextRequest, GetHashKeyOverrideContextResponse,
+    GetDistinctIdsForPersonsRequest, GetDistinctIdsForPersonsResponse, GetFlagContextRequest,
+    GetFlagContextResponse, GetGroupRequest, GetGroupResponse,
+    GetGroupTypeMappingByDashboardIdRequest, GetGroupTypeMappingByDashboardIdResponse,
+    GetGroupTypeMappingsByProjectIdRequest, GetGroupTypeMappingsByProjectIdsRequest,
+    GetGroupTypeMappingsByTeamIdRequest, GetGroupTypeMappingsByTeamIdsRequest,
+    GetGroupsBatchRequest, GetGroupsBatchResponse, GetGroupsRequest,
+    GetHashKeyOverrideContextRequest, GetHashKeyOverrideContextResponse,
     GetPersonByDistinctIdRequest, GetPersonByUuidRequest, GetPersonRequest, GetPersonResponse,
     GetPersonTombstonesRequest, GetPersonTombstonesResponse, GetPersonsByDistinctIdsInTeamRequest,
     GetPersonsByDistinctIdsRequest, GetPersonsByUuidsRequest, GetPersonsRequest, GroupKey,
@@ -42,17 +45,14 @@ use personhog_proto::personhog::types::v1::{
     GroupTypeMappingsByKey, GroupTypeMappingsResponse, GroupWithKey, GroupsResponse,
     HashKeyOverride, HashKeyOverrideContext as ProtoHashKeyOverrideContext,
     InsertCohortMembersRequest, InsertCohortMembersResponse, ListCohortMemberIdsRequest,
-    ListCohortMemberIdsResponse, ListGroupsRequest, ListGroupsResponse,
-    ListPersonTombstoneQueueRequest, ListPersonTombstoneQueueResponse, ListPersonsForTeamRequest,
+    ListCohortMemberIdsResponse, ListGroupsRequest, ListGroupsResponse, ListPersonsForTeamRequest,
     ListPersonsForTeamResponse, PersonDistinctIds, PersonListEntry as ProtoPersonListEntry,
-    PersonTombstoneQueueEntry, PersonVersionFloorResult, PersonWithDistinctIds,
-    PersonWithTeamDistinctId, PersonsByDistinctIdsInTeamResponse, PersonsByDistinctIdsResponse,
-    PersonsResponse, RaiseOutcome as ProtoRaiseOutcome, RaisePersonVersionFloorResult,
-    RaisePersonVersionFloorsRequest, RaisePersonVersionFloorsResponse,
+    PersonVersionFloorResult, PersonWithDistinctIds, PersonWithTeamDistinctId,
+    PersonsByDistinctIdsInTeamResponse, PersonsByDistinctIdsResponse, PersonsResponse,
+    ResolvePersonIdsRequest, ResolvePersonIdsResponse, ResolvedPersonId,
     RestoreOutcome as ProtoRestoreOutcome, RestorePersonResult, RestorePersonsRequest,
     RestorePersonsResponse, SetPersonDistinctIdVersionFloorRequest,
-    SetPersonDistinctIdVersionFloorResponse, SetPersonVersionFloorRequest,
-    SetPersonVersionFloorResponse, SplitPersonRequest, SplitPersonResponse,
+    SetPersonDistinctIdVersionFloorResponse, SplitPersonRequest, SplitPersonResponse,
     SplitResult as ProtoSplitResult, TeamDistinctId, TombstonedDistinctId, TombstonedPerson,
     UpdateGroupRequest, UpdateGroupResponse, UpdateGroupTypeMappingRequest,
     UpdateGroupTypeMappingResponse, UpsertHashKeyOverridesRequest, UpsertHashKeyOverridesResponse,
@@ -64,9 +64,13 @@ use uuid::Uuid;
 
 use crate::storage::{self, FullStorage};
 
+use followed::followed_or_stored;
+pub use followed::{Attached, FollowerReads};
+
 const MAX_BATCH_LOOKUP_SIZE: usize = 250;
 const MAX_BATCH_DELETE_SIZE: i64 = 50_000;
 const MAX_LIST_COHORT_MEMBER_IDS_LIMIT: i32 = 10_000;
+const MAX_COHORT_MEMBER_IDS_PER_REQUEST: usize = 10_000;
 const MAX_LIST_GROUPS_LIMIT: i32 = 1_000;
 // Splits run in a single all-or-nothing transaction holding row locks, so the
 // cap bounds both lock-hold time and payload size — same order as batch lookups.
@@ -90,11 +94,30 @@ const DELETE_TOMBSTONED_DEFAULT_ROWS: i64 = 1000;
 
 pub struct PersonHogReplicaService {
     storage: Arc<dyn FullStorage>,
+    /// What `GetFlagContext` and `ResolvePersonIds` read through, which is `storage`
+    /// unless flag reads have a pool of their own.
+    flag_storage: Arc<dyn FullStorage>,
+    /// Present when this replica follows the changelog.
+    follower: Option<FollowerReads>,
 }
 
 impl PersonHogReplicaService {
     pub fn new(storage: Arc<dyn FullStorage>) -> Self {
-        Self { storage }
+        Self {
+            flag_storage: Arc::clone(&storage),
+            storage,
+            follower: None,
+        }
+    }
+
+    pub fn with_flag_storage(mut self, flag_storage: Arc<dyn FullStorage>) -> Self {
+        self.flag_storage = flag_storage;
+        self
+    }
+
+    pub fn with_follower(mut self, follower: FollowerReads) -> Self {
+        self.follower = Some(follower);
+        self
     }
 }
 
@@ -108,18 +131,20 @@ impl PersonHogReplica for PersonHogReplicaService {
         &self,
         request: Request<GetPersonRequest>,
     ) -> Result<Response<GetPersonResponse>, Status> {
-        let req = request.into_inner();
+        let (metadata, _, req) = request.into_parts();
         reject_strong_consistency(&req.read_options)?;
 
-        let person = self
-            .storage
-            .get_person_by_id(req.team_id, req.person_id)
-            .await
-            .map_err(|e| log_and_convert_error(e, "get_person"))?;
+        let followed = self.followed_person(&metadata, req.team_id, req.person_id);
+        let person = followed_or_stored(followed, || async {
+            self.storage
+                .get_person_by_id(req.team_id, req.person_id)
+                .await
+                .map(|person| person.map(Into::into))
+                .map_err(|e| log_and_convert_error(e, "get_person"))
+        })
+        .await?;
 
-        Ok(Response::new(GetPersonResponse {
-            person: person.map(Into::into),
-        }))
+        Ok(Response::new(GetPersonResponse { person }))
     }
 
     async fn get_persons(
@@ -165,21 +190,23 @@ impl PersonHogReplica for PersonHogReplicaService {
         &self,
         request: Request<GetPersonByUuidRequest>,
     ) -> Result<Response<GetPersonResponse>, Status> {
-        let req = request.into_inner();
+        let (metadata, _, req) = request.into_parts();
         reject_strong_consistency(&req.read_options)?;
 
         let uuid = Uuid::parse_str(&req.uuid)
             .map_err(|e| Status::invalid_argument(format!("Invalid UUID: {e}")))?;
 
-        let person = self
-            .storage
-            .get_person_by_uuid(req.team_id, uuid)
-            .await
-            .map_err(|e| log_and_convert_error(e, "get_person_by_uuid"))?;
+        let followed = self.followed_person_by_uuid(&metadata, req.team_id, &uuid.to_string());
+        let person = followed_or_stored(followed, || async {
+            self.storage
+                .get_person_by_uuid(req.team_id, uuid)
+                .await
+                .map(|person| person.map(Into::into))
+                .map_err(|e| log_and_convert_error(e, "get_person_by_uuid"))
+        })
+        .await?;
 
-        Ok(Response::new(GetPersonResponse {
-            person: person.map(Into::into),
-        }))
+        Ok(Response::new(GetPersonResponse { person }))
     }
 
     async fn get_persons_by_uuids(
@@ -419,61 +446,6 @@ impl PersonHogReplica for PersonHogReplicaService {
     // Person deletes
     // ============================================================
 
-    async fn delete_persons(
-        &self,
-        request: Request<DeletePersonsRequest>,
-    ) -> Result<Response<DeletePersonsResponse>, Status> {
-        let req = request.into_inner();
-
-        if req.person_uuids.len() > 1000 {
-            return Err(Status::invalid_argument(
-                "Maximum 1000 person UUIDs per request",
-            ));
-        }
-
-        let uuids: Vec<Uuid> = req
-            .person_uuids
-            .iter()
-            .map(|s| Uuid::parse_str(s))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| Status::invalid_argument(format!("Invalid UUID: {e}")))?;
-
-        match ProtoDeletePersonsMode::try_from(req.mode) {
-            Ok(ProtoDeletePersonsMode::Unspecified | ProtoDeletePersonsMode::Tombstone) => {}
-            Ok(ProtoDeletePersonsMode::Hard) => {
-                return Err(Status::invalid_argument(
-                    "DELETE_PERSONS_MODE_HARD is not supported: tombstone the persons, or delete a deleted team's persons with DeletePersonsBatchForTeam",
-                ))
-            }
-            Err(_) => {
-                return Err(Status::invalid_argument(format!(
-                    "Unknown DeletePersonsMode {}",
-                    req.mode
-                )))
-            }
-        }
-
-        let outcome = self
-            .storage
-            .delete_persons(req.team_id, &uuids)
-            .await
-            .map_err(|e| log_and_convert_error(e, "delete_persons"))?;
-
-        let tombstoned = outcome.tombstones.is_some();
-        let tombstones = outcome
-            .tombstones
-            .unwrap_or_default()
-            .into_iter()
-            .map(tombstone_to_proto)
-            .collect();
-
-        Ok(Response::new(DeletePersonsResponse {
-            deleted_count: outcome.deleted,
-            tombstoned,
-            tombstones,
-        }))
-    }
-
     async fn delete_persons_batch_for_team(
         &self,
         request: Request<DeletePersonsBatchForTeamRequest>,
@@ -524,71 +496,6 @@ impl PersonHogReplica for PersonHogReplicaService {
 
         Ok(Response::new(GetPersonTombstonesResponse {
             tombstones: tombstones.into_iter().map(tombstone_to_proto).collect(),
-        }))
-    }
-
-    async fn ack_person_tombstones(
-        &self,
-        request: Request<AckPersonTombstonesRequest>,
-    ) -> Result<Response<AckPersonTombstonesResponse>, Status> {
-        let req = request.into_inner();
-
-        if req.tombstones.len() > 1000 {
-            return Err(Status::invalid_argument(
-                "Maximum 1000 tombstones per request",
-            ));
-        }
-
-        let acked: Vec<(Uuid, i64)> = req
-            .tombstones
-            .iter()
-            .map(|t| Uuid::parse_str(&t.person_uuid).map(|uuid| (uuid, t.version)))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| Status::invalid_argument(format!("Invalid UUID: {e}")))?;
-
-        let cleared_count = self
-            .storage
-            .ack_person_tombstones(req.team_id, &acked)
-            .await
-            .map_err(|e| log_and_convert_error(e, "ack_person_tombstones"))?;
-
-        Ok(Response::new(AckPersonTombstonesResponse { cleared_count }))
-    }
-
-    async fn list_person_tombstone_queue(
-        &self,
-        request: Request<ListPersonTombstoneQueueRequest>,
-    ) -> Result<Response<ListPersonTombstoneQueueResponse>, Status> {
-        let req = request.into_inner();
-
-        let limit = match req.limit {
-            0 => 1000,
-            1..=1000 => req.limit,
-            _ => return Err(Status::invalid_argument("limit must be between 0 and 1000")),
-        };
-        let after_uuid = if req.after_person_uuid.is_empty() {
-            Uuid::nil()
-        } else {
-            Uuid::parse_str(&req.after_person_uuid)
-                .map_err(|e| Status::invalid_argument(format!("Invalid UUID: {e}")))?
-        };
-
-        let entries = self
-            .storage
-            .list_person_tombstone_queue((req.after_team_id, after_uuid), req.team_id, limit)
-            .await
-            .map_err(|e| log_and_convert_error(e, "list_person_tombstone_queue"))?;
-
-        Ok(Response::new(ListPersonTombstoneQueueResponse {
-            entries: entries
-                .into_iter()
-                .map(|entry| PersonTombstoneQueueEntry {
-                    team_id: entry.team_id,
-                    person_uuid: entry.person_uuid.to_string(),
-                    person_version: entry.person_version,
-                    tombstoned_at: entry.tombstoned_at_ms,
-                })
-                .collect(),
         }))
     }
 
@@ -712,6 +619,14 @@ impl PersonHogReplica for PersonHogReplicaService {
                 })
                 .collect(),
         }))
+    }
+
+    async fn get_flag_context(
+        &self,
+        request: Request<GetFlagContextRequest>,
+    ) -> Result<Response<GetFlagContextResponse>, Status> {
+        let (metadata, _, req) = request.into_parts();
+        Ok(Response::new(self.flag_context(&metadata, req).await?))
     }
 
     async fn upsert_hash_key_overrides(
@@ -860,16 +775,45 @@ impl PersonHogReplica for PersonHogReplicaService {
         }))
     }
 
+    async fn delete_cohort_members_by_person_ids(
+        &self,
+        request: Request<DeleteCohortMembersByPersonIdsRequest>,
+    ) -> Result<Response<DeleteCohortMembersByPersonIdsResponse>, Status> {
+        let req = request.into_inner();
+
+        if req.person_ids.len() > MAX_COHORT_MEMBER_IDS_PER_REQUEST {
+            return Err(Status::invalid_argument(format!(
+                "Maximum {MAX_COHORT_MEMBER_IDS_PER_REQUEST} person IDs per request"
+            )));
+        }
+
+        if req.person_ids.is_empty() {
+            return Ok(Response::new(DeleteCohortMembersByPersonIdsResponse {
+                deleted_count: 0,
+            }));
+        }
+
+        let deleted_count = self
+            .storage
+            .delete_cohort_members_by_person_ids(req.cohort_id, &req.person_ids)
+            .await
+            .map_err(|e| log_and_convert_error(e, "delete_cohort_members_by_person_ids"))?;
+
+        Ok(Response::new(DeleteCohortMembersByPersonIdsResponse {
+            deleted_count,
+        }))
+    }
+
     async fn insert_cohort_members(
         &self,
         request: Request<InsertCohortMembersRequest>,
     ) -> Result<Response<InsertCohortMembersResponse>, Status> {
         let req = request.into_inner();
 
-        if req.person_ids.len() > 10000 {
-            return Err(Status::invalid_argument(
-                "Maximum 10000 person IDs per request",
-            ));
+        if req.person_ids.len() > MAX_COHORT_MEMBER_IDS_PER_REQUEST {
+            return Err(Status::invalid_argument(format!(
+                "Maximum {MAX_COHORT_MEMBER_IDS_PER_REQUEST} person IDs per request"
+            )));
         }
 
         if req.person_ids.is_empty() {
@@ -1543,21 +1487,6 @@ impl PersonHogReplica for PersonHogReplicaService {
         }))
     }
 
-    async fn set_person_version_floor(
-        &self,
-        request: Request<SetPersonVersionFloorRequest>,
-    ) -> Result<Response<SetPersonVersionFloorResponse>, Status> {
-        let req = request.into_inner();
-
-        let updated = self
-            .storage
-            .set_person_version_floor(req.team_id, req.person_id, req.min_version)
-            .await
-            .map_err(|e| log_and_convert_error(e, "set_person_version_floor"))?;
-
-        Ok(Response::new(SetPersonVersionFloorResponse { updated }))
-    }
-
     // ============================================================
     // Version floors
     // ============================================================
@@ -1603,6 +1532,32 @@ impl PersonHogReplica for PersonHogReplicaService {
                 .collect(),
         }))
     }
+    async fn resolve_person_ids(
+        &self,
+        request: Request<ResolvePersonIdsRequest>,
+    ) -> Result<Response<ResolvePersonIdsResponse>, Status> {
+        let req = request.into_inner();
+        if req.distinct_ids.len() > MAX_BATCH_LOOKUP_SIZE {
+            return Err(Status::invalid_argument(format!(
+                "Maximum {MAX_BATCH_LOOKUP_SIZE} distinct ids per request"
+            )));
+        }
+        // Identity writes the mapping to Postgres itself, so the primary is current for it.
+        let consistency = to_storage_consistency(&req.read_options);
+        let results = self
+            .flag_storage
+            .resolve_person_ids(req.team_id, &req.distinct_ids, consistency)
+            .await
+            .map_err(|e| log_and_convert_error(e, "resolve_person_ids"))?
+            .into_iter()
+            .map(|mapping| ResolvedPersonId {
+                distinct_id: mapping.distinct_id,
+                person_id: mapping.person_id,
+            })
+            .collect();
+        Ok(Response::new(ResolvePersonIdsResponse { results }))
+    }
+
     async fn get_distinct_id_rows(
         &self,
         request: Request<GetDistinctIdRowsRequest>,
@@ -1671,41 +1626,6 @@ impl PersonHogReplica for PersonHogReplicaService {
             next_after_person_id,
         }))
     }
-    async fn raise_person_version_floors(
-        &self,
-        request: Request<RaisePersonVersionFloorsRequest>,
-    ) -> Result<Response<RaisePersonVersionFloorsResponse>, Status> {
-        let req = request.into_inner();
-        check_floor_batch(
-            req.floors
-                .iter()
-                .map(|f| (f.person_uuid.as_str(), f.min_version)),
-        )?;
-        let floors: Vec<(Uuid, i64)> = req
-            .floors
-            .iter()
-            .map(|f| parse_uuid(&f.person_uuid).map(|uuid| (uuid, f.min_version)))
-            .collect::<Result<_, _>>()?;
-        reject_duplicate_uuids(floors.iter().map(|(uuid, _)| *uuid))?;
-
-        let results = self
-            .storage
-            .raise_person_version_floors(req.team_id, &floors)
-            .await
-            .map_err(|e| log_and_convert_error(e, "raise_person_version_floors"))?;
-
-        Ok(Response::new(RaisePersonVersionFloorsResponse {
-            results: results
-                .into_iter()
-                .map(|r| RaisePersonVersionFloorResult {
-                    person_uuid: r.uuid.to_string(),
-                    outcome: raise_outcome_to_proto(r.outcome) as i32,
-                    version: r.version,
-                })
-                .collect(),
-        }))
-    }
-
     async fn restore_persons(
         &self,
         request: Request<RestorePersonsRequest>,
@@ -1941,15 +1861,6 @@ fn distinct_id_row_to_proto(row: storage::types::DistinctIdRow) -> ProtoDistinct
         version: row.version,
         is_deleted: row.is_deleted,
         person_is_deleted: row.person_is_deleted,
-    }
-}
-
-fn raise_outcome_to_proto(outcome: storage::types::RaiseOutcome) -> ProtoRaiseOutcome {
-    match outcome {
-        storage::types::RaiseOutcome::Raised => ProtoRaiseOutcome::Raised,
-        storage::types::RaiseOutcome::AtOrAbove => ProtoRaiseOutcome::AtOrAbove,
-        storage::types::RaiseOutcome::NotLive => ProtoRaiseOutcome::NotLive,
-        storage::types::RaiseOutcome::Missing => ProtoRaiseOutcome::Missing,
     }
 }
 

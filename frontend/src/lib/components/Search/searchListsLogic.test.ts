@@ -1,11 +1,15 @@
+import { MOCK_DEFAULT_ORGANIZATION } from 'lib/api.mock'
+
 import { buildRankedResults } from 'lib/components/CommandKSearch/commandKRankedResults'
 import { strictLocalMatches } from 'lib/components/CommandKSearch/commandKRanking'
 import { buildSections, emptyRemoteSlots } from 'lib/components/CommandKSearch/commandKSections'
-import { FEATURE_FLAGS } from 'lib/constants'
+import { FEATURE_FLAGS, OrganizationMembershipLevel } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { organizationLogic } from 'scenes/organizationLogic'
 import { terminalDockLogic } from 'scenes/terminal/terminalDockLogic'
 import { urls } from 'scenes/urls'
 
+import { projectTreeDataLogic } from '~/layout/panel-layout/ProjectTree/projectTreeDataLogic'
 import type { Setting } from '~/scenes/settings/types'
 import { initKeaTests } from '~/test/init'
 import { ActivityTab } from '~/types'
@@ -35,7 +39,6 @@ const TOP_LEVEL_DESTINATIONS: [DestinationList, string, string][] = [
     ['productsItems', 'Actions', urls.actions()],
     ['productsItems', 'Destinations', urls.destinations()],
     ['productsItems', 'Transformations', urls.transformations()],
-    ['productsItems', 'Models', urls.models()],
     ['dataManagementItems', 'Property definitions', urls.propertyDefinitions()],
     ['peopleItems', 'Persons', urls.persons()],
     ['peopleItems', 'Cohorts', urls.cohorts()],
@@ -76,6 +79,37 @@ describe('searchListsLogic', () => {
         expect(items.filter((item) => item.href === href).map((item) => item.displayName)).toEqual([name])
     })
 
+    it.each<[OrganizationMembershipLevel | null, boolean, boolean]>([
+        [OrganizationMembershipLevel.Member, true, false],
+        [OrganizationMembershipLevel.Admin, true, true],
+        [OrganizationMembershipLevel.Owner, true, true],
+        [OrganizationMembershipLevel.Admin, false, false],
+        [null, true, false],
+    ])('lists Tags and its saved shortcut for role=%s and flag=%s: %s', (membershipLevel, enabled, visible) => {
+        organizationLogic.actions.loadCurrentOrganizationSuccess(
+            membershipLevel === null ? null : { ...MOCK_DEFAULT_ORGANIZATION, membership_level: membershipLevel }
+        )
+        featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.TAG_MANAGEMENT]: enabled })
+        projectTreeDataLogic.actions.loadShortcutsSuccess([
+            { id: 'star-tags', path: 'Tags', type: 'product', href: urls.tagDefinitions() },
+        ])
+
+        expect(logic.values.dataManagementItems.some((item) => item.href === urls.tagDefinitions())).toBe(visible)
+        expect(logic.values.starredItems.some((item) => item.href === urls.tagDefinitions())).toBe(visible)
+    })
+
+    it.each<[string, string[]]>([
+        ['models', [urls.dataCatalog('tables')]],
+        ['views', [urls.dataCatalog('tables')]],
+        ['data quality', [urls.dataCatalog('data-quality')]],
+    ])('finds Data catalog sections for "%s"', (query, expectedHrefs) => {
+        const catalogSectionHrefs = filterSearchItems(logic.values.productsItems, query)
+            .filter((item) => item.parentName === 'Data catalog')
+            .map((item) => item.href)
+
+        expect(catalogSectionHrefs).toEqual(expectedHrefs)
+    })
+
     it('lists each product destination once', () => {
         const hrefs = logic.values.productsItems.filter((item) => item.category === 'tools').map((item) => item.href)
 
@@ -83,10 +117,15 @@ describe('searchListsLogic', () => {
         expect(new Set(hrefs).size).toBe(hrefs.length)
     })
 
-    it.each([false, true])('shows Models Usage when its feature flag is enabled=%s', (enabled) => {
-        featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.DATA_MODELING_USAGE]: enabled })
+    it.each([
+        ['Data catalog usage', false, FEATURE_FLAGS.DATA_MODELING_USAGE, urls.dataCatalog('usage')],
+        ['Data catalog usage', true, FEATURE_FLAGS.DATA_MODELING_USAGE, urls.dataCatalog('usage')],
+        ['Analytics collections', false, FEATURE_FLAGS.TODAY_RAIL_NAV, urls.analyticsSpaces()],
+        ['Analytics collections', true, FEATURE_FLAGS.TODAY_RAIL_NAV, urls.analyticsSpaces()],
+    ])('shows the %s section when its feature flag is enabled=%s', (_name, enabled, flag, href) => {
+        featureFlagLogic.actions.setFeatureFlags([], { [flag]: enabled })
 
-        expect(logic.values.productsItems.some((item) => item.href === urls.models('usage'))).toBe(enabled)
+        expect(logic.values.productsItems.some((item) => item.href === href)).toBe(enabled)
     })
 
     it.each(['support', 'tickets', 'contact support', 'help'])('finds Your tickets when searching "%s"', (query) => {
@@ -153,71 +192,68 @@ describe('searchListsLogic', () => {
         expect(terminalDockLogic.values.dockOpen).toBe(false)
     })
 
-    it.each([false, true])(
-        'finds a setting through its section keyword next to a dashboard named like the search, unified ranking %s',
-        (unifiedRanking) => {
-            featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.TODAY_RAIL_NAV]: true })
-            const component = {} as JSX.Element
-            logic.actions.setSettingsMap([
-                {
-                    id: 'environment-ai-cloud-environments',
-                    level: 'environment',
-                    title: 'Cloud environments',
-                    flag: 'TODAY_RAIL_NAV',
-                    keywords: ['desktop'],
-                    settings: [
-                        { id: 'ai-cloud-environments', title: 'Environments', component },
-                        { id: 'ai-cloud-custom-images', title: 'Custom images', keywords: ['dependencies'], component },
-                    ],
-                },
-            ])
-            const remote = emptyRemoteSlots()
-            remote.results = {
-                cache: {
-                    'desktop images': [
-                        {
-                            id: 'dashboard-1',
-                            name: 'Desktop images board',
-                            category: 'results',
-                            record: { type: 'dashboard', ref: '1' },
-                            rankKey: [-2, 0, 0, 0, -2, 0, 1, 0, 0],
-                        },
-                    ],
-                },
-            }
-            const sections = buildSections({
-                mode: 'search',
-                context: { kind: 'text', token: null },
-                suggestions: null,
-                local: {
-                    products: [],
-                    'data-management': [],
-                    people: [],
-                    health: [],
-                    actions: [],
-                    shortcuts: [],
-                    settings: logic.values.commandKSettingsItems,
-                    create: [],
-                    recents: [],
-                    starred: [],
-                },
-                remote,
-                remoteQueries: { results: 'desktop images' },
-                localQuery: 'desktop images',
-                themeItem: null,
-                askAiQuestion: null,
-                viewAll: null,
-                stale: false,
-                personsFirst: false,
-                unifiedRanking,
-                searchCorrection: null,
-            })
-
-            expect(
-                sections.flatMap((section) => section.rows.flatMap((row) => (row.kind === 'item' ? [row.item.id] : [])))
-            ).toContain('settings-project-ai-cloud-environments-ai-cloud-custom-images')
+    it('finds a setting through its section keyword next to a dashboard named like the search', () => {
+        featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.TODAY_RAIL_NAV]: true })
+        const component = {} as JSX.Element
+        logic.actions.setSettingsMap([
+            {
+                id: 'environment-ai-cloud-environments',
+                level: 'environment',
+                title: 'Cloud environments',
+                flag: 'TODAY_RAIL_NAV',
+                keywords: ['desktop'],
+                settings: [
+                    { id: 'ai-cloud-environments', title: 'Environments', component },
+                    { id: 'ai-cloud-custom-images', title: 'Custom images', keywords: ['dependencies'], component },
+                ],
+            },
+        ])
+        const remote = emptyRemoteSlots()
+        remote.results = {
+            cache: {
+                'desktop images': [
+                    {
+                        id: 'dashboard-1',
+                        name: 'Desktop images board',
+                        category: 'results',
+                        record: { type: 'dashboard', ref: '1' },
+                        rankKey: [-2, 0, 0, 0, -2, 0, 1, 0, 0],
+                    },
+                ],
+            },
         }
-    )
+        const sections = buildSections({
+            mode: 'search',
+            context: { kind: 'text', token: null },
+            suggestions: null,
+            local: {
+                products: [],
+                sidebar: [],
+                'data-management': [],
+                people: [],
+                health: [],
+                actions: [],
+                shortcuts: [],
+                settings: logic.values.commandKSettingsItems,
+                create: [],
+                recents: [],
+                starred: [],
+            },
+            remote,
+            remoteQueries: { results: 'desktop images' },
+            localQuery: 'desktop images',
+            themeItem: null,
+            askAiQuestion: null,
+            viewAll: null,
+            stale: false,
+            personsFirst: false,
+            searchCorrection: null,
+        })
+
+        expect(
+            sections.flatMap((section) => section.rows.flatMap((row) => (row.kind === 'item' ? [row.item.id] : [])))
+        ).toContain('settings-project-ai-cloud-environments-ai-cloud-custom-images')
+    })
 
     it.each([
         ['off', false, 'Model preferences', false],

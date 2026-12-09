@@ -4,12 +4,11 @@ import pytest
 from posthog.test.base import BaseTest
 from unittest.mock import MagicMock, patch
 
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, override_settings
 
 import httpx
 from parameterized import parameterized
 
-from posthog.models.instance_setting import override_instance_config
 from posthog.test.anti_ssrf import mock_anti_ssrf_dns_lookup
 
 from products.mcp_store.backend.models import MCPServerInstallation, MCPServerTemplate
@@ -782,8 +781,7 @@ class TestResolveInstallationOauthContext(BaseTest):
         assert ctx.client_secret == "template-secret"
         assert ctx.token_endpoint_auth_method == expected_auth_method
 
-    @parameterized.expand([("slack_app", "SLACK_APP"), ("slack_dev_app", "SLACK_DEV_APP")])
-    def test_template_backed_install_uses_instance_credential_source(self, source: str, prefix: str) -> None:
+    def test_template_backed_install_uses_instance_credential_source(self) -> None:
         template = MCPServerTemplate.objects.create(
             name="Slack",
             url="https://mcp.slack.test.example/mcp",
@@ -794,7 +792,7 @@ class TestResolveInstallationOauthContext(BaseTest):
                 "token_endpoint": "https://slack.com/api/oauth.v2.user.access",
                 "token_endpoint_auth_methods_supported": ["client_secret_post"],
             },
-            oauth_credentials_source=source,
+            oauth_credentials_source="slack_app",
             oauth_credentials={},
             created_by=self.user,
         )
@@ -808,20 +806,13 @@ class TestResolveInstallationOauthContext(BaseTest):
         )
 
         with (
-            self.settings(MCP_STORE_SLACK_DEV_ALLOWED_TEAM_IDS=[str(self.team.id)]),
-            override_instance_config(f"{prefix}_CLIENT_ID", "slack-client"),
-            override_instance_config(f"{prefix}_CLIENT_SECRET", "slack-secret"),
+            override_settings(SLACK_APP_CLIENT_ID="slack-client", SLACK_APP_CLIENT_SECRET="slack-secret"),
         ):
             ctx = resolve_installation_oauth_context(installation)
 
         assert ctx.client_id == "slack-client"
         assert ctx.client_secret == "slack-secret"
         assert ctx.token_endpoint_auth_method == "client_secret_post"
-
-        if source == "slack_dev_app":
-            with self.settings(MCP_STORE_SLACK_DEV_ALLOWED_TEAM_IDS=[]):
-                with self.assertRaisesRegex(ValueError, "not available for this project"):
-                    resolve_installation_oauth_context(installation)
 
     def test_dcr_template_backed_install_returns_per_installation_metadata_and_creds(self):
         # DCR templates carry no shared client_id AND no trusted metadata —
@@ -928,8 +919,7 @@ class TestSourceBackedOauthMetadataBinding(BaseTest):
         installation = self._installation()
 
         with (
-            override_instance_config("SLACK_APP_CLIENT_ID", "slack-client"),
-            override_instance_config("SLACK_APP_CLIENT_SECRET", "slack-secret"),
+            override_settings(SLACK_APP_CLIENT_ID="slack-client", SLACK_APP_CLIENT_SECRET="slack-secret"),
             self.assertRaises(OAuthTokenExchangeError),
         ):
             exchange_oauth_token(
@@ -938,6 +928,7 @@ class TestSourceBackedOauthMetadataBinding(BaseTest):
                 pkce_verifier="pkce-verifier",
                 redirect_uri="https://app.posthog.com/callback",
                 is_https=lambda url: url.startswith("https://"),
+                expected_token_endpoint="https://slack.com/api/oauth.v2.user.access",
             )
 
         mock_post.assert_not_called()
@@ -946,7 +937,7 @@ class TestSourceBackedOauthMetadataBinding(BaseTest):
     @patch("products.mcp_store.backend.oauth.is_url_allowed", return_value=(True, None))
     @patch("products.mcp_store.backend.oauth.record_slack_api_response")
     @patch("products.mcp_store.backend.oauth.httpx.Client.post")
-    def test_slack_dev_token_requests_are_recorded(self, operation, mock_post, record_response, _allow):
+    def test_slack_token_requests_are_recorded(self, operation, mock_post, record_response, _allow):
         response = MagicMock()
         response.status_code = 200
         response.is_success = True
@@ -955,13 +946,11 @@ class TestSourceBackedOauthMetadataBinding(BaseTest):
         mock_post.return_value = response
         installation = self._installation(
             token_endpoint="https://slack.com/api/oauth.v2.user.access",
-            oauth_credentials_source="slack_dev_app",
+            oauth_credentials_source="slack_app",
         )
 
         with (
-            override_instance_config("SLACK_DEV_APP_CLIENT_ID", "slack-client"),
-            override_instance_config("SLACK_DEV_APP_CLIENT_SECRET", "slack-secret"),
-            self.settings(MCP_STORE_SLACK_DEV_ALLOWED_TEAM_IDS=[str(self.team.id)]),
+            override_settings(SLACK_APP_CLIENT_ID="slack-client", SLACK_APP_CLIENT_SECRET="slack-secret"),
         ):
             if operation == "exchange":
                 exchange_oauth_token(
@@ -970,6 +959,7 @@ class TestSourceBackedOauthMetadataBinding(BaseTest):
                     pkce_verifier="pkce-verifier",
                     redirect_uri="https://app.posthog.com/callback",
                     is_https=lambda url: url.startswith("https://"),
+                    expected_token_endpoint="https://slack.com/api/oauth.v2.user.access",
                 )
             else:
                 refresh_installation_token(installation)
@@ -978,7 +968,7 @@ class TestSourceBackedOauthMetadataBinding(BaseTest):
             response,
             source="mcp_store_oauth",
             workspace_id=None,
-            app_id="slack_dev_app",
+            app_id="slack_app",
             method="POST",
             endpoint="oauth.v2.user.access",
         )
@@ -989,8 +979,7 @@ class TestSourceBackedOauthMetadataBinding(BaseTest):
         installation = self._installation()
 
         with (
-            override_instance_config("SLACK_APP_CLIENT_ID", "slack-client"),
-            override_instance_config("SLACK_APP_CLIENT_SECRET", "slack-secret"),
+            override_settings(SLACK_APP_CLIENT_ID="slack-client", SLACK_APP_CLIENT_SECRET="slack-secret"),
             self.assertRaises(TokenRefreshError),
         ):
             refresh_installation_token(installation)
@@ -1031,6 +1020,7 @@ class TestExchangeOauthToken(BaseTest):
             pkce_verifier="pkce-verifier",
             redirect_uri="https://app.posthog.com/callback",
             is_https=lambda url: url.startswith("https://"),
+            expected_token_endpoint=installation.oauth_metadata["token_endpoint"],
         )
 
         assert result["access_token"] == "abc"
@@ -1065,6 +1055,7 @@ class TestExchangeOauthToken(BaseTest):
             pkce_verifier="pkce-verifier",
             redirect_uri="https://app.posthog.com/callback",
             is_https=lambda url: url.startswith("https://"),
+            expected_token_endpoint=installation.oauth_metadata["token_endpoint"],
         )
 
         assert result["access_token"] == "abc"
@@ -1093,6 +1084,7 @@ class TestExchangeOauthToken(BaseTest):
             pkce_verifier="pkce-verifier",
             redirect_uri="https://app.posthog.com/callback",
             is_https=lambda url: url.startswith("https://"),
+            expected_token_endpoint=installation.oauth_metadata["token_endpoint"],
         )
 
         sent_form = mock_post.call_args[1]["data"]
@@ -1121,6 +1113,7 @@ class TestExchangeOauthToken(BaseTest):
             pkce_verifier="pkce-verifier",
             redirect_uri="https://app.posthog.com/callback",
             is_https=lambda url: url.startswith("https://"),
+            expected_token_endpoint=installation.oauth_metadata["token_endpoint"],
         )
 
         sent_form = mock_post.call_args.kwargs["data"]
@@ -1152,6 +1145,7 @@ class TestExchangeOauthToken(BaseTest):
             pkce_verifier="pkce-verifier",
             redirect_uri="https://app.posthog.com/callback",
             is_https=lambda url: url.startswith("https://"),
+            expected_token_endpoint=installation.oauth_metadata["token_endpoint"],
         )
 
         assert mock_post.call_args.kwargs["data"]["resource"] == "https://mcp.custom.example.com/"
@@ -1168,6 +1162,7 @@ class TestExchangeOauthToken(BaseTest):
                 pkce_verifier="",
                 redirect_uri="https://app.posthog.com/callback",
                 is_https=lambda url: url.startswith("https://"),
+                expected_token_endpoint=installation.oauth_metadata["token_endpoint"],
             )
 
     @parameterized.expand(
@@ -1204,6 +1199,7 @@ class TestExchangeOauthToken(BaseTest):
                     pkce_verifier="pkce-verifier",
                     redirect_uri="https://app.posthog.com/callback",
                     is_https=lambda url: url.startswith("https://"),
+                    expected_token_endpoint=installation.oauth_metadata["token_endpoint"],
                 )
         else:
             result = exchange_oauth_token(
@@ -1212,6 +1208,7 @@ class TestExchangeOauthToken(BaseTest):
                 pkce_verifier="pkce-verifier",
                 redirect_uri="https://app.posthog.com/callback",
                 is_https=lambda url: url.startswith("https://"),
+                expected_token_endpoint=installation.oauth_metadata["token_endpoint"],
             )
             assert result["access_token"] == "abc"
 

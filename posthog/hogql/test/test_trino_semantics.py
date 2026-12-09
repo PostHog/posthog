@@ -1,5 +1,6 @@
 from posthog.test.base import APIBaseTest
 
+from django.conf import settings
 from django.test import SimpleTestCase
 
 from posthog.schema import HogQLQueryModifiers
@@ -14,13 +15,13 @@ from posthog.hogql.property_access_types import RestrictedProperty
 from posthog.hogql.transforms.trino.errors import TrinoLoweringError
 
 from posthog.constants import AvailableFeature
-from posthog.models import PropertyDefinition
 from posthog.schema_enums import InCohortVia, InlineCohortCalculation, PersonsOnEventsMode
 
 from products.access_control.backend.models.property_access_control import PropertyAccessControl
 from products.access_control.backend.property_access_control import PropertyAccessLevel
 from products.actions.backend.facade.testing import create_action
 from products.cohorts.backend.models.cohort import Cohort
+from products.event_definitions.backend.models import PropertyDefinition
 
 
 class TestTrinoSemantics(APIBaseTest):
@@ -70,7 +71,7 @@ class TestTrinoSemantics(APIBaseTest):
 
         self.assertNotIn("matchesAction", sql)
         self.assertIn('"ducklake"."analytics"."events"', sql)
-        self.assertIn("checkout completed", context.values.values())
+        self.assertIn("'checkout completed'", sql)
         self.assertIsInstance(node, ast.SelectQuery)
         self.assertIn("GROUP BY 1", sql)
         self.assertIn('ORDER BY "__hogql_trino_source_0"."total" DESC', sql)
@@ -172,6 +173,10 @@ class TestTrinoPersonsSemantics(SimpleTestCase):
                 "events": ("ducklake", "analytics", "events_production"),
                 "persons": ("ducklake", "analytics", "persons_production"),
             },
+            # Left unset, the events table choice reads an instance setting from Postgres, which SimpleTestCase
+            # refuses. With that instance setting at its default, tests get this Django setting, so pinning it keeps
+            # the value each CI leg configures.
+            use_new_events_schema=settings.CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA,
         )
 
     def test_logical_persons_table_deduplicates_latest_person_versions(self) -> None:
@@ -194,7 +199,11 @@ class TestTrinoPersonsSemantics(SimpleTestCase):
     def test_logical_persons_table_rejects_unexported_fields(self) -> None:
         context = self._context()
 
-        with self.assertRaisesRegex(QueryError, "Last seen is not available for managed warehouse queries"):
+        with self.assertRaisesRegex(
+            TrinoLoweringError,
+            r"\[TRINO_PERSONS_LAST_SEEN_UNAVAILABLE\] Last seen is not available for managed warehouse queries\. "
+            r"Use max\(timestamp\) from events, grouped by person_id, instead\.",
+        ):
             prepare_and_print_ast(
                 parse_select("SELECT last_seen_at FROM persons"),
                 context,

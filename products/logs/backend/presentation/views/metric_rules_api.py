@@ -19,6 +19,17 @@ from posthog.schema import PropertyGroupFilter
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.auth import OAuthAccessTokenAuthentication, PersonalAPIKeyAuthentication
 from posthog.event_usage import report_user_action
+from posthog.models.property.filter_group_validation import (
+    MAX_FILTER_GROUP_DEPTH,
+    MAX_FILTER_GROUP_LEAF_VALUES,
+    MAX_FILTER_GROUP_NODES,
+    MAX_FILTER_GROUP_VALUE_LENGTH,
+    filter_group_depth,
+    filter_group_has_empty_group,
+    filter_group_has_oversized_value,
+    filter_group_leaf_value_count,
+    filter_group_node_count,
+)
 from posthog.models.scoping.manager import resolve_effective_team_id
 from posthog.models.user import User
 from posthog.permissions import PostHogFeatureFlagPermission
@@ -31,20 +42,12 @@ from products.logs.backend.models import (
     METRIC_RULE_GROUP_BY_TOP_LEVEL_KEYS,
     LogsMetricRule,
 )
-from products.logs.backend.presentation.filter_group_validation import (
-    MAX_FILTER_GROUP_DEPTH,
-    MAX_FILTER_GROUP_LEAF_VALUES,
-    MAX_FILTER_GROUP_NODES,
-    MAX_FILTER_GROUP_VALUE_LENGTH,
-    filter_group_depth,
-    filter_group_has_empty_group,
-    filter_group_has_oversized_value,
-    filter_group_leaf_value_count,
-    filter_group_node_count,
-)
 
 # OTLP-safe metric name: leading letter, then letters/digits/dot/underscore/dash.
 METRIC_NAME_PATTERN = re.compile(r"^[a-zA-Z][a-zA-Z0-9._-]*$")
+# Metrics computes names under this prefix from spans and logs, so a rule must not emit one.
+# Keep in sync with DERIVED_METRIC_PREFIX in products/metrics/backend/facade/contracts.py.
+RESERVED_METRIC_NAME_PREFIX = "posthog.derived."
 
 ATTRIBUTE_KEY_PREFIXES = ("attributes.", "resource_attributes.")
 
@@ -176,6 +179,8 @@ class LogsMetricRuleSerializer(serializers.ModelSerializer):
             raise ValidationError(
                 "Metric name must start with a letter and contain only letters, digits, dots, underscores, and dashes."
             )
+        if value.startswith(RESERVED_METRIC_NAME_PREFIX):
+            raise ValidationError(f"Metric names starting with {RESERVED_METRIC_NAME_PREFIX!r} are reserved.")
         return value
 
     def validate_group_by(self, value: list[str]) -> list[str]:
@@ -284,8 +289,8 @@ class LogsMetricRuleViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
     queryset = LogsMetricRule.objects.unscoped().order_by("created_at")
     serializer_class = LogsMetricRuleSerializer
     lookup_field = "id"
-    # A rule's output is only readable in the Metrics product, so the Metrics alpha flag is what
-    # admits a team. Whether a rule then runs is a separate, ops-level decision: ingestion checks
+    # Metric rules stay behind the `metrics` flag while the Metrics product itself is open alpha.
+    # Whether a rule then runs is a separate, ops-level decision: ingestion checks
     # its own LOGS_METRICS_RULES_ENABLED_TEAMS allowlist, which no feature flag feeds.
     posthog_feature_flag = "metrics"
     permission_classes = [PostHogFeatureFlagPermission, MetricRuleCanonicalTeamPermission]

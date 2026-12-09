@@ -1,11 +1,29 @@
 import re
-from typing import Literal, cast
+from collections.abc import Iterable, Mapping
+from typing import Any, Literal, cast
 
 from django.contrib.postgres.search import SearchQuery, SearchRank, SearchVector
 from django.db.models.expressions import CombinedExpression
 
 UNSAFE_CHARACTERS = r"[\'&|!<>():]"
 """Characters unsafe in a `tsquery`."""
+
+
+MAX_ID_DIGITS = 19
+
+
+def integer_id_query(query: str) -> int | None:
+    """The ID a query names when it is a bare integer with an optional leading `#`, else None.
+
+    The same rule as `is_ticket_number_search` in products/conversations. ASCII only, because
+    str.isdigit() accepts "²", which int() rejects. More than 19 significant digits is past any bigint
+    primary key. Only the significant digits go to int(), because its 4300-digit limit counts leading zeros.
+    """
+    digits = query.strip().removeprefix("#")
+    if not (digits.isascii() and digits.isdigit()):
+        return None
+    significant = digits.lstrip("0") or "0"
+    return int(significant) if len(significant) <= MAX_ID_DIGITS else None
 
 
 def process_query(query: str) -> str | None:
@@ -54,3 +72,30 @@ def build_rank(
         return None
     query = SearchQuery(search, config=config, search_type="raw")
     return SearchRank(vector, query)
+
+
+def to_search_results(
+    rows: Iterable[Mapping[str, Any]],
+    *,
+    entity_type: str,
+    ranked: bool,
+    access_levels: Mapping[str, Any] | None,
+) -> list[dict[str, Any]]:
+    """
+    Shapes rows that carry `id`, `name` and `description`, plus `rank` when `ranked`, into the
+    result dicts core search returns. `access_levels`, keyed by the id as a string, adds
+    `user_access_level` to each result; `None` leaves the key out.
+    """
+    results: list[dict[str, Any]] = []
+    for row in rows:
+        result: dict[str, Any] = {
+            "type": entity_type,
+            "result_id": str(row["id"]),
+            "extra_fields": {"name": row["name"], "description": row["description"]},
+        }
+        if ranked:
+            result["rank"] = row["rank"]
+        if access_levels is not None:
+            result["user_access_level"] = access_levels.get(str(row["id"]))
+        results.append(result)
+    return results

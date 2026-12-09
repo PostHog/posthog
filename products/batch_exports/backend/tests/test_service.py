@@ -5,6 +5,8 @@ import pytest
 
 from temporalio.converter import JSONPlainPayloadConverter
 
+from posthog.storage.customer_s3 import AWSCredentials
+
 from products.batch_exports.backend.facade.enums import IncrementalMode
 from products.batch_exports.backend.models.batch_export import (
     BatchExport,
@@ -16,7 +18,6 @@ from products.batch_exports.backend.models.batch_export import (
 )
 from products.batch_exports.backend.service import (
     AnyBatchExportModel,
-    AWSCredentials,
     AzureBlobBatchExportInputs,
     BatchExportEventsCustomModel,
     BatchExportEventsModel,
@@ -254,8 +255,6 @@ DESTINATION_INPUTS = {
     "Redshift": RedshiftBatchExportInputs(
         batch_export_id="test",
         team_id=1,
-        user="user",
-        password="password",
         host="localhost",
         database="db",
         port="5439",  # type: ignore
@@ -265,10 +264,6 @@ DESTINATION_INPUTS = {
         team_id=1,
         project_id="project",
         dataset_id="dataset",
-        private_key="key",
-        private_key_id="key_id",
-        token_uri="https://oauth2.googleapis.com/token",
-        client_email="test@test.iam.gserviceaccount.com",
         use_json_type="true",  # type: ignore
     ),
     "AzureBlob": AzureBlobBatchExportInputs(

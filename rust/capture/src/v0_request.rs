@@ -1,3 +1,5 @@
+use std::fmt;
+
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use common_types::{CapturedEvent, RawEngageEvent, RawEvent};
@@ -133,7 +135,6 @@ impl RawRequest {
     }
 }
 
-#[derive(Debug)]
 pub struct ProcessingContext {
     pub user_agent: Option<String>,
     pub sent_at: Option<OffsetDateTime>,
@@ -159,6 +160,40 @@ pub struct ProcessingContext {
     /// have to re-parse JSON on the hot path to recover it. Display only —
     /// nothing routes on it. See [`crate::ingestion_warnings`].
     pub sdk_attribution: SdkAttribution,
+}
+
+impl fmt::Debug for ProcessingContext {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            user_agent,
+            sent_at,
+            token: _,
+            now,
+            client_ip,
+            request_id,
+            path,
+            is_mirror_deploy,
+            historical_migration,
+            chatty_debug_enabled,
+            capture_mode,
+            ai_max_event_bytes,
+            sdk_attribution,
+        } = self;
+        f.debug_struct("ProcessingContext")
+            .field("user_agent", user_agent)
+            .field("sent_at", sent_at)
+            .field("now", now)
+            .field("client_ip", client_ip)
+            .field("request_id", request_id)
+            .field("path", path)
+            .field("is_mirror_deploy", is_mirror_deploy)
+            .field("historical_migration", historical_migration)
+            .field("chatty_debug_enabled", chatty_debug_enabled)
+            .field("capture_mode", capture_mode)
+            .field("ai_max_event_bytes", ai_max_event_bytes)
+            .field("sdk_attribution", sdk_attribution)
+            .finish_non_exhaustive()
+    }
 }
 
 // these are the legacy endpoints capture maintains. Can eliminate this

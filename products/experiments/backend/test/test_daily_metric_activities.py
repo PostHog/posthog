@@ -15,11 +15,6 @@ from rest_framework.exceptions import ValidationError
 from posthog.schema import EventsNode, ExperimentMeanMetric
 
 from posthog.models.team.extensions import get_or_create_team_extension
-from posthog.temporal.experiments.activities import (
-    _calculate_experiment_regular_metric_sync,
-    _calculate_experiment_saved_metric_sync,
-)
-from posthog.temporal.experiments.models import TIMESERIES_METRIC_MAX_ATTEMPTS
 
 from products.experiments.backend.facade.enums import ExperimentResultConfigurationStatus
 from products.experiments.backend.facade.timeseries import metric_calculation_keys
@@ -34,10 +29,25 @@ from products.experiments.backend.models.experiment import (
     ExperimentToSavedMetric,
 )
 from products.experiments.backend.models.team_experiments_config import TeamExperimentsConfig
+from products.experiments.backend.temporal.timeseries.activities import (
+    _calculate_experiment_regular_metric_sync,
+    _calculate_experiment_saved_metric_sync,
+)
+from products.experiments.backend.temporal.timeseries.models import TIMESERIES_METRIC_MAX_ATTEMPTS
+from products.experiments.backend.test.utils import query_failure_replay
+
+_ACTIVITIES_MODULE = "products.experiments.backend.temporal.timeseries.activities"
+_UTILS_MODULE = "products.experiments.backend.temporal.timeseries.utils"
 
 # A recalculation of the experiment can hold the daily window under its own fingerprint. The daily write must take
 # that row over instead of failing on the (experiment, metric_uuid, query_to) unique constraint.
 _WINDOW_HOLDERS = [("free_window", None), ("window_held_by_another_fingerprint", "recalculation-fingerprint")]
+
+
+_PERMANENT_FAILURES = [
+    ("validation_error", ValidationError("compound expressions not supported")),
+    ("timeout_breaker_replay", query_failure_replay("timeout")),
+]
 
 
 _ACTIVITY_FOR_KIND = {
@@ -56,7 +66,7 @@ class TestDailyMetricActivities(ExperimentQueryRunnerBaseTest):
     @contextmanager
     def _mocked_runner(self, experiment: Experiment, metric_uuid: str) -> Iterator[MagicMock]:
         # The activity compares the key of the runner's settings with the queued key before it runs the query.
-        with patch("posthog.temporal.experiments.activities.ExperimentQueryRunner") as mock_runner_class:
+        with patch(f"{_ACTIVITIES_MODULE}.ExperimentQueryRunner") as mock_runner_class:
             mock_runner_class.return_value.calculation_config = get_metric_calculation_config(experiment, metric_uuid)
             yield mock_runner_class
 
@@ -89,7 +99,7 @@ class TestDailyMetricActivities(ExperimentQueryRunnerBaseTest):
         self._hold_window(experiment.id, metric_dict["uuid"], expected_query_to, holder)
 
         with (
-            patch("posthog.temporal.experiments.activities.close_old_connections"),
+            patch(f"{_ACTIVITIES_MODULE}.close_old_connections"),
             self._mocked_runner(experiment, metric_dict["uuid"]) as mock_runner_class,
         ):
             mock_runner_class.return_value.run.return_value.model_dump.return_value = {"variant_results": []}
@@ -136,7 +146,7 @@ class TestDailyMetricActivities(ExperimentQueryRunnerBaseTest):
         self._hold_window(experiment.id, metric_dict["uuid"], expected_query_to, holder)
 
         with (
-            patch("posthog.temporal.experiments.activities.close_old_connections"),
+            patch(f"{_ACTIVITIES_MODULE}.close_old_connections"),
             self._mocked_runner(experiment, metric_dict["uuid"]) as mock_runner_class,
         ):
             mock_runner_class.return_value.run.return_value.model_dump.return_value = {"variant_results": []}
@@ -206,9 +216,9 @@ class TestDailyMetricActivities(ExperimentQueryRunnerBaseTest):
             "variant_results": [{"key": "test", "significant": True, "chance_to_win": 0.99}]
         }
         with (
-            patch("posthog.temporal.experiments.activities.close_old_connections"),
+            patch(f"{_ACTIVITIES_MODULE}.close_old_connections"),
             patch.object(ExperimentQueryRunner, "run", return_value=significant_result),
-            patch("posthog.temporal.experiments.utils.produce_internal_event") as mock_produce,
+            patch(f"{_UTILS_MODULE}.produce_internal_event") as mock_produce,
         ):
             activity_result = _ACTIVITY_FOR_KIND[kind].func(experiment.id, metric_dict["uuid"], queued_key)  # type: ignore[attr-defined]
 
@@ -259,7 +269,7 @@ class TestDailyMetricActivities(ExperimentQueryRunnerBaseTest):
         computed.model_dump.return_value = {"variant_results": []}
 
         with (
-            patch("posthog.temporal.experiments.activities.close_old_connections"),
+            patch(f"{_ACTIVITIES_MODULE}.close_old_connections"),
             patch.object(ExperimentQueryRunner, "run", return_value=computed),
         ):
             activity_result = _calculate_experiment_saved_metric_sync.func(  # type: ignore[attr-defined]
@@ -271,8 +281,9 @@ class TestDailyMetricActivities(ExperimentQueryRunnerBaseTest):
             ExperimentMetricResult.objects.filter(experiment=experiment).values_list("fingerprint", flat=True)
         ) == [queued_key]
 
+    @parameterized.expand(_PERMANENT_FAILURES)
     @time_machine.travel("2020-01-10T12:00:00Z", tick=False)
-    def test_regular_metric_activity_returns_permanent_failure_on_validation_error(self):
+    def test_regular_metric_activity_returns_permanent_failure(self, _name: str, error: Exception):
         feature_flag = self.create_feature_flag()
         experiment = self.create_experiment(
             feature_flag=feature_flag,
@@ -285,11 +296,11 @@ class TestDailyMetricActivities(ExperimentQueryRunnerBaseTest):
         experiment.save()
 
         with (
-            patch("posthog.temporal.experiments.activities.close_old_connections"),
+            patch(f"{_ACTIVITIES_MODULE}.close_old_connections"),
             self._mocked_runner(experiment, metric_dict["uuid"]) as mock_runner_class,
-            patch("posthog.temporal.experiments.activities.capture_experiment_metric_error_event") as mock_event,
+            patch(f"{_ACTIVITIES_MODULE}.capture_experiment_metric_error_event") as mock_event,
         ):
-            mock_runner_class.return_value.run.side_effect = ValidationError("compound expressions not supported")
+            mock_runner_class.return_value.run.side_effect = error
 
             activity_result = _calculate_experiment_regular_metric_sync.func(  # type: ignore[attr-defined]
                 experiment.id, metric_dict["uuid"], self._queued_key(experiment, metric_dict["uuid"])
@@ -300,8 +311,9 @@ class TestDailyMetricActivities(ExperimentQueryRunnerBaseTest):
         assert result_row.status == ExperimentMetricResult.Status.FAILED
         mock_event.assert_called_once()
 
+    @parameterized.expand(_PERMANENT_FAILURES)
     @time_machine.travel("2020-01-10T12:00:00Z", tick=False)
-    def test_saved_metric_activity_returns_permanent_failure_on_validation_error(self):
+    def test_saved_metric_activity_returns_permanent_failure(self, _name: str, error: Exception):
         feature_flag = self.create_feature_flag()
         experiment = self.create_experiment(
             feature_flag=feature_flag,
@@ -324,11 +336,11 @@ class TestDailyMetricActivities(ExperimentQueryRunnerBaseTest):
         )
 
         with (
-            patch("posthog.temporal.experiments.activities.close_old_connections"),
+            patch(f"{_ACTIVITIES_MODULE}.close_old_connections"),
             self._mocked_runner(experiment, metric_dict["uuid"]) as mock_runner_class,
-            patch("posthog.temporal.experiments.activities.capture_experiment_metric_error_event") as mock_event,
+            patch(f"{_ACTIVITIES_MODULE}.capture_experiment_metric_error_event") as mock_event,
         ):
-            mock_runner_class.return_value.run.side_effect = ValidationError("compound expressions not supported")
+            mock_runner_class.return_value.run.side_effect = error
 
             activity_result = _calculate_experiment_saved_metric_sync.func(  # type: ignore[attr-defined]
                 experiment.id, metric_dict["uuid"], self._queued_key(experiment, metric_dict["uuid"])
@@ -353,9 +365,9 @@ class TestDailyMetricActivities(ExperimentQueryRunnerBaseTest):
         experiment.save()
 
         with (
-            patch("posthog.temporal.experiments.activities.close_old_connections"),
+            patch(f"{_ACTIVITIES_MODULE}.close_old_connections"),
             self._mocked_runner(experiment, metric_dict["uuid"]) as mock_runner_class,
-            patch("posthog.temporal.experiments.activities.capture_experiment_metric_error_event") as mock_event,
+            patch(f"{_ACTIVITIES_MODULE}.capture_experiment_metric_error_event") as mock_event,
         ):
             mock_runner_class.return_value.run.side_effect = Exception("transient query failure")
 
@@ -398,9 +410,9 @@ class TestDailyMetricActivities(ExperimentQueryRunnerBaseTest):
         )
 
         with (
-            patch("posthog.temporal.experiments.activities.close_old_connections"),
+            patch(f"{_ACTIVITIES_MODULE}.close_old_connections"),
             self._mocked_runner(experiment, metric_dict["uuid"]) as mock_runner_class,
-            patch("posthog.temporal.experiments.activities.capture_experiment_metric_error_event") as mock_event,
+            patch(f"{_ACTIVITIES_MODULE}.capture_experiment_metric_error_event") as mock_event,
         ):
             mock_runner_class.return_value.run.side_effect = Exception("transient query failure")
 

@@ -5,8 +5,9 @@ grant against another PostHog project, in another region or your own. This views
 user replay any request against that project's API — the server injects the stored token, so the
 caller (a browser, an agent sandbox, an MCP tool) never holds it.
 
-What the connection can do is bounded three ways: the scopes the user granted at consent, the target
-cell's OAuthApplication.allowed_scopes, and the target's normal per-request permission checks. This
+What the connection can do is bounded four ways: the scopes the user granted at consent, the target
+cell's OAuthApplication.allowed_scopes, the target's normal per-request permission checks, and the scopes
+of the caller's own token, which every forward sends in CONNECTION_SCOPES_HEADER for the target to apply. This
 side only resolves the token and forwards; it does not re-implement or gate individual endpoints.
 """
 
@@ -17,6 +18,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from time import monotonic
 from typing import Any
+from urllib.parse import unquote
 
 from django.core.cache import cache
 
@@ -32,6 +34,8 @@ from rest_framework.throttling import BaseThrottle
 
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.auth import (
+    CONNECTION_MARKER_HEADER,
+    CONNECTION_SCOPES_HEADER,
     MCP_USER_AGENT_MARKER,
     OAuthAccessTokenAuthentication,
     PersonalAPIKeyAuthentication,
@@ -39,13 +43,17 @@ from posthog.auth import (
     is_mcp_request,
 )
 from posthog.clickhouse.query_tagging import tag_queries
-from posthog.exceptions import InsufficientScope
 from posthog.integrations import IntegrationManager, IntegrationNotFound, IntegrationRecord
 from posthog.models.integration import posthog_connect_base_url
-from posthog.oauth_provenance import SANDBOX_ORIGIN_HEADER, is_sandbox_origin_request
+from posthog.oauth_provenance import (
+    ID_JAG_ORIGIN_HEADER,
+    SANDBOX_ORIGIN_HEADER,
+    is_id_jag_origin_request,
+    is_sandbox_origin_request,
+)
 from posthog.permissions import DenyWorkloadAccessToken, get_authenticator_scopes
 from posthog.rate_limit import PostHogConnectionForwardThrottle
-from posthog.scopes import scopes_covered_by_legacy_fallback
+from posthog.scopes.checks import scopes_held_by_both
 
 logger = structlog.get_logger(__name__)
 
@@ -59,9 +67,6 @@ CONNECTION_MAX_INFLIGHT_PER_CONNECTION = 10
 # Read at most this much of the target's response into memory. The proxy holds the whole body to
 # re-serialize it, so cap it to keep an oversized upstream response from exhausting a worker.
 CONNECTION_MAX_RESPONSE_BYTES = 5 * 1024 * 1024
-# Header stamped on every forwarded request so the target (and this endpoint) can tell a request came
-# through a connection — used here to refuse a forwarded request being forwarded again.
-CONNECTION_MARKER_HEADER = "X-PostHog-Connection"
 _METHODS_WITH_BODY = ("POST", "PUT", "PATCH", "DELETE")
 _ALLOWED_METHODS = ("GET", *_METHODS_WITH_BODY)
 # A relative API path on the target, e.g. `api/projects/2/insights/`. The host comes from the fixed
@@ -93,33 +98,41 @@ def _connection_access_token(integration: IntegrationRecord) -> str:
     return token
 
 
-def _enforce_caller_covers_connection_scopes(request: Request, integration: IntegrationRecord) -> None:
-    """A connection acts with the creator's stored grant, which may be broader than the API key making
-    this call. Require that key to itself carry the scopes the connection was granted, so a narrowly
-    scoped (or leaked) key can't wield the connection to exceed its own authority. Session auth and
-    full-access (`*`) keys already carry the user's full authority, so they pass."""
+@dataclass(frozen=True, kw_only=True)
+class CallerScopeLimit:
+    """What a forwarded request may hold on the target. `scopes` is None when the caller carries the user's
+    full authority (a session or a `*` key), and the request is then sent without a limit."""
+
+    scopes: list[str] | None
+
+
+# The `target` action reads only who and where the connection points, which its own `integration:read`
+# scope already covers, so those fixed reads are not limited to the caller's scopes on the target.
+_IDENTITY_READ = CallerScopeLimit(scopes=None)
+
+
+def _compact_scopes(scopes: list[str]) -> list[str]:
+    """Drop each `x:read` that an `x:write` in the list covers, so the header stays short."""
+    held = set(scopes)
+    return sorted(
+        scope for scope in held if not (scope.endswith(":read") and scope.removesuffix(":read") + ":write" in held)
+    )
+
+
+def _caller_scope_limit(request: Request, integration: IntegrationRecord) -> CallerScopeLimit:
     caller_scopes = get_authenticator_scopes(getattr(request, "successful_authenticator", None))
     if caller_scopes is None or "*" in caller_scopes:
-        return
-    granted = set(integration.config.get("granted_scopes") or [])
+        return CallerScopeLimit(scopes=None)
+    granted = integration.config.get("granted_scopes") or []
     if not granted:
-        # We don't know what this connection can do — `granted_scopes` is only ever populated from the
-        # target's token-response `scope`, which is OPTIONAL per RFC 6749 §5.1. If the target omitted
-        # it, fail closed: a scoped (or leaked) key must not wield a grant whose reach we can't bound.
+        # The grant is unknown, so send the caller's own scopes. The target still limits the token to them.
+        return CallerScopeLimit(scopes=_compact_scopes(sorted(set(caller_scopes))))
+    shared = scopes_held_by_both(caller_scopes, granted)
+    if not shared:
         raise PermissionDenied(
-            "This PostHog connection's granted scopes are unknown, so it can only be used with a "
-            "full-access API key or a session. Reconnect it to record its scopes."
+            "Your API key has none of the scopes this PostHog connection was granted, so it cannot use it."
         )
-    missing = granted - set(caller_scopes)
-    # A legacy `task:*` key may use a connection granted the `inbox:*` scopes split off it, as the target accepts it.
-    missing -= set(scopes_covered_by_legacy_fallback(caller_scopes, missing))
-    if missing:
-        missing_scopes = sorted(missing)
-        raise InsufficientScope(
-            missing_scopes,
-            detail="Your API key must carry the scopes this connection was granted to use it. "
-            f"Missing: {', '.join(missing_scopes)}.",
-        )
+    return CallerScopeLimit(scopes=_compact_scopes(shared))
 
 
 def _validate_target_path(path: str) -> str:
@@ -127,8 +140,27 @@ def _validate_target_path(path: str) -> str:
     stripped = raw.lstrip("/")
     # Reject a leading `//` (protocol-relative-looking) even though the fixed base URL already fixes
     # the host — it's never a legitimate API path, so refuse it rather than silently normalizing.
-    if not stripped or raw.startswith("//") or "://" in stripped or ".." in stripped or not _SAFE_PATH.match(stripped):
-        raise ValidationError("path must be a relative target API path, e.g. `api/projects/2/insights/`.")
+    invalid = ValidationError("path must be a relative target API path, e.g. `api/projects/2/insights/`.")
+    if raw.startswith("//") or "://" in stripped or ".." in stripped or not _SAFE_PATH.match(stripped):
+        raise invalid
+    # Check the path as the target routes it. The target or its proxy can decode `%2e%2e` and collapse it.
+    decoded = stripped
+    for _ in range(3):
+        once = unquote(decoded)
+        if once == decoded:
+            break
+        decoded = once
+    else:
+        raise invalid
+    segments = decoded.split("/")
+    # Only API routes: the OAuth routes check the token's own scopes, so a forward there would skip the limit.
+    if (
+        not decoded.startswith("api/")
+        or "\\" in decoded
+        or any(segment in (".", "..") for segment in segments)
+        or "" in segments[:-1]
+    ):
+        raise invalid
     return stripped
 
 
@@ -157,30 +189,19 @@ def _inflight_slot(integration_id: int) -> Iterator[bool]:
             pass
 
 
-def _forward_through_connection(
+def _send_to_target(
     integration: IntegrationRecord,
     method: str,
-    path: str,
+    url: str,
     *,
+    headers: dict[str, str],
     query: dict[str, Any] | None = None,
-    data: Any = None,
-    mcp_origin: bool = False,
-    sandbox_origin: bool = False,
+    json_body: Any = None,
+    form: dict[str, str] | None = None,
 ) -> ForwardResult:
-    """Replay one request against the connected project, injecting the connection's token.
-
-    Pass mcp_origin=True to stamp the outbound request with the MCP user agent, so the
-    target organization applies its MCP read-only policy to a write that an MCP client
-    started through this connection. A forward that did not start from an MCP request must
-    not be marked: the target organization restricts MCP, not connections."""
-    token = _connection_access_token(integration)
-    base = posthog_connect_base_url(integration.config.get("region"))
-    headers = {"Authorization": f"Bearer {token}", CONNECTION_MARKER_HEADER: "1"}
-    if sandbox_origin:
-        headers[SANDBOX_ORIGIN_HEADER] = "1"
-    if mcp_origin:
-        headers["User-Agent"] = f"posthog-connection; {MCP_USER_AGENT_MARKER}"
-
+    """Send one request to the connected cell under the per-connection in-flight cap, with the
+    response size cap and the wall-clock deadline. Every outbound call to the target goes through
+    here, so no call can hold a worker longer or read more than a forward can."""
     raw = bytearray()
     timed_out = False
     try:
@@ -189,9 +210,10 @@ def _forward_through_connection(
                 raise Throttled(detail="Too many concurrent requests through this PostHog connection.")
             res = requests.request(
                 method,
-                f"{base}/{path}",
+                url,
                 params=query or None,
-                json=data if method in _METHODS_WITH_BODY else None,
+                json=json_body,
+                data=form,
                 headers=headers,
                 timeout=CONNECTION_FORWARD_TIMEOUT_SECONDS,
                 # A compromised/misconfigured target must not be able to 30x us into resending the
@@ -251,6 +273,112 @@ def _forward_through_connection(
     return ForwardResult(status=res.status_code, data=body)
 
 
+def _forward_through_connection(
+    integration: IntegrationRecord,
+    method: str,
+    path: str,
+    *,
+    query: dict[str, Any] | None = None,
+    data: Any = None,
+    scope_limit: CallerScopeLimit,
+    mcp_origin: bool = False,
+    sandbox_origin: bool = False,
+    id_jag_origin: bool = False,
+) -> ForwardResult:
+    """Replay one request against the connected project, injecting the connection's token.
+
+    Pass mcp_origin=True to stamp the outbound request with the MCP user agent, so the
+    target organization applies its MCP read-only policy to a write that an MCP client
+    started through this connection. A forward that did not start from an MCP request must
+    not be marked: the target organization restricts MCP, not connections."""
+    token = _connection_access_token(integration)
+    base = posthog_connect_base_url(integration.config.get("region"))
+    headers = {"Authorization": f"Bearer {token}", CONNECTION_MARKER_HEADER: "1"}
+    headers[CONNECTION_SCOPES_HEADER] = " ".join(scope_limit.scopes) if scope_limit.scopes is not None else "*"
+    if sandbox_origin:
+        headers[SANDBOX_ORIGIN_HEADER] = "1"
+    if id_jag_origin:
+        headers[ID_JAG_ORIGIN_HEADER] = "1"
+    if mcp_origin:
+        headers["User-Agent"] = f"posthog-connection; {MCP_USER_AGENT_MARKER}"
+    return _send_to_target(
+        integration,
+        method,
+        f"{base}/{path}",
+        headers=headers,
+        query=query,
+        json_body=data if method in _METHODS_WITH_BODY else None,
+    )
+
+
+def _connection_scoped_team_ids(integration: IntegrationRecord) -> list[int] | None:
+    """The projects the connection's token is limited to, read by having the target introspect the
+    token itself. Self-introspection needs no extra scope. An empty list means the token is not
+    limited to projects. None means the answer could not be read, and the caller must not guess."""
+    token = _connection_access_token(integration)
+    base = posthog_connect_base_url(integration.config.get("region"))
+    result = _send_to_target(
+        integration,
+        "POST",
+        f"{base}/oauth/introspect/",
+        headers={"Authorization": f"Bearer {token}", CONNECTION_MARKER_HEADER: "1"},
+        form={"token": token},
+    )
+    body = result.data
+    if result.status != status.HTTP_200_OK or not isinstance(body, dict) or body.get("active") is not True:
+        return None
+    scoped = body.get("scoped_teams")
+    if not isinstance(scoped, list) or not all(type(team_id) is int for team_id in scoped):
+        return None
+    return scoped
+
+
+@dataclass(frozen=True, kw_only=True)
+class ConnectedProject:
+    project_id: int
+    project_name: str
+    organization_id: str
+    organization_name: str
+
+
+def _lookup_connected_project(
+    integration: IntegrationRecord, team_id: int, me: dict[str, Any]
+) -> ConnectedProject | None:
+    """Find the name and organization of a project on the far side that is not the user's current
+    one. The current organization's team list is free, as `api/users/@me/` already returned it. A
+    project in another organization needs one more read, which the connection's scopes may not
+    allow."""
+    organization = me.get("organization") or {}
+    for team in organization.get("teams") or []:
+        if isinstance(team, dict) and team.get("id") == team_id:
+            return ConnectedProject(
+                project_id=team_id,
+                project_name=team.get("name") or "",
+                organization_id=str(organization.get("id") or ""),
+                organization_name=organization.get("name") or "",
+            )
+
+    result = _forward_through_connection(integration, "GET", f"api/projects/{team_id}/", scope_limit=_IDENTITY_READ)
+    project = result.data if isinstance(result.data, dict) else {}
+    if result.status != status.HTTP_200_OK or project.get("id") != team_id:
+        return None
+    organization_id = str(project.get("organization") or "")
+    organization_name = next(
+        (
+            org.get("name") or ""
+            for org in me.get("organizations") or []
+            if isinstance(org, dict) and str(org.get("id")) == organization_id
+        ),
+        "",
+    )
+    return ConnectedProject(
+        project_id=team_id,
+        project_name=project.get("name") or "",
+        organization_id=organization_id,
+        organization_name=organization_name,
+    )
+
+
 class PostHogConnectionForwardSerializer(serializers.Serializer):
     method = serializers.ChoiceField(
         choices=list(_ALLOWED_METHODS), help_text="HTTP method to use against the target project's API."
@@ -280,6 +408,10 @@ class PostHogConnectionTargetSerializer(serializers.Serializer):
     organization_name = serializers.CharField(help_text="Name of the organization the connected project belongs to.")
     region = serializers.CharField(help_text="Cloud region the connected project lives in, e.g. `US` or `EU`.")
     base_url = serializers.CharField(help_text="Base URL requests through this connection are sent to.")
+    granted_scopes = serializers.ListField(
+        child=serializers.CharField(),
+        help_text="API scopes the user granted to this connection, e.g. `insight:read`. Empty when they are not known.",
+    )
 
 
 class PostHogConnectionTargetErrorSerializer(serializers.Serializer):
@@ -303,14 +435,13 @@ class PostHogConnectionViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             return [PostHogConnectionForwardThrottle(), *super().get_throttles()]
         return super().get_throttles()
 
-    def _authorized_connection(self, request: Request, pk: str | None) -> IntegrationRecord:
+    def _authorized_connection(self, request: Request, pk: str | None) -> tuple[IntegrationRecord, CallerScopeLimit]:
         # Refuse to forward a request that itself arrived through a connection, so a same-region (or
         # cross-region) connection can't be chained into itself and tie up workers one hop at a time.
         if request.headers.get(CONNECTION_MARKER_HEADER):
             raise ValidationError("A request forwarded through a PostHog connection cannot be forwarded again.")
         integration = self._get_connection(pk)
-        _enforce_caller_covers_connection_scopes(request, integration)
-        return integration
+        return integration, _caller_scope_limit(request, integration)
 
     def _get_connection(self, pk: str | None) -> IntegrationRecord:
         if pk is None:
@@ -333,7 +464,7 @@ class PostHogConnectionViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     )
     @action(detail=True, methods=["post"], url_path="forward", required_scopes=["integration:write"])
     def forward(self, request: Request, pk: str | None = None, **kwargs: Any) -> Response:
-        integration = self._authorized_connection(request, pk)
+        integration, scope_limit = self._authorized_connection(request, pk)
 
         serializer = PostHogConnectionForwardSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -345,8 +476,10 @@ class PostHogConnectionViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             _validate_target_path(payload["path"]),
             query=payload.get("query"),
             data=payload.get("data"),
+            scope_limit=scope_limit,
             mcp_origin=is_mcp_request(request),
             sandbox_origin=is_sandbox_origin_request(request),
+            id_jag_origin=is_id_jag_origin_request(request),
         )
         body = {"status": result.status, "data": result.data}
         # A failure on this side is mirrored as the outer status too, so a caller that only reads the
@@ -363,9 +496,11 @@ class PostHogConnectionViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     )
     @action(detail=True, methods=["get"], url_path="target", required_scopes=["integration:read"])
     def target(self, request: Request, pk: str | None = None, **kwargs: Any) -> Response:
-        integration = self._authorized_connection(request, pk)
+        integration, _ = self._authorized_connection(request, pk)
 
-        cache_key = f"posthog_connection_target:{integration.id}"
+        # A reconnect writes a new `refreshed_at` (a token refresh does too), so a new consent gets a new
+        # key and takes effect at once instead of after the cache expires.
+        cache_key = f"posthog_connection_target:{integration.id}:{integration.config.get('refreshed_at')}"
         try:
             cached = cache.get(cache_key)
         except Exception:
@@ -373,7 +508,7 @@ class PostHogConnectionViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         if cached:
             return Response(cached)
 
-        result = _forward_through_connection(integration, "GET", "api/users/@me/")
+        result = _forward_through_connection(integration, "GET", "api/users/@me/", scope_limit=_IDENTITY_READ)
         me = result.data if isinstance(result.data, dict) else {}
         team = me.get("team") or {}
         organization = me.get("organization") or {}
@@ -383,13 +518,50 @@ class PostHogConnectionViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                 status=status.HTTP_502_BAD_GATEWAY,
             )
 
+        # `api/users/@me/` reports the user's current project on the far side. The project picked at
+        # consent can be a different one, and the token works only there.
+        base_url = posthog_connect_base_url(integration.config.get("region"))
+        project = ConnectedProject(
+            project_id=team["id"],
+            project_name=team.get("name") or "",
+            organization_id=str(organization.get("id") or ""),
+            organization_name=organization.get("name") or "",
+        )
+        scoped_team_ids = _connection_scoped_team_ids(integration)
+        if scoped_team_ids is None:
+            # Fail closed and do not cache: the current project is a guess until the token's scope is known.
+            return Response(
+                {"error": "The projects this connection can use could not be read. Try again in a moment."},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+        if scoped_team_ids and project.project_id not in scoped_team_ids:
+            if len(scoped_team_ids) > 1:
+                return Response(
+                    {
+                        "error": "This connection can use several projects, and your current project there is "
+                        f"not one of them. In {base_url}, switch to the project you want, then try again."
+                    },
+                    status=status.HTTP_502_BAD_GATEWAY,
+                )
+            found = _lookup_connected_project(integration, scoped_team_ids[0], me)
+            if found is None:
+                return Response(
+                    {
+                        "error": f"This connection can use only project {scoped_team_ids[0]}, and its details "
+                        f"could not be read. In {base_url}, switch to project {scoped_team_ids[0]}, then try again."
+                    },
+                    status=status.HTTP_502_BAD_GATEWAY,
+                )
+            project = found
+
         payload = {
-            "project_id": team["id"],
-            "project_name": team.get("name") or "",
-            "organization_id": str(organization.get("id") or ""),
-            "organization_name": organization.get("name") or "",
+            "project_id": project.project_id,
+            "project_name": project.project_name,
+            "organization_id": project.organization_id,
+            "organization_name": project.organization_name,
             "region": (integration.config.get("region") or "").upper(),
-            "base_url": posthog_connect_base_url(integration.config.get("region")),
+            "base_url": base_url,
+            "granted_scopes": sorted(integration.config.get("granted_scopes") or []),
         }
         try:
             cache.set(cache_key, payload, timeout=CONNECTION_TARGET_CACHE_SECONDS)

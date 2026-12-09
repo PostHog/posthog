@@ -57,12 +57,21 @@ from products.tracing.backend.impact_query_runner import run_impact_query as _ru
 from products.tracing.backend.latency_heatmap_query_runner import (
     run_latency_heatmap_query as _run_latency_heatmap_query,
 )
+from products.tracing.backend.latency_percentiles_query_runner import (
+    run_latency_percentiles_query as _run_latency_percentiles_query,
+)
+from products.tracing.backend.logic import assert_tracing_viewer as _assert_tracing_viewer
 from products.tracing.backend.self_time import annotate_self_time as _annotate_self_time
 from products.tracing.backend.service_health_query_runner import (
     run_service_health_query as _run_service_health_query,
     service_health_byte_cap_message as _service_health_byte_cap_message,
 )
 from products.tracing.backend.symbol_stats_query_runner import run_symbol_stats_query as _run_symbol_stats_query
+from products.tracing.backend.trace_summary import (
+    DEFAULT_SUMMARY_LIMIT as _DEFAULT_SUMMARY_LIMIT,
+    MAX_SUMMARY_LIMIT as _MAX_SUMMARY_LIMIT,
+    summarize_trace as _summarize_trace,
+)
 
 from .contracts import ServiceHealthParams
 
@@ -81,12 +90,22 @@ MAX_IDS_PER_LOOKUP = _MAX_IDS_PER_LOOKUP
 # Cap on the AI events one trace lookup returns. Re-exported so the response can state it.
 MAX_AI_EVENTS_PER_TRACE = _MAX_AI_EVENTS_PER_TRACE
 
+# Default and cap on the entries per list of a trace summary. Re-exported so the request
+# serializer can bound `summaryLimit`.
+DEFAULT_SUMMARY_LIMIT = _DEFAULT_SUMMARY_LIMIT
+MAX_SUMMARY_LIMIT = _MAX_SUMMARY_LIMIT
+
 
 # --- Converters (model -> frozen dataclass) ---
 #
 # These look repetitive when fields align 1:1. The value is having ONE place
 # where "internal" becomes "external contract". When models and contracts drift,
 # the mapper absorbs the change instead of it leaking everywhere.
+
+
+def assert_tracing_viewer(user: "User", team: "Team") -> bool:
+    """Raise `UserAccessControlError` unless the user has viewer access to tracing on the team."""
+    return _assert_tracing_viewer(user, team)
 
 
 def run_count_query(
@@ -96,6 +115,7 @@ def run_count_query(
     service_names: list[str] | None = None,
     status_codes: list[int] | None = None,
     filter_group: PropertyGroupFilter | None = None,
+    session_id: str | None = None,
 ) -> TraceSpansQueryResponse | CachedTraceSpansQueryResponse:
     """Run a cheap scalar count of trace spans matching the given filters."""
     return _run_count_query(
@@ -104,6 +124,7 @@ def run_count_query(
         service_names=service_names,
         status_codes=status_codes,
         filter_group=filter_group,
+        session_id=session_id,
     )
 
 
@@ -114,6 +135,7 @@ def run_impact_query(
     service_names: list[str] | None = None,
     status_codes: list[int] | None = None,
     filter_group: PropertyGroupFilter | None = None,
+    session_id: str | None = None,
 ) -> TraceSpansQueryResponse | CachedTraceSpansQueryResponse:
     """Run the sessions/people aggregates for the spans matching the given filters."""
     return _run_impact_query(
@@ -122,6 +144,7 @@ def run_impact_query(
         service_names=service_names,
         status_codes=status_codes,
         filter_group=filter_group,
+        session_id=session_id,
     )
 
 
@@ -134,6 +157,7 @@ def run_attribute_breakdown_query(
     order_by: TraceSpanBreakdownOrderBy | None = None,
     compare_filter: CompareFilter | None = None,
     filter_group: PropertyGroupFilter | None = None,
+    session_id: str | None = None,
     service_names: list[str] | None = None,
     exclude_breakdown_filter: bool = False,
     facet_search: str | None = None,
@@ -147,6 +171,7 @@ def run_attribute_breakdown_query(
         order_by=order_by,
         compare_filter=compare_filter,
         filter_group=filter_group,
+        session_id=session_id,
         service_names=service_names,
         exclude_breakdown_filter=exclude_breakdown_filter,
         facet_search=facet_search,
@@ -176,6 +201,7 @@ def run_duration_histogram_query(
     service_names: list[str] | None = None,
     status_codes: list[int] | None = None,
     filter_group: PropertyGroupFilter | None = None,
+    session_id: str | None = None,
     root_spans: bool = True,
 ) -> TraceSpansQueryResponse | CachedTraceSpansQueryResponse:
     """Run the per-bucket duration histogram, stacked by service.
@@ -189,6 +215,7 @@ def run_duration_histogram_query(
         service_names=service_names,
         status_codes=status_codes,
         filter_group=filter_group,
+        session_id=session_id,
         root_spans=root_spans,
     )
 
@@ -200,6 +227,7 @@ def run_latency_heatmap_query(
     service_names: list[str] | None = None,
     status_codes: list[int] | None = None,
     filter_group: PropertyGroupFilter | None = None,
+    session_id: str | None = None,
     root_spans: bool = True,
 ) -> TraceSpansQueryResponse | CachedTraceSpansQueryResponse:
     """Run the latency-over-time heatmap: counts per (time bucket, 1-2-5 duration bucket).
@@ -213,13 +241,39 @@ def run_latency_heatmap_query(
         service_names=service_names,
         status_codes=status_codes,
         filter_group=filter_group,
+        session_id=session_id,
         root_spans=root_spans,
+    )
+
+
+def run_latency_percentiles_query(
+    *,
+    team: "Team",
+    date_range: DateRange,
+    service_names: list[str] | None = None,
+    status_codes: list[int] | None = None,
+    filter_group: PropertyGroupFilter | None = None,
+    session_id: str | None = None,
+) -> TraceSpansQueryResponse | CachedTraceSpansQueryResponse:
+    """Run p50/p95/p99 span duration per time bucket over a service's entry spans, root spans as the fallback."""
+    return _run_latency_percentiles_query(
+        team=team,
+        date_range=date_range,
+        service_names=service_names,
+        status_codes=status_codes,
+        filter_group=filter_group,
+        session_id=session_id,
     )
 
 
 def annotate_self_time(spans: list[dict]) -> None:
     """Set `self_time_nano` on every span dict of a full trace, in place."""
     _annotate_self_time(spans)
+
+
+def summarize_trace(spans: list[dict], *, limit: int = DEFAULT_SUMMARY_LIMIT, truncated: bool = False) -> dict:
+    """Digest a self-time-annotated trace into a compact summary (see `trace_summary`)."""
+    return _summarize_trace(spans, limit=limit, truncated=truncated)
 
 
 def count_trace_exceptions(

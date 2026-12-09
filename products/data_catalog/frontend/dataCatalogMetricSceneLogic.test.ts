@@ -1,17 +1,26 @@
 import { router } from 'kea-router'
+import posthog from 'posthog-js'
 
 import api, { ApiConfig, ApiError } from 'lib/api'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import { urls } from 'scenes/urls'
 
+import { aiPromptLogic } from '~/layout/ai/aiPromptLogic'
+import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
 import { initKeaTests } from '~/test/init'
 import { expectLogic } from '~/test/keaTestUtils'
+import { SidePanelTab } from '~/types'
+
+import { suiteRunResultsLogic } from 'products/data_quality/frontend/suiteRunResultsLogic'
 
 import { dataCatalogAgentSyncLogic } from './dataCatalogAgentSyncLogic'
 import {
     dataCatalogMetricSceneLogic,
     LINEAGE_RETRY_MS,
     MARKDOWN_DEFINITION_TEMPLATE,
+    METRIC_TAB_VIEWED_EVENT,
+    MetricSceneTab,
+    referencedTablePreviewQuery,
 } from './dataCatalogMetricSceneLogic'
 import {
     dataCatalogMetricsApproveCreate,
@@ -157,7 +166,7 @@ describe('dataCatalogMetricSceneLogic', () => {
         expect(lineageRequest()).not.toHaveBeenCalled()
     })
 
-    it('retries a not-ready lineage exactly once', async () => {
+    it('retries a not-ready lineage exactly once, then reports it missing', async () => {
         jest.useFakeTimers({ doNotFake: ['queueMicrotask', 'nextTick'] })
         try {
             lineageRequest().mockRejectedValue(new ApiError('nope', 404))
@@ -165,12 +174,14 @@ describe('dataCatalogMetricSceneLogic', () => {
             await jest.advanceTimersByTimeAsync(0)
             expect(lineageRequest()).toHaveBeenCalledTimes(1)
 
+            expect(logic.values.lineageProblem).toBe('not_ready')
+
             await jest.advanceTimersByTimeAsync(LINEAGE_RETRY_MS)
             expect(lineageRequest()).toHaveBeenCalledTimes(2)
 
             await jest.advanceTimersByTimeAsync(LINEAGE_RETRY_MS * 3)
             expect(lineageRequest()).toHaveBeenCalledTimes(2)
-            expect(logic.values.lineageProblem).toBe('not_ready')
+            expect(logic.values.lineageProblem).toBe('missing')
         } finally {
             jest.useRealTimers()
         }
@@ -260,6 +271,35 @@ describe('dataCatalogMetricSceneLogic', () => {
         expect(logic.values.lineageRetried).toBe(expected === 'not_ready')
     })
 
+    it.each([
+        [404, false],
+        [500, true],
+    ])('reports a %s from loading the metric only when it is unexpected', async (status, reported) => {
+        const captureException = jest.spyOn(posthog, 'captureException').mockImplementation(() => undefined as any)
+        const loadError = new ApiError('Not found.', status)
+        ;(dataCatalogMetricsRetrieve as jest.Mock).mockRejectedValue(loadError)
+        const missingMetricLogic = dataCatalogMetricSceneLogic({ name: 'no_such_metric' })
+        try {
+            await expectLogic(missingMetricLogic, () => {
+                missingMetricLogic.mount()
+            }).toDispatchActions(['loadMetricFailure'])
+
+            expect(captureException.mock.calls.some(([error]) => error === loadError)).toBe(reported)
+        } finally {
+            missingMetricLogic.unmount()
+            captureException.mockRestore()
+        }
+    })
+
+    it.each([
+        ['opens the data quality tab for its own metric', 'metric-1', 'data-quality'],
+        ['stays put for another metric', 'metric-2', 'definition'],
+    ])('when a toast asks to show run results, %s', (_, subjectId, expectedTab) => {
+        suiteRunResultsLogic.actions.revealSubjectResults({ subjectType: 'metric', subjectId })
+
+        expect(logic.values.activeTab).toBe(expectedTab)
+    })
+
     it('redirects the legacy tests key to the data quality tab and preserves it on rename', async () => {
         router.actions.push(urls.dataCatalogMetric('weekly_active_users'), { tab: 'tests' })
         await expectLogic(logic).toFinishAllListeners()
@@ -275,6 +315,40 @@ describe('dataCatalogMetricSceneLogic', () => {
         logic.actions.renameMetric('wau')
         await expectLogic(logic).toFinishAllListeners()
         expect(router.values.searchParams.tab).toBe('data-quality')
+    })
+
+    it('opens the definition tab from an old usage tab link', async () => {
+        router.actions.push(urls.dataCatalogMetric('weekly_active_users'), { tab: 'usage' })
+        await expectLogic(logic).toFinishAllListeners()
+        expect(logic.values.activeTab).toBe('definition')
+    })
+
+    it.each([
+        [
+            'a landing on the default tab, then tab clicks',
+            undefined,
+            ['lineage', 'definition'],
+            [
+                ['definition', 'restructured'],
+                ['lineage', 'restructured'],
+                ['definition', 'restructured'],
+            ],
+        ],
+        ['a tab link', 'lineage', [], [['lineage', 'restructured']]],
+    ])('reports each metric tab view once (%s)', async (_, tabParam, clicks, expected) => {
+        lineageRequest().mockResolvedValue({ nodes: [], edges: [] })
+        const capture = jest.spyOn(posthog, 'capture').mockImplementation()
+        router.actions.push(urls.dataCatalogMetric('weekly_active_users'), tabParam ? { tab: tabParam } : {})
+        await expectLogic(logic).toFinishAllListeners()
+        for (const tab of clicks as MetricSceneTab[]) {
+            logic.actions.setActiveTab(tab)
+            await expectLogic(logic).toFinishAllListeners()
+        }
+
+        const views = capture.mock.calls
+            .filter(([event]) => event === METRIC_TAB_VIEWED_EVENT)
+            .map(([, properties]) => [properties?.tab, properties?.layout])
+        expect(views).toEqual(expected)
     })
 
     it.each(['HogQLQuery', 'TrendsQuery', 'FunnelsQuery', 'EventsNode', 'MarkdownDefinition', null])(
@@ -332,6 +406,25 @@ describe('dataCatalogMetricSceneLogic', () => {
         expect(logic.values.mutating).toBe(false)
     })
 
+    it.each([
+        ['events', 'SELECT * FROM events LIMIT 100'],
+        ['sales-data', 'SELECT * FROM "sales-data" LIMIT 100'],
+        ['postgres.orders', 'SELECT * FROM postgres.orders LIMIT 100'],
+    ])('previews the referenced table %s with an escaped name', (tableName, expected) => {
+        expect(referencedTablePreviewQuery(tableName)).toEqual(expected)
+    })
+
+    it('confirms an approval by the metric display name', async () => {
+        ;(dataCatalogMetricsApproveCreate as jest.Mock).mockResolvedValue(
+            buildMetric({ status: 'approved', display_name: 'Weekly active users' })
+        )
+
+        logic.actions.approveMetric()
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(lemonToast.success).toHaveBeenCalledWith('Approved Weekly active users')
+    })
+
     it('surfaces refresh when approve returns 409 and leaves the metric untouched', async () => {
         ;(dataCatalogMetricsApproveCreate as jest.Mock).mockRejectedValue(new ApiError('drifted', 409))
 
@@ -357,6 +450,17 @@ describe('dataCatalogMetricSceneLogic', () => {
         await expectLogic(logic).toFinishAllListeners()
 
         expect(logic.values.runResult?.compiled_query).toEqual('SELECT count()')
+    })
+
+    it('records the run and opens the agent when running with AI without scene integration', async () => {
+        ;(dataCatalogMetricsRunCreate as jest.Mock).mockResolvedValue({ results: [] })
+
+        logic.actions.runMetricWithAI()
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(dataCatalogMetricsRunCreate).toHaveBeenCalledWith('1', 'weekly_active_users', {})
+        expect(sidePanelStateLogic.values.selectedTab).toEqual(SidePanelTab.Max)
+        expect(aiPromptLogic.values.pendingPrompts.sidepanel?.prompt).toContain('weekly_active_users')
     })
 
     it('discards the edited draft when the definition editor closes without saving', async () => {

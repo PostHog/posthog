@@ -6,7 +6,7 @@ import { LemonButton, LemonInput, LemonLabel, LemonSelect, LemonSwitch, Popover 
 
 import { GoalLinesList } from 'lib/components/GoalLinesList'
 
-import type { MetricsReducer } from '~/queries/schema/schema-general'
+import type { MetricsReducer, MetricsStatGoodDirection } from '~/queries/schema/schema-general'
 
 import { METRICS_PANELS } from '../panels/registry'
 import { DEFAULT_REDUCER, metricsViewerLogic } from './metricsViewerLogic'
@@ -20,14 +20,28 @@ const REDUCER_OPTIONS: { value: MetricsReducer; label: string }[] = [
     { value: 'delta', label: 'Change' },
 ]
 
+const GOOD_DIRECTION_OPTIONS: { value: MetricsStatGoodDirection; label: string }[] = [
+    { value: 'up', label: 'Higher is better' },
+    { value: 'down', label: 'Lower is better' },
+]
+
 // An emptied number input reads as NaN, which the chart ignores while the settings count still
 // sees a value — so it has to become undefined for the bound to be clearable.
 const asBound = (value: number | undefined): number | undefined =>
     typeof value === 'number' && isFinite(value) ? value : undefined
 
 export function MetricsChartSettings(): JSX.Element {
-    const { displayType, goalLines, yAxisSettings, reduce } = useValues(metricsViewerLogic)
-    const { addGoalLine, updateGoalLine, removeGoalLine, setYAxisSetting, setReduce } = useActions(metricsViewerLogic)
+    const { displayType, goalLines, yAxisSettings, reduce, statSparkline, statGoodDirection } =
+        useValues(metricsViewerLogic)
+    const {
+        addGoalLine,
+        updateGoalLine,
+        removeGoalLine,
+        setYAxisSetting,
+        setReduce,
+        setStatSparkline,
+        setStatGoodDirection,
+    } = useActions(metricsViewerLogic)
     const [open, setOpen] = useState(false)
 
     const [minDraft, setMinDraft] = useState(yAxisSettings.min)
@@ -36,6 +50,7 @@ export function MetricsChartSettings(): JSX.Element {
     useEffect(() => setMaxDraft(yAxisSettings.max), [yAxisSettings.max])
 
     const showsReducer = !!METRICS_PANELS[displayType]?.reducesSeries
+    const isStat = displayType === 'stat'
     const isLog = yAxisSettings.scale === 'log'
     // Bars encode magnitude as length from zero, so quill ignores both a floated baseline and pinned
     // bounds on them. The settings stay persisted and apply again on a line or area chart.
@@ -52,6 +67,8 @@ export function MetricsChartSettings(): JSX.Element {
     // Counts the persisted settings, not the drafts — a bound of 0 is still a bound.
     const changedCount =
         (showsReducer && reduce !== DEFAULT_REDUCER ? 1 : 0) +
+        (isStat && !statSparkline ? 1 : 0) +
+        (isStat && statGoodDirection !== 'up' ? 1 : 0) +
         goalLines.length +
         (yAxisSettings.scale ? 1 : 0) +
         (beginsAtZero ? 0 : 1) +
@@ -76,6 +93,29 @@ export function MetricsChartSettings(): JSX.Element {
                                 onChange={setReduce}
                                 options={REDUCER_OPTIONS}
                                 data-attr="metrics-value-reducer"
+                            />
+                        </div>
+                    )}
+                    {isStat && (
+                        <LemonSwitch
+                            label="Show graph"
+                            tooltip="When off, the tile shows only the value."
+                            checked={statSparkline}
+                            onChange={setStatSparkline}
+                            data-attr="metrics-stat-sparkline"
+                        />
+                    )}
+                    {isStat && (
+                        <div className="flex flex-col gap-1">
+                            <LemonLabel info="Sets the color of the change badge. Choose lower is better for latency, errors, or cost.">
+                                Change color
+                            </LemonLabel>
+                            <LemonSelect
+                                size="small"
+                                value={statGoodDirection}
+                                onChange={setStatGoodDirection}
+                                options={GOOD_DIRECTION_OPTIONS}
+                                data-attr="metrics-stat-good-direction"
                             />
                         </div>
                     )}

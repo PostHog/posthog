@@ -11,7 +11,6 @@ from uuid import UUID
 
 import structlog
 from asgiref.sync import sync_to_async
-from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
 from posthog.kafka_client.routing import producer_scope
@@ -21,7 +20,6 @@ from posthog.sync import database_sync_to_async
 
 from products.replay_vision.backend.models.replay_observation import ReplayObservation
 from products.replay_vision.backend.temporal.constants import KAFKA_DELIVERY_TIMEOUT_S
-from products.replay_vision.backend.temporal.decorators import track_activity
 from products.replay_vision.backend.temporal.types import EmitClassifierTagsInputs
 
 logger = structlog.get_logger(__name__)
@@ -31,9 +29,7 @@ def _load_session_identity(observation_id: UUID) -> tuple[str | None, datetime |
     return ReplayObservation.objects.filter(pk=observation_id).values_list("distinct_id", "session_started_at").first()
 
 
-@activity.defn
-@track_activity(side_effect="tags")
-async def emit_classifier_tags_activity(inputs: EmitClassifierTagsInputs) -> None:
+async def emit_classifier_tags(inputs: EmitClassifierTagsInputs) -> None:
     """Merge classifier tags into the session row via Kafka. Raises on failure."""
     # distinct_id + start_time were persisted by `fetch_session_events`, so reuse them instead of re-querying CH.
     identity = await database_sync_to_async(_load_session_identity)(inputs.observation_id)
@@ -88,6 +84,3 @@ async def emit_classifier_tags_activity(inputs: EmitClassifierTagsInputs) -> Non
         tags_fixed=payload["ai_tags_fixed"],
         tags_freeform=payload["ai_tags_freeform"],
     )
-
-
-__all__ = ["emit_classifier_tags_activity"]

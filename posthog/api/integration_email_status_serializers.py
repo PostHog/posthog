@@ -15,7 +15,8 @@ from products.workflows.backend.facade.enums import (
 class EmailDomainStatusQuerySerializer(serializers.Serializer):
     refresh = serializers.BooleanField(
         default=False,
-        help_text="Skip the 10 second status cache and read SES and DNS again. Use it after changing DNS records.",
+        help_text="Skip the 10 second status cache and read SES and DNS again. Use it after changing DNS records. "
+        "When the project has checked too often, it answers with the last recorded status.",
     )
 
 
@@ -33,7 +34,7 @@ class EmailDomainStatusRecordSerializer(serializers.Serializer):
         choices=EmailDomainSetupRecordKind.choices,
         help_text="What the record does: verification proves domain ownership, dkim signs email, spf and "
         "mail_from_spf list SES as an allowed sender, mail_from_mx routes bounces, dmarc sets the policy for "
-        "unauthenticated mail.",
+        "unauthenticated mail, organization proves this organization owns a domain another organization also added.",
     )
     hostname = serializers.CharField(help_text="Full DNS name to create the record at, including the domain.")
     type = serializers.ChoiceField(choices=EmailDomainSetupRecordType.choices, help_text="DNS record type.")
@@ -61,7 +62,8 @@ class EmailDomainStatusSerializer(serializers.Serializer):
         help_text="Whether the sender can send email. Set by email/verify once SES verifies the domain."
     )
     checked_at = serializers.DateTimeField(
-        help_text="When SES and DNS were read. Responses are cached for 10 seconds unless refresh is set."
+        help_text="When SES and DNS were read. Responses are cached for 10 seconds unless refresh is set. When the "
+        "project has checked too often, this is the time of the last recorded status."
     )
     steps = EmailDomainStatusStepSerializer(
         source="check.steps", many=True, help_text="The three setup steps, in order."

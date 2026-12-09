@@ -150,6 +150,13 @@ See `bin/mprocs.yaml` for the config format.
 Processes without a matching group appear under Ungrouped.
 The reserved value `pinned` places a process at the top without a header.
 
+### Startup order
+
+A process with `depends_on: [<name>, ...]` shows as pending and does not spawn until every named process is ready (its `ready_pattern` matched) or has exited 0.
+The wait has no deadline: when a dependency crashes, the dependency shows as crashed with its own output.
+A dependency that is missing from the config, removed while others wait on it, or set to `autostart: false`, does not hold anything.
+`hogli dev:generate` adds `depends_on: [docker-compose]` to every process whose shell runs `bin/wait-for-docker`, so an image pull no longer counts against that script's timeout.
+
 ### Show all processes
 
 Press `a` to toggle visibility of all processes from the full registry (`bin/mprocs.yaml`),
@@ -181,10 +188,13 @@ tail -f /tmp/phrocs-debug.log
 ## MCP server
 
 phrocs exposes process data over a Unix domain socket (IPC) so external tools can query status and logs.
-A Python MCP server (`mcp_server.py`) connects to this socket and provides two tools for Claude Code:
+`phrocs mcp` runs an MCP server over stdio that talks to this socket. `.mcp.json` starts it through `mcp.sh`, which builds phrocs first when Go is available. The tools are:
 
-- `get_process_status` — query process status (running, stopped, exit code, etc.)
-- `get_process_logs` — fetch recent log lines, optionally filtered by grep pattern
+- `get_process_status`: one summary line per process, failures first with their last output line; `detail: full` adds timings and resource metrics
+- `get_process_logs`: output of the current run, optionally filtered by a regex across the whole buffer
+- `wait_ready`: block until one or all processes are ready, one crashes, or a timeout passes
+- `start_process`, `stop_process`, `restart_process`: control a process
+- `send_keys`: input for a running process waiting on a prompt, with `submit` to press enter
 
 The socket path is derived from a hash of the workspace directory, so multiple phrocs instances can coexist.
 
@@ -193,7 +203,8 @@ The socket path is derived from a hash of the workspace directory, so multiple p
 ```fs
 phrocs/
 ├── main.go                   entry point, arg parsing, program wiring
-├── mcp_server.py             MCP server for Claude Code integration
+├── mcp.go                    MCP server (`phrocs mcp`) for Claude Code integration
+├── mcp.sh                    builds phrocs and starts `phrocs mcp` for .mcp.json
 └── internal/
     ├── config/               YAML config loader
     ├── docker/               docker-compose container inspection + log streaming

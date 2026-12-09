@@ -44,7 +44,6 @@ import { userLogic } from 'scenes/userLogic'
 
 import { refreshTreeItem } from '~/layout/panel-layout/ProjectTree/projectTreeLogic'
 import { cohortsModel } from '~/models/cohortsModel'
-import { tagsModel } from '~/models/tagsModel'
 import { performQuery } from '~/queries/query'
 import { setLatestVersionsOnQuery } from '~/queries/schema/query-versions'
 import {
@@ -72,23 +71,38 @@ import {
     UserType,
 } from '~/types'
 
+import { getDefaultMetricTitle } from 'products/experiments/frontend/components/MetricsView/shared/utils'
 import { EXPERIMENT_MIN_EXPOSURES_FOR_RESULTS, NEW_EXPERIMENT } from 'products/experiments/frontend/constants'
 import { hasEnded, isLaunched } from 'products/experiments/frontend/experimentStatus'
+import {
+    featureFlagVariantProperty,
+    getExposureSource,
+    resolvedExposureEvent,
+} from 'products/experiments/frontend/exposureContract'
+import { featureFlagCalledMetricNames } from 'products/experiments/frontend/featureFlagCalledMetrics'
 import { experimentsHealthRetrieve, experimentsMigrateCreate } from 'products/experiments/frontend/generated/api'
 import type { ExperimentHealthApi } from 'products/experiments/frontend/generated/api.schemas'
 import {
+    type ExperimentHealthCheckOpenKind,
     type ExperimentHealthChecksOpenedFrom,
     type ExperimentHealthFinding,
     type ExperimentHealthFindingActionKind,
     type ExperimentHealthFindingOpenKind,
+    type ExperimentHealthFindingRating,
+    type ExperimentHealthSummaryView,
     type ExperimentHealthUi,
     captureExperimentHealthChecked,
     captureExperimentHealthCheckExpanded,
-    captureExperimentHealthOverviewOpened,
+    captureExperimentHealthCheckListToggled,
+    captureExperimentHealthSummaryOpened,
     captureExperimentHealthChecksOpened,
     captureExperimentHealthFindingActedOn,
+    captureExperimentHealthFindingNoteSent,
     captureExperimentHealthFindingOpened,
+    captureExperimentHealthFindingOpenedByDefault,
+    captureExperimentHealthFindingRated,
     captureExperimentHealthFindingShown,
+    captureExperimentHealthRechecked,
     experimentHealthUi,
     experimentWarningFromHealth,
     exposureHealthEventProperties,
@@ -101,32 +115,21 @@ import {
 } from 'products/experiments/frontend/health/healthPanelChecks'
 import { type HealthPanelFinding, healthPanelFindings } from 'products/experiments/frontend/health/healthPanelFindings'
 import {
-    experimentsLogic,
-    getShippedVariantKey,
-    isSingleVariantShipped,
-} from 'products/experiments/frontend/scenes/experimentsLogic'
-import {
-    alignMetricsWithExposure,
-    getWarehouseNativeExposure,
-} from 'products/experiments/frontend/warehouseNative/warehouseNativeSources'
-
-import type { ExperimentMetricUnion } from '../../queries/schema/schema-general'
-import type { ExperimentHoldoutType, ExperimentIdType } from '../../types'
-import { experimentMetricsLogic } from './experimentMetricsLogic'
-import { featureFlagVariantProperty, getActivationConfig, resolvedExposureEvent } from './exposureContract'
-import { holdoutsLogic } from './holdoutsLogic'
-import {
     addExposureToMetric,
     compose,
     getExperimentExecutionMode,
     getExperimentRefreshMode,
     getInsight,
     getQuery,
-} from './metricQueryUtils'
-import { getDefaultMetricTitle } from './MetricsView/shared/utils'
-import { modalsLogic } from './modalsLogic'
-import { SharedMetric } from './SharedMetrics/sharedMetricLogic'
-import { sharedMetricsLogic } from './SharedMetrics/sharedMetricsLogic'
+} from 'products/experiments/frontend/metricQueryUtils'
+import {
+    experimentsLogic,
+    getShippedVariantKey,
+    isSingleVariantShipped,
+} from 'products/experiments/frontend/scenes/experimentsLogic'
+import { holdoutsLogic } from 'products/experiments/frontend/scenes/holdoutsLogic'
+import { SharedMetric } from 'products/experiments/frontend/scenes/sharedMetricLogic'
+import { sharedMetricsLogic } from 'products/experiments/frontend/scenes/sharedMetricsLogic'
 import {
     type ExperimentSavedMetric,
     type ExperimentUpdatePayload,
@@ -139,7 +142,16 @@ import {
     toConcurrencyPayload,
     toFlagVariantsInput,
     withoutProjectedFlagConfig,
-} from './utils'
+} from 'products/experiments/frontend/utils'
+import {
+    alignMetricsWithExposure,
+    getWarehouseNativeExposure,
+} from 'products/experiments/frontend/warehouseNative/warehouseNativeSources'
+
+import type { ExperimentMetricUnion } from '../../queries/schema/schema-general'
+import type { ExperimentHoldoutType, ExperimentIdType } from '../../types'
+import { experimentMetricsLogic, resultsQueryToLoaded } from './experimentMetricsLogic'
+import { modalsLogic } from './modalsLogic'
 
 export const FORM_MODES = {
     create: 'create',
@@ -239,7 +251,15 @@ function healthCheckInputs(experiment: Experiment): Partial<Experiment> {
     return Object.fromEntries(HEALTH_CHECK_INPUTS.map((field) => [field, experiment[field]]))
 }
 
-type ExperimentHealthLoadTrigger = 'experiment_load' | 'experiment_update'
+function changedHealthCheckInputs(
+    before: Partial<Experiment> | undefined,
+    after: Partial<Experiment>
+): string[] | null {
+    return before ? HEALTH_CHECK_INPUTS.filter((field) => !objectsEqual(before[field], after[field])) : null
+}
+
+// pinned: the values of `trigger` on `experiment health rechecked`, so renaming one breaks insights
+export type ExperimentHealthLoadTrigger = 'experiment_load' | 'experiment_update' | 'results_run'
 
 function generateRefreshId(): string {
     if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -378,7 +398,10 @@ export interface experimentLogicValues {
     exposureCohortLoading: boolean
     exposureCriteria: ExperimentExposureCriteria | undefined
     exposures: any
+    exposuresAsOf: string | null
+    exposuresAsOfPending: boolean
     exposuresLoading: boolean
+    featureFlagCalledMetricNames: string[]
     formMode: FormModes
     freezeExposureLoading: boolean
     hasMetrics: boolean
@@ -516,9 +539,6 @@ export interface experimentLogicActions {
     openReleaseConditionsModal: () => {
         value: true
     } // modalsLogic
-    loadTags: () => {
-        value: true
-    } // tagsModel
     addSharedMetricsToExperiment: (
         sharedMetricIds: SharedMetric['id'][],
         metadata: {
@@ -753,20 +773,27 @@ export interface experimentLogicActions {
     ) => {
         context:
             | {
-                  auto_refresh_enabled?: boolean | undefined
-                  auto_refresh_interval?: number | undefined
-                  previous_refresh_age_ms?: number | null | undefined
-                  previous_refresh_id?: string | null | undefined
-                  previous_refresh_state?: string | null | undefined
-                  previous_refresh_triggered_by?: string | null | undefined
+                  auto_refresh_enabled?: boolean
+                  auto_refresh_interval?: number
+                  previous_refresh_age_ms?: number | null
+                  previous_refresh_id?: string | null
+                  previous_refresh_state?: string | null
+                  previous_refresh_triggered_by?: string | null
                   triggered_by: 'auto-refresh' | 'manual'
               }
             | undefined
         experiment: Experiment
         forceRefresh: boolean
     }
-    reportHealthCheckExpanded: (check: HealthPanelCheck) => {
+    reportHealthCheckExpanded: (
+        check: HealthPanelCheck,
+        openKind: ExperimentHealthCheckOpenKind
+    ) => {
         check: HealthPanelCheck
+        openKind: ExperimentHealthCheckOpenKind
+    }
+    reportHealthCheckListToggled: (expanded: boolean) => {
+        expanded: boolean
     }
     reportHealthChecksOpened: (openedFrom: ExperimentHealthChecksOpenedFrom) => {
         openedFrom: ExperimentHealthChecksOpenedFrom
@@ -778,6 +805,13 @@ export interface experimentLogicActions {
         actionKind: ExperimentHealthFindingActionKind
         finding: ExperimentHealthFinding
     }
+    reportHealthFindingNoteSent: (
+        finding: ExperimentHealthFinding,
+        note: string
+    ) => {
+        finding: ExperimentHealthFinding
+        note: string
+    }
     reportHealthFindingOpened: (
         finding: ExperimentHealthFinding,
         openKind: ExperimentHealthFindingOpenKind
@@ -785,11 +819,21 @@ export interface experimentLogicActions {
         finding: ExperimentHealthFinding
         openKind: ExperimentHealthFindingOpenKind
     }
+    reportHealthFindingOpenedByDefault: (finding: ExperimentHealthFinding) => {
+        finding: ExperimentHealthFinding
+    }
+    reportHealthFindingRated: (
+        finding: ExperimentHealthFinding,
+        rating: ExperimentHealthFindingRating
+    ) => {
+        finding: ExperimentHealthFinding
+        rating: ExperimentHealthFindingRating
+    }
     reportHealthFindingShown: (finding: ExperimentHealthFinding) => {
         finding: ExperimentHealthFinding
     }
-    reportHealthOverviewOpened: () => {
-        value: true
+    reportHealthSummaryOpened: (view: ExperimentHealthSummaryView) => {
+        view: ExperimentHealthSummaryView
     }
     resetRunningExperiment: () => {
         value: true
@@ -811,6 +855,12 @@ export interface experimentLogicActions {
     }
     setExposureCriteria: (exposureCriteria: ExperimentExposureCriteria) => {
         exposureCriteria: ExperimentExposureCriteria
+    }
+    setExposuresAsOf: (asOf: string | null) => {
+        asOf: string | null
+    }
+    setExposuresAsOfPending: () => {
+        value: true
     }
     setFreezeExposureLoading: (loading: boolean) => {
         loading: boolean
@@ -1014,6 +1064,7 @@ export interface experimentLogicMeta {
         exposureCriteria: (experiment: Experiment) => ExperimentExposureCriteria | undefined
         hasMetrics: (experiment: Experiment) => boolean
         browserNoMetricsWarning: (hasMetrics: boolean, isExperimentLaunched: boolean) => boolean
+        featureFlagCalledMetricNames: (experiment: Experiment) => string[]
         statsMethod: (experiment: Experiment) => ExperimentStatsMethod
     }
 }
@@ -1047,8 +1098,6 @@ export const experimentLogic = kea<experimentLogicType>([
         actions: [
             experimentsLogic,
             ['updateExperiments'],
-            tagsModel,
-            ['loadTags'],
             eventUsageLogic,
             [
                 'reportExperimentViewed',
@@ -1100,9 +1149,19 @@ export const experimentLogic = kea<experimentLogicType>([
             finding: ExperimentHealthFinding,
             actionKind: ExperimentHealthFindingActionKind
         ) => ({ finding, actionKind }),
+        reportHealthFindingRated: (finding: ExperimentHealthFinding, rating: ExperimentHealthFindingRating) => ({
+            finding,
+            rating,
+        }),
+        reportHealthFindingNoteSent: (finding: ExperimentHealthFinding, note: string) => ({ finding, note }),
         reportHealthChecksOpened: (openedFrom: ExperimentHealthChecksOpenedFrom) => ({ openedFrom }),
-        reportHealthCheckExpanded: (check: HealthPanelCheck) => ({ check }),
-        reportHealthOverviewOpened: true,
+        reportHealthCheckExpanded: (check: HealthPanelCheck, openKind: ExperimentHealthCheckOpenKind) => ({
+            check,
+            openKind,
+        }),
+        reportHealthFindingOpenedByDefault: (finding: ExperimentHealthFinding) => ({ finding }),
+        reportHealthCheckListToggled: (expanded: boolean) => ({ expanded }),
+        reportHealthSummaryOpened: (view: ExperimentHealthSummaryView) => ({ view }),
         setExperimentMissing: true,
         setExperiment: (experiment: Partial<Experiment>) => ({ experiment }),
         setLaunchExperimentLoading: (loading: boolean) => ({ loading }),
@@ -1188,6 +1247,8 @@ export const experimentLogic = kea<experimentLogicType>([
         }),
         updateExperimentVariantNotes: (variantNotes: Record<string, string>) => ({ variantNotes }),
         setExposureCriteria: (exposureCriteria: ExperimentExposureCriteria) => ({ exposureCriteria }),
+        setExposuresAsOf: (asOf: string | null) => ({ asOf }),
+        setExposuresAsOfPending: true,
         createExperimentDashboard: true,
         setIsCreatingExperimentDashboard: (isCreating: boolean) => ({ isCreating }),
         setUnmodifiedExperiment: (experiment: Experiment) => ({ experiment }),
@@ -1264,6 +1325,25 @@ export const experimentLogic = kea<experimentLogicType>([
             false,
             {
                 toggleDebugPanel: (state) => !state,
+            },
+        ],
+        /**
+         * The as_of of the last exposure query, set when the request starts so a reload is not sent twice.
+         * A failed load clears it, so the next window change or mount sends the reload again.
+         */
+        exposuresAsOf: [
+            null as string | null,
+            {
+                setExposuresAsOf: (_, { asOf }) => asOf,
+                loadExposuresFailure: () => null,
+            },
+        ],
+        // True while a load waits for the latest run. The window logic must not replace that load with a reload.
+        exposuresAsOfPending: [
+            false,
+            {
+                setExposuresAsOfPending: () => true,
+                setExposuresAsOf: () => false,
             },
         ],
         // A health finding is reported at most once per load, the unit of `experiment viewed`. A load
@@ -1588,22 +1668,42 @@ export const experimentLogic = kea<experimentLogicType>([
         reportHealthFindingActedOn: ({ finding, actionKind }) => {
             captureExperimentHealthFindingActedOn(values.experiment, finding, values.healthUi, actionKind)
         },
-        reportHealthCheckExpanded: ({ check }) => {
-            captureExperimentHealthCheckExpanded(values.experiment, check, values.healthUi)
+        reportHealthFindingRated: ({ finding, rating }) => {
+            captureExperimentHealthFindingRated(values.experiment, finding, values.healthUi, rating)
         },
-        reportHealthOverviewOpened: () => {
-            captureExperimentHealthOverviewOpened(
+        reportHealthFindingNoteSent: ({ finding, note }) => {
+            captureExperimentHealthFindingNoteSent(values.experiment, finding, values.healthUi, note)
+        },
+        reportHealthCheckExpanded: ({ check, openKind }) => {
+            captureExperimentHealthCheckExpanded(values.experiment, check, values.healthUi, openKind)
+        },
+        reportHealthFindingOpenedByDefault: ({ finding }) => {
+            captureExperimentHealthFindingOpenedByDefault(values.experiment, finding, values.healthUi)
+        },
+        reportHealthCheckListToggled: ({ expanded }) => {
+            captureExperimentHealthCheckListToggled(
+                values.experiment,
+                values.healthChecks ?? [],
+                expanded,
+                values.healthUi
+            )
+        },
+        reportHealthSummaryOpened: ({ view }) => {
+            captureExperimentHealthSummaryOpened(
                 values.experiment,
                 values.healthChecks ?? [],
                 values.healthFindings?.length ?? 0,
-                values.healthUi
+                values.healthUi,
+                view
             )
         },
         reportHealthChecksOpened: ({ openedFrom }) => {
             captureExperimentHealthChecksOpened(
                 values.experiment,
                 values.healthChecks ?? [],
-                values.healthFindings?.length ?? 0,
+                values.healthFindings ?? [],
+                // A failed health request leaves no findings to count, so it never counts as loaded.
+                values.shownHealth !== null && (values.isExperimentDraft || values.exposures !== null),
                 values.healthUi,
                 openedFrom
             )
@@ -1971,13 +2071,7 @@ export const experimentLogic = kea<experimentLogicType>([
             // pinned: analytics event name and property values. A rename breaks dashboards.
             posthog.capture('experiment exposure criteria updated', {
                 experiment_id: values.experimentId,
-                exposure_source: warehouseExposure
-                    ? 'warehouse_native'
-                    : getActivationConfig(exposureCriteria)
-                      ? 'activation'
-                      : exposureCriteria?.exposure_config
-                        ? 'custom'
-                        : 'default',
+                exposure_source: getExposureSource(exposureCriteria),
             })
             actions.refreshExperimentResults(true, 'experiment_config_change')
         },
@@ -2017,10 +2111,6 @@ export const experimentLogic = kea<experimentLogicType>([
                 actions.updateExperiments(experimentUpdate)
                 if (payload?.update_feature_flag_params && experimentUpdate.feature_flag) {
                     actions.updateFlagFromPartial(experimentUpdate.feature_flag)
-                }
-                if (payload?.tags) {
-                    // Newly created tags must reach tagsModel or the tag filters won't offer them.
-                    actions.loadTags()
                 }
             }
             // NOTE: No implicit metric reload here. Each action that calls updateExperiment
@@ -2359,6 +2449,11 @@ export const experimentLogic = kea<experimentLogicType>([
 
                     for (const query of metrics) {
                         const insightQuery = queryBuilder(query)
+                        // Ratio, retention and percentile metrics have no insight equivalent, and the API
+                        // rejects an insight without a query
+                        if (!insightQuery) {
+                            continue
+                        }
 
                         await insightsApi.create({ name: query.name || undefined, query: insightQuery }, [dashboard.id])
                     }
@@ -2584,7 +2679,12 @@ export const experimentLogic = kea<experimentLogicType>([
                         // as metrics do because the server recomputes their fingerprints.
                         await breakpoint(300)
                     }
-                    cache.healthCheckInputs = healthCheckInputs(values.experiment)
+                    const inputs = healthCheckInputs(values.experiment)
+                    cache.healthCheckInputs = inputs
+                    // The loader keeps the previous answer until this request succeeds, so this is the health
+                    // before the edit, and `cache.answeredHealthCheckInputs` holds the inputs it answered.
+                    const healthBefore = values.experimentHealth
+                    const inputsBefore = cache.answeredHealthCheckInputs
                     // Timed here rather than in the success listener, which would have to read a start time off
                     // `cache` that a superseded request can overwrite.
                     const startedAt = performance.now()
@@ -2596,6 +2696,7 @@ export const experimentLogic = kea<experimentLogicType>([
                     }
                     // Kept outside the `try`: a superseded request throws here and is not a failure.
                     breakpoint()
+                    cache.answeredHealthCheckInputs = inputs
                     // One comparison per experiment load. A reload after a write would compare unsaved edits in the
                     // page with the saved experiment on the server.
                     if (trigger === 'experiment_load') {
@@ -2607,8 +2708,17 @@ export const experimentLogic = kea<experimentLogicType>([
                             values.browserNoMetricsWarning,
                             Math.round(performance.now() - startedAt)
                         )
+                    } else {
+                        captureExperimentHealthRechecked(
+                            values.experiment,
+                            healthBefore,
+                            health,
+                            values.healthUi,
+                            changedHealthCheckInputs(inputsBefore, inputs),
+                            trigger
+                        )
                     }
-                    return health
+                    return health ?? (trigger === 'results_run' ? healthBefore : null)
                 },
             },
         ],
@@ -2742,7 +2852,7 @@ export const experimentLogic = kea<experimentLogicType>([
         exposures: [
             null as any,
             {
-                loadExposures: async (refresh: boolean = false) => {
+                loadExposures: async (refresh: boolean = false, breakpoint) => {
                     const { experiment } = values
 
                     // The legacy page shows no exposures, but its variant exclusion toggle still dispatches this.
@@ -2751,6 +2861,26 @@ export const experimentLogic = kea<experimentLogicType>([
                         return values.exposures
                     }
 
+                    /**
+                     * End the exposures at the window of the metrics on screen. Without a recalculation run, the
+                     * backend evaluates the window at now.
+                     */
+                    const metricsLogic = experimentMetricsLogic({ experiment })
+                    // A page load gets here before any component mounts the metrics logic. Without the wait, the first
+                    // query ends at now and later ones at the run's window: two cache entries with different answers.
+                    const unmountMetricsLogic = metricsLogic.mount()
+                    let asOf: string | null
+                    try {
+                        if (metricsLogic.values.resultsQueryToLoading) {
+                            actions.setExposuresAsOfPending()
+                            await resultsQueryToLoaded(metricsLogic)
+                            breakpoint()
+                        }
+                        asOf = metricsLogic.values.resultsQueryTo
+                    } finally {
+                        unmountMetricsLogic()
+                    }
+                    actions.setExposuresAsOf(asOf)
                     const query = setLatestVersionsOnQuery({
                         kind: NodeKind.ExperimentExposureQuery,
                         experiment_id: values.experimentId,
@@ -2759,22 +2889,28 @@ export const experimentLogic = kea<experimentLogicType>([
                         feature_flag: experiment.feature_flag,
                         start_date: experiment.start_date,
                         end_date: experiment.end_date,
+                        as_of: asOf,
                         holdout: experiment.holdout,
                     })
                     // Show the cached exposures immediately when the backend is recomputing in the
                     // background, instead of hanging on the spinner until the recompute finishes.
-                    return await performQuery(
-                        query,
-                        undefined,
-                        getExperimentRefreshMode(values.featureFlags, refresh),
-                        undefined, // queryId
-                        undefined, // setPollResponse
-                        undefined, // filtersOverride
-                        undefined, // variablesOverride
-                        false, // pollOnly
-                        undefined, // limitContext
-                        true // acceptStaleCache
-                    )
+                    try {
+                        return await performQuery(
+                            query,
+                            undefined,
+                            getExperimentRefreshMode(values.featureFlags, refresh),
+                            undefined, // queryId
+                            undefined, // setPollResponse
+                            undefined, // filtersOverride
+                            undefined, // variablesOverride
+                            false, // pollOnly
+                            undefined, // limitContext
+                            true // acceptStaleCache
+                        )
+                    } finally {
+                        /** A newer load can target a later window, so an older response or error must not replace it. */
+                        breakpoint()
+                    }
                 },
             },
         ],
@@ -2999,6 +3135,10 @@ export const experimentLogic = kea<experimentLogicType>([
         browserNoMetricsWarning: [
             (s) => [s.hasMetrics, s.isExperimentLaunched],
             (hasMetrics: boolean, isExperimentLaunched: boolean): boolean => isExperimentLaunched && !hasMetrics,
+        ],
+        featureFlagCalledMetricNames: [
+            (s) => [s.experiment],
+            (experiment: Experiment): string[] => featureFlagCalledMetricNames(experiment),
         ],
         statsMethod: [
             (s) => [s.experiment],

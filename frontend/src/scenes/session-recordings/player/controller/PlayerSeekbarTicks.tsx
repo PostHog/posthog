@@ -1,16 +1,19 @@
 import clsx from 'clsx'
 import { useActions, useValues } from 'kea'
 import posthog from 'posthog-js'
-import React, { MutableRefObject, memo, useEffect, useMemo } from 'react'
+import React, { memo, useEffect, useMemo } from 'react'
 import useResizeObserver from 'use-resize-observer'
 
 import { IconComment } from '@posthog/icons'
+import { Tooltip as QuillTooltip, TooltipContent, TooltipTrigger } from '@posthog/quill'
 
 import { PropertyKeyInfo } from 'lib/components/PropertyKeyInfo'
 import { LazyRichContentPreview, LazyTextContent } from 'lib/components/RichContentEditor/LazyRichContent'
 import { TaxonomicFilterGroupType } from 'lib/components/TaxonomicFilter/types'
+import { useFloatingContainer } from 'lib/hooks/useFloatingContainerContext'
 import { ProfilePicture } from 'lib/lemon-ui/ProfilePicture'
 import { Tooltip } from 'lib/lemon-ui/Tooltip'
+import { QuillSurfaceContext } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { autoCaptureEventToDescription } from 'lib/utils/events'
 import { getPrimaryPropertyForEvent } from 'lib/utils/events'
 import {
@@ -26,7 +29,6 @@ import { isSingleEmoji } from 'scenes/session-recordings/utils'
 import { primaryEventPropertiesModel } from '~/models/primaryEventPropertiesModel'
 
 import { SeekbarGlyph, resolveOverlappingGlyphs } from './seekbarTickOffsets'
-import { UserActivity } from './UserActivity'
 
 // keep in sync with --emoji-width / --comment-width in Seekbar.scss
 const EMOJI_TICK_WIDTH_PX = 16
@@ -73,6 +75,7 @@ function PlayerSeekbarTick({
     onClick,
     primaryProperties,
     offsetPx = 0,
+    quill,
 }: {
     item:
         | InspectorListItemComment
@@ -85,7 +88,9 @@ function PlayerSeekbarTick({
     onClick: (e: React.MouseEvent) => void
     primaryProperties: Record<string, string>
     offsetPx?: number
+    quill: boolean
 }): JSX.Element | null {
+    const floatingContainer = useFloatingContainer()
     const position = (item.timeInRecording / endTimeMs) * 100
 
     if (position < 0 || position > 100) {
@@ -94,6 +99,62 @@ function PlayerSeekbarTick({
 
     const primaryPropertyKey = isEventItem(item) ? getPrimaryPropertyForEvent(item.data.event, primaryProperties) : null
     const primaryValue = primaryPropertyKey && isEventItem(item) ? item.data.properties?.[primaryPropertyKey] : null
+
+    const reportTooltipShown = (): void => {
+        posthog.capture('player seekbar tick tooltip shown', {
+            item_type: item.type,
+            ...(isEventItem(item) && { event: item.data.event }),
+        })
+    }
+    const title = isExperimentVariantItem(item) ? (
+        <>
+            Saw variant "{item.data.variant}" of {item.data.experimentName}
+        </>
+    ) : isMetricEventItem(item) ? (
+        <>
+            Fired a {item.data.metricName} event ({item.data.experimentName})
+        </>
+    ) : isEventItem(item) ? (
+        <>
+            {item.data.event === '$autocapture' ? (
+                <>{autoCaptureEventToDescription(item.data)}</>
+            ) : (
+                <PropertyKeyInfo
+                    className="font-medium"
+                    disableIcon
+                    disablePopover
+                    ellipsis={true}
+                    type={TaxonomicFilterGroupType.Events}
+                    value={item.data.event}
+                />
+            )}
+            {primaryValue != null && primaryValue !== '' ? (
+                <span className="ml-2 opacity-75">{String(primaryValue)}</span>
+            ) : null}
+        </>
+    ) : isNotebookComment(item) ? (
+        item.data.comment
+    ) : (
+        <div className="flex flex-col px-4 py-2 gap-y-2">
+            {item.data.rich_content ? (
+                <LazyRichContentPreview content={item.data.rich_content} className="rounded-none" />
+            ) : (
+                <LazyTextContent text={item.data.content ?? ''} data-attr="PlayerSeekbarTicks--text-content" />
+            )}
+            <QuillSurfaceContext.Provider value={quill}>
+                <ProfilePicture user={item.data.created_by} showName size="md" type="person" />
+            </QuillSurfaceContext.Provider>
+        </div>
+    )
+    const glyph = isEmojiComment(item) ? (
+        <div className="PlayerSeekbarTick__emoji">{item.data.content}</div>
+    ) : isAnyComment(item) ? (
+        <div className="PlayerSeekbarTick__comment">
+            <IconComment />
+        </div>
+    ) : (
+        <div className="PlayerSeekbarTick__line" />
+    )
 
     return (
         <div
@@ -105,69 +166,18 @@ function PlayerSeekbarTick({
             }}
             onClick={onClick}
         >
-            <Tooltip
-                placement="top-start"
-                delayMs={10}
-                onOpen={() => {
-                    posthog.capture('player seekbar tick tooltip shown', {
-                        item_type: item.type,
-                        ...(isEventItem(item) && { event: item.data.event }),
-                    })
-                }}
-                title={
-                    isExperimentVariantItem(item) ? (
-                        <>
-                            Saw variant "{item.data.variant}" of {item.data.experimentName}
-                        </>
-                    ) : isMetricEventItem(item) ? (
-                        <>
-                            Fired a {item.data.metricName} event ({item.data.experimentName})
-                        </>
-                    ) : isEventItem(item) ? (
-                        <>
-                            {item.data.event === '$autocapture' ? (
-                                <>{autoCaptureEventToDescription(item.data)}</>
-                            ) : (
-                                <PropertyKeyInfo
-                                    className="font-medium"
-                                    disableIcon
-                                    disablePopover
-                                    ellipsis={true}
-                                    type={TaxonomicFilterGroupType.Events}
-                                    value={item.data.event}
-                                />
-                            )}
-                            {primaryValue != null && primaryValue !== '' ? (
-                                <span className="ml-2 opacity-75">{String(primaryValue)}</span>
-                            ) : null}
-                        </>
-                    ) : isNotebookComment(item) ? (
-                        item.data.comment
-                    ) : (
-                        <div className="flex flex-col px-4 py-2 gap-y-2">
-                            {item.data.rich_content ? (
-                                <LazyRichContentPreview content={item.data.rich_content} className="rounded-none" />
-                            ) : (
-                                <LazyTextContent
-                                    text={item.data.content ?? ''}
-                                    data-attr="PlayerSeekbarTicks--text-content"
-                                />
-                            )}
-                            <ProfilePicture user={item.data.created_by} showName size="md" type="person" />{' '}
-                        </div>
-                    )
-                }
-            >
-                {isEmojiComment(item) ? (
-                    <div className="PlayerSeekbarTick__emoji">{item.data.content}</div>
-                ) : isAnyComment(item) ? (
-                    <div className="PlayerSeekbarTick__comment">
-                        <IconComment />
-                    </div>
-                ) : (
-                    <div className="PlayerSeekbarTick__line" />
-                )}
-            </Tooltip>
+            {quill ? (
+                <QuillTooltip disableHoverablePopup onOpenChange={(open) => open && reportTooltipShown()}>
+                    <TooltipTrigger delay={10} render={glyph} />
+                    <TooltipContent align="start" container={floatingContainer ?? undefined}>
+                        {title}
+                    </TooltipContent>
+                </QuillTooltip>
+            ) : (
+                <Tooltip placement="top-start" delayMs={10} onOpen={reportTooltipShown} title={title}>
+                    {glyph}
+                </Tooltip>
+            )}
         </div>
     )
 }
@@ -177,10 +187,10 @@ const MemoisedPlayerSeekbarTicks = memo(
         seekbarItems,
         endTimeMs,
         seekToTime,
-        hoverRef,
         primaryProperties,
         ticksRef,
         containerWidth,
+        quill,
     }: {
         seekbarItems: (
             | InspectorListItemEvent
@@ -191,10 +201,10 @@ const MemoisedPlayerSeekbarTicks = memo(
         )[]
         endTimeMs: number
         seekToTime: (timeInMilliseconds: number) => void
-        hoverRef: MutableRefObject<HTMLDivElement | null>
         primaryProperties: Record<string, string>
         ticksRef: (node: HTMLDivElement | null) => void
         containerWidth: number
+        quill: boolean
     }): JSX.Element {
         const glyphOffsets = useMemo(() => {
             const glyphs: SeekbarGlyph[] = []
@@ -217,7 +227,6 @@ const MemoisedPlayerSeekbarTicks = memo(
 
         return (
             <div className="PlayerSeekbarTicks" ref={ticksRef}>
-                <UserActivity hoverRef={hoverRef} />
                 {seekbarItems.map((item, i) => {
                     return (
                         <PlayerSeekbarTick
@@ -231,6 +240,7 @@ const MemoisedPlayerSeekbarTicks = memo(
                             }}
                             primaryProperties={primaryProperties}
                             offsetPx={glyphOffsets.get(i)}
+                            quill={quill}
                         />
                     )
                 })}
@@ -247,7 +257,8 @@ const MemoisedPlayerSeekbarTicks = memo(
             prev.endTimeMs === next.endTimeMs &&
             prev.seekToTime === next.seekToTime &&
             prev.primaryProperties === next.primaryProperties &&
-            prev.containerWidth === next.containerWidth
+            prev.containerWidth === next.containerWidth &&
+            prev.quill === next.quill
         )
     }
 )
@@ -256,7 +267,7 @@ export function PlayerSeekbarTicks({
     seekbarItems,
     endTimeMs,
     seekToTime,
-    hoverRef,
+    quill = false,
 }: {
     seekbarItems: (
         | InspectorListItemEvent
@@ -267,7 +278,7 @@ export function PlayerSeekbarTicks({
     )[]
     endTimeMs: number
     seekToTime: (timeInMilliseconds: number) => void
-    hoverRef: MutableRefObject<HTMLDivElement | null>
+    quill?: boolean
 }): JSX.Element {
     const { primaryProperties } = useValues(primaryEventPropertiesModel)
     const { ensureLoadedForEvents } = useActions(primaryEventPropertiesModel)
@@ -285,10 +296,10 @@ export function PlayerSeekbarTicks({
             seekbarItems={seekbarItems}
             endTimeMs={endTimeMs}
             seekToTime={seekToTime}
-            hoverRef={hoverRef}
             primaryProperties={primaryProperties}
             ticksRef={ticksRef}
             containerWidth={containerWidth ?? 0}
+            quill={quill}
         />
     )
 }

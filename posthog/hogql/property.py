@@ -60,9 +60,9 @@ from posthog.clickhouse.query_tagging import tag_contains_user_hogql
 from posthog.constants import AUTOCAPTURE_EVENT, TREND_FILTER_TYPE_ACTIONS, PropertyOperatorType
 from posthog.dataclasses import frozen
 from posthog.interval_specs import get_interval_func
-from posthog.models import Property, PropertyDefinition, Team
+from posthog.models import Property, Team
 from posthog.models.element import Element
-from posthog.models.event import Selector
+from posthog.models.event import MAX_SELECTOR_LENGTH, Selector
 from posthog.models.property import BehavioralPropertyType, PropertyGroup, ValueT
 from posthog.models.property.util import build_selector_regex
 from posthog.utils import get_from_dict_or_attr, relative_date_parse
@@ -71,6 +71,7 @@ from products.actions.backend.facade.api import get_action
 from products.actions.backend.facade.contracts import Action, ActionNotFound, ActionStep
 from products.cohorts.backend.models.cohort import Cohort
 from products.data_tools.backend.models.join import DataWarehouseJoin
+from products.event_definitions.backend.models import PropertyDefinition
 from products.event_definitions.backend.models.property_definition import PropertyType
 from products.warehouse_sources.backend.facade.hogql import get_view_or_table_by_name
 
@@ -1940,7 +1941,14 @@ def steps_to_expr(steps: Sequence[ActionStep], team: Team, events_alias: Optiona
             # An action referencing itself here would re-enter action_to_expr until Python's recursion limit.
             if any(isinstance(prop, dict) and prop.get("type") == "behavioral" for prop in step.properties):
                 raise QueryError("Action steps can't filter on behavioral properties")
-            exprs.append(property_to_expr(step.properties, team))
+            from posthog.hogql.functions.insight_selection import InsightSelectionFinder  # noqa: PLC0415
+
+            property_expr = property_to_expr(step.properties, team)
+            # Saved action definitions are absent from the caller's query-cache fingerprint.
+            selection = InsightSelectionFinder(property_expr)
+            if selection.found or selection.has_query_tags:
+                raise QueryError("Action steps cannot contain insight selections or embedded query tags")
+            exprs.append(property_expr)
 
         if len(exprs) == 1:
             or_queries.append(exprs[0])
@@ -2023,6 +2031,8 @@ def element_property_key_to_breakdown_expr(key: str) -> ast.Expr:
 
 
 def selector_to_expr(selector_string: str):
+    if len(selector_string) > MAX_SELECTOR_LENGTH:
+        raise QueryError(f"Selector is too long. The maximum length is {MAX_SELECTOR_LENGTH} characters.")
     selector = Selector(selector_string, escape_slashes=False)
     if selector.is_unsatisfiable():
         # The id-only shortcut below skips the regex, so [id="a"][id="b"] would match every

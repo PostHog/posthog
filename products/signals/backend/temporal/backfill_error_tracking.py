@@ -11,6 +11,7 @@ from posthog.temporal.common.scoped import scoped_temporal
 from posthog.temporal.common.utils import close_db_connections
 
 from products.error_tracking.backend.facade.contracts import ErrorTrackingIssueImpact
+from products.signals.backend.github_recovery import SIGNAL_BACKLOG_WINDOW
 
 BACKFILL_WINDOW_DAYS = 30
 BACKFILL_ISSUE_LIMIT = 5
@@ -42,6 +43,7 @@ class ErrorTrackingIssueData:
     # Defaults keep histories from runs that started before these fields existed replayable.
     users: int = 0
     occurrences: int = 0
+    last_seen: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -82,12 +84,12 @@ def _trend_multiplier(daily_occurrences: tuple[int, ...]) -> float:
 def rank_backfill_candidates(
     issues: list[ErrorTrackingIssueImpact], now: datetime, limit: int = CANDIDATE_LIMIT
 ) -> list[ErrorTrackingIssueImpact]:
-    """Issues first seen inside the window that are worth a report, highest impact first."""
-    window_start = now - timedelta(days=BACKFILL_WINDOW_DAYS)
+    """Recent issues worth a report, highest impact first."""
+    window_start = now - SIGNAL_BACKLOG_WINDOW
     eligible = [
         issue
         for issue in issues
-        if issue.first_seen >= window_start
+        if issue.last_seen > window_start
         and (issue.users >= MIN_USERS or (issue.severity or "") in SEVERITY_MULTIPLIERS)
     ]
     eligible.sort(key=lambda issue: (impact_score(issue, now), issue.users), reverse=True)
@@ -109,7 +111,7 @@ def rank_backfill_candidates(
 @scoped_temporal()
 @close_db_connections
 async def fetch_error_tracking_issues_activity(input: BackfillErrorTrackingInput) -> list[ErrorTrackingIssueData]:
-    """Fetch new error tracking issues from the last 30 days, ranked by impact on the team's users."""
+    """Rank recently active issues by their impact on the team's users."""
     from django.utils import timezone
 
     from posthog.sync import database_sync_to_async
@@ -142,6 +144,7 @@ async def fetch_error_tracking_issues_activity(input: BackfillErrorTrackingInput
                 fingerprint=first_fingerprints.get(candidate.id, ""),
                 users=candidate.users,
                 occurrences=candidate.occurrences,
+                last_seen=candidate.last_seen,
             )
             for candidate in candidates
         ]
@@ -156,16 +159,40 @@ async def fetch_error_tracking_issues_activity(input: BackfillErrorTrackingInput
 # and a `bool` hint makes Temporal fail to decode it on every replay.
 async def emit_backfill_signal_activity(input: EmitBackfillSignalInput) -> bool | None:
     """Emit an issue_created signal for a single error tracking issue. Returns whether it was dispatched."""
+    from django.utils import timezone
+
     from posthog.models import Team
+    from posthog.sync import database_sync_to_async
 
+    from products.error_tracking.backend.facade import alerts as error_tracking_alerts
+    from products.error_tracking.backend.facade.contracts import LifecycleFilterOutcome
     from products.signals.backend.facade.api import emit_signal
+    from products.signals.backend.facade.source_configs import enabled_issue_filters, record_source_filter_drop
 
+    if input.issue.last_seen is None or input.issue.last_seen <= timezone.now() - SIGNAL_BACKLOG_WINDOW:
+        return False
     team = await Team.objects.aget(id=input.team_id)
 
-    description = (
-        f"New error tracking issue created - this particular exception was observed for the first time:\n"
-        f"{input.issue.name}: {input.issue.description}\n"
+    # A backfilled issue has no triggering exception, so the stored issue stands in for it. A filter
+    # on an exception property cannot be decided and drops the issue rather than admitting it.
+    stored_filters = await database_sync_to_async(enabled_issue_filters, thread_sensitive=False)(
+        team_id=team.id, source_product="error_tracking", source_type="issue_created"
     )
+    if stored_filters is not None:
+        outcome = await database_sync_to_async(
+            error_tracking_alerts.stored_issue_created_filter_outcome, thread_sensitive=False
+        )(team.id, input.issue.issue_id, input.issue.fingerprint, stored_filters)
+        if outcome != LifecycleFilterOutcome.MATCH:
+            await database_sync_to_async(record_source_filter_drop, thread_sensitive=False)(
+                team=team,
+                source_product="error_tracking",
+                source_type="issue_created",
+                source_id=input.issue.issue_id,
+                reason=outcome.value,
+            )
+            return False
+
+    description = f"Recently observed error tracking issue:\n{input.issue.name}: {input.issue.description}\n"
     if input.issue.users or input.issue.occurrences:
         description += (
             f"Affected {input.issue.users} users across {input.issue.occurrences} occurrences "
@@ -180,6 +207,7 @@ async def emit_backfill_signal_activity(input: EmitBackfillSignalInput) -> bool 
         description=description,
         weight=1.0,
         extra={"fingerprint": input.issue.fingerprint},
+        observed_at=input.issue.last_seen,
     )
 
 

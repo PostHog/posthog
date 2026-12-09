@@ -27,11 +27,22 @@ from posthog.test.authentication_checks import covers_authentication
 from products.cdp.backend.workflow_step_resume import RESULT_STRING_CAP
 from products.skills.backend.models.skills import LLMSkill
 from products.slack_app.backend.models import SlackChannel, SlackThreadTaskMapping
+from products.slack_app.backend.slack_thread import SlackThreadContext
+from products.tasks.backend.facade.model_listing_testing import saved_gateway_listing, serve_gateway_listing
+from products.tasks.backend.logic.services import gateway_model_pin
+from products.tasks.backend.logic.services.gateway_models import GatewayModel
 from products.tasks.backend.logic.services.workflow_tasks import (
     WORKFLOW_TASK_RATE_CAP_PER_DAY,
     WORKFLOW_TASK_TEAM_RATE_CAP_PER_DAY,
 )
-from products.tasks.backend.models import Channel, Task, TaskRun, TeamTasksConfig
+from products.tasks.backend.models import (
+    Channel,
+    SandboxCustomImage,
+    SandboxEnvironment,
+    Task,
+    TaskRun,
+    TeamTasksConfig,
+)
 from products.tasks.backend.visibility import task_control_q, task_visibility_q
 from products.workflows.backend.facade.team_extension import TeamWorkflowsConfig
 from products.workflows.backend.facade.testing import create_workflow_for_test
@@ -132,6 +143,7 @@ class TestWorkflowTasksAPI(APIBaseTest):
         task = Task.objects.get(id=body["id"])
         assert task.team_id == self.team.id
         assert task.origin_product == Task.OriginProduct.WORKFLOW
+        assert task.profile == "workflow"
         assert str(task.hog_flow_id) == self.hog_flow.id
         assert task.created_by_id == self.user.id
         assert task.description == "look into the alert"
@@ -172,12 +184,23 @@ class TestWorkflowTasksAPI(APIBaseTest):
         [
             ("codex", "gpt-5.6-terra", "codex", "openai"),
             ("claude", "claude-sonnet-5", "claude", "anthropic"),
+            ("new_version_of_an_allowed_family", "gpt-6.3-sol", "codex", "openai"),
         ]
     )
     def test_derives_the_runtime_adapter_from_the_selected_model(
         self, _name: str, model: str, expected_adapter: str, expected_provider: str
     ) -> None:
-        response = self._post({"model": model, "reasoning_effort": "high"})
+        new_version = GatewayModel(
+            id="gpt-6.3-sol",
+            owned_by="openai",
+            context_window=1050000,
+            family="gpt-sol",
+            release_date="2027-01-10",
+            reasoning_efforts=("low", "medium", "high"),
+            api_shapes=("openai-chat-completions", "openai-responses"),
+        )
+        with serve_gateway_listing((*saved_gateway_listing(), new_version)):
+            response = self._post({"model": model, "reasoning_effort": "high"})
 
         assert response.status_code == status.HTTP_201_CREATED, response.json()
         run = TaskRun.objects.get(id=response.json()["run_id"])
@@ -194,6 +217,24 @@ class TestWorkflowTasksAPI(APIBaseTest):
         run = TaskRun.objects.get(id=response.json()["run_id"])
         assert run.state.get("model") is None
         assert run.state.get("runtime_adapter") is None
+
+    @parameterized.expand([("with_the_flag", True, "gpt-6.2-sol"), ("without_the_flag", False, None)])
+    def test_keeps_a_gated_model_only_when_the_owner_holds_its_flag(
+        self, _name: str, flag_enabled: bool, expected_model: str | None
+    ) -> None:
+        with (
+            self.settings(DEBUG=False),
+            patch.dict(gateway_model_pin.MODEL_FAMILY_ACCESS_FLAGS, {"gpt-sol": "tasks-sol-preview"}),
+            patch(
+                "products.tasks.backend.feature_flags.posthoganalytics.feature_enabled",
+                side_effect=lambda flag, *args, **kwargs: flag_enabled and flag == "tasks-sol-preview",
+            ),
+        ):
+            response = self._post({"model": "gpt-6.2-sol"})
+
+        assert response.status_code == status.HTTP_201_CREATED, response.json()
+        run = TaskRun.objects.get(id=response.json()["run_id"])
+        assert run.state.get("model") == expected_model
 
     @parameterized.expand([("dropped_model", {"model": "zai-org/glm-5.3-flash"}), ("no_model", {})])
     def test_skips_a_project_default_model_outside_the_workflows_gateway_pin(self, _name: str, body: dict) -> None:
@@ -352,6 +393,47 @@ class TestWorkflowTasksAPI(APIBaseTest):
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert "server-unknown" in response.json()["detail"]
         assert not Task.objects.filter(hog_flow_id=self.hog_flow.id).exists()
+
+    @parameterized.expand(
+        [
+            ("shared", {}, True),
+            ("private", {"private": True}, False),
+            ("internal", {"internal": True}, False),
+            ("other_team", {"other_team": True}, False),
+            ("with_secrets", {"environment_variables": {"API_TOKEN": "secret"}}, False),
+            ("with_custom_image", {"custom_image": True}, False),
+        ]
+    )
+    def test_runs_in_the_picked_cloud_environment_only_when_shared_with_the_project(
+        self, _name: str, kind: dict, accepted: bool
+    ) -> None:
+        team = Team.objects.create(organization=self.organization) if kind.get("other_team") else self.team
+        environment = SandboxEnvironment.objects.create(
+            team=team,
+            created_by=self.user,
+            name="Alert triage",
+            network_access_level=SandboxEnvironment.NetworkAccessLevel.CUSTOM,
+            allowed_domains=["api.example.com"],
+            private=kind.get("private", False),
+            internal=kind.get("internal", False),
+            environment_variables=kind.get("environment_variables", {}),
+            custom_image=SandboxCustomImage.objects.for_team(team.id).create(
+                team=team, created_by=self.user, name="custom", status=SandboxCustomImage.Status.READY
+            )
+            if kind.get("custom_image")
+            else None,
+        )
+
+        response = self._post({"sandbox_environment": str(environment.id)})
+
+        if accepted:
+            assert response.status_code == status.HTTP_201_CREATED
+            run = TaskRun.objects.get(id=response.json()["run_id"])
+            assert run.state["sandbox_environment_id"] == str(environment.id)
+        else:
+            assert response.status_code == status.HTTP_400_BAD_REQUEST
+            assert response.json()["attr"] == "sandbox_environment"
+            assert not Task.objects.filter(hog_flow_id=self.hog_flow.id).exists()
 
     @patch("products.tasks.backend.logic.services.workflow_tasks.usage_limit_response")
     def test_refuses_a_workflow_whose_owner_is_deactivated(self, usage_limit_response_mock) -> None:
@@ -631,6 +713,7 @@ class TestWorkflowTasksAPI(APIBaseTest):
         response = self._post({"skills": ["error-triage"]})
         assert response.status_code == status.HTTP_201_CREATED, response.json()
         task = Task.objects.get(id=response.json()["id"])
+        task.runs.update(status=TaskRun.Status.COMPLETED)
 
         later_run = task.create_run(mode="background")
 
@@ -642,6 +725,7 @@ class TestWorkflowTasksAPI(APIBaseTest):
         response = self._post({"connectors": ["server-1"]})
         assert response.status_code == status.HTTP_201_CREATED, response.json()
         task = Task.objects.get(id=response.json()["id"])
+        task.runs.update(status=TaskRun.Status.COMPLETED)
 
         later_run = task.create_run(mode="background")
 
@@ -695,7 +779,12 @@ class TestWorkflowTasksAPI(APIBaseTest):
         resume.assert_not_called()
 
     def test_the_output_fields_become_the_tasks_json_schema_and_reach_the_prompt(self) -> None:
-        response = self._post({"output_fields": {"verdict": "string", "score": "number"}})
+        response = self._post(
+            {
+                "output_fields": {"verdict": "string", "score": "number", "tags": "json"},
+                "output_field_descriptions": {"score": "1 (urgent) to 4 (low)", "tags": "Product areas, as a list"},
+            }
+        )
 
         assert response.status_code == status.HTTP_201_CREATED, response.json()
         task = Task.objects.get(id=response.json()["id"])
@@ -703,12 +792,19 @@ class TestWorkflowTasksAPI(APIBaseTest):
             "type": "object",
             "properties": {
                 "verdict": {"type": "string", "maxLength": RESULT_STRING_CAP},
-                "score": {"type": "number"},
+                "score": {"type": "number", "description": "1 (urgent) to 4 (low)"},
+                "tags": {
+                    "type": ["object", "array"],
+                    "additionalProperties": True,
+                    "description": "Product areas, as a list",
+                },
             },
-            "required": ["verdict", "score"],
+            "required": ["verdict", "score", "tags"],
         }
         prompt = TaskRun.objects.get(task=task).state["initial_prompt_override"]
-        assert "verdict (string), score (number)" in prompt
+        assert (
+            "verdict (string); score (number): 1 (urgent) to 4 (low); tags (json): Product areas, as a list" in prompt
+        )
         assert f"Keep each text field within {RESULT_STRING_CAP} characters" in prompt
 
     def test_rejects_output_fields_the_step_result_cannot_carry(self) -> None:
@@ -843,13 +939,16 @@ class TestWorkflowTasksAPI(APIBaseTest):
         # The run must keep executing as the workflow owner, not switch to Slack-actor
         # resolution, and its dispatch must carry the thread so status updates post there.
         assert run.state["interaction_origin"] == "workflow"
-        assert run.state["pending_dispatch"]["slack_thread_context"] == {
-            "integration_id": integration.id,
-            "channel": "C0ALERTS",
-            "thread_ts": "1700000000.000100",
-            "user_message_ts": "1700000000.000100",
-            "mentioning_slack_user_id": "U123",
-        }
+        assert SlackThreadContext.from_dict(
+            run.state["pending_dispatch"]["slack_thread_context"]
+        ) == SlackThreadContext(
+            team_id=self.team.id,
+            integration_id=integration.id,
+            channel="C0ALERTS",
+            thread_ts="1700000000.000100",
+            user_message_ts="1700000000.000100",
+            mentioning_slack_user_id="U123",
+        )
 
     def test_resolves_the_integration_by_workspace_when_the_stamped_id_is_stale(self) -> None:
         integration = self._slack_integration()
