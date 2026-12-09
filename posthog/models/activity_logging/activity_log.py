@@ -368,25 +368,30 @@ class MaskedChange:
     after: Any
 
 
+def mask_dict_values(before: dict | None, after: dict | None) -> MaskedChange:
+    """Hide the values of two versions of a dict, keeping its keys readable and marking the changed ones."""
+    before_values = before or {}
+    after_values = after or {}
+    masked_before = dict.fromkeys(before_values, "masked") if before is not None else None
+    masked_after = (
+        {
+            key: "masked"
+            if key in before_values
+            and json.dumps(before_values[key], sort_keys=True, default=str)
+            == json.dumps(value, sort_keys=True, default=str)
+            else "changed"
+            for key, value in after_values.items()
+        }
+        if after is not None
+        else None
+    )
+    return MaskedChange(before=masked_before, after=masked_after)
+
+
 def mask_change_values(scope: str, field: str, before: Any, after: Any) -> MaskedChange:
     """Hide a masked field's values. A key-masked field keeps its keys and marks the changed ones."""
     if field in key_masked_fields.get(scope, []) and isinstance(before or {}, dict) and isinstance(after or {}, dict):
-        before_values = before or {}
-        after_values = after or {}
-        masked_before = dict.fromkeys(before_values, "masked") if before is not None else None
-        masked_after = (
-            {
-                key: "masked"
-                if key in before_values
-                and json.dumps(before_values[key], sort_keys=True, default=str)
-                == json.dumps(value, sort_keys=True, default=str)
-                else "changed"
-                for key, value in after_values.items()
-            }
-            if after is not None
-            else None
-        )
-        return MaskedChange(before=masked_before, after=masked_after)
+        return mask_dict_values(before, after)
     return MaskedChange(before="masked" if before is not None else None, after="masked" if after is not None else None)
 
 
