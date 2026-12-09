@@ -2929,7 +2929,7 @@
             "description": "How the alert splits its results into instances. Mode single keeps one instance for the whole alert. Mode by_result_labels with keys service_name and/or severity_text keeps one instance per service or severity, each firing and resolving on its own, and needs threshold_operator above. Only an alert the alerts platform evaluates can group. Any other alert reads as single and rejects a different value. Omit it on update to keep the current grouping. Changing the keys deletes the existing instances and closes their notification threads without a message.",
             "properties": {
                 "keys": {
-                    "description": "Result labels whose values make a group, such as service_name. Empty for mode single, required for by_result_labels. Changing them deletes the existing instances and closes their notification threads without a message.",
+                    "description": "Result labels whose values make a group, such as service_name. Empty for modes single and by_all_result_labels, required for by_result_labels. Changing them deletes the existing instances and closes their notification threads without a message.",
                     "items": {
                         "type": "string"
                     },
@@ -2943,8 +2943,8 @@
                     "type": "number"
                 },
                 "mode": {
-                    "description": "single keeps one instance for the whole alert. by_result_labels keeps one instance per distinct value of the labels in keys, so each group fires and resolves on its own.\n\n* `single` - Single\n* `by_result_labels` - By result labels",
-                    "enum": ["single", "by_result_labels"],
+                    "description": "single keeps one instance for the whole alert. by_result_labels keeps one instance per distinct value of the labels in keys, so each group fires and resolves on its own. by_all_result_labels keeps one instance per distinct set of all of a result's labels, and only metrics alerts accept it.\n\n* `single` - Single\n* `by_result_labels` - By result labels\n* `by_all_result_labels` - By all result labels",
+                    "enum": ["single", "by_result_labels", "by_all_result_labels"],
                     "type": "string"
                 },
                 "on_overflow": {

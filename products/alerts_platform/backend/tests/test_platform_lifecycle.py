@@ -1207,6 +1207,7 @@ def test_a_check_admits_existing_groups_and_new_ones_up_to_the_cap(
     "fields",
     [
         {"mode": GroupingMode.SINGLE, "keys": ("service",)},
+        {"mode": GroupingMode.BY_ALL_RESULT_LABELS, "keys": ("service",)},
         {"mode": GroupingMode.BY_RESULT_LABELS, "keys": ()},
         {"mode": GroupingMode.BY_RESULT_LABELS, "keys": ("service", "service")},
         {"mode": GroupingMode.BY_RESULT_LABELS, "keys": ("service",), "max_instances": 0},
@@ -1239,7 +1240,9 @@ def test_an_outcome_rejects_an_invalid_shape(overrides: dict[str, Any]) -> None:
 
 
 def _grouped_check(
-    keys: tuple[str, ...] = ("service",), routed_label_names: frozenset[str] = frozenset()
+    keys: tuple[str, ...] = ("service",),
+    routed_label_names: frozenset[str] = frozenset(),
+    mode: GroupingMode = GroupingMode.BY_RESULT_LABELS,
 ) -> PlatformAlertCheckInput:
     return PlatformAlertCheckInput(
         id=uuid4(),
@@ -1256,7 +1259,7 @@ def _grouped_check(
         legacy_configuration_id=None,
         check_status="ok",
         snooze_until=None,
-        grouping=Grouping(mode=GroupingMode.BY_RESULT_LABELS, keys=keys, max_instances=MAX_INSTANCES_CEILING),
+        grouping=Grouping(mode=mode, keys=keys, max_instances=MAX_INSTANCES_CEILING),
         routed_label_names=routed_label_names,
     )
 
@@ -1297,16 +1300,31 @@ def test_a_group_keeps_routed_labels_then_grouping_keys_when_its_labels_are_cut(
     assert list(kept[0]) == list(expected)
 
 
-def test_a_full_grouped_check_with_hostile_labels_fits_one_payload() -> None:
-    check = _grouped_check()
+def test_a_group_keyed_on_all_labels_keeps_every_label_routed_first() -> None:
+    labels = {"a": "1", "b": "2", "c": "3", "d": "4", "pod": "p", "zone": "z"}
+    observation = GroupObservation(grouping_key="p", current_breached=True, value=1.0, labels=labels)
+    check = _grouped_check(keys=(), routed_label_names=frozenset({"zone"}), mode=GroupingMode.BY_ALL_RESULT_LABELS)
+
+    kept = _decided_labels(check, [observation])
+
+    assert list(kept[0].items()) == [("zone", "z"), ("a", "1"), ("b", "2"), ("c", "3"), ("d", "4"), ("pod", "p")]
+
+
+@pytest.mark.parametrize(
+    "check",
+    [_grouped_check(), _grouped_check(keys=(), mode=GroupingMode.BY_ALL_RESULT_LABELS)],
+    ids=["by_result_labels", "by_all_result_labels"],
+)
+def test_a_full_grouped_check_with_hostile_labels_fits_one_payload(check: PlatformAlertCheckInput) -> None:
     # Astral characters escape to 12 bytes each in a payload, the most a character can cost.
     hostile = "\U0001f600" * 32 * 1024
+    labels = {f"{name}{hostile}": hostile for name in range(64)}
     observations = [
         GroupObservation(
             grouping_key=f"{index:03d}" + "\U0001f600" * 252,
             current_breached=True,
             value=1.0,
-            labels={f"{name}{hostile}": hostile for name in range(10)},
+            labels=labels,
         )
         for index in range(MAX_INSTANCES_CEILING)
     ]

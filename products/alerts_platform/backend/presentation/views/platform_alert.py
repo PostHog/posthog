@@ -86,6 +86,7 @@ from products.alerts_platform.backend.presentation.views.platform_alert_list_ext
 from products.alerts_platform.backend.presentation.views.schedule_restriction import ScheduleRestrictionField
 
 PLATFORM_ALERTS_FLAG: Final = "platform-alerts"
+GROUP_BY_ALL_LABELS_FLAG: Final = "platform-alerts-metrics-group-by-all-labels"
 
 RULE_LABELS_HELP = (
     'Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. '
@@ -135,13 +136,14 @@ class GroupingSerializer(serializers.Serializer):
     mode = serializers.ChoiceField(
         choices=GroupingMode.choices,
         help_text="single keeps one instance for the whole alert. by_result_labels keeps one instance per "
-        "distinct value of the labels in keys, so each group fires and resolves on its own.",
+        "distinct value of the labels in keys, so each group fires and resolves on its own. by_all_result_labels "
+        "keeps one instance per distinct set of all of a result's labels, and only metrics alerts accept it.",
     )
     keys = serializers.ListField(
         child=serializers.CharField(),
         default=list,
-        help_text="Result labels whose values make a group, such as service_name. Empty for mode single, "
-        "required for by_result_labels. Changing them deletes the existing instances and closes their "
+        help_text="Result labels whose values make a group, such as service_name. Empty for modes single and "
+        "by_all_result_labels, required for by_result_labels. Changing them deletes the existing instances and closes their "
         "notification threads without a message.",
     )
     max_instances = serializers.IntegerField(
@@ -551,7 +553,10 @@ PLATFORM_ALERT_CONFIGURATION_CREATE = PolymorphicProxySerializer(
 CREATE_RESPONSES = {
     201: PlatformAlertConfigurationSerializer,
     400: OpenApiResponse(description="The settings are invalid, or the source refused the create."),
-    403: OpenApiResponse(description="The caller cannot write alerts of this source kind."),
+    403: OpenApiResponse(
+        description="The caller cannot write alerts of this source kind, or the grouping mode is not available "
+        "for this project."
+    ),
     409: OpenApiResponse(description="The URL names an environment, whose alerts are created on its own page."),
 }
 
@@ -638,7 +643,10 @@ class PlatformAlertEventsQuerySerializer(serializers.Serializer):
 
 EDIT_RESPONSES = {
     200: PlatformAlertConfigurationSerializer,
-    403: OpenApiResponse(description="The caller cannot write alerts of this source kind."),
+    403: OpenApiResponse(
+        description="The caller cannot write alerts of this source kind, or the grouping mode is not available "
+        "for this project."
+    ),
     404: OpenApiResponse(description="No alert with this id that the caller can read."),
     409: OpenApiResponse(description="The source product owns this alert, so only its own API edits it."),
 }
@@ -832,6 +840,7 @@ class PlatformAlertConfigurationViewSet(TeamAndOrgViewSetMixin, viewsets.Generic
             raise ValidationError({"source_kind": "The source kind of an alert cannot change."})
         # The schedule is written apart from the settings, so it is not part of the edit.
         check_interval_minutes = fields.pop("check_interval_minutes", None)
+        self._check_grouping_flag(SourceKind(current.source_kind), fields.get("grouping"), current.grouping)
 
         try:
             updated = platform_api.update_configuration(
@@ -879,6 +888,7 @@ class PlatformAlertConfigurationViewSet(TeamAndOrgViewSetMixin, viewsets.Generic
         serializer.is_valid(raise_exception=True)
         fields = dict(serializer.validated_data)
         fields.pop("source_kind")
+        self._check_grouping_flag(SourceKind(source_kind), fields["grouping"])
         try:
             created = platform_api.create_configuration(
                 team_id=self._canonical_team_id(),
@@ -902,6 +912,22 @@ class PlatformAlertConfigurationViewSet(TeamAndOrgViewSetMixin, viewsets.Generic
             return
         if not self._flag_enabled(spec.rollout_flag):
             raise self._flag_required(source_kind.value)
+
+    def _check_grouping_flag(
+        self, source_kind: SourceKind, grouping: Grouping | None, stored: Grouping | None = None
+    ) -> None:
+        # An alert already in the mode stays editable after the flag turns off for its project.
+        if grouping is None or not grouping.carries_all_labels or (stored is not None and stored.carries_all_labels):
+            return
+        # A source that never takes the mode gets the write path's 400, not a wait for a rollout.
+        spec = editable_source_configs().get(source_kind)
+        if spec is None or grouping.mode not in spec.grouping_modes:
+            return
+        if not platform_flag_enabled(self.request, self.canonical_team, GROUP_BY_ALL_LABELS_FLAG):
+            raise PermissionDenied(
+                "Grouping by every result label is not available for this project yet.",
+                code=FEATURE_FLAG_REQUIRED_ERROR_CODE,
+            )
 
     def _track(self, action: Literal["created", "deleted"], configuration: PlatformAlertConfigurationView) -> None:
         report_user_action(

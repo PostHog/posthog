@@ -403,16 +403,18 @@ export const PlatformAlertsCreateBody = /* @__PURE__ */ zod.union([
             grouping: zod
                 .object({
                     mode: zod
-                        .enum(['single', 'by_result_labels'])
-                        .describe('\* `single` - Single\n\* `by_result_labels` - By result labels')
+                        .enum(['single', 'by_result_labels', 'by_all_result_labels'])
                         .describe(
-                            'single keeps one instance for the whole alert. by_result_labels keeps one instance per distinct value of the labels in keys, so each group fires and resolves on its own.\n\n\* `single` - Single\n\* `by_result_labels` - By result labels'
+                            '\* `single` - Single\n\* `by_result_labels` - By result labels\n\* `by_all_result_labels` - By all result labels'
+                        )
+                        .describe(
+                            "single keeps one instance for the whole alert. by_result_labels keeps one instance per distinct value of the labels in keys, so each group fires and resolves on its own. by_all_result_labels keeps one instance per distinct set of all of a result's labels, and only metrics alerts accept it.\n\n\* `single` - Single\n\* `by_result_labels` - By result labels\n\* `by_all_result_labels` - By all result labels"
                         ),
                     keys: zod
                         .array(zod.string())
                         .optional()
                         .describe(
-                            'Result labels whose values make a group, such as service_name. Empty for mode single, required for by_result_labels. Changing them deletes the existing instances and closes their notification threads without a message.'
+                            'Result labels whose values make a group, such as service_name. Empty for modes single and by_all_result_labels, required for by_result_labels. Changing them deletes the existing instances and closes their notification threads without a message.'
                         ),
                     max_instances: zod
                         .number()
@@ -574,16 +576,18 @@ export const PlatformAlertsCreateBody = /* @__PURE__ */ zod.union([
             grouping: zod
                 .object({
                     mode: zod
-                        .enum(['single', 'by_result_labels'])
-                        .describe('\* `single` - Single\n\* `by_result_labels` - By result labels')
+                        .enum(['single', 'by_result_labels', 'by_all_result_labels'])
                         .describe(
-                            'single keeps one instance for the whole alert. by_result_labels keeps one instance per distinct value of the labels in keys, so each group fires and resolves on its own.\n\n\* `single` - Single\n\* `by_result_labels` - By result labels'
+                            '\* `single` - Single\n\* `by_result_labels` - By result labels\n\* `by_all_result_labels` - By all result labels'
+                        )
+                        .describe(
+                            "single keeps one instance for the whole alert. by_result_labels keeps one instance per distinct value of the labels in keys, so each group fires and resolves on its own. by_all_result_labels keeps one instance per distinct set of all of a result's labels, and only metrics alerts accept it.\n\n\* `single` - Single\n\* `by_result_labels` - By result labels\n\* `by_all_result_labels` - By all result labels"
                         ),
                     keys: zod
                         .array(zod.string())
                         .optional()
                         .describe(
-                            'Result labels whose values make a group, such as service_name. Empty for mode single, required for by_result_labels. Changing them deletes the existing instances and closes their notification threads without a message.'
+                            'Result labels whose values make a group, such as service_name. Empty for modes single and by_all_result_labels, required for by_result_labels. Changing them deletes the existing instances and closes their notification threads without a message.'
                         ),
                     max_instances: zod
                         .number()
@@ -719,16 +723,18 @@ export const PlatformAlertsCreateBody = /* @__PURE__ */ zod.union([
             grouping: zod
                 .object({
                     mode: zod
-                        .enum(['single', 'by_result_labels'])
-                        .describe('\* `single` - Single\n\* `by_result_labels` - By result labels')
+                        .enum(['single', 'by_result_labels', 'by_all_result_labels'])
                         .describe(
-                            'single keeps one instance for the whole alert. by_result_labels keeps one instance per distinct value of the labels in keys, so each group fires and resolves on its own.\n\n\* `single` - Single\n\* `by_result_labels` - By result labels'
+                            '\* `single` - Single\n\* `by_result_labels` - By result labels\n\* `by_all_result_labels` - By all result labels'
+                        )
+                        .describe(
+                            "single keeps one instance for the whole alert. by_result_labels keeps one instance per distinct value of the labels in keys, so each group fires and resolves on its own. by_all_result_labels keeps one instance per distinct set of all of a result's labels, and only metrics alerts accept it.\n\n\* `single` - Single\n\* `by_result_labels` - By result labels\n\* `by_all_result_labels` - By all result labels"
                         ),
                     keys: zod
                         .array(zod.string())
                         .optional()
                         .describe(
-                            'Result labels whose values make a group, such as service_name. Empty for mode single, required for by_result_labels. Changing them deletes the existing instances and closes their notification threads without a message.'
+                            'Result labels whose values make a group, such as service_name. Empty for modes single and by_all_result_labels, required for by_result_labels. Changing them deletes the existing instances and closes their notification threads without a message.'
                         ),
                     max_instances: zod
                         .number()
@@ -907,16 +913,18 @@ export const PlatformAlertsCreateBody = /* @__PURE__ */ zod.union([
             grouping: zod
                 .object({
                     mode: zod
-                        .enum(['single', 'by_result_labels'])
-                        .describe('\* `single` - Single\n\* `by_result_labels` - By result labels')
+                        .enum(['single', 'by_result_labels', 'by_all_result_labels'])
                         .describe(
-                            'single keeps one instance for the whole alert. by_result_labels keeps one instance per distinct value of the labels in keys, so each group fires and resolves on its own.\n\n\* `single` - Single\n\* `by_result_labels` - By result labels'
+                            '\* `single` - Single\n\* `by_result_labels` - By result labels\n\* `by_all_result_labels` - By all result labels'
+                        )
+                        .describe(
+                            "single keeps one instance for the whole alert. by_result_labels keeps one instance per distinct value of the labels in keys, so each group fires and resolves on its own. by_all_result_labels keeps one instance per distinct set of all of a result's labels, and only metrics alerts accept it.\n\n\* `single` - Single\n\* `by_result_labels` - By result labels\n\* `by_all_result_labels` - By all result labels"
                         ),
                     keys: zod
                         .array(zod.string())
                         .optional()
                         .describe(
-                            'Result labels whose values make a group, such as service_name. Empty for mode single, required for by_result_labels. Changing them deletes the existing instances and closes their notification threads without a message.'
+                            'Result labels whose values make a group, such as service_name. Empty for modes single and by_all_result_labels, required for by_result_labels. Changing them deletes the existing instances and closes their notification threads without a message.'
                         ),
                     max_instances: zod
                         .number()
@@ -1042,16 +1050,18 @@ export const PlatformAlertsCreateBody = /* @__PURE__ */ zod.union([
             grouping: zod
                 .object({
                     mode: zod
-                        .enum(['single', 'by_result_labels'])
-                        .describe('\* `single` - Single\n\* `by_result_labels` - By result labels')
+                        .enum(['single', 'by_result_labels', 'by_all_result_labels'])
                         .describe(
-                            'single keeps one instance for the whole alert. by_result_labels keeps one instance per distinct value of the labels in keys, so each group fires and resolves on its own.\n\n\* `single` - Single\n\* `by_result_labels` - By result labels'
+                            '\* `single` - Single\n\* `by_result_labels` - By result labels\n\* `by_all_result_labels` - By all result labels'
+                        )
+                        .describe(
+                            "single keeps one instance for the whole alert. by_result_labels keeps one instance per distinct value of the labels in keys, so each group fires and resolves on its own. by_all_result_labels keeps one instance per distinct set of all of a result's labels, and only metrics alerts accept it.\n\n\* `single` - Single\n\* `by_result_labels` - By result labels\n\* `by_all_result_labels` - By all result labels"
                         ),
                     keys: zod
                         .array(zod.string())
                         .optional()
                         .describe(
-                            'Result labels whose values make a group, such as service_name. Empty for mode single, required for by_result_labels. Changing them deletes the existing instances and closes their notification threads without a message.'
+                            'Result labels whose values make a group, such as service_name. Empty for modes single and by_all_result_labels, required for by_result_labels. Changing them deletes the existing instances and closes their notification threads without a message.'
                         ),
                     max_instances: zod
                         .number()
@@ -1189,16 +1199,18 @@ export const PlatformAlertsCreateBody = /* @__PURE__ */ zod.union([
             grouping: zod
                 .object({
                     mode: zod
-                        .enum(['single', 'by_result_labels'])
-                        .describe('\* `single` - Single\n\* `by_result_labels` - By result labels')
+                        .enum(['single', 'by_result_labels', 'by_all_result_labels'])
                         .describe(
-                            'single keeps one instance for the whole alert. by_result_labels keeps one instance per distinct value of the labels in keys, so each group fires and resolves on its own.\n\n\* `single` - Single\n\* `by_result_labels` - By result labels'
+                            '\* `single` - Single\n\* `by_result_labels` - By result labels\n\* `by_all_result_labels` - By all result labels'
+                        )
+                        .describe(
+                            "single keeps one instance for the whole alert. by_result_labels keeps one instance per distinct value of the labels in keys, so each group fires and resolves on its own. by_all_result_labels keeps one instance per distinct set of all of a result's labels, and only metrics alerts accept it.\n\n\* `single` - Single\n\* `by_result_labels` - By result labels\n\* `by_all_result_labels` - By all result labels"
                         ),
                     keys: zod
                         .array(zod.string())
                         .optional()
                         .describe(
-                            'Result labels whose values make a group, such as service_name. Empty for mode single, required for by_result_labels. Changing them deletes the existing instances and closes their notification threads without a message.'
+                            'Result labels whose values make a group, such as service_name. Empty for modes single and by_all_result_labels, required for by_result_labels. Changing them deletes the existing instances and closes their notification threads without a message.'
                         ),
                     max_instances: zod
                         .number()
@@ -1454,16 +1466,18 @@ export const PlatformAlertsUpdateBody = /* @__PURE__ */ zod.union([
             grouping: zod
                 .object({
                     mode: zod
-                        .enum(['single', 'by_result_labels'])
-                        .describe('\* `single` - Single\n\* `by_result_labels` - By result labels')
+                        .enum(['single', 'by_result_labels', 'by_all_result_labels'])
                         .describe(
-                            'single keeps one instance for the whole alert. by_result_labels keeps one instance per distinct value of the labels in keys, so each group fires and resolves on its own.\n\n\* `single` - Single\n\* `by_result_labels` - By result labels'
+                            '\* `single` - Single\n\* `by_result_labels` - By result labels\n\* `by_all_result_labels` - By all result labels'
+                        )
+                        .describe(
+                            "single keeps one instance for the whole alert. by_result_labels keeps one instance per distinct value of the labels in keys, so each group fires and resolves on its own. by_all_result_labels keeps one instance per distinct set of all of a result's labels, and only metrics alerts accept it.\n\n\* `single` - Single\n\* `by_result_labels` - By result labels\n\* `by_all_result_labels` - By all result labels"
                         ),
                     keys: zod
                         .array(zod.string())
                         .optional()
                         .describe(
-                            'Result labels whose values make a group, such as service_name. Empty for mode single, required for by_result_labels. Changing them deletes the existing instances and closes their notification threads without a message.'
+                            'Result labels whose values make a group, such as service_name. Empty for modes single and by_all_result_labels, required for by_result_labels. Changing them deletes the existing instances and closes their notification threads without a message.'
                         ),
                     max_instances: zod
                         .number()
@@ -1655,16 +1669,18 @@ export const PlatformAlertsUpdateBody = /* @__PURE__ */ zod.union([
             grouping: zod
                 .object({
                     mode: zod
-                        .enum(['single', 'by_result_labels'])
-                        .describe('\* `single` - Single\n\* `by_result_labels` - By result labels')
+                        .enum(['single', 'by_result_labels', 'by_all_result_labels'])
                         .describe(
-                            'single keeps one instance for the whole alert. by_result_labels keeps one instance per distinct value of the labels in keys, so each group fires and resolves on its own.\n\n\* `single` - Single\n\* `by_result_labels` - By result labels'
+                            '\* `single` - Single\n\* `by_result_labels` - By result labels\n\* `by_all_result_labels` - By all result labels'
+                        )
+                        .describe(
+                            "single keeps one instance for the whole alert. by_result_labels keeps one instance per distinct value of the labels in keys, so each group fires and resolves on its own. by_all_result_labels keeps one instance per distinct set of all of a result's labels, and only metrics alerts accept it.\n\n\* `single` - Single\n\* `by_result_labels` - By result labels\n\* `by_all_result_labels` - By all result labels"
                         ),
                     keys: zod
                         .array(zod.string())
                         .optional()
                         .describe(
-                            'Result labels whose values make a group, such as service_name. Empty for mode single, required for by_result_labels. Changing them deletes the existing instances and closes their notification threads without a message.'
+                            'Result labels whose values make a group, such as service_name. Empty for modes single and by_all_result_labels, required for by_result_labels. Changing them deletes the existing instances and closes their notification threads without a message.'
                         ),
                     max_instances: zod
                         .number()
@@ -1816,16 +1832,18 @@ export const PlatformAlertsUpdateBody = /* @__PURE__ */ zod.union([
             grouping: zod
                 .object({
                     mode: zod
-                        .enum(['single', 'by_result_labels'])
-                        .describe('\* `single` - Single\n\* `by_result_labels` - By result labels')
+                        .enum(['single', 'by_result_labels', 'by_all_result_labels'])
                         .describe(
-                            'single keeps one instance for the whole alert. by_result_labels keeps one instance per distinct value of the labels in keys, so each group fires and resolves on its own.\n\n\* `single` - Single\n\* `by_result_labels` - By result labels'
+                            '\* `single` - Single\n\* `by_result_labels` - By result labels\n\* `by_all_result_labels` - By all result labels'
+                        )
+                        .describe(
+                            "single keeps one instance for the whole alert. by_result_labels keeps one instance per distinct value of the labels in keys, so each group fires and resolves on its own. by_all_result_labels keeps one instance per distinct set of all of a result's labels, and only metrics alerts accept it.\n\n\* `single` - Single\n\* `by_result_labels` - By result labels\n\* `by_all_result_labels` - By all result labels"
                         ),
                     keys: zod
                         .array(zod.string())
                         .optional()
                         .describe(
-                            'Result labels whose values make a group, such as service_name. Empty for mode single, required for by_result_labels. Changing them deletes the existing instances and closes their notification threads without a message.'
+                            'Result labels whose values make a group, such as service_name. Empty for modes single and by_all_result_labels, required for by_result_labels. Changing them deletes the existing instances and closes their notification threads without a message.'
                         ),
                     max_instances: zod
                         .number()
@@ -1951,16 +1969,18 @@ export const PlatformAlertsUpdateBody = /* @__PURE__ */ zod.union([
             grouping: zod
                 .object({
                     mode: zod
-                        .enum(['single', 'by_result_labels'])
-                        .describe('\* `single` - Single\n\* `by_result_labels` - By result labels')
+                        .enum(['single', 'by_result_labels', 'by_all_result_labels'])
                         .describe(
-                            'single keeps one instance for the whole alert. by_result_labels keeps one instance per distinct value of the labels in keys, so each group fires and resolves on its own.\n\n\* `single` - Single\n\* `by_result_labels` - By result labels'
+                            '\* `single` - Single\n\* `by_result_labels` - By result labels\n\* `by_all_result_labels` - By all result labels'
+                        )
+                        .describe(
+                            "single keeps one instance for the whole alert. by_result_labels keeps one instance per distinct value of the labels in keys, so each group fires and resolves on its own. by_all_result_labels keeps one instance per distinct set of all of a result's labels, and only metrics alerts accept it.\n\n\* `single` - Single\n\* `by_result_labels` - By result labels\n\* `by_all_result_labels` - By all result labels"
                         ),
                     keys: zod
                         .array(zod.string())
                         .optional()
                         .describe(
-                            'Result labels whose values make a group, such as service_name. Empty for mode single, required for by_result_labels. Changing them deletes the existing instances and closes their notification threads without a message.'
+                            'Result labels whose values make a group, such as service_name. Empty for modes single and by_all_result_labels, required for by_result_labels. Changing them deletes the existing instances and closes their notification threads without a message.'
                         ),
                     max_instances: zod
                         .number()
@@ -2129,16 +2149,18 @@ export const PlatformAlertsUpdateBody = /* @__PURE__ */ zod.union([
             grouping: zod
                 .object({
                     mode: zod
-                        .enum(['single', 'by_result_labels'])
-                        .describe('\* `single` - Single\n\* `by_result_labels` - By result labels')
+                        .enum(['single', 'by_result_labels', 'by_all_result_labels'])
                         .describe(
-                            'single keeps one instance for the whole alert. by_result_labels keeps one instance per distinct value of the labels in keys, so each group fires and resolves on its own.\n\n\* `single` - Single\n\* `by_result_labels` - By result labels'
+                            '\* `single` - Single\n\* `by_result_labels` - By result labels\n\* `by_all_result_labels` - By all result labels'
+                        )
+                        .describe(
+                            "single keeps one instance for the whole alert. by_result_labels keeps one instance per distinct value of the labels in keys, so each group fires and resolves on its own. by_all_result_labels keeps one instance per distinct set of all of a result's labels, and only metrics alerts accept it.\n\n\* `single` - Single\n\* `by_result_labels` - By result labels\n\* `by_all_result_labels` - By all result labels"
                         ),
                     keys: zod
                         .array(zod.string())
                         .optional()
                         .describe(
-                            'Result labels whose values make a group, such as service_name. Empty for mode single, required for by_result_labels. Changing them deletes the existing instances and closes their notification threads without a message.'
+                            'Result labels whose values make a group, such as service_name. Empty for modes single and by_all_result_labels, required for by_result_labels. Changing them deletes the existing instances and closes their notification threads without a message.'
                         ),
                     max_instances: zod
                         .number()
@@ -2254,16 +2276,18 @@ export const PlatformAlertsUpdateBody = /* @__PURE__ */ zod.union([
             grouping: zod
                 .object({
                     mode: zod
-                        .enum(['single', 'by_result_labels'])
-                        .describe('\* `single` - Single\n\* `by_result_labels` - By result labels')
+                        .enum(['single', 'by_result_labels', 'by_all_result_labels'])
                         .describe(
-                            'single keeps one instance for the whole alert. by_result_labels keeps one instance per distinct value of the labels in keys, so each group fires and resolves on its own.\n\n\* `single` - Single\n\* `by_result_labels` - By result labels'
+                            '\* `single` - Single\n\* `by_result_labels` - By result labels\n\* `by_all_result_labels` - By all result labels'
+                        )
+                        .describe(
+                            "single keeps one instance for the whole alert. by_result_labels keeps one instance per distinct value of the labels in keys, so each group fires and resolves on its own. by_all_result_labels keeps one instance per distinct set of all of a result's labels, and only metrics alerts accept it.\n\n\* `single` - Single\n\* `by_result_labels` - By result labels\n\* `by_all_result_labels` - By all result labels"
                         ),
                     keys: zod
                         .array(zod.string())
                         .optional()
                         .describe(
-                            'Result labels whose values make a group, such as service_name. Empty for mode single, required for by_result_labels. Changing them deletes the existing instances and closes their notification threads without a message.'
+                            'Result labels whose values make a group, such as service_name. Empty for modes single and by_all_result_labels, required for by_result_labels. Changing them deletes the existing instances and closes their notification threads without a message.'
                         ),
                     max_instances: zod
                         .number()
@@ -2391,16 +2415,18 @@ export const PlatformAlertsUpdateBody = /* @__PURE__ */ zod.union([
             grouping: zod
                 .object({
                     mode: zod
-                        .enum(['single', 'by_result_labels'])
-                        .describe('\* `single` - Single\n\* `by_result_labels` - By result labels')
+                        .enum(['single', 'by_result_labels', 'by_all_result_labels'])
                         .describe(
-                            'single keeps one instance for the whole alert. by_result_labels keeps one instance per distinct value of the labels in keys, so each group fires and resolves on its own.\n\n\* `single` - Single\n\* `by_result_labels` - By result labels'
+                            '\* `single` - Single\n\* `by_result_labels` - By result labels\n\* `by_all_result_labels` - By all result labels'
+                        )
+                        .describe(
+                            "single keeps one instance for the whole alert. by_result_labels keeps one instance per distinct value of the labels in keys, so each group fires and resolves on its own. by_all_result_labels keeps one instance per distinct set of all of a result's labels, and only metrics alerts accept it.\n\n\* `single` - Single\n\* `by_result_labels` - By result labels\n\* `by_all_result_labels` - By all result labels"
                         ),
                     keys: zod
                         .array(zod.string())
                         .optional()
                         .describe(
-                            'Result labels whose values make a group, such as service_name. Empty for mode single, required for by_result_labels. Changing them deletes the existing instances and closes their notification threads without a message.'
+                            'Result labels whose values make a group, such as service_name. Empty for modes single and by_all_result_labels, required for by_result_labels. Changing them deletes the existing instances and closes their notification threads without a message.'
                         ),
                     max_instances: zod
                         .number()
@@ -2656,16 +2682,18 @@ export const PlatformAlertsPartialUpdateBody = /* @__PURE__ */ zod.union([
             grouping: zod
                 .object({
                     mode: zod
-                        .enum(['single', 'by_result_labels'])
-                        .describe('\* `single` - Single\n\* `by_result_labels` - By result labels')
+                        .enum(['single', 'by_result_labels', 'by_all_result_labels'])
                         .describe(
-                            'single keeps one instance for the whole alert. by_result_labels keeps one instance per distinct value of the labels in keys, so each group fires and resolves on its own.\n\n\* `single` - Single\n\* `by_result_labels` - By result labels'
+                            '\* `single` - Single\n\* `by_result_labels` - By result labels\n\* `by_all_result_labels` - By all result labels'
+                        )
+                        .describe(
+                            "single keeps one instance for the whole alert. by_result_labels keeps one instance per distinct value of the labels in keys, so each group fires and resolves on its own. by_all_result_labels keeps one instance per distinct set of all of a result's labels, and only metrics alerts accept it.\n\n\* `single` - Single\n\* `by_result_labels` - By result labels\n\* `by_all_result_labels` - By all result labels"
                         ),
                     keys: zod
                         .array(zod.string())
                         .optional()
                         .describe(
-                            'Result labels whose values make a group, such as service_name. Empty for mode single, required for by_result_labels. Changing them deletes the existing instances and closes their notification threads without a message.'
+                            'Result labels whose values make a group, such as service_name. Empty for modes single and by_all_result_labels, required for by_result_labels. Changing them deletes the existing instances and closes their notification threads without a message.'
                         ),
                     max_instances: zod
                         .number()
@@ -2871,16 +2899,18 @@ export const PlatformAlertsPartialUpdateBody = /* @__PURE__ */ zod.union([
             grouping: zod
                 .object({
                     mode: zod
-                        .enum(['single', 'by_result_labels'])
-                        .describe('\* `single` - Single\n\* `by_result_labels` - By result labels')
+                        .enum(['single', 'by_result_labels', 'by_all_result_labels'])
                         .describe(
-                            'single keeps one instance for the whole alert. by_result_labels keeps one instance per distinct value of the labels in keys, so each group fires and resolves on its own.\n\n\* `single` - Single\n\* `by_result_labels` - By result labels'
+                            '\* `single` - Single\n\* `by_result_labels` - By result labels\n\* `by_all_result_labels` - By all result labels'
+                        )
+                        .describe(
+                            "single keeps one instance for the whole alert. by_result_labels keeps one instance per distinct value of the labels in keys, so each group fires and resolves on its own. by_all_result_labels keeps one instance per distinct set of all of a result's labels, and only metrics alerts accept it.\n\n\* `single` - Single\n\* `by_result_labels` - By result labels\n\* `by_all_result_labels` - By all result labels"
                         ),
                     keys: zod
                         .array(zod.string())
                         .optional()
                         .describe(
-                            'Result labels whose values make a group, such as service_name. Empty for mode single, required for by_result_labels. Changing them deletes the existing instances and closes their notification threads without a message.'
+                            'Result labels whose values make a group, such as service_name. Empty for modes single and by_all_result_labels, required for by_result_labels. Changing them deletes the existing instances and closes their notification threads without a message.'
                         ),
                     max_instances: zod
                         .number()
@@ -3042,16 +3072,18 @@ export const PlatformAlertsPartialUpdateBody = /* @__PURE__ */ zod.union([
             grouping: zod
                 .object({
                     mode: zod
-                        .enum(['single', 'by_result_labels'])
-                        .describe('\* `single` - Single\n\* `by_result_labels` - By result labels')
+                        .enum(['single', 'by_result_labels', 'by_all_result_labels'])
                         .describe(
-                            'single keeps one instance for the whole alert. by_result_labels keeps one instance per distinct value of the labels in keys, so each group fires and resolves on its own.\n\n\* `single` - Single\n\* `by_result_labels` - By result labels'
+                            '\* `single` - Single\n\* `by_result_labels` - By result labels\n\* `by_all_result_labels` - By all result labels'
+                        )
+                        .describe(
+                            "single keeps one instance for the whole alert. by_result_labels keeps one instance per distinct value of the labels in keys, so each group fires and resolves on its own. by_all_result_labels keeps one instance per distinct set of all of a result's labels, and only metrics alerts accept it.\n\n\* `single` - Single\n\* `by_result_labels` - By result labels\n\* `by_all_result_labels` - By all result labels"
                         ),
                     keys: zod
                         .array(zod.string())
                         .optional()
                         .describe(
-                            'Result labels whose values make a group, such as service_name. Empty for mode single, required for by_result_labels. Changing them deletes the existing instances and closes their notification threads without a message.'
+                            'Result labels whose values make a group, such as service_name. Empty for modes single and by_all_result_labels, required for by_result_labels. Changing them deletes the existing instances and closes their notification threads without a message.'
                         ),
                     max_instances: zod
                         .number()
@@ -3187,16 +3219,18 @@ export const PlatformAlertsPartialUpdateBody = /* @__PURE__ */ zod.union([
             grouping: zod
                 .object({
                     mode: zod
-                        .enum(['single', 'by_result_labels'])
-                        .describe('\* `single` - Single\n\* `by_result_labels` - By result labels')
+                        .enum(['single', 'by_result_labels', 'by_all_result_labels'])
                         .describe(
-                            'single keeps one instance for the whole alert. by_result_labels keeps one instance per distinct value of the labels in keys, so each group fires and resolves on its own.\n\n\* `single` - Single\n\* `by_result_labels` - By result labels'
+                            '\* `single` - Single\n\* `by_result_labels` - By result labels\n\* `by_all_result_labels` - By all result labels'
+                        )
+                        .describe(
+                            "single keeps one instance for the whole alert. by_result_labels keeps one instance per distinct value of the labels in keys, so each group fires and resolves on its own. by_all_result_labels keeps one instance per distinct set of all of a result's labels, and only metrics alerts accept it.\n\n\* `single` - Single\n\* `by_result_labels` - By result labels\n\* `by_all_result_labels` - By all result labels"
                         ),
                     keys: zod
                         .array(zod.string())
                         .optional()
                         .describe(
-                            'Result labels whose values make a group, such as service_name. Empty for mode single, required for by_result_labels. Changing them deletes the existing instances and closes their notification threads without a message.'
+                            'Result labels whose values make a group, such as service_name. Empty for modes single and by_all_result_labels, required for by_result_labels. Changing them deletes the existing instances and closes their notification threads without a message.'
                         ),
                     max_instances: zod
                         .number()
@@ -3375,16 +3409,18 @@ export const PlatformAlertsPartialUpdateBody = /* @__PURE__ */ zod.union([
             grouping: zod
                 .object({
                     mode: zod
-                        .enum(['single', 'by_result_labels'])
-                        .describe('\* `single` - Single\n\* `by_result_labels` - By result labels')
+                        .enum(['single', 'by_result_labels', 'by_all_result_labels'])
                         .describe(
-                            'single keeps one instance for the whole alert. by_result_labels keeps one instance per distinct value of the labels in keys, so each group fires and resolves on its own.\n\n\* `single` - Single\n\* `by_result_labels` - By result labels'
+                            '\* `single` - Single\n\* `by_result_labels` - By result labels\n\* `by_all_result_labels` - By all result labels'
+                        )
+                        .describe(
+                            "single keeps one instance for the whole alert. by_result_labels keeps one instance per distinct value of the labels in keys, so each group fires and resolves on its own. by_all_result_labels keeps one instance per distinct set of all of a result's labels, and only metrics alerts accept it.\n\n\* `single` - Single\n\* `by_result_labels` - By result labels\n\* `by_all_result_labels` - By all result labels"
                         ),
                     keys: zod
                         .array(zod.string())
                         .optional()
                         .describe(
-                            'Result labels whose values make a group, such as service_name. Empty for mode single, required for by_result_labels. Changing them deletes the existing instances and closes their notification threads without a message.'
+                            'Result labels whose values make a group, such as service_name. Empty for modes single and by_all_result_labels, required for by_result_labels. Changing them deletes the existing instances and closes their notification threads without a message.'
                         ),
                     max_instances: zod
                         .number()
@@ -3510,16 +3546,18 @@ export const PlatformAlertsPartialUpdateBody = /* @__PURE__ */ zod.union([
             grouping: zod
                 .object({
                     mode: zod
-                        .enum(['single', 'by_result_labels'])
-                        .describe('\* `single` - Single\n\* `by_result_labels` - By result labels')
+                        .enum(['single', 'by_result_labels', 'by_all_result_labels'])
                         .describe(
-                            'single keeps one instance for the whole alert. by_result_labels keeps one instance per distinct value of the labels in keys, so each group fires and resolves on its own.\n\n\* `single` - Single\n\* `by_result_labels` - By result labels'
+                            '\* `single` - Single\n\* `by_result_labels` - By result labels\n\* `by_all_result_labels` - By all result labels'
+                        )
+                        .describe(
+                            "single keeps one instance for the whole alert. by_result_labels keeps one instance per distinct value of the labels in keys, so each group fires and resolves on its own. by_all_result_labels keeps one instance per distinct set of all of a result's labels, and only metrics alerts accept it.\n\n\* `single` - Single\n\* `by_result_labels` - By result labels\n\* `by_all_result_labels` - By all result labels"
                         ),
                     keys: zod
                         .array(zod.string())
                         .optional()
                         .describe(
-                            'Result labels whose values make a group, such as service_name. Empty for mode single, required for by_result_labels. Changing them deletes the existing instances and closes their notification threads without a message.'
+                            'Result labels whose values make a group, such as service_name. Empty for modes single and by_all_result_labels, required for by_result_labels. Changing them deletes the existing instances and closes their notification threads without a message.'
                         ),
                     max_instances: zod
                         .number()
@@ -3657,16 +3695,18 @@ export const PlatformAlertsPartialUpdateBody = /* @__PURE__ */ zod.union([
             grouping: zod
                 .object({
                     mode: zod
-                        .enum(['single', 'by_result_labels'])
-                        .describe('\* `single` - Single\n\* `by_result_labels` - By result labels')
+                        .enum(['single', 'by_result_labels', 'by_all_result_labels'])
                         .describe(
-                            'single keeps one instance for the whole alert. by_result_labels keeps one instance per distinct value of the labels in keys, so each group fires and resolves on its own.\n\n\* `single` - Single\n\* `by_result_labels` - By result labels'
+                            '\* `single` - Single\n\* `by_result_labels` - By result labels\n\* `by_all_result_labels` - By all result labels'
+                        )
+                        .describe(
+                            "single keeps one instance for the whole alert. by_result_labels keeps one instance per distinct value of the labels in keys, so each group fires and resolves on its own. by_all_result_labels keeps one instance per distinct set of all of a result's labels, and only metrics alerts accept it.\n\n\* `single` - Single\n\* `by_result_labels` - By result labels\n\* `by_all_result_labels` - By all result labels"
                         ),
                     keys: zod
                         .array(zod.string())
                         .optional()
                         .describe(
-                            'Result labels whose values make a group, such as service_name. Empty for mode single, required for by_result_labels. Changing them deletes the existing instances and closes their notification threads without a message.'
+                            'Result labels whose values make a group, such as service_name. Empty for modes single and by_all_result_labels, required for by_result_labels. Changing them deletes the existing instances and closes their notification threads without a message.'
                         ),
                     max_instances: zod
                         .number()

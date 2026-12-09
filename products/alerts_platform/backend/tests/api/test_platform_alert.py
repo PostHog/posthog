@@ -447,6 +447,7 @@ class TestPlatformAlertAPI(APIBaseTest):
             ("grouping_without_mode", {"grouping": {"keys": ["service_name"]}}, "grouping__mode"),
             ("enabled_without_filters", {"source_config": {"filters": {}, "condition": CONDITION}}, "source_config"),
             ("grouped_by_an_attribute", {"grouping": {"mode": "by_result_labels", "keys": ["http.route"]}}, "grouping"),
+            ("grouped_by_all_labels", {"grouping": {"mode": "by_all_result_labels"}}, "grouping"),
             ("reserved_label", {"labels": {"alertname": "Checkout"}}, "labels"),
             ("unencodable_label_name", {"labels": {"te\ud800am": "checkout"}}, "labels"),
             (
@@ -457,7 +458,13 @@ class TestPlatformAlertAPI(APIBaseTest):
         ]
     )
     def test_an_invalid_edit_names_the_field_and_changes_nothing(self, _name: str, body: dict, field: str) -> None:
-        self._set_flag(True)
+        # Off, so a source that never takes all-label grouping still answers 400 rather than wait for a rollout.
+        self.enterContext(
+            patch(
+                "posthog.permissions.posthog_feature_flag_enabled",
+                side_effect=lambda flag, *_args, **_kwargs: flag != "platform-alerts-metrics-group-by-all-labels",
+            )
+        )
         configuration = self._create_configuration(self.team, "API errors", owner="platform")
 
         # `json.dumps` escapes a lone surrogate as a client does. The test client's encoder cannot send one.

@@ -111,6 +111,7 @@ class TestSlackBlocks(SimpleTestCase):
         assert "<!" not in body + context + project
         assert "*description:* &lt;!here&gt; down" in body
         assert blocks[1]["text"]["verbatim"] is True
+        assert all(element["verbatim"] is True for element in blocks[2]["elements"])
         assert "&lt;!channel&gt;" in body
         assert context == "Services: &lt;!channel&gt;"
         assert project == "Project: <https://app.example.com/project/2|Prod &lt;!channel&gt;>"

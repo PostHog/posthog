@@ -261,7 +261,7 @@ export function canChangeFromList(configuration: PlatformAlertConfigurationApi):
 
 // The API refuses a group snooze on a source-owned or insight alert (409) and on an ungrouped one (400).
 export function canSnoozeGroups(configuration: PlatformAlertConfigurationApi): boolean {
-    return canChangeFromList(configuration) && configuration.grouping.mode === GroupingModeEnumApi.ByResultLabels
+    return canChangeFromList(configuration) && configuration.grouping.mode !== GroupingModeEnumApi.Single
 }
 
 export function groupSnoozeLockedByAlert(configuration: PlatformAlertConfigurationApi, now: Date): boolean {

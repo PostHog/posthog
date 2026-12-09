@@ -9,7 +9,13 @@ import { AlertDefinitionRow } from 'products/alerts/frontend/components/AlertDef
 import { MetricsPlatformAlertConditionKindEnumApi } from 'products/alerts_platform/frontend/generated/api.schemas'
 
 import { metricsAlertFormLogic } from './metricsAlertFormLogic'
-import { MAX_METRICS_ALERT_CHECKS, MetricsAlertFormErrors, OPERATOR_OPTIONS, finiteOrNull } from './metricsAlertUtils'
+import {
+    MAX_METRICS_ALERT_CHECKS,
+    MetricsAlertFormErrors,
+    OPERATOR_OPTIONS,
+    finiteOrNull,
+    groupByLabelsHelp,
+} from './metricsAlertUtils'
 
 export function MetricsAlertTriggerFields({ thresholdError }: { thresholdError?: string }): JSX.Element {
     const { alertForm, alertFormErrors } = useValues(metricsAlertFormLogic)
@@ -66,10 +72,7 @@ export function MetricsAlertTriggerFields({ thresholdError }: { thresholdError?:
                 )}
                 {isThreshold && thresholdError ? <LemonField.Error error={thresholdError} /> : null}
             </div>
-            <LemonField.Pure
-                label="Group by labels"
-                help="One alert per distinct value of these labels, so each fires and resolves on its own. Leave empty to treat all series as one alert."
-            >
+            <LemonField.Pure label="Group by labels" help={groupByLabelsHelp(alertForm)}>
                 <LemonInputSelect
                     mode="multiple"
                     allowCustomValues

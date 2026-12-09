@@ -29,6 +29,8 @@ GROUP_COLUMNS: Final[dict[str, GroupColumn]] = {
 
 def grouping_problem(keys: Sequence[str], threshold_operator: object) -> str | None:
     """Why a logs alert grouped by `keys` cannot be evaluated, or None when it can."""
+    if not keys:
+        return f"A grouped logs alert must group by {' or '.join(sorted(GROUP_COLUMNS))}."
     if unknown := set(keys) - GROUP_COLUMNS.keys():
         return f"A logs alert can only group by {', '.join(sorted(GROUP_COLUMNS))}, not {', '.join(sorted(unknown))}."
     # A group with no matching log returns no row, so a service gone silent, the case a `below`

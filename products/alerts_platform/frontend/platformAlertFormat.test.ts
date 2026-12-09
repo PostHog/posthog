@@ -223,6 +223,19 @@ describe('platformAlertFormat', () => {
             false,
         ],
         ['a grouped insight alert the platform owns', { owner: 'platform', source_kind: 'insight' }, false],
+        [
+            'an alert grouped by all labels',
+            {
+                owner: 'platform',
+                grouping: {
+                    mode: 'by_all_result_labels',
+                    keys: [],
+                    max_instances: 100,
+                    on_overflow: 'degrade_visible',
+                },
+            },
+            true,
+        ],
     ])('canSnoozeGroups: %s', (_, overrides, expected) => {
         const grouping: PlatformAlertConfigurationApi['grouping'] = {
             mode: 'by_result_labels',
