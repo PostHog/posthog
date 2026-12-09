@@ -11051,10 +11051,10 @@ Note: Diffed against the official Orb SDK API surface (orbcorp/orb-node api.md),
 
 Re-audited 2026-11-19 against: <https://raw.githubusercontent.com/orbcorp/orb-node/main/api.md>
 
-- [ ] `License types (GET /license_types)` — lookup for the license types referenced by licenses on seat-based plans (medium)
-- [ ] `Licenses (GET /licenses)` — seat or license assignments per subscription (subscription_id is a required filter), for seat-based billing analysis (medium)
-- [ ] `Customer credit top-ups (GET /customers/{customer_id}/credits/top_ups)` — auto top-up rules per customer, explains why credit blocks in CreditBlocks appear (low)
-- [ ] `Coupon subscriptions (GET /coupons/{coupon_id}/subscriptions)` — which subscriptions redeemed each synced coupon, for discount analysis (low)
+- [x] `License types (GET /license_types)` — lookup for the license types referenced by licenses on seat-based plans (medium)
+- [x] `Licenses (GET /licenses)` — seat or license assignments per subscription (subscription_id is a required filter), for seat-based billing analysis (medium)
+- [x] `Customer credit top-ups (GET /customers/{customer_id}/credits/top_ups)` — auto top-up rules per customer, explains why credit blocks in CreditBlocks appear (low)
+- [x] `Coupon subscriptions (GET /coupons/{coupon_id}/subscriptions)` — which subscriptions redeemed each synced coupon, for discount analysis (low)
 
 Note (2026-11-19): Diffed the orb-node SDK api.md and the resource sources for paths. Earlier gaps are all built. New items come from the licenses feature and sub-resources not seen before. Licenses need a subscription_id filter, so fan out under subscriptions. Excluded: alerts, event backfills, plan migrations, events/volume (already skipped), invoice summaries (covered by Invoices).
 
