@@ -13456,12 +13456,14 @@ Marketplaces remains v1-only because the v2 specification has no equivalent endp
 
 Re-audited 2026-11-19 against: <https://raw.githubusercontent.com/shipstation/mcp-shipstation-api/master/openapi.yaml>
 
-- [ ] `Products (GET /v2/products)` — Product catalogue for the v2 API; products is synced in v1 only, so v2 connections cannot join shipments to SKUs (medium)
-- [ ] `Inventory levels (GET /v2/inventory)` — Stock on hand per SKU, which answers stock and fulfilment questions next to shipments and products (medium)
-- [ ] `Inventory warehouses (GET /v2/inventory_warehouses)` — Lookup for warehouses that hold inventory; separate from the ship-from warehouses already synced (low)
-- [ ] `Inventory locations (GET /v2/inventory_locations)` — Bin and location lookup for inventory levels (low)
+- [x] `Products (GET /v2/products)` — Product catalogue for the v2 API; products is synced in v1 only, so v2 connections cannot join shipments to SKUs (medium)
+- [x] `Inventory levels (GET /v2/inventory)` — Stock on hand per SKU, which answers stock and fulfilment questions next to shipments and products (medium)
+- [x] `Inventory warehouses (GET /v2/inventory_warehouses)` — Lookup for warehouses that hold inventory; separate from the ship-from warehouses already synced (low)
+- [x] `Inventory locations (GET /v2/inventory_locations)` — Bin and location lookup for inventory levels (low)
 
 Note (2026-11-19): Parsed the v2 OpenAPI spec and diffed all GET collection routes against the v2 tables. Excluded webhooks, rates, downloads, single-record gets, batch errors and carrier options (small static lists). Inventory endpoints use limit paging.
+
+Built 2026-12-09: all four tables use full refresh. The official v2 reference documents `page_size` and a `page`/`pages` envelope for each list, so they use the same page-number paging as the other v2 lists. The inventory table requests `group_by=location` and uses the key (`sku`, `inventory_location_id`).
 
 ## ShopWired — **thin**
 

@@ -289,6 +289,37 @@ SHIPSTATION_V2_ENDPOINTS: dict[str, ShipStationEndpointConfig] = {
         data_key="users",
         page_size=100,
     ),
+    # Products and the inventory lists have no date filter, so they full-refresh.
+    "products": ShipStationEndpointConfig(
+        name="products",
+        path="/products",
+        primary_key="product_id",
+        data_key="products",
+        page_size=100,
+    ),
+    "inventory": ShipStationEndpointConfig(
+        name="inventory",
+        path="/inventory",
+        # Inventory rows have no id. Grouping by location gives one row per SKU per location.
+        primary_key=["sku", "inventory_location_id"],
+        data_key="inventory",
+        page_size=100,
+        params={"group_by": "location"},
+    ),
+    "inventory_warehouses": ShipStationEndpointConfig(
+        name="inventory_warehouses",
+        path="/inventory_warehouses",
+        primary_key="inventory_warehouse_id",
+        data_key="inventory_warehouses",
+        page_size=100,
+    ),
+    "inventory_locations": ShipStationEndpointConfig(
+        name="inventory_locations",
+        path="/inventory_locations",
+        primary_key="inventory_location_id",
+        data_key="inventory_locations",
+        page_size=100,
+    ),
     "services": ShipStationEndpointConfig(
         name="services",
         path="/carriers/{carrier_id}/services",

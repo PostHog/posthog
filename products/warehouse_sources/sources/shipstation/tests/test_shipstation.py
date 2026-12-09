@@ -169,21 +169,55 @@ class TestExtractionShapes:
 
 
 class TestPagination:
-    def test_v2_users_paginates_with_the_endpoint_page_limit(self) -> None:
+    @pytest.mark.parametrize(
+        "endpoint, rows, extra_params",
+        [
+            ("users", [{"user_id": "user-a"}, {"user_id": "user-b"}], {}),
+            ("products", [{"product_id": 1, "sku": "SKU-A"}, {"product_id": 2, "sku": "SKU-B"}], {}),
+            (
+                "inventory",
+                [
+                    {"sku": "SKU-A", "inventory_location_id": "loc-a", "on_hand": 3},
+                    {"sku": "SKU-A", "inventory_location_id": "loc-b", "on_hand": 0},
+                ],
+                # Without the grouping, rows have no stable (sku, location) key.
+                {"group_by": ["location", "location"]},
+            ),
+            (
+                "inventory_warehouses",
+                [{"inventory_warehouse_id": "wh-a"}, {"inventory_warehouse_id": "wh-b"}],
+                {},
+            ),
+            (
+                "inventory_locations",
+                [
+                    {"inventory_location_id": "loc-a", "inventory_warehouse_id": "wh-a"},
+                    {"inventory_location_id": "loc-b", "inventory_warehouse_id": "wh-a"},
+                ],
+                {},
+            ),
+        ],
+    )
+    def test_v2_paginated_lists_walk_every_page(
+        self, endpoint: str, rows: list[dict[str, object]], extra_params: dict[str, list[str]]
+    ) -> None:
         result = _driver().run(
-            "users",
+            endpoint,
             [
-                ScriptedResponse(json={"users": [{"user_id": "user-a"}], "page": 1, "pages": 2}),
-                ScriptedResponse(json={"users": [{"user_id": "user-b"}], "page": 2, "pages": 2}),
+                ScriptedResponse(json={endpoint: [rows[0]], "page": 1, "pages": 2}),
+                ScriptedResponse(json={endpoint: [rows[1]], "page": 2, "pages": 2}),
             ],
             api_version=SHIPSTATION_V2,
         )
 
         assert result.raised is None
-        assert result.rows == [{"user_id": "user-a"}, {"user_id": "user-b"}]
-        assert result.paths == ["/v2/users", "/v2/users"]
+        assert result.rows == rows
+        assert result.paths == [f"/v2/{endpoint}"] * 2
         assert result.params("page") == ["1", "2"]
         assert result.params("page_size") == ["100", "100"]
+        for param, values in extra_params.items():
+            assert result.params(param) == values
+        assert result.saved_states == [ShipStationResumeConfig(page=2)]
 
     def test_paginates_using_pages_total(self):
         result = _driver().run(
