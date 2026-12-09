@@ -532,6 +532,7 @@ export type ProviderImportRunApiSettings = { [key: string]: string }
  * * `mailgun` - Mailgun
  * * `mailchimp` - Mailchimp
  * * `loops` - Loops
+ * * `brevo` - Brevo
  */
 export type ImportProviderKeyEnumApi = (typeof ImportProviderKeyEnumApi)[keyof typeof ImportProviderKeyEnumApi]
 
@@ -543,6 +544,7 @@ export const ImportProviderKeyEnumApi = {
     Mailgun: 'mailgun',
     Mailchimp: 'mailchimp',
     Loops: 'loops',
+    Brevo: 'brevo',
 } as const
 
 /**
@@ -674,7 +676,8 @@ export interface ProviderImportRunApi {
      * * `sendgrid` - SendGrid
      * * `mailgun` - Mailgun
      * * `mailchimp` - Mailchimp
-     * * `loops` - Loops */
+     * * `loops` - Loops
+     * * `brevo` - Brevo */
     provider: ImportProviderKeyEnumApi
     /** `queued` until the first step starts, `running`, then `completed` when every step completed or `failed` when any step failed.
      *
@@ -715,7 +718,8 @@ export interface StartProviderImportApi {
      * * `sendgrid` - SendGrid
      * * `mailgun` - Mailgun
      * * `mailchimp` - Mailchimp
-     * * `loops` - Loops */
+     * * `loops` - Loops
+     * * `brevo` - Brevo */
     provider: ImportProviderKeyEnumApi
     /**
      * Keys of the steps to run, from the `providers` endpoint. They run in the provider's order, whatever order you send.
@@ -746,7 +750,8 @@ export interface CheckDomainSetupApi {
      * * `sendgrid` - SendGrid
      * * `mailgun` - Mailgun
      * * `mailchimp` - Mailchimp
-     * * `loops` - Loops */
+     * * `loops` - Loops
+     * * `brevo` - Brevo */
     provider: ImportProviderKeyEnumApi
     /**
      * The provider's API key, the same one you'd start the import with. It isn't stored. Only a request from someone signed in to PostHog can send a key.
@@ -817,7 +822,8 @@ export interface ImportProviderOptionApi {
      * * `sendgrid` - SendGrid
      * * `mailgun` - Mailgun
      * * `mailchimp` - Mailchimp
-     * * `loops` - Loops */
+     * * `loops` - Loops
+     * * `brevo` - Brevo */
     key: ImportProviderKeyEnumApi
     /** Display name of the provider. */
     label: string

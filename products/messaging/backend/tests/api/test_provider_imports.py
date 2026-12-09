@@ -800,9 +800,22 @@ class TestProviderImportOptions(APIBaseTest):
 
         providers = {row["key"]: row for row in self.client.get(f"{url}providers/").json()}
 
-        assert sorted(providers) == ["customerio", "loops", "mailchimp", "mailgun", "postmark", "resend", "sendgrid"]
-        for key in ("customerio", "mailgun", "sendgrid"):
+        assert sorted(providers) == [
+            "brevo",
+            "customerio",
+            "loops",
+            "mailchimp",
+            "mailgun",
+            "postmark",
+            "resend",
+            "sendgrid",
+        ]
+        for key in ("brevo", "customerio", "mailgun", "sendgrid"):
             assert {"contacts", "new_people"} <= {step["key"] for step in providers[key]["steps"]}, key
+        # Imported blocks and unsubscribes take a few minutes to reach every server that sends email.
+        assert any(step.startswith("Wait 5 minutes") for step in providers["brevo"]["next_steps"])
+        # A draft carries no consent group, so the sender is told to choose its category.
+        assert any("consent group" in step for step in providers["brevo"]["next_steps"])
 
     def test_mailgun_needs_a_region(self) -> None:
         url = f"/api/projects/{self.team.id}/messaging_provider_imports/"
