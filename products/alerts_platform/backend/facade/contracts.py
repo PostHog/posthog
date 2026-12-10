@@ -2155,19 +2155,22 @@ class SlackMessageContent:
     blocks: list[dict[str, Any]]
     attachments: list[dict[str, Any]] = field(default_factory=list)
     parse: Literal["none"] | None = None
+    include_platform_context: bool = True
+
+
+SlackMemberLookup = Callable[[int], str | None]
 
 
 class SourceSlackRenderer(Protocol):
     """A source's own Slack layout for a transition, or None to use the platform's.
 
-    Runs on the send path, so it reads only the transition it is given. The platform catches a
-    renderer that raises and sends its own layout instead, so a broken renderer costs the card
-    rather than the notification.
+    A renderer may use `lookup_slack_member` once to map a PostHog user ID to a Slack member ID
+    in the destination workspace. If a renderer raises, the platform sends its own layout.
 
     `text` is what a push notification and a screen reader read, so it is never empty, whether or
     not the card itself lives in `attachments`. The platform adds the group-limit warning to the
-    content wherever it finds room, and adds the state line to it on a later edit; neither assumes
-    a particular block order.
+    content wherever it finds room. `include_platform_context=False` leaves rule metadata and
+    later lifecycle state lines to the source, without suppressing the group-limit warning.
     """
 
     def __call__(
@@ -2179,6 +2182,7 @@ class SourceSlackRenderer(Protocol):
         alert_url: str,
         project: MessageLink | None,
         image: MessageImage | None,
+        lookup_slack_member: SlackMemberLookup | None = None,
     ) -> SlackMessageContent | None: ...
 
 
