@@ -25,6 +25,8 @@ class TestElevenLabsSchemas:
             ("phone_numbers", False, False),
             ("batch_calls", False, False),
             ("subscription", False, False),
+            # Usage is read in windows from the watermark day, with no query-param filter.
+            ("usage_daily", True, False),
         ]
     )
     def test_schema_sync_capabilities(self, endpoint: str, incremental: bool, append: bool) -> None:

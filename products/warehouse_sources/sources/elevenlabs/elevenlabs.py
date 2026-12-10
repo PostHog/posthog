@@ -1,11 +1,16 @@
 import dataclasses
 from collections.abc import Callable, Mapping
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, Optional, cast
 
 from requests import Request, Response
 
-from products.warehouse_sources.sources.elevenlabs.settings import ELEVENLABS_ENDPOINTS, ElevenLabsEndpointConfig
+from products.warehouse_sources.sources.elevenlabs.settings import (
+    ELEVENLABS_ENDPOINTS,
+    USAGE_DATA_FLOOR,
+    USAGE_INCREMENTAL_LOOKBACK,
+    ElevenLabsEndpointConfig,
+)
 from products.warehouse_sources.sources.sdk import (
     BasePaginator,
     ClientConfig,
@@ -19,7 +24,10 @@ from products.warehouse_sources.sources.sdk import (
     SourceResponse,
     build_dependent_resource,
     make_tracked_session,
+    parse_datetime_or_epoch,
+    resolve_incremental_start,
     rest_api_resource,
+    to_epoch,
 )
 
 ELEVENLABS_BASE_URL = "https://api.elevenlabs.io"
@@ -172,6 +180,101 @@ class ElevenLabsCursorPaginator(BasePaginator):
             self._has_next_page = True
 
 
+class ElevenLabsWindowPaginator(BasePaginator):
+    """Walks [start_ms, end_ms) in consecutive windows sent as the JSON body's `start_time`/`end_time`.
+
+    `end_time` stops 1 ms short of the window end, so a bucket that starts on a window boundary is
+    read only by the window it opens.
+    """
+
+    def __init__(self, start_ms: int, end_ms: int, window_ms: int) -> None:
+        super().__init__()
+        self._start_ms = start_ms
+        self._end_ms = end_ms
+        self._window_ms = window_ms
+        self._has_next_page = start_ms < end_ms
+
+    def _apply_window(self, request: Request) -> None:
+        window_end = min(self._start_ms + self._window_ms, self._end_ms)
+        request.json = {**(request.json or {}), "start_time": self._start_ms, "end_time": window_end - 1}
+
+    def init_request(self, request: Request) -> None:
+        self._apply_window(request)
+
+    def update_state(self, response: Response, data: Optional[list[Any]] = None) -> None:
+        self._start_ms = min(self._start_ms + self._window_ms, self._end_ms)
+        self._has_next_page = self._start_ms < self._end_ms
+
+    def update_request(self, request: Request) -> None:
+        self._apply_window(request)
+
+    def get_resume_state(self) -> Optional[dict[str, Any]]:
+        return {"cursor": str(self._start_ms)} if self._has_next_page else None
+
+    def set_resume_state(self, state: dict[str, Any]) -> None:
+        cursor = state.get("cursor")
+        if cursor is not None:
+            self._start_ms = int(cursor)
+            self._has_next_page = self._start_ms < self._end_ms
+
+
+def _window_paginator(
+    config: ElevenLabsEndpointConfig,
+    should_use_incremental_field: bool,
+    db_incremental_field_last_value: Any,
+) -> ElevenLabsWindowPaginator:
+    assert config.window_days is not None
+    current = datetime.now(UTC)
+    start = resolve_incremental_start(
+        should_use_incremental_field,
+        db_incremental_field_last_value,
+        default=USAGE_DATA_FLOOR,
+        lookback=USAGE_INCREMENTAL_LOOKBACK,
+        floor=USAGE_DATA_FLOOR,
+        now=current,
+    )
+    day_start = datetime(start.year, start.month, start.day, tzinfo=UTC)
+    # One past now, so the last window's `end_time` is now itself.
+    return ElevenLabsWindowPaginator(
+        start_ms=to_epoch(day_start, "ms"),
+        end_ms=to_epoch(current, "ms") + 1,
+        window_ms=int(timedelta(days=config.window_days).total_seconds() * 1000),
+    )
+
+
+def _tabular_rows_mapper(group_by: list[str]) -> Callable[[dict[str, Any]], list[dict[str, Any]]]:
+    """Turn a `{columns, column_types, rows}` analytics table into one dict per row.
+
+    The bucket column is found by its `DateTime` type (its name is not documented) and copied into
+    `date`. Missing group values become "" so they can stay in the primary key.
+    """
+
+    def to_rows(body: dict[str, Any]) -> list[dict[str, Any]]:
+        columns = body.get("columns") or []
+        table_rows = body.get("rows") or []
+        if not table_rows:
+            return []
+        time_index = next(
+            (i for i, column_type in enumerate(body.get("column_types") or []) if column_type == "DateTime"), None
+        )
+        if time_index is None:
+            raise ValueError(f"ElevenLabs usage response has no DateTime column (columns: {columns})")
+        rows = []
+        for cells in table_rows:
+            row = dict(zip(columns, cells))
+            bucket = parse_datetime_or_epoch(cells[time_index])
+            if bucket is None:
+                raise ValueError(f"Cannot read the ElevenLabs usage bucket {cells[time_index]!r} as a datetime")
+            row["date"] = bucket.date().isoformat()
+            for key in group_by:
+                if row.get(key) is None:
+                    row[key] = ""
+            rows.append(row)
+        return rows
+
+    return to_rows
+
+
 def _paginator(config: ElevenLabsEndpointConfig) -> BasePaginator:
     if config.page_number_param is not None:
         return PageNumberPaginator(base_page=1, page_param=config.page_number_param)
@@ -231,6 +334,46 @@ def _is_missing_permission(response: Response) -> bool:
     return isinstance(detail, dict) and detail.get("status") == "missing_permissions"
 
 
+def _probe(api_key: str, config: Optional[ElevenLabsEndpointConfig]) -> Response:
+    # A fan-out child's path needs a parent id, and the parent listing needs the same permission.
+    if config is not None and config.fanout is not None:
+        config = ELEVENLABS_ENDPOINTS[config.fanout.parent_name]
+    # Don't follow redirects: requests preserves the custom `xi-api-key` header across a cross-origin
+    # 3xx, so a redirect off the fixed API host could replay the key to another origin.
+    session = make_tracked_session(redact_values=(api_key,), allow_redirects=False)
+    if config is not None and config.method == "post":
+        now_ms = to_epoch(datetime.now(UTC), "ms")
+        return session.post(
+            f"{ELEVENLABS_BASE_URL}{config.path}",
+            json={**config.json_body, "start_time": now_ms - 86_400_000, "end_time": now_ms},
+            headers=_get_headers(api_key),
+            timeout=10.0,
+            allow_redirects=False,
+        )
+    probe_path = config.path if config else "/v1/user"
+    # Bake the probe's page_size into the URL: the probe issues a bare GET with no params.
+    url = f"{ELEVENLABS_BASE_URL}{probe_path}{f'?{config.page_size_param}=1' if config and config.page_size else ''}"
+    return session.get(url, headers=_get_headers(api_key), timeout=10.0, allow_redirects=False)
+
+
+def get_endpoint_permissions(api_key: str, endpoints: list[str]) -> dict[str, str | None]:
+    """Flag the tables whose extra permission the key lacks. Only a real denial counts."""
+    result: dict[str, str | None] = dict.fromkeys(endpoints)
+    for name in endpoints:
+        config = ELEVENLABS_ENDPOINTS.get(name)
+        if config is None or config.required_permission is None:
+            continue
+        try:
+            response = _probe(api_key, config)
+        except Exception:  # noqa: BLE001 — a network failure is not a denial
+            continue
+        if response.status_code == 403 or (response.status_code == 401 and _is_missing_permission(response)):
+            result[name] = (
+                f"Your ElevenLabs API key needs the `{config.required_permission}` permission to sync this table."
+            )
+    return result
+
+
 def validate_credentials(api_key: str, schema_name: Optional[str] = None) -> tuple[bool, str | None]:
     """Probe the API key. 200 => valid. 401 => invalid key. 403 => valid key missing a scope.
 
@@ -246,19 +389,8 @@ def validate_credentials(api_key: str, schema_name: Optional[str] = None) -> tup
     validation fails rather than saving an unverified key as valid — the user can retry a transient blip.
     """
     config = ELEVENLABS_ENDPOINTS.get(schema_name) if schema_name else None
-    # A fan-out child's path needs a parent id, and the parent listing needs the same permission.
-    if config is not None and config.fanout is not None:
-        config = ELEVENLABS_ENDPOINTS[config.fanout.parent_name]
-    probe_path = config.path if config else "/v1/user"
-    # Bake the probe's page_size into the URL: the probe issues a bare GET with no params.
-    url = f"{ELEVENLABS_BASE_URL}{probe_path}{f'?{config.page_size_param}=1' if config and config.page_size else ''}"
-
-    # Don't follow redirects: requests preserves the custom `xi-api-key` header across a cross-origin
-    # 3xx, so a redirect off the fixed API host could replay the key to another origin.
     try:
-        response = make_tracked_session(redact_values=(api_key,), allow_redirects=False).get(
-            url, headers=_get_headers(api_key), timeout=10.0, allow_redirects=False
-        )
+        response = _probe(api_key, config)
     except Exception:  # noqa: BLE001 — a credential probe must never raise; any failure means "not validated"
         return False, "Could not reach the ElevenLabs API. Please try again."
 
@@ -354,14 +486,21 @@ def elevenlabs_source(
             **partition_kwargs,
         )
 
+    paginator = (
+        _window_paginator(config, should_use_incremental_field, db_incremental_field_last_value)
+        if config.window_days is not None
+        else _paginator(config)
+    )
     rest_config: RESTAPIConfig = {
-        "client": _client_config(api_key, _paginator(config)),
+        "client": _client_config(api_key, paginator),
         "resources": [
             {
                 "name": endpoint,
                 "endpoint": {
                     "path": config.path,
+                    "method": config.method,
                     "params": params,
+                    **({"json": dict(config.json_body)} if config.method == "post" else {}),
                     # Top-level array key; a 200 body missing it is a legit zero-row page (the old
                     # code yielded nothing rather than raising), so the selector is not required.
                     "data_selector": config.items_key,
@@ -393,6 +532,8 @@ def elevenlabs_source(
     )
     if endpoint in SECRET_REDACTORS:
         resource.add_map(SECRET_REDACTORS[endpoint])
+    if config.window_days is not None:
+        resource.add_map(_tabular_rows_mapper(config.json_body.get("group_by") or []))
 
     return SourceResponse(
         name=endpoint,

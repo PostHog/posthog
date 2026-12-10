@@ -254,4 +254,12 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "open_invoices": "Open invoices.",
         },
     },
+    "usage_daily": {
+        "description": "Credit usage per UTC day and product type, for workspaces billed in credits. One row per day and product.",
+        "docs_url": "https://elevenlabs.io/docs/api-reference/analytics/workspace/usage",
+        "columns": {
+            "date": "UTC day the usage bucket covers.",
+            "product_type": "Product the usage was billed to.",
+        },
+    },
 }

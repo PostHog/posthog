@@ -1,5 +1,6 @@
 from dataclasses import dataclass, field
-from typing import Optional
+from datetime import UTC, datetime, timedelta
+from typing import Any, Literal, Optional
 
 from products.warehouse_sources.sources.sdk import DependentEndpointConfig, IncrementalField, IncrementalFieldType
 
@@ -31,8 +32,8 @@ class ElevenLabsEndpointConfig:
     incremental_param: Optional[str] = None
     incremental_field_type: IncrementalFieldType = IncrementalFieldType.Integer
     # "asc" checkpoints the watermark after every batch; "desc" defers it to successful job end. Must
-    # match the order rows actually arrive in for the endpoint.
-    sort_mode: str = "asc"
+    # match the order rows actually arrive in for the endpoint; None when the order is not documented.
+    sort_mode: Optional[str] = "asc"
     # Conversations are mutable (status/summary/sentiment fill in after the call), so they must merge
     # rather than append; immutable history items may append.
     supports_append: bool = False
@@ -40,6 +41,13 @@ class ElevenLabsEndpointConfig:
     # Constant query params merged into every request (sort direction, summary mode, ...).
     extra_params: dict[str, str] = field(default_factory=dict)
     fanout: Optional[DependentEndpointConfig] = None
+    method: Literal["get", "post"] = "get"
+    # Constant JSON body for POST endpoints; the time window is added per request.
+    json_body: dict[str, Any] = field(default_factory=dict)
+    # Set for endpoints read in consecutive time windows of this many days instead of pages.
+    window_days: Optional[int] = None
+    # Probed per table so the schema picker can flag a key that lacks it.
+    required_permission: Optional[str] = None
 
     @property
     def incremental_fields(self) -> list[IncrementalField]:
@@ -275,6 +283,22 @@ ELEVENLABS_ENDPOINTS: dict[str, ElevenLabsEndpointConfig] = {
         items_key="collections",
         primary_keys=["collection_id"],
     ),
+    # Daily credit usage per product type. The API answers a time range with a table (`columns`,
+    # `column_types`, `rows`), read in windows from the API's 2020-01-01 floor and turned into one
+    # row per day and product. Rows within a window come in no documented order.
+    "usage_daily": ElevenLabsEndpointConfig(
+        name="usage_daily",
+        path="/v1/workspace/analytics/query/usage-by-product-over-time",
+        items_key=None,
+        primary_keys=["date", "product_type"],
+        method="post",
+        json_body={"interval_seconds": 86400, "group_by": ["product_type"], "time_zone": "UTC"},
+        window_days=31,
+        incremental_field="date",
+        incremental_field_type=IncrementalFieldType.Date,
+        sort_mode=None,
+        required_permission="workspace_analytics_full_read",
+    ),
     # Plan quota and current-period usage, returned as one object that becomes a single row.
     "subscription": ElevenLabsEndpointConfig(
         name="subscription",
@@ -285,6 +309,10 @@ ELEVENLABS_ENDPOINTS: dict[str, ElevenLabsEndpointConfig] = {
 }
 
 ENDPOINTS = tuple(ELEVENLABS_ENDPOINTS.keys())
+
+USAGE_DATA_FLOOR = datetime(2020, 1, 1, tzinfo=UTC)
+# Today's bucket keeps filling until the day ends, so each incremental run re-reads the last days.
+USAGE_INCREMENTAL_LOOKBACK = timedelta(days=2)
 
 INCREMENTAL_FIELDS: dict[str, list[IncrementalField]] = {
     name: config.incremental_fields for name, config in ELEVENLABS_ENDPOINTS.items()
