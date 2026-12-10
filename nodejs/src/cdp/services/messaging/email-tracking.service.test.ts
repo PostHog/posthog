@@ -7,7 +7,6 @@ import { Server } from 'http'
 import { Message } from 'node-rdkafka'
 import { register } from 'prom-client'
 import supertest from 'supertest'
-import express from 'ultimate-express'
 import { v5 as uuidv5 } from 'uuid'
 
 import { FixtureHogFlowBuilder } from '~/cdp/_tests/builders/hogflow.builder'
@@ -23,6 +22,7 @@ import { hideHogFlowsFromReplica, insertHogFlow } from '~/cdp/_tests/fixtures-ho
 import { CdpApi } from '~/cdp/cdp-api'
 import { CdpSesWebhooksConsumer } from '~/cdp/consumers/cdp-ses-webhooks.consumer'
 import { CyclotronJobInvocationHogFunction, HogFunctionType } from '~/cdp/types'
+import express from '~/common/api/http'
 import { setupExpressApp } from '~/common/api/router'
 import { defaultConfig } from '~/common/config/config'
 import {

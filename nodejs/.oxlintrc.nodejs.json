@@ -79,6 +79,10 @@
                     {
                         "name": "undici",
                         "message": "Use the request util from ~/common/utils/request instead of undici"
+                    },
+                    {
+                        "name": "ultimate-express",
+                        "message": "Import the HTTP framework from ~/common/api/http, which keeps the choice of framework in one place"
                     }
                 ],
                 "patterns": [
@@ -142,6 +146,10 @@
                             {
                                 "name": "undici",
                                 "message": "Use the request util from ~/common/utils/request instead of undici"
+                            },
+                            {
+                                "name": "ultimate-express",
+                                "message": "Import the HTTP framework from ~/common/api/http, which keeps the choice of framework in one place"
                             }
                         ],
                         "patterns": [
@@ -176,6 +184,10 @@
                                 "message": "Use the request util from ~/common/utils/request instead of undici"
                             },
                             {
+                                "name": "ultimate-express",
+                                "message": "Import the HTTP framework from ~/common/api/http, which keeps the choice of framework in one place"
+                            },
+                            {
                                 "name": "@aws-sdk/client-sesv2",
                                 "message": "Send email through SesTransport in src/cdp/services/messaging/ses-transport.ts instead of building an SES client"
                             }
@@ -192,6 +204,37 @@
         },
         {
             "files": ["src/cdp/services/messaging/ses-transport.ts"],
+            "rules": {
+                "eslint/no-restricted-imports": [
+                    "error",
+                    {
+                        "paths": [
+                            {
+                                "name": "node-fetch",
+                                "message": "Use the request util from ~/common/utils/request instead of node-fetch"
+                            },
+                            {
+                                "name": "undici",
+                                "message": "Use the request util from ~/common/utils/request instead of undici"
+                            },
+                            {
+                                "name": "ultimate-express",
+                                "message": "Import the HTTP framework from ~/common/api/http, which keeps the choice of framework in one place"
+                            }
+                        ],
+                        "patterns": [
+                            {
+                                "group": ["fetch"],
+                                "message": "Use the request util from ~/common/utils/request instead of importing fetch directly"
+                            }
+                        ]
+                    }
+                ]
+            }
+        },
+        {
+            // The one file that may import the HTTP framework. Overrides replace rule options, so the other bans are repeated here.
+            "files": ["src/common/api/http.ts"],
             "rules": {
                 "eslint/no-restricted-imports": [
                     "error",

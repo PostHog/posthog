@@ -1,7 +1,7 @@
 import { createHmac } from 'crypto'
-import { NextFunction, Request, Response } from 'ultimate-express'
 
 import { JWT, PosthogJwtAudience } from '~/cdp/utils/jwt-utils'
+import { NextFunction, Request, Response } from '~/common/api/http'
 
 import {
     RecordingApiAuthOptions,

@@ -1,7 +1,7 @@
 import jsonwebtoken from 'jsonwebtoken'
-import { NextFunction, Request, Response } from 'ultimate-express'
 
 import { JWT, PosthogJwtAudience, hasJwtKeys, makeOptionalJwt, parseJwtKeys } from '~/cdp/utils/jwt-utils'
+import { NextFunction, Request, Response } from '~/common/api/http'
 import { logger } from '~/common/utils/logger'
 
 import { RecordingApiMetrics } from './metrics'

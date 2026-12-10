@@ -1,6 +1,6 @@
-import express from 'ultimate-express'
 import { z } from 'zod'
 
+import express from '~/common/api/http'
 import { ModifiedRequest } from '~/common/api/router'
 import { buildIntegerMatcher } from '~/common/config/matchers'
 import type { RedisV2 } from '~/common/redis/redis-v2'

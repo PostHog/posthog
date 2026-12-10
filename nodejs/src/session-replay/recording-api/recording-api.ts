@@ -1,9 +1,9 @@
 import { S3Client, S3ClientConfig } from '@aws-sdk/client-s3'
 import { ClickHouseClient, createClient as createClickHouseClient } from '@clickhouse/client'
 import https from 'https'
-import express from 'ultimate-express'
 
 import { hasJwtKeys } from '~/cdp/utils/jwt-utils'
+import express from '~/common/api/http'
 import { IngestionOutputs } from '~/common/outputs/ingestion-outputs'
 import { createRedisV2PoolFromConfig } from '~/common/redis/redis-v2'
 import { KeyedRateLimiterService } from '~/common/services/keyed-rate-limiter.service'
