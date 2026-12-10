@@ -1,9 +1,9 @@
 import { S3Client } from '@aws-sdk/client-s3'
 import { Server } from 'http'
 import supertest from 'supertest'
-import express from 'ultimate-express'
 
 import { JWT, PosthogJwtAudience } from '~/cdp/utils/jwt-utils'
+import express from '~/common/api/http'
 import { IngestionOutputs } from '~/common/outputs/ingestion-outputs'
 import { PostgresRouter } from '~/common/utils/db/postgres'
 import { getBlockDecryptor } from '~/ingestion/pipelines/sessionreplay/shared/crypto'

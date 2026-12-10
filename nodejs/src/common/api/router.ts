@@ -1,6 +1,6 @@
 import * as prometheus from 'prom-client'
-import express, { NextFunction, Request, Response } from 'ultimate-express'
 
+import express, { NextFunction, Request, Response } from '~/common/api/http'
 import { corsMiddleware } from '~/common/api/middleware/cors'
 import { httpMetricsMiddleware } from '~/common/api/middleware/http-metrics'
 import { createInternalApiAuthMiddleware } from '~/common/api/middleware/internal-api-auth'

@@ -1,8 +1,8 @@
 import { randomBytes, randomUUID } from 'crypto'
 import supertest from 'supertest'
-import type { Application, Request, Response } from 'ultimate-express'
 import { brotliCompressSync, deflateSync, gzipSync } from 'zlib'
 
+import type { Application, Request, Response } from '~/common/api/http'
 import { ModifiedRequest, setupExpressApp } from '~/common/api/router'
 import { defaultConfig } from '~/common/config/config'
 import { ServerCommands } from '~/common/utils/commands'
