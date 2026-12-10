@@ -8,15 +8,22 @@ message becomes blocks.
 import re
 import unicodedata
 from dataclasses import replace
+from functools import partial
 from http.client import HTTPException
 from typing import Any, Final
 from urllib.error import HTTPError, URLError
 
+from django.db import DatabaseError
+
 import structlog
 from slack_sdk.errors import SlackApiError
 
+from posthog.email import is_email_available
 from posthog.integrations import IntegrationManager, IntegrationNotFound, IntegrationRecord
 from posthog.models.integration import SlackIntegration
+from posthog.models.organization import OrganizationMembership
+from posthog.models.team import Team
+from posthog.models.user_integration import UserIntegration
 from posthog.slack.channels import (
     MAX_SECTION_CHARS,
     SlackButton,
@@ -30,6 +37,7 @@ from posthog.slack.channels import (
     update_message,
 )
 from posthog.slack.formatting import escape_slack_mrkdwn
+from posthog.user_permissions import user_can_access_team
 
 from products.alerts_platform.backend.delivery.describers import slack_renderer_for
 from products.alerts_platform.backend.delivery.message import UNTRACKED_GROUPS_LABEL, AlertMessage
@@ -46,6 +54,7 @@ from products.alerts_platform.backend.facade.contracts import (
     AlertEventKind,
     MessageDetail,
     MessageImage,
+    SlackMemberLookup,
     SlackMessageContent,
 )
 
@@ -59,8 +68,8 @@ MAX_CONTEXT_CHARS: Final = 3000
 # Separates alert traffic from the API-driven calls on the shared Slack egress metrics.
 EGRESS_SOURCE: Final = "alerts"
 
-# A slow send followed by a slow root edit still ends before the deliver activity's 10-second
-# start_to_close, so Slack's answer is read and handled rather than lost with the attempt.
+# Leave time to send and edit the root even when the optional member lookup is slow.
+SLACK_MEMBER_LOOKUP_TIMEOUT_SECONDS: Final = 2
 SLACK_SEND_TIMEOUT_SECONDS: Final = 6
 SLACK_EDIT_TIMEOUT_SECONDS: Final = 3
 
@@ -171,7 +180,9 @@ def _without_images(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [block for block in blocks if block.get("type") not in _PICTURE_BLOCK_TYPES]
 
 
-def content_for(*, team_id: int, message: AlertMessage) -> SlackMessageContent:
+def content_for(
+    *, team_id: int, message: AlertMessage, lookup_slack_member: SlackMemberLookup | None = None
+) -> SlackMessageContent:
     renderer = slack_renderer_for(message.source)
     if renderer is not None:
         try:
@@ -182,6 +193,7 @@ def content_for(*, team_id: int, message: AlertMessage) -> SlackMessageContent:
                 alert_url=message.alert_url,
                 project=message.project,
                 image=message.image,
+                lookup_slack_member=lookup_slack_member,
             )
             if content is not None:
                 return _with_untracked_groups(content, message)
@@ -214,7 +226,7 @@ def _above_actions(blocks: list[dict[str, Any]], notices: list[dict[str, Any]]) 
 
 def _with_untracked_groups(content: SlackMessageContent, message: AlertMessage) -> SlackMessageContent:
     untracked = tuple(detail for detail in message.details if detail.label == UNTRACKED_GROUPS_LABEL)
-    notice_blocks = _details_blocks(untracked, message.rule_details)
+    notice_blocks = _details_blocks(untracked, message.rule_details if content.include_platform_context else ())
     if not notice_blocks:
         return content
     # The warning says the alert is at its group limit, so a reader who misses it reads a truncated
@@ -343,6 +355,8 @@ def _opening_content(content: SlackMessageContent) -> dict[str, Any]:
     if content.parse is not None:
         # Slack resets parsing on edits, so keep the source policy with the opening content.
         root_content["parse"] = content.parse
+    if not content.include_platform_context:
+        root_content["include_platform_context"] = False
     if content.attachments:
         root_content["attachments"] = content.attachments
         # An attachment card posts no blocks, but a reader from before attachments existed
@@ -351,6 +365,48 @@ def _opening_content(content: SlackMessageContent) -> dict[str, Any]:
         # `edit_root` below ignores this and sends the posted blocks instead.
         root_content["blocks"] = content.blocks or [section_block(content.text)]
     return root_content
+
+
+def _lookup_slack_member(team_id: int, integration: IntegrationRecord, user_id: int) -> str | None:
+    workspace = integration.integration_id
+    if not workspace:
+        return None
+    try:
+        team = Team.objects.filter(id=team_id).first()
+        if team is None:
+            return None
+        membership = (
+            OrganizationMembership.objects.filter(
+                organization_id=team.organization_id, user_id=user_id, user__is_active=True
+            )
+            .select_related("user")
+            .first()
+        )
+        if membership is None or not user_can_access_team(membership.user, team):
+            return None
+        user = membership.user
+        linked_id = (
+            UserIntegration.objects.filter(
+                user=user, kind=UserIntegration.IntegrationKind.SLACK, config__slack_team_id=workspace
+            )
+            .order_by("-created_at")
+            .values_list("integration_id", flat=True)
+            .first()
+        )
+        slack = SlackIntegration(integration, source=EGRESS_SOURCE, timeout_seconds=SLACK_MEMBER_LOOKUP_TIMEOUT_SECONDS)
+        if linked_id:
+            member = slack.get_user_by_id(linked_id)
+        elif user.is_email_verified and user.email and is_email_available():
+            member = slack.get_member_by_email(user.email)
+        else:
+            return None
+        member_id = member.get("id") if member is not None else None
+        return member_id if isinstance(member_id, str) else None
+    except (DatabaseError, SlackApiError, OSError, HTTPException) as error:
+        logger.info(
+            "alerts_platform_slack_member_lookup_unavailable", integration_id=integration.id, error=type(error).__name__
+        )
+        return None
 
 
 class SlackTransport:
@@ -372,12 +428,11 @@ class SlackTransport:
         if workspace_id is None or channel is None:
             raise DeliveryError("This Slack destination is missing its workspace or channel.")
 
-        slack = SlackIntegration(
-            self._integration(team_id=team_id, workspace_id=workspace_id),
-            source=EGRESS_SOURCE,
-            timeout_seconds=SLACK_SEND_TIMEOUT_SECONDS,
+        integration = self._integration(team_id=team_id, workspace_id=workspace_id)
+        slack = SlackIntegration(integration, source=EGRESS_SOURCE, timeout_seconds=SLACK_SEND_TIMEOUT_SECONDS)
+        content = content_for(
+            team_id=team_id, message=message, lookup_slack_member=partial(_lookup_slack_member, team_id, integration)
         )
-        content = content_for(team_id=team_id, message=message)
 
         def post(content: SlackMessageContent) -> Any:
             return post_message(
@@ -477,6 +532,8 @@ class SlackTransport:
             timeout_seconds=SLACK_EDIT_TIMEOUT_SECONDS,
         )
         original = root.root_content
+        if original.get("include_platform_context", True) is False:
+            state_line = None
         attachments = original.get("attachments") or []
         text = f"{original['text']} ({state_line})" if state_line and original["text"] else original["text"]
         if attachments:

@@ -1,3 +1,4 @@
+import json
 from dataclasses import replace
 from email.message import Message
 from typing import Any, Literal, cast
@@ -5,15 +6,17 @@ from urllib.error import HTTPError, URLError
 
 import pytest
 from posthog.test.base import APIBaseTest
-from unittest.mock import patch
+from unittest.mock import PropertyMock, patch
 
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, override_settings
 
 from parameterized import parameterized
 from slack_sdk.errors import SlackApiError
 from slack_sdk.http_retry.builtin_handlers import ConnectionErrorRetryHandler
 
 from posthog.models.integration import Integration
+from posthog.models.organization import OrganizationMembership
+from posthog.models.user_integration import UserIntegration
 from posthog.slack.channels import MAX_HEADER_CHARS, MAX_SECTION_CHARS
 
 from products.alerts_platform.backend.delivery.dispatch import deliver
@@ -21,6 +24,7 @@ from products.alerts_platform.backend.delivery.message import UNTRACKED_GROUPS_L
 from products.alerts_platform.backend.delivery.slack import (
     MAX_LINK_LINES,
     SLACK_EDIT_TIMEOUT_SECONDS,
+    SLACK_MEMBER_LOOKUP_TIMEOUT_SECONDS,
     SLACK_SEND_TIMEOUT_SECONDS,
     SlackTransport,
     blocks_for,
@@ -42,6 +46,7 @@ from products.alerts_platform.backend.facade.contracts import (
     MessageDetail,
     MessageImage,
     MessageLink,
+    SlackMemberLookup,
     SlackMessageContent,
     SourceKind,
 )
@@ -400,6 +405,70 @@ class TestSlackTransport(APIBaseTest):
         assert handle is not None and handle.root_content is not None
         assert handle.root_content["blocks"] == post.call_args.kwargs["blocks"]
 
+    @parameterized.expand(
+        [
+            ("linked", True, True, "T-1", None, False, "<@UASSIGNED>"),
+            ("verified_email", False, True, "T-1", None, False, "<@UASSIGNED>"),
+            ("external_slack_member", False, True, "T-OTHER", None, False, "Example assignee"),
+            ("unverified_email", False, False, "T-1", None, False, "Example assignee"),
+            ("missing_scope", False, True, "T-1", "missing_scope", False, "Example assignee"),
+            ("former_member", True, True, "T-1", None, True, "Example assignee"),
+        ]
+    )
+    @override_settings(EMAIL_ENABLED=True, EMAIL_HOST="smtp.example.com")
+    def test_slack_mentions_resolve_in_the_destination_workspace(
+        self,
+        _name: str,
+        linked: bool,
+        verified: bool,
+        member_workspace: str,
+        error: str | None,
+        former_member: bool,
+        expected: str,
+    ) -> None:
+        user = self._create_user("assignee@example.com", is_email_verified=verified)
+        if linked:
+            UserIntegration.objects.create(
+                user=user, kind="slack", integration_id="UASSIGNED", config={"slack_team_id": "T-1"}
+            )
+        UserIntegration.objects.create(
+            user=user, kind="slack", integration_id="UOTHER", config={"slack_team_id": "T-OTHER"}
+        )
+        if former_member:
+            OrganizationMembership.objects.filter(organization=self.organization, user=user).delete()
+
+        def render(*, lookup_slack_member: SlackMemberLookup, **_: Any) -> SlackMessageContent:
+            member_id = lookup_slack_member(user.id)
+            text = f"<@{member_id}>" if member_id else "Example assignee"
+            return SlackMessageContent(
+                text="Assigned", blocks=[{"type": "section", "text": {"type": "mrkdwn", "text": text}}]
+            )
+
+        with (
+            patch("posthog.models.integration.slack.SlackIntegration.client", new_callable=PropertyMock) as client,
+            patch("products.alerts_platform.backend.delivery.slack.slack_renderer_for", return_value=render),
+        ):
+            slack = client.return_value
+            slack.chat_postMessage.return_value = {"ts": "1700000000.1"}
+            member = {"user": {"team_id": member_workspace, "id": "UASSIGNED"}}
+            slack.users_info.return_value = member
+            slack.users_lookupByEmail.return_value = member
+            if error is not None:
+                slack.users_lookupByEmail.side_effect = SlackApiError(error, {"error": error})
+
+            SlackTransport().deliver(team_id=self.team.id, target=self.target, message=MESSAGE)
+
+        assert slack.chat_postMessage.call_args.kwargs["blocks"][0]["text"]["text"] == expected
+        if former_member or not verified:
+            slack.users_info.assert_not_called()
+            slack.users_lookupByEmail.assert_not_called()
+        elif linked:
+            slack.users_info.assert_called_once_with(user="UASSIGNED")
+            slack.users_lookupByEmail.assert_not_called()
+        else:
+            slack.users_info.assert_not_called()
+            slack.users_lookupByEmail.assert_called_once_with(email="assignee@example.com")
+
     def test_delivery_client_timeout_below_activity(self) -> None:
         self.integration.sensitive_config = {"access_token": "xoxb-not-a-real-token"}
         self.integration.save()
@@ -428,7 +497,10 @@ class TestSlackTransport(APIBaseTest):
             assert not any(isinstance(handler, ConnectionErrorRetryHandler) for handler in client.retry_handlers)
             # The egress observability handler stays.
             assert client.retry_handlers
-        assert SLACK_SEND_TIMEOUT_SECONDS + SLACK_EDIT_TIMEOUT_SECONDS < DELIVERY_START_TO_CLOSE.total_seconds()
+        assert (
+            SLACK_MEMBER_LOOKUP_TIMEOUT_SECONDS + SLACK_SEND_TIMEOUT_SECONDS + SLACK_EDIT_TIMEOUT_SECONDS
+            < DELIVERY_START_TO_CLOSE.total_seconds()
+        )
 
     @parameterized.expand(
         [
@@ -584,13 +656,15 @@ class TestSourceRendererKeepsGroupLimitNotice(SimpleTestCase):
         [
             # The renderer contract promises neither an attachment nor a trailing action row, and
             # the notice is the only sign that the alert stopped at its group limit.
-            ("an_attachment", False, False),
-            ("blocks_alone", True, False),
-            ("blocks_without_an_action_row", True, True),
+            ("an_attachment", False, False, True),
+            ("blocks_alone", True, False, True),
+            ("blocks_without_an_action_row", True, True, True),
+            ("source_owned_attachment", False, False, False),
+            ("source_owned_blocks", True, False, False),
         ]
     )
     def test_rule_metadata_and_group_limit_survive_any_renderer_shape(
-        self, _name: str, blocks_only: bool, without_actions: bool
+        self, _name: str, blocks_only: bool, without_actions: bool, include_platform_context: bool
     ) -> None:
         rendered: list[dict[str, Any]] = [{"type": "divider"}]
         if not without_actions:
@@ -600,6 +674,7 @@ class TestSourceRendererKeepsGroupLimitNotice(SimpleTestCase):
             if blocks_only
             else SlackMessageContent(text="Alert", blocks=[], attachments=[{"blocks": rendered}], parse="none")
         )
+        content = replace(content, include_platform_context=include_platform_context)
         message = replace(
             MESSAGE,
             details=(
@@ -617,6 +692,11 @@ class TestSourceRendererKeepsGroupLimitNotice(SimpleTestCase):
         assert result.parse == "none"
         blocks = result.blocks if blocks_only else result.attachments[0]["blocks"]
         assert "2 more groups not tracked" in str(blocks)
+        if not include_platform_context:
+            assert "payments" not in str(blocks)
+            assert "runbook_url" not in str(blocks)
+            assert blocks[-1]["type"] == "actions"
+            return
         assert "*team:* payments" in str(blocks)
         notice = next(block for block in blocks if "*team:* payments" in block.get("text", {}).get("text", ""))
         assert notice["text"]["verbatim"] is True
@@ -626,3 +706,46 @@ class TestSourceRendererKeepsGroupLimitNotice(SimpleTestCase):
         assert blocks[-1 if without_actions else -2] is links
         # Above the buttons when there are buttons, so the notice is never read as one of them.
         assert blocks[-1]["type"] == ("section" if without_actions else "actions")
+
+    def test_source_owned_layout_survives_root_edits_without_generic_context(self) -> None:
+        blocks: list[dict[str, Any]] = [
+            {"type": "section", "text": {"type": "plain_text", "text": "Example issue"}},
+            {"type": "context", "elements": [{"type": "plain_text", "text": "Active · High"}]},
+            {
+                "type": "actions",
+                "elements": [
+                    {
+                        "type": "button",
+                        "text": {"type": "plain_text", "text": "View alert"},
+                        "url": "https://example.com/alert",
+                    }
+                ],
+            },
+        ]
+        content = SlackMessageContent(text="Example issue", blocks=blocks, parse="none", include_platform_context=False)
+        message = replace(MESSAGE, rule_details=(MessageDetail(label="purpose", value="Example rule label"),))
+        target = cast(AlertDestinationData, {"type": "slack", "slack_workspace_id": 1, "slack_channel_id": "C-SAMPLE"})
+        with (
+            patch("products.alerts_platform.backend.delivery.slack.slack_renderer_for") as renderer,
+            patch.object(SlackTransport, "_integration"),
+            patch("products.alerts_platform.backend.delivery.slack.SlackIntegration") as integration,
+        ):
+            renderer.return_value.return_value = content
+            integration.return_value.client.chat_postMessage.return_value = {"ts": "1700000000.1"}
+            transport = SlackTransport()
+            handle = transport.deliver(team_id=1, target=target, message=message)
+            assert handle is not None
+            assert handle.root_content is not None
+            stored_root = MessageHandle(
+                external_ref=handle.external_ref, root_content=json.loads(json.dumps(handle.root_content))
+            )
+
+            transport.edit_root(team_id=1, target=target, root=stored_root, state_line="Still firing")
+
+        posted = integration.return_value.client.chat_postMessage.call_args.kwargs
+        edited = integration.return_value.client.chat_update.call_args.kwargs
+        assert posted["blocks"] == blocks
+        assert edited["blocks"] == posted["blocks"]
+        assert edited["text"] == posted["text"] == "Example issue"
+        assert edited["parse"] == "none"
+        assert handle.root_content["include_platform_context"] is False

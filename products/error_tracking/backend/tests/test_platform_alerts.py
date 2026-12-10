@@ -2,9 +2,10 @@ import json
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
+from uuid import UUID
 
 from posthog.test.base import APIBaseTest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from django.test import SimpleTestCase
 
@@ -12,10 +13,14 @@ from parameterized import parameterized
 from pydantic import ValidationError
 from rest_framework import status
 
+from posthog.slack.channels import clip_text
+from posthog.slack.formatting import escape_slack_mrkdwn
+
 from products.alerts_platform.backend.facade.contracts import (
     AlertEventKind,
     AnnouncedTransition,
     MessageLink,
+    SlackMemberLookup,
     SlackMessageContent,
 )
 from products.error_tracking.backend.platform_alerts.registration import render_slack_message
@@ -24,7 +29,7 @@ from products.error_tracking.backend.platform_alerts.source_config import (
     MAX_ALERT_SOURCE_CONFIG_BYTES,
     ErrorTrackingPlatformAlertConfig,
 )
-from products.error_tracking.backend.platform_alerts.wording import describe_transition
+from products.error_tracking.backend.platform_alerts.wording import alert_url, describe_transition
 
 _NEW_ISSUES = {"triggers": ["issue_created"]}
 _ISSUE_GROUPING = {"mode": "by_result_labels", "keys": ["issue_id"]}
@@ -238,12 +243,12 @@ class TestErrorTrackingAlertWording(SimpleTestCase):
             team_id=1,
             transition=transition,
             alert_name="Production errors",
-            alert_url="http://localhost:8010/project/1/error-tracking",
+            alert_url=alert_url(1, UUID(int=1)),
             project=None,
             image=None,
         )
         assert content is not None
-        assert content.blocks[-1]["elements"][0]["url"] == expected_url
+        assert content.blocks[0]["text"]["text"] == f"*<{expected_url}|TypeError: x is undefined>*"
 
 
 class TestErrorTrackingAlertSlack(SimpleTestCase):
@@ -254,11 +259,12 @@ class TestErrorTrackingAlertSlack(SimpleTestCase):
             kind=AlertEventKind.FIRING,
             episode_started_at=datetime(2026, 11, 17, tzinfo=UTC),
             value=None,
-            labels={"issue_id": "issue-1", "issue_name": "TypeError: x is undefined", "trigger": "issue_created"},
+            labels={"issue_id": "issue-1", "issue_name": "TypeError", "trigger": "issue_created"},
             condition={"triggers": ["issue_created"]},
             source_config={"condition": {"triggers": ["issue_created"]}},
             error_message=None,
             occurred_at=datetime(2026, 11, 17, tzinfo=UTC),
+            source_detail={"status": "active", "issue_description": "Cannot read properties of undefined"},
         )
 
     def _render(
@@ -267,24 +273,26 @@ class TestErrorTrackingAlertSlack(SimpleTestCase):
         transition: AnnouncedTransition | None = None,
         alert_name: str = "Production errors",
         project: MessageLink | None = _EXAMPLE_PROJECT,
+        lookup_slack_member: SlackMemberLookup | None = None,
     ) -> SlackMessageContent | None:
         return render_slack_message(
             team_id=1,
             transition=transition or self.transition,
             alert_name=alert_name,
-            alert_url="http://localhost:8010/project/1/error-tracking",
+            alert_url=alert_url(1, UUID(int=1)),
             project=project,
             image=None,
+            lookup_slack_member=lookup_slack_member,
         )
 
     @parameterized.expand(
         [
-            ("issue_created", AlertEventKind.FIRING, "A new issue was created."),
-            ("issue_reopened", AlertEventKind.APPEARED, "This issue was reopened."),
-            ("issue_assigned", AlertEventKind.FIRING, "This issue was assigned."),
+            ("issue_created", AlertEventKind.FIRING, "Issue created"),
+            ("issue_reopened", AlertEventKind.APPEARED, "Issue reopened"),
+            ("issue_assigned", AlertEventKind.FIRING, "Issue assigned"),
         ]
     )
-    def test_issue_first_card_names_the_change_and_links_to_the_issue(
+    def test_issue_notification_names_the_change_and_links_to_the_issue(
         self, trigger: str, kind: AlertEventKind, summary: str
     ) -> None:
         transition = replace(self.transition, kind=kind, labels={**self.transition.labels, "trigger": trigger})
@@ -293,18 +301,82 @@ class TestErrorTrackingAlertSlack(SimpleTestCase):
 
         assert content is not None
         assert not content.attachments
-        assert content.blocks[0]["type"] == "header"
-        assert content.blocks[0]["text"]["text"] == transition.labels["issue_name"]
-        assert content.blocks[1]["text"]["text"] == summary
-        metadata = content.blocks[2]["elements"][0]["text"]
-        assert "<http://localhost:8010/project/1/error-tracking|Production errors>" in metadata
-        assert "<http://localhost:8010/project/1|Example app>" in metadata
-        actions = content.blocks[-1]["elements"]
-        assert len(actions) == 1
-        assert actions[0]["text"]["text"] == "View issue"
-        assert actions[0]["url"] == "http://localhost:8010/project/1/error-tracking/issue-1"
+        assert content.include_platform_context is False
+        title, body, metadata, footer = content.blocks
+        assert [block["type"] for block in content.blocks] == ["section", "section", "context", "context"]
+        assert title["text"]["text"] == "🔴 *<http://localhost:8010/project/1/error-tracking/issue-1|TypeError>*"
+        assert title["text"]["verbatim"] is True
+        assert body["text"] == {"type": "plain_text", "text": "Cannot read properties of undefined"}
+        assert metadata["elements"][0]["text"] == "Active"
+        assert footer["elements"][0]["text"] == f"{summary} · <{alert_url(1, UUID(int=1))}|Alert settings>"
         for value in (summary, transition.labels["issue_name"], "Production errors", "Example app"):
             assert value in content.text
+
+    @parameterized.expand(
+        [
+            ("assigned", {"assignee_name": "Casey Example"}, "Assigned to Casey Example"),
+            (
+                "reassigned",
+                {"assignee_name": "Casey Example", "previous_assignee_name": "Avery Example"},
+                "Reassigned from Avery Example to Casey Example",
+            ),
+            (
+                "unknown_previous",
+                {"assignee_name": "Casey Example", "previous_assignee_name": 7},
+                "Assigned to Casey Example",
+            ),
+            (
+                "unknown_current",
+                {"assignee_name": 7, "previous_assignee_name": "Avery Example"},
+                "Issue assigned",
+            ),
+        ]
+    )
+    def test_assignment_message_names_the_recorded_transition(
+        self, _name: str, detail: dict[str, Any], expected: str
+    ) -> None:
+        transition = replace(
+            self.transition,
+            labels={**self.transition.labels, "trigger": "issue_assigned"},
+            source_detail=detail,
+        )
+
+        content = self._render(transition=transition)
+
+        assert content is not None
+        assert content.blocks[-1]["elements"][0]["text"] == f"{expected} · <{alert_url(1, UUID(int=1))}|Alert settings>"
+        assert expected in content.text
+
+    @parameterized.expand(
+        [
+            ("assignment", "issue_assigned", "123", "U12345", "<@U12345>", True),
+            ("unmapped", "issue_assigned", "123", None, "Casey Example", True),
+            ("invalid_member_id", "issue_assigned", "123", "U12345><!channel", "Casey Example", True),
+            ("role", "issue_assigned", None, "U12345", "Casey Example", False),
+            ("creation", "issue_created", "123", "U12345", "Casey Example", False),
+            ("reopen", "issue_reopened", "123", "U12345", "Casey Example", False),
+        ]
+    )
+    def test_only_assignment_alerts_mention_a_resolved_slack_member(
+        self, _name: str, trigger: str, user_id: str | None, slack_id: str | None, expected: str, lookup: bool
+    ) -> None:
+        transition = replace(
+            self.transition,
+            labels={**self.transition.labels, "trigger": trigger},
+            source_detail={"assignee_name": "Casey Example", "assignee_user_id": user_id},
+        )
+        lookup_member = Mock(return_value=slack_id)
+
+        content = self._render(transition=transition, lookup_slack_member=lookup_member)
+
+        assert content is not None
+        assert content.blocks[-2]["elements"][0]["text"] == expected
+        assert "<@" not in content.text
+        assert "<@" not in content.blocks[-1]["elements"][0]["text"]
+        if lookup:
+            lookup_member.assert_called_once_with(123)
+        else:
+            lookup_member.assert_not_called()
 
     @parameterized.expand(
         [
@@ -339,8 +411,8 @@ class TestErrorTrackingAlertSlack(SimpleTestCase):
     ) -> None:
         transition = replace(
             self.transition,
-            labels={**self.transition.labels, "issue_name": value},
-            source_detail={"severity": "high", "assignee_name": value},
+            labels={**self.transition.labels, "issue_name": value, "trigger": "issue_assigned"},
+            source_detail={"severity": "high", "assignee_name": value, "previous_assignee_name": value},
         )
 
         content = self._render(
@@ -351,32 +423,32 @@ class TestErrorTrackingAlertSlack(SimpleTestCase):
 
         assert content is not None
         assert content.parse == "none"
-        assert content.blocks[0]["text"]["type"] == "plain_text"
-        assert len(content.blocks[0]["text"]["text"]) <= 150
-        text_objects = [content.blocks[1]["text"]]
-        text_objects.extend(
-            element for block in content.blocks if block["type"] == "context" for element in block["elements"]
+        header, metadata, footer = content.blocks
+        assert header["text"]["type"] == "mrkdwn"
+        assert header["text"]["text"] == (
+            f"*<http://localhost:8010/project/1/error-tracking/issue-1|{escape_slack_mrkdwn(clip_text(value, 150))}>*"
         )
-        for text in text_objects:
+        for text in [header["text"], *metadata["elements"], *footer["elements"]]:
             assert text["verbatim"] is True
             assert len(text["text"]) <= 3000
             assert "<!channel>" not in text["text"]
             assert "<https://example.com/hidden|safe>" not in text["text"]
-        assert escaped_prefix in content.blocks[2]["elements"][0]["text"]
+        assert escaped_prefix in metadata["elements"][0]["text"]
         assert "<!channel>" not in content.text
         assert "<https://example.com/hidden|safe>" not in content.text
         if len(value) > 150:
-            assert "…" in content.blocks[0]["text"]["text"]
-            assert escaped_prefix in content.blocks[1]["text"]["text"]
+            assert "…" in header["text"]["text"]
 
     @parameterized.expand(
         [
             ("low", {"severity": "low"}, "Severity: Low"),
             ("medium", {"severity": "medium"}, "Severity: Medium"),
+            ("status", {"status": "active"}, "Status: Active"),
+            ("unknown_status", {"status": "future", "severity": "low"}, "Severity: Low"),
             (
                 "high_user",
-                {"severity": "high", "assignee_name": "Casey Example"},
-                "Severity: High · Assignee: Casey Example",
+                {"status": "active", "severity": "high", "assignee_name": "Casey Example"},
+                "Status: Active · Severity: High · Assignee: Casey Example",
             ),
             (
                 "critical_role",
@@ -396,15 +468,18 @@ class TestErrorTrackingAlertSlack(SimpleTestCase):
         content = self._render(transition=replace(self.transition, source_detail=source_detail))
 
         assert content is not None
-        contexts = [block for block in content.blocks if block["type"] == "context"]
+        metadata_rows = [block for block in content.blocks[:-1] if block["type"] == "context"]
         if expected is not None:
-            assert len(contexts) == 2
-            assert contexts[0]["elements"][0]["text"] == expected
-            assert contexts[0]["elements"][0]["verbatim"] is True
+            [metadata] = metadata_rows
+            values = dict(detail.split(": ", 1) for detail in expected.split(" · "))
+            severity = f"*{values['Severity']} severity*" if "Severity" in values else None
+            assert metadata["elements"][0]["text"] == " · ".join(
+                value for value in (severity, values.get("Status"), values.get("Assignee")) if value
+            )
             for detail in expected.split(" · "):
                 assert detail in content.text
         else:
-            assert len(contexts) == 1
+            assert metadata_rows == []
             assert "Severity:" not in content.text
             assert "Assignee:" not in content.text
 
@@ -418,7 +493,7 @@ class TestErrorTrackingAlertSlack(SimpleTestCase):
         content = self._render(transition=transition, project=None)
 
         assert content is not None
-        assert content.blocks[0]["text"]["text"] == "Unnamed issue"
-        assert "Project:" not in content.blocks[2]["elements"][0]["text"]
-        assert content.blocks[-1]["elements"][0]["text"]["text"] == "View issues"
-        assert content.blocks[-1]["elements"][0]["url"] == "http://localhost:8010/project/1/error-tracking"
+        header, _, metadata, footer = content.blocks
+        assert header["text"]["text"] == "🔴 *<http://localhost:8010/project/1/error-tracking|Unnamed issue>*"
+        assert metadata["elements"][0]["text"] == "Active"
+        assert footer["elements"][0]["text"] == f"Issue created · <{alert_url(1, UUID(int=1))}|Alert settings>"

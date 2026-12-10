@@ -22,6 +22,7 @@ if TYPE_CHECKING:
         MessageImage,
         MessageLink,
         PlatformAlertReader,
+        SlackMemberLookup,
         SlackMessageContent,
     )
 
@@ -54,6 +55,7 @@ def render_insight_slack_message(
     alert_url: str,
     project: MessageLink | None,
     image: MessageImage | None,
+    lookup_slack_member: SlackMemberLookup | None = None,
 ) -> SlackMessageContent | None:
     from products.alerts.backend import platform_alert_slack  # noqa: PLC0415 - keeps alert models off the startup path
 

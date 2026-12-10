@@ -25,6 +25,7 @@ from pydantic import ValidationError
 from posthog.dataclasses import frozen
 from posthog.models import Team
 from posthog.models.organization import OrganizationMembership
+from posthog.slack.channels import clip_text
 
 from products.access_control.backend.facade.api import organization_role_names
 from products.alerts_platform.backend.facade.api import due_checks, slot_of
@@ -65,18 +66,27 @@ from products.error_tracking.backend.logic.alerts import AlertValidationError, c
 from products.error_tracking.backend.logic.assignees import assignee_property
 from products.error_tracking.backend.logic.issue_changes import AssigneeRef
 from products.error_tracking.backend.logic.lifecycle_events import status_label
-from products.error_tracking.backend.models import ErrorTrackingIssueChange, ErrorTrackingIssueFingerprintV2
+from products.error_tracking.backend.models import (
+    ErrorTrackingIssue,
+    ErrorTrackingIssueChange,
+    ErrorTrackingIssueFingerprintV2,
+)
 from products.error_tracking.backend.platform_alerts.source_config import (
     ErrorTrackingPlatformAlertConfig,
     ErrorTrackingPlatformAlertTrigger,
 )
 from products.error_tracking.backend.platform_alerts.wording import (
     ASSIGNEE_NAME_DETAIL,
+    ASSIGNEE_USER_ID_DETAIL,
     FINGERPRINT_DETAIL,
+    ISSUE_DESCRIPTION_DETAIL,
     ISSUE_ID_LABEL,
     ISSUE_NAME_LABEL,
+    MAX_ISSUE_DESCRIPTION_CHARS,
     MAX_METADATA_NAME_CHARS,
+    PREVIOUS_ASSIGNEE_NAME_DETAIL,
     SEVERITY_DETAIL,
+    STATUS_DETAIL,
     TRIGGER_LABEL,
     alert_url,
 )
@@ -173,8 +183,10 @@ class _ExceptionRef:
 @frozen
 class _ObservedIssue:
     group: GroupObservation
+    status: ErrorTrackingIssue.Status | None
     severity: str | None
     assignee: AssigneeRef | None
+    previous_assignee: AssigneeRef | None
 
 
 def evaluate_error_tracking_alert_batch(team_id: int, slot: str, cutoff: datetime) -> SourceBatchEvaluation:
@@ -310,6 +322,15 @@ def _observe_changes(
             assignee = AssigneeRef.from_json((row.snapshot or {}).get("assignee"))
         except (KeyError, TypeError, ValueError):
             assignee = None
+        try:
+            previous_assignee = (
+                AssigneeRef.from_json((row.data or {}).get("previous"))
+                if row.kind == ErrorTrackingIssueChange.Kind.ASSIGNEE_CHANGED
+                else None
+            )
+        except (KeyError, TypeError, ValueError):
+            previous_assignee = None
+        raw_status = (row.snapshot or {}).get("status")
         observed[key] = _ObservedIssue(
             group=GroupObservation(
                 grouping_key=key,
@@ -320,8 +341,10 @@ def _observe_changes(
                     TRIGGER_LABEL: trigger.value,
                 },
             ),
+            status=ErrorTrackingIssue.Status(raw_status) if raw_status in ErrorTrackingIssue.Status.values else None,
             severity=inputs.severity,
             assignee=assignee,
+            previous_assignee=previous_assignee,
         )
     return list(observed.values()), cut
 
@@ -384,19 +407,52 @@ def _assignee_names(team: Team, assignees: set[AssigneeRef]) -> dict[AssigneeRef
 def _message_details(
     team: Team, issues: Sequence[_ObservedIssue], fingerprints: dict[str, str]
 ) -> dict[str, dict[str, str]]:
-    names = _assignee_names(team, {issue.assignee for issue in issues if issue.assignee is not None})
+    if not issues:
+        return {}
+    descriptions = {
+        str(issue_id): clip_text(" ".join(description.split()), MAX_ISSUE_DESCRIPTION_CHARS)
+        for issue_id, description in ErrorTrackingIssue.objects.filter(
+            team_id=team.id, id__in=[issue.group.labels[ISSUE_ID_LABEL] for issue in issues]
+        ).values_list("id", "description")
+        if description
+    }
+    names = _assignee_names(
+        team,
+        {
+            assignee
+            for issue in issues
+            for assignee in (issue.assignee, issue.previous_assignee)
+            if assignee is not None
+        },
+    )
     details: dict[str, dict[str, str]] = {}
     for issue in issues:
         detail: dict[str, str] = {}
+        if issue.status is not None:
+            detail[STATUS_DETAIL] = str(issue.status)
         if issue.severity:
             detail[SEVERITY_DETAIL] = issue.severity
-        name = names.get(issue.assignee) if issue.assignee is not None else None
-        if name:
-            detail[ASSIGNEE_NAME_DETAIL] = (
-                name if len(name) <= MAX_METADATA_NAME_CHARS else name[: MAX_METADATA_NAME_CHARS - 1] + "…"
-            )
-        if fingerprint := fingerprints.get(issue.group.labels[ISSUE_ID_LABEL]):
+        for key, assignee in (
+            (ASSIGNEE_NAME_DETAIL, issue.assignee),
+            (PREVIOUS_ASSIGNEE_NAME_DETAIL, issue.previous_assignee),
+        ):
+            name = names.get(assignee) if assignee is not None else None
+            if name:
+                detail[key] = (
+                    name if len(name) <= MAX_METADATA_NAME_CHARS else name[: MAX_METADATA_NAME_CHARS - 1] + "…"
+                )
+        if (
+            issue.group.labels[TRIGGER_LABEL] == ErrorTrackingPlatformAlertTrigger.ISSUE_ASSIGNED
+            and issue.assignee is not None
+            and issue.assignee.type == "user"
+            and issue.assignee in names
+        ):
+            detail[ASSIGNEE_USER_ID_DETAIL] = issue.assignee.id
+        issue_id = issue.group.labels[ISSUE_ID_LABEL]
+        if fingerprint := fingerprints.get(issue_id):
             detail[FINGERPRINT_DETAIL] = fingerprint
+        if description := descriptions.get(issue_id):
+            detail[ISSUE_DESCRIPTION_DETAIL] = description
         details[issue.group.grouping_key] = detail
     return details
 

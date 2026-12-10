@@ -4,6 +4,7 @@ from products.alerts_platform.backend.facade.contracts import (
     AnnouncedTransition,
     MessageImage,
     MessageLink,
+    SlackMemberLookup,
     SlackMessageContent,
     SourceConfigSpec,
     SourceKind,
@@ -29,6 +30,7 @@ def render_slack_message(
     alert_url: str,
     project: MessageLink | None,
     image: MessageImage | None,
+    lookup_slack_member: SlackMemberLookup | None = None,
 ) -> SlackMessageContent | None:
     from products.error_tracking.backend.platform_alerts.slack import (  # noqa: PLC0415 - Slack block helpers import models, so keep them off the ready() path
         render_error_tracking_slack_message,
@@ -41,6 +43,7 @@ def render_slack_message(
         alert_url=alert_url,
         project=project,
         image=image,
+        lookup_slack_member=lookup_slack_member,
     )
 
 

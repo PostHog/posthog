@@ -25,8 +25,13 @@ ISSUE_NAME_LABEL: Final = "issue_name"
 TRIGGER_LABEL: Final = "trigger"
 # In the group's source detail, because a fingerprint is not something an alert filters or groups on.
 FINGERPRINT_DETAIL: Final = "fingerprint"
+ISSUE_DESCRIPTION_DETAIL: Final = "issue_description"
+MAX_ISSUE_DESCRIPTION_CHARS: Final = 280
 SEVERITY_DETAIL: Final = "severity"
+STATUS_DETAIL: Final = "status"
 ASSIGNEE_NAME_DETAIL: Final = "assignee_name"
+ASSIGNEE_USER_ID_DETAIL: Final = "assignee_user_id"
+PREVIOUS_ASSIGNEE_NAME_DETAIL: Final = "previous_assignee_name"
 MAX_METADATA_NAME_CHARS: Final = 80
 
 _TRIGGER_WORDS: Final[dict[str, str]] = {
@@ -41,8 +46,7 @@ def error_tracking_url(team_id: int) -> str:
 
 
 def alert_url(team_id: int, _configuration_id: UUID) -> str:
-    """Where an error tracking alert's messages link. The alert has no page of its own yet."""
-    return error_tracking_url(team_id)
+    return f"{error_tracking_url(team_id)}?activeTab=configuration#selectedSetting=error-tracking-platform-alerts"
 
 
 def issue_url(project_id: int, issue_id: str, fingerprint: str | None) -> str:

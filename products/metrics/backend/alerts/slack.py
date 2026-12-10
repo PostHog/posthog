@@ -34,6 +34,7 @@ from products.alerts_platform.backend.facade.contracts import (
     AnnouncedTransition,
     MessageImage,
     MessageLink,
+    SlackMemberLookup,
     SlackMessageContent,
 )
 from products.metrics.backend.alerts.wording import OPERATOR_SYMBOLS, metrics_url
@@ -267,6 +268,7 @@ def render_metrics_slack_message(
     alert_url: str,
     project: MessageLink | None,
     image: MessageImage | None,
+    lookup_slack_member: SlackMemberLookup | None = None,
 ) -> SlackMessageContent | None:
     # A resolve, a failed check and the rest keep the platform's layout, which already says them well.
     if transition.kind != AlertEventKind.FIRING:
