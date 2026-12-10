@@ -4,14 +4,13 @@ use crate::metric_record::{sum_kafka_metric_row_bytes, KafkaMetricRow};
 use crate::metrics_avro_schema::METRICS_AVRO_SCHEMA;
 use crate::trace_record::KafkaTraceRow;
 use crate::traces_avro_schema::TRACES_AVRO_SCHEMA;
-use anyhow::anyhow;
 use apache_avro::{Codec, Schema, Writer, ZstandardSettings};
 use capture::config::KafkaConfig;
 use chrono::Utc;
 use common_kafka::error::error_code_tag;
 use health::HealthHandle;
 use metrics::{counter, gauge};
-use rdkafka::error::KafkaError;
+use rdkafka::error::{KafkaError, RDKafkaErrorCode};
 use rdkafka::message::{Header, OwnedHeaders};
 use rdkafka::producer::future_producer::OwnedDeliveryResult;
 use rdkafka::producer::{FutureProducer, FutureRecord, Producer};
@@ -21,6 +20,18 @@ use std::result::Result::Ok;
 use std::sync::Arc;
 use std::time::Duration;
 use tracing::log::{debug, info};
+
+#[derive(Debug, thiserror::Error)]
+pub enum KafkaWriteError {
+    #[error("kafka error: batch rejected because message exceeds size limit ({0})")]
+    MessageTooLarge(KafkaError),
+    #[error("kafka error: {0}")]
+    Transient(String),
+}
+
+fn is_message_too_large(err: &KafkaError) -> bool {
+    err.rdkafka_error_code() == Some(RDKafkaErrorCode::MessageSizeTooLarge)
+}
 
 // The logs consumer verifies this signature against the team it resolves from the token.
 pub const INTERNAL_LOGS_KAFKA_HEADER: &str = "posthog-internal";
@@ -228,13 +239,18 @@ fn interpret_delivery_result(
     match result {
         None => {
             count_produce_error(topic, "delivery_cancelled");
-            Err(anyhow!(
-                "kafka error: the producer dropped the batch without a delivery report"
-            ))
+            Err(KafkaWriteError::Transient(
+                "the producer dropped the batch without a delivery report".to_string(),
+            )
+            .into())
         }
         Some(Err((err, _))) => {
             count_produce_error(topic, kafka_error_tag(&err));
-            Err(anyhow!("kafka error: delivery failed: {err}"))
+            if is_message_too_large(&err) {
+                Err(KafkaWriteError::MessageTooLarge(err).into())
+            } else {
+                Err(KafkaWriteError::Transient(format!("delivery failed: {err}")).into())
+            }
         }
         Some(Ok(_)) => Ok(()),
     }
@@ -497,10 +513,14 @@ impl KafkaSink {
         }) {
             Err((err, _)) => {
                 count_produce_error(topic, "enqueue");
-                Err(anyhow!("kafka error: {err}"))
+                return if is_message_too_large(&err) {
+                    Err(KafkaWriteError::MessageTooLarge(err).into())
+                } else {
+                    Err(KafkaWriteError::Transient(err.to_string()).into())
+                };
             }
-            Ok(delivery_future) => Ok(delivery_future),
-        }?;
+            Ok(delivery_future) => delivery_future,
+        };
 
         interpret_delivery_result(future.await.ok(), topic)
     }
@@ -631,9 +651,54 @@ impl KafkaSink {
 }
 
 #[cfg(test)]
+impl KafkaSink {
+    pub(crate) async fn new_for_test(
+        message_timeout_ms: u32,
+        message_max_bytes: u32,
+    ) -> anyhow::Result<Self> {
+        let registry = health::HealthRegistry::new("test");
+        let build = |topic: &str| {
+            let liveness = registry.register(topic.to_string(), Duration::from_secs(30));
+            async move {
+                let liveness = liveness.await;
+                let config = build_client_config(
+                    "127.0.0.1:1",
+                    false,
+                    "test-capture-logs",
+                    "none",
+                    "all",
+                    0,
+                    10,
+                    message_timeout_ms,
+                    message_max_bytes,
+                    0,
+                    10_000,
+                    10_000,
+                );
+                let producer: FutureProducer<KafkaContext> =
+                    config.create_with_context(KafkaContext { liveness })?;
+                Ok::<_, anyhow::Error>(producer)
+            }
+        };
+
+        Ok(KafkaSink {
+            logs_producer: build("logs").await?,
+            traces_producer: build("traces").await?,
+            metrics_producer: build("metrics").await?,
+            logs_topic: "logs".to_string(),
+            traces_topic: "traces".to_string(),
+            metrics_topic: "metrics".to_string(),
+            logs_schema: Arc::new(Schema::parse_str(AVRO_SCHEMA)?),
+            traces_schema: Arc::new(Schema::parse_str(TRACES_AVRO_SCHEMA)?),
+            metrics_schema: Arc::new(Schema::parse_str(METRICS_AVRO_SCHEMA)?),
+            logs_message_max_bytes: message_max_bytes as usize,
+        })
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use rdkafka::error::RDKafkaErrorCode;
     use rdkafka::message::OwnedMessage;
     use rdkafka::Timestamp;
 
@@ -654,12 +719,31 @@ mod tests {
 
     #[test]
     fn a_failed_delivery_is_never_reported_as_a_write() {
-        assert!(interpret_delivery_result(None, "logs").is_err());
-        assert!(interpret_delivery_result(
+        let cancelled = interpret_delivery_result(None, "logs").unwrap_err();
+        assert!(matches!(
+            cancelled.downcast_ref::<KafkaWriteError>(),
+            Some(KafkaWriteError::Transient(_))
+        ));
+
+        let timed_out = interpret_delivery_result(
             rejected_by_broker(RDKafkaErrorCode::MessageTimedOut),
-            "logs"
+            "logs",
         )
-        .is_err());
+        .unwrap_err();
+        assert!(matches!(
+            timed_out.downcast_ref::<KafkaWriteError>(),
+            Some(KafkaWriteError::Transient(_))
+        ));
+
+        let too_large = interpret_delivery_result(
+            rejected_by_broker(RDKafkaErrorCode::MessageSizeTooLarge),
+            "logs",
+        )
+        .unwrap_err();
+        assert!(matches!(
+            too_large.downcast_ref::<KafkaWriteError>(),
+            Some(KafkaWriteError::MessageTooLarge(_))
+        ));
     }
 
     #[test]
