@@ -9,9 +9,10 @@ import { useViewBack } from '@/features/views/screen/ViewScreenFrame'
 import { ViewsReauthState } from '@/features/views/ViewsReauthState'
 import { useToasts, ViewsToast } from '@/features/views/ViewsToast'
 import { formatClock, formatMonthDay } from '@/lib/dates'
-import { FEATURE_FLAGS, useFeatureFlag } from '@/lib/featureFlags'
+import { FEATURE_FLAGS, useFeatureFlag, useMobileLiquidGlass } from '@/lib/featureFlags'
 import { safeHttpsUrl } from '@/lib/urls'
 import type { QueryState } from '@/model/types'
+import { GlassBackdrop, glassPressStyle } from '@/ui/GlassSurface'
 import { ComposeIcon } from '@/ui/icons/ComposeIcon'
 import { CopyIcon } from '@/ui/icons/CopyIcon'
 import { ExternalLinkIcon } from '@/ui/icons/ExternalLinkIcon'
@@ -27,7 +28,6 @@ import { SCREEN_CONTENT_TOP } from '@/ui/screenLayout'
 import { createStyles, useColors, useTheme } from '@/ui/theme'
 import { iconSizes, layout, prettyWrap, radii, type } from '@/ui/tokens'
 import { bottomOffset, topOffset, useScreenInsets } from '@/ui/useScreenInsets'
-import { type ScrollTitleState, useScrollTitle } from '@/ui/useScrollTitle'
 
 import { ChapterList } from './ChapterList'
 import { FrameSheet } from './FrameSheet'
@@ -180,6 +180,7 @@ interface SessionBodyProps {
 function SessionBody({ recording, t, source, onBack }: SessionBodyProps): ReactElement {
     const styles = useStyles()
     const { colors, shadows } = useTheme()
+    const glass = useMobileLiquidGlass()
     const insets = useScreenInsets()
     const router = useRouter()
     const { scope } = useReplayContext()
@@ -194,7 +195,6 @@ function SessionBody({ recording, t, source, onBack }: SessionBodyProps): ReactE
     const [framePosition, setFramePosition] = useState<number | null>(null)
     const { sessionId } = recording
     const summary = flow.summary
-    const scrollTitle = useScrollTitle(summary?.title ?? fallbackTitle(recording, timeline.data ?? null))
     const seconds = shareSeconds(summary?.keyMomentMs ?? null, t)
     const webUrl = sessionWebUrl(scope, sessionId, seconds)
     const safeWebUrl = webUrl ? safeHttpsUrl(webUrl) : undefined
@@ -256,7 +256,6 @@ function SessionBody({ recording, t, source, onBack }: SessionBodyProps): ReactE
             <ScreenBlur
                 chrome={
                     <SessionChrome
-                        title={scrollTitle.title}
                         onBack={onBack}
                         onOpenFull={!safeWebUrl ? null : replayVideo ? () => setWatching(true) : openFull}
                         watchInApp={replayVideo}
@@ -273,12 +272,9 @@ function SessionBody({ recording, t, source, onBack }: SessionBodyProps): ReactE
                             paddingBottom: bottomOffset(insets, 120),
                         },
                     ]}
-                    onScroll={scrollTitle.onScroll}
-                    scrollEventThrottle={16}
                     testID="session-scroll"
                 >
                     <Header
-                        onTitleLayout={scrollTitle.onTitleLayout}
                         recording={recording}
                         timeline={timeline}
                         projectName={projectName}
@@ -311,12 +307,14 @@ function SessionBody({ recording, t, source, onBack }: SessionBodyProps): ReactE
             <Pressable44
                 onPress={openChat}
                 accessibilityLabel="Chat about this session"
-                pressedBackground={colors.inkHover}
-                style={[styles.chat, shadows.fab, { bottom: bottomOffset(insets, 34) }]}
+                pressedBackground={glass ? undefined : colors.inkHover}
+                pressedStyle={glass ? glassPressStyle : undefined}
+                style={[styles.chat, !glass && [styles.solidChat, shadows.fab], { bottom: bottomOffset(insets, 34) }]}
                 haptic="selection"
                 testID="session-chat"
             >
-                <ComposeIcon size={iconSizes.navigation} color={colors.onInk} />
+                {glass ? <GlassBackdrop variant="accent" radius={27} /> : null}
+                <ComposeIcon size={iconSizes.navigation} color={glass ? colors.onAccent : colors.onInk} />
             </Pressable44>
             <HeaderMenu
                 visible={menuOpen}
@@ -381,7 +379,6 @@ function useOpenedEvent(sessionId: string, source: SessionOpenSource, flow: Sess
 }
 
 interface HeaderProps {
-    onTitleLayout: ScrollTitleState['onTitleLayout']
     recording: RecordingView
     timeline: QueryState<SessionTimeline>
     projectName: string
@@ -390,15 +387,7 @@ interface HeaderProps {
     onKeyMoment: (() => void) | null
 }
 
-function Header({
-    recording,
-    timeline,
-    projectName,
-    title,
-    keyMomentMs,
-    onKeyMoment,
-    onTitleLayout,
-}: HeaderProps): ReactElement {
+function Header({ recording, timeline, projectName, title, keyMomentMs, onKeyMoment }: HeaderProps): ReactElement {
     const colors = useColors()
     const styles = useStyles()
     const events = timeline.data ?? null
@@ -413,7 +402,7 @@ function Header({
     const firstError = events?.firstExceptionMs ?? null
     return (
         <View>
-            <View onLayout={onTitleLayout}>
+            <View>
                 <View style={styles.eyebrowRow}>
                     <RecordingIcon size={iconSizes.small} color={colors.tertiary} />
                     <Text style={styles.eyebrow} numberOfLines={1}>
@@ -554,8 +543,8 @@ const useStyles = createStyles(({ colors }) => ({
         width: 54,
         height: 54,
         borderRadius: radii.pill,
-        backgroundColor: colors.ink,
         alignItems: 'center',
         justifyContent: 'center',
     },
+    solidChat: { backgroundColor: colors.ink },
 }))

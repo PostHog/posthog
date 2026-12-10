@@ -102,6 +102,50 @@ test.each([null, 'task-1'])('shows the regional AI incident for chat %s', (taskI
     expect(screen.getByLabelText('PostHog AI incident (monitoring) · Elevated latency')).toBeTruthy()
 })
 
+test('keeps floating composer tools available from an empty draft through expansion', () => {
+    const { draft } = mockReadyChat()
+    draft.draft.text = ''
+    const props = {
+        source: { entry: 'compose', origin: null } as const,
+        autoFocus: true,
+        floatingComposer: true,
+        onBack: jest.fn(),
+    }
+    const view = render(<ChatScreen {...props} />)
+    const tools = ['chat-attach', 'chat-mention', 'chat-model', 'chat-mode', 'chat-composer-expand']
+
+    const input = screen.getByPlaceholderText('Ask PostHog anything…')
+    expect(input.props.value).toBe('')
+    expect(screen.getByTestId('chat-send')).toBeDisabled()
+    expect(screen.getByTestId('chat-composer-dismiss')).toBeTruthy()
+    const originalTools = tools.map((id) => screen.getByTestId(id))
+
+    fireEvent.changeText(input, 'H')
+    expect(draft.change).toHaveBeenCalled()
+    draft.draft.text = 'H'
+    view.rerender(<ChatScreen {...props} />)
+    expect(screen.getByTestId('chat-send')).toBeEnabled()
+    expect(tools.map((id) => screen.getByTestId(id))).toEqual(originalTools)
+
+    fireEvent.press(screen.getByTestId('chat-composer-expand'))
+
+    expect(screen.getByPlaceholderText('Ask anything…').props.value).toBe('H')
+    expect(screen.queryByTestId('chat-composer-dismiss')).toBeNull()
+    expect(TextInput.prototype.focus).toHaveBeenCalledTimes(1)
+})
+
+test('dismisses the floating chat through its accessible background button', () => {
+    mockReadyChat()
+    const onBack = jest.fn()
+    render(<ChatScreen source={{ entry: 'compose', origin: null }} floatingComposer onBack={onBack} />)
+
+    const dismiss = screen.getByLabelText('Dismiss new chat')
+    expect(dismiss).toHaveProp('accessibilityRole', 'button')
+    fireEvent.press(dismiss)
+
+    expect(onBack).toHaveBeenCalledTimes(1)
+})
+
 describe('chat send preparation', () => {
     test('focuses the composer only when the route is ready', () => {
         mockReadyChat()

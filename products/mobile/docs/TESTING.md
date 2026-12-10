@@ -231,10 +231,16 @@ Tap empty space to dismiss the keyboard, refocus the draft, then drag down in th
 Repeat with larger system text. Suggestions must scroll when they do not fit, and dismissing the notice must preserve the draft.
 For an unsaved draft, check that Retry save remains visible and disabled while saving. For a lost connection, check Reconnect and Dismiss.
 
-On iOS and Android, open an existing chat and start a new chat. Both must fill the screen without a
+On iOS and Android, open an existing chat and start a new chat from the Chats list. Both must fill the screen without a
 sheet grabber or drag-down dismissal. Header Back and platform Back return to the previous page;
 a direct link falls back to the configured default page. Scroll a long thread under the title-free
 blurred header and focus the composer to check the keyboard and safe-area spacing.
+
+With `mobile-liquid-glass` enabled, tap the floating Chat button from a phone tab.
+The pill grows into the keyboard composer over the current tab. Type a draft, dismiss it from the backdrop, and reopen it.
+Check that the draft and the available attachment and model controls are still there.
+Tap **Open full chat** to see suggested prompts without losing the draft. Sending from the floating field opens the full thread.
+On Android, use platform Back to close the keyboard and return to the previous tab.
 
 Saved chats show New chat and the ellipsis in a bordered pill beside the labeled Back chip. Open the menu, copy the link, and confirm
 it targets the current project and chat. Archive a saved chat and confirm it disappears from Chats

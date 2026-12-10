@@ -1,6 +1,9 @@
 import { Fragment, type ReactElement, type ReactNode } from 'react'
 import { type AccessibilityRole, type StyleProp, View, type ViewStyle } from 'react-native'
 
+import { useMobileLiquidGlass } from '@/lib/featureFlags'
+
+import { GlassBackdrop, glassPressStyle } from './GlassSurface'
 import { Pressable44 } from './Pressable44'
 import { createStyles, useTheme } from './theme'
 import { radii } from './tokens'
@@ -34,8 +37,10 @@ export function SegmentedPill({
 }: SegmentedPillProps): ReactElement {
     const { colors, shadows } = useTheme()
     const styles = useStyles()
+    const glass = useMobileLiquidGlass()
     return (
-        <View style={[styles.outer, { height }, raised && shadows.chip, style]}>
+        <View style={[styles.outer, { height }, glass ? styles.glass : raised && shadows.chip, style]}>
+            {glass ? <GlassBackdrop radius={height / 2} /> : null}
             <View style={styles.inner}>
                 {segments.map((segment, index) => (
                     <Fragment key={segment.key}>
@@ -46,13 +51,14 @@ export function SegmentedPill({
                             accessibilityState={{ selected: segment.selected, disabled: segment.disabled }}
                             disabled={segment.disabled}
                             onPress={segment.onPress}
-                            pressedBackground={colors.background}
+                            pressedBackground={glass ? colors.pressOverlay : colors.background}
+                            pressedStyle={glass && segment.selected ? glassPressStyle : undefined}
                             testID={segment.testID}
                             style={[
                                 styles.segment,
                                 segmentWidth === undefined ? styles.flexSegment : { width: segmentWidth },
                                 { height: height - 2 },
-                                segment.selected && styles.selected,
+                                segment.selected && (glass ? styles.glassSelected : styles.selected),
                             ]}
                         >
                             {segment.children}
@@ -71,6 +77,8 @@ const useStyles = createStyles(({ colors }) => ({
         borderWidth: 1,
         borderColor: colors.border,
     },
+    glass: { backgroundColor: 'transparent', borderWidth: 0, padding: 1 },
+    glassSelected: { backgroundColor: colors.pressOverlay },
     inner: {
         flex: 1,
         flexDirection: 'row',

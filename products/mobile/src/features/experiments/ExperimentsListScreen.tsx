@@ -9,7 +9,8 @@ import { changeNavPin } from '@/features/tabs/navPinActions'
 import { NAV_PINS_ENABLED } from '@/features/tabs/navPinSlot'
 import { type NavChrome, useIsNavPinned } from '@/features/tabs/navPinStore'
 import { TabHeaderPublisher } from '@/features/tabs/TabHeaderPublisher'
-import { TABS_HEADER_BOTTOM } from '@/features/tabs/TabsHeader'
+import { TabPageHeading } from '@/features/tabs/TabPageHeading'
+import { TABS_HEADER_BOTTOM, TABS_PAGE_TOP } from '@/features/tabs/TabsHeader'
 import { HeaderMenu } from '@/features/views/screen/HeaderMenu'
 import { ViewChrome } from '@/features/views/screen/ViewChrome'
 import { useViewBack } from '@/features/views/screen/ViewScreenFrame'
@@ -33,7 +34,6 @@ import { SCREEN_CONTENT_TOP } from '@/ui/screenLayout'
 import { createStyles, useColors } from '@/ui/theme'
 import { iconSizes, layout, type } from '@/ui/tokens'
 import { bottomOffset, topOffset, useScreenInsets, useTabBottomOffset } from '@/ui/useScreenInsets'
-import { useScrollTitle } from '@/ui/useScrollTitle'
 
 import { useLaunchAction } from './actionHooks'
 import {
@@ -104,7 +104,6 @@ function ExperimentsListBody({ chrome }: { chrome: NavChrome }): ReactElement {
     const router = useRouter()
     const insets = useScreenInsets()
     const tabBottom = useTabBottomOffset()
-    const scrollTitle = useScrollTitle('Experiments')
     const context = useExperimentsContext()
     const { access, mode } = context
     const now = useNow().getTime()
@@ -201,16 +200,16 @@ function ExperimentsListBody({ chrome }: { chrome: NavChrome }): ReactElement {
         }
     }
 
-    const contentTop = topOffset(insets, chrome === 'tab' ? TABS_HEADER_BOTTOM : SCREEN_CONTENT_TOP)
+    const contentTop = topOffset(insets, chrome === 'tab' ? TABS_PAGE_TOP : SCREEN_CONTENT_TOP)
+    const refreshTop = chrome === 'tab' ? topOffset(insets, TABS_HEADER_BOTTOM) : contentTop
     const contentBottom = chrome === 'tab' ? tabBottom : bottomOffset(insets, STACK_BOTTOM)
     const rows = list.data
     const showSearch = text !== '' || (rows !== undefined && rows.length > 0)
 
-    // A pushed screen draws its own title; on a tab the shared tabs header draws it.
     const stackTitle =
         chrome === 'stack' ? (
             <View style={styles.titleBlock}>
-                <Text style={styles.title} accessibilityRole="header" onLayout={scrollTitle.onTitleLayout}>
+                <Text style={styles.title} accessibilityRole="header">
                     Experiments
                 </Text>
                 {status ? (
@@ -219,7 +218,9 @@ function ExperimentsListBody({ chrome }: { chrome: NavChrome }): ReactElement {
                     </Text>
                 ) : null}
             </View>
-        ) : null
+        ) : (
+            <TabPageHeading tab="experiments" />
+        )
     const segments = (
         <SegmentedPill
             height={44}
@@ -306,8 +307,6 @@ function ExperimentsListBody({ chrome }: { chrome: NavChrome }): ReactElement {
         body = (
             <FlatList
                 ref={listRef}
-                onScroll={scrollTitle.onScroll}
-                scrollEventThrottle={16}
                 data={rows}
                 keyExtractor={keyOf}
                 renderItem={({ item }) => (
@@ -361,7 +360,7 @@ function ExperimentsListBody({ chrome }: { chrome: NavChrome }): ReactElement {
                         tintColor={colors.tertiary}
                         progressBackgroundColor={colors.surface}
                         colors={[colors.tertiary]}
-                        progressViewOffset={contentTop}
+                        progressViewOffset={refreshTop}
                     />
                 }
                 testID="experiments-list"
@@ -380,11 +379,7 @@ function ExperimentsListBody({ chrome }: { chrome: NavChrome }): ReactElement {
                 />
             ) : null}
             {chrome === 'stack' ? (
-                <ScreenBlur
-                    chrome={<ViewChrome title={scrollTitle.title} onBack={goBack} onMore={() => setMenuOpen(true)} />}
-                >
-                    {body}
-                </ScreenBlur>
+                <ScreenBlur chrome={<ViewChrome onBack={goBack} onMore={() => setMenuOpen(true)} />}>{body}</ScreenBlur>
             ) : (
                 body
             )}

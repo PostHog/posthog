@@ -1,6 +1,7 @@
 import { Stack } from 'expo-router'
 import type { ReactElement } from 'react'
 import { Platform, View } from 'react-native'
+import { useMobileLiquidGlass } from '@/lib/featureFlags'
 import { ExternalLinkIcon } from '@/ui/icons/ExternalLinkIcon'
 import { MoreIcon } from '@/ui/icons/MoreIcon'
 import { nativeIcons } from '@/ui/icons/nativeIcons'
@@ -11,10 +12,8 @@ import { ScreenChrome } from '@/ui/ScreenChrome'
 import { screenLayout } from '@/ui/screenLayout'
 import { createStyles, useColors } from '@/ui/theme'
 import { iconSizes } from '@/ui/tokens'
-import type { ScrollTitle } from '@/ui/useScrollTitle'
 
 interface SessionChromeProps {
-    title?: ScrollTitle
     onBack: () => void
     /** "Open full replay". Absent on a list, and disabled in the demo. */
     onOpenFull?: (() => void) | null
@@ -23,22 +22,16 @@ interface SessionChromeProps {
     onMore?: (() => void) | null
 }
 
-export function SessionChrome({
-    onBack,
-    onOpenFull,
-    watchInApp = false,
-    onMore,
-    title,
-}: SessionChromeProps): ReactElement {
+export function SessionChrome({ onBack, onOpenFull, watchInApp = false, onMore }: SessionChromeProps): ReactElement {
     const colors = useColors()
     const styles = useStyles()
+    const glass = useMobileLiquidGlass()
     const openLabel = watchInApp ? 'Watch replay' : 'Open full replay'
     const OpenIcon = watchInApp ? PlayIcon : ExternalLinkIcon
     return (
         <ScreenChrome
             onBack={onBack}
             backTestID="replay-back"
-            title={title}
             nativeActions={
                 Platform.OS === 'ios' ? (
                     <>
@@ -70,7 +63,7 @@ export function SessionChrome({
                                 disabled={!onOpenFull}
                                 accessibilityRole={watchInApp ? 'button' : 'link'}
                                 accessibilityLabel={openLabel}
-                                pressedBackground={colors.background}
+                                pressedBackground={glass ? colors.pressOverlay : colors.background}
                                 style={styles.full}
                                 testID="session-open-full"
                             >
@@ -83,7 +76,7 @@ export function SessionChrome({
                         onPress={() => onMore?.()}
                         disabled={!onMore}
                         accessibilityLabel="More"
-                        pressedBackground={colors.background}
+                        pressedBackground={glass ? colors.pressOverlay : colors.background}
                         style={styles.more}
                         testID="replay-more"
                     >

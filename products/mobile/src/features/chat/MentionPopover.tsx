@@ -1,9 +1,11 @@
 import type { ReactElement } from 'react'
-import { ScrollView, Text, View } from 'react-native'
+import { Platform, ScrollView, Text, View } from 'react-native'
 
 import { formatRelativeAgo } from '@/lib/dates'
+import { useMobileLiquidGlass } from '@/lib/featureFlags'
 import type { InboxItem } from '@/model/types'
 import { Dot } from '@/ui/Dot'
+import { GlassBackdrop } from '@/ui/GlassSurface'
 import { Pressable44 } from '@/ui/Pressable44'
 import { createStyles, useTheme } from '@/ui/theme'
 import { radii, type } from '@/ui/tokens'
@@ -17,15 +19,20 @@ interface MentionPopoverProps {
 export function MentionPopover({ items, now, onPick }: MentionPopoverProps): ReactElement {
     const { colors, shadows, accentColor } = useTheme()
     const styles = useStyles()
+    const glass = useMobileLiquidGlass()
     return (
-        <View style={[styles.popover, shadows.popover]} testID="mention-popover">
+        <View
+            style={[styles.popover, glass ? styles.glassBorder : [styles.solid, shadows.popover]]}
+            testID="mention-popover"
+        >
+            {glass ? <GlassBackdrop variant="thick" radius={radii.menuRow} opaque={Platform.OS === 'android'} /> : null}
             <ScrollView keyboardShouldPersistTaps="handled">
                 <Text style={[type.eyebrow, styles.eyebrow]}>ADD A REPORT</Text>
                 {items.map((item) => (
                     <Pressable44
                         key={item.id}
                         onPress={() => onPick(item)}
-                        pressedBackground={colors.background}
+                        pressedBackground={glass ? colors.pressOverlay : colors.background}
                         style={styles.row}
                         testID={`mention-${item.reportId}`}
                     >
@@ -52,11 +59,11 @@ const useStyles = createStyles(({ colors }) => ({
         // 260pt content box plus 6pt padding and a 1pt border on each side.
         maxHeight: 274,
         borderWidth: 1,
-        borderColor: colors.hairline,
         borderRadius: radii.menuRow,
-        backgroundColor: colors.surface,
         padding: 6,
     },
+    solid: { borderColor: colors.hairline, backgroundColor: colors.surface },
+    glassBorder: { borderColor: 'transparent' },
     eyebrow: {
         color: colors.tertiary,
         paddingTop: 8,

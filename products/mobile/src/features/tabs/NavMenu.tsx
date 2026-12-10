@@ -1,11 +1,12 @@
-import { type ComponentType, type ReactElement, useEffect, useState } from 'react'
-import { ScrollView, Text, View } from 'react-native'
+import { type ComponentType, type ReactElement, type ReactNode, useEffect, useState } from 'react'
+import { ScrollView, type StyleProp, Text, View, type ViewStyle } from 'react-native'
 import { useAuthStore } from '@/auth/authStore'
 import { ProjectSheet } from '@/features/projects/ProjectSheet'
 import { InternalUsersToggle } from '@/features/settings/InternalUsersToggle'
 import type { PostHogStatus } from '@/features/status/usePostHogStatus'
 import { track } from '@/lib/analytics'
 import { FloatingCard } from '@/ui/FloatingCard'
+import { GlassBackdrop } from '@/ui/GlassSurface'
 import { ChevronUpDownIcon } from '@/ui/icons/ChevronUpDownIcon'
 import { ExternalLinkIcon } from '@/ui/icons/ExternalLinkIcon'
 import { GlobeIcon } from '@/ui/icons/GlobeIcon'
@@ -15,6 +16,7 @@ import { SettingsIcon } from '@/ui/icons/SettingsIcon'
 import { SignOutIcon } from '@/ui/icons/SignOutIcon'
 import type { IconProps } from '@/ui/icons/types'
 import { Pressable44 } from '@/ui/Pressable44'
+import { useScreenBlurTarget } from '@/ui/ScreenBlur'
 import { createStyles, useColors } from '@/ui/theme'
 import { iconSizes, radii, type } from '@/ui/tokens'
 import { useFloatingMenuStyle } from '@/ui/useFloatingMenuStyle'
@@ -22,10 +24,12 @@ import { useSceneDimensions } from '@/ui/useSceneDimensions'
 import { topOffset, useScreenInsets } from '@/ui/useScreenInsets'
 
 import { SignOutConfirm } from '../settings/SignOutConfirm'
+import { TABS_MENU_TOP } from './TabsHeader'
 import type { TabHeaderSlot } from './tabHeaderStore'
 
 interface NavMenuProps {
     visible: boolean
+    glass?: boolean
     projectName: string
     organizationName: string
     /** The focused tab's Edit pins row, in its own section above Settings. Null leaves the section out. */
@@ -55,10 +59,61 @@ interface MenuRowProps {
     Icon: ComponentType<IconProps>
     disabled?: boolean
     onPress: () => void
+    look: MenuLook
     testID: string
 }
 
-function MenuRow({ label, Icon, disabled = false, onPress, testID }: MenuRowProps): ReactElement {
+interface MenuLook {
+    pressed: string
+    width: number
+    top: number
+    card: StyleProp<ViewStyle>
+    initialScale?: number
+    scrimColor?: string
+    surface?: ReactNode
+    header: StyleProp<ViewStyle>
+    row: StyleProp<ViewStyle>
+    divider: StyleProp<ViewStyle>
+    sectionDivider: StyleProp<ViewStyle>
+    confirm: StyleProp<ViewStyle>
+}
+
+function useMenuLook(glass: boolean): MenuLook {
+    const colors = useColors()
+    const styles = useStyles()
+    const blurTarget = useScreenBlurTarget()
+    const { width: windowWidth } = useSceneDimensions()
+    if (!glass) {
+        return {
+            pressed: colors.sunken,
+            width: Math.min(400, Math.round(windowWidth * 0.75) + 22),
+            top: 60,
+            card: styles.card,
+            header: styles.header,
+            row: styles.row,
+            divider: styles.divider,
+            sectionDivider: [styles.divider, styles.sectionDivider],
+            confirm: styles.confirm,
+        }
+    }
+    // The glass menu grows out of the header capsule and leaves the screen undimmed, like a system menu.
+    return {
+        pressed: colors.pressOverlay,
+        width: Math.min(320, Math.max(254, Math.round(windowWidth * 0.65))),
+        top: TABS_MENU_TOP,
+        card: [styles.card, styles.glassCard],
+        initialScale: 0.45,
+        scrimColor: 'transparent',
+        surface: <GlassBackdrop variant="thick" radius={28} blurTarget={blurTarget} />,
+        header: [styles.header, styles.glassRow],
+        row: [styles.row, styles.glassRow],
+        divider: [styles.divider, styles.glassDivider],
+        sectionDivider: [styles.divider, styles.sectionDivider, styles.glassDivider],
+        confirm: [styles.confirm, styles.glassConfirm],
+    }
+}
+
+function MenuRow({ label, Icon, disabled = false, onPress, look, testID }: MenuRowProps): ReactElement {
     const colors = useColors()
     const styles = useStyles()
     return (
@@ -67,8 +122,8 @@ function MenuRow({ label, Icon, disabled = false, onPress, testID }: MenuRowProp
             disabled={disabled}
             accessibilityLabel={label}
             accessibilityState={{ disabled }}
-            pressedBackground={colors.sunken}
-            style={styles.row}
+            pressedBackground={look.pressed}
+            style={look.row}
             testID={testID}
         >
             <Icon size={iconSizes.control} color={disabled ? colors.disabled : undefined} />
@@ -77,8 +132,54 @@ function MenuRow({ label, Icon, disabled = false, onPress, testID }: MenuRowProp
     )
 }
 
+interface StatusRowProps {
+    look: MenuLook
+    statusUpdate: PostHogStatus['summary']
+    indicatorColor: PostHogStatus['indicatorColor']
+    onPress: () => void
+}
+
+function StatusRow({ look, statusUpdate, indicatorColor, onPress }: StatusRowProps): ReactElement {
+    const colors = useColors()
+    const styles = useStyles()
+    return (
+        <Pressable44
+            accessibilityRole="link"
+            accessibilityLabel={
+                statusUpdate
+                    ? `PostHog status: ${statusUpdate}`
+                    : indicatorColor
+                      ? 'PostHog status: All systems operational'
+                      : 'PostHog status'
+            }
+            pressedBackground={look.pressed}
+            style={look.row}
+            onPress={onPress}
+            testID="nav-status"
+        >
+            {indicatorColor ? (
+                <View style={styles.statusIcon}>
+                    <View style={[styles.statusDot, { backgroundColor: colors[indicatorColor] }]} />
+                </View>
+            ) : (
+                <GlobeIcon size={iconSizes.control} />
+            )}
+            <View style={styles.statusBody}>
+                <Text style={styles.statusTitle}>PostHog status</Text>
+                {statusUpdate ? (
+                    <Text style={styles.statusSummary} numberOfLines={2}>
+                        {statusUpdate}
+                    </Text>
+                ) : null}
+            </View>
+            <ExternalLinkIcon size={iconSizes.small} color={colors.tertiary} />
+        </Pressable44>
+    )
+}
+
 export function NavMenu({
     visible,
+    glass = false,
     projectName,
     organizationName,
     editPins,
@@ -97,10 +198,8 @@ export function NavMenu({
     const colors = useColors()
     const styles = useStyles()
     const insets = useScreenInsets()
-    const { width: windowWidth } = useSceneDimensions()
-    // The handoff's 75% width is the content box; padding and border add 22pt.
-    const width = Math.min(400, Math.round(windowWidth * 0.75) + 22)
-    const cardStyle = useFloatingMenuStyle(topOffset(insets, 60), width)
+    const look = useMenuLook(glass)
+    const cardStyle = useFloatingMenuStyle(topOffset(insets, look.top), look.width)
     const [pickingProject, setPickingProject] = useState(false)
 
     useEffect(() => {
@@ -128,9 +227,13 @@ export function NavMenu({
                 visible={visible && !pickingProject}
                 onClose={onClose}
                 transformOrigin="top right"
+                initialScale={look.initialScale}
+                scrimColor={look.scrimColor}
                 accessibilityLabel="Menu"
                 testID="nav-menu"
-                style={[styles.card, cardStyle]}
+                style={[look.card, cardStyle]}
+                surface={look.surface}
+                glass={glass}
             >
                 <ScrollView keyboardShouldPersistTaps="handled">
                     <Pressable44
@@ -140,8 +243,8 @@ export function NavMenu({
                             .filter(Boolean)
                             .join(', ')}
                         accessibilityHint="Switch project"
-                        pressedBackground={colors.sunken}
-                        style={styles.header}
+                        pressedBackground={look.pressed}
+                        style={look.header}
                         testID="nav-project"
                     >
                         <View style={styles.labels}>
@@ -157,7 +260,7 @@ export function NavMenu({
 
                         <ChevronUpDownIcon size={iconSizes.small} color={colors.tertiary} />
                     </Pressable44>
-                    <View style={styles.divider} />
+                    <View style={look.divider} />
                     {confirmingSignOut ? (
                         <SignOutConfirm
                             from="nav_menu"
@@ -165,43 +268,18 @@ export function NavMenu({
                             error={signOutError}
                             onCancel={onCancelSignOut}
                             onConfirm={onConfirmSignOut}
-                            style={styles.confirm}
+                            style={look.confirm}
                             testIDPrefix="nav"
                         />
                     ) : (
                         <>
-                            <Pressable44
-                                accessibilityRole="link"
-                                accessibilityLabel={
-                                    statusUpdate
-                                        ? `PostHog status: ${statusUpdate}`
-                                        : indicatorColor
-                                          ? 'PostHog status: All systems operational'
-                                          : 'PostHog status'
-                                }
-                                pressedBackground={colors.sunken}
-                                style={styles.row}
+                            <StatusRow
+                                look={look}
+                                statusUpdate={statusUpdate}
+                                indicatorColor={indicatorColor}
                                 onPress={onOpenStatus}
-                                testID="nav-status"
-                            >
-                                {indicatorColor ? (
-                                    <View style={styles.statusIcon}>
-                                        <View style={[styles.statusDot, { backgroundColor: colors[indicatorColor] }]} />
-                                    </View>
-                                ) : (
-                                    <GlobeIcon size={iconSizes.control} />
-                                )}
-                                <View style={styles.statusBody}>
-                                    <Text style={styles.statusTitle}>PostHog status</Text>
-                                    {statusUpdate ? (
-                                        <Text style={styles.statusSummary} numberOfLines={2}>
-                                            {statusUpdate}
-                                        </Text>
-                                    ) : null}
-                                </View>
-                                <ExternalLinkIcon size={iconSizes.small} color={colors.tertiary} />
-                            </Pressable44>
-                            <View style={[styles.divider, styles.sectionDivider]} />
+                            />
+                            <View style={look.sectionDivider} />
                             {navList ? (
                                 <>
                                     {navList.showInternalUsersToggle ? (
@@ -212,6 +290,7 @@ export function NavMenu({
                                             label={navList.pin.pinned ? 'Unpin from navigation' : 'Pin to navigation'}
                                             Icon={PinIcon}
                                             onPress={navList.pin.onToggle}
+                                            look={look}
                                             testID={navList.pin.pinned ? 'nav-list-unpin' : 'nav-list-pin'}
                                         />
                                     ) : null}
@@ -220,10 +299,11 @@ export function NavMenu({
                                             label="Open on web"
                                             Icon={ExternalLinkIcon}
                                             onPress={navList.onOpenWeb}
+                                            look={look}
                                             testID="nav-list-open-web"
                                         />
                                     ) : null}
-                                    <View style={[styles.divider, styles.sectionDivider]} />
+                                    <View style={look.sectionDivider} />
                                 </>
                             ) : null}
                             {editPins ? (
@@ -233,18 +313,26 @@ export function NavMenu({
                                         Icon={GripIcon}
                                         onPress={editPins.onPress}
                                         disabled={editPins.disabled}
+                                        look={look}
                                         testID="views-edit-pins"
                                     />
-                                    <View style={[styles.divider, styles.sectionDivider]} />
+                                    <View style={look.sectionDivider} />
                                 </>
                             ) : null}
                             <MenuRow
                                 label="Settings"
                                 Icon={SettingsIcon}
                                 onPress={openSettings}
+                                look={look}
                                 testID="nav-settings"
                             />
-                            <MenuRow label="Sign out" Icon={SignOutIcon} onPress={onSignOut} testID="nav-sign-out" />
+                            <MenuRow
+                                label="Sign out"
+                                Icon={SignOutIcon}
+                                onPress={onSignOut}
+                                look={look}
+                                testID="nav-sign-out"
+                            />
                         </>
                     )}
                 </ScrollView>
@@ -263,6 +351,7 @@ const useStyles = createStyles(({ colors }) => ({
         paddingHorizontal: 10,
         paddingBottom: 12,
     },
+    glassCard: { borderWidth: 0, borderRadius: 28, paddingHorizontal: 0, paddingBottom: 8 },
     header: {
         minHeight: 52,
         paddingVertical: 12,
@@ -310,8 +399,23 @@ const useStyles = createStyles(({ colors }) => ({
     rowLabelDisabled: {
         color: colors.disabled,
     },
+    // An inset platter keeps the pressed row inside the rounded corners of the card.
+    glassRow: {
+        minHeight: 46,
+        paddingVertical: 11,
+        marginHorizontal: 6,
+        paddingHorizontal: 12,
+        gap: 13,
+    },
+    glassDivider: {
+        marginHorizontal: 18,
+        marginTop: 6,
+        marginBottom: 6,
+        backgroundColor: `${colors.ink}1F`,
+    },
     confirm: {
         paddingHorizontal: 14,
         paddingTop: 8,
     },
+    glassConfirm: { paddingHorizontal: 18 },
 }))

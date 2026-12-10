@@ -1,6 +1,7 @@
 import type { QueryKey } from '@tanstack/react-query'
 import { type ReactElement, type ReactNode, useMemo, useState } from 'react'
 import { ScrollView, Text, View } from 'react-native'
+import { useMobileLiquidGlass } from '@/lib/featureFlags'
 import type { InsightSnapshot } from '@/model/views'
 import { BarList } from '@/ui/chart/BarList'
 import { ChartLegend, useChartLegend } from '@/ui/chart/ChartLegend'
@@ -12,6 +13,7 @@ import { useChartListMotion } from '@/ui/chart/selection/ChartSelectionProvider'
 import { SQL_TABLE_MAX_ROWS, sqlRowsText } from '@/ui/chart/sqlCellFormat'
 import type { BarLayout, ChartAccessibilityAction } from '@/ui/chart/types'
 import { Eyebrow } from '@/ui/Eyebrow'
+import { GlassBackdrop, glassPressStyle } from '@/ui/GlassSurface'
 import { BarChartIcon } from '@/ui/icons/BarChartIcon'
 import { Pressable44 } from '@/ui/Pressable44'
 import { ScreenChrome } from '@/ui/ScreenChrome'
@@ -20,7 +22,6 @@ import { SCREEN_CONTENT_TOP } from '@/ui/screenLayout'
 import { createStyles, useTheme } from '@/ui/theme'
 import { iconSizes, layout, radii, type } from '@/ui/tokens'
 import { bottomOffset, topOffset, useScreenInsets } from '@/ui/useScreenInsets'
-import { type ScrollTitleState, useScrollTitle } from '@/ui/useScrollTitle'
 
 import { useChartPreferences } from '../chartPreferencesStore'
 import { useInsightChartModel } from '../InsightChart'
@@ -65,7 +66,7 @@ export function FullScreenChart({ shortId, queryKey }: FullScreenChartProps): Re
     const snapshot = useSnapshot<InsightSnapshot>(key)
     const styles = useStyles()
     const { colors, shadows } = useTheme()
-    const scrollTitle = useScrollTitle(snapshot?.name ?? '')
+    const glass = useMobileLiquidGlass()
     const preferredLayout = useChartPreferences((state) => state.barLayout)
     const setBarLayout = useChartPreferences((state) => state.setBarLayout)
     const barLayout = snapshot ? snapshotBarLayout(snapshot, preferredLayout) : 'grouped'
@@ -82,7 +83,6 @@ export function FullScreenChart({ shortId, queryKey }: FullScreenChartProps): Re
                 <ScreenChrome
                     onBack={back}
                     backTestID="chart-fullscreen-back"
-                    title={scrollTitle.title}
                     right={
                         showLayout ? (
                             <Pressable44
@@ -90,10 +90,12 @@ export function FullScreenChart({ shortId, queryKey }: FullScreenChartProps): Re
                                 accessibilityLabel={barLayout === 'stacked' ? 'Show grouped bars' : 'Show stacked bars'}
                                 accessibilityValue={{ text: barLayout === 'stacked' ? 'Stacked bars' : 'Grouped bars' }}
                                 accessibilityHint="Applies to all bar charts on this device."
-                                style={[styles.layoutButton, shadows.chip]}
-                                pressedBackground={colors.sunken}
+                                style={[styles.layoutButton, !glass && [styles.solidLayoutButton, shadows.chip]]}
+                                pressedBackground={glass ? undefined : colors.sunken}
+                                pressedStyle={glass ? glassPressStyle : undefined}
                                 testID="chart-layout-toggle"
                             >
+                                {glass ? <GlassBackdrop radius={23} /> : null}
                                 <BarChartIcon layout={barLayout} size={iconSizes.control} />
                             </Pressable44>
                         ) : null
@@ -102,7 +104,7 @@ export function FullScreenChart({ shortId, queryKey }: FullScreenChartProps): Re
             }
         >
             {snapshot && insightRenderState(snapshot) !== 'pending' ? (
-                <FullScreenBody scrollTitle={scrollTitle} snapshot={snapshot} queryKey={key} barLayout={barLayout} />
+                <FullScreenBody snapshot={snapshot} queryKey={key} barLayout={barLayout} />
             ) : (
                 <StateView
                     title="This chart isn't loaded"
@@ -119,12 +121,10 @@ export function FullScreenChart({ shortId, queryKey }: FullScreenChartProps): Re
 function FullScreenBody({
     snapshot,
     queryKey,
-    scrollTitle,
     barLayout,
 }: {
     snapshot: InsightSnapshot
     queryKey: QueryKey
-    scrollTitle: ScrollTitleState
     barLayout: BarLayout
 }): ReactElement {
     const styles = useStyles()
@@ -148,7 +148,7 @@ function FullScreenBody({
     }
     const header = (
         <View style={styles.header}>
-            <View onLayout={scrollTitle.onTitleLayout} style={styles.titleBlock}>
+            <View style={styles.titleBlock}>
                 <Eyebrow>{`Insight · ${snapshot.kindLabel}`}</Eyebrow>
                 <Text style={styles.title} numberOfLines={2} accessibilityRole="header">
                     {snapshot.name}
@@ -225,10 +225,7 @@ function FullScreenBody({
     return (
         <ScrollView
             contentContainerStyle={[styles.gutter, padding]}
-            onScroll={(event) => {
-                motion.onScroll()
-                scrollTitle.onScroll(event)
-            }}
+            onScroll={motion.onScroll}
             scrollEventThrottle={16}
             testID="chart-fullscreen"
         >
@@ -353,11 +350,13 @@ const useStyles = createStyles(({ colors }) => ({
         width: 46,
         height: 46,
         borderRadius: radii.pill,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    solidLayoutButton: {
         backgroundColor: colors.surface,
         borderWidth: 1,
         borderColor: colors.border,
-        alignItems: 'center',
-        justifyContent: 'center',
     },
     legend: {
         flex: 1,

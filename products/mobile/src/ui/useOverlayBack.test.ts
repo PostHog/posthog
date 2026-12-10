@@ -1,7 +1,8 @@
 import { act, renderHook } from '@testing-library/react-native'
 import { BackHandler } from 'react-native'
 
-import { useOverlayBack } from './useOverlayBack'
+import { useNavigationOverlayStore } from './overlayDismiss'
+import { useOverlayBack, useOverlayTabBarHidden } from './useOverlayBack'
 
 let mockFocused = true
 jest.mock('expo-router', () => ({ useIsFocused: () => mockFocused }))
@@ -57,5 +58,38 @@ test('Android Back dismisses the top overlay before falling through to the page'
         mockFocused = true
         view.unmount()
         listener.mockRestore()
+    }
+})
+
+test('tab chrome stays hidden until the focused sheet unmounts, independent of Back handling', () => {
+    const close = jest.fn()
+    const view = renderHook<void, { visible: boolean; mounted: boolean }>(
+        ({ visible, mounted }) => {
+            useOverlayBack(visible, close)
+            useOverlayTabBarHidden(mounted)
+        },
+        { initialProps: { visible: true, mounted: true } }
+    )
+    try {
+        expect(useNavigationOverlayStore.getState().hiddenTabBarKeys).toHaveLength(1)
+        expect(useNavigationOverlayStore.getState().keys).toHaveLength(1)
+
+        view.rerender({ visible: false, mounted: true })
+        expect(useNavigationOverlayStore.getState().hiddenTabBarKeys).toHaveLength(1)
+        expect(useNavigationOverlayStore.getState().keys).toHaveLength(0)
+
+        mockFocused = false
+        view.rerender({ visible: false, mounted: true })
+        expect(useNavigationOverlayStore.getState().hiddenTabBarKeys).toHaveLength(0)
+
+        mockFocused = true
+        view.rerender({ visible: false, mounted: true })
+        expect(useNavigationOverlayStore.getState().hiddenTabBarKeys).toHaveLength(1)
+
+        view.rerender({ visible: false, mounted: false })
+        expect(useNavigationOverlayStore.getState().hiddenTabBarKeys).toHaveLength(0)
+    } finally {
+        mockFocused = true
+        view.unmount()
     }
 })

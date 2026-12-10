@@ -3,6 +3,7 @@ import type { Accent } from '@/model/types'
 import { resolveColorScheme, useAppearanceStore } from '@/ui/appearanceStore'
 
 import { DARK_CHART_PALETTE, LIGHT_CHART_PALETTE } from './chart/palette'
+import { withDefaultFontFamily } from './fontFamily'
 
 export type ColorScheme = 'light' | 'dark'
 
@@ -261,7 +262,11 @@ export function createStyles<T extends NamedStyles<T>>(factory: (theme: Theme) =
         const scheme = useColorSchemeName()
         let sheet = sheets[scheme]
         if (sheet === undefined) {
-            sheet = StyleSheet.create(factory(themes[scheme]))
+            const styles = factory(themes[scheme])
+            for (const name in styles) {
+                styles[name] = withDefaultFontFamily(styles[name])
+            }
+            sheet = StyleSheet.create(styles)
             sheets[scheme] = sheet
         }
         return sheet

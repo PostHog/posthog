@@ -1,7 +1,6 @@
-import { BlurTargetView } from 'expo-blur'
 import { usePathname } from 'expo-router'
 import { type ReactElement, useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
-import type { TextInputInstance, ViewInstance } from 'react-native'
+import type { TextInputInstance } from 'react-native'
 import { Keyboard, ScrollView, View } from 'react-native'
 import { useReanimatedKeyboardAnimation } from 'react-native-keyboard-controller'
 import Animated, { useAnimatedStyle } from 'react-native-reanimated'
@@ -50,6 +49,7 @@ import {
 } from './chatRunOptions'
 import { type ChatSheetSource, useChatSheetEvents } from './chatSheetEvents'
 import { inboxContextItem, reportContextFromItem, reportContextFromView } from './contextPrompt'
+import { GlassComposerBackdrop, GlassComposerDismissArea } from './GlassChatComposer'
 import { MentionPopover } from './MentionPopover'
 import {
     canDrain,
@@ -80,6 +80,7 @@ interface ChatScreenProps {
     initialRunId?: string
     source: ChatSheetSource
     autoFocus?: boolean
+    floatingComposer?: boolean
     onBack: () => void
     onNewChat?: () => void
 }
@@ -98,6 +99,7 @@ export function ChatScreen({
     initialRunId,
     source,
     autoFocus = false,
+    floatingComposer = false,
     onBack,
     onNewChat,
 }: ChatScreenProps): ReactElement {
@@ -118,7 +120,6 @@ export function ChatScreen({
     const contentInset = aiIncident ? 0 : headerInset
     const demo = useDataMode() === 'demo'
     const keyboard = useReanimatedKeyboardAnimation()
-    const blurTarget = useRef<ViewInstance>(null)
     const archiveActions = useArchiveChat()
     const activeArchiveTarget = useRef(session.taskId)
     useEffect(() => {
@@ -132,6 +133,9 @@ export function ChatScreen({
     const queueEpoch = useRef(0)
     const conversationEpoch = useRef(0)
     const [visible, setVisible] = useState(true)
+    const [composerExpanded, setComposerExpanded] = useState(false)
+    const floating = floatingComposer && !composerExpanded
+    const expandComposer = (): void => setComposerExpanded(true)
     const pathname = usePathname()
     const userUuid = useAuthStore((state) => state.user?.uuid)
     useEffect(() => {
@@ -150,8 +154,9 @@ export function ChatScreen({
         queueEpoch.current++
         conversationEpoch.current++
         setVisible(false)
+        if (floating) Keyboard.dismiss()
         onBack()
-    }, [onBack])
+    }, [floating, onBack])
     const accountScope = useAuthStore((state) =>
         JSON.stringify([state.host, state.projectId, state.user?.uuid, sessionGeneration()])
     )
@@ -532,6 +537,7 @@ export function ChatScreen({
         if (!ready) {
             return
         }
+        if (floating) expandComposer()
         setMentionOpen(false)
         const options = sendOptions()
         const context = buildContext()
@@ -629,11 +635,17 @@ export function ChatScreen({
         ) : null
 
     return (
-        <View style={styles.page} testID="chat-screen">
+        <View
+            style={floating ? styles.fill : styles.page}
+            accessibilityViewIsModal={floating}
+            onAccessibilityEscape={floating ? close : undefined}
+            testID="chat-screen"
+        >
             <OverlayHost>
-                <View style={styles.page}>
-                    <BlurTargetView
-                        ref={blurTarget}
+                {floating ? <GlassComposerBackdrop onClose={close} /> : null}
+                <View style={floating ? styles.fill : styles.page} pointerEvents={floating ? 'box-none' : undefined}>
+                    <View
+                        pointerEvents={floating ? 'box-none' : undefined}
                         style={[
                             styles.body,
                             {
@@ -645,13 +657,18 @@ export function ChatScreen({
                             },
                         ]}
                     >
-                        <Animated.View style={[styles.keyboard, keyboardStyle]}>
+                        <Animated.View
+                            style={[styles.keyboard, keyboardStyle]}
+                            pointerEvents={floating ? 'box-none' : undefined}
+                        >
                             {aiIncident ? (
                                 <View style={{ paddingTop: headerInset }}>
                                     <AiIncidentNotice incident={aiIncident} />
                                 </View>
                             ) : null}
-                            {showEmptyState ? (
+                            {floating ? (
+                                <GlassComposerDismissArea onClose={close} />
+                            ) : showEmptyState ? (
                                 <ScrollView
                                     style={styles.empty}
                                     contentContainerStyle={{ flexGrow: 1, paddingTop: contentInset, paddingBottom: 16 }}
@@ -725,6 +742,7 @@ export function ChatScreen({
                                             ) : null}
                                             <Composer
                                                 compact={compact}
+                                                onExpand={floating ? expandComposer : undefined}
                                                 ref={inputRef}
                                                 text={text}
                                                 onChangeText={changeText}
@@ -751,17 +769,18 @@ export function ChatScreen({
                                 </ChatAccessGate>
                             </View>
                         </Animated.View>
-                    </BlurTargetView>
-                    <ChatHeader
-                        compact={compact}
-                        key={session.taskId ?? 'new'}
-                        webUrl={demo ? undefined : taskWebUrl(scope, session.taskId)}
-                        blurTarget={blurTarget}
-                        onBack={close}
-                        onNewChat={startNewChat}
-                        newChatDisabledReason={newChatDisabledReason}
-                        onArchive={session.taskId ? archiveChat : undefined}
-                    />
+                    </View>
+                    {floating ? null : (
+                        <ChatHeader
+                            compact={compact}
+                            key={session.taskId ?? 'new'}
+                            webUrl={demo ? undefined : taskWebUrl(scope, session.taskId)}
+                            onBack={close}
+                            onNewChat={startNewChat}
+                            newChatDisabledReason={newChatDisabledReason}
+                            onArchive={session.taskId ? archiveChat : undefined}
+                        />
+                    )}
                     <ChatOptionsSheet
                         visible={optionsOpen}
                         page={optionsPage}
@@ -780,6 +799,7 @@ export function ChatScreen({
 }
 
 const useStyles = createStyles(({ colors }) => ({
+    fill: { flex: 1 },
     page: {
         flex: 1,
         backgroundColor: colors.surface,

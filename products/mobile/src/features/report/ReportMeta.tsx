@@ -1,9 +1,11 @@
 import type { ReactElement, ReactNode } from 'react'
 import { Text, type TextStyle, View } from 'react-native'
 
+import { useMobileLiquidGlass } from '@/lib/featureFlags'
 import type { ReportOwner, ReportPriority, ReportView } from '@/model/types'
 import { Avatar } from '@/ui/Avatar'
 import { Dot } from '@/ui/Dot'
+import { GlassBackdrop, glassPressStyle } from '@/ui/GlassSurface'
 import { ChevronDownIcon } from '@/ui/icons/ChevronDownIcon'
 import { Pressable44 } from '@/ui/Pressable44'
 import { createStyles, useColors } from '@/ui/theme'
@@ -99,15 +101,18 @@ interface ChipProps {
 function Chip({ accessibilityLabel, leading, label, labelStyle, onPress, testID }: ChipProps): ReactElement {
     const styles = useStyles()
     const colors = useColors()
+    const glass = useMobileLiquidGlass()
     return (
         <Pressable44
             onPress={onPress}
             accessibilityRole="button"
             accessibilityLabel={accessibilityLabel}
-            pressedBackground={colors.pressed}
-            style={styles.chip}
+            pressedBackground={glass ? undefined : colors.pressed}
+            pressedStyle={glass ? glassPressStyle : undefined}
+            style={[styles.chip, !glass && styles.solidChip]}
             testID={testID}
         >
+            {glass ? <GlassBackdrop radius={16} /> : null}
             {leading}
             <View style={styles.chipBody}>
                 <Text numberOfLines={1} style={[styles.chipLabel, labelStyle]}>
@@ -135,6 +140,8 @@ const useStyles = createStyles(({ colors }) => ({
         paddingLeft: 8,
         paddingRight: 10,
         borderRadius: radii.pill,
+    },
+    solidChip: {
         borderWidth: 1,
         borderColor: colors.border,
         backgroundColor: colors.surface,

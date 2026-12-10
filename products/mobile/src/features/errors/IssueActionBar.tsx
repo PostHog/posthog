@@ -1,6 +1,9 @@
 import { Fragment, type ReactElement } from 'react'
 import { ActivityIndicator, Text, View } from 'react-native'
 
+import { useMobileLiquidGlass } from '@/lib/featureFlags'
+import { FadeEdge } from '@/ui/FadeEdge'
+import { GlassBackdrop, glassPressStyle } from '@/ui/GlassSurface'
 import { CheckCircleIcon } from '@/ui/icons/CheckCircleIcon'
 import { ComposeIcon } from '@/ui/icons/ComposeIcon'
 import { EyeOffIcon } from '@/ui/icons/EyeOffIcon'
@@ -38,6 +41,7 @@ export function IssueActionBar({
     const { colors, shadows } = useTheme()
     const styles = useStyles()
     const insets = useScreenInsets()
+    const glass = useMobileLiquidGlass()
     const buttons: PillButton[] = active
         ? [
               { key: 'resolve', label: 'Resolve', Icon: CheckCircleIcon, onPress: onResolve },
@@ -45,8 +49,17 @@ export function IssueActionBar({
           ]
         : [{ key: 'reopen', label: 'Reopen', Icon: RefreshIcon, onPress: onReopen }]
     return (
-        <View style={[styles.bar, { paddingBottom: bottomOffset(insets, 38) }]} testID="issue-action-bar">
-            <View style={[styles.pill, shadows.actionPill]}>
+        <View
+            style={[styles.bar, glass && styles.glassBar, { paddingBottom: bottomOffset(insets, 38) }]}
+            testID="issue-action-bar"
+        >
+            {glass ? (
+                <View pointerEvents="none" aria-hidden style={styles.fade}>
+                    <FadeEdge direction="up" solid={0.35} curve="smooth" />
+                </View>
+            ) : null}
+            <View style={[styles.pillFrame, glass ? styles.glassBorder : [styles.pill, shadows.actionPill]]}>
+                {glass ? <GlassBackdrop radius={27} /> : null}
                 <View style={styles.inner}>
                     {buttons.map(({ key, label, Icon, onPress }, index) => (
                         <Fragment key={key}>
@@ -57,7 +70,7 @@ export function IssueActionBar({
                                 accessibilityRole="button"
                                 accessibilityLabel={label}
                                 accessibilityState={{ disabled: pending, busy: pending }}
-                                pressedBackground={colors.background}
+                                pressedBackground={glass ? colors.pressOverlay : colors.background}
                                 style={styles.button}
                                 testID={`issue-${key}`}
                             >
@@ -78,12 +91,14 @@ export function IssueActionBar({
                 onPress={onChat}
                 accessibilityRole="button"
                 accessibilityLabel="Chat about this issue"
-                pressedBackground={colors.inkHover}
-                style={[styles.chat, shadows.fab]}
+                pressedBackground={glass ? undefined : colors.inkHover}
+                pressedStyle={glass ? glassPressStyle : undefined}
+                style={[styles.chat, !glass && [styles.solidChat, shadows.fab]]}
                 haptic="selection"
                 testID="issue-chat"
             >
-                <ComposeIcon size={iconSizes.navigation} color={colors.onInk} />
+                {glass ? <GlassBackdrop radius={27} variant="accent" /> : null}
+                <ComposeIcon size={iconSizes.navigation} color={glass ? colors.onAccent : colors.onInk} />
             </Pressable44>
         </View>
     )
@@ -101,14 +116,15 @@ const useStyles = createStyles(({ colors }) => ({
         borderTopColor: colors.footerHairline,
     },
     // 52pt buttons inside a 1pt border, the same as the report's action pill.
+    pillFrame: { flex: 1, height: 54, borderWidth: 1 },
     pill: {
-        flex: 1,
-        height: 54,
         borderRadius: radii.pill,
         backgroundColor: colors.surface,
-        borderWidth: 1,
         borderColor: colors.hairline,
     },
+    glassBorder: { borderColor: 'transparent' },
+    glassBar: { borderTopColor: 'transparent' },
+    fade: { position: 'absolute', top: -12, left: 0, right: 0, height: 12 },
     inner: {
         flex: 1,
         flexDirection: 'row',
@@ -130,6 +146,7 @@ const useStyles = createStyles(({ colors }) => ({
     labelPending: {
         color: colors.muted,
     },
+    solidChat: { backgroundColor: colors.ink },
     divider: {
         width: 1,
         marginVertical: 14,
@@ -139,7 +156,6 @@ const useStyles = createStyles(({ colors }) => ({
         width: 54,
         height: 54,
         borderRadius: radii.pill,
-        backgroundColor: colors.ink,
         alignItems: 'center',
         justifyContent: 'center',
     },

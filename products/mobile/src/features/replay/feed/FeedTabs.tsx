@@ -2,6 +2,7 @@ import { type ReactElement, useState } from 'react'
 import { type LayoutChangeEvent, Pressable, View } from 'react-native'
 import Animated, { interpolate, type SharedValue, useAnimatedStyle } from 'react-native-reanimated'
 
+import { GlassBackdrop } from '@/ui/GlassSurface'
 import { createStyles } from '@/ui/theme'
 
 import { FEED_TAB_LABELS, type FeedUnit } from './feedModel'
@@ -12,6 +13,7 @@ const UNDERLINE_WIDTH = 22
 const INACTIVE_OPACITY = 0.6
 
 interface FeedTabsProps {
+    glass: boolean
     unit: FeedUnit
     /** 0 on Moment, 1 on Full recording. A sideways swipe on the video moves it with the finger. */
     progress: SharedValue<number>
@@ -19,7 +21,7 @@ interface FeedTabsProps {
 }
 
 /** The feed's mode as two text tabs. The highlight follows `progress`, so it tracks a swipe before the tab changes. */
-export function FeedTabs({ unit, progress, onSelect }: FeedTabsProps): ReactElement {
+export function FeedTabs({ glass, unit, progress, onSelect }: FeedTabsProps): ReactElement {
     const styles = useStyles()
     const [centers, setCenters] = useState<[number, number] | null>(null)
     const onLayout = (index: number) => (event: LayoutChangeEvent) => {
@@ -46,7 +48,8 @@ export function FeedTabs({ unit, progress, onSelect }: FeedTabsProps): ReactElem
         opacity: interpolate(progress.value, [0, 1], [INACTIVE_OPACITY, 1], 'clamp'),
     }))
     return (
-        <View style={styles.tabs} accessibilityRole="tablist">
+        <View style={[styles.tabs, glass && styles.glassTabs]} accessibilityRole="tablist">
+            {glass ? <GlassBackdrop variant="clear" radius={22} /> : null}
             {UNITS.map((option, index) => {
                 const selected = option === unit
                 return (
@@ -58,7 +61,7 @@ export function FeedTabs({ unit, progress, onSelect }: FeedTabsProps): ReactElem
                         accessibilityState={{ selected }}
                         accessibilityLabel={FEED_TAB_LABELS[option]}
                         hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
-                        style={styles.tab}
+                        style={[styles.tab, glass && styles.glassTab]}
                         testID={`feed-tab-${option}`}
                     >
                         <Animated.Text
@@ -82,6 +85,8 @@ const useStyles = createStyles(() => ({
         alignItems: 'center',
         gap: 20,
     },
+    glassTabs: { paddingHorizontal: 12, gap: 14, minWidth: 0, flexShrink: 1 },
+    glassTab: { minWidth: 0, flexShrink: 1 },
     tab: {
         height: 44,
         justifyContent: 'center',

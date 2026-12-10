@@ -2,8 +2,10 @@ import { type ReactElement, useEffect, useMemo, useState } from 'react'
 import { ActivityIndicator, Keyboard, ScrollView, Text, TextInput, View } from 'react-native'
 import { Gesture, GestureDetector } from 'react-native-gesture-handler'
 import { useReanimatedKeyboardAnimation } from 'react-native-keyboard-controller'
+import { useMobileLiquidGlass } from '@/lib/featureFlags'
 import { useAsyncAction } from '@/lib/useAsyncAction'
 import { BottomSheet } from '@/ui/BottomSheet'
+import { GlassBackdrop, glassPressStyle } from '@/ui/GlassSurface'
 import { Pressable44 } from '@/ui/Pressable44'
 import { createStyles, useColors } from '@/ui/theme'
 import { inputReset, radii, type } from '@/ui/tokens'
@@ -21,6 +23,7 @@ interface AiActionSheetProps {
 
 export function AiActionSheet({ action, visible, onClose, onConfirm }: AiActionSheetProps): ReactElement | null {
     const colors = useColors()
+    const glass = useMobileLiquidGlass()
     const styles = useStyles()
     const [message, setMessage] = useState('')
     const [error, setError] = useState<string>()
@@ -95,10 +98,12 @@ export function AiActionSheet({ action, visible, onClose, onConfirm }: AiActionS
                         disabled={disabled}
                         haptic="light"
                         accessibilityState={{ busy: send.pending, disabled }}
-                        pressedBackground={colors.accentHover}
-                        style={[styles.confirm, disabled && styles.disabled]}
+                        pressedBackground={glass ? undefined : colors.accentHover}
+                        pressedStyle={glass ? glassPressStyle : undefined}
+                        style={[styles.confirm, !glass && styles.solidConfirm, disabled && styles.disabled]}
                         testID="ai-action-confirm"
                     >
+                        {glass && !disabled ? <GlassBackdrop radius={26} variant="accent" /> : null}
                         {send.pending ? <ActivityIndicator size="small" color={colors.onAccent} /> : null}
                         <Text style={styles.confirmText}>Send message</Text>
                     </Pressable44>
@@ -158,8 +163,8 @@ const useStyles = createStyles(({ colors }) => ({
         borderRadius: radii.pill,
         alignItems: 'center',
         justifyContent: 'center',
-        backgroundColor: colors.accent,
     },
+    solidConfirm: { backgroundColor: colors.accent },
     confirmText: {
         ...type.button,
         color: colors.onAccent,

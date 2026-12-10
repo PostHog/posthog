@@ -1,14 +1,5 @@
-import { BlurTargetView } from 'expo-blur'
 import { type ReactElement, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import {
-    ActivityIndicator,
-    Keyboard,
-    ScrollView,
-    Text,
-    type TextInputInstance,
-    View,
-    type ViewInstance,
-} from 'react-native'
+import { ActivityIndicator, Keyboard, ScrollView, Text, type TextInputInstance, View } from 'react-native'
 import { useReanimatedKeyboardAnimation } from 'react-native-keyboard-controller'
 import Animated, { useAnimatedStyle } from 'react-native-reanimated'
 
@@ -28,6 +19,7 @@ import { ChatEmptyState } from '../ChatEmptyState'
 import { ChatErrorNotice } from '../ChatErrorNotice'
 import { CHAT_HEADER_HEIGHT, ChatHeader } from '../ChatHeader'
 import { type ChatSheetSource, useChatSheetEvents } from '../chatSheetEvents'
+import { GlassComposerBackdrop, GlassComposerDismissArea } from '../GlassChatComposer'
 import { SessionThread, type SessionThreadState } from '../session/SessionThread'
 import { useChatDraft } from '../useChatDraft'
 import { ClassicComposer } from './ClassicComposer'
@@ -42,6 +34,7 @@ interface ClassicChatScreenProps {
     initialConversation?: Awaited<ReturnType<typeof getConversation>>
     source: ChatSheetSource
     autoFocus: boolean
+    floatingComposer?: boolean
     onBack: () => void
     onNewChat: () => void
 }
@@ -51,6 +44,7 @@ export function ClassicChatScreen({
     initialConversation,
     source,
     autoFocus,
+    floatingComposer = false,
     onBack,
     onNewChat,
 }: ClassicChatScreenProps): ReactElement {
@@ -83,10 +77,12 @@ export function ClassicChatScreen({
     )
     const scope = useProjectScope()
     const insets = useScreenInsets()
-    const blurTarget = useRef<ViewInstance>(null)
     const input = useRef<TextInputInstance>(null)
     const draft = useChatDraft(chat.id, undefined, false, 'conversation')
     const [sending, setSending] = useState(false)
+    const [composerExpanded, setComposerExpanded] = useState(false)
+    const floating = floatingComposer && !composerExpanded
+    const expandComposer = (): void => setComposerExpanded(true)
     const [saving, setSaving] = useState(false)
     const saveLock = useRef(false)
     const sendLock = useRef(false)
@@ -119,6 +115,7 @@ export function ClassicChatScreen({
     const send = async (): Promise<void> => {
         const text = draft.draft.text.trim()
         if (!text || sendLock.current || chat.working || chat.loading || !draft.ready) return
+        if (floating) expandComposer()
         sendLock.current = true
         setSending(true)
         const generation = lifetime.current
@@ -169,11 +166,22 @@ export function ClassicChatScreen({
         [autoFocus]
     )
     return (
-        <View style={styles.screen} testID="classic-chat-screen">
+        <View
+            style={floating ? styles.fill : styles.screen}
+            accessibilityViewIsModal={floating}
+            onAccessibilityEscape={floating ? close : undefined}
+            testID="classic-chat-screen"
+        >
             <OverlayHost>
-                <BlurTargetView ref={blurTarget} style={styles.content}>
-                    <Animated.View style={[styles.fill, keyboardStyle]}>
-                        {!chat.loading && !chat.historyError && items.length === 0 ? (
+                {floating ? <GlassComposerBackdrop onClose={close} /> : null}
+                <View style={styles.content} pointerEvents={floating ? 'box-none' : undefined}>
+                    <Animated.View
+                        style={[styles.fill, keyboardStyle]}
+                        pointerEvents={floating ? 'box-none' : undefined}
+                    >
+                        {floating ? (
+                            <GlassComposerDismissArea onClose={close} />
+                        ) : !chat.loading && !chat.historyError && items.length === 0 ? (
                             <ScrollView
                                 style={styles.fill}
                                 contentContainerStyle={{
@@ -285,6 +293,7 @@ export function ClassicChatScreen({
                             ) : (
                                 <ClassicComposer
                                     ref={inputRef}
+                                    onExpand={floating ? expandComposer : undefined}
                                     text={draft.draft.text}
                                     onChangeText={(text) => draft.change({ ...draft.draft, text })}
                                     onSend={() => void send()}
@@ -296,19 +305,20 @@ export function ClassicChatScreen({
                             )}
                         </ChatAccessGate>
                     </Animated.View>
-                </BlurTargetView>
-                <ChatHeader
-                    blurTarget={blurTarget}
-                    webUrl={conversationWebUrl(scope, chat.id)}
-                    onBack={close}
-                    onNewChat={() => {
-                        lifetime.current++
-                        formDraft.current = null
-                        events.countNewChat()
-                        chat.reset()
-                        onNewChat()
-                    }}
-                />
+                </View>
+                {floating ? null : (
+                    <ChatHeader
+                        webUrl={conversationWebUrl(scope, chat.id)}
+                        onBack={close}
+                        onNewChat={() => {
+                            lifetime.current++
+                            formDraft.current = null
+                            events.countNewChat()
+                            chat.reset()
+                            onNewChat()
+                        }}
+                    />
+                )}
             </OverlayHost>
         </View>
     )

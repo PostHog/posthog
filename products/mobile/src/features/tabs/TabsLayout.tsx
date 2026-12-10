@@ -10,7 +10,7 @@ import { NAV_RAIL_WIDTH } from '@/ui/adaptiveLayout'
 import { MobileScene } from '@/ui/MobileScene'
 import { OverlayHost, OverlayPortal } from '@/ui/OverlayPortal'
 import { SceneFrame } from '@/ui/SceneFrame'
-import { ScreenBlur } from '@/ui/ScreenBlur'
+import { ScreenBlur, useScreenBlurTarget } from '@/ui/ScreenBlur'
 import { useColors } from '@/ui/theme'
 import { useAppLayout } from '@/ui/useAppLayout'
 import { NativeTabsLayout } from './NativeTabsLayout'
@@ -22,6 +22,7 @@ import { tabForRoute, tabRouteName } from './tabRoutes'
 
 function TabBar({ state, navigateToTab }: BottomTabBarProps): ReactElement {
     const focused = state.routes[state.index]?.name
+    const blurTarget = useScreenBlurTarget()
     const goTo = (tab: TabKey): void => {
         const key = state.routes.find((item) => item.name === tabRouteName(tab))?.key
         if (key) navigateToTab(key)
@@ -53,7 +54,7 @@ function TabBar({ state, navigateToTab }: BottomTabBarProps): ReactElement {
 
     return (
         <OverlayPortal>
-            <TabsNavigation tab={tab} onNavigate={goTo} />
+            <TabsNavigation tab={tab} onNavigate={goTo} blurTarget={blurTarget} />
         </OverlayPortal>
     )
 }
@@ -62,7 +63,7 @@ function renderTabBar(props: BottomTabBarProps): ReactElement {
     return <TabBar {...props} />
 }
 
-// BottomBar and TabsHeader are absolutely positioned, so the navigator lays the scenes out full height and the lists
+// The tab bar and toolbar are absolutely positioned, so the navigator lays the scenes out full height and the lists
 // pad under both. The bar and the header draw after the scenes, so screen menus and sheets go through the host to draw
 // above them. The header has no zIndex for the same reason: drawing order alone puts it between the two.
 function CustomTabsLayout(): ReactElement {

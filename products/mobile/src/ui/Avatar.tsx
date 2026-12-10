@@ -2,6 +2,7 @@ import type { ReactElement } from 'react'
 import { StyleSheet, Text, View } from 'react-native'
 
 import { useTheme } from './theme'
+import { fonts } from './tokens'
 
 interface AvatarProps {
     name: string
@@ -55,6 +56,7 @@ const styles = StyleSheet.create({
     initials: {
         // Literal white: it reads on every avatar palette color in both schemes.
         color: 'white',
+        fontFamily: fonts.sans,
         fontWeight: '600',
     },
 })

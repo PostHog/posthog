@@ -1,6 +1,5 @@
 import { type ReactElement, useEffect } from 'react'
-import { Text, useWindowDimensions, View } from 'react-native'
-import Animated, { useAnimatedScrollHandler } from 'react-native-reanimated'
+import { ScrollView, Text, useWindowDimensions, View } from 'react-native'
 import { useInternalUsersFilter } from '@/features/settings/internalUsersPreference'
 import { useViewBack, ViewScreenFrame } from '@/features/views/screen/ViewScreenFrame'
 import { ViewSkeleton } from '@/features/views/screen/ViewSkeleton'
@@ -17,7 +16,6 @@ import { SCREEN_CONTENT_TOP } from '@/ui/screenLayout'
 import { createStyles, useColors } from '@/ui/theme'
 import { iconSizes, layout, type } from '@/ui/tokens'
 import { bottomOffset, topOffset, useScreenInsets } from '@/ui/useScreenInsets'
-import { type ScrollTitleState, useScrollTitle } from '@/ui/useScrollTitle'
 
 import { useLiveWorld } from './hooks'
 import { LiveCardNote } from './LiveCard'
@@ -34,20 +32,14 @@ const MAP_MAX_HEIGHT_SHARE = 0.4
 export function LiveCountriesScreen(): ReactElement {
     const { access, identity } = useViewsContext()
     const internalUsersFilter = useInternalUsersFilter()
-    const users = useLiveWorldShare((share) => share.users)
-    const scrollTitle = useScrollTitle(users ? 'Users by country' : 'Visitors by country')
     const back = useViewBack()
     return (
         <ViewScreenFrame
             // Back only: the screen has no actions of its own, so it leaves out View chrome's More button.
-            chrome={<ScreenChrome onBack={back} backTestID="view-back" title={scrollTitle.title} />}
+            chrome={<ScreenChrome onBack={back} backTestID="view-back" />}
         >
             {access.state === 'ok' ? (
-                <CountriesBody
-                    key={`${identity}|${internalUsersFilter}`}
-                    scrollTitle={scrollTitle}
-                    internalUsersFilter={internalUsersFilter}
-                />
+                <CountriesBody key={`${identity}|${internalUsersFilter}`} internalUsersFilter={internalUsersFilter} />
             ) : (
                 <ViewsReauthState access={access} />
             )}
@@ -55,13 +47,7 @@ export function LiveCountriesScreen(): ReactElement {
     )
 }
 
-function CountriesBody({
-    scrollTitle,
-    internalUsersFilter,
-}: {
-    scrollTitle: ScrollTitleState
-    internalUsersFilter: boolean | undefined
-}): ReactElement {
+function CountriesBody({ internalUsersFilter }: { internalUsersFilter: boolean | undefined }): ReactElement {
     const colors = useColors()
     const styles = useStyles()
     const insets = useScreenInsets()
@@ -72,10 +58,6 @@ function CountriesBody({
     useEffect(() => clearLiveWorldShare, [])
 
     const contentTop = topOffset(insets, SCREEN_CONTENT_TOP)
-    const scrollY = scrollTitle.title.scrollY
-    const onScroll = useAnimatedScrollHandler((event) => {
-        scrollY.value = event.contentOffset.y
-    })
     let content: ReactElement
     if (feed.loadFailed && !feed.reading) {
         content = (
@@ -116,24 +98,16 @@ function CountriesBody({
     }
 
     return (
-        <Animated.ScrollView
+        <ScrollView
             contentContainerStyle={[
                 styles.content,
                 { paddingTop: contentTop, paddingBottom: bottomOffset(insets, 48) },
             ]}
-            onScroll={onScroll}
-            scrollEventThrottle={16}
             testID="live-countries-scroll"
         >
-            <CountriesTitle
-                world={world}
-                status={feed.status}
-                screenActive={feed.screenActive}
-                onTitleLayout={scrollTitle.onTitleLayout}
-                users={users}
-            />
+            <CountriesTitle world={world} status={feed.status} screenActive={feed.screenActive} users={users} />
             {content}
-        </Animated.ScrollView>
+        </ScrollView>
     )
 }
 
@@ -142,14 +116,13 @@ interface CountriesTitleProps {
     world: LiveWorld | null
     status: LiveStatus
     screenActive: boolean
-    onTitleLayout: ScrollTitleState['onTitleLayout']
 }
 
-function CountriesTitle({ world, status, screenActive, onTitleLayout, users }: CountriesTitleProps): ReactElement {
+function CountriesTitle({ world, status, screenActive, users }: CountriesTitleProps): ReactElement {
     const styles = useStyles()
     return (
         <View style={styles.titleBlock}>
-            <View onLayout={onTitleLayout}>
+            <View>
                 <Eyebrow>Live</Eyebrow>
                 <Text style={styles.title} accessibilityRole="header">
                     {users ? 'Users by country' : 'Visitors by country'}

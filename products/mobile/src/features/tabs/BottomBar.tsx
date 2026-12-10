@@ -1,8 +1,12 @@
-import type { ComponentType, ReactElement } from 'react'
-import { Text, useWindowDimensions, View } from 'react-native'
+import type { ComponentType, ReactElement, RefObject } from 'react'
+import { Text, useWindowDimensions, View, type ViewInstance } from 'react-native'
+
+import { useMobileLiquidGlass } from '@/lib/featureFlags'
 
 import { BlurEdge } from '@/ui/BlurEdge'
 import { FadeEdge } from '@/ui/FadeEdge'
+import { GlassBackdrop, GlassGroup, GlassSurface } from '@/ui/GlassSurface'
+import { glassSelectionInk } from '@/ui/glassMaterial'
 import { ComposeIcon } from '@/ui/icons/ComposeIcon'
 import { ErrorTriangleIcon } from '@/ui/icons/ErrorTriangleIcon'
 import { FlaskIcon } from '@/ui/icons/FlaskIcon'
@@ -14,10 +18,11 @@ import { SpacesIcon } from '@/ui/icons/SpacesIcon'
 import type { IconProps } from '@/ui/icons/types'
 import { ViewsIcon } from '@/ui/icons/ViewsIcon'
 import { Pressable44 } from '@/ui/Pressable44'
-import { createStyles, useColors, useTheme } from '@/ui/theme'
+import { useScreenBlurTarget } from '@/ui/ScreenBlur'
+import { createStyles, useTheme } from '@/ui/theme'
 import { iconSizes, layout, radii, type } from '@/ui/tokens'
 import { useAppLayout } from '@/ui/useAppLayout'
-import { bottomOffset, useScreenInsets } from '@/ui/useScreenInsets'
+import { bottomOffset, GLASS_TAB_BAR_DESIGN_BOTTOM, glassTabBarLift, useScreenInsets } from '@/ui/useScreenInsets'
 
 import type { NavPin } from './navPinStore'
 
@@ -35,12 +40,19 @@ interface BottomBarProps {
     onViews: () => void
     onPin: (pin: NavPin) => void
     onNewChat?: () => void
+    blurTarget?: RefObject<ViewInstance | null>
 }
 
 const BAR_GUTTER = 20
 const BAR_GAP = 10
 const SLOT_MIN = 44
 const UNREAD_DOT = 8
+const GLASS_UNREAD_DOT = 12
+const BAR_HEIGHT = 64
+const GLASS_SLOT_HEIGHT = 50
+const GLASS_CHAT_HEIGHT = 58
+const RAIL_SLOT_HEIGHT = 46
+const RAIL_CHAT_HEIGHT = 56
 
 function ErrorsNavIcon(props: IconProps): ReactElement {
     return <ErrorTriangleIcon strokeWidth={2} {...props} />
@@ -65,81 +77,48 @@ const PIN_SLOTS: Record<NavPin, { label: string; Icon: ComponentType<IconProps> 
     experiments: { label: 'Experiments', Icon: ExperimentsNavIcon },
 }
 
-interface SlotIconProps {
-    Icon: ComponentType<IconProps>
-    unread: boolean
-    testID: string
-}
-
-function SlotIcon({ Icon, unread, testID }: SlotIconProps): ReactElement {
-    const styles = useStyles()
-    return (
-        <View>
-            <Icon size={iconSizes.navigation} />
-            {unread ? <View style={styles.unreadDot} testID={`${testID}-unread`} /> : null}
-        </View>
-    )
-}
-
 interface NavSlotProps {
     label: string
     Icon: ComponentType<IconProps>
     onPress: () => void
-    disabled?: boolean
+    selected: boolean
+    rail: boolean
+    glass: boolean
     unread?: boolean
     testID: string
 }
 
-function NavSlot({ label, Icon, onPress, disabled = false, unread = false, testID }: NavSlotProps): ReactElement {
-    const colors = useColors()
+function NavSlot({ label, Icon, onPress, selected, rail, glass, unread = false, testID }: NavSlotProps): ReactElement {
+    const { colors, scheme } = useTheme()
     const styles = useStyles()
-    const { rail } = useAppLayout()
+    const tinted = glass && selected
     return (
         <Pressable44
             onPress={onPress}
-            disabled={disabled}
             accessibilityRole="tab"
             accessibilityLabel={label}
             accessibilityValue={unread ? { text: 'Unread reports' } : undefined}
-            accessibilityState={{ selected: false, disabled }}
-            pressedBackground={colors.background}
+            accessibilityState={{ selected }}
+            pressedBackground={glass ? undefined : colors.background}
+            pressedStyle={glass ? styles.glassPressed : undefined}
             style={[
                 styles.slot,
-                rail && { flexBasis: 'auto', flexShrink: 0, width: 46 },
-                disabled && styles.slotDisabled,
+                rail && styles.railSlot,
+                glass && !rail && styles.glassSlot,
+                selected && !glass && styles.slotSelected,
             ]}
-            haptic="selection"
+            haptic={selected ? undefined : 'selection'}
             testID={testID}
         >
-            <SlotIcon Icon={Icon} unread={unread} testID={testID} />
-        </Pressable44>
-    )
-}
-
-interface SelectedSlotProps {
-    onPress: () => void
-    label: string
-    Icon: ComponentType<IconProps>
-    unread?: boolean
-    testID: string
-}
-
-function SelectedSlot({ label, Icon, unread = false, testID, onPress }: SelectedSlotProps): ReactElement {
-    const colors = useColors()
-    const styles = useStyles()
-    const { rail } = useAppLayout()
-    return (
-        <Pressable44
-            onPress={onPress}
-            pressedBackground={colors.background}
-            style={[styles.slot, styles.slotSelected, rail && { flexBasis: 'auto', flexShrink: 0, width: 46 }]}
-            accessibilityRole="tab"
-            accessibilityLabel={label}
-            accessibilityValue={unread ? { text: 'Unread reports' } : undefined}
-            accessibilityState={{ selected: true }}
-            testID={testID}
-        >
-            <SlotIcon Icon={Icon} unread={unread} testID={testID} />
+            {tinted ? (
+                <GlassBackdrop variant="selection" radius={(rail ? RAIL_SLOT_HEIGHT : GLASS_SLOT_HEIGHT) / 2} />
+            ) : null}
+            <View>
+                <Icon size={iconSizes.navigation} color={tinted ? glassSelectionInk(scheme) : undefined} />
+                {unread ? (
+                    <View style={[styles.unreadDot, glass && styles.glassUnreadDot]} testID={`${testID}-unread`} />
+                ) : null}
+            </View>
         </Pressable44>
     )
 }
@@ -154,20 +133,59 @@ export function BottomBar({
     onViews,
     onPin,
     onNewChat,
+    blurTarget,
 }: BottomBarProps): ReactElement {
     const { colors, shadows } = useTheme()
     const styles = useStyles()
     const insets = useScreenInsets()
     const { rail, railSide, contentWidth } = useAppLayout()
     const { fontScale } = useWindowDimensions()
+    const screenTarget = useScreenBlurTarget()
+    const glass = useMobileLiquidGlass()
+    const railHeight = (4 + pins.length) * 52 + 12
     const navMinWidth = (4 + pins.length) * SLOT_MIN + 14
     const labeledChatWidth = 40 + iconSizes.navigation + 10 + 40 * fontScale
     const compactChat = rail || contentWidth < BAR_GUTTER * 2 + navMinWidth + BAR_GAP + labeledChatWidth
+    const slots = [
+        // These testIDs are used by the Argent demo flows.
+        { key: 'home', label: 'Home', Icon: HomeIcon, onPress: onHome, testID: 'inbox-nav-home' },
+        { key: 'inbox', label: 'Inbox', Icon: InboxIcon, onPress: onInbox, unread: inboxUnread, testID: 'nav-inbox' },
+        { key: 'chats', label: 'Chats', Icon: SpacesIcon, onPress: onChats, testID: 'inbox-nav-chat' },
+        { key: 'views', label: 'Views', Icon: ViewsIcon, onPress: onViews, testID: 'inbox-nav-views' },
+        ...pins.map((pin) => ({
+            key: pin,
+            ...PIN_SLOTS[pin],
+            onPress: () => onPin(pin),
+            testID: `nav-pin-${pin}`,
+        })),
+    ].map(({ key, ...slot }) => <NavSlot key={key} {...slot} selected={selected === key} rail={rail} glass={glass} />)
+    const chat = onNewChat ? (
+        <Pressable44
+            onPress={onNewChat}
+            accessibilityLabel="Chat"
+            pressedBackground={glass ? undefined : colors.inkHover}
+            pressedStyle={glass ? styles.glassPressed : undefined}
+            style={[
+                styles.chat,
+                glass ? !rail && styles.glassChat : [styles.solidChat, shadows.fab],
+                compactChat && styles.compactChat,
+                compactChat && glass && !rail && styles.glassCompactChat,
+            ]}
+            haptic="selection"
+            testID="inbox-chat"
+        >
+            <ComposeIcon size={iconSizes.navigation} color={glass ? colors.onAccent : colors.onInk} />
+            {compactChat ? null : <Text style={[styles.chatText, glass && styles.glassChatText]}>Chat</Text>}
+        </Pressable44>
+    ) : null
     return (
         <View
             style={[
                 styles.bar,
-                { paddingBottom: bottomOffset(insets, 34) },
+                {
+                    paddingBottom:
+                        bottomOffset(insets, glass ? GLASS_TAB_BAR_DESIGN_BOTTOM : 34) + glassTabBarLift(insets, glass),
+                },
                 rail && {
                     top: insets.top + 24,
                     bottom: insets.bottom + 16,
@@ -182,97 +200,63 @@ export function BottomBar({
                 },
             ]}
         >
-            {rail ? null : (
+            {rail ? null : glass ? (
+                <BlurEdge
+                    direction="up"
+                    solid={0}
+                    curve="smooth"
+                    intensity={8}
+                    blurTarget={blurTarget ?? screenTarget}
+                />
+            ) : (
                 <>
                     <BlurEdge direction="up" solid={0.6} />
                     <FadeEdge direction="up" solid={0.6} opacity={layout.chromeTint} />
                 </>
             )}
-            <View
-                style={[
-                    styles.nav,
-                    !rail && styles.bottomNav,
-                    shadows.floatingBar,
-                    rail && {
-                        height: (4 + pins.length) * 52 + 12,
-                        width: 64,
-                        flexDirection: 'column',
-                        paddingVertical: 8,
-                        gap: 6,
-                    },
-                ]}
-                accessibilityRole="tablist"
-            >
-                {/* Home, Chats and Views keep their `inbox-nav-*` testIDs, because the Argent flows select them. */}
-                {selected === 'home' ? (
-                    <SelectedSlot onPress={onHome} label="Home" Icon={HomeIcon} testID="inbox-nav-home" />
-                ) : (
-                    <NavSlot label="Home" Icon={HomeIcon} onPress={onHome} testID="inbox-nav-home" />
-                )}
-                {selected === 'inbox' ? (
-                    <SelectedSlot
-                        onPress={onInbox}
-                        label="Inbox"
-                        Icon={InboxIcon}
-                        unread={inboxUnread}
-                        testID="nav-inbox"
-                    />
-                ) : (
-                    <NavSlot label="Inbox" Icon={InboxIcon} onPress={onInbox} unread={inboxUnread} testID="nav-inbox" />
-                )}
-                {selected === 'chats' ? (
-                    <SelectedSlot onPress={onChats} label="Chats" Icon={SpacesIcon} testID="inbox-nav-chat" />
-                ) : (
-                    <NavSlot label="Chats" Icon={SpacesIcon} onPress={onChats} testID="inbox-nav-chat" />
-                )}
-                {selected === 'views' ? (
-                    <SelectedSlot onPress={onViews} label="Views" Icon={ViewsIcon} testID="inbox-nav-views" />
-                ) : (
-                    <NavSlot label="Views" Icon={ViewsIcon} onPress={onViews} testID="inbox-nav-views" />
-                )}
-                {pins.map((pin) => {
-                    const { label, Icon } = PIN_SLOTS[pin]
-                    return selected === pin ? (
-                        <SelectedSlot
-                            onPress={() => onPin(pin)}
-                            key={pin}
-                            label={label}
-                            Icon={Icon}
-                            testID={`nav-pin-${pin}`}
-                        />
-                    ) : (
-                        <NavSlot
-                            key={pin}
-                            label={label}
-                            Icon={Icon}
-                            onPress={() => onPin(pin)}
-                            testID={`nav-pin-${pin}`}
-                        />
-                    )
-                })}
-            </View>
-            {onNewChat ? (
-                <Pressable44
-                    onPress={onNewChat}
-                    accessibilityLabel="Chat"
-                    pressedBackground={colors.inkHover}
-                    style={[
-                        styles.chat,
-                        shadows.fab,
-                        compactChat && { width: 56, paddingLeft: 0, paddingRight: 0, justifyContent: 'center' },
-                    ]}
-                    haptic="selection"
-                    testID="inbox-chat"
-                >
-                    <ComposeIcon size={iconSizes.navigation} color={colors.onInk} />
-                    {compactChat ? null : <Text style={styles.chatText}>Chat</Text>}
-                </Pressable44>
-            ) : null}
+            {glass ? (
+                <GlassGroup style={[styles.glassGroup, rail && styles.glassRailGroup]} spacing={BAR_GAP}>
+                    <GlassSurface
+                        radius={BAR_HEIGHT / 2}
+                        style={rail ? { width: 64, height: railHeight } : styles.glassNav}
+                        blurTarget={blurTarget ?? screenTarget}
+                    >
+                        <View accessibilityRole="tablist" style={rail ? styles.glassRailSlots : styles.glassSlots}>
+                            {slots}
+                        </View>
+                    </GlassSurface>
+                    {chat ? (
+                        <GlassSurface
+                            radius={(rail ? RAIL_CHAT_HEIGHT : GLASS_CHAT_HEIGHT) / 2}
+                            variant="accent"
+                            interactive
+                            blurTarget={blurTarget ?? screenTarget}
+                        >
+                            {chat}
+                        </GlassSurface>
+                    ) : null}
+                </GlassGroup>
+            ) : (
+                <>
+                    <View
+                        style={[
+                            styles.nav,
+                            !rail && styles.bottomNav,
+                            shadows.floatingBar,
+                            rail && [styles.railNav, { height: railHeight }],
+                        ]}
+                        accessibilityRole="tablist"
+                    >
+                        {slots}
+                    </View>
+                    {chat}
+                </>
+            )}
         </View>
     )
 }
 
-const useStyles = createStyles(({ colors }) => ({
+const useStyles = createStyles(({ colors, scheme }) => ({
     bar: {
         position: 'absolute',
         left: 0,
@@ -299,15 +283,41 @@ const useStyles = createStyles(({ colors }) => ({
     },
     bottomNav: {
         flex: 1,
-        height: 64,
+        height: BAR_HEIGHT,
         flexDirection: 'row',
+    },
+    railNav: {
+        width: 64,
+        flexDirection: 'column',
+        paddingVertical: 8,
+        gap: 6,
+    },
+    glassGroup: {
+        flex: 1,
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: BAR_GAP,
+        pointerEvents: 'box-none',
+    },
+    glassRailGroup: { flex: 0, flexDirection: 'column' },
+    glassRailSlots: { flex: 1, alignItems: 'center', justifyContent: 'space-around', paddingVertical: 8, gap: 6 },
+    glassNav: {
+        flex: 1,
+        height: BAR_HEIGHT,
+    },
+    glassSlots: {
+        flex: 1,
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-around',
+        paddingHorizontal: 7,
     },
     // Slots shrink below the handoff's 72pt on phones narrower than the 402pt prototype frame, never below 44pt.
     slot: {
         flexBasis: 72,
         flexShrink: 1,
         minWidth: SLOT_MIN,
-        height: 46,
+        height: RAIL_SLOT_HEIGHT,
         borderRadius: radii.pill,
         alignItems: 'center',
         justifyContent: 'center',
@@ -315,9 +325,10 @@ const useStyles = createStyles(({ colors }) => ({
     slotSelected: {
         backgroundColor: colors.sunken,
     },
-    slotDisabled: {
-        opacity: 0.4,
-    },
+    railSlot: { flexBasis: 'auto', flexShrink: 0, width: RAIL_SLOT_HEIGHT },
+    // Glass slots share the capsule evenly, so the selected platter keeps the bar's 7pt inset at either end.
+    glassSlot: { flexGrow: 1, flexBasis: 0, height: GLASS_SLOT_HEIGHT, borderRadius: GLASS_SLOT_HEIGHT / 2 },
+    glassPressed: { opacity: 0.8 },
     unreadDot: {
         position: 'absolute',
         top: -1,
@@ -327,19 +338,34 @@ const useStyles = createStyles(({ colors }) => ({
         borderRadius: UNREAD_DOT / 2,
         backgroundColor: colors.blue,
     },
-    // 54pt content box plus a 1pt border on each side.
+    // The ring in the page color keeps the dot apart from the selected tint under it.
+    glassUnreadDot: {
+        top: -3.5,
+        right: -4.5,
+        width: GLASS_UNREAD_DOT,
+        height: GLASS_UNREAD_DOT,
+        borderRadius: GLASS_UNREAD_DOT / 2,
+        borderWidth: 1.5,
+        borderColor: scheme === 'dark' ? colors.background : colors.surface,
+    },
     chat: {
-        height: 56,
+        height: RAIL_CHAT_HEIGHT,
         flexDirection: 'row',
         alignItems: 'center',
         gap: 10,
         paddingLeft: 18,
         paddingRight: 20,
         borderRadius: radii.pill,
+    },
+    solidChat: {
         backgroundColor: colors.ink,
         borderWidth: 1,
         borderColor: colors.ink,
     },
+    glassChat: { height: GLASS_CHAT_HEIGHT, borderRadius: GLASS_CHAT_HEIGHT / 2, gap: 9, paddingRight: 22 },
+    compactChat: { width: RAIL_CHAT_HEIGHT, paddingLeft: 0, paddingRight: 0, justifyContent: 'center' },
+    glassCompactChat: { width: GLASS_CHAT_HEIGHT },
+    glassChatText: { color: colors.onAccent },
     chatText: {
         ...type.button,
         color: colors.onInk,

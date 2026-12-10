@@ -13,7 +13,8 @@ import { iconSizes, layout } from '@/ui/tokens'
 import { useAppLayout } from '@/ui/useAppLayout'
 import { topOffset, useScreenInsets, useTabBottomOffset } from '@/ui/useScreenInsets'
 import { apiErrorKind } from '../report/reportAnalytics'
-import { TABS_HEADER_BOTTOM } from '../tabs/TabsHeader'
+import { TabPageHeading } from '../tabs/TabPageHeading'
+import { TABS_HEADER_BOTTOM, TABS_PAGE_TOP } from '../tabs/TabsHeader'
 import { useTabHeader } from '../tabs/tabHeaderStore'
 import { useFeatureAccess } from '../views/useViewsAccess'
 import { ViewsReauthState } from '../views/ViewsReauthState'
@@ -136,8 +137,9 @@ export function InboxScreen(): ReactElement {
         filter: { active: !isDefaultInboxFilters(filters), onPress: openFilters },
     })
 
-    // The header floats over the list, so the content starts below it and the pull-to-refresh spinner shows under it.
-    const contentTop = topOffset(insets, TABS_HEADER_BOTTOM)
+    // The heading scrolls with the list. Keep the refresh spinner below the pinned controls.
+    const contentTop = topOffset(insets, TABS_PAGE_TOP)
+    const refreshTop = topOffset(insets, TABS_HEADER_BOTTOM)
 
     const renderItem = useCallback(
         ({ item }: { item: InboxItem }) => (
@@ -194,6 +196,7 @@ export function InboxScreen(): ReactElement {
                     data={access.state === 'ok' ? (query.data ?? []) : []}
                     keyExtractor={keyFor}
                     renderItem={renderItem}
+                    ListHeaderComponent={<TabPageHeading tab="inbox" />}
                     ListEmptyComponent={empty ?? undefined}
                     ListFooterComponent={
                         <InboxListFooter
@@ -214,7 +217,7 @@ export function InboxScreen(): ReactElement {
                             tintColor={colors.tertiary}
                             colors={[colors.tertiary]}
                             progressBackgroundColor={colors.surface}
-                            progressViewOffset={contentTop}
+                            progressViewOffset={refreshTop}
                         />
                     }
                 />

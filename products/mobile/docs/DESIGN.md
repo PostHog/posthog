@@ -63,7 +63,8 @@ Scheme-independent values live in `src/ui/tokens.ts`. Colors and everything deri
   converts the handoff's em values per size. Text without an explicit line height uses the
   prototype's root line height of 1.4 (`lineHeight(size)`).
 - `fonts.mono`: Menlo on iOS, `monospace` on Android, the handoff's CSS stack on web.
-  Everything else uses the system font.
+  App text uses RoundHog with regular, medium, semibold, and bold faces in upright and italic styles.
+  Metro converts the full RoundHog fonts from the brand package into local TTF assets. Expo loads them as one family before the app screens mount.
 - `iconSizes`: 24pt for navigation and list tiles, 20pt for action buttons, search fields and
   selection marks, 16pt for inline status glyphs, 14pt for compact chip accessories, and 28pt
   for empty-state illustrations. Use the role's token at the call site instead of a glyph's default size.
@@ -74,6 +75,32 @@ Scheme-independent values live in `src/ui/tokens.ts`. Colors and everything deri
 - `motion`: 180ms fades, 200ms sheets and chevron, 220ms floating cards, with the handoff's
   bezier curves. `usePresence` sets every duration to 0 when reduce motion is on.
 - `inputReset`, `prettyWrap`: web-only fixes, see below.
+
+## Liquid Glass
+
+Demo mode shows Liquid Glass on phone chrome. For signed-in use, the `mobile-liquid-glass` feature flag turns it on.
+The custom navigation capsule keeps its icon slots, unread dot and separate Chat button. The capsule is 64pt tall
+with 7pt of horizontal padding, the accent-tinted selection is 50pt tall and the Chat pill is 58pt tall.
+On Android, the glass bar leaves at least 8dp above the system navigation inset.
+A faint blur feathers in beneath the floating bottom bar, letting the navigation glass provide most of the contrast.
+Tapping Chat opens a single glass field above the keyboard. Expanding it into a full chat keeps the draft.
+The app-drawn rail uses the same glass material and keeps its vertical controls and icon-only Chat button.
+When iPhone Duo displays its native rail, Chat opens from the compose button beside the content.
+
+`GlassSurface` uses native glass on supported iOS versions. Older iOS and Android use blur or a themed fill
+when blur is unavailable. Android uses a stronger fill over colored content. Its floating composer uses an opaque fill because its native screen cannot blur the tab underneath.
+The floating composer shows its available tools and Expand action as soon as it opens. Send stays in place while its
+enabled state changes, and the glass keeps the same rim when the text field receives focus. The scrim dims the full
+page behind the composer, including its navigation controls.
+More opens from the header capsule with
+the existing project, status, and account actions. Rows, cards, charts and messages keep their solid surfaces.
+Shared Back and segmented controls, sheets and floating menus use the same material when the flag is enabled.
+A decorative `GlassBackdrop` passes touches through and stays out of the accessibility tree. Controls with glass
+inside the press target dim on press so the feedback stays visible.
+The date range control keeps its swipe and accessibility step actions. The Edit pins modes keep their selection
+and hit areas. When the same flag is enabled on sign-in, the Data region, Log in, and Try the demo controls use glass.
+On reports, the owner and priority chips and footer controls use glass. The hand-off split control keeps its accent
+tint and both press targets. Suggested prompts can wrap at larger text sizes or when their copy is longer.
 
 ## Proportions
 
@@ -102,15 +129,9 @@ Its 16pt input has an explicit 20pt line height, centered vertically without And
   `bottomOffset(insets, designBottom)` swap those for the device's insets. The web build has no
   insets, so `useScreenInsets` uses the prototype's values there.
   A minimum 12pt top inset keeps floating controls away from the edge when the native status area moves to a side.
-- **Page titles.** Pushed pages share a 46pt navigation row and a 20pt gap before their title block.
-  Their header backdrop ends 8pt after the navigation row. `screenLayout` supplies these offsets to every page.
-  As the title scrolls under navigation, `ScreenChrome` fades in a smaller copy centered between the controls.
-  The title truncates before either control and stays out of the accessibility tree; the content title remains the heading.
-  This pattern covers Settings, browse lists, dashboards, insights, web analytics, scrollable full-screen charts,
-  Errors, issues, Sessions, recordings, reports and full reports. Tab titles stay in their shared navigation row.
-- **Header backdrop.** Tab, pushed-page and chat headers use `HeaderBackdrop` with blur intensity 26.6 and the theme's existing tint. Blur and tint remain visible from the lower edge, gain strength through the upper half, and reach full strength at the top. Tab backdrops end just below the logo and title; status lines and controls do not extend them.
-  `ScreenBlur` keeps each screen's content inside an Android `BlurTargetView` and its header outside that target.
-  Reports and chat bodies can pass their existing target explicitly. Loading, empty and error states retain the same backdrop.
+- **Page titles.** The title and any accompanying status scroll with the page. Pushed pages have a 46pt navigation row and a 20pt gap before the title block. Back, More and other navigation buttons float over the content as it scrolls.
+- **Header controls.** Glass buttons float over scrolling content. The system status area keeps the page background behind the clock and indicators. On Android, `ScreenBlur` places the header outside its content blur target so the buttons can sample what scrolls beneath them.
+
 - **Text wrapping.** The prototype sets `text-wrap: pretty`. iOS gets the same behavior from
   `lineBreakStrategyIOS="standard"`, and web from the CSS property (`prettyWrap`).
   Android wraps greedily.
@@ -222,8 +243,7 @@ In Live filters, dragging down from an editor returns to the filter list with th
   All four parts share one animation clock, and the logo stays still with reduced motion enabled.
   The native launch screen fades into this animation once the animated splash lays out.
   The splash stays above the app until the session is ready and, when the app opens on the inbox, until the inbox loads, with an eight-second timeout.
-- **Tabs header** (`features/tabs/TabsHeader.tsx`): Home, Inbox, Chats and Views share one header that the
-  tabs layout draws once, like the bottom bar. Home is titled "Live", after the screen it shows.
+- **Tabs header** (`features/tabs/TabsHeader.tsx`): The tabs layout draws the navigation buttons. The logo and title sit inside each tab’s scrolling content. Home is titled "Live", after the screen it shows.
   Home's metrics card and the Chats and Views search fields start at the same position, 4pt below the shared content offset.
   The logomark and the tab's title sit at the same spot on every tab, 7.5pt inside the content gutter.
   This puts the logomark halfway between the Home metrics card's outer edge and its text.
@@ -240,7 +260,7 @@ In Live filters, dragging down from an editor returns to the filter list with th
   The native rail uses a light or dark icon image with the same 8pt dot and a clear gap around it.
   The dot fits inside the 24pt icon, so the system does not set its size as a tab badge.
   Chats in the pill opens the Chats
-  screen; the Chat button opens a new chat sheet. A long press on a row (or the screen
+  screen. The Chat button opens the new chat composer or sheet, depending on the chrome. A long press on a row (or the screen
   reader's "Show report actions") opens a menu with Hand off to the saved agent (PostHog,
   Claude Code or Codex), Reassign, Resolve, Dismiss, Chat and Mark as read (for an unread report) or Mark as unread.
   A full swipe on a row changes its read state: swipe right past 30% of the row marks the report read (blue),
@@ -271,7 +291,7 @@ In Live filters, dragging down from an editor returns to the filter list with th
   the observation card, impact tiles, charts, activity, and the action bar.
   The report and full report wrap their scrolling content in `BlurTargetView` and pass its ref to the top chrome.
   Android uses this target to blur content behind the header; iOS uses its native background blur.
-- **Full report** (`report/[id]/details`): top chrome with Back only and the headline as its scroll title,
+- **Full report** (`report/[id]/details`): a floating Back button,
   a "Full report" eyebrow, the headline and the byline, the whole summary, then "Signals" with a count and one card per
   signal, newest first, and "Open in PostHog" at the end (hidden in demo mode).
   Charts stay on the report screen, so the summary's chart references read as their labels and a paragraph of references only is dropped.
@@ -305,7 +325,6 @@ In Live filters, dragging down from an editor returns to the filter list with th
   On shorter displays, they sit as close to the middle as the Privacy policy and Terms links allow.
   The legal links sit at the bottom safe area, and the page scrolls when it needs more room, including with the keyboard open.
 - **Settings**: minimal, built from the same tokens. The large title scrolls with the content.
-  A centered title fades into the navigation row as the large title scrolls out, using the shared page-title pattern.
   Groups run Start page, Project, Notifications, Appearance, Demo (dev builds), App, Account, Environment (internal builds), Legal, then Sign out.
   Start page and Appearance use the same radio rows (`SettingsRadioRow`).
   The Project row shows the active project and organization and opens the same picker as More.
@@ -386,7 +405,7 @@ In Live filters, dragging down from an editor returns to the filter list with th
   A page holds 20 rows, with a Load more footer.
   Loading, the error, sign-in, the empty state of each segment and "no matches" with Clear search are separate screens.
   More (pushed screen only) holds Open on web. Pin and Unpin stay hidden while navigation pins are retired.
-- **Experiment** (`features/experiments/ExperimentScreen.tsx`): floating Back and More, and the name as the scroll title.
+- **Experiment** (`features/experiments/ExperimentScreen.tsx`): floating Back and More, with the experiment name in the scrolling content.
   The header has a status chip, the name, a clock byline and a flag byline with the method.
   The chip colors are green (Running), orange (Paused), blue (Exposure frozen), gray (Draft) and purple (Complete).
   The cards follow in this order:

@@ -2,6 +2,7 @@ import { Stack } from 'expo-router'
 import type { ReactElement, ReactNode } from 'react'
 import { Platform } from 'react-native'
 
+import { useMobileLiquidGlass } from '@/lib/featureFlags'
 import { MoreIcon } from '@/ui/icons/MoreIcon'
 import { nativeIcons } from '@/ui/icons/nativeIcons'
 import { PillControl } from '@/ui/PillControl'
@@ -9,24 +10,22 @@ import { Pressable44 } from '@/ui/Pressable44'
 import { ScreenChrome } from '@/ui/ScreenChrome'
 import { screenLayout } from '@/ui/screenLayout'
 import { createStyles, useColors } from '@/ui/theme'
-import type { ScrollTitle } from '@/ui/useScrollTitle'
 
 interface ViewChromeProps {
     accessory?: ReactNode
     nativeAccessory?: ReactNode
     onBack: () => void
     onMore?: () => void
-    title?: ScrollTitle
 }
 
-export function ViewChrome({ onBack, onMore, title, accessory, nativeAccessory }: ViewChromeProps): ReactElement {
+export function ViewChrome({ onBack, onMore, accessory, nativeAccessory }: ViewChromeProps): ReactElement {
     const colors = useColors()
     const styles = useStyles()
+    const glass = useMobileLiquidGlass()
     return (
         <ScreenChrome
             onBack={onBack}
             backTestID="view-back"
-            title={title}
             nativeActions={
                 Platform.OS === 'ios' ? (
                     <>
@@ -48,7 +47,7 @@ export function ViewChrome({ onBack, onMore, title, accessory, nativeAccessory }
                         onPress={() => onMore?.()}
                         disabled={!onMore}
                         accessibilityLabel="More"
-                        pressedBackground={colors.background}
+                        pressedBackground={glass ? colors.pressOverlay : colors.background}
                         style={styles.button}
                         testID="view-more"
                     >

@@ -29,8 +29,10 @@ import { RECORDING_OBJECT_TYPE } from '@/features/chat/objectContext'
 import { useViewBack } from '@/features/views/screen/ViewScreenFrame'
 import { ViewsReauthState } from '@/features/views/ViewsReauthState'
 import { formatMonthDay } from '@/lib/dates'
+import { useMobileLiquidGlass } from '@/lib/featureFlags'
 import { haptic } from '@/lib/haptics'
 import { safeHttpsUrl } from '@/lib/urls'
+import { GlassBackdrop, GlassSurface } from '@/ui/GlassSurface'
 import { ChevronLeftIcon } from '@/ui/icons/ChevronLeftIcon'
 import { DashboardIcon } from '@/ui/icons/DashboardIcon'
 import { OverlayHost } from '@/ui/OverlayPortal'
@@ -152,6 +154,7 @@ export function ReplayFeedScreen(): ReactElement {
 
 function FeedContent(): ReactElement {
     const styles = useStyles()
+    const glass = useMobileLiquidGlass()
     const back = useViewBack()
     const router = useRouter()
     const insets = useScreenInsets()
@@ -756,6 +759,7 @@ function FeedContent(): ReactElement {
                 near={Math.abs(entry.index - currentIndex) <= 2}
                 pool={(webPlayer ? webPool.get(entry.key) : videoPool.get(entry.index)) ?? null}
                 webPlayer={webPlayer}
+                glass={glass}
                 demo={demo}
                 unit={unit}
                 source={source}
@@ -889,26 +893,53 @@ function FeedContent(): ReactElement {
                 <Pressable44
                     onPress={back}
                     accessibilityLabel="Back"
-                    style={styles.iconButton}
+                    style={glass ? styles.clearIconButton : styles.iconButton}
                     pressedStyle={styles.pressed}
                     testID="feed-back"
                 >
-                    <ChevronLeftIcon size={22} color={feedColors.text} />
+                    {glass ? (
+                        <GlassSurface radius={22} variant="clear" interactive style={styles.clearIconButton}>
+                            <ChevronLeftIcon size={22} color={feedColors.text} />
+                        </GlassSurface>
+                    ) : (
+                        <ChevronLeftIcon size={22} color={feedColors.text} />
+                    )}
                 </Pressable44>
-                <FeedTabs unit={unit} progress={tabProgress} onSelect={(next) => switchUnit(next, 'tab')} />
+                <FeedTabs
+                    glass={glass}
+                    unit={unit}
+                    progress={tabProgress}
+                    onSelect={(next) => switchUnit(next, 'tab')}
+                />
                 <Pressable44
                     onPress={() => openSessions('button')}
                     accessibilityLabel="Sources"
-                    style={styles.iconButton}
+                    style={glass ? styles.clearIconButton : styles.iconButton}
                     pressedStyle={styles.pressed}
                     testID="feed-sources"
                 >
-                    <DashboardIcon size={19} color={feedColors.text} />
+                    {glass ? (
+                        <GlassSurface radius={22} variant="clear" interactive style={styles.clearIconButton}>
+                            <DashboardIcon size={19} color={feedColors.text} />
+                        </GlassSurface>
+                    ) : (
+                        <DashboardIcon size={19} color={feedColors.text} />
+                    )}
                 </Pressable44>
             </Animated.View>
             <HoldHud top={insets.top + 8} />
             {copied ? (
-                <View style={[styles.copied, { top: insets.top + 60 }]} pointerEvents="none" testID="feed-copied">
+                <View
+                    style={[styles.copied, glass && styles.copiedGlass, { top: insets.top + 60 }]}
+                    pointerEvents="none"
+                    testID="feed-copied"
+                >
+                    {glass ? (
+                        <>
+                            <GlassBackdrop variant="clear" radius={18} />
+                            <View style={styles.copiedTint} />
+                        </>
+                    ) : null}
                     <Text style={styles.chipText}>{copied.text}</Text>
                 </View>
             ) : null}
@@ -1083,12 +1114,29 @@ const useStyles = createStyles(() => ({
         width: 44,
         justifyContent: 'center',
     },
+    clearIconButton: {
+        width: 44,
+        height: 44,
+        borderRadius: 22,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
     copied: {
         ...glassPill,
         position: 'absolute',
         alignSelf: 'center',
         height: 36,
         paddingHorizontal: 16,
+    },
+    copiedGlass: { backgroundColor: 'transparent', borderColor: 'transparent' },
+    copiedTint: {
+        position: 'absolute',
+        top: 1,
+        right: 1,
+        bottom: 1,
+        left: 1,
+        borderRadius: 17,
+        backgroundColor: feedColors.glassStrong,
     },
     pressed: {
         backgroundColor: feedColors.glassPressed,

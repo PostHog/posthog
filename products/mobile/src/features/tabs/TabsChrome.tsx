@@ -8,7 +8,7 @@ import { usePostHogStatus } from '@/features/status/usePostHogStatus'
 import { ViewsToast } from '@/features/views/ViewsToast'
 import { navListWebUrl } from '@/features/views/webLinks'
 import { track } from '@/lib/analytics'
-import { useMobileProductFlags } from '@/lib/featureFlags'
+import { useMobileLiquidGlass, useMobileProductFlags } from '@/lib/featureFlags'
 import { safeHttpsUrl } from '@/lib/urls'
 import { useNativeRail } from '@/ui/useNativeRail'
 import { useExitDemo, useSignOutAction } from '../settings/useSignOut'
@@ -24,6 +24,7 @@ import { navPinEnabled } from './visibleNavPins'
 
 export function TabsChrome(): ReactElement {
     const nativeRail = useNativeRail()
+    const glass = useMobileLiquidGlass()
     const router = useRouter()
     const viewer = useViewer()
     const { tab, slot } = useFocusedTabHeader()
@@ -93,10 +94,13 @@ export function TabsChrome(): ReactElement {
                 slot={slot}
                 status={status}
                 nativeRail={nativeRail}
+                glass={glass}
+                menuOpen={menuOpen}
                 onMore={() => setMenuOpen(true)}
             />
             <NavMenu
                 visible={menuOpen}
+                glass={glass}
                 projectName={viewer.projectName}
                 organizationName={viewer.organizationName}
                 status={status}

@@ -1,7 +1,10 @@
 import type { ReactElement } from 'react'
 import { Text, View } from 'react-native'
 
+import { useMobileLiquidGlass } from '@/lib/featureFlags'
 import type { PinDisplayMode } from '@/model/views'
+import { GlassBackdrop, glassPressStyle } from '@/ui/GlassSurface'
+import { glassSelectionInk } from '@/ui/glassMaterial'
 import { LineChartIcon } from '@/ui/icons/LineChartIcon'
 import { RowsIcon } from '@/ui/icons/RowsIcon'
 import { Pressable44 } from '@/ui/Pressable44'
@@ -24,18 +27,26 @@ interface ModeSegmentProps {
 
 /** Row, Number or Chart for one pin. */
 export function ModeSegment({ value, onChange, variant, name, testIDFor }: ModeSegmentProps): ReactElement {
-    const { colors, shadows } = useTheme()
+    const { colors, scheme, shadows } = useTheme()
+    const glass = useMobileLiquidGlass()
     const styles = useStyles()
     const icons = variant === 'icons'
     return (
         <View
-            style={icons ? styles.mini : styles.full}
+            style={[icons ? styles.mini : styles.full, glass && styles.glass]}
             accessibilityRole="radiogroup"
             accessibilityLabel={`Show ${name} as`}
         >
+            {glass ? <GlassBackdrop radius={icons ? radii.tile : 19} /> : null}
             {MODES.map((mode) => {
                 const selected = mode === value
-                const color = selected ? colors.ink : icons ? colors.tertiary : colors.secondary
+                const color = selected
+                    ? glass
+                        ? glassSelectionInk(scheme)
+                        : colors.ink
+                    : icons
+                      ? colors.tertiary
+                      : colors.secondary
                 return (
                     <Pressable44
                         key={mode}
@@ -45,13 +56,14 @@ export function ModeSegment({ value, onChange, variant, name, testIDFor }: ModeS
                         accessibilityState={{ checked: selected }}
                         hitSlop={icons ? { top: 7, bottom: 7 } : 6}
                         haptic="selection"
+                        pressedStyle={glass ? glassPressStyle : undefined}
                         style={[
                             icons ? styles.miniButton : styles.fullButton,
-                            selected && styles.selected,
-                            selected && shadows.chip,
+                            selected && !glass && [styles.selected, shadows.chip],
                         ]}
                         testID={testIDFor(mode)}
                     >
+                        {selected && glass ? <GlassBackdrop radius={icons ? 8 : 16} variant="selection" /> : null}
                         {!icons ? (
                             <Text style={[styles.label, { color }]}>{LABEL[mode]}</Text>
                         ) : mode === 'row' ? (
@@ -76,6 +88,7 @@ const useStyles = createStyles(({ colors }) => ({
         borderRadius: radii.pill,
         backgroundColor: colors.sunken,
     },
+    glass: { backgroundColor: 'transparent' },
     fullButton: {
         flex: 1,
         height: 32,

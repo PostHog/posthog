@@ -1,27 +1,22 @@
 import { Stack, useRouter } from 'expo-router'
-import { type ReactElement, type RefObject, useMemo } from 'react'
-import { ActivityIndicator, Platform, useWindowDimensions, View, type ViewInstance } from 'react-native'
+import { type ReactElement, useMemo } from 'react'
+import { ActivityIndicator, Platform, useWindowDimensions, View } from 'react-native'
 import Animated, { FadeIn, FadeOut } from 'react-native-reanimated'
 import { ChevronLeftIcon } from '@/ui/icons/ChevronLeftIcon'
 import { ChevronRightIcon } from '@/ui/icons/ChevronRightIcon'
 import { nativeIcons } from '@/ui/icons/nativeIcons'
 import { ScreenChrome } from '@/ui/ScreenChrome'
 import { SegmentedPill } from '@/ui/SegmentedPill'
-import { SCREEN_CHROME_BOTTOM, SCREEN_CONTENT_TOP, screenLayout } from '@/ui/screenLayout'
+import { screenLayout } from '@/ui/screenLayout'
 import { createStyles, useColors } from '@/ui/theme'
 import { iconSizes, motion } from '@/ui/tokens'
 import { useAppLayout } from '@/ui/useAppLayout'
-import type { ScrollTitle } from '@/ui/useScrollTitle'
-
-export const HEADLINE_GAP = SCREEN_CONTENT_TOP - SCREEN_CHROME_BOTTOM
 
 interface TopChromeProps {
     onBack: () => void
     onPrevious?: () => void
     onNext?: () => void
-    title?: ScrollTitle
     refreshing?: boolean
-    blurTarget?: RefObject<ViewInstance | null>
     /** False leaves out the Previous and Next pill, for a screen that is not one report of the inbox list. */
     withPager?: boolean
 }
@@ -30,13 +25,11 @@ export function TopChrome({
     onBack,
     onPrevious,
     onNext,
-    title,
     refreshing = false,
     withPager = true,
-    blurTarget,
 }: TopChromeProps): ReactElement {
     const router = useRouter()
-    const { contentWidth, paired } = useAppLayout()
+    const { contentWidth } = useAppLayout()
     const { height } = useWindowDimensions()
     const navigation = useMemo(
         () =>
@@ -80,9 +73,6 @@ export function TopChrome({
         <ScreenChrome
             onBack={onBack}
             backTestID="report-back"
-            title={title}
-            blurTarget={blurTarget}
-            hideNativeTitle={withPager && paired}
             nativeActions={
                 Platform.OS === 'ios' && withPager ? (
                     <>

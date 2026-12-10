@@ -1,8 +1,12 @@
 import type { ComponentProps, ReactElement, ReactNode } from 'react'
-import { View } from 'react-native'
+import { type StyleProp, StyleSheet, View, type ViewStyle } from 'react-native'
 import Animated, { useAnimatedStyle } from 'react-native-reanimated'
 
+import { useMobileLiquidGlass } from '@/lib/featureFlags'
+
+import { GlassBackdrop } from './GlassSurface'
 import { OverlayPortal } from './OverlayPortal'
+import { useScreenBlurTarget } from './ScreenBlur'
 import { Scrim } from './Scrim'
 import { createStyles, useTheme } from './theme'
 import { motion, radii } from './tokens'
@@ -16,6 +20,10 @@ interface FloatingCardProps {
     style?: ComponentProps<typeof Animated.View>['style']
     transformOrigin?: string
     accessory?: ReactNode
+    surface?: ReactNode
+    glass?: boolean
+    scrimColor?: string
+    initialScale?: number
     accessibilityLabel?: string
     testID?: string
 }
@@ -27,16 +35,35 @@ export function FloatingCard({
     style,
     transformOrigin = 'top',
     accessory,
+    surface,
+    glass,
+    scrimColor,
+    initialScale = 0.92,
     accessibilityLabel,
     testID,
 }: FloatingCardProps): ReactElement | null {
     const { colors, shadows } = useTheme()
     const styles = useStyles()
+    const glassEnabled = useMobileLiquidGlass()
+    const blurTarget = useScreenBlurTarget()
+    const radius = StyleSheet.flatten(style as StyleProp<ViewStyle>)?.borderRadius
+    const cardSurface =
+        surface ??
+        ((glass ?? glassEnabled) ? (
+            <GlassBackdrop
+                radius={typeof radius === 'number' ? radius : radii.floating}
+                variant="thick"
+                blurTarget={blurTarget}
+            />
+        ) : null)
     const { mounted, progress } = usePresence(visible, motion.menu, 'emphasized')
     useOverlayBack(visible, onClose)
     const cardStyle = useAnimatedStyle(() => ({
         opacity: progress.value,
-        transform: [{ scale: 0.92 + 0.08 * progress.value }, { translateY: -6 * (1 - progress.value) }],
+        transform: [
+            { scale: initialScale + (1 - initialScale) * progress.value },
+            { translateY: -6 * (1 - progress.value) },
+        ],
     }))
     if (!mounted) {
         return null
@@ -44,12 +71,20 @@ export function FloatingCard({
     return (
         <OverlayPortal>
             <View style={styles.overlay} testID={testID}>
-                <Scrim color={colors.scrimLight} progress={progress} onPress={onClose} />
+                <Scrim color={scrimColor ?? colors.scrimLight} progress={progress} onPress={onClose} />
                 <Animated.View
                     accessibilityViewIsModal
                     accessibilityLabel={accessibilityLabel}
-                    style={[styles.card, shadows.floatingSheet, { transformOrigin }, style, cardStyle]}
+                    style={[
+                        styles.card,
+                        !cardSurface && shadows.floatingSheet,
+                        { transformOrigin },
+                        style,
+                        cardSurface ? styles.transparent : null,
+                        cardStyle,
+                    ]}
                 >
+                    {cardSurface}
                     {children}
                 </Animated.View>
                 {accessory}
@@ -67,6 +102,7 @@ const useStyles = createStyles(({ colors }) => ({
         left: 0,
         zIndex: 30,
     },
+    transparent: { backgroundColor: 'transparent', borderColor: 'transparent' },
     card: {
         position: 'absolute',
         backgroundColor: colors.surface,

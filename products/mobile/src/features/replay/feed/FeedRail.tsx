@@ -2,6 +2,7 @@ import type { ComponentType, ReactElement, ReactNode } from 'react'
 import { Text, View } from 'react-native'
 import Animated, { useAnimatedStyle, withTiming } from 'react-native-reanimated'
 
+import { GlassSurface } from '@/ui/GlassSurface'
 import { ChatBubbleIcon } from '@/ui/icons/ChatBubbleIcon'
 import { ShareIcon } from '@/ui/icons/ShareIcon'
 import type { IconProps } from '@/ui/icons/types'
@@ -16,16 +17,17 @@ interface FeedRailProps {
     speedOn: boolean
     /** A hold fades every button but Speed, which shows the hold's rate. */
     speedOnly: boolean
-    onSpeed: () => void
+    onSpeed?: () => void
     onChat?: () => void
     onShare?: () => void
+    glass?: boolean
 }
 
 export function speedLabel(speed: number): string {
     return `${speed}x`
 }
 
-export function FeedRail({ speed, speedOn, speedOnly, onSpeed, onChat, onShare }: FeedRailProps): ReactElement {
+export function FeedRail({ speed, speedOn, speedOnly, onSpeed, onChat, onShare, glass }: FeedRailProps): ReactElement {
     const styles = useStyles()
     const label = speedLabel(speed)
     const others = useAnimatedStyle(
@@ -34,20 +36,26 @@ export function FeedRail({ speed, speedOn, speedOnly, onSpeed, onChat, onShare }
     )
     return (
         <View style={styles.rail} pointerEvents="box-none">
-            <RailButton
-                label="Speed"
-                accessibilityLabel={`Speed, ${label}`}
-                on={speedOn}
-                onPress={onSpeed}
-                testID="feed-speed"
-            >
-                <Text style={[styles.speed, label.length > 3 && styles.speedSmall, speedOn && styles.speedOn]}>
-                    {label}
-                </Text>
-            </RailButton>
+            {onSpeed ? (
+                <RailButton
+                    label="Speed"
+                    accessibilityLabel={`Speed, ${label}`}
+                    on={speedOn}
+                    onPress={onSpeed}
+                    testID="feed-speed"
+                >
+                    <Text style={[styles.speed, label.length > 3 && styles.speedSmall, speedOn && styles.speedOn]}>
+                        {label}
+                    </Text>
+                </RailButton>
+            ) : null}
             <Animated.View style={[styles.rail, others]} pointerEvents="box-none">
-                {onChat ? <RailButton label="Chat" Icon={ChatBubbleIcon} onPress={onChat} testID="feed-chat" /> : null}
-                {onShare ? <RailButton label="Share" Icon={ShareIcon} onPress={onShare} testID="feed-share" /> : null}
+                {onChat ? (
+                    <RailButton label="Chat" Icon={ChatBubbleIcon} onPress={onChat} testID="feed-chat" glass={glass} />
+                ) : null}
+                {onShare ? (
+                    <RailButton label="Share" Icon={ShareIcon} onPress={onShare} testID="feed-share" glass={glass} />
+                ) : null}
             </Animated.View>
         </View>
     )
@@ -61,6 +69,7 @@ interface RailButtonProps {
     children?: ReactNode
     onPress: () => void
     testID: string
+    glass?: boolean
 }
 
 function RailButton({
@@ -71,8 +80,10 @@ function RailButton({
     children,
     onPress,
     testID,
+    glass,
 }: RailButtonProps): ReactElement {
     const styles = useStyles()
+    const glyph = Icon ? <Icon size={22} color={on ? feedColors.stage : feedColors.text} /> : children
     return (
         <Pressable44
             onPress={onPress}
@@ -85,9 +96,22 @@ function RailButton({
         >
             {({ pressed }) => (
                 <>
-                    <View style={[styles.circle, on && styles.circleOn, pressed && styles.circlePressed]}>
-                        {Icon ? <Icon size={22} color={on ? feedColors.stage : feedColors.text} /> : children}
-                    </View>
+                    {glass ? (
+                        <GlassSurface radius={24} variant="clear" interactive style={styles.circleLayout}>
+                            {glyph}
+                        </GlassSurface>
+                    ) : (
+                        <View
+                            style={[
+                                styles.circleLayout,
+                                styles.circle,
+                                on && styles.circleOn,
+                                pressed && styles.circlePressed,
+                            ]}
+                        >
+                            {glyph}
+                        </View>
+                    )}
                     <Text style={styles.label} numberOfLines={1}>
                         {label}
                     </Text>
@@ -110,12 +134,14 @@ const useStyles = createStyles(() => ({
     pressed: {
         opacity: 0.85,
     },
-    circle: {
+    circleLayout: {
         width: 48,
         height: 48,
-        borderRadius: 24,
         alignItems: 'center',
         justifyContent: 'center',
+    },
+    circle: {
+        borderRadius: 24,
         backgroundColor: feedColors.glass,
         borderWidth: 1,
         borderColor: feedColors.glassBorder,

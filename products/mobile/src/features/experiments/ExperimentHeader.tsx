@@ -1,5 +1,5 @@
 import type { ReactElement } from 'react'
-import { type LayoutChangeEvent, Text, View } from 'react-native'
+import { Text, View } from 'react-native'
 
 import { Dot } from '@/ui/Dot'
 import { Eyebrow } from '@/ui/Eyebrow'
@@ -46,7 +46,6 @@ export function ExperimentStatusChip({ status }: { status: ExperimentStatus }): 
 }
 
 interface ExperimentHeaderProps {
-    onTitleLayout?: (event: LayoutChangeEvent) => void
     eyebrow: string
     status: ExperimentStatus
     name: string
@@ -54,19 +53,13 @@ interface ExperimentHeaderProps {
 }
 
 /** Status, name, how long it ran, the flag and the stats method. Nothing here is tappable. */
-export function ExperimentHeader({
-    onTitleLayout,
-    eyebrow,
-    status,
-    name,
-    byline,
-}: ExperimentHeaderProps): ReactElement {
+export function ExperimentHeader({ eyebrow, status, name, byline }: ExperimentHeaderProps): ReactElement {
     const colors = useColors()
     const styles = useStyles()
     const [flagKey, ...rest] = byline.flag.split(' · ')
     return (
         <View>
-            <View onLayout={onTitleLayout}>
+            <View>
                 <View style={styles.eyebrowRow}>
                     <Eyebrow>{eyebrow}</Eyebrow>
                     <ExperimentStatusChip status={status} />

@@ -58,7 +58,7 @@ const DEMO_REPORT_ACTIONS: Record<string, readonly ReportTaskActionApi[]> = {
         ...prompts('Which browsers still fail after the fix?', 'Draft a reply for the Safari tickets'),
     ],
     'demo-report-load-time': prompts(
-        'Which reports got slowest?',
+        'Which reports got slower?',
         'How much extra database load does this add?',
         'Draft a status update for the team'
     ),

@@ -3,9 +3,11 @@ import { type ReactElement, useEffect, useMemo, useRef, useState } from 'react'
 import { ActivityIndicator, ScrollView, Text, View } from 'react-native'
 import { Gesture, GestureDetector } from 'react-native-gesture-handler'
 import { track } from '@/lib/analytics'
+import { useMobileLiquidGlass } from '@/lib/featureFlags'
 import { POSTHOG_AGENT } from '@/model/agent'
 import type { ReportView } from '@/model/types'
 import { BottomSheet } from '@/ui/BottomSheet'
+import { GlassBackdrop, glassPressStyle } from '@/ui/GlassSurface'
 import { ClaudeIcon } from '@/ui/icons/ClaudeIcon'
 import { CopyIcon } from '@/ui/icons/CopyIcon'
 import { OpenAIIcon } from '@/ui/icons/OpenAIIcon'
@@ -65,6 +67,7 @@ export function HandoffSheet({
     pending,
 }: HandoffSheetProps): ReactElement {
     const colors = useColors()
+    const glass = useMobileLiquidGlass()
     const styles = useStyles()
     const [copied, setCopied] = useState(false)
     const [page, setPage] = useState<Page>('main')
@@ -306,11 +309,13 @@ export function HandoffSheet({
                         onPress={() => void runExternalAction('copy')}
                         disabled={disabled}
                         accessibilityState={{ busy: activeAction === 'copy', disabled }}
-                        pressedBackground={colors.background}
-                        style={styles.copy}
+                        pressedBackground={glass ? undefined : colors.background}
+                        pressedStyle={glass ? glassPressStyle : undefined}
+                        style={[styles.copy, !glass && styles.solidCopy]}
                         accessibilityLabel={copied ? 'Copied' : 'Copy prompt'}
                         testID="copy-prompt"
                     >
+                        {glass ? <GlassBackdrop radius={24} /> : null}
                         <CopyIcon size={iconSizes.inline} color={colors.muted} />
                         <Text style={styles.copyText}>{copied ? 'Copied' : 'Copy prompt'}</Text>
                     </Pressable44>
@@ -411,6 +416,9 @@ const useStyles = createStyles(({ colors }) => ({
         alignItems: 'center',
         justifyContent: 'center',
         gap: 8,
+        borderRadius: radii.pill,
+    },
+    solidCopy: {
         borderWidth: 1,
         borderColor: colors.border,
         borderRadius: radii.card,

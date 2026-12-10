@@ -28,7 +28,6 @@ import { SCREEN_CONTENT_TOP } from '@/ui/screenLayout'
 import { createStyles, useColors } from '@/ui/theme'
 import { iconSizes, layout, radii, type } from '@/ui/tokens'
 import { topOffset, useScreenInsets } from '@/ui/useScreenInsets'
-import { useScrollTitle } from '@/ui/useScrollTitle'
 
 import { AboutNumberSheet } from './AboutNumberSheet'
 import { type AboutCopy, type AboutWhat, metricAboutCopy, targetAboutCopy } from './aboutCopy'
@@ -415,7 +414,6 @@ function ExperimentLoaded({
         lastAbout.current = aboutCopy
     }
 
-    const scrollTitle = useScrollTitle(title)
     const menuItems = experimentMenuItems(experiment, {
         onOpenSheet: actions.open,
         onOpenWeb: openWeb,
@@ -582,9 +580,7 @@ function ExperimentLoaded({
 
     return (
         <>
-            <ScreenBlur
-                chrome={<ViewChrome title={scrollTitle.title} onBack={onBack} onMore={() => setMenuOpen(true)} />}
-            >
+            <ScreenBlur chrome={<ViewChrome onBack={onBack} onMore={() => setMenuOpen(true)} />}>
                 <ScrollView
                     style={styles.fill}
                     contentContainerStyle={[styles.content, { paddingTop: topOffset(insets, SCREEN_CONTENT_TOP) }]}
@@ -598,12 +594,9 @@ function ExperimentLoaded({
                             progressViewOffset={topOffset(insets, SCREEN_CONTENT_TOP)}
                         />
                     }
-                    onScroll={scrollTitle.onScroll}
-                    scrollEventThrottle={16}
                     testID="experiment-scroll"
                 >
                     <ExperimentHeader
-                        onTitleLayout={scrollTitle.onTitleLayout}
                         eyebrow={viewer.projectName ? `Experiment · ${viewer.projectName}` : 'Experiment'}
                         status={status}
                         name={title}

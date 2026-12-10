@@ -36,6 +36,7 @@ interface FeedScrubberProps {
     /** The marks fade out while the range changes, and in again once they are placed for the new range. */
     marksShown: SharedValue<number>
     expanded: boolean
+    showPlaybackTime?: boolean
     leftLabel: string
     rightLabel: string
     onScrub: (seconds: number) => void
@@ -56,6 +57,7 @@ export function FeedScrubber({
     position,
     ticks,
     expanded,
+    showPlaybackTime = false,
     leftLabel,
     rightLabel,
     rangeStart,
@@ -176,13 +178,13 @@ export function FeedScrubber({
         return Math.min(1, Math.max(0, (at - from) / Math.max(0.001, to - from)))
     })
     const trackStyle = useAnimatedStyle(() => ({
-        height: interpolate(size.value, [0, 1], [REST_HEIGHT, GROWN_HEIGHT]),
+        height: interpolate(size.value, [0, 1], [showPlaybackTime ? 5 : REST_HEIGHT, GROWN_HEIGHT]),
     }))
     const fillStyle = useAnimatedStyle(() => ({ width: `${fraction.value * 100}%` }))
     const knobStyle = useAnimatedStyle(() => ({
         left: `${fraction.value * 100}%`,
-        opacity: size.value,
-        transform: [{ translateX: -7 }, { scale: interpolate(size.value, [0, 1], [0.4, 1]) }],
+        opacity: showPlaybackTime ? 1 : size.value,
+        transform: [{ translateX: -7 }, { scale: interpolate(size.value, [0, 1], [showPlaybackTime ? 0.8 : 0.4, 1]) }],
     }))
     const tickStyle = useAnimatedStyle(() => {
         const height = interpolate(size.value, [0, 1], [8, 14])
@@ -193,7 +195,7 @@ export function FeedScrubber({
             transform: [{ translateX: -tickWidth / 2 }, { translateY: -height / 2 }],
         }
     })
-    const labelsStyle = useAnimatedStyle(() => ({ opacity: size.value }))
+    const labelsStyle = useAnimatedStyle(() => ({ opacity: showPlaybackTime ? 1 : size.value }))
     const marksStyle = useAnimatedStyle(() => ({ opacity: marksShown.value }))
 
     const onLayout = (event: LayoutChangeEvent): void => {
@@ -204,7 +206,9 @@ export function FeedScrubber({
     return (
         <View style={styles.wrap} pointerEvents="box-none">
             <Animated.View style={[styles.labels, labelsStyle]} pointerEvents="none">
-                <Text style={styles.time}>{leftLabel}</Text>
+                <Text style={styles.time} numberOfLines={1}>
+                    {leftLabel}
+                </Text>
                 {label !== null ? (
                     <Text style={styles.label} numberOfLines={1}>
                         {label}
@@ -212,7 +216,9 @@ export function FeedScrubber({
                 ) : (
                     <LiveTime position={position} style={styles.label} />
                 )}
-                <Text style={styles.time}>{rightLabel}</Text>
+                <Text style={styles.time} numberOfLines={1}>
+                    {rightLabel}
+                </Text>
             </Animated.View>
             <GestureDetector gesture={pan}>
                 <View style={styles.hit} onLayout={onLayout} accessibilityRole="adjustable" accessibilityLabel="Seek">

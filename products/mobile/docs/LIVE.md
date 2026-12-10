@@ -2,6 +2,8 @@
 
 Live defaults to All traffic. Open Filters beside More to choose an audience (All, Web, or Mobile), exclude likely bots, and filter by hostname, path, channel type, country, device type, or referring domain. Filters combine and apply to the entire view, including Users online, mobile metrics, events, and Visitors by country.
 
+With Liquid Glass enabled, the filters open in a floating sheet. Scroll the list to reach all filters. The close button cancels the draft, and **Apply filters** saves it.
+
 Tap **Hide** on the filter banner to dismiss it while keeping filters active. The header's Filters button still shows the active count. To bring the banner back, open Live filters, turn on **Show filter banner** at the bottom, and tap **Apply filters**. The app saves your filters and banner visibility on the device for each account and project.
 
 Mobile adds screen views, DAU/WAU (24 hours/7 days), sessions, installs (24 hours/7 days), top screens and iOS/Android. All combines project activity with separate mobile metrics. Users online follows the selected audience; daily and weekly metrics refresh hourly. Empty location results hide the map; pending or failed reads retain its loading or retry state.

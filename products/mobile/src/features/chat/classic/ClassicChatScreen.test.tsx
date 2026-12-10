@@ -3,6 +3,7 @@ import * as Clipboard from 'expo-clipboard'
 
 import { useChatDraft } from '../useChatDraft'
 import { ClassicChatScreen } from './ClassicChatScreen'
+import { ClassicComposer } from './ClassicComposer'
 import { classicHistory, EMPTY_CLASSIC_STATE } from './classicMessages'
 import { useClassicChat } from './useClassicChat'
 
@@ -81,6 +82,30 @@ function formScreen(): React.ReactElement {
         />
     )
 }
+
+test('keeps Expand and Send available as a floating classic draft gets its first character', () => {
+    const props = {
+        onChangeText: jest.fn(),
+        onSend: jest.fn(),
+        onStop: jest.fn(),
+        onExpand: jest.fn(),
+        disabled: false,
+        working: false,
+        stopping: false,
+    }
+    const view = render(<ClassicComposer {...props} text="" />)
+    const expand = screen.getByTestId('chat-composer-expand')
+    const send = screen.getByTestId('chat-send')
+    expect(send).toBeDisabled()
+
+    view.rerender(<ClassicComposer {...props} text="H" />)
+
+    expect(screen.getByTestId('chat-composer-expand')).toBe(expand)
+    expect(screen.getByTestId('chat-send')).toBe(send)
+    expect(send).toBeEnabled()
+    fireEvent.press(expand)
+    expect(props.onExpand).toHaveBeenCalledTimes(1)
+})
 
 describe('classic chat draft recovery', () => {
     test.each([false, true])(

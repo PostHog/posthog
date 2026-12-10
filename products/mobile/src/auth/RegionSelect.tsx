@@ -1,7 +1,9 @@
 import { type ReactElement, useRef, useState } from 'react'
 import type { ViewInstance } from 'react-native'
 import { Text, View } from 'react-native'
+import { useMobileLiquidGlass } from '@/lib/featureFlags'
 import { FloatingCard } from '@/ui/FloatingCard'
+import { GlassBackdrop, glassPressStyle } from '@/ui/GlassSurface'
 import { CheckIcon } from '@/ui/icons/CheckIcon'
 import { ChevronDownIcon } from '@/ui/icons/ChevronDownIcon'
 import { Pressable44 } from '@/ui/Pressable44'
@@ -28,6 +30,7 @@ interface Anchor {
 export function RegionSelect({ value, onChange, disabled }: RegionSelectProps): ReactElement {
     const colors = useColors()
     const styles = useStyles()
+    const glass = useMobileLiquidGlass()
     const trigger = useRef<ViewInstance>(null)
     const [anchor, setAnchor] = useState<Anchor | null>(null)
     const { height: windowHeight } = useSceneDimensions()
@@ -48,10 +51,12 @@ export function RegionSelect({ value, onChange, disabled }: RegionSelectProps): 
                 accessibilityValue={{ text: selected.label }}
                 accessibilityState={{ expanded: anchor !== null, disabled }}
                 aria-haspopup="dialog"
-                pressedBackground={colors.sunken}
-                style={styles.trigger}
+                pressedBackground={glass ? undefined : colors.sunken}
+                pressedStyle={glass ? glassPressStyle : undefined}
+                style={[styles.trigger, glass && styles.glass]}
                 testID="sign-in-region"
             >
+                {glass ? <GlassBackdrop radius={radii.card} /> : null}
                 <Text style={styles.label} numberOfLines={1}>
                     {selected.flag} {selected.label}
                 </Text>
@@ -120,6 +125,7 @@ const useStyles = createStyles(({ colors }) => ({
         borderRadius: radii.card,
         backgroundColor: colors.surface,
     },
+    glass: { backgroundColor: 'transparent', borderColor: 'transparent' },
     label: {
         ...type.body,
         color: colors.ink,
