@@ -76,11 +76,12 @@ jobs:
     # we skip each step individually, so   they are still reported as success
     # because many of them are required for CI checks to be green
     changes:
-        # Depot: every later job waits on this one, and a GitHub-hosted runner queued a
-        # median 78-104s (p90 up to 190s) for it. Forks get GitHub-hosted because this job
-        # runs the paths-filter action out of the checkout. See "Runners" in
+        # GitHub-hosted: this job works for seconds, and the queue that once made Depot the
+        # faster runner for it is gone (median 1s, n=1157). The owner guard keeps the private
+        # mirror's billed minutes on Depot, and the fork guard keeps a fork pull request off
+        # Depot Cache, which it shares with every branch. See "Runners" in
         # /authoring-ci-workflows.
-        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
+        runs-on: ${{ (github.repository_owner == 'PostHog' && github.repository != 'PostHog/posthog' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 7
         # A draft PR labeled `no-ci` skips this workflow entirely (prototypes):
         # every other job needs this one, and the gates treat skipped as success.
@@ -1819,8 +1820,12 @@ jobs:
     frontend_tests:
         needs: [changes, jest, jest-replay-shared, frontend-format, frontend-bundle-size, frontend-typescript-checks]
         name: Frontend Tests Pass
-        # Depot: the required gate ends the run. See "Runners" in /authoring-ci-workflows.
-        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
+        # GitHub-hosted: this gate only reads `needs` results, and its Depot provisioning
+        # (median 21s, p90 122s) is the whole wall time it costs a pull request. The owner
+        # guard keeps the private mirror's billed minutes on Depot, and the fork guard keeps a
+        # fork pull request off Depot Cache, which it shares with every branch. See "Runners"
+        # in /authoring-ci-workflows.
+        runs-on: ${{ (github.repository_owner == 'PostHog' && github.repository != 'PostHog/posthog' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 5
         if: ${{ !cancelled() }}
         steps:

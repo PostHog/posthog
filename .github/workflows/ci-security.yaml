@@ -24,11 +24,12 @@ jobs:
     # See .github/actions/paths-filter/README.md for filter semantics
     # Pushes and PRs above GitHub's 3000-file API limit run every scan.
     changes:
-        # Depot: every later job waits on this one, and a GitHub-hosted runner queued a
-        # median 78-104s (p90 up to 190s) for it. Forks get GitHub-hosted because this job
-        # runs the paths-filter action out of the checkout. See "Runners" in
+        # GitHub-hosted: this job works for seconds, and the queue that once made Depot the
+        # faster runner for it is gone (median 1s, n=1157). The owner guard keeps the private
+        # mirror's billed minutes on Depot, and the fork guard keeps a fork pull request off
+        # Depot Cache, which it shares with every branch. See "Runners" in
         # /authoring-ci-workflows.
-        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
+        runs-on: ${{ (github.repository_owner == 'PostHog' && github.repository != 'PostHog/posthog' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 5
         # Push and schedule runs only belong in this repo. Mirrors run CI on their own PRs only.
         if: (github.repository == 'PostHog/posthog' || (github.event_name != 'push' && github.event_name != 'schedule')) && (github.repository_owner == 'PostHog')
@@ -936,11 +937,12 @@ jobs:
             - semgrep-test-rules
             - semgrep-desktop
         name: Semgrep Checks Pass
-        # Depot: the required gate ends the run. See "Runners" in /authoring-ci-workflows.
-        # Fork pull requests keep GitHub-hosted: the fork author controls the workflow's
-        # step script, and Depot injects cache credentials ambiently, so a step added on a
-        # fork could use them. See "Runners" in /authoring-ci-workflows.
-        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
+        # GitHub-hosted: this gate only reads `needs` results, and its Depot provisioning
+        # (median 20s, p90 117s) is the whole wall time it costs a pull request. The owner
+        # guard keeps the private mirror's billed minutes on Depot, and the fork guard keeps a
+        # fork pull request off Depot Cache, which it shares with every branch. See "Runners"
+        # in /authoring-ci-workflows.
+        runs-on: ${{ (github.repository_owner == 'PostHog' && github.repository != 'PostHog/posthog' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 5
         if: ${{ !cancelled() }}
         steps:
