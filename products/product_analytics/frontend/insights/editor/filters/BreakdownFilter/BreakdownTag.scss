@@ -35,6 +35,14 @@
         cursor: pointer;
     }
 
+    // The label is the first child. Without a zero min-width it keeps its full text width, so in a narrow panel
+    // the buttons after it end up outside the tag and are clipped.
+    > :first-child {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+
     // Close and popover buttons
     .LemonButton {
         margin: 0 -0.375rem 0 0.15rem;
