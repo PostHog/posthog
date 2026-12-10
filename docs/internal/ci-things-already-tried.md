@@ -521,7 +521,7 @@ Re-measured on 2026-12-09 over the 15 most recently merged pull requests: the Gi
 
 The same job on each runner shows it, sampled over the same 15 pull requests. `Determine need to run python checks` runs 13s on GitHub-hosted and `Determine need to run storybook checks` 41s on Depot (p90 150s). `Python code quality checks` runs 4s on GitHub-hosted and `Frontend Tests Pass` 24s on Depot (p90 125s). In all four cases the work is a checkout plus a paths filter, or a handful of `needs` reads.
 
-Those jobs are back on GitHub-hosted. Depot still serves the heavy jobs, and any job that also runs on a schedule or a push to the private mirror, whose GitHub-hosted minutes are billed.
+Those jobs are back on GitHub-hosted. Depot still serves the heavy jobs, and the private mirror, whose GitHub-hosted minutes are billed.
 
 _Also asked as:_ should the `changes` job run on Depot, Depot queue versus GitHub-hosted queue, gates on Depot runners
 

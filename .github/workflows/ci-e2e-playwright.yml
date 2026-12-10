@@ -495,7 +495,8 @@ jobs:
         # GitHub-hosted: the Playwright job waits on this selector, and it works for seconds.
         # The queue that once made Depot faster is gone (median 1s, n=1157) while a Depot job
         # starts its first step a median 14s after assignment. The owner guard keeps the
-        # private mirror's billed minutes on Depot. See "Runners" in
+        # private mirror's billed minutes on Depot. The `if` above admits a same-repository
+        # head only, so this job needs no fork guard. See "Runners" in
         # /authoring-ci-workflows.
         runs-on: ${{ (github.repository_owner == 'PostHog' && github.repository != 'PostHog/posthog') && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 5

@@ -78,8 +78,10 @@ jobs:
     changes:
         # GitHub-hosted: this job works for seconds, and the queue that once made Depot the
         # faster runner for it is gone (median 1s, n=1157). The owner guard keeps the private
-        # mirror's billed minutes on Depot. See "Runners" in /authoring-ci-workflows.
-        runs-on: ${{ (github.repository_owner == 'PostHog' && github.repository != 'PostHog/posthog') && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
+        # mirror's billed minutes on Depot, and the fork guard keeps a fork pull request off
+        # Depot Cache, which it shares with every branch. See "Runners" in
+        # /authoring-ci-workflows.
+        runs-on: ${{ (github.repository_owner == 'PostHog' && github.repository != 'PostHog/posthog' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 7
         # A draft PR labeled `no-ci` skips this workflow entirely (prototypes):
         # every other job needs this one, and the gates treat skipped as success.
@@ -1820,9 +1822,10 @@ jobs:
         name: Frontend Tests Pass
         # GitHub-hosted: this gate only reads `needs` results, and its Depot provisioning
         # (median 21s, p90 122s) is the whole wall time it costs a pull request. The owner
-        # guard keeps the private mirror's billed minutes on Depot. See "Runners" in
-        # /authoring-ci-workflows.
-        runs-on: ${{ (github.repository_owner == 'PostHog' && github.repository != 'PostHog/posthog') && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
+        # guard keeps the private mirror's billed minutes on Depot, and the fork guard keeps a
+        # fork pull request off Depot Cache, which it shares with every branch. See "Runners"
+        # in /authoring-ci-workflows.
+        runs-on: ${{ (github.repository_owner == 'PostHog' && github.repository != 'PostHog/posthog' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 5
         if: ${{ !cancelled() }}
         steps:

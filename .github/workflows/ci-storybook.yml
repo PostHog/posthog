@@ -92,9 +92,11 @@ jobs:
         # GitHub-hosted: every later job waits on this one, and it works for seconds, so its
         # start is the cost. The queue that once made Depot faster is gone (median 1s,
         # n=1157) while a Depot job starts its first step a median 30s after assignment
-        # (p90 138s). The same job in ci-python.yml runs 13s there. See "Runners" in
+        # (p90 138s). The same job in ci-python.yml runs 13s there. The owner guard keeps the
+        # private mirror's billed minutes on Depot, and the fork guard keeps a fork pull
+        # request off Depot Cache, which it shares with every branch. See "Runners" in
         # /authoring-ci-workflows.
-        runs-on: ${{ (github.repository_owner == 'PostHog' && github.repository != 'PostHog/posthog') && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
+        runs-on: ${{ (github.repository_owner == 'PostHog' && github.repository != 'PostHog/posthog' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 5
         # A draft PR labeled `no-ci` skips this workflow entirely (prototypes):
         # every other job needs this one, and the gates treat skipped as success.
@@ -1438,9 +1440,10 @@ jobs:
         name: Visual regression tests pass
         # GitHub-hosted: this gate only reads `needs` results, and its Depot provisioning
         # (median 20s, p90 59s) is the whole wall time it costs a pull request. The owner
-        # guard keeps the private mirror's billed minutes on Depot. See "Runners" in
-        # /authoring-ci-workflows.
-        runs-on: ${{ (github.repository_owner == 'PostHog' && github.repository != 'PostHog/posthog') && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
+        # guard keeps the private mirror's billed minutes on Depot, and the fork guard keeps a
+        # fork pull request off Depot Cache, which it shares with every branch. See "Runners"
+        # in /authoring-ci-workflows.
+        runs-on: ${{ (github.repository_owner == 'PostHog' && github.repository != 'PostHog/posthog' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 5
         if: ${{ !cancelled() }}
         steps:
@@ -1702,9 +1705,11 @@ jobs:
         # GitHub-hosted: every VR job waits on this selector, so its start is the cost. The
         # queue that once made Depot faster is gone (median 1s, n=1157) while a Depot job
         # starts its first step a median 17s after assignment (p90 35s). The owner guard keeps
-        # the private mirror's billed minutes on Depot. See "Runners" in
+        # the private mirror's billed minutes on Depot, and the fork guard keeps this job off
+        # Depot Cache: it checks out the pull request head, and a fork pull request would run
+        # its own `bin/find-affected-stories` beside that cache. See "Runners" in
         # /authoring-ci-workflows.
-        runs-on: ${{ (github.repository_owner == 'PostHog' && github.repository != 'PostHog/posthog') && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
+        runs-on: ${{ (github.repository_owner == 'PostHog' && github.repository != 'PostHog/posthog' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 5
         needs: [changes, build-storybook]
         if: |
