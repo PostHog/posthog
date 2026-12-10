@@ -188,6 +188,10 @@ fn safe_api_error_code(body: &str) -> Option<String> {
 }
 
 fn capture_exception(metadata: ErrorTelemetryMetadata) {
+    if !crate::invocation_context::is_telemetry_enabled() {
+        return;
+    }
+
     let mut options = match CaptureExceptionOptions::new()
         .fingerprint(metadata.fingerprint())
         .property("error_kind", metadata.error_kind)

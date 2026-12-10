@@ -8,7 +8,10 @@ use reqwest::blocking::Client;
 use std::{
     io::{self, IsTerminal},
     path::PathBuf,
-    sync::{Mutex, OnceLock},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex, OnceLock,
+    },
     thread::JoinHandle,
     time::Duration,
 };
@@ -143,16 +146,43 @@ pub fn current_invocation_id() -> String {
     telemetry_invocation_id()
 }
 
+// Starts disabled so unit tests and opted-out invocations never queue or flush
+// network telemetry events.
+static TELEMETRY_ENABLED: AtomicBool = AtomicBool::new(false);
+
+pub fn is_telemetry_enabled() -> bool {
+    TELEMETRY_ENABLED.load(Ordering::Relaxed)
+}
+
+pub fn is_truthy_env_value(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "1" | "true" | "yes" | "on"
+    )
+}
+
+pub fn is_secondary_telemetry_disabled(var: impl Fn(&str) -> Option<String>) -> bool {
+    const OPT_OUT_ENV_VARS: &[&str] = &["POSTHOG_DISABLE_TELEMETRY", "DO_NOT_TRACK"];
+
+    OPT_OUT_ENV_VARS
+        .iter()
+        .any(|name| var(name).is_some_and(|value| is_truthy_env_value(&value)))
+}
+
 /// Captures the `posthog cli command run` usage event without requiring an
 /// `InvocationContext` — the `api` command usually runs without one, which left
 /// it with no usage telemetry at all. Callers must join the handle before the
 /// process exits so the event reaches the queue ahead of the final flush.
-pub fn capture_command_run_without_context() -> JoinHandle<()> {
-    std::thread::spawn(|| {
+pub fn capture_command_run_without_context() -> Option<JoinHandle<()>> {
+    if !is_telemetry_enabled() {
+        return None;
+    }
+
+    Some(std::thread::spawn(|| {
         debug!("Capturing command run event");
         posthog::capture(Event::new_anon("posthog cli command run"));
         debug!("Event queued successfully");
-    })
+    }))
 }
 
 fn telemetry_command_name() -> Option<String> {
@@ -184,9 +214,16 @@ pub fn context() -> &'static InvocationContext {
     INVOCATION_CONTEXT.get().expect("Context has been set up")
 }
 
-pub fn init_posthog_telemetry() {
+pub fn init_posthog_telemetry(disabled: bool) {
+    if disabled {
+        debug!("PostHog CLI telemetry disabled");
+        TELEMETRY_ENABLED.store(false, Ordering::Relaxed);
+        return;
+    }
+
     let Some(token) = option_env!("POSTHOG_API_TOKEN") else {
         debug!("Posthog api token not set at build time - is this a debug build?");
+        TELEMETRY_ENABLED.store(false, Ordering::Relaxed);
         return;
     };
 
@@ -209,13 +246,23 @@ pub fn init_posthog_telemetry() {
         .expect("Building PH config succeeds");
 
     match posthog::init_global(ph_config) {
-        Ok(()) => {}
+        Ok(()) => {
+            TELEMETRY_ENABLED.store(true, Ordering::Relaxed);
+        }
         Err(posthog::Error::AlreadyInitialized) => {
             debug!("PostHog client already initialized");
+            TELEMETRY_ENABLED.store(true, Ordering::Relaxed);
         }
         Err(err) => {
             debug!("PostHog client unavailable: {err:?}");
+            TELEMETRY_ENABLED.store(false, Ordering::Relaxed);
         }
+    }
+}
+
+pub fn flush_posthog_telemetry() {
+    if is_telemetry_enabled() {
+        posthog::flush();
     }
 }
 
@@ -308,6 +355,10 @@ impl InvocationContext {
     }
 
     pub fn capture_event(&self, event_name: &str, props: Vec<(&str, serde_json::Value)>) {
+        if !is_telemetry_enabled() {
+            return;
+        }
+
         let event_name = event_name.to_string();
         let props: Vec<(String, serde_json::Value)> =
             props.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
@@ -335,7 +386,7 @@ impl InvocationContext {
             .unwrap()
             .drain(..)
             .for_each(|handle| handle.join().unwrap());
-        posthog::flush();
+        flush_posthog_telemetry();
     }
 }
 
@@ -372,5 +423,33 @@ mod tests {
         assert!(!is_broken_pipe_panic(&Event::new_anon(
             "posthog cli command run"
         )));
+    }
+
+    #[test]
+    fn secondary_telemetry_opt_out_checks_standard_env_vars() {
+        assert!(!is_secondary_telemetry_disabled(|_| None));
+        assert!(!is_secondary_telemetry_disabled(|name| {
+            (name == "DO_NOT_TRACK").then(|| "0".to_string())
+        }));
+        assert!(!is_secondary_telemetry_disabled(|name| {
+            (name == "POSTHOG_DISABLE_TELEMETRY").then(|| "false".to_string())
+        }));
+        assert!(is_secondary_telemetry_disabled(|name| {
+            (name == "DO_NOT_TRACK").then(|| "1".to_string())
+        }));
+        assert!(is_secondary_telemetry_disabled(|name| {
+            (name == "DO_NOT_TRACK").then(|| "TRUE".to_string())
+        }));
+        assert!(is_secondary_telemetry_disabled(|name| {
+            (name == "POSTHOG_DISABLE_TELEMETRY").then(|| "yes".to_string())
+        }));
+    }
+
+    #[test]
+    fn disabled_telemetry_skips_client_init_and_background_capture() {
+        init_posthog_telemetry(true);
+        assert!(!is_telemetry_enabled());
+        assert!(capture_command_run_without_context().is_none());
+        flush_posthog_telemetry();
     }
 }

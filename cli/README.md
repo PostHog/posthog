@@ -175,6 +175,10 @@ Do not use it for release builds, since no symbols are uploaded.
 
 The env var accepts the usual truthy/falsy values (`true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off`).
 
+## Disabling telemetry
+
+Pass `--disable-telemetry` before the subcommand (`posthog-cli --disable-telemetry ...`), or set `POSTHOG_CLI_DISABLE_TELEMETRY=true`, `POSTHOG_DISABLE_TELEMETRY=true`, or `DO_NOT_TRACK=1` to disable anonymous CLI usage and error telemetry without attempting any network requests or flush waits.
+
 ### Personal API key scopes
 
 Commands require different API scopes. Make sure to set these scopes on your personal API key:

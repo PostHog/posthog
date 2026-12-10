@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use anyhow::Context;
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use tracing::{debug, warn};
 
 use crate::{
@@ -14,7 +14,8 @@ use crate::{
         tasks::TaskCommand,
     },
     invocation_context::{
-        capture_command_run_without_context, context, init_context, set_telemetry_command_name,
+        capture_command_run_without_context, context, init_context, init_posthog_telemetry,
+        is_secondary_telemetry_disabled, set_telemetry_command_name,
         set_telemetry_env_id_from_environment, INVOCATION_CONTEXT,
     },
     proguard::ProguardSubcommand,
@@ -68,6 +69,20 @@ pub struct Cli {
         default_missing_value = "true",
     )]
     dry_run: bool,
+
+    /// Disable anonymous CLI usage and error telemetry.
+    /// Also settable via `POSTHOG_CLI_DISABLE_TELEMETRY`, `POSTHOG_DISABLE_TELEMETRY`, or
+    /// `DO_NOT_TRACK`.
+    #[arg(
+        long,
+        env = "POSTHOG_CLI_DISABLE_TELEMETRY",
+        value_parser = clap::builder::BoolishValueParser::new(),
+        num_args = 0..=1,
+        require_equals = true,
+        default_value = "false",
+        default_missing_value = "true",
+    )]
+    disable_telemetry: bool,
 
     #[command(subcommand)]
     command: Commands,
@@ -360,12 +375,33 @@ impl ExpCommand {
     }
 }
 
+fn resolve_telemetry_disabled(
+    flag_value: bool,
+    source: Option<clap::parser::ValueSource>,
+    var: impl Fn(&str) -> Option<String>,
+) -> bool {
+    match source {
+        Some(clap::parser::ValueSource::CommandLine | clap::parser::ValueSource::EnvVariable) => {
+            flag_value
+        }
+        _ => is_secondary_telemetry_disabled(var),
+    }
+}
+
 impl Cli {
     /// `Ok(Some(code))` means the command completed by delegating to a child
     /// process that exited non-zero; the caller should exit with that code
     /// after flushing telemetry.
     pub fn run() -> Result<Option<i32>, CapturedError> {
-        let command = Cli::parse();
+        let matches = Cli::command().get_matches();
+        let command = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
+        let telemetry_disabled = resolve_telemetry_disabled(
+            command.disable_telemetry,
+            matches.value_source("disable_telemetry"),
+            |name| std::env::var_os(name).map(|value| value.to_string_lossy().into_owned()),
+        );
+        init_posthog_telemetry(telemetry_disabled);
+
         let no_fail = command.no_fail;
         set_telemetry_command_name(command.command.telemetry_command_name());
 
@@ -528,7 +564,9 @@ impl Cli {
                     None
                 };
                 let run_result = api_proxy::run(args, self.host, api_context);
-                let _ = usage_capture.join();
+                if let Some(handle) = usage_capture {
+                    let _ = handle.join();
+                }
                 api_exit_code = run_result?;
             }
             Commands::Exp { cmd } => match cmd {
@@ -793,5 +831,69 @@ mod tests {
             panic!("expected `exp endpoints push`");
         };
         assert!(args.dry_run, "endpoint preview flag should be set");
+    }
+
+    #[test]
+    fn disable_telemetry_flag_is_wired_to_env_var() {
+        let cmd = Cli::command();
+        let arg = cmd
+            .get_arguments()
+            .find(|a| a.get_id().as_str() == "disable_telemetry")
+            .expect("disable_telemetry arg should exist");
+        assert_eq!(
+            arg.get_env(),
+            Some(std::ffi::OsStr::new("POSTHOG_CLI_DISABLE_TELEMETRY"))
+        );
+    }
+
+    #[test]
+    fn disable_telemetry_defaults_to_false_and_accepts_flag() {
+        let default_cli = Cli::try_parse_from(["posthog-cli", "login"]).unwrap();
+        assert!(!default_cli.disable_telemetry);
+
+        let flagged_cli =
+            Cli::try_parse_from(["posthog-cli", "--disable-telemetry", "login"]).unwrap();
+        assert!(flagged_cli.disable_telemetry);
+
+        let explicit_false_cli =
+            Cli::try_parse_from(["posthog-cli", "--disable-telemetry=false", "login"]).unwrap();
+        assert!(!explicit_false_cli.disable_telemetry);
+    }
+
+    #[test]
+    fn resolve_telemetry_disabled_respects_precedence() {
+        use clap::parser::ValueSource;
+
+        assert!(!resolve_telemetry_disabled(
+            false,
+            Some(ValueSource::DefaultValue),
+            |_| None
+        ));
+        assert!(resolve_telemetry_disabled(
+            false,
+            Some(ValueSource::DefaultValue),
+            |name| (name == "DO_NOT_TRACK").then(|| "1".to_string())
+        ));
+        assert!(resolve_telemetry_disabled(
+            false,
+            Some(ValueSource::DefaultValue),
+            |name| (name == "POSTHOG_DISABLE_TELEMETRY").then(|| "true".to_string())
+        ));
+        // Explicit CLI flag or POSTHOG_CLI_DISABLE_TELEMETRY=false overrides DO_NOT_TRACK
+        assert!(!resolve_telemetry_disabled(
+            false,
+            Some(ValueSource::CommandLine),
+            |name| (name == "DO_NOT_TRACK").then(|| "1".to_string())
+        ));
+        assert!(!resolve_telemetry_disabled(
+            false,
+            Some(ValueSource::EnvVariable),
+            |name| (name == "DO_NOT_TRACK").then(|| "1".to_string())
+        ));
+        assert!(resolve_telemetry_disabled(
+            true,
+            Some(ValueSource::CommandLine),
+            |_| None
+        ));
     }
 }

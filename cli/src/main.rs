@@ -1,6 +1,6 @@
 use posthog_cli::{
     cmd,
-    invocation_context::init_posthog_telemetry,
+    invocation_context::flush_posthog_telemetry,
     safe_eprintln,
     utils::{broken_pipe::BrokenPipeSafeStderr, ci::init_detailed_diagnostics},
 };
@@ -16,11 +16,10 @@ fn main() {
         .finish();
 
     tracing::subscriber::set_global_default(subscriber).expect("Failed to set tracing subscriber");
-    init_posthog_telemetry();
     init_detailed_diagnostics();
 
     let result = cmd::Cli::run();
-    posthog::flush();
+    flush_posthog_telemetry();
 
     match result {
         // A child process (the `api` proxy) failed: telemetry is flushed above,

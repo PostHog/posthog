@@ -268,6 +268,12 @@ fn inject_credentials(cmd: &mut Command, invocation_context: Option<&InvocationC
 }
 
 fn inject_analytics_env(cmd: &mut Command) {
+    if !crate::invocation_context::is_telemetry_enabled() {
+        cmd.env_remove("POSTHOG_ANALYTICS_API_KEY");
+        cmd.env_remove("POSTHOG_ANALYTICS_HOST");
+        return;
+    }
+
     if let Some(token) = option_env!("POSTHOG_API_TOKEN") {
         if env::var_os("POSTHOG_ANALYTICS_API_KEY").is_none() {
             cmd.env("POSTHOG_ANALYTICS_API_KEY", token);
