@@ -23,7 +23,7 @@ use std::fs::File;
 use std::io::Write;
 use std::mem::size_of;
 
-use crate::kafka::KafkaSink;
+use crate::kafka::{KafkaSink, KafkaWriteError};
 use metrics::counter;
 
 use tracing::{debug, error, instrument};
@@ -532,6 +532,22 @@ fn internal_logs_signature(headers: &HeaderMap) -> Option<&str> {
         .filter(|signature| signature.len() <= MAX_INTERNAL_LOGS_SIGNATURE_LEN)
 }
 
+fn sink_error_response(signal: &str, err: &anyhow::Error) -> (StatusCode, Json<serde_json::Value>) {
+    if let Some(KafkaWriteError::MessageTooLarge(_)) = err.downcast_ref::<KafkaWriteError>() {
+        error!("Failed to send {signal} to Kafka (batch too large): {err}");
+        return (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(json!({"error": "Payload too large"})),
+        );
+    }
+
+    error!("Failed to send {signal} to Kafka: {err}");
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(json!({"error": "Service unavailable"})),
+    )
+}
+
 #[instrument(skip_all, fields(
     token = tracing::field::Empty,
     content_type = %headers.get("content-type")
@@ -643,11 +659,7 @@ pub async fn export_logs_http(
         )
         .await
     {
-        error!("Failed to send logs to Kafka: {}", e);
-        return Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error": format!("Internal server error")})),
-        ));
+        return Err(sink_error_response("logs", &e));
     } else {
         debug!("Successfully sent {} logs to Kafka", row_count);
     }
@@ -798,11 +810,7 @@ pub async fn export_traces_http(
         .write_traces(token, rows, body.len() as u64, timestamps_overridden)
         .await
     {
-        error!("Failed to send traces to Kafka: {}", e);
-        return Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error": "Internal server error"})),
-        ));
+        return Err(sink_error_response("traces", &e));
     } else {
         debug!("Successfully sent {} traces to Kafka", row_count);
     }
@@ -944,11 +952,7 @@ pub async fn export_metrics_http(
         )
         .await
     {
-        error!("Failed to send metrics to Kafka: {}", e);
-        return Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error": "Internal server error"})),
-        ));
+        return Err(sink_error_response("metrics", &e));
     } else {
         counter!("capture_metrics_records_produced", "source" => "otlp")
             .increment(row_count as u64);
@@ -1238,5 +1242,195 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn sink_error_response_maps_transient_and_oversized_kafka_errors() {
+        let transient = anyhow::Error::new(KafkaWriteError::Transient("timed out".to_string()));
+        assert_eq!(
+            sink_error_response("logs", &transient).0,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+
+        let oversized = anyhow::Error::new(KafkaWriteError::MessageTooLarge(
+            rdkafka::error::KafkaError::MessageProduction(
+                rdkafka::error::RDKafkaErrorCode::MessageSizeTooLarge,
+            ),
+        ));
+        assert_eq!(
+            sink_error_response("traces", &oversized).0,
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+    }
+
+    async fn test_service(message_timeout_ms: u32, message_max_bytes: u32) -> Service {
+        use limiters::token_dropper::TokenDropper;
+        use std::sync::Arc;
+
+        let sink = KafkaSink::new_for_test(message_timeout_ms, message_max_bytes)
+            .await
+            .expect("test KafkaSink builds");
+        let authorizer = Authorizer::new(Arc::new(TokenDropper::default()));
+        Service::new(
+            sink,
+            authorizer,
+            10 * 1024 * 1024,
+            10 * 1024 * 1024,
+            0,
+            10 * 1024 * 1024,
+        )
+        .await
+        .expect("test Service builds")
+    }
+
+    fn auth_headers() -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert("content-type", "application/json".parse().unwrap());
+        headers.insert("authorization", "Bearer phc_test_token".parse().unwrap());
+        headers
+    }
+
+    fn incompressible_ascii(len: usize) -> String {
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut out = String::with_capacity(len);
+        for _ in 0..len {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+            let idx = ((state >> 32) % 26) as u8;
+            out.push((b'a' + idx) as char);
+        }
+        out
+    }
+
+    fn sample_otlp_payloads(body_len: usize) -> (Bytes, Bytes, Bytes) {
+        let text = incompressible_ascii(body_len);
+        let logs = Bytes::from(
+            serde_json::to_vec(&json!({
+                "resourceLogs": [{
+                    "scopeLogs": [{
+                        "logRecords": [{
+                            "timeUnixNano": "0",
+                            "severityText": "INFO",
+                            "body": { "stringValue": text }
+                        }]
+                    }]
+                }]
+            }))
+            .unwrap(),
+        );
+        let traces = Bytes::from(
+            serde_json::to_vec(&json!({
+                "resourceSpans": [{
+                    "scopeSpans": [{
+                        "spans": [{
+                            "traceId": "0102030405060708090a0b0c0d0e0f10",
+                            "spanId": "0102030405060708",
+                            "name": text,
+                            "startTimeUnixNano": "0",
+                            "endTimeUnixNano": "1"
+                        }]
+                    }]
+                }]
+            }))
+            .unwrap(),
+        );
+        let metrics = Bytes::from(
+            serde_json::to_vec(&json!({
+                "resourceMetrics": [{
+                    "scopeMetrics": [{
+                        "metrics": [{
+                            "name": text,
+                            "gauge": {
+                                "dataPoints": [{
+                                    "timeUnixNano": "0",
+                                    "asDouble": 1.0
+                                }]
+                            }
+                        }]
+                    }]
+                }]
+            }))
+            .unwrap(),
+        );
+        (logs, traces, metrics)
+    }
+
+    #[tokio::test]
+    async fn export_otlp_endpoints_return_503_on_kafka_write_failure() {
+        let service = test_service(50, 1_000_000).await;
+        let headers = auth_headers();
+        let (logs_body, traces_body, metrics_body) = sample_otlp_payloads(16);
+
+        let logs_err = export_logs_http(
+            State(service.clone()),
+            Query(QueryParams { token: None }),
+            Query(BackfillParams {
+                backfill_days: None,
+            }),
+            headers.clone(),
+            logs_body,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(logs_err.0, StatusCode::SERVICE_UNAVAILABLE);
+
+        let traces_err = export_traces_http(
+            State(service.clone()),
+            Query(QueryParams { token: None }),
+            headers.clone(),
+            traces_body,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(traces_err.0, StatusCode::SERVICE_UNAVAILABLE);
+
+        let metrics_err = export_metrics_http(
+            State(service),
+            Query(QueryParams { token: None }),
+            headers,
+            metrics_body,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(metrics_err.0, StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test]
+    async fn export_otlp_endpoints_return_413_when_kafka_rejects_oversized_batch() {
+        let service = test_service(50, 1000).await;
+        let headers = auth_headers();
+        let (logs_body, traces_body, metrics_body) = sample_otlp_payloads(2500);
+
+        let logs_err = export_logs_http(
+            State(service.clone()),
+            Query(QueryParams { token: None }),
+            Query(BackfillParams {
+                backfill_days: None,
+            }),
+            headers.clone(),
+            logs_body,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(logs_err.0, StatusCode::PAYLOAD_TOO_LARGE);
+
+        let traces_err = export_traces_http(
+            State(service.clone()),
+            Query(QueryParams { token: None }),
+            headers.clone(),
+            traces_body,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(traces_err.0, StatusCode::PAYLOAD_TOO_LARGE);
+
+        let metrics_err = export_metrics_http(
+            State(service),
+            Query(QueryParams { token: None }),
+            headers,
+            metrics_body,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(metrics_err.0, StatusCode::PAYLOAD_TOO_LARGE);
     }
 }
