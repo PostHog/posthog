@@ -273,6 +273,36 @@ impl InvocationConfig {
     }
 }
 
+const UPLOAD_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const DEFAULT_UPLOAD_REQUEST_TIMEOUT: Duration = Duration::from_secs(3600);
+pub const UPLOAD_TIMEOUT_SECS_ENV: &str = "POSTHOG_CLI_UPLOAD_TIMEOUT_SECS";
+
+fn resolve_upload_request_timeout(value: Option<&str>) -> Result<Option<Duration>> {
+    let Some(raw) = value.map(str::trim).filter(|raw| !raw.is_empty()) else {
+        return Ok(Some(DEFAULT_UPLOAD_REQUEST_TIMEOUT));
+    };
+
+    let secs = raw.parse::<u64>().map_err(|err| {
+        anyhow::anyhow!(
+            "Invalid {UPLOAD_TIMEOUT_SECS_ENV} value {raw:?}: expected a non-negative integer number of seconds ({err})"
+        )
+    })?;
+
+    Ok((secs > 0).then(|| Duration::from_secs(secs)))
+}
+
+fn build_upload_http_client_with_timeout(
+    skip_ssl: bool,
+    request_timeout: Option<Duration>,
+) -> Result<Client> {
+    let client = Client::builder()
+        .danger_accept_invalid_certs(skip_ssl)
+        .connect_timeout(UPLOAD_CONNECT_TIMEOUT)
+        .timeout(request_timeout)
+        .build()?;
+    Ok(client)
+}
+
 impl InvocationContext {
     pub fn new(config: InvocationConfig, client: PHClient) -> Self {
         Self {
@@ -291,15 +321,14 @@ impl InvocationContext {
     }
 
     /// Upload client: fails fast on unreachable hosts so retries can reroute to
-    /// the fallback endpoint quickly. Downloads keep the default timeouts
-    /// because they have no retry or fallback path, and a slow connect there is
-    /// better than a failed one.
+    /// the fallback endpoint quickly, while allowing slow-but-making-progress
+    /// uploads enough time to complete instead of hitting reqwest's 30s default.
+    /// Downloads keep the default timeouts because they have no retry or fallback
+    /// path, and a slow connect there is better than a failed one.
     pub fn build_upload_http_client(&self) -> Result<Client> {
-        let client = Client::builder()
-            .danger_accept_invalid_certs(self.config.skip_ssl)
-            .connect_timeout(Duration::from_secs(5))
-            .build()?;
-        Ok(client)
+        let request_timeout =
+            resolve_upload_request_timeout(std::env::var(UPLOAD_TIMEOUT_SECS_ENV).ok().as_deref())?;
+        build_upload_http_client_with_timeout(self.config.skip_ssl, request_timeout)
     }
 
     pub fn capture_command_invoked(&self, command: &str) {
@@ -372,5 +401,66 @@ mod tests {
         assert!(!is_broken_pipe_panic(&Event::new_anon(
             "posthog cli command run"
         )));
+    }
+
+    #[test]
+    fn resolve_upload_request_timeout_handles_defaults_overrides_and_errors() {
+        assert_eq!(
+            resolve_upload_request_timeout(None).unwrap(),
+            Some(DEFAULT_UPLOAD_REQUEST_TIMEOUT)
+        );
+        assert_eq!(
+            resolve_upload_request_timeout(Some("   ")).unwrap(),
+            Some(DEFAULT_UPLOAD_REQUEST_TIMEOUT)
+        );
+        assert_eq!(
+            resolve_upload_request_timeout(Some(" 120 ")).unwrap(),
+            Some(Duration::from_secs(120))
+        );
+        assert_eq!(resolve_upload_request_timeout(Some("0")).unwrap(), None);
+        assert!(resolve_upload_request_timeout(Some("-5")).is_err());
+        assert!(resolve_upload_request_timeout(Some("not-a-number")).is_err());
+    }
+
+    #[test]
+    fn build_upload_http_client_enforces_configured_request_timeout() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        fn spawn_delayed_server(delay: Duration) -> (String, JoinHandle<()>) {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let handle = std::thread::spawn(move || {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut buf = [0u8; 512];
+                    let _ = stream.read(&mut buf);
+                    std::thread::sleep(delay);
+                    let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+                    let _ = stream.flush();
+                }
+            });
+            (format!("http://{addr}"), handle)
+        }
+
+        let (url, server) = spawn_delayed_server(Duration::from_millis(250));
+        let short_client =
+            build_upload_http_client_with_timeout(false, Some(Duration::from_millis(50))).unwrap();
+        let err = short_client.post(&url).body("payload").send().unwrap_err();
+        assert!(err.is_timeout(), "expected timeout error, got {err:?}");
+        server.join().unwrap();
+
+        let (url, server) = spawn_delayed_server(Duration::from_millis(100));
+        let unlimited_client = build_upload_http_client_with_timeout(false, None).unwrap();
+        let resp = unlimited_client.post(&url).body("payload").send().unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        server.join().unwrap();
+
+        let (url, server) = spawn_delayed_server(Duration::from_millis(100));
+        let default_client =
+            build_upload_http_client_with_timeout(false, Some(DEFAULT_UPLOAD_REQUEST_TIMEOUT))
+                .unwrap();
+        let resp = default_client.post(&url).body("payload").send().unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        server.join().unwrap();
     }
 }
