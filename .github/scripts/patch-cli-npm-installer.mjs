@@ -75,6 +75,12 @@ const WINDOWS_EXPAND_ARCHIVE_SOURCE = `"$ErrorActionPreference = 'Stop'; Expand-
                     },
                   });`
 
+const DOWNLOAD_TEMP_DIR_ANCHOR =
+    /(\.then\(\(res\) => \{)(\s*)return new Promise\(\(resolve, reject\) => \{(\s*)mkdtemp\(`\$\{tmpDir\}\$\{sep\}`, \(err, directory\) => \{(\s*)if \(err\) return reject\(err\);/
+
+const DOWNLOAD_PROMISE_END_ANCHOR =
+    /(Unrecognized file extension: \$\{this\.zipExt\}`\),\s*\);\s*\}\s*\}\);\s*\}\);\s*\}\);)(\s*\}\)\s*\.then\(\(\) => \{)/
+
 const INSTALLED_ANCHOR =
     /\.then\(\(\) => \{(\s*)if \(!suppressLogs\) \{\s*console\.error\(`\$\{this\.name\} has been installed!`\);/
 const INSTALLED_CHECK_SOURCE = `if (!this.exists()) {
@@ -96,6 +102,12 @@ export function patchBinaryInstaller(source) {
     if (!WINDOWS_EXPAND_ARCHIVE_ANCHOR.test(source)) {
         throw new Error(`Could not find the Windows Expand-Archive call in cargo-dist's binary-install.js`)
     }
+    if (!DOWNLOAD_TEMP_DIR_ANCHOR.test(source)) {
+        throw new Error(`Could not find the temp download dir setup in cargo-dist's binary-install.js`)
+    }
+    if (!DOWNLOAD_PROMISE_END_ANCHOR.test(source)) {
+        throw new Error(`Could not find the download promise tail in cargo-dist's binary-install.js`)
+    }
     if (!INSTALLED_ANCHOR.test(source)) {
         throw new Error(`Could not find the install success log in cargo-dist's binary-install.js`)
     }
@@ -106,6 +118,16 @@ export function patchBinaryInstaller(source) {
     return source
         .replace(importAnchor, `${importAnchor}\n${RETRY_HELPER_SOURCE}`)
         .replace(WINDOWS_EXPAND_ARCHIVE_ANCHOR, () => WINDOWS_EXPAND_ARCHIVE_SOURCE)
+        .replace(
+            DOWNLOAD_TEMP_DIR_ANCHOR,
+            (match, thenHead, indent1, indent2, indent3) =>
+                `${thenHead}${indent1}let downloadDirectory;${indent1}return new Promise((resolve, reject) => {${indent2}mkdtemp(\`\${tmpDir}\${sep}\`, (err, directory) => {${indent3}if (err) return reject(err);${indent3}downloadDirectory = directory;`
+        )
+        .replace(
+            DOWNLOAD_PROMISE_END_ANCHOR,
+            (match, before, after) =>
+                `${before.slice(0, -1)}.finally(() => {\n          if (downloadDirectory) {\n            rmSync(downloadDirectory, { recursive: true, force: true });\n          }\n        });${after}`
+        )
         .replace(
             INSTALLED_ANCHOR,
             (match, indent) => `.then(() => {${indent}${INSTALLED_CHECK_SOURCE}${match.slice('.then(() => {'.length)}`
