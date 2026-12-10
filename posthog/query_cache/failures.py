@@ -1,6 +1,6 @@
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal, Optional, cast
+from typing import Any, Literal, Optional, Protocol, cast
 
 from django.core.cache import caches
 
@@ -57,6 +57,8 @@ class QueryFailureRecord:
     # carries it the way the first failure did.
     cache_key: Optional[str] = None
     query_scan: Optional[dict[str, Any]] = None
+    # The end of the time range the failed run read. Core only stores it, for a subclass's retry_after() to compare.
+    read_until: Optional[datetime] = None
 
     @property
     def is_open(self) -> bool:
@@ -71,6 +73,25 @@ class QueryFailureRecord:
         return budget == BUDGET_INTERACTIVE
 
 
+class QueryFailureBreaker(Protocol):
+    """What a query run reads and writes on its breaker. A query runner that a product facade hands out returns its
+    breaker under this type, because a facade may hand out a core Protocol but not a core class."""
+
+    def get_open(self) -> Optional[QueryFailureRecord]: ...
+
+    def record_failure(
+        self,
+        kind: FailureKind,
+        detail: str,
+        budget: Budget = ...,
+        *,
+        cache_key: Optional[str] = None,
+        query_scan: Optional[dict[str, Any]] = None,
+    ) -> Optional[QueryFailureRecord]: ...
+
+    def clear(self) -> None: ...
+
+
 class QueryFailureCache:
     """Per-cache-key circuit breaker for deterministically failing queries.
 
@@ -81,8 +102,9 @@ class QueryFailureCache:
     never a query failure.
     """
 
-    def __init__(self, cache_key: str) -> None:
+    def __init__(self, cache_key: str, *, read_until: Optional[datetime] = None) -> None:
         self.key = f"query_failure:{cache_key}"
+        self.read_until = read_until
 
     def retry_after(self, record: QueryFailureRecord) -> Optional[datetime]:
         """Return the retry deadline; None or a past deadline allows a retry."""
@@ -136,8 +158,12 @@ class QueryFailureCache:
                 budget=record_budget,
                 cache_key=cache_key,
                 query_scan=query_scan,
+                read_until=self.read_until,
             )
-            caches[QUERY_CACHE_ALIAS].set(self.key, self._serialize(record), RECORD_TTL.total_seconds())
+            # A deleted record allows a retry, so the record outlives the wait that this breaker's retry_after() gives it.
+            retry_at = self.retry_after(record)
+            ttl = RECORD_TTL if retry_at is None else max(RECORD_TTL, retry_at - now)
+            caches[QUERY_CACHE_ALIAS].set(self.key, self._serialize(record), ttl.total_seconds())
             QUERY_FAILURE_CACHE_COUNTER.labels(action="opened" if open_until else "recorded", kind=kind).inc()
             return record
         except Exception:
@@ -169,6 +195,7 @@ class QueryFailureCache:
                 budget=data.get("budget", BUDGET_INTERACTIVE),
                 cache_key=data.get("cache_key"),
                 query_scan=data.get("query_scan"),
+                read_until=datetime.fromisoformat(data["read_until"]) if data.get("read_until") else None,
             )
         except Exception:
             logger.exception("query_failure_cache_read_failed", key=self.key)
@@ -185,6 +212,7 @@ class QueryFailureCache:
             "budget": record.budget,
             "cache_key": record.cache_key,
             "query_scan": record.query_scan,
+            "read_until": record.read_until.isoformat() if record.read_until else None,
         }
 
 

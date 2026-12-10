@@ -52,6 +52,16 @@ logger = structlog.get_logger(__name__)
 
 _OUT_OF_TIME_MESSAGE = "The calculation ran out of time."
 
+# These triggers clear each metric's remembered query failure before it runs, so a person who asks for a run gets a
+# new scan. Only a browser session or a staff run can record them, because the view records any other credential as
+# api, api_retry or agent_mcp. A new path that starts runs without a person must record another trigger.
+QUERY_FAILURE_CLEARING_TRIGGERS = frozenset(
+    {
+        ExperimentMetricsRecalculation.Trigger.MANUAL,
+        ExperimentMetricsRecalculation.Trigger.MANUAL_RETRY,
+    }
+)
+
 # A query kill on the pool that runs the calculations would wait behind the query it kills.
 _CANCELLATION_EXECUTOR = ThreadPoolExecutor(max_workers=10, thread_name_prefix="experiment-recalc-cancel")
 
@@ -267,6 +277,8 @@ def _calculate_experiment_metric_for_recalculation_sync(
                 # Also covers the precompute inserts, which run inside this context.
                 ch_user=recalculation_clickhouse_user(task_queue),
             ):
+                if state.trigger in QUERY_FAILURE_CLEARING_TRIGGERS:
+                    runner.clear_query_failure()
                 result = runner.run(execution_mode=ExecutionMode.CALCULATE_BLOCKING_ALWAYS)
             result_dict = sanitize_non_finite(result.model_dump(mode="json"))
 

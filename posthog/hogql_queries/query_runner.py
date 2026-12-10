@@ -246,6 +246,7 @@ from posthog.query_cache.failures import (
     BUDGET_EXTENDED,
     QUERY_FAILURE_CACHE_COUNTER,
     Budget,
+    QueryFailureBreaker,
     QueryFailureCache,
     QueryFailureRecord,
     WarmingQueryFailureCache,
@@ -2631,6 +2632,11 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
         flag = get_query_scan_flag(self.team)
         return flag is not None and flag.mode == QueryScanMode.SHOW
 
+    def _failure_cache_for(self, cache_key: str, *, warming: bool) -> QueryFailureBreaker:
+        """The breaker that this run reads and writes. Every run under one cache key shares one record, so a runner
+        that overrides this to refuse for longer must have a key that changes with every setting the read depends on."""
+        return WarmingQueryFailureCache(cache_key) if warming else QueryFailureCache(cache_key)
+
     def _raise_if_failure_fresh_for(
         self, failure: Optional[QueryFailureRecord], budget: Budget, user: Optional[User]
     ) -> None:
@@ -2888,11 +2894,10 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
                             raise
 
                     cache_manager = QueryCache(
-                        failure_cache=(
-                            WarmingQueryFailureCache(cache_key)
-                            if analytics_props is not None
-                            and analytics_props.get("source") == EventSource.CACHE_WARMING
-                            else QueryFailureCache(cache_key)
+                        failure_cache=self._failure_cache_for(
+                            cache_key,
+                            warming=analytics_props is not None
+                            and analytics_props.get("source") == EventSource.CACHE_WARMING,
                         ),
                         team_id=self.team.pk,
                         cache_key=cache_key,

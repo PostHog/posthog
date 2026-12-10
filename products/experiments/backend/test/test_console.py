@@ -12,6 +12,7 @@ from products.experiments.backend.models.experiment import (
     ExperimentMetricsRecalculation,
     ExperimentSavedMetric,
 )
+from products.experiments.backend.temporal.recalculation.calculation import QUERY_FAILURE_CLEARING_TRIGGERS
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 
 # The legacy conversion reads only the count query's series. The fixture names no query kind of another
@@ -92,7 +93,7 @@ class TestExperimentsConsole(BaseTest):
     @parameterized.expand(
         [
             ("start_new_run", "start-recalculation", ExperimentMetricsRecalculation.Trigger.MANUAL),
-            ("retry_latest_failures", "retry-failures", ExperimentMetricsRecalculation.Trigger.METRIC_CONFIG_CHANGE),
+            ("retry_latest_failures", "retry-failures", ExperimentMetricsRecalculation.Trigger.MANUAL_RETRY),
         ]
     )
     @patch("products.experiments.backend.recalculation.admission.start_metrics_recalculation_workflow")
@@ -107,6 +108,7 @@ class TestExperimentsConsole(BaseTest):
 
         new_run = ExperimentMetricsRecalculation.objects.filter(experiment=self.experiment).exclude(pk=prior.pk).get()
         assert new_run.trigger == trigger
+        assert new_run.trigger in QUERY_FAILURE_CLEARING_TRIGGERS
         start_workflow.assert_called_once()
         assert response.status_code == 302
         assert response["Location"] == f"/admin/console/tools/experiment-recalculations/?run={new_run.pk}"
