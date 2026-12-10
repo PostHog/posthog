@@ -511,6 +511,20 @@ Run the trial for several days. A short window cannot separate the jobs whose ti
 
 _Also asked as:_ change CI provider, Blacksmith, cheaper runners, are the Depot runners slow
 
+### Run the light selectors and fan-in gates on Depot runners
+
+**Verdict: reverted** · Nov 2026 to Dec 2026 · [#150382](https://github.com/PostHog/posthog/pull/150382)
+
+The `changes` detectors and the gates that only read `needs` results ran on `depot-ubuntu-24.04`, because a GitHub-hosted runner queued a median 78-104s (p90 up to 190s) for a job that works for seconds.
+
+Re-measured on 2026-12-09 over the 15 most recently merged pull requests: the GitHub-hosted queue is a median 1s (p90 1s, max 3s, n=1157 jobs), while a Depot job starts its first step a median 20-30s after the runner is assigned (p90 59-138s, n=157). The queue that paid for the move is gone, so Depot is now the slower runner for any job whose work is under a minute.
+
+The same job on each runner shows it, sampled over the same 15 pull requests. `Determine need to run python checks` runs 13s on GitHub-hosted and `Determine need to run storybook checks` 41s on Depot (p90 150s). `Python code quality checks` runs 4s on GitHub-hosted and `Frontend Tests Pass` 24s on Depot (p90 125s). In all four cases the work is a checkout plus a paths filter, or a handful of `needs` reads.
+
+Those jobs are back on GitHub-hosted. Depot still serves the heavy jobs, and any job that also runs on a schedule or a push to the private mirror, whose GitHub-hosted minutes are billed.
+
+_Also asked as:_ should the `changes` job run on Depot, Depot queue versus GitHub-hosted queue, gates on Depot runners
+
 ### Run the python static checks in a `parallel:` block
 
 **Verdict: rejected** · Nov 2026 · [#131571](https://github.com/PostHog/posthog/pull/131571)

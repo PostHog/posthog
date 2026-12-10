@@ -492,8 +492,12 @@ jobs:
             && github.event.pull_request.draft != true
             && !startsWith(github.head_ref, 'trunk-merge/')
             && github.event.pull_request.head.repo.full_name == github.repository
-        # Depot: the Playwright job waits on this selector. See "Runners" in /authoring-ci-workflows.
-        runs-on: depot-ubuntu-24.04
+        # GitHub-hosted: the Playwright job waits on this selector, and it works for seconds.
+        # The queue that once made Depot faster is gone (median 1s, n=1157) while a Depot job
+        # starts its first step a median 14s after assignment. The owner guard keeps the
+        # private mirror's billed minutes on Depot. See "Runners" in
+        # /authoring-ci-workflows.
+        runs-on: ${{ (github.repository_owner == 'PostHog' && github.repository != 'PostHog/posthog') && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 5
         outputs:
             mode: ${{ steps.classify.outputs.mode }}
