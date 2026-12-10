@@ -4,6 +4,7 @@ ENTITLEMENT_RESOURCE_NAME = "entitlements"
 OFFERING_RESOURCE_NAME = "offerings"
 APP_RESOURCE_NAME = "apps"
 EVENT_RESOURCE_NAME = "events"
+CHART_RESOURCE_NAME = "charts"
 
 # Maps PostHog schema name -> the value RevenueCat emits in `event.type` (webhook payload).
 # The webhook handler uses the schema-level `webhook_resource_map` to route events into

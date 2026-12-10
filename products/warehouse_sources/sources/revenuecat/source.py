@@ -1,3 +1,4 @@
+import datetime
 from collections.abc import AsyncIterable, Iterable
 from typing import TYPE_CHECKING, Any, Optional, cast
 
@@ -8,12 +9,18 @@ from asgiref.sync import async_to_sync
 from products.warehouse_sources.sources.revenuecat import revenuecat as api_client
 from products.warehouse_sources.sources.revenuecat._config import RevenueCatSourceConfig
 from products.warehouse_sources.sources.revenuecat.constants import (
+    CHART_RESOURCE_NAME,
     EVENT_RESOURCE_NAME,
     RESOURCE_TO_REVENUECAT_EVENT_TYPE,
 )
 from products.warehouse_sources.sources.revenuecat.revenuecat import RevenueCatResumeConfig
 from products.warehouse_sources.sources.revenuecat.settings import (
+    CHART_DEFAULT_HISTORY,
+    CHART_INCREMENTAL_FIELDS,
+    CHART_LOOKBACK_SECONDS,
+    CHART_PERMISSION,
     REVENUECAT_API_SCHEMA_NAMES,
+    REVENUECAT_CHART_SCHEMA_NAMES,
     REVENUECAT_WEBHOOK_SCHEMA_NAMES,
 )
 from products.warehouse_sources.sources.sdk import (
@@ -213,8 +220,8 @@ class RevenueCatSource(
             caption=(
                 "Connect your RevenueCat project using a "
                 f"[v2 secret API key]({REVENUECAT_API_KEYS_URL}). PostHog uses the key to pull "
-                "customers, products, entitlements, offerings, and apps, and to register a webhook "
-                "integration for realtime subscription and purchase events."
+                "customers, products, entitlements, offerings, apps, and daily chart metrics, and to "
+                "register a webhook integration for realtime subscription and purchase events."
             ),
             iconPath="/static/services/revenuecat.png",
             docsUrl="https://posthog.com/docs/cdp/sources/revenuecat",
@@ -230,7 +237,8 @@ class RevenueCatSource(
                         caption=(
                             f"Generate a [v2 secret API key]({REVENUECAT_API_KEYS_URL}) "
                             "with read access to customers, products, entitlements, offerings, "
-                            "apps, and integrations (read/write for automatic webhook setup)."
+                            "apps, and integrations (read/write for automatic webhook setup). "
+                            f"The charts table also needs `{CHART_PERMISSION}`."
                         ),
                         secret=True,
                     ),
@@ -294,7 +302,8 @@ class RevenueCatSource(
             ),
             "403 Client Error: Forbidden": (
                 "The API key doesn't have permission for this endpoint. Check that the key has "
-                "read access to the resources you're syncing."
+                "read access to the resources you're syncing (the charts table needs "
+                f"`{CHART_PERMISSION}`)."
             ),
             "404 Client Error: Not Found": (
                 "RevenueCat could not find the project. Double-check the project id and that the API key belongs to it."
@@ -352,11 +361,37 @@ class RevenueCatSource(
             )
             for name in REVENUECAT_API_SCHEMA_NAMES
         ]
-        schemas = [*webhook_schemas, *api_schemas]
+        chart_schemas = [
+            SourceSchema(
+                name=name,
+                supports_incremental=True,
+                supports_append=False,
+                supports_webhooks=False,
+                incremental_fields=CHART_INCREMENTAL_FIELDS,
+                default_incremental_lookback_seconds=CHART_LOOKBACK_SECONDS,
+            )
+            for name in REVENUECAT_CHART_SCHEMA_NAMES
+        ]
+        schemas = [*webhook_schemas, *api_schemas, *chart_schemas]
         if names is not None:
             names_set = set(names)
             schemas = [s for s in schemas if s.name in names_set]
         return schemas
+
+    def history_lookback_for_schema(
+        self, schema_name: str, config: RevenueCatSourceConfig | None = None
+    ) -> datetime.timedelta | None:
+        return CHART_DEFAULT_HISTORY if schema_name == CHART_RESOURCE_NAME else None
+
+    def get_endpoint_permissions(
+        self, config: RevenueCatSourceConfig, team_id: int, endpoints: list[str], api_version: str | None = None
+    ) -> dict[str, str | None]:
+        permissions: dict[str, str | None] = dict.fromkeys(endpoints)
+        if CHART_RESOURCE_NAME in permissions:
+            permissions[CHART_RESOURCE_NAME] = api_client.chart_permission_error(
+                config.secret_api_key, config.project_id
+            )
+        return permissions
 
     def get_resumable_source_manager(self, inputs: SourceInputs) -> ResumableSourceManager[RevenueCatResumeConfig]:
         return ResumableSourceManager[RevenueCatResumeConfig](inputs, RevenueCatResumeConfig)
@@ -420,6 +455,13 @@ class RevenueCatSource(
     ) -> SourceResponse:
         if inputs.schema_name == EVENT_RESOURCE_NAME:
             return self._webhook_source_response(inputs)
+        if inputs.schema_name == CHART_RESOURCE_NAME:
+            return api_client.revenuecat_charts_source(
+                api_key=config.secret_api_key,
+                project_id=config.project_id,
+                inputs=inputs,
+                resumable_source_manager=resumable_source_manager,
+            )
         return self._api_source_response(config, resumable_source_manager, inputs)
 
     def _webhook_source_response(self, inputs: SourceInputs) -> SourceResponse:
