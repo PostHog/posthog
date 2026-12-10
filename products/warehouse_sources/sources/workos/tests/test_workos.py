@@ -336,6 +336,49 @@ class TestWorkOSEvents:
         assert result.response is not None and result.response.sort_mode == "asc"
 
 
+def _user_page(created: list[tuple[str, str]], after: str | None) -> ScriptedResponse:
+    return ScriptedResponse(
+        json={
+            "object": "list",
+            "data": [{"object": "user", "id": i, "created_at": c} for i, c in created],
+            "list_metadata": {"after": after},
+        }
+    )
+
+
+class TestWorkOSUsersAppend:
+    @pytest.mark.parametrize(
+        ("inputs", "expected_ids", "expected_after"),
+        [
+            ({}, ["user_5", "user_4", "user_3", "user_2", "user_1"], [None, "user_4", "user_2"]),
+            (
+                {"incremental_field": "created_at", "db_incremental_field_last_value": "2026-03-03T00:00:00.000Z"},
+                ["user_5", "user_4"],
+                [None, "user_4"],
+            ),
+        ],
+    )
+    def test_reads_newest_first_and_stops_at_the_watermark(
+        self, inputs: dict[str, Any], expected_ids: list[str], expected_after: list[str | None]
+    ) -> None:
+        result = SourceDriver(WorkOSSource(), WorkOSSourceConfig(api_key="sk_test_123")).run(
+            "users",
+            [
+                _user_page([("user_5", "2026-03-05T00:00:00.000Z"), ("user_4", "2026-03-04T00:00:00.000Z")], "user_4"),
+                _user_page([("user_3", "2026-03-03T00:00:00.000Z"), ("user_2", "2026-03-02T00:00:00.000Z")], "user_2"),
+                _user_page([("user_1", "2026-03-01T00:00:00.000Z")], None),
+            ],
+            **inputs,
+        )
+
+        assert result.raised is None
+        assert [row["id"] for row in result.rows] == expected_ids
+        assert result.params("after") == expected_after
+        assert set(result.params("order")) == {"desc"}
+        assert all(row["created_at"] for row in result.rows)
+        assert result.params("range_start") == [None] * len(expected_after)
+
+
 class TestWorkOSValidateCredentials:
     @pytest.mark.parametrize(
         ("status_code", "body", "expected_valid"),

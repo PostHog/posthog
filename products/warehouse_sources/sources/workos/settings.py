@@ -23,6 +23,8 @@ class WorkOSEndpointConfig:
     incremental_fields: list[IncrementalField] = field(default_factory=list)
     default_incremental_field: str | None = None
     sort_mode: Literal["asc"] | None = None
+    # Finds only rows created since the last sync, so updates and deletes never reach the table.
+    append_on_created_at: bool = False
 
 
 # The events list refuses a request without an `events` type filter, and WorkOS has no wildcard.
@@ -121,10 +123,16 @@ WAITLISTS_PARENT = WorkOSEndpointConfig(name="waitlists", path="/user_management
 # WorkOS list endpoints share one cursor-paginated envelope
 # ({"data": [...], "list_metadata": {"before": ..., "after": ...}}) and expose no
 # server-side timestamp filter, so a polled sync is a full refresh. Only `events` syncs
-# incrementally. WEBHOOK_EVENTS_BY_SCHEMA below lists the tables that leave polling behind.
+# incrementally, and `users` can append new rows. WEBHOOK_EVENTS_BY_SCHEMA below lists the tables that leave polling behind.
 WORKOS_ENDPOINTS: dict[str, WorkOSEndpointConfig] = {
     "organizations": WorkOSEndpointConfig(name="organizations", path="/organizations"),
-    "users": WorkOSEndpointConfig(name="users", path="/user_management/users"),
+    "users": WorkOSEndpointConfig(
+        name="users",
+        path="/user_management/users",
+        incremental_fields=_CREATED_AT_INCREMENTAL,
+        default_incremental_field="created_at",
+        append_on_created_at=True,
+    ),
     "connections": WorkOSEndpointConfig(name="connections", path="/connections"),
     "directories": WorkOSEndpointConfig(name="directories", path="/directories"),
     "directory_users": WorkOSEndpointConfig(name="directory_users", path="/directory_users"),

@@ -1,3 +1,4 @@
+import datetime
 import dataclasses
 from collections.abc import Iterator
 from typing import Any, Optional
@@ -25,6 +26,7 @@ from products.warehouse_sources.sources.sdk import (
     build_dependent_resource,
     format_datetime,
     make_tracked_session,
+    parse_datetime_or_epoch,
     rest_api_resource,
 )
 from products.warehouse_sources.sources.sdk.internals import table_from_py_list
@@ -149,6 +151,30 @@ class WorkOSEventsPaginator(WorkOSPaginator):
             request.params.pop("range_start", None)
 
 
+def _created_after(row: dict[str, Any], watermark: datetime.datetime) -> bool:
+    created_at = parse_datetime_or_epoch(row.get("created_at"))
+    # A row with no readable `created_at` is kept, because dropping it would lose it silently.
+    return created_at is None or created_at > watermark
+
+
+class WorkOSCreatedAfterPaginator(WorkOSPaginator):
+    """Cursor paginator that stops once a newest-first list reaches the append watermark.
+
+    The list has no server-side time filter, so with `order=desc` the first row at or before the
+    watermark means every later page was read by an earlier sync.
+    """
+
+    def __init__(self, watermark: datetime.datetime) -> None:
+        super().__init__()
+        self._watermark = watermark
+
+    def update_state(self, response: Response, data: list[Any] | None = None) -> None:
+        super().update_state(response, data)
+        if data and not all(_created_after(row, self._watermark) for row in data):
+            self._after = None
+            self._has_next_page = False
+
+
 def get_resource(name: str, db_incremental_field_last_value: Optional[Any] = None) -> EndpointResource:
     config = WORKOS_ENDPOINTS[name]
 
@@ -162,7 +188,8 @@ def get_resource(name: str, db_incremental_field_last_value: Optional[Any] = Non
         # "desc" is accepted on every WorkOS list endpoint.
         params["order"] = config.order
     params.update(config.params)
-    if db_incremental_field_last_value is not None:
+    watermark = _append_watermark(name, db_incremental_field_last_value)
+    if db_incremental_field_last_value is not None and not config.append_on_created_at:
         # WorkOS accepts only a `Z` suffix here, not a `+00:00` offset.
         params["range_start"] = format_datetime(db_incremental_field_last_value, "iso_z_millis")
 
@@ -171,7 +198,9 @@ def get_resource(name: str, db_incremental_field_last_value: Optional[Any] = Non
         "data_selector": "data",
         "params": params,
     }
-    if config.incremental_fields:
+    if watermark is not None:
+        endpoint_config["paginator"] = WorkOSCreatedAfterPaginator(watermark)
+    elif config.incremental_fields and not config.append_on_created_at:
         endpoint_config["paginator"] = WorkOSEventsPaginator()
 
     return {
@@ -181,6 +210,12 @@ def get_resource(name: str, db_incremental_field_last_value: Optional[Any] = Non
         "endpoint": endpoint_config,
         "table_format": "delta",
     }
+
+
+def _append_watermark(name: str, db_incremental_field_last_value: Optional[Any]) -> Optional[datetime.datetime]:
+    if not WORKOS_ENDPOINTS[name].append_on_created_at or db_incremental_field_last_value is None:
+        return None
+    return parse_datetime_or_epoch(db_incremental_field_last_value)
 
 
 def validate_credentials(api_key: str) -> tuple[bool, str | None]:
@@ -442,6 +477,10 @@ def workos_source(
     )
     if endpoint in WEBHOOK_SCHEMA_NAMES:
         resource = resource.add_map(lambda row: {**row, DELETED_COLUMN: False, DELETED_AT_COLUMN: None})
+    append_watermark = _append_watermark(endpoint, db_incremental_field_last_value)
+    if append_watermark is not None:
+        # The page that reaches the watermark also holds rows an earlier sync appended.
+        resource = resource.add_filter(lambda row: _created_after(row, append_watermark))
     if endpoint_config.excluded_fields:
         excluded = frozenset(endpoint_config.excluded_fields)
         resource = resource.add_map(lambda row: {key: value for key, value in row.items() if key not in excluded})
