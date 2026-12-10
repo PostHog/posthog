@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createWriteStream, mkdtemp, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
+import { Readable } from 'node:stream'
 import test from 'node:test'
 
 import {
@@ -18,9 +19,23 @@ const GENERATED_INSTALLER = `const http = require("node:http");
 class Package {
   install(suppressLogs = false) {
     return download(this.url)
-      .then(() => {
-        const tempFile = this.tempFile;
-        const result = spawnSync("powershell.exe", [
+      .then((res) => {
+        return new Promise((resolve, reject) => {
+          mkdtemp(\`\${tmpDir}\${sep}\`, (err, directory) => {
+            if (err) return reject(err);
+            let tempFile = join(directory, this.filename);
+            const sink = res.pipe(createWriteStream(tempFile));
+            sink.on("error", (err) => reject(err));
+            sink.on("close", () => {
+              if (this.zipExt === ".tar.gz") {
+                const result = spawnSync("tar", ["xf", tempFile, "-C", this.installDirectory]);
+                if (result.status == 0) {
+                  resolve();
+                } else {
+                  reject(result.error || new Error(\`tar failed: \${result.status}\`));
+                }
+              } else if (this.zipExt === ".zip") {
+                const result = spawnSync("powershell.exe", [
                     "-NoProfile",
                     "-NonInteractive",
                     "-Command",
@@ -31,6 +46,19 @@ class Package {
                     tempFile,
                     this.installDirectory,
                   ]);
+                if (result.status == 0) {
+                  resolve();
+                } else {
+                  reject(result.error || new Error(\`unzip failed: \${result.status}\`));
+                }
+              } else {
+                reject(
+                  new Error(\`Unrecognized file extension: \${this.zipExt}\`),
+                );
+              }
+            });
+          });
+        });
       })
       .then(() => {
         if (!suppressLogs) {
@@ -41,21 +69,37 @@ class Package {
 }
 `
 
-function loadPatchedPackage({ binaryExists }) {
+function loadPatchedPackage({ binaryExists, tmpRoot = tmpdir(), zipExt = '.zip', spawnResult = { status: 0 } }) {
     const calls = []
     const Package = new Function(
         'require',
         'download',
         'spawnSync',
+        'mkdtemp',
+        'createWriteStream',
+        'rmSync',
+        'tmpDir',
+        'sep',
+        'join',
         `${patchBinaryInstaller(GENERATED_INSTALLER)}\nreturn Package`
     )(
         () => ({}),
-        async () => {},
-        (command, args, options) => calls.push({ command, args, options })
+        async () => Readable.from([Buffer.from('archive-payload')]),
+        (command, args, options) => {
+            calls.push({ command, args, options })
+            return spawnResult
+        },
+        mkdtemp,
+        createWriteStream,
+        rmSync,
+        tmpRoot,
+        sep,
+        join
     )
     const pkg = Object.assign(new Package(), {
         name: 'posthog-cli',
-        tempFile: 'C:\\Users\\First Last\\AppData\\Local\\Temp\\cli.zip',
+        filename: 'First Last cli.zip',
+        zipExt,
         installDirectory: 'C:\\Users\\First Last\\project\\node_modules\\.bin_real',
         exists: () => binaryExists,
     })
@@ -117,23 +161,57 @@ test('patches the cargo-dist download call', () => {
 })
 
 test('passes the Windows unzip paths through the env, not as PowerShell arguments', async () => {
-    const { pkg, calls } = loadPatchedPackage({ binaryExists: true })
+    const tempParent = mkdtempSync(join(tmpdir(), 'posthog-cli-env-test-'))
 
-    await pkg.install(true)
+    try {
+        const { pkg, calls } = loadPatchedPackage({ binaryExists: true, tmpRoot: tempParent })
 
-    assert.equal(calls.length, 1)
-    for (const arg of calls[0].args) {
-        assert.doesNotMatch(arg, /First Last/)
+        await pkg.install(true)
+
+        assert.equal(calls.length, 1)
+        for (const arg of calls[0].args) {
+            assert.doesNotMatch(arg, /First Last/)
+        }
+        assert.match(calls[0].args.at(-1), /-LiteralPath \$env:POSTHOG_CLI_ZIP -DestinationPath \$env:POSTHOG_CLI_DEST/)
+        assert.ok(calls[0].options.env.POSTHOG_CLI_ZIP.startsWith(tempParent))
+        assert.ok(calls[0].options.env.POSTHOG_CLI_ZIP.endsWith(pkg.filename))
+        assert.equal(calls[0].options.env.POSTHOG_CLI_DEST, pkg.installDirectory)
+        assert.deepEqual(readdirSync(tempParent), [])
+    } finally {
+        rmSync(tempParent, { recursive: true, force: true })
     }
-    assert.match(calls[0].args.at(-1), /-LiteralPath \$env:POSTHOG_CLI_ZIP -DestinationPath \$env:POSTHOG_CLI_DEST/)
-    assert.equal(calls[0].options.env.POSTHOG_CLI_ZIP, pkg.tempFile)
-    assert.equal(calls[0].options.env.POSTHOG_CLI_DEST, pkg.installDirectory)
 })
 
 test('fails the install when the binary is missing after extraction', async () => {
-    const { pkg } = loadPatchedPackage({ binaryExists: false })
+    const tempParent = mkdtempSync(join(tmpdir(), 'posthog-cli-missing-test-'))
 
-    await assert.rejects(pkg.install(true), /posthog-cli is missing from/)
+    try {
+        const { pkg } = loadPatchedPackage({ binaryExists: false, tmpRoot: tempParent })
+
+        await assert.rejects(pkg.install(true), /posthog-cli is missing from/)
+        assert.deepEqual(readdirSync(tempParent), [])
+    } finally {
+        rmSync(tempParent, { recursive: true, force: true })
+    }
+})
+
+test('removes the downloaded tarball temp directory on extraction failure', async () => {
+    const tempParent = mkdtempSync(join(tmpdir(), 'posthog-cli-fail-cleanup-test-'))
+
+    try {
+        const enoent = Object.assign(new Error('spawnSync tar ENOENT'), { code: 'ENOENT' })
+        const { pkg } = loadPatchedPackage({
+            binaryExists: false,
+            tmpRoot: tempParent,
+            zipExt: '.tar.gz',
+            spawnResult: { status: null, error: enoent },
+        })
+
+        await assert.rejects(pkg.install(true), /spawnSync tar ENOENT/)
+        assert.deepEqual(readdirSync(tempParent), [])
+    } finally {
+        rmSync(tempParent, { recursive: true, force: true })
+    }
 })
 
 test('patches the npm archive and refreshes release checksums', () => {
