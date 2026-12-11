@@ -17,6 +17,12 @@ from products.access_control.backend.models.access_control import AccessControl
 
 
 class TestUser(BaseTest):
+    def test_session_queryset_preserves_deferrals_when_callers_select_fields(self) -> None:
+        with User.objects.joining_current_organization():
+            user = User.objects.only("id", "current_organization", "requested_password_reset_at").get(pk=self.user.pk)
+
+        self.assertIn("requested_password_reset_at", user.get_deferred_fields())
+
     def test_session_user_loads_organization_and_preserves_concurrent_password_reset(self) -> None:
         with User.objects.joining_current_organization(), self.assertNumQueries(1):
             user = User.objects.get(pk=self.user.pk)
