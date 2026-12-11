@@ -532,7 +532,9 @@ function ownEmailTestAction(values: broadcastTestSendLogicType['values'], to: st
         updated_at: 0,
         config: {
             template_id: 'template-email',
-            // The test shows the links as the audience gets them.
+            // The test send uses the same tracking and link settings as the broadcast.
+            tracking_enabled: emailSettings.trackingEnabled,
+            run_link_tag_enabled: emailSettings.runLinkTagEnabled,
             utm_tags_enabled: emailSettings.utmTagsEnabled,
             // The default content tag is the email step's name, so the test uses the real step's name.
             utm_params: {

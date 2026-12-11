@@ -99,7 +99,12 @@ describe('broadcastTestSendLogic', () => {
         } as unknown as HogFlowApi)
         wizard.actions.setName('Launch')
         wizard.actions.setEmail(READY_EMAIL)
-        wizard.actions.setEmailSettings({ utmTagsEnabled: true, utmParams: { utm_source: 'newsletter' } })
+        wizard.actions.setEmailSettings({
+            trackingEnabled: false,
+            runLinkTagEnabled: false,
+            utmTagsEnabled: true,
+            utmParams: { utm_source: 'newsletter' },
+        })
         broadcastPreviewLogic({ id: 'new' }).actions.loadPersonsSuccess([PREVIEW_PERSON])
         logic.actions.setRecipientEmail('reviewer@example.com')
 
@@ -113,7 +118,11 @@ describe('broadcastTestSendLogic', () => {
         expect(payload).toMatchObject({ mock_async_functions: false, current_action_id: 'send_test_email' })
         expect(payload.configuration.name).toBe('Launch')
         const emailAction = payload.configuration.actions.find((action: any) => action.id === 'send_test_email')
-        expect(emailAction.config.utm_tags_enabled).toBe(true)
+        expect(emailAction.config).toMatchObject({
+            tracking_enabled: false,
+            run_link_tag_enabled: false,
+            utm_tags_enabled: true,
+        })
         expect(emailAction.config.utm_params).toEqual({ utm_content: 'Launch email', utm_source: 'newsletter' })
         expect(emailAction.config.inputs.email).toEqual({
             value: { ...READY_EMAIL, to: { email: 'reviewer@example.com', name: '' }, cc: '', bcc: '' },
