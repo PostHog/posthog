@@ -83,4 +83,43 @@ describe('ApiClient header safety', () => {
         // being enforced in this environment.
         expect(() => new Headers({ 'x-posthog-mcp-oauth-client-name': 'Acme — Analytics' })).toThrow(/ByteString/)
     })
+
+    it.each([
+        {
+            label: 'lowercase record override',
+            headers: { authorization: 'Bearer override-record', 'x-custom': 'from-record' } as HeadersInit,
+            expectedAuth: 'Bearer override-record',
+            expectedCustom: 'from-record',
+        },
+        {
+            label: 'Headers instance',
+            headers: new Headers({ Authorization: 'Bearer override-headers', 'X-Custom': 'from-headers' }),
+            expectedAuth: 'Bearer override-headers',
+            expectedCustom: 'from-headers',
+        },
+        {
+            label: 'header tuple array',
+            headers: [
+                ['Authorization', 'Bearer override-tuples'],
+                ['X-Custom', 'from-tuples'],
+            ] as HeadersInit,
+            expectedAuth: 'Bearer override-tuples',
+            expectedCustom: 'from-tuples',
+        },
+    ])(
+        'merges caller $label without dropping headers or duplicating Authorization',
+        async ({ headers, expectedAuth, expectedCustom }) => {
+            const client = new ApiClient({ apiToken: 'phx_test', baseUrl })
+
+            const result = await client.request<{ id: number; name: string }>({
+                method: 'GET',
+                path: '/api/projects/2/',
+                headers: headers as unknown as Record<string, string>,
+            })
+
+            expect(result).toEqual({ id: 2, name: 'test project' })
+            expect(seenHeaders.authorization).toBe(expectedAuth)
+            expect(seenHeaders['x-custom']).toBe(expectedCustom)
+        }
+    )
 })
