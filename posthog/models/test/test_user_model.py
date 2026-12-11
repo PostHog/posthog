@@ -17,6 +17,18 @@ from products.access_control.backend.models.access_control import AccessControl
 
 
 class TestUser(BaseTest):
+    def test_session_user_loads_organization_and_preserves_concurrent_password_reset(self) -> None:
+        with User.objects.joining_current_organization(), self.assertNumQueries(1):
+            user = User.objects.get(pk=self.user.pk)
+            self.assertEqual(user.current_organization, self.organization)
+
+        reset_at = datetime.datetime(2025, 1, 1, tzinfo=datetime.UTC)
+        User.objects.filter(pk=user.pk).update(requested_password_reset_at=reset_at)
+        user.first_name = "Alex"
+        user.save()
+
+        self.assertEqual(User.objects.get(pk=user.pk).requested_password_reset_at, reset_at)
+
     def test_create_user_with_distinct_id(self):
         with self.settings(TEST=False):
             user = User.objects.create_user(first_name="Tim", email="tim@gmail.com", password=None)

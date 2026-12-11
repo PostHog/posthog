@@ -172,11 +172,14 @@ _join_current_organization: ContextVar[bool] = ContextVar("user_join_current_org
 class UserManager(BaseUserManager):
     """Define a model manager for User model with no username field."""
 
-    def get_queryset(self):
-        queryset = super().get_queryset().defer(*DEFERED_ATTRS)
+    def get_queryset(self) -> "models.QuerySet[User]":
+        queryset = super().get_queryset()
         if _join_current_organization.get():
-            queryset = queryset.select_related("current_organization")
-        return queryset
+            # Django's defer() mask walks every reverse relation on User. Keep the reset timestamp
+            # deferred so a session user saved later cannot overwrite a concurrent reset request.
+            fields = [field.name for field in self.model._meta.concrete_fields if field.name not in DEFERED_ATTRS]
+            return queryset.only(*fields).select_related("current_organization")
+        return queryset.defer(*DEFERED_ATTRS)
 
     def humans(self) -> "models.QuerySet[Any]":
         return self.get_queryset().filter(type=UserType.HUMAN)
