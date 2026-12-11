@@ -6,6 +6,7 @@ import unittest
 
 from parameterized import parameterized
 
+from common.hogvm.python.stl import STL
 from common.hogvm.python.stl.date import date_string_to_seconds, toDate, toDateTime, toUnixTimestamp
 
 # The shared date-like grammar. The canonical spec lives above `parse_datetime_to_seconds` in
@@ -117,6 +118,26 @@ class TestDateLikeGrammar(unittest.TestCase):
         # (the second, -05:00); Rust's `LocalResult::Ambiguous(dt, _)` and luxon both take the first
         # (-04:00), so pytz's default would land an hour off.
         self.assertEqual(toUnixTimestamp("2024-11-03 01:30:00", "America/New_York"), 1730611800)
+
+
+# Each input is 12:00 UTC in New York, and each result lands on the other side of a DST change, so it
+# needs a different UTC offset from the input. The expected epochs are New York wall clocks from zoneinfo.
+NEW_YORK_ACROSS_DST = [
+    ("dateTrunc", ["year", 1721044800], 1704085200),  # 2024-07-15 -> 2024-01-01 00:00 EST
+    ("dateTrunc", ["month", 1710936000], 1709269200),  # 2024-03-20 -> 2024-03-01 00:00 EST
+    ("toStartOfDay", [1710072000], 1710046800),  # 2024-03-10, after the switch -> 00:00 EST
+    ("toStartOfMonth", [1732104000], 1730433600),  # 2024-11-20 -> 2024-11-01 00:00 EDT
+    ("toStartOfWeek", [1710072000], 1709528400),  # Sunday 2024-03-10 -> Monday 2024-03-04 00:00 EST
+    ("dateAdd", ["month", 1, 1707998400], 1710518400),  # 2024-02-15 12:00 -> 2024-03-15 12:00 EDT
+]
+
+
+class TestZonedDateArithmetic(unittest.TestCase):
+    @parameterized.expand(NEW_YORK_ACROSS_DST)
+    def test_result_takes_the_offset_of_its_own_date(self, name, args, expected):
+        *rest, seconds = args
+        value = {"__hogDateTime__": True, "dt": seconds, "zone": "America/New_York"}
+        self.assertEqual(STL[name].fn([*rest, value], None, [], 5)["dt"], expected)
 
 
 if __name__ == "__main__":
