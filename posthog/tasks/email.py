@@ -2477,7 +2477,7 @@ def send_conversation_restore_email(email: str, team_id: int, restore_url: str) 
 
     message.add_recipient(email)
     message.send()
-    logger.info(f"Sent conversation restore email to {email} for team {team.id}")
+    logger.info(f"Sent conversation restore email for team {team.id}")
 
 
 @shared_task(**EMAIL_TASK_KWARGS)

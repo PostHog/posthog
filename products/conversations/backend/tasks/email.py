@@ -251,7 +251,7 @@ def _process_outbox_row(outbox: EmailOutboxMessage) -> None:
         "email_reply_sent",
         outbox_id=str(outbox.id),
         team_id=outbox.team_id,
-        to=ticket.email_from,
+        ticket_id=str(ticket.id),
         message_id=outbox.message_id,
     )
 
