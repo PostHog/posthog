@@ -18,6 +18,7 @@ from django.test import override_settings
 from django.utils import timezone
 
 from parameterized import parameterized
+from structlog.testing import capture_logs
 
 from posthog.api.authentication import password_reset_token_generator
 from posthog.constants import AvailableFeature
@@ -34,6 +35,7 @@ from posthog.tasks.email import (
     send_batch_export_run_failure,
     send_canary_email,
     send_code_based_verification,
+    send_conversation_restore_email,
     send_discussions_mentioned,
     send_email_change_emails,
     send_email_sender_domain_sending_stopped,
@@ -2593,6 +2595,21 @@ class TestEmail(APIBaseTest, ClickhouseTestMixin):
 
         # No email should be sent since recipient doesn't have access
         assert len(mocked_email_messages) == 0
+
+    def test_send_conversation_restore_email_does_not_log_the_address(self, MockEmailMessage: MagicMock) -> None:
+        mocked_email_messages = mock_email_messages(MockEmailMessage)
+
+        with capture_logs() as logs:
+            send_conversation_restore_email(
+                email="someone@example.invalid",
+                team_id=self.team.id,
+                restore_url="https://example.invalid/restore",
+            )
+
+        assert len(mocked_email_messages) == 1
+        assert mocked_email_messages[0].send.call_count == 1
+        assert f"Sent conversation restore email for team {self.team.id}" in [log["event"] for log in logs]
+        assert not any("someone@example.invalid" in str(log) for log in logs)
 
     def test_send_discussions_mentioned_with_slug_generates_correct_href(self, MockEmailMessage: MagicMock) -> None:
         from posthog.models import Comment

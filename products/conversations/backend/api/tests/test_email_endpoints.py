@@ -13,6 +13,7 @@ from django.utils import timezone
 
 from parameterized import parameterized
 from PIL import Image
+from structlog.testing import capture_logs
 
 from posthog.jwt import PosthogJwtAudience, encode_jwt
 from posthog.models.comment import Comment
@@ -2262,6 +2263,21 @@ class TestSendEmailReplyMultiConfig(BaseTest):
 
         assert outbox.status == EmailOutboxMessage.Status.SENT
         assert outbox.sent_at is not None
+
+    @patch("products.conversations.backend.tasks.email.send_mime")
+    def test_send_email_reply_does_not_log_the_customer_address(self, mock_send_mime: MagicMock):
+        ticket = self._create_ticket(self._create_config("support@example.com", "aaa111"))
+        ticket.email_from = "someone@example.invalid"
+        ticket.save(update_fields=["email_from"])
+
+        with capture_logs() as logs:
+            _, outbox = self._run_reply(ticket)
+
+        assert outbox.status == EmailOutboxMessage.Status.SENT
+        sent_logs = [log for log in logs if log["event"] == "email_reply_sent"]
+        assert len(sent_logs) == 1
+        assert sent_logs[0]["ticket_id"] == str(ticket.id)
+        assert not any("someone@example.invalid" in str(log) for log in logs)
 
     @patch("products.conversations.backend.tasks.email.send_mime")
     def test_send_email_reply_names_the_agent_when_the_channel_asks_for_it(self, mock_send_mime: MagicMock):
