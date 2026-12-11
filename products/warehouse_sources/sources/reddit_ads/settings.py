@@ -55,8 +55,8 @@ def _entity_endpoint(
 
 
 # Metrics requested for every breakdown report table. Deliberately narrower than the entity-level
-# report tables: reach and frequency only exist from June 2024 and the app-install family is
-# objective-specific, so neither survives a per-dimension breakdown usefully.
+# report tables: reach and frequency only exist from June 2024, so they don't survive a
+# per-dimension breakdown usefully.
 _BREAKDOWN_REPORT_METRICS = [
     "CLICKS",
     "CONVERSION_PURCHASE_AVG_VALUE",
@@ -247,10 +247,6 @@ REDDIT_ADS_CONFIG: dict[str, EndpointConfig] = {
                     "data": {
                         "breakdowns": ["CAMPAIGN_ID", "DATE"],
                         "fields": [
-                            "APP_INSTALL_INSTALL_COUNT",
-                            "APP_INSTALL_PURCHASE_COUNT",
-                            "APP_INSTALL_REVENUE",
-                            "APP_INSTALL_ROAS_DOUBLE",
                             "CAMPAIGN_ID",
                             "CLICKS",
                             "CONVERSION_PURCHASE_AVG_VALUE",
@@ -324,10 +320,6 @@ REDDIT_ADS_CONFIG: dict[str, EndpointConfig] = {
                         "breakdowns": ["AD_GROUP_ID", "DATE"],
                         "fields": [
                             "AD_GROUP_ID",
-                            "APP_INSTALL_INSTALL_COUNT",
-                            "APP_INSTALL_PURCHASE_COUNT",
-                            "APP_INSTALL_REVENUE",
-                            "APP_INSTALL_ROAS_DOUBLE",
                             "CLICKS",
                             "CONVERSION_PURCHASE_AVG_VALUE",
                             "CONVERSION_PURCHASE_CLICKS",
@@ -399,10 +391,6 @@ REDDIT_ADS_CONFIG: dict[str, EndpointConfig] = {
                         "breakdowns": ["AD_ID", "DATE"],
                         "fields": [
                             "AD_ID",
-                            "APP_INSTALL_INSTALL_COUNT",
-                            "APP_INSTALL_PURCHASE_COUNT",
-                            "APP_INSTALL_REVENUE",
-                            "APP_INSTALL_ROAS_DOUBLE",
                             "CLICKS",
                             "CONVERSION_PURCHASE_AVG_VALUE",
                             "CONVERSION_PURCHASE_CLICKS",
