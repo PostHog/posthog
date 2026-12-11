@@ -172,7 +172,7 @@ jobs:
                   reuse-blocking-labels: |
                       run-ci-frontend
                       ci-no-reuse
-                  reuse-proof-checks: Build Storybook (depot-ubuntu-24.04)
+                  reuse-proof-checks: Build Storybook (ubuntu-24.04)
                   # vr-skip reads frontend == false as "no visual change" and posts a passing
                   # Visual Review gate. After a reuse it only means "unchanged since a head where
                   # this workflow passed", and with the commit status as the gate this workflow
@@ -281,8 +281,17 @@ jobs:
                   echo "matrix=$(jq -cn --argjson s "$SHARDS" '{include: $s}')" >> "$GITHUB_OUTPUT"
 
     build-storybook:
-        name: Build Storybook (depot-ubuntu-24.04)
-        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
+        name: Build Storybook (ubuntu-24.04)
+        # GitHub-hosted here. The job is not short of work -- the build step alone is 100-183s
+        # of a median 164s job in the week to 2026-12-11 -- and on Depot it builds on 2 vCPUs
+        # against the 4 this repository's GitHub-hosted runner gives; the WebKit entry in
+        # docs/internal/ci-things-already-tried.md measures a Storybook Jest step at 228s on 4
+        # CPUs against 362s on 2. Its start is shorter and does not move with Depot's load: a
+        # median 6s (p90 23s) after the job is created in that quiet week, against 22s (p90
+        # 75s, worst 285s) over 23 frontend pull requests in the busy week to 2026-12-10,
+        # where the chromium shards on the GitHub-hosted runner start in a median 3s (n=1385)
+        # in both windows. The private mirror bills its minutes, so it keeps Depot.
+        runs-on: ${{ (github.repository_owner == 'PostHog' && github.repository != 'PostHog/posthog') && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         # The Vite build normally takes ~3.5 minutes, but a degraded runner can stretch
         # the memory-heavy bundling phase past 15 minutes — leave headroom so a slow
         # runner yields a slow-but-green build instead of a cancelled one that hard-fails
