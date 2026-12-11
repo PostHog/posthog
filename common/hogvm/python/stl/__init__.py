@@ -479,6 +479,13 @@ def _typeof(args: list[Any], team: Optional["Team"], stdout: Optional[list[str]]
     return "unknown"
 
 
+def _localize(naive: datetime.datetime, zone: str) -> datetime.datetime:
+    # A wall clock moved to another date needs that date's offset: reusing the source's pytz tzinfo
+    # lands an hour off across a DST change. `is_dst=True` takes the first of an ambiguous pair, as
+    # `_parse_date_like` and the Rust VM do.
+    return pytz.timezone(zone).localize(naive, is_dst=True)
+
+
 def apply_interval_to_datetime(dt: dict, interval: dict) -> dict:
     # interval["unit"] in {"day", "hour", "minute", "month"}
     if not (is_hog_date(dt) or is_hog_datetime(dt)):
@@ -517,7 +524,7 @@ def apply_interval_to_datetime(dt: dict, interval: dict) -> dict:
         # This matches ClickHouse dateAdd('month',...) behavior
         while True:
             try:
-                base_dt = base_dt.replace(year=year, month=month, day=day)
+                base_dt = _localize(base_dt.replace(year=year, month=month, day=day, tzinfo=None), zone)
                 break
             except ValueError:
                 day -= 1
@@ -617,26 +624,23 @@ def date_trunc(args: list[Any], team: Optional["Team"], stdout: Optional[list[st
 
     zone = dt["zone"]
     base_dt = datetime.datetime.fromtimestamp(dt["dt"], datetime.UTC).replace(tzinfo=None)
-    base_dt = pytz.timezone(zone).localize(base_dt)
 
     if unit == "year":
-        truncated = datetime.datetime(base_dt.year, 1, 1, tzinfo=base_dt.tzinfo)
+        truncated = datetime.datetime(base_dt.year, 1, 1)
     elif unit == "month":
-        truncated = datetime.datetime(base_dt.year, base_dt.month, 1, tzinfo=base_dt.tzinfo)
+        truncated = datetime.datetime(base_dt.year, base_dt.month, 1)
     elif unit == "day":
-        truncated = datetime.datetime(base_dt.year, base_dt.month, base_dt.day, tzinfo=base_dt.tzinfo)
+        truncated = datetime.datetime(base_dt.year, base_dt.month, base_dt.day)
     elif unit == "hour":
-        truncated = datetime.datetime(base_dt.year, base_dt.month, base_dt.day, base_dt.hour, tzinfo=base_dt.tzinfo)
+        truncated = datetime.datetime(base_dt.year, base_dt.month, base_dt.day, base_dt.hour)
     elif unit == "minute":
-        truncated = datetime.datetime(
-            base_dt.year, base_dt.month, base_dt.day, base_dt.hour, base_dt.minute, tzinfo=base_dt.tzinfo
-        )
+        truncated = datetime.datetime(base_dt.year, base_dt.month, base_dt.day, base_dt.hour, base_dt.minute)
     else:
         raise ValueError(f"Unsupported unit for dateTrunc: {unit}")
 
     return {
         "__hogDateTime__": True,
-        "dt": truncated.timestamp(),
+        "dt": _localize(truncated, zone).timestamp(),
         "zone": zone,
     }
 
@@ -849,13 +853,12 @@ def toStartOfWeek(args: list[Any], team: Optional["Team"], stdout: Optional[list
             raise ValueError("Expected a Date or DateTime")
     base_dt = datetime.datetime.fromtimestamp(dt["dt"], datetime.UTC).replace(tzinfo=None)
     zone = dt["zone"]
-    base_dt = pytz.timezone(zone).localize(base_dt)
     weekday = base_dt.isoweekday()  # Monday=1, Sunday=7
     start_of_week = base_dt - datetime.timedelta(days=weekday - 1)
     start_of_week = start_of_week.replace(hour=0, minute=0, second=0, microsecond=0)
     return {
         "__hogDateTime__": True,
-        "dt": start_of_week.timestamp(),
+        "dt": _localize(start_of_week, zone).timestamp(),
         "zone": zone,
     }
 
