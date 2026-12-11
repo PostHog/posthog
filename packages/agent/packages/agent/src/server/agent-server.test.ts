@@ -5258,6 +5258,35 @@ describe("AgentServer HTTP Mode", () => {
       20000,
     );
 
+    it("does not log the text of a user message", async () => {
+      const s = createServer();
+      await s.start();
+      const internals = s as unknown as {
+        logger: Logger;
+        session: { clientConnection: { prompt: ReturnType<typeof vi.fn> } };
+        executeCommand(
+          method: string,
+          params: Record<string, unknown>,
+        ): Promise<unknown>;
+      };
+      internals.session.clientConnection.prompt = vi.fn(async () => ({
+        stopReason: "end_turn",
+      }));
+      const debugLog = vi.spyOn(internals.logger, "debug");
+
+      await internals.executeCommand("user_message", {
+        content: "Email jane.doe@example.invalid about her invoice",
+      });
+
+      expect(debugLog).toHaveBeenCalledWith(
+        "Processing user message",
+        expect.objectContaining({ promptLength: expect.any(Number) }),
+      );
+      expect(JSON.stringify(debugLog.mock.calls)).not.toContain(
+        "jane.doe@example.invalid",
+      );
+    });
+
     it("honors cancellation while preparing a human follow-up", async () => {
       const s = createServer();
       await s.start();
