@@ -1,6 +1,6 @@
 import { useValues } from 'kea'
 
-import { Table, TableBody, TableCell, TableRow, Text } from '@posthog/quill'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, Text } from '@posthog/quill'
 
 import { DEFAULT_PAID_RESPONSE_TIME, getSupportPlanRows } from 'lib/components/Support/supportResponseTime'
 import { dayjs } from 'lib/dayjs'
@@ -18,6 +18,12 @@ export function TodaySupportResponseTimes(): JSX.Element {
     return (
         <div className="flex flex-col gap-1">
             <Table size="sm" fullWidth className="rounded-md border border-border">
+                <TableHeader>
+                    <TableRow>
+                        <TableHead>Plan</TableHead>
+                        <TableHead align="right">Response time</TableHead>
+                    </TableRow>
+                </TableHeader>
                 <TableBody>
                     {rows.map((row) => (
                         <TableRow key={row.key}>
