@@ -1,4 +1,4 @@
-from collections.abc import Callable, Collection, Iterator, Mapping
+from collections.abc import Callable, Collection, Coroutine, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import cached_property
@@ -172,11 +172,26 @@ _join_current_organization: ContextVar[bool] = ContextVar("user_join_current_org
 class UserManager(BaseUserManager):
     """Define a model manager for User model with no username field."""
 
-    def get_queryset(self):
+    def get_queryset(self) -> "models.QuerySet[User]":
         queryset = super().get_queryset().defer(*DEFERED_ATTRS)
         if _join_current_organization.get():
             queryset = queryset.select_related("current_organization")
         return queryset
+
+    def _lookup_queryset(self) -> "models.QuerySet[User]":
+        queryset = self.get_queryset()
+        if not _join_current_organization.get():
+            return queryset
+        # Explicit fields skip Django's reverse relation scan for defer(). A later only()
+        # would replace this field list and could load the deferred password reset timestamp.
+        fields = [field.name for field in self.model._meta.concrete_fields if field.name not in DEFERED_ATTRS]
+        return queryset.only(*fields)
+
+    def get(self, *args: object, **kwargs: object) -> "User":
+        return self._lookup_queryset().get(*args, **kwargs)
+
+    def aget(self, *args: object, **kwargs: object) -> Coroutine[Any, Any, "User"]:
+        return self._lookup_queryset().aget(*args, **kwargs)
 
     def humans(self) -> "models.QuerySet[Any]":
         return self.get_queryset().filter(type=UserType.HUMAN)
