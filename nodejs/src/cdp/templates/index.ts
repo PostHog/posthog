@@ -48,6 +48,7 @@ import { template as posthogSlackDmTeamMemberTemplate } from './_destinations/po
 import { template as pushTemplate } from './_destinations/push/push.template'
 import { template as redditAdsTemplate } from './_destinations/reddit_ads/reddit.template'
 import { template as retainTemplate } from './_destinations/retain/retain.template'
+import { template as sequenzyTemplate } from './_destinations/sequenzy/sequenzy.template'
 import { template as slackTemplate } from './_destinations/slack/slack.template'
 import { template as snapchatAdsTemplate } from './_destinations/snapchat_ads/snapchat.template'
 import { template as tiktokAdsTemplate } from './_destinations/tiktok_ads/tiktok.template'
@@ -137,6 +138,7 @@ export const HOG_FUNCTION_TEMPLATES_DESTINATIONS: HogFunctionTemplate[] = [
     unifyTemplate,
     closeTemplate,
     retainTemplate,
+    sequenzyTemplate,
 ]
 
 export const HOG_FUNCTION_TEMPLATES_TRANSFORMATIONS: HogFunctionTemplate[] = [
