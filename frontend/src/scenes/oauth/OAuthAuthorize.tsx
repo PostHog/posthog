@@ -21,6 +21,7 @@ import { AuthCardTitle } from 'scenes/authentication/shared/authScene/AuthCardTi
 import { InlineCreateForm } from 'scenes/authentication/shared/InlineCreateForm'
 import { organizationLogic } from 'scenes/organizationLogic'
 import ScopeAccessSelector from 'scenes/settings/user/scopes/ScopeAccessSelector'
+import { userLogic } from 'scenes/userLogic'
 
 import { impersonationNoticeLogic } from '~/layout/navigation/ImpersonationNotice/impersonationNoticeLogic'
 import { AvailableFeature } from '~/types'
@@ -145,6 +146,7 @@ export const OAuthAuthorize = (): JSX.Element => {
         setScopeAccess,
         setScopeGroupAccess,
     } = useActions(oauthAuthorizeLogic)
+    const { logout } = useActions(userLogic)
 
     const { isReadOnly: isImpersonationReadOnly, isImpersonated } = useValues(impersonationNoticeLogic)
     const { guardAvailableFeature } = useValues(upgradeModalLogic)
@@ -340,6 +342,10 @@ export const OAuthAuthorize = (): JSX.Element => {
                                 .map((part) => ` · ${part}`)
                                 .join('')}
                         </span>
+                        <span>·</span>
+                        <Link className="shrink-0" onClick={() => logout(true)}>
+                            Not you?
+                        </Link>
                     </div>
                 )}
             </div>
