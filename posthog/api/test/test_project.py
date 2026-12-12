@@ -4,7 +4,8 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 from django.core.cache import cache
-from django.db import DatabaseError
+from django.db import DatabaseError, connection
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from parameterized import parameterized
@@ -2151,6 +2152,27 @@ class TestProjectAPI(team_api_test_factory()):  # type: ignore
         returned_ids = [project["id"] for project in response.json()["results"]]
         self.assertEqual(len(returned_ids), len(set(returned_ids)), "A project matching several tags was duplicated")
         self.assertEqual(set(returned_ids), {ids_by_key[key] for key in expected_keys})
+
+    def test_project_list_team_reads_do_not_grow_with_project_count(self) -> None:
+        def list_projects() -> tuple[dict[int, str], int]:
+            with CaptureQueriesContext(connection) as queries:
+                response = self.client.get("/api/projects/")
+
+            self.assertEqual(response.status_code, status.HTTP_200_OK)
+            tokens = {row["id"]: row["api_token"] for row in response.json()["results"]}
+            return tokens, sum('FROM "posthog_team"' in query["sql"] for query in queries)
+
+        _, initial_reads = list_projects()
+        other, other_team = Project.objects.create_with_team(
+            organization=self.organization, name="Other project", initiating_user=self.user
+        )
+        Team.objects.create(organization=self.organization, project=self.project, name="Staging")
+
+        tokens, reads = list_projects()
+
+        self.assertEqual(tokens[self.project.pk], self.team.api_token)
+        self.assertEqual(tokens[other.pk], other_team.api_token)
+        self.assertEqual(reads, initial_reads)
 
     def test_list_rows_carry_tags(self):
         self.client.patch(f"/api/projects/{self.project.id}/", {"tags": ["production"]}, format="json")
