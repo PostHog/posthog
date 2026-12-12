@@ -17,6 +17,13 @@ from products.access_control.backend.models.access_control import AccessControl
 
 
 class TestUser(BaseTest):
+    async def test_aget_keeps_the_organization_join_when_awaited_outside_the_context(self) -> None:
+        with User.objects.joining_current_organization():
+            lookup = User.objects.aget(pk=self.user.pk)
+
+        user = await lookup
+        self.assertEqual(user.current_organization, self.organization)
+
     def test_session_queryset_preserves_deferrals_when_callers_select_fields(self) -> None:
         with User.objects.joining_current_organization():
             user = User.objects.only("id", "current_organization", "requested_password_reset_at").get(pk=self.user.pk)

@@ -1,4 +1,4 @@
-from collections.abc import Callable, Collection, Iterator, Mapping
+from collections.abc import Callable, Collection, Coroutine, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import cached_property
@@ -190,8 +190,8 @@ class UserManager(BaseUserManager):
     def get(self, *args: object, **kwargs: object) -> "User":
         return self._lookup_queryset().get(*args, **kwargs)
 
-    async def aget(self, *args: object, **kwargs: object) -> "User":
-        return await self._lookup_queryset().aget(*args, **kwargs)
+    def aget(self, *args: object, **kwargs: object) -> Coroutine[Any, Any, "User"]:
+        return self._lookup_queryset().aget(*args, **kwargs)
 
     def humans(self) -> "models.QuerySet[Any]":
         return self.get_queryset().filter(type=UserType.HUMAN)
