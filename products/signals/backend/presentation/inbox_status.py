@@ -11,7 +11,7 @@ from posthog.auth import OAuthAccessTokenAuthentication, PersonalAPIKeyAuthentic
 from posthog.models import User
 from posthog.permissions import APIScopePermission
 
-from products.signals.backend.facade.inbox_status import FirstReportStatus, InboxSetupState, get_inbox_status_for_user
+from products.signals.backend.facade.inbox_status import FirstReportStatus, InboxSetupState, resolve_inbox_status
 from products.signals.backend.presentation.scout_permissions import ScoutCanonicalTeamAccessPermission
 
 
@@ -41,6 +41,4 @@ class InboxStatusViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
 
     @extend_schema(responses=InboxStatusSerializer)
     def list(self, request: Request, **kwargs: object) -> Response:
-        return Response(
-            InboxStatusSerializer(get_inbox_status_for_user(team=self.team, user=cast(User, request.user))).data
-        )
+        return Response(InboxStatusSerializer(resolve_inbox_status(team=self.team, user=cast(User, request.user))).data)
