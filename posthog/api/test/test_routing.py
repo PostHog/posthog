@@ -44,7 +44,7 @@ from posthog.models.organization import Organization
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.project import Project
 from posthog.models.scoping import get_current_team_id
-from posthog.models.team.team import Team
+from posthog.models.team.team import DEPRECATED_ATTRS, Team
 from posthog.models.uploaded_media import UploadedMedia
 from posthog.models.user_facet_settings import UserFacetSettings
 from posthog.models.utils import generate_random_token_personal, hash_key_value
@@ -331,6 +331,9 @@ class TestTeamAndOrgViewSetMixin(APIBaseTest):
         self.assertEqual(response.json(), {"products": [UserFacetSettings.Product.LOGS]})
         tables_read = [match.group(1) for q in queries if (match := re.search(r'FROM "(\w+)"', q["sql"]))]
         self.assertEqual(tables_read.count("posthog_team"), 1, tables_read)
+        team_sql = next(q["sql"] for q in queries if 'FROM "posthog_team"' in q["sql"])
+        for field in DEPRECATED_ATTRS:
+            self.assertNotIn(f'"posthog_team"."{field}"', team_sql)
         self.assertNotIn("posthog_project", tables_read)
 
     @parameterized.expand([("missing_project", False), ("child_environment_id", True)])
