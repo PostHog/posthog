@@ -342,6 +342,7 @@ export const OAuthAuthorize = (): JSX.Element => {
                                 .map((part) => ` · ${part}`)
                                 .join('')}
                         </span>
+                        <span>·</span>
                         <Link className="shrink-0" onClick={() => logout(true)}>
                             Not you?
                         </Link>
