@@ -739,8 +739,8 @@ class TeamAndOrgViewSetMixin(_GenericViewSet):
         elif psak_team := self._get_team_from_project_secret_api_key():
             team = psak_team
         elif self._is_project_view:
-            team = Team.objects.select_related("organization").get(
-                id=self.project_id  # KLUDGE: This is just for the period of transition to project environments
+            team = Team.objects.get_with_organization(
+                self.project_id  # KLUDGE: This is just for the period of transition to project environments
             )
         elif self.param_derived_from_user_current_team == "team_id":
             user = cast(User, self.request.user)
@@ -748,7 +748,7 @@ class TeamAndOrgViewSetMixin(_GenericViewSet):
             team = user.team
         else:
             try:
-                team = Team.objects.select_related("organization").get(id=self.team_id)
+                team = Team.objects.get_with_organization(self.team_id)
             except (Team.DoesNotExist, ValueError):
                 raise NotFound(
                     # TODO: "Environment" instead of "Project" when project environments are rolled out.

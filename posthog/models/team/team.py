@@ -99,6 +99,11 @@ class TeamManager(models.Manager):
     def get_queryset(self):
         return super().get_queryset().defer(*DEPRECATED_ATTRS)
 
+    def get_with_organization(self, team_id: int) -> "Team":
+        # Selecting the concrete fields avoids walking Team's reverse relations to compile defer().
+        fields = [field.name for field in self.model._meta.concrete_fields if field.name not in DEPRECATED_ATTRS]
+        return self.only(*fields).select_related("organization").get(id=team_id)
+
     def create_with_data(self, *, initiating_user: Optional["User"], **kwargs) -> "Team":
         team = cast("Team", self.create(**kwargs))
 
