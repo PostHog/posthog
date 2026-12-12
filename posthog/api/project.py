@@ -5,7 +5,7 @@ from typing import Any, Optional, cast
 
 from django.conf import settings
 from django.db import transaction
-from django.db.models import Model, QuerySet
+from django.db.models import F, Model, Prefetch, QuerySet
 from django.db.models.functions import Trim
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -1574,14 +1574,7 @@ class ProjectViewSet(
 
     scope_object: APIScopeObjectOrNotSupported = "project"
     serializer_class = ProjectBackwardCompatSerializer
-    queryset = (
-        Project.objects.all()
-        .select_related("organization")
-        .prefetch_related(
-            "teams",
-            project_tags.prefetch(),
-        )
-    )
+    queryset = Project.objects.select_related("organization").prefetch_related(project_tags.prefetch())
     lookup_field = "id"
     ordering = "-created_by"
     filter_backends = [PhraseSearchFilter]
@@ -1591,7 +1584,13 @@ class ProjectViewSet(
         # IMPORTANT: This is actually what ensures that a user cannot read/update a project for which they don't have permission
         queryset = filter_visible_projects(queryset, subject=request_subject(self.request))
         if self.action == "list":
-            queryset = queryset.exclude(organization_id__in=get_ip_blocked_organization_ids(self.request))
+            queryset = queryset.exclude(
+                organization_id__in=get_ip_blocked_organization_ids(self.request)
+            ).prefetch_related(
+                Prefetch("teams", queryset=Team.objects.filter(pk=F("project_id")), to_attr="prefetched_primary_teams")
+            )
+        elif self.action != "retrieve":
+            queryset = queryset.prefetch_related("teams")
         if scoped_organizations := get_authenticator_scoped_organization_ids(self.request.successful_authenticator):
             queryset = queryset.filter(organization_id__in=scoped_organizations)
         queryset = project_tags.filter_queryset(queryset, self.request.query_params)

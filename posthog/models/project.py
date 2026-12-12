@@ -151,4 +151,6 @@ class Project(Taggable, UpdatedMetaFields):
 
     @cached_property
     def passthrough_team(self) -> "Team":
+        if primary_teams := getattr(self, "prefetched_primary_teams", None):
+            return primary_teams[0]
         return self.teams.get(pk=self.pk)
