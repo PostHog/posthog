@@ -1580,7 +1580,7 @@ class ProjectViewSet(
     filter_backends = [PhraseSearchFilter]
     search_fields = ["name"]
 
-    def safely_get_queryset(self, queryset):
+    def safely_get_queryset(self, queryset: QuerySet[Project]) -> QuerySet[Project]:
         # IMPORTANT: This is actually what ensures that a user cannot read/update a project for which they don't have permission
         queryset = filter_visible_projects(queryset, subject=request_subject(self.request))
         if self.action == "list":
