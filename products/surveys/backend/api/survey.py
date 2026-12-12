@@ -54,6 +54,7 @@ from posthog.cloud_utils import is_cloud
 from posthog.constants import DEFAULT_SURVEY_APPEARANCE, SURVEY_TARGETING_FLAG_PREFIX, AvailableFeature
 from posthog.dataclasses import frozen
 from posthog.event_usage import report_user_action
+from posthog.exceptions import Conflict
 from posthog.helpers.impersonation import is_impersonated
 from posthog.helpers.trigram_search import (
     DESCRIPTION_FIELD,
@@ -1220,6 +1221,7 @@ class SurveySerializer(SearchMatchTypeSerializerMixin, UserAccessControlSerializ
             "appearance",
             "created_at",
             "created_by",
+            "updated_at",
             "start_date",
             "end_date",
             "archived",
@@ -1244,7 +1246,7 @@ class SurveySerializer(SearchMatchTypeSerializerMixin, UserAccessControlSerializ
             "form_content",
             "search_match_type",
         ]
-        read_only_fields = ["id", "created_at", "created_by"]
+        read_only_fields = ["id", "created_at", "created_by", "updated_at"]
 
     @extend_schema_field(serializers.DictField(allow_null=True))
     def get_conditions(self, survey: Survey):
@@ -1353,6 +1355,14 @@ class SurveySerializerCreateUpdateOnly(serializers.ModelSerializer):
         ),
     )
     _create_in_folder = serializers.CharField(required=False, allow_blank=True, write_only=True)
+    base_updated_at = serializers.DateTimeField(
+        required=False,
+        write_only=True,
+        help_text=(
+            "The `updated_at` of the survey when you last read it. If the survey was saved after that, "
+            "the update is refused with 409 and nothing is saved. Omit it to save without this check."
+        ),
+    )
 
     class Meta:
         model = Survey
@@ -1375,6 +1385,7 @@ class SurveySerializerCreateUpdateOnly(serializers.ModelSerializer):
             "appearance",
             "created_at",
             "created_by",
+            "updated_at",
             "start_date",
             "end_date",
             "archived",
@@ -1396,8 +1407,9 @@ class SurveySerializerCreateUpdateOnly(serializers.ModelSerializer):
             "translations",
             "_create_in_folder",
             "form_content",
+            "base_updated_at",
         ]
-        read_only_fields = ["id", "linked_flag", "targeting_flag", "created_at"]
+        read_only_fields = ["id", "linked_flag", "targeting_flag", "created_at", "updated_at"]
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
@@ -2144,6 +2156,7 @@ class SurveySerializerCreateUpdateOnly(serializers.ModelSerializer):
     def create(self, validated_data: dict[str, Any]) -> Survey:
         if "remove_targeting_flag" in validated_data:
             validated_data.pop("remove_targeting_flag")
+        validated_data.pop("base_updated_at", None)
 
         team = Team.objects.get(id=self.context["team_id"])
         validated_data["team_id"] = team.id
@@ -2212,6 +2225,7 @@ class SurveySerializerCreateUpdateOnly(serializers.ModelSerializer):
         before_update = Survey.objects.get(pk=instance.pk)
         user = self.context["request"].user
         changes = []
+        base_updated_at = validated_data.pop("base_updated_at", None)
 
         if validated_data.get("targeting_flag_id"):
             # Re-pointing the survey at an existing flag takes write control of it (the
@@ -2243,6 +2257,18 @@ class SurveySerializerCreateUpdateOnly(serializers.ModelSerializer):
         # the edits saved behind a 400.
         with gated_atomic():
             lock_survey_flags(instance, user)
+            # The save writes every field it is sent, so an editor that loaded the survey before another
+            # save would silently undo that save. The row lock makes a second stale save wait for the first.
+            if base_updated_at is not None:
+                stored_updated_at = (
+                    Survey.objects.select_for_update().values_list("updated_at", flat=True).get(pk=instance.pk)
+                )
+                if stored_updated_at > base_updated_at:
+                    raise Conflict(
+                        "This survey was changed after you opened it, so your changes were not saved. "
+                        "Copy anything you need, then reload the page to get the latest version.",
+                        code="stale_update",
+                    )
             if validated_data.get("remove_targeting_flag"):
                 if instance.targeting_flag:
                     assert_feature_flag_write_scope(

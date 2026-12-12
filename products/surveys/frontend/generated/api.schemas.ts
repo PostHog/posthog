@@ -414,6 +414,7 @@ export interface SurveyApi {
     appearance?: unknown
     readonly created_at: string
     readonly created_by: UserBasicApi
+    readonly updated_at: string
     /** @nullable */
     start_date?: string | null
     /** @nullable */
@@ -1720,6 +1721,7 @@ export interface SurveySerializerCreateUpdateOnlySchemaApi {
     appearance?: SurveyAppearanceSchemaApi | null
     readonly created_at: string
     readonly created_by: UserBasicApi
+    readonly updated_at: string
     /**
      * Setting this will launch the survey immediately. Don't add a start_date unless explicitly requested to do so.
      * @nullable
@@ -1797,6 +1799,8 @@ export interface SurveySerializerCreateUpdateOnlySchemaApi {
     translations?: unknown
     _create_in_folder?: string
     form_content?: unknown
+    /** The `updated_at` of the survey when you last read it. If the survey was saved after that, the update is refused with 409 and nothing is saved. Omit it to save without this check. */
+    base_updated_at?: string
 }
 
 export interface SurveySerializerCreateUpdateOnlyApi {
@@ -1935,6 +1939,7 @@ export interface SurveySerializerCreateUpdateOnlyApi {
     appearance?: unknown
     readonly created_at: string
     readonly created_by: UserBasicApi
+    readonly updated_at: string
     /** @nullable */
     start_date?: string | null
     /** @nullable */
@@ -2001,6 +2006,8 @@ export interface SurveySerializerCreateUpdateOnlyApi {
     translations?: unknown
     _create_in_folder?: string
     form_content?: unknown
+    /** The `updated_at` of the survey when you last read it. If the survey was saved after that, the update is refused with 409 and nothing is saved. Omit it to save without this check. */
+    base_updated_at?: string
 }
 
 export interface PatchedSurveySerializerCreateUpdateOnlySchemaApi {
@@ -2167,6 +2174,7 @@ export interface PatchedSurveySerializerCreateUpdateOnlySchemaApi {
     appearance?: SurveyAppearanceSchemaApi | null
     readonly created_at?: string
     readonly created_by?: UserBasicApi
+    readonly updated_at?: string
     /**
      * Setting this will launch the survey immediately. Don't add a start_date unless explicitly requested to do so.
      * @nullable
@@ -2244,6 +2252,8 @@ export interface PatchedSurveySerializerCreateUpdateOnlySchemaApi {
     translations?: unknown
     _create_in_folder?: string
     form_content?: unknown
+    /** The `updated_at` of the survey when you last read it. If the survey was saved after that, the update is refused with 409 and nothing is saved. Omit it to save without this check. */
+    base_updated_at?: string
 }
 
 export interface ChangeApi {

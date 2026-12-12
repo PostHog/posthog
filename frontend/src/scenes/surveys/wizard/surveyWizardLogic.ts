@@ -533,7 +533,10 @@ export const surveyWizardLogic = kea<surveyWizardLogicType>([
         },
         updateSurvey: async () => {
             try {
-                const updatedSurvey = await api.surveys.update(props.id, values.survey)
+                const updatedSurvey = await api.surveys.update(props.id, {
+                    ...values.survey,
+                    base_updated_at: values.survey.updated_at,
+                })
                 actions.updateSurveySuccess(updatedSurvey)
             } catch (e) {
                 actions.updateSurveyFailure(String(e))
@@ -541,6 +544,9 @@ export const surveyWizardLogic = kea<surveyWizardLogicType>([
             }
         },
         updateSurveySuccess: ({ survey }) => {
+            // Hold the saved survey, with its new updated_at, as unchanged, so this tab's next save is not refused
+            // as stale and the survey page loads the saved copy.
+            actions.resetSurvey(survey)
             lemonToast.success(`Survey "${survey.name}" updated`)
             actions.loadSurveys()
             reportSurveyEdited(survey)

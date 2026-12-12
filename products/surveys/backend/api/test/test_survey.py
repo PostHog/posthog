@@ -3273,6 +3273,7 @@ class TestSurvey(APIBaseTest):
                     },
                     "created_at": ANY,
                     "created_by": ANY,
+                    "updated_at": ANY,
                     "targeting_flag": None,
                     "base_language": "en",
                     "translations": None,
@@ -3592,6 +3593,62 @@ class TestSurvey(APIBaseTest):
                 }
             ],
         )
+
+    def _open_survey_then_save_a_third_question_elsewhere(self) -> tuple[str, dict, dict]:
+        with time_machine.travel("2026-01-01 10:00:00", tick=False):
+            survey = Survey.objects.create(
+                team=self.team,
+                name="Stale editor survey",
+                type="popover",
+                questions=[{"type": "open", "question": "Q one"}, {"type": "open", "question": "Q two"}],
+            )
+        url = f"/api/projects/{self.team.id}/surveys/{survey.id}/"
+        opened = self.client.get(url).json()
+        with time_machine.travel("2026-01-01 10:05:00", tick=False):
+            saved_elsewhere = self.client.patch(
+                url,
+                data={
+                    "description": "B description",
+                    "questions": [*opened["questions"], {"type": "open", "question": "Q three"}],
+                },
+                format="json",
+            )
+        assert saved_elsewhere.status_code == status.HTTP_200_OK, saved_elsewhere.json()
+        return url, opened, saved_elsewhere.json()
+
+    def test_update_survey_from_an_editor_opened_before_another_save_is_refused(self):
+        url, opened, _ = self._open_survey_then_save_a_third_question_elsewhere()
+
+        with time_machine.travel("2026-01-01 10:10:00", tick=False):
+            response = self.client.patch(
+                url,
+                data={
+                    "description": opened["description"],
+                    "questions": opened["questions"][1:],
+                    "base_updated_at": opened["updated_at"],
+                },
+                format="json",
+            )
+
+        assert response.status_code == status.HTTP_409_CONFLICT, response.json()
+        assert response.json()["code"] == "stale_update"
+        stored = Survey.objects.get(id=opened["id"])
+        assert stored.questions is not None
+        assert [q["question"] for q in stored.questions] == ["Q one", "Q two", "Q three"]
+        assert stored.description == "B description"
+
+    @parameterized.expand([("without_base_updated_at", False), ("with_the_latest_updated_at", True)])
+    def test_update_survey_saves_when_not_stale(self, _name: str, send_latest_base: bool):
+        url, _, latest = self._open_survey_then_save_a_third_question_elsewhere()
+        data: dict[str, Any] = {"questions": latest["questions"][1:]}
+        if send_latest_base:
+            data["base_updated_at"] = latest["updated_at"]
+
+        with time_machine.travel("2026-01-01 10:10:00", tick=False):
+            response = self.client.patch(url, data=data, format="json")
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert [q["question"] for q in response.json()["questions"]] == ["Q two", "Q three"]
 
     @patch("products.surveys.backend.api.survey.report_user_action")
     @time_machine.travel("2023-05-01 12:00:00", tick=False)

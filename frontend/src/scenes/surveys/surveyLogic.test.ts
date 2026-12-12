@@ -14,6 +14,7 @@ import {
     surveyLogic,
 } from 'scenes/surveys/surveyLogic'
 import { OpenEndedColumnMap } from 'scenes/surveys/utils'
+import { urls } from 'scenes/urls'
 
 import { useMocks } from '~/mocks/jest'
 import { NodeKind } from '~/queries/schema/schema-general'
@@ -2556,6 +2557,83 @@ describe('surveyLogic update that needs approval', () => {
         }).toDispatchActions(['updateSurveyFailure', 'loadSurvey'])
 
         expect(info).toHaveBeenCalled()
+    })
+})
+
+describe('surveyLogic save from an editor opened before another save', () => {
+    let logic: ReturnType<typeof surveyLogic.build>
+
+    beforeEach(async () => {
+        initKeaTests()
+        // jsdom has no CSS.supports, which the form validation calls through color sanitizing.
+        global.CSS = { supports: () => true } as unknown as typeof CSS
+
+        useMocks({
+            get: {
+                '/api/projects/:team/surveys/': () => [200, { count: 0, results: [], next: null, previous: null }],
+                '/api/projects/:team/surveys/test-survey/': () => [
+                    200,
+                    {
+                        ...createPersistedSurvey(),
+                        questions: [
+                            { type: SurveyQuestionType.Open, question: 'First question', description: '' },
+                            { type: SurveyQuestionType.Open, question: 'Second question', description: '' },
+                        ],
+                        updated_at: '2026-01-01T10:00:00Z',
+                    },
+                ],
+                '/api/projects/:team/surveys/test-survey/archived-response-uuids/': () => [200, []],
+            },
+        })
+        jest.spyOn(api, 'queryHogQL').mockResolvedValue({ results: [] } as any)
+
+        logic = surveyLogic({ id: 'test-survey' })
+        logic.mount()
+        await expectLogic(logic).toFinishAllListeners()
+    })
+
+    it('sends the loaded updated_at and keeps the edits open when the save is refused', async () => {
+        const toastError = jest.spyOn(lemonToast, 'error')
+        const update = jest.spyOn(api.surveys, 'update').mockRejectedValue({
+            status: 409,
+            detail: 'This survey was changed after you opened it.',
+        })
+
+        await expectLogic(logic, () => {
+            logic.actions.editingSurvey(true)
+            logic.actions.setSurveyValue('name', 'Edited in this tab')
+            logic.actions.submitSurvey()
+        })
+            .toDispatchActions(['updateSurveyFailure'])
+            .toFinishAllListeners()
+
+        expect(logic.values.isEditingSurvey).toBe(true)
+        expect(logic.values.survey.name).toBe('Edited in this tab')
+
+        expect(update).toHaveBeenCalledWith(
+            'test-survey',
+            expect.objectContaining({ name: 'Edited in this tab', base_updated_at: '2026-01-01T10:00:00Z' })
+        )
+        expect(toastError).toHaveBeenCalledWith('This survey was changed after you opened it.')
+    })
+
+    it('keeps a removed question removed when the save is refused', async () => {
+        router.actions.push(urls.survey('test-survey'), { edit: true })
+        await expectLogic(logic).toFinishAllListeners()
+        jest.spyOn(api.surveys, 'update').mockRejectedValue({
+            status: 409,
+            detail: 'This survey was changed after you opened it.',
+        })
+
+        await expectLogic(logic, () => {
+            logic.actions.removeQuestion(0)
+            logic.actions.submitSurvey()
+        })
+            .toDispatchActions(['updateSurveyFailure'])
+            .toFinishAllListeners()
+
+        expect(logic.values.isEditingSurvey).toBe(true)
+        expect(logic.values.survey.questions.map((question) => question.question)).toEqual(['Second question'])
     })
 })
 
