@@ -1304,6 +1304,12 @@ export const SurveysCreateBody = () => zod.object({
     translations: zod.unknown().optional(),
     _create_in_folder: zod.string().optional(),
     form_content: zod.unknown().optional(),
+    base_updated_at: zod.iso
+        .datetime({ offset: true })
+        .optional()
+        .describe(
+            'The `updated_at` of the survey when you last read it. If the survey was saved after that, the update is refused with 409 and nothing is saved. Omit it to save without this check.'
+        ),
 })
 
 /**
@@ -2576,6 +2582,12 @@ export const SurveysPartialUpdateBody = () => zod.object({
     translations: zod.unknown().optional(),
     _create_in_folder: zod.string().optional(),
     form_content: zod.unknown().optional(),
+    base_updated_at: zod.iso
+        .datetime({ offset: true })
+        .optional()
+        .describe(
+            'The `updated_at` of the survey when you last read it. If the survey was saved after that, the update is refused with 409 and nothing is saved. Omit it to save without this check.'
+        ),
 })
 
 /**

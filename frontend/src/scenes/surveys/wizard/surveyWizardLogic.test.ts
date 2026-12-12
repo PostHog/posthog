@@ -220,6 +220,57 @@ describe('surveyWizardLogic', () => {
         )
     })
 
+    describe('saving an existing survey', () => {
+        let sentBodies: any[]
+        let storedUpdatedAt: string
+
+        beforeEach(() => {
+            initKeaTests()
+            sentBodies = []
+            storedUpdatedAt = '2026-01-01T10:00:00Z'
+
+            useMocks({
+                get: {
+                    '/api/projects/:team/surveys/': () => [200, { count: 0, results: [], next: null, previous: null }],
+                    '/api/projects/:team/surveys/responses_count': () => [200, {}],
+                    '/api/projects/:team/surveys/test-survey/': () => [
+                        200,
+                        { ...createMockSurvey(), updated_at: storedUpdatedAt },
+                    ],
+                    '/api/projects/:team/surveys/test-survey/archived-response-uuids/': () => [200, []],
+                },
+                patch: {
+                    '/api/projects/:team/surveys/test-survey/': async ({ request }) => {
+                        sentBodies.push(await request.json())
+                        storedUpdatedAt = `2026-01-01T10:0${sentBodies.length}:00Z`
+                        return [200, { ...createMockSurvey(), updated_at: storedUpdatedAt }]
+                    },
+                    '/api/environments/:team_id/add_product_intent/': () => [200, {}],
+                },
+            })
+        })
+
+        it('sends the updated_at each save started from, so its own next save is not refused', async () => {
+            const logic = surveyWizardLogic({ id: 'test-survey' })
+            logic.mount()
+            await expectLogic(logic).toFinishAllListeners()
+
+            await expectLogic(logic, () => {
+                logic.actions.updateSurvey()
+            }).toFinishAllListeners()
+            // A saved survey is not an unsaved edit, so the survey page reloads it rather than keeping it.
+            expect(logic.values.surveyChanged).toBe(false)
+            await expectLogic(logic, () => {
+                logic.actions.updateSurvey()
+            }).toFinishAllListeners()
+
+            expect(sentBodies.map((body) => body.base_updated_at)).toEqual([
+                '2026-01-01T10:00:00Z',
+                '2026-01-01T10:01:00Z',
+            ])
+        })
+    })
+
     describe('wizard step navigation', () => {
         beforeEach(() => {
             initKeaTests()

@@ -219,6 +219,7 @@ export interface NewSurvey extends Pick<
     | 'form_content'
     | 'translations'
     | 'base_language'
+    | 'updated_at'
 > {
     id: 'new'
     linked_flag_id: number | null

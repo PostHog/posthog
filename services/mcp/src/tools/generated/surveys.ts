@@ -25,6 +25,7 @@ const SurveyCreateSchema = () => {
         response_sampling_limit: true,
         response_sampling_daily_limits: true,
         _create_in_folder: true,
+        base_updated_at: true,
     }).extend({
         appearance: SurveysCreateBody.shape['appearance'].describe(
             'Optional appearance customization. Omit this to keep the default styling. whiteLabel=true requires the organization to have the white-labelling entitlement (Enterprise); leave it unset unless requested and available. surveyPopupDelaySeconds must be non-negative.'
@@ -272,6 +273,7 @@ const SurveyUpdateSchema = () => {
                     response_sampling_limit: true,
                     response_sampling_daily_limits: true,
                     _create_in_folder: true,
+                    base_updated_at: true,
                 }).shape
             )
             .extend({

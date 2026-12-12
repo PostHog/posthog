@@ -3891,10 +3891,12 @@ export interface Survey extends WithAccessControl {
     questions: (BasicSurveyQuestion | LinkSurveyQuestion | RatingSurveyQuestion | MultipleSurveyQuestion)[]
     created_at: string
     created_by: UserBasicType | null
+    updated_at?: string
     start_date: string | null
     end_date: string | null
     archived: boolean
     remove_targeting_flag?: boolean
+    base_updated_at?: string
     responses_limit: number | null
     iteration_count?: number | null
     iteration_frequency_days?: number | null

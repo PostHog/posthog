@@ -256,7 +256,7 @@ export function shouldReportApiFailure(error: unknown): boolean {
     if (status === 403 && failure.code != null && HANDLED_AUTH_GATE_CODES.has(failure.code)) {
         return false
     }
-    if (status === 409 && failure.data?.current_version !== undefined) {
+    if (status === 409 && (failure.data?.current_version !== undefined || failure.code === 'stale_update')) {
         return false
     }
     if (isRollbackReasonRequiredError(failure)) {

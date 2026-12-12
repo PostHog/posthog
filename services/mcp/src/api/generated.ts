@@ -91679,6 +91679,7 @@ export namespace Schemas {
       appearance?: unknown;
       readonly created_at: string;
       readonly created_by: UserBasic;
+      readonly updated_at: string;
       /** @nullable */
       start_date?: string | null;
       /** @nullable */
@@ -105691,6 +105692,7 @@ export namespace Schemas {
       appearance?: SurveyAppearanceSchema | null;
       readonly created_at?: string;
       readonly created_by?: UserBasic;
+      readonly updated_at?: string;
       /**
          * Setting this will launch the survey immediately. Don't add a start_date unless explicitly requested to do so.
          * @nullable
@@ -105768,6 +105770,8 @@ export namespace Schemas {
       translations?: unknown;
       _create_in_folder?: string;
       form_content?: unknown;
+      /** The `updated_at` of the survey when you last read it. If the survey was saved after that, the update is refused with 409 and nothing is saved. Omit it to save without this check. */
+      base_updated_at?: string;
     }
 
     export type PatchedTableColumnsItem = { [key: string]: unknown };
@@ -132912,6 +132916,7 @@ export namespace Schemas {
       appearance?: unknown;
       readonly created_at: string;
       readonly created_by: UserBasic;
+      readonly updated_at: string;
       /** @nullable */
       start_date?: string | null;
       /** @nullable */
@@ -132978,6 +132983,8 @@ export namespace Schemas {
       translations?: unknown;
       _create_in_folder?: string;
       form_content?: unknown;
+      /** The `updated_at` of the survey when you last read it. If the survey was saved after that, the update is refused with 409 and nothing is saved. Omit it to save without this check. */
+      base_updated_at?: string;
     }
 
     export interface SurveySerializerCreateUpdateOnlySchema {
@@ -133144,6 +133151,7 @@ export namespace Schemas {
       appearance?: SurveyAppearanceSchema | null;
       readonly created_at: string;
       readonly created_by: UserBasic;
+      readonly updated_at: string;
       /**
          * Setting this will launch the survey immediately. Don't add a start_date unless explicitly requested to do so.
          * @nullable
@@ -133221,6 +133229,8 @@ export namespace Schemas {
       translations?: unknown;
       _create_in_folder?: string;
       form_content?: unknown;
+      /** The `updated_at` of the survey when you last read it. If the survey was saved after that, the update is refused with 409 and nothing is saved. Omit it to save without this check. */
+      base_updated_at?: string;
     }
 
     /**

@@ -2025,7 +2025,11 @@ export const surveyLogic = kea<surveyLogicType>([
                 if (isApprovalRequiredError(errorObject)) {
                     showApprovalRequiredToast(errorObject.data.change_request_id, undefined, errorObject.data.code)
                     // The backend saved none of the edits, so drop the form state that shows them as saved.
+                    actions.editingSurvey(false)
                     actions.loadSurvey()
+                } else if (errorObject?.status === 409) {
+                    // The survey changed after this editor loaded it. The editor is still open with the edits.
+                    lemonToast.error(errorObject.detail)
                 }
             },
             updateSurveySuccess: ({ survey }) => {
@@ -4043,10 +4047,10 @@ export const surveyLogic = kea<surveyLogicType>([
                 }
                 const payload = sanitizeSurvey(surveyPayload, { keepEmptyConditions: true })
 
-                // when the survey is being submitted, we should turn off editing mode
-                actions.editingSurvey(false)
                 if (props.id && props.id !== 'new') {
-                    actions.updateSurvey(payload)
+                    // updateSurveySuccess closes the editor. Closing it here would reload the survey over
+                    // edits that a refused save must keep on screen.
+                    actions.updateSurvey({ ...payload, base_updated_at: surveyPayload.updated_at })
                     actions.addProductIntent({
                         product_type: ProductKey.SURVEYS,
                         intent_context: ProductIntentContext.SURVEY_EDITED,
@@ -4055,6 +4059,7 @@ export const surveyLogic = kea<surveyLogicType>([
                         },
                     })
                 } else {
+                    actions.editingSurvey(false)
                     actions.createSurvey({ ...payload, _create_in_folder: 'Unfiled/Surveys' })
                 }
             },
