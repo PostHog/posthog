@@ -2766,6 +2766,14 @@ class TestUserAPI(APIBaseTest):
         assert location.startswith("http")
         assert urlparse(location).hostname == "www.example.com"
 
+    def test_prepare_toolbar_preloaded_flags_rejects_non_object_json(self) -> None:
+        response = self.client.post(
+            "/api/user/prepare_toolbar_preloaded_flags/", data="[]", content_type="application/json"
+        )
+
+        assert response.status_code == 400
+        assert response.json() == {"error": "Invalid request"}
+
     @patch("posthog.api.user.secrets.token_urlsafe")
     @patch("posthog.api.user.get_flags_from_service")
     def test_prepare_toolbar_preloaded_flags_with_feature_flags(self, mock_get_flags, patched_token):

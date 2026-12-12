@@ -203,14 +203,16 @@ class TestToolbarOAuthRefresh(APIBaseTest):
         assert response.status_code == 400
         assert response.json()["code"] == "invalid_request"
 
-    def test_refresh_rejects_invalid_json(self):
+    @parameterized.expand([("{not-json",), ("[]",), ("null",), ('"text"',), ("42",), ("true",)])
+    def test_refresh_rejects_invalid_json(self, body: str) -> None:
+        self.client.logout()
         response = self.client.post(
             "/api/user/toolbar_oauth_refresh/",
-            data="{not-json",
+            data=body,
             content_type="application/json",
         )
         assert response.status_code == 400
-        assert response.json()["code"] == "invalid_json"
+        assert response.json() == {"code": "invalid_json", "detail": "Request body must be valid JSON"}
 
     @patch("posthog.api.oauth.toolbar_service.requests.post")
     def test_refresh_surfaces_token_error(self, mock_post):

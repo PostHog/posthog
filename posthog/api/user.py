@@ -17,7 +17,7 @@ from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
 from django.db.models import Exists, OuterRef
-from django.http import HttpResponse, JsonResponse
+from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.shortcuts import redirect
 from django.utils import timezone as django_timezone
 from django.utils.html import escape
@@ -2089,10 +2089,13 @@ class ToolbarOAuthRefreshView(APIView):
     authentication_classes = []
     throttle_classes = [ToolbarOAuthRefreshThrottle]
 
-    def post(self, request):
+    def post(self, request: Request) -> JsonResponse:
         try:
             body = json.loads(request.body or "{}")
         except json.JSONDecodeError:
+            body = None
+
+        if not isinstance(body, dict):
             return JsonResponse({"code": "invalid_json", "detail": "Request body must be valid JSON"}, status=400)
 
         refresh_token = body.get("refresh_token")
@@ -2222,25 +2225,29 @@ get_toolbar_entitlements = session_auth_required(ToolbarEntitlementsView.as_view
 
 @session_auth_required
 @require_http_methods(["POST"])
-def prepare_toolbar_preloaded_flags(request):
+def prepare_toolbar_preloaded_flags(request: HttpRequest) -> JsonResponse:
     """
     Evaluate feature flags for a user and store them in cache for toolbar launch.
     Returns a cache key to avoid URL length limits.
     """
     try:
         data = json.loads(request.body)
+        if not isinstance(data, dict):
+            return JsonResponse({"error": "Invalid request"}, status=400)
+
         distinct_id = data.get("distinct_id")
 
         if not distinct_id:
             logger.warning("[Toolbar Flags] No distinct_id provided")
             return JsonResponse({"error": "distinct_id is required"}, status=400)
 
-        team = request.user.team
+        user = cast(User, request.user)
+        team = user.team
         if not team:
             logger.warning("[Toolbar Flags] No team found")
             return JsonResponse({"error": "No team found"}, status=400)
 
-        if not _user_can_access_toolbar(request.user, team):
+        if not _user_can_access_toolbar(user, team):
             return JsonResponse({"error": "Unauthorized"}, status=403)
 
         # Use Rust flags service. Pass the internal token so this Django -> Rust
