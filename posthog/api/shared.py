@@ -234,20 +234,21 @@ class ProjectBackwardCompatBasicSerializer(serializers.ModelSerializer):
             model_class = Team
         return super().build_field(field_name, info, model_class, nested_depth)
 
-    def to_representation(self, instance):
+    def to_representation(self, instance: Project) -> dict[str, Any]:
         """
         Object instance -> Dict of primitive datatypes. Basically copied from Serializer.to_representation
         """
         ret: dict[str, Any] = {}
         fields = self._readable_fields
+        primary_teams = getattr(instance, "prefetched_primary_teams", None)
 
         for field in fields:
             assert field.field_name is not None
             try:
-                attribute_source = instance
+                attribute_source: Project | Team = instance
                 if field.field_name in self.Meta.team_passthrough_fields:
                     # This branch is the only material change from the original method
-                    attribute_source = instance.passthrough_team
+                    attribute_source = primary_teams[0] if primary_teams else instance.passthrough_team
                 attribute = field.get_attribute(attribute_source)
             except SkipField:
                 continue
