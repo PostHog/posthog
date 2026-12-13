@@ -1309,8 +1309,13 @@ def mark_deletions_verified(
             Query(f"SELECT id FROM {pending_deletions_dictionary.source.qualified_name}"), node_role=NodeRole.DATA
         ).result()
     ]
+    # A person request re-armed while this run was in flight has a created_at past the snapshot this
+    # run loaded, so the events it covers were not swept yet. Leave it pending for the next run.
+    snapshot_timestamp = pending_deletions_dictionary.source.timestamp
     for chunk in chunked(deletion_ids, n=10000):
-        AsyncDeletion.objects.filter(id__in=chunk).update(delete_verified_at=now)
+        AsyncDeletion.objects.filter(id__in=chunk).exclude(
+            deletion_type=DeletionType.Person, created_at__gt=snapshot_timestamp
+        ).update(delete_verified_at=now)
 
     # Mark adhoc event deletes as verified
     def mark_adhoc_event_deletes_done(client: Client) -> None:

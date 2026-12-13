@@ -9,6 +9,7 @@ from enum import StrEnum
 from typing import cast
 
 from django.conf import settings
+from django.db import transaction
 from django.utils import timezone
 
 import structlog
@@ -773,21 +774,34 @@ def queue_person_event_deletion(
 
 
 def queue_event_deletion_by_uuid(team_id: int, person_uuids: builtins.list[str], *, actor: User | None) -> None:
-    """Queue event deletion for persons that may have no persons-DB row, because the rows only need the uuid."""
+    """Queue event deletion for persons that may have no persons-DB row, because the rows only need the uuid.
+
+    A person has at most one deletion row, so a repeat request re-arms the existing row instead of being
+    dropped by the unique constraint: its created_at moves to now and it becomes pending again. The person
+    arm of the delete job only removes events ingested at or before created_at, so without this, events
+    captured after the first request would never be deleted.
+    """
     if not person_uuids:
         return
-    AsyncDeletion.objects.bulk_create(
-        [
-            AsyncDeletion(
-                deletion_type=DeletionType.Person,
-                team_id=team_id,
-                key=person_uuid,
-                created_by=actor,
-            )
-            for person_uuid in person_uuids
-        ],
-        ignore_conflicts=True,
-    )
+    with transaction.atomic():
+        AsyncDeletion.objects.filter(
+            deletion_type=DeletionType.Person,
+            team_id=team_id,
+            key__in=person_uuids,
+            group_type_index__isnull=True,
+        ).update(created_at=timezone.now(), delete_verified_at=None)
+        AsyncDeletion.objects.bulk_create(
+            [
+                AsyncDeletion(
+                    deletion_type=DeletionType.Person,
+                    team_id=team_id,
+                    key=person_uuid,
+                    created_by=actor,
+                )
+                for person_uuid in person_uuids
+            ],
+            ignore_conflicts=True,
+        )
 
 
 def queue_person_recording_deletion(

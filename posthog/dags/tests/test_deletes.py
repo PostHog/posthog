@@ -1660,6 +1660,36 @@ def test_marking_proceeds_when_the_check_does_not_come_back_clean(unswept: dict)
     assert resources.pending_deletions_dictionary is dictionary
 
 
+@pytest.mark.django_db
+def test_a_person_request_rearmed_during_the_run_stays_pending():
+    # A repeat request moves created_at past the snapshot this run loaded, so the events it adds
+    # to the request were not swept. Marking it verified would drop them for good.
+    snapshot = datetime(2026, 9, 1, tzinfo=UTC)
+    swept = AsyncDeletion.objects.create(deletion_type=DeletionType.Person, team_id=1, key=str(UUID(int=1)))
+    rearmed = AsyncDeletion.objects.create(deletion_type=DeletionType.Person, team_id=1, key=str(UUID(int=2)))
+    team = AsyncDeletion.objects.create(deletion_type=DeletionType.Team, team_id=2, key="2")
+    AsyncDeletion.objects.filter(id__in=[swept.id, rearmed.id, team.id]).update(created_at=snapshot - timedelta(days=1))
+    AsyncDeletion.objects.filter(id__in=[rearmed.id, team.id]).update(created_at=snapshot + timedelta(hours=1))
+
+    cluster = Mock()
+    cluster.any_host_by_role.return_value.result.return_value = [(swept.id,), (rearmed.id,), (team.id,)]
+    cluster.any_host.return_value.result.return_value = None
+    dictionary = PendingDeletesDictionary(source=PendingDeletesTable(timestamp=snapshot))
+
+    with patch("posthog.dags.deletes._count_unswept_rows", return_value={}):
+        mark_deletions_verified(
+            build_op_context(),
+            [target.data_table for target in PERSONAL_DATA_TARGETS],
+            DeleteConfig(),
+            cluster,
+            dictionary,
+            AdhocEventDeletesDictionary(source=AdhocEventDeletesTable()),
+        )
+
+    verified = set(AsyncDeletion.objects.filter(delete_verified_at__isnull=False).values_list("id", flat=True))
+    assert verified == {swept.id, team.id}
+
+
 @pytest.mark.parametrize(
     "failing_attempts,expected",
     [
