@@ -69,7 +69,13 @@ class Package {
 }
 `
 
-function loadPatchedPackage({ binaryExists, tmpRoot = tmpdir(), zipExt = '.zip', spawnResult = { status: 0 } }) {
+function loadPatchedPackage({
+    binaryExists,
+    tmpRoot = tmpdir(),
+    zipExt = '.zip',
+    spawnResult = { status: 0 },
+    rmSyncFn = rmSync,
+}) {
     const calls = []
     const Package = new Function(
         'require',
@@ -91,7 +97,7 @@ function loadPatchedPackage({ binaryExists, tmpRoot = tmpdir(), zipExt = '.zip',
         },
         mkdtemp,
         createWriteStream,
-        rmSync,
+        rmSyncFn,
         tmpRoot,
         sep,
         join
@@ -209,6 +215,51 @@ test('removes the downloaded tarball temp directory on extraction failure', asyn
 
         await assert.rejects(pkg.install(true), /spawnSync tar ENOENT/)
         assert.deepEqual(readdirSync(tempParent), [])
+    } finally {
+        rmSync(tempParent, { recursive: true, force: true })
+    }
+})
+
+test('preserves the original extraction error when temp directory cleanup throws', async () => {
+    const tempParent = mkdtempSync(join(tmpdir(), 'posthog-cli-cleanup-throws-err-test-'))
+
+    try {
+        const enoent = Object.assign(new Error('spawnSync tar ENOENT'), { code: 'ENOENT' })
+        let cleanupAttempts = 0
+        const { pkg } = loadPatchedPackage({
+            binaryExists: false,
+            tmpRoot: tempParent,
+            zipExt: '.tar.gz',
+            spawnResult: { status: null, error: enoent },
+            rmSyncFn: () => {
+                cleanupAttempts++
+                throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' })
+            },
+        })
+
+        await assert.rejects(pkg.install(true), /spawnSync tar ENOENT/)
+        assert.equal(cleanupAttempts, 1)
+    } finally {
+        rmSync(tempParent, { recursive: true, force: true })
+    }
+})
+
+test('does not fail a successful install when temp directory cleanup throws', async () => {
+    const tempParent = mkdtempSync(join(tmpdir(), 'posthog-cli-cleanup-throws-ok-test-'))
+
+    try {
+        let cleanupAttempts = 0
+        const { pkg } = loadPatchedPackage({
+            binaryExists: true,
+            tmpRoot: tempParent,
+            rmSyncFn: () => {
+                cleanupAttempts++
+                throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' })
+            },
+        })
+
+        await pkg.install(true)
+        assert.equal(cleanupAttempts, 1)
     } finally {
         rmSync(tempParent, { recursive: true, force: true })
     }

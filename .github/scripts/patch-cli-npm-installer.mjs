@@ -126,7 +126,7 @@ export function patchBinaryInstaller(source) {
         .replace(
             DOWNLOAD_PROMISE_END_ANCHOR,
             (match, before, after) =>
-                `${before.slice(0, -1)}.finally(() => {\n          if (downloadDirectory) {\n            rmSync(downloadDirectory, { recursive: true, force: true });\n          }\n        });${after}`
+                `${before.slice(0, -1)}.finally(() => {\n          if (downloadDirectory) {\n            try {\n              rmSync(downloadDirectory, { recursive: true, force: true });\n            } catch {\n              // Best-effort cleanup so temp-dir locks do not mask install results or errors\n            }\n          }\n        });${after}`
         )
         .replace(
             INSTALLED_ANCHOR,
