@@ -115,6 +115,7 @@ jobs:
                       Python code quality (depot-ubuntu-24.04-4)
                       lib/api.ts codegen ratchet
                       Warehouse sources checks and tests
+                      Warehouse source boundaries and credential maps
                   reuse-blocking-labels: ci-no-reuse
                   reuse-disabled: ${{ vars.DISABLE_CI_REUSE }}
                   filters: |
@@ -841,6 +842,14 @@ jobs:
     # no Postgres, ClickHouse, Redis or Kafka. So a pull request that changes only vendors
     # runs this job, and Backend CI does not start (its `backend` filter excludes that
     # directory). code-quality and mypy already run ruff, ty and mypy on the vendors.
+    # Split from warehouse-boundaries below, which runs the boundary check beside the
+    # suites here. Both parts of this job are CPU-bound and the runner has two cores, so
+    # they could not overlap: ten pull-request runs put the whole job at a 222 s median,
+    # of which the pytest suites are 106 s, the boundary check and credential maps 65 s
+    # and checkout plus dependencies 41 s. It was the slowest job behind the fan-in gate,
+    # 56 s above the type check, so that wall was the gate's own floor. Two jobs get two
+    # runners, so the walls stop adding up and the type check sets the floor again. The
+    # cost is one extra 2-vCPU job.
     warehouse-sources:
         needs: changes
         # Skipped on master push: the merge queue already ran this for every landed commit,
@@ -903,44 +912,6 @@ jobs:
                       git diff --name-only HEAD^1 HEAD | python tools/warehouse_sources_vendor_selection.py
                   fi | tee -a "$GITHUB_OUTPUT"
 
-            # A vendor-only diff does not start Backend CI, so the boundary check runs here too. The
-            # vendor rules read every import, tests included, and fail a vendor that imports a sibling
-            # vendor or anything but the SDK. A finding on a line the pull request adds or edits
-            # becomes a warning annotation, an advisory row on such a line becomes a notice, and the
-            # step summary lists the rest. Hoglint's exit decides the step.
-            #
-            # Hoglint keeps a fact per file in a SQLite database and extracts again every file it
-            # has no fact for. `hoglint compare` reads the base tree and the head tree, so a cold
-            # run extracts both; that extraction is most of this step. Backend CI's repo-checks
-            # already installs the database master publishes and reads facts instead. This job ran
-            # the same command cold. A pull request only: the merge queue and the scheduled run
-            # stay cold. The artifact is untrusted, so `hoglint_fact_cache.py` checks every member
-            # and each database before Hoglint's root sees it, and any failure starts cold.
-            - name: Install the Hoglint fact database
-              id: hoglint-facts
-              if: github.event_name == 'pull_request' && !startsWith(github.head_ref, 'trunk-merge/')
-              timeout-minutes: 4
-              continue-on-error: true
-              env:
-                  GH_TOKEN: ${{ github.token }}
-              run: |
-                  python .github/scripts/hoglint_fact_cache.py download "$RUNNER_TEMP/hoglint-facts.zip"
-                  python .github/scripts/hoglint_fact_cache.py install "$RUNNER_TEMP/hoglint-facts.zip" "$RUNNER_TEMP/hoglint-facts"
-
-            - name: Check boundaries (hoglint)
-              run: |
-                  output="$RUNNER_TEMP/hoglint.json"
-                  errors="$RUNNER_TEMP/hoglint-stderr.txt"
-                  status=0
-                  if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
-                      timeout --kill-after=10s 5m hoglint compare --base HEAD^1 --json > "$output" 2> "$errors" || status=$?
-                      python .github/scripts/hoglint_ci_report.py "$output" --stderr "$errors" --status "$status" --base HEAD^1 || true
-                  else
-                      timeout --kill-after=10s 5m hoglint check --json > "$output" 2> "$errors" || status=$?
-                      python .github/scripts/hoglint_ci_report.py "$output" --stderr "$errors" --status "$status" || true
-                  fi
-                  exit "$status"
-
             # The Django matrix runs every repo invariant, but it does not start for a vendor-only
             # diff. So this job runs the ones that walk the vendor tree. The full run takes all
             # of them. A vendors run takes the ones that check code a vendor writes, and scopes
@@ -991,13 +962,9 @@ jobs:
                   fi
                   pytest -p no:cacheprovider -n auto products/warehouse_sources/backend/temporal/data_imports/sources/tests --tb=short "${narrow[@]}"
 
-            # These suites check that every vendor declares a valid, unique credential kind and an
-            # auth type. A vendors run skips Backend CI, so they run in both modes. The check that
-            # the committed maps are current is `hogli build:projections --check` in code-quality.
-            - name: Run credential map tests
-              run: |
-                  credential_tests=products/warehouse_sources/backend/temporal/data_imports/sources/common/test
-                  pytest -p no:cacheprovider "$credential_tests/test_credential_kind.py" "$credential_tests/test_credential_auth_type.py" --tb=short
+            # The credential map suites run in warehouse-boundaries, beside the boundary check
+            # they cover: they read the committed maps, not the vendor catalog, so they do not
+            # belong behind the catalog tests.
 
             # The router's Rust copy of the connector gateway contract is generated from the Python
             # contract. Backend CI selects tests from Python imports, so it misses an edit to the Rust
@@ -1032,11 +999,92 @@ jobs:
                   fi
                   exit "$status"
 
+    warehouse-boundaries:
+        needs: changes
+        # Runs beside warehouse-sources rather than inside it: the boundary check and the
+        # pytest suites are both CPU-bound, so on one two-core runner they took turns. The
+        # filter, the skip on master push and the reason for that skip are the same as the
+        # job above.
+        if: needs.changes.outputs.warehouse_sources == 'true' && github.event_name != 'push'
+        name: Warehouse source boundaries and credential maps
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
+        timeout-minutes: 20
+        steps:
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+              with:
+                  # `hoglint compare` reads the base tree, which is the first parent here.
+                  fetch-depth: 2
+                  persist-credentials: false
+
+            - name: Set up Python
+              uses: ./.github/actions/setup-python-cached
+              with:
+                  python-version: 3.14.10
+
+            - name: Install uv
+              id: setup-uv
+              uses: ./.github/actions/setup-uv
+
+            - name: Install SAML dependencies
+              if: steps.setup-uv.outputs.cache-hit != 'true'
+              run: sudo rm -f /etc/apt/sources.list.d/*twingate* && sudo apt-get update && sudo apt-get install -y libxml2-dev libxmlsec1-dev libxmlsec1-openssl
+
+            - name: Install Python dependencies
+              run: UV_PROJECT_ENVIRONMENT=$pythonLocation uv sync --frozen --dev
+
+            # A vendor-only diff does not start Backend CI, so the boundary check runs here too. The
+            # vendor rules read every import, tests included, and fail a vendor that imports a sibling
+            # vendor or anything but the SDK. A finding on a line the pull request adds or edits
+            # becomes a warning annotation, an advisory row on such a line becomes a notice, and the
+            # step summary lists the rest. Hoglint's exit decides the step.
+            #
+            # Hoglint keeps a fact per file in a SQLite database and extracts again every file it
+            # has no fact for. `hoglint compare` reads the base tree and the head tree, so a cold
+            # run extracts both; that extraction is most of this step. Backend CI's repo-checks
+            # already installs the database master publishes and reads facts instead. This job ran
+            # the same command cold. A pull request only: the merge queue and the scheduled run
+            # stay cold. The artifact is untrusted, so `hoglint_fact_cache.py` checks every member
+            # and each database before Hoglint's root sees it, and any failure starts cold.
+            - name: Install the Hoglint fact database
+              id: hoglint-facts
+              if: github.event_name == 'pull_request' && !startsWith(github.head_ref, 'trunk-merge/')
+              timeout-minutes: 4
+              continue-on-error: true
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  python .github/scripts/hoglint_fact_cache.py download "$RUNNER_TEMP/hoglint-facts.zip"
+                  python .github/scripts/hoglint_fact_cache.py install "$RUNNER_TEMP/hoglint-facts.zip" "$RUNNER_TEMP/hoglint-facts"
+
+            - name: Check boundaries (hoglint)
+              run: |
+                  output="$RUNNER_TEMP/hoglint.json"
+                  errors="$RUNNER_TEMP/hoglint-stderr.txt"
+                  status=0
+                  if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+                      timeout --kill-after=10s 5m hoglint compare --base HEAD^1 --json > "$output" 2> "$errors" || status=$?
+                      python .github/scripts/hoglint_ci_report.py "$output" --stderr "$errors" --status "$status" --base HEAD^1 || true
+                  else
+                      timeout --kill-after=10s 5m hoglint check --json > "$output" 2> "$errors" || status=$?
+                      python .github/scripts/hoglint_ci_report.py "$output" --stderr "$errors" --status "$status" || true
+                  fi
+                  exit "$status"
+
+            # These suites check that every vendor declares a valid, unique credential kind and an
+            # auth type. A vendors run skips Backend CI, so they run in both modes. The check that
+            # the committed maps are current is `hogli build:projections --check` in code-quality.
+            # They read the committed maps only, so they run here rather than beside the suites
+            # that read the whole vendor catalog.
+            - name: Run credential map tests
+              run: |
+                  credential_tests=products/warehouse_sources/backend/temporal/data_imports/sources/common/test
+                  pytest -p no:cacheprovider "$credential_tests/test_credential_kind.py" "$credential_tests/test_credential_auth_type.py" --tb=short
+
     # Collate job - single required status check for branch protection.
     # The code-quality job skips when no Python changes, but this job always
     # runs and reports success, allowing PRs to merge.
     python_tests:
-        needs: [changes, code-quality, mypy, api-ratchet, warehouse-sources]
+        needs: [changes, code-quality, mypy, api-ratchet, warehouse-sources, warehouse-boundaries]
         name: Python code quality checks
         runs-on: ${{ (github.repository_owner == 'PostHog' && github.repository != 'PostHog/posthog') && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 5
@@ -1061,6 +1109,11 @@ jobs:
                   # has its own filter, and a vendor change with no Python file still runs it.
                   if [[ "${{ needs.warehouse-sources.result }}" != "success" && "${{ needs.warehouse-sources.result }}" != "skipped" ]]; then
                     echo "Warehouse sources checks and tests did not succeed (result: ${{ needs.warehouse-sources.result }})."
+                    exit 1
+                  fi
+
+                  if [[ "${{ needs.warehouse-boundaries.result }}" != "success" && "${{ needs.warehouse-boundaries.result }}" != "skipped" ]]; then
+                    echo "Warehouse source boundaries and credential maps did not succeed (result: ${{ needs.warehouse-boundaries.result }})."
                     exit 1
                   fi
 
