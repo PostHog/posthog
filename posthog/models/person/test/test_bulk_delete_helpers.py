@@ -21,6 +21,7 @@ from posthog.models.person.bulk_delete import (
     _start_recording_workflows,
     delete_persons_profile,
     process_queued_person_deletion,
+    queue_event_deletion_by_uuid,
     queue_person_event_deletion,
     queue_person_recording_deletion,
     resolve_persons_for_deletion,
@@ -106,6 +107,49 @@ class QueueEventDeletionTests(BaseTest):
         queue_person_event_deletion(self.team.pk, [p], actor=self.user)
         queue_person_event_deletion(self.team.pk, [p], actor=self.user)
         assert AsyncDeletion.objects.filter(team_id=self.team.pk).count() == 1
+
+    def test_repeat_request_moves_a_pending_deletion_forward(self):
+        # The person arm only deletes events ingested at or before created_at, so a second request
+        # that kept the first one's created_at would leave the events captured in between.
+        person_uuid = str(uuid4())
+        queue_event_deletion_by_uuid(self.team.pk, [person_uuid], actor=self.user)
+        first_request_at = timezone.now() - timedelta(days=2)
+        AsyncDeletion.objects.filter(team_id=self.team.pk).update(created_at=first_request_at)
+
+        queue_event_deletion_by_uuid(self.team.pk, [person_uuid], actor=self.user)
+
+        deletion = AsyncDeletion.objects.get(team_id=self.team.pk, key=person_uuid)
+        assert deletion.created_at > first_request_at
+        assert deletion.delete_verified_at is None
+
+    def test_repeat_request_after_verification_queues_the_deletion_again(self):
+        person_uuid = str(uuid4())
+        queue_event_deletion_by_uuid(self.team.pk, [person_uuid], actor=self.user)
+        first_request_at = timezone.now() - timedelta(days=7)
+        AsyncDeletion.objects.filter(team_id=self.team.pk).update(
+            created_at=first_request_at, delete_verified_at=first_request_at + timedelta(days=1)
+        )
+
+        queue_event_deletion_by_uuid(self.team.pk, [person_uuid], actor=self.user)
+
+        deletion = AsyncDeletion.objects.get(team_id=self.team.pk, key=person_uuid)
+        assert deletion.created_at > first_request_at
+        assert deletion.delete_verified_at is None
+
+    def test_repeat_request_leaves_other_deletions_alone(self):
+        queued, other_person = str(uuid4()), str(uuid4())
+        queue_event_deletion_by_uuid(self.team.pk, [queued, other_person], actor=self.user)
+        AsyncDeletion.objects.create(deletion_type=DeletionType.Team, team_id=self.team.pk, key=str(self.team.pk))
+        verified_at = timezone.now() - timedelta(days=1)
+        AsyncDeletion.objects.filter(team_id=self.team.pk).update(
+            created_at=verified_at, delete_verified_at=verified_at
+        )
+
+        queue_event_deletion_by_uuid(self.team.pk, [queued], actor=self.user)
+
+        for key in (other_person, str(self.team.pk)):
+            row = AsyncDeletion.objects.get(team_id=self.team.pk, key=key)
+            assert (row.created_at, row.delete_verified_at) == (verified_at, verified_at)
 
 
 class DeletePersonsProfileTests(BaseTest):
