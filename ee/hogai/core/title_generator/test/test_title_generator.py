@@ -1,14 +1,17 @@
 from posthog.test.base import BaseTest
 from unittest.mock import Mock, patch
 
+from django.test import SimpleTestCase
+
 from langchain_core.messages import AIMessage as LangchainAIMessage
 from langchain_core.runnables import RunnableLambda
+from parameterized import parameterized
 
 from posthog.schema import HumanMessage
 
 from products.posthog_ai.backend.models.assistant import Conversation
 
-from ee.hogai.core.title_generator.nodes import TitleAndTopic, TitleGeneratorNode
+from ee.hogai.core.title_generator.nodes import TitleAndTopic, TitleGeneratorNode, strip_foreign_script_suffix
 from ee.hogai.utils.tests import FakeChatOpenAI
 from ee.hogai.utils.types import AssistantState
 from ee.hogai.utils.types.base import ConversationTitleAction
@@ -23,11 +26,16 @@ class TestTitleGenerator(BaseTest):
         super().setUp()
         self.conversation = Conversation.objects.create(user=self.user, team=self.team)
 
-    def test_saves_a_title(self):
-        """Test that a title is generated and saved for a conversation without a title."""
+    @parameterized.expand(
+        [
+            ("plain", "Test title", "Test title"),
+            ("stray_foreign_word", "Test title отчёт", "Test title"),
+        ]
+    )
+    def test_saves_a_title(self, _name, model_output, expected_title):
         with patch(
             "ee.hogai.core.title_generator.nodes.TitleGeneratorNode._model",
-            return_value=FakeChatOpenAI(responses=[LangchainAIMessage(content="Test title")]),
+            return_value=FakeChatOpenAI(responses=[LangchainAIMessage(content=model_output)]),
         ):
             node = TitleGeneratorNode(self.team, self.user)
             new_state = node.run(
@@ -37,7 +45,7 @@ class TestTitleGenerator(BaseTest):
             self.assertIsNone(new_state)
             # Refresh from DB to ensure we get latest value
             self.conversation.refresh_from_db()
-            self.assertEqual(self.conversation.title, "Test title")
+            self.assertEqual(self.conversation.title, expected_title)
 
     def test_saves_a_long_title_truncated(self):
         """Test that if a title over our length is generated, it is truncated on save, without error."""
@@ -258,3 +266,36 @@ The query below is currently set up as an SQL insight, but the visualization opt
             self.assertIsNone(new_state)
             self.conversation.refresh_from_db()
             self.assertEqual(self.conversation.title, "Convert SQL to trends")
+
+
+class TestStripForeignScriptSuffix(SimpleTestCase):
+    @parameterized.expand(
+        [
+            (
+                "cyrillic_word",
+                "Compare signups by month",
+                "Comparing signup sources by month отчёт",
+                "Comparing signup sources by month",
+            ),
+            (
+                "chinese_phrase",
+                "Which pages had the most views?",
+                "Top pages by views 彩票开奖结果",
+                "Top pages by views",
+            ),
+            ("arabic_word", "Show weekly retention", "Weekly retention overview تقرير", "Weekly retention overview"),
+            ("keeps_digits_before_foreign_word", "Signups in 2025", "Signups in 2025 отчёт", "Signups in 2025"),
+            ("keeps_closing_bracket", "Run a SQL query on signups", "Signups (SQL) отчёт", "Signups (SQL)"),
+            ("drops_opening_bracket", "Top pages", "Top pages（彩票）", "Top pages"),
+            (
+                "keeps_script_the_user_wrote",
+                "Сравни регистрации по месяцам",
+                "Сравнение регистраций по месяцам",
+                "Сравнение регистраций по месяцам",
+            ),
+            ("keeps_latin_acronym_in_non_latin_title", "Покажи регистрации", "Регистрации в SQL", "Регистрации в SQL"),
+            ("keeps_title_with_no_allowed_letters", "Top pages", "热门页面", "热门页面"),
+        ]
+    )
+    def test_strip_foreign_script_suffix(self, _name, user_input, title, expected):
+        self.assertEqual(strip_foreign_script_suffix(title, user_input), expected)

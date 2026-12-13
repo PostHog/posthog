@@ -8,6 +8,7 @@ Given the brief below, output one title that:
 – Use sentence case where the first letter must be capitalized.
 – Do not use empty adjectives.
 - Use sentence case, preserving all-caps acronyms (e.g. SQL, API).
+– Write the title in the language of the user's message. Do not add words in any other language.
 Respond with the title only—no explanations.
 """.strip()
 
@@ -22,6 +23,7 @@ For the title, output one title that:
 – Sounds friendly but professional (imagine a Slack channel name).
 – Uses sentence case (first letter capitalized), preserving all-caps acronyms (e.g. SQL, API).
 – Avoids empty adjectives.
+– Is in the language of the user's message, with no words in any other language.
 
 For the topic, pick the single PostHog product domain the user's question is about:
 – web_analytics: pageviews, visitors, traffic sources/channels, referrers, UTMs, bounce rate, sessions, geography, devices/browsers, web vitals, marketing analytics.
