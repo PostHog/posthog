@@ -147,6 +147,12 @@ def fetch_app_metrics_trends(
     name = name or []
     kind = kind or []
 
+    # ClickHouse buckets the UTC timestamp column, and each row joins to a label by its formatted
+    # bucket start. Labels built in the team's timezone would not match those buckets, so rows
+    # whose UTC bucket has no label would be dropped and totals would change with the interval.
+    after = after.astimezone(UTC)
+    before = before.astimezone(UTC)
+
     range_start = _trend_range_start(after, interval)
     step = TREND_INTERVAL_STEPS[interval]
     bucket_count = (before - range_start) // step + 1 if before >= range_start else 0
@@ -189,11 +195,9 @@ def fetch_app_metrics_trends(
     clickhouse_kwargs["team_id"] = team_id
     clickhouse_kwargs["app_source"] = app_source
     clickhouse_kwargs["app_source_id"] = app_source_id
-    # Convert to UTC before formatting — the naive string is read as UTC by toDateTime64, so a
-    # team-timezone-aware bound would otherwise shift the window by the team's offset.
     # Keep the microseconds: a `before` of "now" truncated to the second excludes rows written earlier in that second.
-    clickhouse_kwargs["after"] = after.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")
-    clickhouse_kwargs["before"] = before.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")
+    clickhouse_kwargs["after"] = after.strftime("%Y-%m-%dT%H:%M:%S.%f")
+    clickhouse_kwargs["before"] = before.strftime("%Y-%m-%dT%H:%M:%S.%f")
     clickhouse_kwargs["instance_id"] = instance_id
     clickhouse_kwargs["name"] = name
     clickhouse_kwargs["kind"] = kind

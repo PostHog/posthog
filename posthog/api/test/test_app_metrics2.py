@@ -85,27 +85,36 @@ class TestAppMetrics2Timezone(ClickhouseTestMixin, BaseTest):
             ("Pacific/Auckland",),  # +12:00 (wraps to the previous UTC day)
         ]
     )
-    def test_totals_window_bound_is_utc_not_team_local(self, tz_name: str):
+    def test_window_and_buckets_are_utc_not_team_local(self, tz_name: str):
         tz = ZoneInfo(tz_name)
         after_local = datetime(2026, 6, 8, 0, 0, 0, tzinfo=tz)
         before_local = datetime(2026, 6, 9, 0, 0, 0, tzinfo=tz)
-        bound_utc = after_local.astimezone(UTC)
-        self._seed(bound_utc - timedelta(hours=1))  # an hour before the true bound — excluded
-        self._seed(bound_utc + timedelta(hours=1))  # an hour after — included
+        after_utc = after_local.astimezone(UTC)
+        before_utc = before_local.astimezone(UTC)
+        self._seed(after_utc - timedelta(hours=1))  # an hour before the true bound — excluded
+        self._seed(after_utc + timedelta(hours=1))  # an hour after — included
+        self._seed(before_utc - timedelta(hours=1))  # included, in a UTC hour with no team-local label
 
-        result = fetch_app_metric_totals(
-            team_id=self.team.pk,
-            app_source="hog_function",
-            app_source_id="fn-1",
-            after=after_local,
-            before=before_local,
-        )
+        query: dict[str, Any] = {
+            "team_id": self.team.pk,
+            "app_source": "hog_function",
+            "app_source_id": "fn-1",
+            "after": after_local,
+            "before": before_local,
+        }
+        totals = fetch_app_metric_totals(**query)
+        trend_sums = {
+            interval: sum(fetch_app_metrics_trends(**query, interval=interval).series[0].values)
+            for interval in ("hour", "day")
+        }
 
         # Local-midnight `after` must resolve to its true UTC instant. A naive bound (the offset
         # dropped, read as UTC) would shift the window and miscount the row near the boundary —
         # for negative offsets it pulls in the earlier row, for positive ones it drops both.
-        # `fetch_app_metrics_trends` shares the identical conversion, so this guards it too.
-        assert result.totals == {"success": 1}, tz_name
+        # Trend buckets come back from ClickHouse in UTC, so labels built in team-local time
+        # silently drop the rows whose UTC bucket has no matching label.
+        assert totals.totals == {"success": 2}, tz_name
+        assert trend_sums == {"hour": 2, "day": 2}, tz_name
 
     @parameterized.expand(
         [
