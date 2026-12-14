@@ -39,6 +39,8 @@ class SpendOverview:
     period_end: datetime
     scouts: list[ScoutSpend]
     scout_spend: SpendAmount
+    implementation_spend: SpendAmount
+    custom_agent_spend: SpendAmount
 
 
 @frozen
@@ -71,6 +73,11 @@ class SpendReporting:
             total_spend=float(totals["total"]) if totals["total"] is not None else None,
             incomplete=bool(totals["incomplete"]),
         )
+
+    def _task_amount(self, receipts: QuerySet[SignalSpend]) -> SpendAmount:
+        # Task receipts are written when the run starts, so no receipts means no runs, not untracked usage.
+        amount = self._amount(receipts)
+        return SpendAmount(total_spend=amount.total_spend or 0, incomplete=amount.incomplete)
 
     def _scouts(self, team: Team) -> SpendOverview:
         end = timezone.now()
@@ -108,6 +115,7 @@ class SpendReporting:
             for name in sorted(run_counts)
         ]
         total_spend = float(sum(row["total"] for row in totals)) if totals else None
+        task_receipts = SignalSpend.objects.for_team(team.id).filter(created_at__gte=start, created_at__lt=end)
         return SpendOverview(
             period_start=start,
             period_end=end,
@@ -116,13 +124,22 @@ class SpendReporting:
                 total_spend=total_spend if run_counts else 0,
                 incomplete=any(scout.spend.incomplete or scout.spend.total_spend is None for scout in scouts),
             ),
+            implementation_spend=self._task_amount(
+                task_receipts.filter(
+                    kind__in=[
+                        SignalSpend.Kind.REVIEWER_TRIGGERED_IMPLEMENTATION,
+                        SignalSpend.Kind.SCOUT_TRIGGERED_IMPLEMENTATION,
+                    ]
+                )
+            ),
+            custom_agent_spend=self._task_amount(task_receipts.filter(kind=SignalSpend.Kind.CUSTOM_AGENT)),
         )
 
     def scouts(self) -> SpendOverview:
         team = self.team.parent_team or self.team
         return cast(
             SpendOverview,
-            cache.get_or_set(f"signals:usage:scouts:v1:{team.id}", lambda: self._scouts(team), timeout=60),
+            cache.get_or_set(f"signals:usage:scouts:v2:{team.id}", lambda: self._scouts(team), timeout=60),
         )
 
     def _sources(self) -> list[SourceSpend]:

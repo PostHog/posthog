@@ -32,7 +32,8 @@ export function SelfDrivingUsageSetting(): JSX.Element {
                     <div className="mb-3 flex flex-col gap-0.5">
                         <h4 className="m-0 text-sm font-semibold text-default">Usage breakdown</h4>
                         <p className="m-0 max-w-2xl text-xs leading-snug text-secondary">
-                            Recorded usage for scout runs started and signals received in the last 30 days.
+                            Recorded usage for signals received and for scout runs, implementation tasks and custom
+                            agent tasks started in the last 30 days.
                         </p>
                     </div>
                     <UsageOverview />

@@ -40,7 +40,20 @@ describe('usageOverviewLogic', () => {
             scoutAmount: null,
             expected: [{ sourceProduct: 'signals_scout', amount: null }],
         },
-    ])('$name', async ({ sources, scoutAmount, expected }) => {
+        {
+            name: 'adds implementation and custom agent usage when there is some',
+            sources: [{ source_product: 'error_tracking', source_type: 'issue_created', amount: 50 }],
+            scoutAmount: 20,
+            implementationAmount: 400,
+            customAgentAmount: 10,
+            expected: [
+                { sourceProduct: 'implementation', amount: 400 },
+                { sourceProduct: 'error_tracking', amount: 50 },
+                { sourceProduct: 'signals_scout', amount: 20 },
+                { sourceProduct: 'custom_agent', amount: 10 },
+            ],
+        },
+    ])('$name', async ({ sources, scoutAmount, implementationAmount = 0, customAgentAmount = 0, expected }) => {
         initKeaTests()
         useMocks({
             get: {
@@ -56,6 +69,8 @@ describe('usageOverviewLogic', () => {
                     period_start: '2026-06-01T00:00:00Z',
                     period_end: '2026-07-01T00:00:00Z',
                     scout_spend: { total_spend: scoutAmount, incomplete: scoutAmount === null },
+                    implementation_spend: { total_spend: implementationAmount, incomplete: false },
+                    custom_agent_spend: { total_spend: customAgentAmount, incomplete: false },
                     scouts: [],
                 },
             },

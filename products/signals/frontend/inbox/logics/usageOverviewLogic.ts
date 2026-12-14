@@ -5,6 +5,10 @@ import { SignalSourceProduct } from '../types'
 import { selfDrivingSpendLogic } from './selfDrivingSpendLogic'
 import { sourceSpendLogic } from './sourceSpendLogic'
 
+// Task usage has no source product, so these buckets use keys outside the source product enum.
+export const IMPLEMENTATION_USAGE_BUCKET = 'implementation'
+export const CUSTOM_AGENT_USAGE_BUCKET = 'custom_agent'
+
 export interface UsageBucket {
     sourceProduct: string
     amount: number | null
@@ -86,6 +90,14 @@ export const usageOverviewLogic: LogicWrapper<usageOverviewLogicType> = kea<usag
                     SignalSourceProduct.SignalsScout,
                     scoutSignals == null && scoutRuns == null ? null : (scoutSignals ?? 0) + (scoutRuns ?? 0)
                 )
+                for (const [bucket, spend] of [
+                    [IMPLEMENTATION_USAGE_BUCKET, overview?.implementation_spend],
+                    [CUSTOM_AGENT_USAGE_BUCKET, overview?.custom_agent_spend],
+                ] as const) {
+                    if (spend && spend.total_spend !== 0) {
+                        amounts.set(bucket, spend.total_spend)
+                    }
+                }
                 return Array.from(amounts, ([sourceProduct, amount]) => ({ sourceProduct, amount })).sort(
                     (a, b) => (b.amount ?? -1) - (a.amount ?? -1) || a.sourceProduct.localeCompare(b.sourceProduct)
                 )
