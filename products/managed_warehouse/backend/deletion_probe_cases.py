@@ -4,6 +4,7 @@ from collections import Counter
 from collections.abc import Iterable
 from contextlib import closing, nullcontext
 from datetime import UTC, datetime, timedelta
+from itertools import islice
 from time import perf_counter
 from typing import TYPE_CHECKING
 
@@ -18,6 +19,13 @@ if TYPE_CHECKING:
 _COLUMNS = 'team_id, uuid, person_id, event, "timestamp", inserted_at, _inserted_at, properties, person_properties'
 _PROPERTIES = '{"remove":1,"keep":2,"$set":{"remove":1,"keep":4},"$set_once":{"remove":1,"keep":6}}'
 _PERSON_PROPERTIES = '{"remove":7,"keep":8}'
+
+
+def _sample(rows: Counter[tuple[object, ...]]) -> list[str]:
+    return [
+        f"team_id={row[0]}, uuid={row[1]}, timestamp={row[4]}, inserted_at={row[5]}, count={count}"
+        for row, count in islice(rows.items(), 3)
+    ]
 
 
 def _verify_rows(
@@ -39,14 +47,18 @@ def _verify_rows(
     missing = wanted - actual
     unexpected = actual - wanted - Counter(optional)
     if missing or unexpected:
-        raise AssertionError(f"{operation}: missing {missing.total()} rows, unexpected {unexpected.total()} rows")
+        raise AssertionError(
+            f"{operation}: missing {missing.total()} rows, unexpected {unexpected.total()} rows; "
+            f"missing sample: {_sample(missing)}; unexpected sample: {_sample(unexpected)}"
+        )
 
 
 def run_cases(connection: Connection, table: str, connect: Connect | None = None) -> dict[str, object]:
-    cutoff = datetime(2025, 3, 1, tzinfo=UTC)
+    retention = datetime(2025, 3, 1, tzinfo=UTC)
+    cutoff = retention + timedelta(hours=1)
     tick = timedelta(microseconds=1)
     before, after = cutoff - tick, cutoff + tick
-    start = cutoff + timedelta(days=1)
+    start = retention + timedelta(days=1)
     middle = start + timedelta(days=1)
     end = middle + timedelta(days=1)
     exported = end + timedelta(days=1)
@@ -74,8 +86,8 @@ def run_cases(connection: Connection, table: str, connect: Connect | None = None
         "rewrite_null": ("props", "other", "edit", cutoff, None),
         "rewrite_equal": ("props", "other", "edit", cutoff, cutoff),
         "rewrite_new": ("props", "other", "edit", cutoff, after),
-        "expired": ("monthly", "other", "view", before, after),
-        "retained": ("monthly", "other", "view", cutoff, before),
+        "expired": ("monthly", "other", "view", retention - tick, after),
+        "retained": ("monthly", "other", "view", retention, before),
     }
     expected = {
         (team, label): (team, *fields, exported, _PROPERTIES, _PERSON_PROPERTIES)
@@ -144,7 +156,7 @@ def run_cases(connection: Connection, table: str, connect: Connect | None = None
                 WHERE team_id = ? AND event = ? AND (inserted_at IS NULL OR inserted_at < ?)""",
             ('"remove":1,', "", '"remove":7,', "", 1, "edit", cutoff),
         )
-        delete("retention", '"timestamp" < ?', (cutoff,), ("expired", "person_late"))
+        delete("retention", '"timestamp" < ?', (retention,), ("expired",))
     if writer:
         _verify_rows(connection, table, "after writer stopped", expected.values(), writer, writer.count)
         writer.require_overlap(connection, mutations)

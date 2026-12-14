@@ -39,8 +39,10 @@ def test_deletion_probe_preserves_controls_and_detects_duplicate_rows() -> None:
             (2, 24),
         ]
         db.execute("INSERT INTO probe (team_id, uuid) VALUES (3, 'direct'), (NULL, 'direct')")
-        with pytest.raises(AssertionError, match="seed: missing 0 rows, unexpected 26 rows"):
+        with pytest.raises(AssertionError, match="seed: missing 0 rows, unexpected 26 rows") as error:
             run_cases(connection, table)
+        assert str(error.value).count("team_id=") == 3
+        assert "properties" not in str(error.value)
 
 
 @pytest.mark.parametrize(
@@ -51,6 +53,11 @@ def test_deletion_probe_preserves_controls_and_detects_duplicate_rows() -> None:
         ("different_node", RuntimeError, "Inconclusive"),
         ("hidden_append", AssertionError, "adhoc_uuid: missing [1-9]"),
         ("misrouted", AssertionError, "adhoc_uuid: missing 0 rows, unexpected 1 rows"),
+        (
+            "restored_person",
+            AssertionError,
+            r"retention: .*unexpected 1 rows.*team_id=1, uuid=person, timestamp=.+, inserted_at=.+",
+        ),
         ("restored", AssertionError, "after writer stopped"),
         ("lost_control", AssertionError, "after writer stopped"),
         ("timestamp", AssertionError, "after writer stopped"),
@@ -110,6 +117,10 @@ def test_probe_verifies_destination_overlap_and_survivors(
                                 "WHERE team_id = 2 AND uuid = 'queued' AND inserted_at IS NULL"
                             ),
                         }.get(scenario, "")
+                    if scenario == "restored_person" and sql.endswith('AND "timestamp" < ?') and ">=" not in sql:
+                        session.execute(f"""INSERT INTO {table}
+                            SELECT * REPLACE (1 AS team_id) FROM {table}
+                            WHERE team_id = 2 AND uuid = 'person' ORDER BY "timestamp" LIMIT 1""")
                     session.execute(sql.replace("system.runtime.tasks", "trino_system.runtime.tasks"), params)
                     if scenario == "unexpected" and sql.endswith("WHERE team_id = ?") and sql.startswith("DELETE"):
                         session.execute(f"INSERT INTO {table} (team_id) VALUES (99)")
