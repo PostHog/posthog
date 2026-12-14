@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import asyncio
 from collections import Counter
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -252,7 +253,6 @@ class TestScoutEvalCleanup(IsolatedAsyncioTestCase):
             return cleanup_confirmed
 
         with (
-            patch.object(scout_runner, "prepare_scout", return_value="Server inventory"),
             patch.object(scout_runner, "latest_scout_task", return_value=task),
             patch.object(scout_runner, "arun_signals_scout", AsyncMock(return_value=result, side_effect=error)),
             patch.object(scout_runner.tasks_api, "read_task_run_conversation_logs", return_value=""),
@@ -288,7 +288,8 @@ class TestScoutEvalCleanup(IsolatedAsyncioTestCase):
             patch.object(scout_runner, "async_connect", connect),
             patch.object(scout_runner, "_finish_workflow", finish),
         ):
-            invocation = scout_runner.run_first_report_scout(
+            run_scout = replace(scout_runner.run_first_report_scout, prepare=lambda _context: "Server inventory")
+            invocation = run_scout(
                 SandboxedEvalCase(name="sparse", prompt="Run the scout"),
                 CustomPromptSandboxContext(team_id=1, user_id=2),
                 provider=provider,
