@@ -3,7 +3,10 @@ import { useValues } from 'kea'
 import posthog from 'posthog-js'
 
 import api from '~/lib/api'
+import { toPaginatedResponse } from '~/mocks/handlers'
+import { DashboardType } from '~/types'
 
+import { alertsList } from 'products/alerts/frontend/generated/api'
 import { membersList, rolesList } from 'products/platform_features/frontend/generated/api'
 
 import * as accessControlHclExporter from './accessControlHclExporter'
@@ -13,6 +16,7 @@ import { TerraformExportResource, useTerraformExport } from './useTerraformExpor
 
 jest.mock('~/lib/api')
 jest.mock('posthog-js')
+jest.mock('products/alerts/frontend/generated/api', () => ({ alertsList: jest.fn() }))
 jest.mock('products/platform_features/frontend/generated/api', () => ({
     rolesList: jest.fn(),
     membersList: jest.fn(),
@@ -26,9 +30,10 @@ const mockedApi = api as jest.Mocked<typeof api>
 
 describe('useTerraformExport', () => {
     beforeEach(() => {
+        jest.restoreAllMocks()
         jest.clearAllMocks()
         ;(useValues as jest.Mock).mockReturnValue({ currentTeamId: 1 })
-        jest.spyOn(mockedApi.alerts, 'list').mockResolvedValue({ results: [] } as any)
+        jest.mocked(alertsList).mockResolvedValue(toPaginatedResponse([]))
         jest.spyOn(mockedApi.hogFunctions, 'list').mockResolvedValue({ results: [] } as any)
     })
 
@@ -56,6 +61,7 @@ describe('useTerraformExport', () => {
                 'Failed to generate HCL for insight "My Test Insight" (123): Cannot read property of null'
             )
             expect(result.current.result).toBeNull()
+            expect(result.current.prompt).toContain('My Test Insight')
         })
 
         it('catches generateDashboardHCL errors and provides descriptive message', async () => {
@@ -193,6 +199,61 @@ describe('useTerraformExport', () => {
 
             expect(result.current.error).toBeNull()
             expect(result.current.result).toEqual(mockResult)
+        })
+
+        it('keeps the dashboard configuration and alert links without results, profiles or destination inputs', async () => {
+            const query = { kind: 'TrendsQuery', series: [{ kind: 'EventsNode', event: 'signed_up' }] }
+            const dashboard = {
+                id: 35,
+                name: 'Acquisition',
+                filters: { date_from: '-12w' },
+                tiles: [
+                    {
+                        id: 42,
+                        layouts: { sm: { w: 6 } },
+                        insight: {
+                            id: 401,
+                            query,
+                            result: ['private result'],
+                            created_by: { email: 'owner@example.com' },
+                        },
+                    },
+                ],
+            } as unknown as DashboardType
+            jest.mocked(alertsList)
+                .mockResolvedValueOnce({ ...toPaginatedResponse([{ id: 'alert-1' }]), next: '?offset=1' })
+                .mockResolvedValueOnce(
+                    toPaginatedResponse([
+                        { id: 'alert-2', subscribed_users: [{ id: 9, email: 'subscriber@example.com' }] },
+                    ])
+                )
+            jest.mocked(mockedApi.hogFunctions.list).mockResolvedValue(
+                toPaginatedResponse([
+                    { id: 'destination-1', inputs: { url: { value: 'https://example.com/webhook' } } },
+                ])
+            )
+
+            const resource = { type: 'dashboard', data: dashboard } as const
+            const { result, rerender } = renderHook((props) => useTerraformExport(props, true), {
+                initialProps: resource,
+            })
+            await waitFor(() => expect(result.current.loading).toBe(false))
+            rerender({ ...resource })
+            const prompt = result.current.prompt ?? ''
+            expect(alertsList).toHaveBeenLastCalledWith('1', { insight_id: 401, offset: 1 })
+            expect(JSON.parse(prompt.slice(prompt.indexOf('{')))).toMatchObject({
+                project_id: 1,
+                dashboard: {
+                    filters: dashboard.filters,
+                    tiles: [{ layouts: { sm: { w: 6 } }, insight: { id: 401, query } }],
+                },
+                alerts: [
+                    { id: 'alert-1', insight_id: 401 },
+                    { id: 'alert-2', insight_id: 401, subscribed_users: [9], destinations: [{ id: 'destination-1' }] },
+                ],
+            })
+            expect(prompt).not.toMatch(/private result|example\.com/)
+            expect(result.current.result?.hcl).toContain('posthog_dashboard_layout')
         })
     })
 

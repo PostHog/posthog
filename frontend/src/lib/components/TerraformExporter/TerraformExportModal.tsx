@@ -1,18 +1,23 @@
+import posthog from 'posthog-js'
 import { useEffect, useState } from 'react'
 
-import { IconDownload } from '@posthog/icons'
+import { IconCopy, IconDownload } from '@posthog/icons'
 
 import { CodeSnippet, Language } from '~/lib/components/CodeSnippet/CodeSnippet'
 import { LemonBanner } from '~/lib/lemon-ui/LemonBanner'
 import { LemonButton } from '~/lib/lemon-ui/LemonButton'
 import { LemonModal } from '~/lib/lemon-ui/LemonModal'
 import { LemonSkeleton } from '~/lib/lemon-ui/LemonSkeleton'
+import { LemonTabs } from '~/lib/lemon-ui/LemonTabs'
 import { Link } from '~/lib/lemon-ui/Link'
+import { copyToClipboard } from '~/lib/utils/copyToClipboard'
+import { midEllipsis, pluralize } from '~/lib/utils/strings'
 
 import { TerraformLockToggle } from './TerraformLockToggle'
 import {
     TerraformExportResource,
     TerraformExportResult,
+    TerraformExportState,
     useTerraformDownload,
     useTerraformExport,
 } from './useTerraformExport'
@@ -68,30 +73,21 @@ export function getDescription(
         )
     }
 
-    const getExportPrefix = (): string => {
-        if (!result || !('alerts' in result.resourceCounts)) {
-            return ''
-        }
-        const hasRelatedResources =
-            result && (result.resourceCounts.alerts > 0 || result.resourceCounts.hogFunctions > 0)
-
-        if (resource.type === 'dashboard' && result) {
-            return `Export this dashboard and all related resources (${result.resourceCounts.insights} insight(s), ${result.resourceCounts.alerts} alert(s), ${result.resourceCounts.hogFunctions} destination(s)) to a Terraform configuration.`
-        }
-        if (resource.type === 'insight' && hasRelatedResources) {
-            return `Export this insight and related resources (${result.resourceCounts.alerts} alert(s), ${result.resourceCounts.hogFunctions} destination(s)) to a Terraform configuration.`
-        }
-        return ''
-    }
-
-    const prefix = getExportPrefix()
+    const counts = result?.resourceCounts
+    const included =
+        counts && 'alerts' in counts
+            ? [
+                  pluralize(counts.insights, 'insight'),
+                  pluralize(counts.alerts, 'alert'),
+                  pluralize(counts.hogFunctions, 'destination'),
+              ].join(', ')
+            : ''
 
     return (
         <>
-            {prefix} Use this configuration with the{' '}
-            <DescriptionLink to={providerDocsUrl}>PostHog Terraform provider</DescriptionLink> to manage this{' '}
-            {resource.type} as code. See <DescriptionLink to={exampleRepoUrl}>how we use it internally</DescriptionLink>{' '}
-            for an example.
+            <span>{included && `Includes ${included}. `}</span>
+            See the <DescriptionLink to={providerDocsUrl}>provider docs</DescriptionLink> or{' '}
+            <DescriptionLink to={exampleRepoUrl}>example configuration</DescriptionLink>.
         </>
     )
 }
@@ -105,16 +101,18 @@ export function TerraformExportModal({
     const baseName = getBaseName(resource)
     const state = useTerraformExport(resource, isOpen)
     const handleDownload = useTerraformDownload(state.result, baseName)
-    const [warningsDismissed, setWarningsDismissed] = useState(false)
+    const [tab, setTab] = useState<'prompt' | 'terraform'>('prompt')
+    const showPrompt = resource.type !== 'access_control' && tab === 'prompt'
 
     useEffect(() => {
         if (isOpen) {
-            setWarningsDismissed(false)
+            setTab('prompt')
         }
     }, [isOpen])
 
     const filename = `${baseName}.tf`
-    const displayFilename = baseName.length > 30 ? `${baseName.slice(0, 30)}….tf` : filename
+    const content = showPrompt ? state.prompt : state.result
+    const disabledReason = state.loading ? 'Loading...' : content ? undefined : 'Export failed'
 
     return (
         <LemonModal
@@ -122,65 +120,128 @@ export function TerraformExportModal({
             onClose={onClose}
             title="Manage with Terraform"
             data-attr={dataAttr}
-            description={getDescription(resource, state.result)}
+            width={resource.type === 'access_control' ? undefined : 720}
+            description={resource.type === 'access_control' ? getDescription(resource, state.result) : undefined}
             footer={
-                <div className="flex justify-between w-full">
+                <div className="flex flex-wrap gap-2 justify-between w-full">
                     <LemonButton type="secondary" onClick={onClose}>
                         Close
                     </LemonButton>
-                    <LemonButton
-                        type="primary"
-                        icon={<IconDownload />}
-                        onClick={handleDownload}
-                        disabledReason={state.loading ? 'Loading...' : state.error ? 'Export failed' : undefined}
-                    >
-                        Download {displayFilename}
-                    </LemonButton>
+                    {showPrompt ? (
+                        <LemonButton
+                            type="primary"
+                            icon={<IconCopy />}
+                            data-attr="terraform-copy-prompt"
+                            disabledReason={disabledReason}
+                            onClick={async () => {
+                                if (state.prompt && (await copyToClipboard(state.prompt, 'prompt'))) {
+                                    posthog.capture('terraform prompt copied', { resource_type: resource.type })
+                                }
+                            }}
+                        >
+                            Copy prompt
+                        </LemonButton>
+                    ) : (
+                        <LemonButton
+                            type="primary"
+                            data-attr="terraform-download"
+                            icon={<IconDownload />}
+                            onClick={handleDownload}
+                            disabledReason={disabledReason}
+                        >
+                            {`Download ${midEllipsis(filename, 34)}`}
+                        </LemonButton>
+                    )}
                 </div>
             }
         >
-            <div className="space-y-4">
-                {resource.type === 'access_control' && (
+            <div className="flex flex-col gap-3">
+                {resource.type === 'access_control' ? (
                     <TerraformLockToggle
                         organizationId={resource.data.organizationId}
                         projectId={resource.data.projectId}
                     />
+                ) : (
+                    <LemonTabs
+                        barClassName="mb-0"
+                        activeKey={tab}
+                        onChange={setTab}
+                        tabs={[
+                            { key: 'prompt', label: 'Agent prompt', 'data-attr': 'terraform-prompt-tab' },
+                            { key: 'terraform', label: 'Terraform', 'data-attr': 'terraform-code-tab' },
+                        ]}
+                    />
                 )}
-
-                {state.loading && (
-                    <div className="space-y-2">
-                        <LemonSkeleton className="h-4 w-1/2" />
-                        <LemonSkeleton className="h-32" />
-                    </div>
-                )}
-
-                {state.error && (
-                    <LemonBanner type="error">
-                        <strong>Error:</strong> {state.error}
-                    </LemonBanner>
-                )}
-
-                {state.result && (
-                    <>
-                        {state.result.warnings.length > 0 && !warningsDismissed && (
-                            <LemonBanner type="warning" onClose={() => setWarningsDismissed(true)}>
-                                <div>
-                                    <strong>Warnings:</strong>
-                                    <ul className="list-disc ml-4 mt-1 mb-0">
-                                        {state.result.warnings.map((warning, index) => (
-                                            <li key={index}>{warning}</li>
-                                        ))}
-                                    </ul>
-                                </div>
-                            </LemonBanner>
-                        )}
-
-                        <CodeSnippet language={Language.HCL} wrap thing="Terraform configuration">
-                            {state.result.hcl}
-                        </CodeSnippet>
-                    </>
-                )}
+                <TerraformPreview resource={resource} state={state} showPrompt={showPrompt} />
             </div>
         </LemonModal>
+    )
+}
+
+function TerraformPreview({
+    resource,
+    state,
+    showPrompt,
+}: {
+    resource: TerraformExportResource
+    state: TerraformExportState
+    showPrompt: boolean
+}): JSX.Element {
+    const [warningsDismissed, setWarningsDismissed] = useState(false)
+    if (state.loading) {
+        return (
+            <div className="space-y-2">
+                <LemonSkeleton className="h-4 w-1/2" />
+                <LemonSkeleton className="h-32" />
+            </div>
+        )
+    }
+
+    if (showPrompt && state.prompt) {
+        return (
+            <>
+                <p className="mb-0">
+                    Review the JSON for sensitive data before pasting the prompt into your coding agent.
+                </p>
+                <pre
+                    className="m-0 max-h-96 overflow-auto whitespace-pre-wrap break-words rounded border bg-fill-primary p-3 text-xs ph-no-capture"
+                    translate="no"
+                    tabIndex={0}
+                >
+                    {state.prompt}
+                </pre>
+            </>
+        )
+    }
+    if (!state.result) {
+        return <LemonBanner type="error">{state.error}</LemonBanner>
+    }
+
+    return (
+        <>
+            {resource.type !== 'access_control' && <p className="mb-0">{getDescription(resource, state.result)}</p>}
+            {state.result.warnings.length > 0 && !warningsDismissed && (
+                <LemonBanner type="warning" onClose={() => setWarningsDismissed(true)}>
+                    <div>
+                        <strong>Warnings:</strong>
+                        <ul className="list-disc ml-4 mt-1 mb-0">
+                            {state.result.warnings.map((warning, index) => (
+                                <li key={index}>{warning}</li>
+                            ))}
+                        </ul>
+                    </div>
+                </LemonBanner>
+            )}
+
+            <CodeSnippet
+                language={Language.HCL}
+                wrap
+                thing="Terraform configuration"
+                maxLinesWithoutExpansion={resource.type === 'access_control' ? undefined : 80}
+                onCopy={() => posthog.capture('terraform configuration copied', { resource_type: resource.type })}
+            >
+                {state.result.hcl}
+            </CodeSnippet>
+        </>
     )
 }
