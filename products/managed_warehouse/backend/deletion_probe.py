@@ -5,7 +5,6 @@ from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from products.managed_warehouse.backend.deletion_probe_cases import run_cases
-from products.managed_warehouse.backend.deletion_probe_writer import concurrent_appends
 
 if TYPE_CHECKING:
     from products.managed_warehouse.backend.deletion_probe_writer import Connect
@@ -26,11 +25,7 @@ def run_probe(connect: Connect, *, concurrent: bool) -> dict[str, object]:
             raise
 
         try:
-            if concurrent:
-                with concurrent_appends(connect, table) as writer:
-                    timings = run_cases(connection, table, writer)
-                return {"seconds": timings, "verified_appends": writer.count}
-            return {"seconds": run_cases(connection, table)}
+            return run_cases(connection, table, connect if concurrent else None)
         finally:
             cursor.execute(f"DROP TABLE {table}")
             cursor.fetchall()

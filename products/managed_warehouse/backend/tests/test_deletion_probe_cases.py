@@ -1,4 +1,6 @@
-from contextlib import nullcontext
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
+from threading import current_thread, main_thread
 from typing import cast
 
 import pytest
@@ -9,7 +11,6 @@ from trino.dbapi import Connection
 
 from products.managed_warehouse.backend.deletion_probe import run_probe
 from products.managed_warehouse.backend.deletion_probe_cases import run_cases
-from products.managed_warehouse.backend.deletion_probe_writer import AppendProgress
 
 
 def test_deletion_probe_preserves_controls_and_detects_duplicate_rows() -> None:
@@ -22,7 +23,8 @@ def test_deletion_probe_preserves_controls_and_detects_duplicate_rows() -> None:
         db.execute("INSERT INTO probe (team_id, uuid) VALUES (3, 'direct')")
         connection = cast(Connection, db)
         table = '"memory"."main"."probe"'
-        timings = run_cases(connection, table)
+        timings = run_cases(connection, table)["seconds"]
+        assert isinstance(timings, dict)
         assert set(timings) == {
             "seed",
             "adhoc_uuid",
@@ -38,11 +40,56 @@ def test_deletion_probe_preserves_controls_and_detects_duplicate_rows() -> None:
             (2, 22),
             (3, 1),
         ]
-        db.execute("DELETE FROM probe WHERE team_id = 2")
-        with pytest.raises(RuntimeError, match="no append completed"):
-            run_cases(connection, table, AppendProgress())
         with pytest.raises(AssertionError, match="seed: missing 0 rows, unexpected 22 rows"):
             run_cases(connection, table)
+
+
+@pytest.mark.parametrize("scenario", ["overlap", "serial", "different_node", "restored", "lost_control"])
+def test_concurrent_probe_requires_overlapping_tasks_and_final_controls(scenario: str) -> None:
+    with duckdb.connect(":memory:") as db:
+        db.execute("CREATE SCHEMA deletion_probe")
+        db.execute("ATTACH ':memory:' AS trino_system")
+        db.execute("CREATE SCHEMA trino_system.runtime")
+        db.execute(
+            'CREATE TABLE trino_system.runtime.tasks (query_id VARCHAR, node_id VARCHAR, "start" INT, "end" INT, state VARCHAR)'
+        )
+        db.execute(
+            "INSERT INTO trino_system.runtime.tasks VALUES ('DELETE', 'a', 3, 5, 'FINISHED'), ('INSERT', ?, ?, 7, 'FINISHED')",
+            ["b" if scenario == "different_node" else "a", 5 if scenario == "serial" else 4],
+        )
+        table = ""
+
+        @contextmanager
+        def connect() -> Iterator[Connection]:
+            connection = MagicMock(spec=Connection)
+            with db.cursor() as session:
+                cursor = connection.cursor.return_value
+
+                def execute(sql: str, params: object = None) -> None:
+                    nonlocal table
+                    cursor.query_id = sql.split()[0]
+                    if sql.startswith("CREATE"):
+                        table = sql.split()[2]
+                        sql = sql.split(" WITH (partitioning")[0].replace("TIMESTAMP(6) WITH TIME ZONE", "TIMESTAMPTZ")
+                    session.execute(sql.replace("system.runtime.tasks", "trino_system.runtime.tasks"), params)
+
+                cursor.execute.side_effect = execute
+                cursor.fetchall.side_effect = session.fetchall
+                yield connection
+                if current_thread() != main_thread():
+                    if scenario == "restored":
+                        session.execute(f"INSERT INTO {table} (team_id) VALUES (1)")
+                    if scenario == "lost_control":
+                        session.execute(f"DELETE FROM {table} WHERE team_id = 2")
+
+        if scenario in ("restored", "lost_control"):
+            with pytest.raises(AssertionError, match="after writer stopped"):
+                run_probe(connect, concurrent=True)
+        elif scenario == "overlap":
+            assert run_probe(connect, concurrent=True)["verified_appends"]
+        else:
+            with pytest.raises(RuntimeError, match="Inconclusive"):
+                run_probe(connect, concurrent=True)
 
 
 @pytest.mark.parametrize("failure_at", ["CREATE", "INSERT"])

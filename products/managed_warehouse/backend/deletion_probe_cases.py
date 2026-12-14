@@ -1,15 +1,17 @@
 from __future__ import annotations
 
 from collections import Counter
-from contextlib import closing
+from contextlib import closing, nullcontext
 from datetime import UTC, datetime, timedelta
 from time import perf_counter
 from typing import TYPE_CHECKING
 
+from products.managed_warehouse.backend.deletion_probe_writer import concurrent_appends
+
 if TYPE_CHECKING:
     from trino.dbapi import Connection
 
-    from products.managed_warehouse.backend.deletion_probe_writer import AppendProgress
+    from products.managed_warehouse.backend.deletion_probe_writer import Connect
 
 
 _COLUMNS = 'team_id, uuid, person_id, event, "timestamp", inserted_at, _inserted_at, properties, person_properties'
@@ -17,7 +19,7 @@ _PROPERTIES = '{"remove":1,"keep":2,"$set":{"remove":1,"keep":4},"$set_once":{"r
 _PERSON_PROPERTIES = '{"remove":7,"keep":8}'
 
 
-def run_cases(connection: Connection, table: str, writer: AppendProgress | None = None) -> dict[str, float]:
+def run_cases(connection: Connection, table: str, connect: Connect | None = None) -> dict[str, object]:
     cutoff = datetime(2025, 3, 1, tzinfo=UTC)
     tick = timedelta(microseconds=1)
     before, after = cutoff - tick, cutoff + tick
@@ -56,30 +58,35 @@ def run_cases(connection: Connection, table: str, writer: AppendProgress | None 
         for label, fields in cases.items()
     }
     timings: dict[str, float] = {}
-    overlapping_appends = 0
-    with closing(connection.cursor()) as cursor:
+    mutations: list[str] = []
 
-        def verify(operation: str) -> None:
-            cursor.execute(f"SELECT {_COLUMNS} FROM {table} WHERE team_id IN (?, ?)", (1, 2))
-            actual = Counter(tuple(row) for row in cursor.fetchall())
-            wanted = Counter(expected.values())
-            if actual != wanted:
-                raise AssertionError(
-                    f"{operation}: missing {(wanted - actual).total()} rows, unexpected {(actual - wanted).total()} rows"
-                )
+    def verify(operation: str) -> None:
+        with closing(connection.cursor()) as reader:
+            reader.execute(f"SELECT {_COLUMNS} FROM {table} WHERE team_id IN (?, ?)", (1, 2))
+            actual = Counter(tuple(row) for row in reader.fetchall())
+        wanted = Counter(expected.values())
+        if actual != wanted:
+            raise AssertionError(
+                f"{operation}: missing {(wanted - actual).total()} rows, unexpected {(actual - wanted).total()} rows"
+            )
+
+    appends = concurrent_appends(connect, table) if connect else nullcontext()
+    with appends as writer, closing(connection.cursor()) as cursor:
 
         def execute(operation: str, sql: str, params: tuple[object, ...]) -> None:
-            nonlocal overlapping_appends
             started = perf_counter()
-            initial = writer.count if writer else 0
             try:
                 cursor.execute(sql, params)
                 cursor.fetchall()
             except Exception as error:
                 error.add_note(f"Deletion probe failed during {operation} after {perf_counter() - started:.3f}s")
                 raise
-            if writer and operation != "seed":
-                overlapping_appends += writer.count - initial
+            if (
+                writer
+                and operation in {"adhoc_uuid", "direct_uuid", "person", "property_rewrite", "team_purge"}
+                and cursor.query_id
+            ):
+                mutations.append(cursor.query_id)
             verify(operation)
             timings[operation] = perf_counter() - started
 
@@ -127,6 +134,8 @@ def run_cases(connection: Connection, table: str, writer: AppendProgress | None 
         delete("retention", '"timestamp" < ?', (cutoff,), ("expired", "person_late"))
         expected = {key: row for key, row in expected.items() if key[0] == 2}
         execute("team_purge", f"DELETE FROM {table} WHERE team_id = ?", (1,))
-    if writer and not overlapping_appends:
-        raise RuntimeError("Inconclusive probe: no append completed during a DELETE or UPDATE statement")
-    return timings
+    if writer:
+        verify("after writer stopped")
+        writer.require_overlap(connection, mutations)
+        return {"seconds": timings, "verified_appends": writer.count}
+    return {"seconds": timings}

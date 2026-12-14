@@ -4,10 +4,11 @@ import sqlite3
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from threading import Event
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
 from unittest import TestCase
+from unittest.mock import MagicMock
 
 from products.managed_warehouse.backend.deletion_probe_writer import concurrent_appends
 
@@ -39,8 +40,14 @@ class TestConcurrentAppends(TestCase):
 
         with closing(sqlite3.connect(self.uri, uri=True, isolation_level=None)) as db:
             db.create_function("signal_progress", 0, observe_insert)
+            connection = MagicMock()
+            cursor = db.cursor()
+            connection.cursor.return_value = MagicMock(wraps=cursor, query_id="append")
+            connection.cursor.return_value.execute.side_effect = lambda sql, params=(): cursor.execute(
+                sql, tuple(map(str, params))
+            )
             try:
-                yield cast("Connection", db)
+                yield connection
             finally:
                 self.closed.set()
 
@@ -53,7 +60,8 @@ class TestConcurrentAppends(TestCase):
             self.running.set()
             assert self.progressed.wait(timeout=5)
             assert progress.count > initial
-        rows = self.db.execute("SELECT uuid FROM probe WHERE team_id = 3").fetchall()
+        rows = self.db.execute("SELECT uuid, date(timestamp) FROM probe WHERE team_id = 3").fetchall()
+        assert {row[1] for row in rows} == {"2025-03-01"}
         assert len(rows) == len({UUID(row[0]) for row in rows}) == progress.count
         assert self.closed.is_set()
 

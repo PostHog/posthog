@@ -515,7 +515,9 @@ python manage.py check_warehouse_deletions --organization-id "$ORG_ID" --concurr
 ```
 
 The first run reports seconds per operation including verification. It compares every synthetic row after each change, including another team's rows with the same UUIDs.
-The second run also checks every UUID that a third team appends. It fails as inconclusive unless an append finishes during a delete or update.
+The second run appends a third team's rows to the March 1 fixture partition. After the writer stops, it checks every appended UUID and rechecks both original teams.
+It requires read access to `system.runtime.tasks` and overlapping insert and mutation tasks on the same Trino node for that partition.
+Missing task history or timestamps that only touch leave the run inconclusive. Task overlap does not prove that commits raced.
 The probe does not retry conflicts. Compare the results with the catalog's compaction and ingestion metrics.
 
 The fixtures simulate source and export times and use fixed JSON strings to test updates.
