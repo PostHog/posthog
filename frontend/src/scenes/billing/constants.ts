@@ -68,10 +68,15 @@ export const USAGE_ONLY_TYPES = [
     { label: 'Cloud compute spend (USD)', value: 'sandbox_compute_credits_used_in_period' },
     { label: 'Cloud compute CPU (core-seconds)', value: 'sandbox_compute_cpu_millicore_seconds_in_period' },
     { label: 'Cloud compute memory (GiB-seconds)', value: 'sandbox_compute_memory_mib_seconds_in_period' },
-    { label: 'MCP analytics events', value: 'mcp_event_count_in_period' },
 ] as const
 
-export const USAGE_TYPES = [...SPEND_TYPES, ...USAGE_ONLY_TYPES] as const
+export const USAGE_TYPES = [
+    ...SPEND_TYPES.slice(0, 3),
+    // Usage-only, listed before Recordings.
+    { label: 'MCP analytics events', value: 'mcp_event_count_in_period' },
+    ...SPEND_TYPES.slice(3),
+    ...USAGE_ONLY_TYPES,
+] as const
 
 export type UsageTypeOption = (typeof USAGE_TYPES)[number]
 export type UsageTypeValue = UsageTypeOption['value']
