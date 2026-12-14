@@ -15,7 +15,7 @@ class Command(BaseCommand):
     help = (
         "Test deletions on a disposable table. Use DEBUG=True and a hosted development HogLake warehouse "
         "with an existing writable deletion_probe schema. Run python manage.py check_warehouse_deletions "
-        "--organization-id ORG_UUID, then repeat with --concurrent."
+        "--organization-id ORG_UUID."
     )
 
     def add_arguments(self, parser: CommandParser) -> None:
@@ -24,7 +24,8 @@ class Command(BaseCommand):
             "--concurrent",
             action="store_true",
             help=(
-                "Append control rows during mutations. Requires SELECT on system.runtime.tasks. "
+                "Append control rows during mutations. Unavailable on standard hosted development warehouses: "
+                "this mode requires SELECT on system.runtime.tasks. "
                 "A query_tasks_only result confirms overlapping tasks on one node. "
                 "It cannot establish partition-level overlap or a commit race."
             ),
@@ -36,11 +37,6 @@ class Command(BaseCommand):
         organization_id = str(options["organization_id"])
         if trino_backend_for(organization_id) != "hoglake":
             raise CommandError("Choose a development organization with a HogLake catalog.")
-        connect = partial(
-            connect_managed_warehouse_trino,
-            organization_id,
-            source="posthog-deletion-probe",
-            session_properties={"query_max_run_time": "2m"},
-        )
+        connect = partial(connect_managed_warehouse_trino, organization_id, source="posthog-deletion-probe")
         result = run_probe(connect, concurrent=options["concurrent"])
         self.stdout.write(json.dumps(result))
