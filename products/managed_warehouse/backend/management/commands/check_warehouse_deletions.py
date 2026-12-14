@@ -12,11 +12,23 @@ from products.managed_warehouse.backend.trino_connection import connect_managed_
 
 
 class Command(BaseCommand):
-    help = "Test deletions on disposable tables in a development warehouse's deletion_probe schema."
+    help = (
+        "Test deletions on a disposable table. Use DEBUG=True and a hosted development HogLake warehouse "
+        "with an existing writable deletion_probe schema. Run python manage.py check_warehouse_deletions "
+        "--organization-id ORG_UUID, then repeat with --concurrent."
+    )
 
     def add_arguments(self, parser: CommandParser) -> None:
         parser.add_argument("--organization-id", type=UUID, required=True)
-        parser.add_argument("--concurrent", action="store_true", help="Append control rows during the mutations.")
+        parser.add_argument(
+            "--concurrent",
+            action="store_true",
+            help=(
+                "Append control rows during mutations. Requires SELECT on system.runtime.tasks. "
+                "A query_tasks_only result confirms overlapping tasks on one node. "
+                "It cannot establish partition-level overlap or a commit race."
+            ),
+        )
 
     def handle(self, *args: Any, **options: Any) -> None:
         if not settings.DEBUG:
