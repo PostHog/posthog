@@ -237,7 +237,7 @@ interface ChatAreaProps {
     onStartNewConversation: () => void
 }
 
-export function ChatArea({ threadVisible, conversation, onStartNewConversation }: ChatAreaProps): JSX.Element {
+function ChatArea({ threadVisible, conversation, onStartNewConversation }: ChatAreaProps): JSX.Element {
     const hasMessages = threadVisible
 
     return (
