@@ -482,3 +482,69 @@ If its rows are summaries built from events rather than copies of events, set `d
 `posthog/clickhouse/test/test_deletion_coverage.py` fails on any storage table that declares `person_properties` and appears in neither deletion list, so that decision has to be made rather than skipped.
 It fails the same way on a registered target that neither sets `accepts_person_id_rewrite` nor appears in `PERSON_ID_REWRITE_EXEMPT`, and on a squash target carrying `person_id` in its sorting or partition key.
 It also fails on a `PERSON_ID_REWRITE_EXEMPT` entry that names a squash target or a table no target registers, so the list holds only exemptions that are still in force.
+
+## Proposed deletion coverage for the managed warehouse
+
+Keep the existing approvals and retention decisions, then track each warehouse copy separately.
+A successful ClickHouse sweep says nothing about a snapshot that a warehouse reader can still query.
+This section proposes how to extend the sweeps above. It does not describe current warehouse guarantees.
+
+### Prove that a deletion can finish while writes continue
+
+Run two experiments before choosing how to modify HogLake tables through Trino:
+
+1. Run a sparse UUID delete, a person sweep, a property update and a retention pass while another team appends to the same table and compaction runs.
+   Repeat on a table dedicated to one team.
+   Measure time to verification, conflicts, bytes rewritten and ingestion lag.
+   If every append invalidates a long scan, test committing against a fixed set of files instead.
+   Recheck their identities and existing deletion vectors at commit, replan changed files and sweep late arrivals separately.
+2. Give two events the same team and UUID but put their source insertion times on opposite sides of a deletion cutoff.
+   Export both after the cutoff. The [event backfill](../../posthog/dags/events_backfill_to_duckling.py) sets `_inserted_at` to export time, so filtering on it would keep both.
+   Carry the original ingestion marker and a stable row identity through ingestion and backfills.
+   Where historical rows lack those fields, rebuild from a verified source that covers the entire affected slice, or keep the slice unavailable until the ambiguity is resolved.
+
+### Preserve the selection each job makes
+
+Always scope the selection to a team, even when the table currently holds only that team's data.
+Use the [async sweep](../../posthog/dags/deletes.py) and [request jobs](../../posthog/dags/data_deletion_requests.py) as the reference for which rows to change.
+
+- For a team deletion, stop new writes and remove all rows, including stragglers, without a time limit.
+  Resolve the teams of a deleted organization before removing their routing information.
+  Include profiles, distinct ID mappings, groups, static cohorts, plugin logs and documents wherever the warehouse stores them.
+- For an async person deletion, apply merge overrides first. Bound both event time and source insertion time by the request time, counting legacy null insertion times as old.
+  For a person removal request, resolve distinct IDs before removing profiles, respect the optional event window and keep profile, event and recording choices independent.
+  Leave recording deletion with the replay job.
+- For `AsyncDeletion.Event`, match the UUID without a cutoff. For the ad hoc queue, keep the latest insertion cutoff per team and UUID, including legacy nulls in the sweep.
+  Preserve the UUIDs that a query returns under its creator's permissions before draining the queue.
+- For immediate and deferred event removal, preserve the inclusive start, exclusive end, named or all events and any HogQL predicate.
+  Never replace a row predicate with a UUID match when it would also select another row.
+- For property removal, capture matches before changing a property used in the predicate.
+  Preserve the strict insertion marker and legacy null handling. Verify the requested keys in event and person properties, `$set`, `$set_once` and all stored projections.
+  Keep the request open if malformed data prevents verification.
+- For [profile cleanup](../../posthog/dags/clickhouse_cleanup.py), preserve newer revivals and reassigned distinct IDs.
+  Keep full cohort removal separate from removal below a version. The [legacy group event sweep](../../posthog/models/async_deletion/delete_events.py) matches the group type index and key, unlike a profile deletion.
+- For retention, reuse the team periods, exemptions, pass dates and manual limits above.
+  Find expired whole months in each store independently, including months already absent from ClickHouse. Use session start time for sessions.
+  Require verification of all applicable stores before advancing a full pass.
+
+### Roll out one deletion path at a time
+
+1. Record the approved selection and its revision durably before any job discards the inputs.
+   Give each request, team and physical table generation a separate progress record. Retry failed targets without repeating completed work.
+   Reconcile old requests before enabling reads from an existing copy.
+2. Inventory current and previous destinations, including [backfills](../../posthog/dags/README_DUCKLINGS.md), shadow tables and [registered imports](../../products/managed_warehouse/backend/README.md#target-bucket-layout).
+   Use the catalog that owns each copy. A disabled flag does not prove that a copy is gone.
+   Handle source and schema removal separately from event predicates on PostHog data.
+3. Start with UUID and team deletes, then add identity cleanup, retention, filtered deletes and property rewrites.
+   For each derived table above, require a sweep, rebuild, independently enforced expiry or evidence that the warehouse has no copy.
+   Test that new tables cannot bypass this classification.
+4. Check the deletion revision again when publishing a backfill or model. Reject stale output, drain writes through a recorded stream position and recheck late arrivals.
+   After a lost commit response, reconcile the operation with the catalog before retrying.
+5. Verify fresh reads through both the owning catalog and the customer query path. Check retained rows as well as survivors.
+   Track physical erasure separately: restrict access to older snapshots, rewrite affected files, expire snapshots and confirm cleanup of obsolete objects and temporary selections.
+   Agree on deadlines for visibility and physical cleanup before rollout. A timeout leaves the target pending.
+
+Compare selections without writing first, then exercise each path on test teams sharing a file and UUID.
+Include a delayed original, a legitimate later event, a stale backfill and a restore from an older snapshot.
+Expand only when every selected row has the expected outcome, all control rows remain unchanged and cleanup meets both deadlines.
+If verification fails, isolate the affected copy and keep processing deletions. Restoring an older snapshot could bring deleted rows back.
