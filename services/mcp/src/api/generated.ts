@@ -51020,6 +51020,8 @@ export namespace Schemas {
      * * `azure_openai` - Azure OpenAI
      * * `together_ai` - Together AI
      * * `minimax` - MiniMax
+     * * `deepseek` - DeepSeek
+ * * `deepseek` - DeepSeek
      * * `system_one` - System One
      * * `openai_compatible` - OpenAI-compatible
      */
@@ -51035,6 +51037,8 @@ export namespace Schemas {
       AzureOpenai: 'azure_openai',
       TogetherAi: 'together_ai',
       Minimax: 'minimax',
+      Deepseek: 'deepseek',
+    Deepseek: 'deepseek',
       SystemOne: 'system_one',
       OpenaiCompatible: 'openai_compatible',
     } as const;
@@ -158494,6 +158498,8 @@ export namespace Schemas {
       Fireworks: 'fireworks',
       Gemini: 'gemini',
       Minimax: 'minimax',
+      Deepseek: 'deepseek',
+    Deepseek: 'deepseek',
       Openai: 'openai',
       OpenaiCompatible: 'openai_compatible',
       Openrouter: 'openrouter',

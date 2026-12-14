@@ -1460,6 +1460,8 @@ export const EvaluationsCreateBody = /* @__PURE__ */ zod
                                 'azure_openai',
                                 'together_ai',
                                 'minimax',
+            'deepseek',
+                                'deepseek',
                                 'system_one',
                                 'openai_compatible',
                             ])
@@ -1862,6 +1864,8 @@ export const EvaluationsUpdateBody = /* @__PURE__ */ zod
                                 'azure_openai',
                                 'together_ai',
                                 'minimax',
+            'deepseek',
+                                'deepseek',
                                 'system_one',
                                 'openai_compatible',
                             ])
@@ -2168,6 +2172,8 @@ export const EvaluationsPartialUpdateBody = /* @__PURE__ */ zod
                                 'azure_openai',
                                 'together_ai',
                                 'minimax',
+            'deepseek',
+                                'deepseek',
                                 'system_one',
                                 'openai_compatible',
                             ])
@@ -2671,6 +2677,8 @@ export const EvaluationsTestOnSampleCreateBody = /* @__PURE__ */ zod
                                 'azure_openai',
                                 'together_ai',
                                 'minimax',
+            'deepseek',
+                                'deepseek',
                                 'system_one',
                                 'openai_compatible',
                             ])
@@ -3285,6 +3293,7 @@ export const LlmAnalyticsProviderKeysCreateBody = /* @__PURE__ */ zod.object({
             'azure_openai',
             'together_ai',
             'minimax',
+            'deepseek',
             'system_one',
             'openai_compatible',
         ])
@@ -3337,6 +3346,7 @@ export const LlmAnalyticsProviderKeysUpdateBody = /* @__PURE__ */ zod.object({
             'azure_openai',
             'together_ai',
             'minimax',
+            'deepseek',
             'system_one',
             'openai_compatible',
         ])
@@ -3389,6 +3399,7 @@ export const LlmAnalyticsProviderKeysPartialUpdateBody = /* @__PURE__ */ zod.obj
             'azure_openai',
             'together_ai',
             'minimax',
+            'deepseek',
             'system_one',
             'openai_compatible',
         ])
@@ -3442,6 +3453,7 @@ export const LlmAnalyticsProviderKeysValidateCreateBody = /* @__PURE__ */ zod.ob
             'azure_openai',
             'together_ai',
             'minimax',
+            'deepseek',
             'system_one',
             'openai_compatible',
         ])

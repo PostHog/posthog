@@ -107,6 +107,7 @@ PROVIDER_DISPLAY_NAMES: dict[str, str] = {
     "fireworks": "Fireworks",
     "azure_openai": "Azure OpenAI",
     "minimax": "MiniMax",
+    "deepseek": "DeepSeek",
     "openai_compatible": "OpenAI-compatible",
 }
 

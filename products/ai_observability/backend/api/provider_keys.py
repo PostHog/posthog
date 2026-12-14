@@ -237,7 +237,7 @@ class LLMProviderKeySerializer(serializers.ModelSerializer):
         elif provider == LLMProvider.ANTHROPIC and not self._anthropic_uses_foundry():
             if not value.startswith("sk-ant-"):
                 raise serializers.ValidationError("Invalid Anthropic API key format. Key should start with 'sk-ant-'.")
-        # Azure, Microsoft Foundry, Gemini, Together AI, OpenRouter, Fireworks, MiniMax, and
+        # Azure, Microsoft Foundry, Gemini, Together AI, OpenRouter, Fireworks, MiniMax, DeepSeek, and
         # OpenAI-compatible keys have no standard prefix, so no format validation is enforced here.
 
         return value

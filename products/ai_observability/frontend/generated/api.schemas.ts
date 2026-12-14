@@ -4188,6 +4188,7 @@ export const EvaluationApiTargetConfigStrategy = {
  * * `azure_openai` - Azure OpenAI
  * * `together_ai` - Together AI
  * * `minimax` - MiniMax
+ * * `deepseek` - DeepSeek
  * * `system_one` - System One
  * * `openai_compatible` - OpenAI-compatible
  */
@@ -4202,6 +4203,7 @@ export const LLMProviderEnumApi = {
     AzureOpenai: 'azure_openai',
     TogetherAi: 'together_ai',
     Minimax: 'minimax',
+    Deepseek: 'deepseek',
     SystemOne: 'system_one',
     OpenaiCompatible: 'openai_compatible',
 } as const
@@ -9131,6 +9133,7 @@ export const LlmAnalyticsModelsRetrieveProvider = {
     Fireworks: 'fireworks',
     Gemini: 'gemini',
     Minimax: 'minimax',
+    Deepseek: 'deepseek',
     Openai: 'openai',
     OpenaiCompatible: 'openai_compatible',
     Openrouter: 'openrouter',
