@@ -354,8 +354,7 @@ export const webAnalyticsFilterLogic: LogicWrapper<webAnalyticsFilterLogicType> 
                 loadPreset: (_, { filters }) => (filters.compareFilter as CompareFilter) ?? { compare: true },
             },
         ],
-        // Not persisted: the presets logic reloads and re-applies presets on mount, so a persisted
-        // copy here would outlive a preset that was deleted or renamed between sessions.
+        // The presets logic revalidates the selection on mount before setting the query metadata.
         appliedPresetShortId: [
             null as string | null,
             {
