@@ -286,7 +286,12 @@ Available read scopes: `action:read`, `cohort:read`, `dashboard:read`, `error_tr
 Available write scopes: `action:write`, `cohort:write`, `dashboard:write`,
 `experiment:write`, `feature_flag:write`, `insight:write`, `survey:write`, and others.
 
-Internal scopes (`task:write`, `inbox:write`, `llm_gateway:read`) are always added automatically.
+Internal scopes (`task:write`, `inbox:write`, `llm_gateway:read`) are added automatically, with two exceptions applied when the token is minted:
+
+- A token that holds `internal_run:write` is minted without `task:write` and `inbox:write` (`RESEARCH_WITHHELD_SCOPES`).
+  It can write only its own run's log and status, not other tasks or the inbox.
+  Autoresearch training and Signals assessment runs work this way.
+- Runs that use the user's own Claude or Codex subscription are minted without `llm_gateway:read` (`SUBSCRIPTION_RUN_WITHHELD_SCOPES`).
 
 Pre-warming through `warm_task_run` uses the task profile's MCP scopes. Pass `posthog_mcp_scopes` to narrow them for a run; warming refuses scopes beyond the profile. Tasks without a profile retain the `full` default. The selected scopes are saved before dispatch so the sandbox environment and MCP session receive the same permissions. Rewarming a completed run preserves its scopes, and a warm session cannot be reused for a different scope selection.
 
