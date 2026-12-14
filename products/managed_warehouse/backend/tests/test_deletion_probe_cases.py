@@ -3,9 +3,13 @@ from contextlib import contextmanager, nullcontext
 from datetime import UTC, datetime
 from threading import current_thread, main_thread
 from typing import cast
+from uuid import uuid4
 
 import pytest
 from unittest.mock import MagicMock
+
+from django.core.management import CommandError, call_command
+from django.test import override_settings
 
 import duckdb
 from trino.dbapi import Connection
@@ -13,6 +17,7 @@ from trino.dbapi import Connection
 from products.managed_warehouse.backend.deletion_probe import run_probe
 from products.managed_warehouse.backend.deletion_probe_cases import run_cases
 from products.managed_warehouse.backend.deletion_probe_writer import AppendProgress
+from products.managed_warehouse.backend.management.commands import check_warehouse_deletions
 
 
 def test_deletion_probe_preserves_controls_and_detects_duplicate_rows() -> None:
@@ -169,6 +174,20 @@ def test_probe_verifies_destination_overlap_and_survivors(
             result = run_probe(connect, concurrent=True)
             assert result["verified_appends"]
             assert result["overlap_evidence"] == "query_tasks_only"
+
+
+@pytest.mark.parametrize(
+    "debug, backend, message", [(False, "hoglake", "development environment"), (True, "ducklake", "HogLake catalog")]
+)
+def test_command_refuses_unsupported_environment(
+    debug: bool, backend: str, message: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(check_warehouse_deletions, "trino_backend_for", lambda organization_id: backend)
+    monkeypatch.setattr(
+        check_warehouse_deletions, "run_probe", MagicMock(side_effect=AssertionError("Unexpected probe"))
+    )
+    with override_settings(DEBUG=debug), pytest.raises(CommandError, match=message):
+        call_command(check_warehouse_deletions.Command(), organization_id=uuid4(), skip_checks=True)
 
 
 @pytest.mark.parametrize(

@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import AbstractContextManager, closing, contextmanager
 from datetime import UTC, datetime
 from threading import Event
 from typing import TYPE_CHECKING
 from uuid import uuid4
+
+from products.managed_warehouse.backend.trino_execution import TrinoQueryControl
 
 if TYPE_CHECKING:
     from trino.dbapi import Connection
@@ -23,10 +25,12 @@ class AppendProgress:
         self.issued_rows: list[tuple[object, ...]] = []
         self.count = 0
         self._inserts: list[str] = []
+        self._control = TrinoQueryControl()
 
     def _write(self, connect: Connect, table: str, ready: Event, stop: Event) -> None:
         try:
             with connect() as connection, closing(connection.cursor()) as cursor:
+                self._control.attach(cursor)
                 insert = f'INSERT INTO {table} (team_id, uuid, "timestamp") VALUES (3, ?, ?)'
                 while not stop.is_set():
                     if self.count >= _MAX_APPENDS:
@@ -41,6 +45,7 @@ class AppendProgress:
                     ready.set()
                     stop.wait(_APPEND_INTERVAL_SECONDS)
         finally:
+            self._control.finished.set()
             ready.set()
 
     def require_overlap(self, connection: Connection, mutations: list[str]) -> None:
@@ -74,10 +79,12 @@ def concurrent_appends(connect: Connect, table: str) -> Iterator[AppendProgress]
             ready.wait()
             if progress.count:
                 yield progress
+            stop.set()
+            wait([writer])
         except BaseException as exc:
             failures.append(exc)
-        finally:
             stop.set()
+            progress._control.cancel()
 
     if (error := writer.exception()) is not None:
         failures.append(error)

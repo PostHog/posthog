@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Iterator
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from threading import Event
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
@@ -72,6 +72,23 @@ class TestConcurrentAppends(TestCase):
         ):
             self.fail("Probe started without ingestion")
         assert self.closed.is_set()
+
+    def test_interrupt_cancels_pending_append_before_closing(self) -> None:
+        connection = MagicMock()
+        cursor = connection.cursor.return_value
+        cancelled = Event()
+
+        def insert(sql: str, params: object) -> None:
+            if self.running.is_set():
+                self.progressed.set()
+                assert cancelled.wait(timeout=5)
+
+        cursor.execute.side_effect = insert
+        cursor.cancel.side_effect = cancelled.set
+        with self.assertRaises(KeyboardInterrupt), concurrent_appends(lambda: nullcontext(connection), '"probe"'):
+            self.running.set()
+            assert self.progressed.wait(timeout=5)
+            raise KeyboardInterrupt
 
     def test_probe_and_background_errors_are_both_reported(self) -> None:
         self.db.execute("""CREATE TRIGGER conflict BEFORE INSERT ON probe
