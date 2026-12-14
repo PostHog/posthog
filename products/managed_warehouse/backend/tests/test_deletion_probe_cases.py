@@ -36,10 +36,10 @@ def test_deletion_probe_preserves_controls_and_detects_duplicate_rows() -> None:
             "team_purge",
         }
         assert db.execute("SELECT team_id, count(*) FROM probe GROUP BY team_id ORDER BY team_id").fetchall() == [
-            (2, 22),
+            (2, 24),
         ]
         db.execute("INSERT INTO probe (team_id, uuid) VALUES (3, 'direct'), (NULL, 'direct')")
-        with pytest.raises(AssertionError, match="seed: missing 0 rows, unexpected 24 rows"):
+        with pytest.raises(AssertionError, match="seed: missing 0 rows, unexpected 26 rows"):
             run_cases(connection, table)
 
 

@@ -53,12 +53,14 @@ def run_cases(connection: Connection, table: str, connect: Connect | None = None
         "queued_new": ("queued", "other", "view", after, after),
         "direct_old": ("direct", "other", "view", cutoff, before),
         "direct_new": ("direct", "other", "view", cutoff, after),
+        "person_old": ("person", "reused", "view", before, before),
         "person_equal": ("person", "reused", "view", cutoff, cutoff),
         "person_null": ("legacy", "reused", "view", cutoff, None),
         "person_late": ("late", "reused", "view", before, after),
         "person_future": ("future", "reused", "view", after, before),
         "named_before": ("range", "other", "view", start - tick, after),
         "named_start": ("range", "other", "view", start, after),
+        "named_inside": ("range", "other", "view", middle - tick, after),
         "named_other": ("range", "other", "click", start, after),
         "all_start": ("range", "other", "view", middle, after),
         "all_other": ("range", "other", "click", end - tick, after),
@@ -124,10 +126,10 @@ def run_cases(connection: Connection, table: str, connect: Connect | None = None
             "person",
             'person_id = ? AND "timestamp" <= ? AND (inserted_at IS NULL OR inserted_at <= ?)',
             ("reused", cutoff, cutoff),
-            ("person_equal", "person_null"),
+            ("person_old", "person_equal", "person_null"),
         )
         window = '"timestamp" >= ? AND "timestamp" < ?'
-        delete("named_events", f"event = ? AND {window}", ("view", start, middle), ("named_start",))
+        delete("named_events", f"event = ? AND {window}", ("view", start, middle), ("named_start", "named_inside"))
         delete("all_events", window, (middle, end), ("all_start", "all_other"))
 
         for label in ("rewrite_old", "rewrite_null"):

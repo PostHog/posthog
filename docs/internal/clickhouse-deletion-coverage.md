@@ -506,6 +506,7 @@ Run two experiments before choosing how to modify HogLake tables through Trino:
 #### Run the synthetic checks
 
 Use a development organization with a writable local HogLake schema named `deletion_probe` and a development Django process with `DEBUG` enabled.
+Choose a HogLake catalog that advertises `idempotent-mutation-v1`. Without it, the connector can create and populate the table but rejects `DELETE` and `UPDATE`.
 The probe only accepts hosted development warehouses on port 443. For `--concurrent`, the managed service credential also needs `SELECT` on `system.runtime.tasks`.
 The command checks that permission before creating the table.
 The command uses the organization's managed Trino connection. It creates a new day-partitioned table for each run and drops it after the checks.
