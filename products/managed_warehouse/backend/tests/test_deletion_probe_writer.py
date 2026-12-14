@@ -10,6 +10,8 @@ from uuid import UUID, uuid4
 from unittest import TestCase
 from unittest.mock import MagicMock
 
+from trino.exceptions import TrinoUserError
+
 from products.managed_warehouse.backend.deletion_probe_writer import concurrent_appends
 
 if TYPE_CHECKING:
@@ -82,6 +84,7 @@ class TestConcurrentAppends(TestCase):
             if self.running.is_set():
                 self.progressed.set()
                 assert cancelled.wait(timeout=5)
+                raise TrinoUserError({"errorName": "USER_CANCELED"})
 
         cursor.execute.side_effect = insert
         cursor.cancel.side_effect = cancelled.set

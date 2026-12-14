@@ -8,6 +8,8 @@ from threading import Event
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
+from trino.exceptions import TrinoUserError
+
 from products.managed_warehouse.backend.trino_execution import TrinoQueryControl
 
 if TYPE_CHECKING:
@@ -37,8 +39,13 @@ class AppendProgress:
                         raise RuntimeError("Concurrent writer reached its append limit before the probe finished")
                     identity = str(uuid4())
                     self.issued_rows.append((3, identity, None, None, _APPEND_TIMESTAMP, None, None, None, None))
-                    cursor.execute(insert, [identity, _APPEND_TIMESTAMP])
-                    cursor.fetchall()
+                    try:
+                        cursor.execute(insert, [identity, _APPEND_TIMESTAMP])
+                        cursor.fetchall()
+                    except TrinoUserError as error:
+                        if self._control.cancelled.is_set() and error.error_name == "USER_CANCELED":
+                            return
+                        raise
                     self.count += 1
                     if cursor.query_id:
                         self._inserts.append(cursor.query_id)
