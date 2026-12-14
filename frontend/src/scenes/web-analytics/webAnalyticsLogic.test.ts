@@ -10,13 +10,14 @@ import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { userLogic } from 'scenes/userLogic'
 
 import { initKeaTests } from '~/test/init'
-import { AvailableFeature, PropertyFilterType, PropertyOperator, UserType } from '~/types'
+import { AvailableFeature, PropertyFilterType, PropertyOperator, UserType, WebAnalyticsFilterPresetType } from '~/types'
 
 import { botAnalyticsLogic } from './botAnalyticsLogic'
 import { GraphsTab, ProductTab, TileId } from './common'
 import { FOCUS_MODE_TILE_IDS } from './focus-mode/focusModeMapping'
 import { WebAnalyticsConcern, getFocusModeOnboardingSeenKey } from './focus-mode/types'
 import { webAnalyticsFilterLogic } from './webAnalyticsFilterLogic'
+import { webAnalyticsFilterPresetsLogic } from './webAnalyticsFilterPresetsLogic'
 import { webAnalyticsLogic } from './webAnalyticsLogic'
 
 describe('webAnalyticsLogic focus mode', () => {
@@ -757,6 +758,71 @@ describe('webAnalyticsLogic URL restoration', () => {
         router.actions.push('/web')
         await expectLogic(logic).toFinishAllListeners()
         expect(logic.values.rawWebAnalyticsFilters).toEqual([FILTER_A])
+    })
+})
+
+describe('Web Analytics preset restoration', () => {
+    let presetLogic: ReturnType<typeof webAnalyticsFilterPresetsLogic.build>
+    let preset: WebAnalyticsFilterPresetType
+
+    beforeEach(() => {
+        localStorage.clear()
+        initKeaTests()
+        jest.spyOn(api.propertyDefinitions, 'list').mockResolvedValue({ results: [] } as any)
+        jest.spyOn(api.hogFunctions, 'list').mockResolvedValue({ results: [] } as any)
+        jest.spyOn(api.webAnalyticsFilterPresets, 'list').mockResolvedValue({ results: [] })
+        featureFlagLogic.mount()
+        webAnalyticsLogic.mount()
+        presetLogic = webAnalyticsFilterPresetsLogic()
+        presetLogic.mount()
+
+        preset = {
+            id: 1,
+            short_id: 'marketing-site',
+            name: 'Marketing site',
+            description: '',
+            pinned: false,
+            deleted: false,
+            filters: { ...webAnalyticsLogic.values.currentFiltersConfig, domainFilter: 'https://example.com' },
+            created_at: '2026-01-01T00:00:00Z',
+            last_modified_at: '2026-01-01T00:00:00Z',
+            created_by: null,
+            last_modified_by: null,
+        }
+        presetLogic.actions.applyPreset(preset)
+        presetLogic.unmount()
+        presetLogic = webAnalyticsFilterPresetsLogic()
+    })
+
+    afterEach(() => {
+        presetLogic.unmount()
+        webAnalyticsLogic.unmount()
+        jest.restoreAllMocks()
+    })
+
+    it('restores the selected preset using its current name when the filters still match', async () => {
+        const renamedPreset = { ...preset, name: 'Public website' }
+        const getPreset = jest.spyOn(api.webAnalyticsFilterPresets, 'get').mockResolvedValue(renamedPreset)
+
+        await expectLogic(presetLogic, () => presetLogic.mount())
+            .toDispatchActions([presetLogic.actionCreators.setAppliedPreset(renamedPreset)])
+            .toMatchValues({ activePreset: renamedPreset, hasUnsavedChanges: false })
+
+        expect(getPreset).toHaveBeenCalledWith(preset.short_id)
+        expect(webAnalyticsLogic.values.currentFiltersConfig).toEqual(preset.filters)
+    })
+
+    it('keeps the label inactive when the current filters differ from the remembered preset', async () => {
+        webAnalyticsFilterLogic.actions.setDomainFilter('https://other.example.com')
+        const response = Promise.resolve(preset)
+        const getPreset = jest.spyOn(api.webAnalyticsFilterPresets, 'get').mockReturnValue(response)
+
+        presetLogic.mount()
+        await response
+
+        expect(getPreset).toHaveBeenCalledWith(preset.short_id)
+        expect(presetLogic.values.activePreset).toBeNull()
+        expect(webAnalyticsLogic.values.currentFiltersConfig.domainFilter).toBe('https://other.example.com')
     })
 })
 

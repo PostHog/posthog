@@ -4,6 +4,7 @@ import { router } from 'kea-router'
 
 import api, { PaginatedResponse } from 'lib/api'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
+import { buildUserScopedPersistenceConfig } from 'lib/logic/persistence'
 import { objectsEqual } from 'lib/utils/objects'
 import { toParams } from 'lib/utils/url'
 
@@ -23,6 +24,7 @@ export interface webAnalyticsFilterPresetsLogicValues {
     hasPresets: boolean
     hasUnsavedChanges: boolean
     isEditMode: boolean
+    lastAppliedPresetId: string | null
     pinnedPresets: WebAnalyticsFilterPresetType[]
     presetFormDescription: string
     presetFormName: string
@@ -55,9 +57,6 @@ export interface webAnalyticsFilterPresetsLogicActions {
     } // webAnalyticsLogic
     applyPreset: (preset: WebAnalyticsFilterPresetType) => {
         preset: WebAnalyticsFilterPresetType
-    }
-    checkForPresetRedirect: () => {
-        value: true
     }
     clearPreset: () => {
         value: true
@@ -120,6 +119,9 @@ export interface webAnalyticsFilterPresetsLogicActions {
         value: true
     }
     resetPresetForm: () => {
+        value: true
+    }
+    restorePreset: () => {
         value: true
     }
     saveCurrentFiltersAsPreset: (
@@ -232,7 +234,7 @@ export const webAnalyticsFilterPresetsLogic = kea<webAnalyticsFilterPresetsLogic
         updatePreset: (shortId: string, updates: Partial<WebAnalyticsFilterPresetType>) => ({ shortId, updates }),
         setAppliedPreset: (preset: WebAnalyticsFilterPresetType | null) => ({ preset }),
         clearPreset: true,
-        checkForPresetRedirect: true,
+        restorePreset: true,
         openSaveModal: true,
         closeSaveModal: true,
         setPresetFormName: (name: string) => ({ name }),
@@ -243,12 +245,20 @@ export const webAnalyticsFilterPresetsLogic = kea<webAnalyticsFilterPresetsLogic
         openEditModal: (preset: WebAnalyticsFilterPresetType) => ({ preset }),
         updateAppliedPresetFilters: true,
     }),
-    reducers({
+    reducers(() => ({
         appliedPreset: [
             null as WebAnalyticsFilterPresetType | null,
             {
                 setAppliedPreset: (_, { preset }) => preset,
                 loadPreset: () => null,
+                clearPreset: () => null,
+            },
+        ],
+        lastAppliedPresetId: [
+            null as string | null,
+            buildUserScopedPersistenceConfig(),
+            {
+                setAppliedPreset: (_, { preset }) => preset?.short_id ?? null,
                 clearPreset: () => null,
             },
         ],
@@ -293,7 +303,7 @@ export const webAnalyticsFilterPresetsLogic = kea<webAnalyticsFilterPresetsLogic
                 updatePresetSuccess: () => null,
             },
         ],
-    }),
+    })),
     loaders(({ values, actions }) => ({
         presets: {
             __default: { results: [], count: 0 } as PaginatedResponse<WebAnalyticsFilterPresetType>,
@@ -345,20 +355,41 @@ export const webAnalyticsFilterPresetsLogic = kea<webAnalyticsFilterPresetsLogic
             actions.loadPreset(preset.filters)
             actions.setAppliedPreset(preset)
         },
-        checkForPresetRedirect: async () => {
+        restorePreset: async (_, breakpoint) => {
             const { presetId } = router.values.searchParams
-            if (presetId) {
-                try {
-                    const preset = await api.webAnalyticsFilterPresets.get(presetId)
-                    if (preset) {
-                        actions.applyPreset(preset)
-                    }
-                } catch {
+            const { lastAppliedPresetId } = values
+            const id = presetId || lastAppliedPresetId
+            if (!id) {
+                return
+            }
+
+            let preset: WebAnalyticsFilterPresetType
+            try {
+                preset = await api.webAnalyticsFilterPresets.get(id)
+            } catch {
+                breakpoint()
+                if (presetId && router.values.searchParams.presetId === presetId) {
                     lemonToast.error('Preset not found or has been deleted')
 
                     const { presetId: _, ...restParams } = router.values.searchParams
                     router.actions.replace(router.values.location.pathname, restParams)
                 }
+                return
+            }
+
+            breakpoint()
+            if (!preset || values.appliedPreset || router.values.searchParams.presetId !== presetId) {
+                return
+            }
+
+            if (presetId) {
+                actions.applyPreset(preset)
+            } else if (
+                values.lastAppliedPresetId === lastAppliedPresetId &&
+                objectsEqual(preset.filters, values.currentFiltersConfig)
+            ) {
+                // The dashboard has already restored its filters. Only restore the preset selection.
+                actions.setAppliedPreset(preset)
             }
         },
         closeSaveModal: () => {
@@ -455,6 +486,6 @@ export const webAnalyticsFilterPresetsLogic = kea<webAnalyticsFilterPresetsLogic
     }),
     afterMount(({ actions }) => {
         actions.loadPresets()
-        actions.checkForPresetRedirect()
+        actions.restorePreset()
     }),
 ])
