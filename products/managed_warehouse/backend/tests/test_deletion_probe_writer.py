@@ -3,7 +3,6 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
-from datetime import datetime
 from threading import Event
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
@@ -43,7 +42,6 @@ class TestConcurrentAppends(TestCase):
             db.create_function("signal_progress", 0, observe_insert)
             connection = MagicMock()
             cursor = db.cursor()
-            cursor.row_factory = lambda _, row: (row[0], datetime.fromisoformat(row[1]))
             connection.cursor.return_value = MagicMock(wraps=cursor, query_id="append")
             connection.cursor.return_value.execute.side_effect = lambda sql, params=(): cursor.execute(
                 sql, tuple(map(str, params))
@@ -66,12 +64,6 @@ class TestConcurrentAppends(TestCase):
         assert {row[1] for row in rows} == {"2025-03-01"}
         assert len(rows) == len({UUID(row[0]) for row in rows}) == progress.count
         assert self.closed.is_set()
-
-    def test_replaced_identity_fails_even_with_same_row_count(self) -> None:
-        self.db.execute("""CREATE TRIGGER replace_uuid AFTER INSERT ON probe
-            BEGIN UPDATE probe SET uuid = 'replacement' WHERE rowid = NEW.rowid; END""")
-        with self.assertRaisesRegex(RuntimeError, "verification failed"), concurrent_appends(self.connect, '"probe"'):
-            pass
 
     def test_startup_failure_does_not_enter_probe(self) -> None:
         with (

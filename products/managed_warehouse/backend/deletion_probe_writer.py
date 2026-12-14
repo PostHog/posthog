@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from collections import Counter
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager, closing, contextmanager
@@ -69,18 +68,6 @@ class AppendProgress:
                     "Inconclusive probe: no overlapping insert and mutation tasks on the same Trino node"
                 )
 
-    def verify(self, connection: Connection, table: str) -> None:
-        with closing(connection.cursor()) as cursor:
-            query = f'SELECT uuid, "timestamp" FROM {table} WHERE team_id = 3'
-            cursor.execute(query)
-            actual = Counter(tuple(row) for row in cursor.fetchall())
-        expected = Counter((identity, _APPEND_TIMESTAMP) for identity in self._completed)
-        if actual != expected:
-            raise RuntimeError(
-                f"Concurrent append verification failed: {(expected - actual).total()} missing, "
-                f"{(actual - expected).total()} unexpected"
-            )
-
 
 @contextmanager
 def concurrent_appends(connect: Connect, table: str) -> Iterator[AppendProgress]:
@@ -100,12 +87,6 @@ def concurrent_appends(connect: Connect, table: str) -> Iterator[AppendProgress]
 
     if (error := writer.exception()) is not None:
         failures.append(error)
-    if progress.count:
-        try:
-            with connect() as connection:
-                progress.verify(connection, table)
-        except Exception as exc:
-            failures.append(exc)
     if len(failures) > 1:
         raise BaseExceptionGroup("Concurrent deletion probe failures", failures)
     if failures:

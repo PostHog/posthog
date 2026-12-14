@@ -40,7 +40,7 @@ def run_probe(connect: Connect, *, concurrent: bool) -> dict[str, object]:
                 _inserted_at TIMESTAMP(6) WITH TIME ZONE, properties VARCHAR, person_properties VARCHAR
             ) WITH (partitioning = ARRAY['day(timestamp)'])""")
             cursor.fetchall()
-        except Exception as error:
+        except (Exception, KeyboardInterrupt) as error:
             error.add_note(
                 f"Could not confirm creation of {connection.catalog}.{table}. Check the catalog before cleaning up."
             )
@@ -52,7 +52,7 @@ def run_probe(connect: Connect, *, concurrent: bool) -> dict[str, object]:
             try:
                 cursor.execute(f"DROP TABLE {table}")
                 cursor.fetchall()
-            except Exception as error:
+            except (Exception, KeyboardInterrupt) as error:
                 error.add_note(
                     f"Could not confirm removal of {connection.catalog}.{table}. Check the catalog before cleaning up."
                 )

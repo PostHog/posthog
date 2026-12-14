@@ -51,7 +51,8 @@ def test_deletion_probe_preserves_controls_and_detects_duplicate_rows() -> None:
         ("different_node", RuntimeError, "Inconclusive"),
         ("restored", AssertionError, "after writer stopped"),
         ("lost_control", AssertionError, "after writer stopped"),
-        ("timestamp", RuntimeError, "append verification failed"),
+        ("timestamp", AssertionError, "after writer stopped"),
+        ("identity", AssertionError, "after writer stopped"),
         ("drop", ConnectionError, "lost response"),
         ("unexpected", AssertionError, "team_purge: missing 0 rows, unexpected 1 rows"),
         ("null_team", AssertionError, "after writer stopped"),
@@ -76,6 +77,8 @@ def test_probe_verifies_destination_overlap_and_survivors(
 
         @contextmanager
         def connect() -> Iterator[Connection]:
+            if table and current_thread() == main_thread():
+                raise ConnectionError("No further credentials available")
             connection = MagicMock(spec=Connection)
             connection.catalog = "development"
             connection.host = (
@@ -110,6 +113,8 @@ def test_probe_verifies_destination_overlap_and_survivors(
                         session.execute(f"DELETE FROM {table} WHERE team_id = 2")
                     if scenario == "timestamp":
                         session.execute(f'UPDATE {table} SET "timestamp" = NULL WHERE team_id = 3')
+                    if scenario == "identity":
+                        session.execute(f"UPDATE {table} SET uuid = 'replacement' WHERE team_id = 3")
 
         if failure:
             with pytest.raises(failure, match=message) as error:
@@ -132,7 +137,7 @@ def test_probe_refuses_non_development_hosts_before_sql(host: str) -> None:
         run_probe(lambda: nullcontext(connection), concurrent=False)
 
 
-@pytest.mark.parametrize("failure_at", ["CREATE", "INSERT", "SELECT"])
+@pytest.mark.parametrize("failure_at", ["CREATE", "INSERT", "SELECT", "interrupt"])
 def test_probe_only_drops_its_own_confirmed_table(failure_at: str) -> None:
     connection = MagicMock(spec=Connection)
     connection.catalog = "development"
@@ -146,12 +151,18 @@ def test_probe_only_drops_its_own_confirmed_table(failure_at: str) -> None:
             raise RuntimeError("warehouse refused statement")
 
     connection.cursor.return_value.execute.side_effect = execute
-    with pytest.raises(RuntimeError, match="warehouse refused statement"):
-        run_probe(lambda: nullcontext(connection), concurrent=failure_at == "SELECT")
+    if failure_at == "interrupt":
+        connection.cursor.return_value.fetchall.side_effect = KeyboardInterrupt
+        with pytest.raises(KeyboardInterrupt) as interrupted:
+            run_probe(lambda: nullcontext(connection), concurrent=False)
+        assert f"development.{statements[0].split()[2]}" in str(interrupted.value.__notes__)
+    else:
+        with pytest.raises(RuntimeError, match="warehouse refused statement"):
+            run_probe(lambda: nullcontext(connection), concurrent=failure_at == "SELECT")
     if failure_at == "SELECT":
         assert len(statements) == 1 and "system.runtime.tasks" in statements[0]
         return
     table = statements[0].split()[2]
     assert table.startswith('"deletion_probe"."events_')
     drops = [sql for sql in statements if sql.startswith("DROP")]
-    assert drops == ([] if failure_at == "CREATE" else [f"DROP TABLE {table}"])
+    assert drops == ([f"DROP TABLE {table}"] if failure_at == "INSERT" else [])
