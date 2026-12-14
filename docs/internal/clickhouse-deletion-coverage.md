@@ -503,6 +503,24 @@ Run two experiments before choosing how to modify HogLake tables through Trino:
    Carry the original ingestion marker and a stable row identity through ingestion and backfills.
    Where historical rows lack those fields, rebuild from a verified source that covers the entire affected slice, or keep the slice unavailable until the ambiguity is resolved.
 
+#### Run the synthetic checks
+
+Use a development organization with a writable local HogLake schema named `deletion_probe` and a development Django process with `DEBUG` enabled.
+The command uses the organization's managed Trino connection. It creates a new day-partitioned table for each run and drops it after the checks.
+It accepts no existing table name. If the catalog does not confirm creation, check the reported table name before cleaning up.
+
+```sh
+python manage.py check_warehouse_deletions --organization-id "$ORG_ID"
+python manage.py check_warehouse_deletions --organization-id "$ORG_ID" --concurrent
+```
+
+The first run reports seconds per operation including verification. It compares every synthetic row after each change, including another team's rows with the same UUIDs.
+The second run also checks every UUID that a third team appends. It fails as inconclusive unless an append finishes during a delete or update.
+The probe does not retry conflicts. Compare the results with the catalog's compaction and ingestion metrics.
+
+The fixtures simulate source and export times and use fixed JSON strings to test updates.
+They do not exercise the export pipeline, general property redaction, production load or physical erasure.
+
 ### Preserve the selection each job makes
 
 Always scope the selection to a team, even when the table currently holds only that team's data.
