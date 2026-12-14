@@ -3,7 +3,9 @@ name: writing-tests
 description: >
   Gates whether a new test should exist and keeps it cheap and honest, protecting CI from tests that guard nothing.
   Use before any change to what a pytest, Jest, or Playwright test asserts or sets up, down to one fixture or one assertion added to an existing block.
-  Carries the value bar (every test catches a realistic regression no existing test catches; extend the nearest test with your case, not its mocks; drive input through the public interface and assert an outcome a caller observes; parameterize near-duplicates; break the guarded line and watch the test go red) and the cost bar (the lowest level of the cost ladder where the behavior exists; a real dependency only when the behavior uses it; stubs only at true boundaries; Django TestCase over TransactionTestCase; no sleeps; no time bombs from unpinned dates).
+  Guides the choice between another check, a parameterized case and a separate example.
+  Each example makes one logical assertion, which may take several checks.
+  Exercise the public interface at the cheapest level that exposes the outcome, control time and verify the test catches the intended regression.
   For an existing flaky test use `/fixing-flaky-tests`; once this gate says a Playwright test is warranted, use `/playwright-test` for mechanics.
 ---
 
@@ -34,24 +36,28 @@ A test that maps to none of them is probably not worth keeping.
 
 ### 2. Where does it go?
 
-Passing question 1 buys the coverage, not a new test function.
-Find the test that covers the nearest behavior and answer:
+**Aim for one logical assertion per example.**
+Write a sentence describing what a caller can count on in this scenario.
+It can take several `assert` or `expect` statements to prove that sentence.
 
-> **Why can't this be a case in that test?**
+Find the nearest test and decide what the new coverage needs:
 
-When your case is a variation of that behavior, extend it with a `@parameterized` case in Python or a `test.each` row in Jest.
-Write a standalone test only when you can name one of three reasons: the setup differs, the behavior belongs to a different unit, or no relevant test exists.
-"It's cleaner as its own test" names none of them.
+- **Same setup, action and outcome.** Add the missing check to that example.
+  An empty organization's welcome response names the organization, has empty cards and suggests a next step.
+  One request can check all three.
+- **Different input, same rule.** Add a named `@parameterized` case in Python or a `test.each` row in Jest when the input can expose a distinct bug.
+  Each row still runs setup, so skip equivalent inputs.
+- **Different scenario.** Give it a separate example when it needs different setup, exercises another behavior or has no relevant test.
+  What deletion persists and who can read the resource afterwards are separate questions, even if both tests start by deleting it.
 
-Extend to remove duplication.
-A parameterized case is still its own invocation, so `setUp` and `beforeEach` run for it as they would for a standalone function, and extending saves no setup time.
-Fold in variations of the same behavior, and give assertions about other behavior their own test.
+When the result is a small, stable value, show the expected value together.
+If an edit must preserve every other field, compare the result with the original plus the intended changes, for example `assert edited == {**original, "content": "Updated", "version": 1}`.
+Keep the creation example that establishes the original contract.
+Check variable fields directly when their relationship matters, such as a timestamp advancing under a controlled clock.
 
 Extending adds your case, not the neighbor's habits.
 When the nearest test mocks internal helpers or asserts on mock calls, give your case real input through the public interface and assert an [outcome](#what-counts-as-an-outcome).
 When that test's harness can't observe the outcome, the setup differs, so write a standalone test.
-
-Search for the nearest test first; question 2 has no answer without it.
 
 A new test file needs a team owner, because ownership routes its failures and flakes.
 Put it next to the code it tests, inside `products/<name>/` when one product owns the behavior, so it inherits that owner.
@@ -67,8 +73,9 @@ Run the test, and watch it fail for the reason you named in question 1.
 Then restore the line.
 For a bug fix, the pre-fix code is the broken line.
 
-A test that stays green guards nothing.
-Rewrite it to assert an outcome, or delete it.
+If the test stays green, it misses the regression you named.
+Check what else it protects before rewriting it or proposing removal.
+When consolidating examples, check that the same defects still make the remaining tests fail for the expected reasons.
 This check catches tautologies and mock plumbing on every level, so run it on each test you add or change.
 
 ## Tests that guard nothing
@@ -87,7 +94,7 @@ Recognize them and skip them.
    See [Change-Detector Tests Considered Harmful](https://testing.googleblog.com/2015/01/testing-on-toilet-change-detector-tests.html) and [Prefer Testing Public APIs](https://testing.googleblog.com/2015/01/testing-on-toilet-prefer-testing-public.html).
 
 3. **Redundant coverage.**
-   Ten tests that run the same path with different data are one parameterized test.
+   Keep a representative for equivalent inputs and preserve boundaries that can break independently.
    AI-generated suites bloat here first, turning a 30-second suite into 3 minutes with hundreds of near-identical cases.
 
 4. **Coverage-chasing.**

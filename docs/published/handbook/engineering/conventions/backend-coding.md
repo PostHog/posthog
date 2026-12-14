@@ -124,9 +124,12 @@ Most low-value tests are one of these — recognize them and extend an existing 
 
 Then answer a second question: **why can't this be a case in the test that already covers the nearest behavior?**
 Earning the coverage doesn't earn a new test function.
-Default to extending the existing test with a parameterized case, and write a standalone one only when you can say why extending doesn't work: different setup, a different unit, or nothing relevant exists.
+Aim for one logical assertion per example, which can take several lines to express.
+If the same setup and action already produce the outcome you want to check, add the missing assertion there.
+For example, one test can check that an empty organization's welcome response names the organization, shows empty cards and suggests a next step.
+Use a parameterized case for an input that can expose a different bug in the same rule.
+Give a separate behavior its own example.
 Extend to remove duplication, not to save setup time, since a parameterized case still runs `setUp` for itself.
-Fold in variations of the same behavior, and don't attach unrelated assertions to a test that already passes.
 Add your case, not the neighbor's mocks: if the nearest test asserts on mock calls, assert the observable outcome in your case instead.
 
 #### Weight tests down the pyramid
@@ -160,7 +163,7 @@ Don't mock the tangled code's internal helpers to make it cheap instead, and whe
 A good test should:
 
 - focus on a single use-case at a time
-- have a minimal set of assertions per test
+- use as many checks as it takes to establish one logical assertion
 - explain itself well
 - help you understand the system
 - make good use of parameterized testing to show behavior with a range of inputs
