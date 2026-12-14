@@ -506,6 +506,8 @@ Run two experiments before choosing how to modify HogLake tables through Trino:
 #### Run the synthetic checks
 
 Use a development organization with a writable local HogLake schema named `deletion_probe` and a development Django process with `DEBUG` enabled.
+The probe only accepts hosted development warehouses on port 443. For `--concurrent`, the managed service credential also needs `SELECT` on `system.runtime.tasks`.
+The command checks that permission before creating the table.
 The command uses the organization's managed Trino connection. It creates a new day-partitioned table for each run and drops it after the checks.
 It accepts no existing table name. If the catalog does not confirm creation, check the reported table name before cleaning up.
 
@@ -514,8 +516,9 @@ python manage.py check_warehouse_deletions --organization-id "$ORG_ID"
 python manage.py check_warehouse_deletions --organization-id "$ORG_ID" --concurrent
 ```
 
-The first run reports seconds per operation including verification. It compares every synthetic row after each change, including another team's rows with the same UUIDs.
-The second run appends a third team's rows to the March 1 fixture partition. After the writer stops, it checks every appended UUID and timestamp and rechecks both original teams.
+The first run reports seconds per operation including verification. It compares the entire table after each change, including another team's rows with the same UUIDs.
+The second run appends a third team's rows to the March 1 fixture partition. While the writer runs, the probe excludes only that team from comparisons.
+After the writer stops, it compares the entire table, including every appended UUID and timestamp.
 It then runs the team purge without concurrent writes and checks all three teams again. This prevents the purge from hiding rows that an append restored.
 The probe uses `system.runtime.tasks` to check whether an insert task and a mutation task overlapped on the same Trino node.
 Missing task history or timestamps that only touch leave the run inconclusive. A pass shows query-task overlap only (`query_tasks_only`).

@@ -28,6 +28,10 @@ class AppendProgress:
     def count(self) -> int:
         return len(self._completed)
 
+    def expected_rows(self) -> Iterator[tuple[object, ...]]:
+        for identity in self._completed:
+            yield (3, identity, None, None, _APPEND_TIMESTAMP, None, None, None, None)
+
     def _write(self, connect: Connect, table: str, ready: Event, stop: Event) -> None:
         try:
             with connect() as connection, closing(connection.cursor()) as cursor:

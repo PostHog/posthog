@@ -20,7 +20,6 @@ def test_deletion_probe_preserves_controls_and_detects_duplicate_rows() -> None:
             "timestamp" TIMESTAMPTZ, inserted_at TIMESTAMPTZ, _inserted_at TIMESTAMPTZ,
             properties VARCHAR, person_properties VARCHAR
         )""")
-        db.execute("INSERT INTO probe (team_id, uuid) VALUES (3, 'direct')")
         connection = cast(Connection, db)
         table = '"memory"."main"."probe"'
         timings = run_cases(connection, table)["seconds"]
@@ -38,16 +37,30 @@ def test_deletion_probe_preserves_controls_and_detects_duplicate_rows() -> None:
         }
         assert db.execute("SELECT team_id, count(*) FROM probe GROUP BY team_id ORDER BY team_id").fetchall() == [
             (2, 22),
-            (3, 1),
         ]
-        with pytest.raises(AssertionError, match="seed: missing 0 rows, unexpected 22 rows"):
+        db.execute("INSERT INTO probe (team_id, uuid) VALUES (3, 'direct'), (NULL, 'direct')")
+        with pytest.raises(AssertionError, match="seed: missing 0 rows, unexpected 24 rows"):
             run_cases(connection, table)
 
 
 @pytest.mark.parametrize(
-    "scenario", ["overlap", "serial", "different_node", "restored", "lost_control", "timestamp", "drop"]
+    "scenario, failure, message",
+    [
+        ("overlap", None, ""),
+        ("serial", RuntimeError, "Inconclusive"),
+        ("different_node", RuntimeError, "Inconclusive"),
+        ("restored", AssertionError, "after writer stopped"),
+        ("lost_control", AssertionError, "after writer stopped"),
+        ("timestamp", RuntimeError, "append verification failed"),
+        ("drop", ConnectionError, "lost response"),
+        ("unexpected", AssertionError, "team_purge: missing 0 rows, unexpected 1 rows"),
+        ("null_team", AssertionError, "after writer stopped"),
+        ("rerouted", RuntimeError, "destination changed"),
+    ],
 )
-def test_concurrent_probe_requires_overlapping_tasks_and_final_controls(scenario: str) -> None:
+def test_probe_verifies_destination_overlap_and_survivors(
+    scenario: str, failure: type[Exception] | None, message: str
+) -> None:
     with duckdb.connect(":memory:") as db:
         db.execute("CREATE SCHEMA deletion_probe")
         db.execute("ATTACH ':memory:' AS trino_system")
@@ -65,6 +78,10 @@ def test_concurrent_probe_requires_overlapping_tasks_and_final_controls(scenario
         def connect() -> Iterator[Connection]:
             connection = MagicMock(spec=Connection)
             connection.catalog = "development"
+            connection.host = (
+                "probe.dw.dev.postwh.com" if scenario != "rerouted" or not table else "other.dw.dev.postwh.com"
+            )
+            connection.port = 443
             with db.cursor() as session:
                 cursor = connection.cursor.return_value
 
@@ -77,42 +94,50 @@ def test_concurrent_probe_requires_overlapping_tasks_and_final_controls(scenario
                     if sql.startswith("DROP") and scenario == "drop":
                         raise ConnectionError("lost response")
                     session.execute(sql.replace("system.runtime.tasks", "trino_system.runtime.tasks"), params)
+                    if scenario == "unexpected" and sql.endswith("WHERE team_id = ?") and sql.startswith("DELETE"):
+                        session.execute(f"INSERT INTO {table} (team_id) VALUES (99)")
 
                 cursor.execute.side_effect = execute
                 cursor.fetchall.side_effect = session.fetchall
                 yield connection
                 if current_thread() != main_thread():
                     if scenario == "restored":
-                        assert session.execute(f"SELECT count(*) FROM {table} WHERE team_id = 1").fetchone()[0] > 0
+                        assert session.execute(f"SELECT count(*) FROM {table} WHERE team_id = 1").fetchall()[0][0] > 0
                         session.execute(f"INSERT INTO {table} (team_id) VALUES (1)")
+                    if scenario == "null_team":
+                        session.execute(f"INSERT INTO {table} (team_id) VALUES (NULL)")
                     if scenario == "lost_control":
                         session.execute(f"DELETE FROM {table} WHERE team_id = 2")
                     if scenario == "timestamp":
                         session.execute(f'UPDATE {table} SET "timestamp" = NULL WHERE team_id = 3')
 
-        if scenario in ("restored", "lost_control"):
-            with pytest.raises(AssertionError, match="after writer stopped"):
-                run_probe(connect, concurrent=True)
-        elif scenario == "timestamp":
-            with pytest.raises(RuntimeError, match="append verification failed"):
-                run_probe(connect, concurrent=True)
-        elif scenario == "drop":
-            with pytest.raises(ConnectionError) as error:
-                run_probe(connect, concurrent=False)
-            assert f"development.{table}" in str(error.value.__notes__)
-        elif scenario == "overlap":
+        if failure:
+            with pytest.raises(failure, match=message) as error:
+                run_probe(connect, concurrent=scenario != "drop")
+            if scenario == "drop":
+                assert f"development.{table}" in str(error.value.__notes__)
+        else:
             result = run_probe(connect, concurrent=True)
             assert result["verified_appends"]
             assert result["overlap_evidence"] == "query_tasks_only"
-        else:
-            with pytest.raises(RuntimeError, match="Inconclusive"):
-                run_probe(connect, concurrent=True)
 
 
-@pytest.mark.parametrize("failure_at", ["CREATE", "INSERT"])
+@pytest.mark.parametrize(
+    "host", ["probe.dw.us.postwh.com", "probe.dw.eu.postwh.com", "probe.dw.dev.postwh.com.example.com"]
+)
+def test_probe_refuses_non_development_hosts_before_sql(host: str) -> None:
+    connection = MagicMock(spec=Connection, host=host, port=443, catalog="test")
+    connection.cursor.return_value.execute.side_effect = AssertionError("Unexpected SQL")
+    with pytest.raises(RuntimeError, match="development warehouse"):
+        run_probe(lambda: nullcontext(connection), concurrent=False)
+
+
+@pytest.mark.parametrize("failure_at", ["CREATE", "INSERT", "SELECT"])
 def test_probe_only_drops_its_own_confirmed_table(failure_at: str) -> None:
     connection = MagicMock(spec=Connection)
     connection.catalog = "development"
+    connection.host = "probe.dw.dev.postwh.com"
+    connection.port = 443
     statements: list[str] = []
 
     def execute(sql: str, *args: object) -> None:
@@ -122,7 +147,10 @@ def test_probe_only_drops_its_own_confirmed_table(failure_at: str) -> None:
 
     connection.cursor.return_value.execute.side_effect = execute
     with pytest.raises(RuntimeError, match="warehouse refused statement"):
-        run_probe(lambda: nullcontext(connection), concurrent=False)
+        run_probe(lambda: nullcontext(connection), concurrent=failure_at == "SELECT")
+    if failure_at == "SELECT":
+        assert len(statements) == 1 and "system.runtime.tasks" in statements[0]
+        return
     table = statements[0].split()[2]
     assert table.startswith('"deletion_probe"."events_')
     drops = [sql for sql in statements if sql.startswith("DROP")]

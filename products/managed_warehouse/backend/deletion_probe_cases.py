@@ -4,6 +4,7 @@ from collections import Counter
 from collections.abc import Iterable
 from contextlib import closing, nullcontext
 from datetime import UTC, datetime, timedelta
+from itertools import chain
 from time import perf_counter
 from typing import TYPE_CHECKING
 
@@ -20,9 +21,14 @@ _PROPERTIES = '{"remove":1,"keep":2,"$set":{"remove":1,"keep":4},"$set_once":{"r
 _PERSON_PROPERTIES = '{"remove":7,"keep":8}'
 
 
-def _verify_rows(connection: Connection, table: str, operation: str, expected: Iterable[tuple[object, ...]]) -> None:
+def _verify_rows(
+    connection: Connection, table: str, operation: str, expected: Iterable[tuple[object, ...]], *, writing: bool = False
+) -> None:
     with closing(connection.cursor()) as reader:
-        reader.execute(f"SELECT {_COLUMNS} FROM {table} WHERE team_id IN (?, ?)", (1, 2))
+        query = f"SELECT {_COLUMNS} FROM {table}"
+        if writing:
+            query += " WHERE team_id IS DISTINCT FROM 3"
+        reader.execute(query)
         actual = Counter(tuple(row) for row in reader.fetchall())
     wanted = Counter(expected)
     if actual != wanted:
@@ -71,6 +77,7 @@ def run_cases(connection: Connection, table: str, connect: Connect | None = None
     }
     timings: dict[str, float] = {}
     mutations: list[str] = []
+    appended: list[tuple[object, ...]] = []
 
     def execute(operation: str, sql: str, params: tuple[object, ...]) -> None:
         started = perf_counter()
@@ -83,7 +90,13 @@ def run_cases(connection: Connection, table: str, connect: Connect | None = None
         except Exception as error:
             error.add_note(f"Deletion probe failed during {operation} after {perf_counter() - started:.3f}s")
             raise
-        _verify_rows(connection, table, operation, expected.values())
+        _verify_rows(
+            connection,
+            table,
+            operation,
+            chain(expected.values(), appended),
+            writing=connect is not None and operation != "team_purge",
+        )
         timings[operation] = perf_counter() - started
 
     appends = concurrent_appends(connect, table) if connect else nullcontext()
@@ -132,11 +145,11 @@ def run_cases(connection: Connection, table: str, connect: Connect | None = None
         )
         delete("retention", '"timestamp" < ?', (cutoff,), ("expired", "person_late"))
     if writer:
-        _verify_rows(connection, table, "after writer stopped", expected.values())
+        appended = list(writer.expected_rows())
+        _verify_rows(connection, table, "after writer stopped", chain(expected.values(), appended))
         writer.require_overlap(connection, mutations)
     expected = {key: row for key, row in expected.items() if key[0] == 2}
     execute("team_purge", f"DELETE FROM {table} WHERE team_id = ?", (1,))
     if writer:
-        writer.verify(connection, table)
         return {"seconds": timings, "verified_appends": writer.count, "overlap_evidence": "query_tasks_only"}
     return {"seconds": timings}
