@@ -13,7 +13,7 @@ import { LemonBanner } from 'lib/lemon-ui/LemonBanner'
 import { More } from 'lib/lemon-ui/LemonButton/More'
 import { Tooltip } from 'lib/lemon-ui/Tooltip'
 import { billingLogic } from 'lib/logic/billing/billingLogic'
-import { billingProductDisplayName } from 'lib/logic/billing/billingProductDisplayName'
+import { billingProductCardTitle } from 'lib/logic/billing/billingProductDisplayName'
 import { isUsageAtOrOverLimit } from 'lib/logic/billing/usageLimits'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { getProductIcon } from 'lib/onboarding/utils'
@@ -92,7 +92,7 @@ export const BillingProduct = ({ product }: { product: BillingProductV2Type }): 
 
     const { startPaymentEntryFlow } = useActions(paymentEntryLogic)
 
-    const displayProductName = billingProductDisplayName(product)
+    const displayProductName = billingProductCardTitle(product)
     const isPlatformProduct = product.type === 'platform_and_support'
     const addonSectionLabel = isPlatformProduct ? 'Packages' : 'Add-ons'
 

@@ -13,8 +13,19 @@ export function billingProductDisplayName(product: { type?: string | null; name:
     return (product.type && DISPLAY_NAME_BY_PRODUCT_TYPE[product.type]) || product.name
 }
 
+// Billing product card titles follow the product names on the posthog.com pricing page. Banners,
+// billing limits and survey copy keep `billingProductDisplayName`, so a rename here changes only the card.
+const CARD_TITLE_BY_PRODUCT_TYPE: Record<string, string> = {
+    product_analytics: 'Analytics',
+}
+
+export function billingProductCardTitle(product: { type?: string | null; name: string }): string {
+    return (product.type && CARD_TITLE_BY_PRODUCT_TYPE[product.type]) || billingProductDisplayName(product)
+}
+
 // Names for the rows inside a product card: its variants and its companions.
 const ROW_DISPLAY_NAME_BY_PRODUCT_TYPE: Record<string, string> = {
+    product_analytics: 'Analytics',
     session_replay: 'Web session replay',
     realtime_destinations: 'Realtime destinations',
     data_warehouse: 'Synced rows',
