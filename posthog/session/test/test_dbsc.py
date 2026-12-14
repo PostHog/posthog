@@ -1,6 +1,7 @@
 import re
 import json
 import time
+import dataclasses
 from datetime import timedelta
 from typing import Any, cast
 
@@ -8,6 +9,7 @@ import time_machine
 from posthog.test.base import APIBaseTest
 from unittest.mock import MagicMock, patch
 
+from django.conf import settings
 from django.core.cache import caches
 from django.http import HttpResponse
 from django.test import (
@@ -23,11 +25,16 @@ from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from jwt.algorithms import ECAlgorithm, RSAAlgorithm
 from parameterized import parameterized
 from prometheus_client import REGISTRY
+from structlog.testing import capture_logs
 
 from posthog.models import User
-from posthog.session.dbsc import challenges, protocol
+from posthog.models.activity_logging.activity_log import ActivityLog
+from posthog.session.dbsc import challenges, escalation, protocol
 from posthog.session.dbsc.binding import OFFER_SESSION_KEY, Binding
 from posthog.session.dbsc.cookies import CookieCheck, check_bound_cookie, cookie_name, set_bound_cookie
+from posthog.session.dbsc.decisions import Action, BoundRequest, decide
+from posthog.session.dbsc.middleware import BOUNCE_COOKIE
+from posthog.session.dbsc.rollout import Mode
 from posthog.session.models import Session
 
 PrivateKey = ec.EllipticCurvePrivateKey | rsa.RSAPrivateKey
@@ -165,6 +172,49 @@ class TestBoundCookie(SimpleTestCase):
         assert check_bound_cookie(value, "b1") == CookieCheck.VALID
 
 
+_BASE_FACTS = BoundRequest(
+    check=CookieCheck.MISSING,
+    mode=Mode.ENFORCE,
+    binding_age=timedelta(minutes=5),
+    cross_site=False,
+    navigation=False,
+    bounced=False,
+    refresh_skipped=False,
+)
+
+
+class TestRefusalDecision(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("valid_cookie", {"check": CookieCheck.VALID}, Action.ALLOW),
+            ("flag_off", {"mode": Mode.OFF}, Action.ALLOW),
+            ("fresh_binding_missing", {"binding_age": timedelta(seconds=5)}, Action.ALLOW),
+            (
+                "fresh_binding_old_cookie",
+                {"binding_age": timedelta(seconds=5), "check": CookieCheck.WRONG_SESSION},
+                Action.ALLOW,
+            ),
+            (
+                "fresh_binding_expired",
+                {"binding_age": timedelta(seconds=5), "check": CookieCheck.EXPIRED},
+                Action.END_SESSION,
+            ),
+            ("shadow", {"mode": Mode.SHADOW}, Action.RECORD),
+            ("same_origin", {}, Action.END_SESSION),
+            ("cross_site_navigation", {"cross_site": True, "navigation": True}, Action.BOUNCE),
+            (
+                "cross_site_navigation_after_bounce",
+                {"cross_site": True, "navigation": True, "bounced": True},
+                Action.END_SESSION,
+            ),
+            ("cross_site_fetch", {"cross_site": True}, Action.REJECT),
+            ("refresh_skipped", {"refresh_skipped": True}, Action.RETRY_LATER),
+        ]
+    )
+    def test_decide(self, _name, overrides, expected):
+        assert decide(dataclasses.replace(_BASE_FACTS, **overrides)) == expected
+
+
 @override_settings(DBSC_ENABLED=True, SESSION_COOKIE_SECURE=False)
 class TestDeviceBoundSessionFlow(APIBaseTest):
     def setUp(self):
@@ -193,6 +243,9 @@ class TestDeviceBoundSessionFlow(APIBaseTest):
 
     def _session_row(self) -> Session | None:
         return Session.objects.filter(session_key=self.client.session.session_key).first()
+
+    def _past_grace(self) -> time_machine.travel:
+        return time_machine.travel(timezone.now() + timedelta(minutes=2), tick=False)
 
     def test_registration_binds_the_session_and_stores_only_the_key(self):
         binding_id = self._register(extra_jwk_members={"kid": "\u0000"})
@@ -242,6 +295,164 @@ class TestDeviceBoundSessionFlow(APIBaseTest):
         row = self._session_row()
         assert row is not None and row.dbsc_binding is not None
         assert row.dbsc_binding["jwk"] == _public_jwk(self.key)
+
+    @parameterized.expand(
+        [
+            ("shadow", "shadow", "/api/users/@me/", timedelta(minutes=2), None, 200, True),
+            ("enforce_fresh_binding", "enforce", "/api/users/@me/", timedelta(0), None, 200, True),
+            ("enforce_after_grace", "enforce", "/api/users/@me/", timedelta(seconds=30), None, 401, False),
+            ("enforce_api", "enforce", "/api/users/@me/", timedelta(minutes=2), "Windows", 401, False),
+            ("enforce_page", "enforce", "/insights", timedelta(minutes=2), None, 302, False),
+            ("enforce_unrouted_dbsc_path", "enforce", "/dbsc/anything", timedelta(minutes=2), None, 302, False),
+            ("enforce_macos_binding", "enforce", "/api/users/@me/", timedelta(minutes=2), "macOS", 200, True),
+        ]
+    )
+    def test_session_cookie_without_the_bound_cookie(
+        self, _name, mode, path, elapsed, platform, status, session_survives
+    ):
+        self._register(platform=platform)
+        self.mode = mode
+        session_key = self.client.session.session_key
+        del self.client.cookies[cookie_name()]
+
+        with (
+            time_machine.travel(timezone.now() + elapsed, tick=False) as traveller,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            if not session_survives:
+                assert self.client.get(path).status_code == 503
+                assert Session.objects.filter(session_key=session_key).exists()
+                traveller.shift(timedelta(seconds=escalation.STRIKE_WINDOW_SECONDS))
+            response = self.client.get(path)
+
+        assert response.status_code == status
+        if status == 302:
+            assert response.headers["Location"] == "/login?reason=session_risk"
+        if status == 401:
+            assert response.json() == DjangoClient().get(path).json()
+        assert Session.objects.filter(session_key=session_key).exists() == session_survives
+        ended = not session_survives
+        assert ActivityLog.objects.filter(activity="logged_out", user=self.user).exists() == ended
+
+    def test_a_refresh_while_the_session_waits_for_its_device_keeps_the_session(self):
+        binding_id = self._register(platform="Windows")
+        self.mode = "enforce"
+        session_key = self.client.session.session_key
+        del self.client.cookies[cookie_name()]
+
+        with self._past_grace() as traveller:
+            assert self.client.get("/api/users/@me/").status_code == 503
+            self._refresh(binding_id)
+            del self.client.cookies[cookie_name()]
+            traveller.shift(timedelta(seconds=escalation.STRIKE_WINDOW_SECONDS))
+
+            assert self.client.get("/api/users/@me/").status_code == 503
+
+        assert Session.objects.filter(session_key=session_key).exists()
+
+    @parameterized.expand([("signed_by_a_key_this_server_lacks", False), ("expired_by_clock_skew", True)])
+    def test_a_bound_cookie_this_server_cannot_verify_is_cleared_so_the_browser_refreshes(self, _name, expired):
+        binding_id = self._register(platform="Windows")
+        self.mode = "enforce"
+        session_key = self.client.session.session_key
+        signing_keys = settings.DBSC_COOKIE_SIGNING_KEYS if expired else ["newer-key"]
+        unverifiable = HttpResponse()
+        with (
+            override_settings(DBSC_COOKIE_SIGNING_KEYS=signing_keys),
+            time_machine.travel(timezone.now() - timedelta(minutes=15 if expired else 0), tick=False),
+        ):
+            set_bound_cookie(unverifiable, binding_id)
+        self.client.cookies[cookie_name()] = unverifiable.cookies[cookie_name()].value
+
+        with self._past_grace():
+            refused = self.client.get("/api/users/@me/")
+
+        assert refused.status_code == 503
+        assert refused.cookies[cookie_name()]["max-age"] == 0
+        assert Session.objects.filter(session_key=session_key).exists()
+        self._refresh(binding_id)
+        assert self.client.get("/api/users/@me/").status_code == 200
+
+    def test_shadow_logs_one_refusal_per_binding_while_it_repeats(self):
+        self._register()
+        del self.client.cookies[cookie_name()]
+
+        with self._past_grace(), capture_logs() as logs:
+            for _ in range(3):
+                assert self.client.get("/api/users/@me/").status_code == 200
+
+        assert [entry["action"] for entry in logs if entry["event"] == "dbsc_refused"] == ["record"]
+
+    def test_cross_site_navigation_bounces_through_our_origin_before_refusing(self):
+        self._register()
+        self.mode = "enforce"
+        session_key = self.client.session.session_key
+        del self.client.cookies[cookie_name()]
+        cross_site_navigation = {"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate"}
+
+        with self._past_grace() as traveller:
+            bounced = self.client.get("/insights", headers=cross_site_navigation)
+            assert bounced.status_code == 200
+            assert b'http-equiv="refresh"' in bounced.content
+            assert Session.objects.filter(session_key=session_key).exists()
+
+            assert self.client.get("/insights", headers=cross_site_navigation).status_code == 503
+            traveller.shift(timedelta(seconds=escalation.STRIKE_WINDOW_SECONDS))
+            refused = self.client.get("/insights", headers=cross_site_navigation)
+
+        assert refused.status_code == 302
+        assert not Session.objects.filter(session_key=session_key).exists()
+
+    @parameterized.expand(
+        [
+            ("cross_site_fetch", {"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "cors"}, "/api/users/@me/", 401),
+            ("extension", {"Sec-Fetch-Site": "none", "Sec-Fetch-Mode": "cors"}, "/api/users/@me/", 401),
+            ("extension_page_fetch", {"Sec-Fetch-Mode": "cors", "Origin": "chrome-extension://abc"}, "/insights", 401),
+            ("skipped_refresh", {"Sec-Fetch-Mode": "cors", protocol.SKIPPED_HEADER: "server_error"}, "/insights", 503),
+        ]
+    )
+    def test_refusals_that_return_no_data_never_end_the_session(self, _name, headers, path, status):
+        binding_id = self._register(platform="Windows")
+        caches["dbsc_challenges"].clear()
+        self._refresh(binding_id)
+        self.mode = "enforce"
+        session_key = self.client.session.session_key
+        del self.client.cookies[cookie_name()]
+
+        with self._past_grace():
+            statuses = {
+                self.client.get(path, headers=headers).status_code for _ in range(escalation.SOFT_REFUSAL_LIMIT + 1)
+            }
+
+        assert statuses == {status}
+        assert Session.objects.filter(session_key=session_key).exists()
+
+    @parameterized.expand(
+        [
+            ("no_refresh_succeeds_anywhere", False, False, True),
+            ("refreshes_succeed_elsewhere", True, False, False),
+            ("its_own_binding_refreshes_meanwhile", True, True, True),
+        ]
+    )
+    def test_repeated_bounces_end_the_session(self, _name, refreshes_elsewhere, refreshes_meanwhile, session_survives):
+        binding_id = self._register(platform="Windows")
+        caches["dbsc_challenges"].clear()
+        if refreshes_elsewhere:
+            self._refresh(binding_id)
+        self.mode = "enforce"
+        session_key = self.client.session.session_key
+        del self.client.cookies[cookie_name()]
+        cross_site_navigation = {"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate"}
+
+        with self._past_grace(), self.captureOnCommitCallbacks(execute=True):
+            for attempt in range(escalation.SOFT_REFUSAL_LIMIT + 1):
+                if refreshes_meanwhile and attempt == escalation.SOFT_REFUSAL_LIMIT // 2:
+                    self._refresh(binding_id)
+                    del self.client.cookies[cookie_name()]
+                self.client.get("/insights", headers=cross_site_navigation)
+                self.client.cookies.pop(BOUNCE_COOKIE, None)
+
+        assert Session.objects.filter(session_key=session_key).exists() == session_survives
 
     def _refresh(self, binding_id: str) -> HttpResponse:
         session_header = {protocol.SESSION_ID_HEADER: f'"{binding_id}"'}
@@ -294,6 +505,23 @@ class TestDeviceBoundSessionFlow(APIBaseTest):
         assert self.client.post("/dbsc/refresh", headers={protocol.SESSION_ID_HEADER: '"\u00e9"'}).status_code == 401
         with override_settings(DBSC_COOKIE_SIGNING_KEYS=[]):
             assert self.client.post("/dbsc/refresh", headers={protocol.SESSION_ID_HEADER: '"x"'}).status_code == 503
+
+    def test_refresh_signed_by_another_key_ends_the_session_in_enforce_mode(self):
+        binding_id = self._register()
+        self.mode = "enforce"
+        session_key = self.client.session.session_key
+        session_header = {protocol.SESSION_ID_HEADER: f'"{binding_id}"'}
+        challenge_header = self.client.post("/dbsc/refresh", headers=session_header).headers[protocol.CHALLENGE_HEADER]
+        challenge = protocol.parse_sf_string(challenge_header)
+        assert challenge is not None
+
+        response = self.client.post(
+            "/dbsc/refresh",
+            headers={**session_header, protocol.RESPONSE_HEADER: f'"{_proof(_ec_key(), challenge)}"'},
+        )
+
+        assert response.status_code == 401
+        assert not Session.objects.filter(session_key=session_key).exists()
 
     def _impersonate(self) -> tuple[str, User]:
         self.user.is_staff = True
