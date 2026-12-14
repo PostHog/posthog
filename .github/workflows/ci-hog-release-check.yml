@@ -78,6 +78,8 @@ jobs:
               continue-on-error: true
               with:
                   bun-version: 1.4.5
+                  # No master run saves this cache, so each pull request would save its own copy.
+                  no-cache: true
 
             # Both builds write a metafile listing every source file they compile in.
             - name: Build hog and the CLI library
