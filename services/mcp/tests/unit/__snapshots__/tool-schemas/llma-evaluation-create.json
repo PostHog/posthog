@@ -140,7 +140,7 @@
                             "type": "string"
                         },
                         "provider": {
-                            "description": "* `openai` - Openai\n* `anthropic` - Anthropic\n* `gemini` - Gemini\n* `openrouter` - Openrouter\n* `fireworks` - Fireworks\n* `azure_openai` - Azure OpenAI\n* `together_ai` - Together AI\n* `minimax` - MiniMax\n* `system_one` - System One\n* `openai_compatible` - OpenAI-compatible",
+                            "description": "* `openai` - Openai\n* `anthropic` - Anthropic\n* `gemini` - Gemini\n* `openrouter` - Openrouter\n* `fireworks` - Fireworks\n* `azure_openai` - Azure OpenAI\n* `together_ai` - Together AI\n* `minimax` - MiniMax\n* `deepseek` - DeepSeek\n* `system_one` - System One\n* `openai_compatible` - OpenAI-compatible",
                             "enum": [
                                 "openai",
                                 "anthropic",
@@ -150,6 +150,8 @@
                                 "azure_openai",
                                 "together_ai",
                                 "minimax",
+                "deepseek",
+                                "deepseek",
                                 "system_one",
                                 "openai_compatible"
                             ],

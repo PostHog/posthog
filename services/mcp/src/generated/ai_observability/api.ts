@@ -2046,6 +2046,8 @@ export const EvaluationsCreateBody = () => zod
                                 'azure_openai',
                                 'together_ai',
                                 'minimax',
+            'deepseek',
+                                'deepseek',
                                 'system_one',
                                 'openai_compatible',
                             ])
@@ -2529,6 +2531,8 @@ export const EvaluationsPartialUpdateBody = () => zod
                                 'azure_openai',
                                 'together_ai',
                                 'minimax',
+            'deepseek',
+                                'deepseek',
                                 'system_one',
                                 'openai_compatible',
                             ])
@@ -3212,6 +3216,7 @@ export const LlmAnalyticsModelsRetrieveQueryParams = () => zod.object({
             'fireworks',
             'gemini',
             'minimax',
+            'deepseek',
             'openai',
             'openai_compatible',
             'openrouter',
