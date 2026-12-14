@@ -45,7 +45,7 @@ class AppendProgress:
 
     def require_overlap(self, connection: Connection, mutations: list[str]) -> None:
         if not self._inserts or not mutations:
-            raise RuntimeError("Inconclusive probe: missing Trino query IDs")
+            raise RuntimeError("Inconclusive probe: missing Truffle query IDs")
         with closing(connection.cursor()) as cursor:
             cursor.execute(
                 f"""SELECT 1 FROM system.runtime.tasks i
@@ -59,7 +59,7 @@ class AppendProgress:
             )
             if not cursor.fetchall():
                 raise RuntimeError(
-                    "Inconclusive probe: no overlapping insert and mutation tasks on the same Trino node"
+                    "Inconclusive probe: no overlapping insert and mutation tasks on the same Truffle node"
                 )
 
 
