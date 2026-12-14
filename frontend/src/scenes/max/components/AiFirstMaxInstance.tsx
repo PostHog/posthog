@@ -237,11 +237,11 @@ interface ChatAreaProps {
     onStartNewConversation: () => void
 }
 
-function ChatArea({ threadVisible, conversation, onStartNewConversation }: ChatAreaProps): JSX.Element {
+export function ChatArea({ threadVisible, conversation, onStartNewConversation }: ChatAreaProps): JSX.Element {
     const hasMessages = threadVisible
 
     return (
-        <div className="flex flex-col grow overflow-y-auto" data-attr="max-scrollable">
+        <div className="flex flex-col grow overflow-y-auto" data-attr="max-scrollable" tabIndex={-1}>
             {/* Top spacer - fills space above content, shrinks when messages appear */}
             <div className={`transition-[flex-grow] duration-300 ease-out ${hasMessages ? 'grow-0' : 'grow'}`} />
 
