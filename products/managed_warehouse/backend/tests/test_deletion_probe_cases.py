@@ -1,5 +1,6 @@
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
+from datetime import UTC, datetime
 from threading import current_thread, main_thread
 from typing import cast
 
@@ -11,6 +12,7 @@ from trino.dbapi import Connection
 
 from products.managed_warehouse.backend.deletion_probe import run_probe
 from products.managed_warehouse.backend.deletion_probe_cases import run_cases
+from products.managed_warehouse.backend.deletion_probe_writer import AppendProgress
 
 
 def test_deletion_probe_preserves_controls_and_detects_duplicate_rows() -> None:
@@ -52,6 +54,7 @@ def test_deletion_probe_preserves_controls_and_detects_duplicate_rows() -> None:
         ("serial", RuntimeError, "Inconclusive"),
         ("different_node", RuntimeError, "Inconclusive"),
         ("hidden_append", AssertionError, "adhoc_uuid: missing [1-9]"),
+        ("mid_delete_append", AssertionError, "adhoc_uuid: missing 1 rows.*uuid=mid-delete"),
         ("misrouted", AssertionError, "adhoc_uuid: missing 0 rows, unexpected 1 rows"),
         (
             "restored_person",
@@ -69,8 +72,14 @@ def test_deletion_probe_preserves_controls_and_detects_duplicate_rows() -> None:
     ],
 )
 def test_probe_verifies_destination_overlap_and_survivors(
-    scenario: str, failure: type[Exception] | None, message: str
+    scenario: str, failure: type[Exception] | None, message: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    if scenario == "mid_delete_append":
+        progress = AppendProgress()
+        monkeypatch.setattr(
+            "products.managed_warehouse.backend.deletion_probe_cases.concurrent_appends",
+            lambda connect, table: nullcontext(progress),
+        )
     with duckdb.connect(":memory:") as db:
         db.execute("CREATE SCHEMA deletion_probe")
         db.execute("ATTACH ':memory:' AS trino_system")
@@ -109,9 +118,19 @@ def test_probe_verifies_destination_overlap_and_survivors(
                     if next_read and sql.startswith("SELECT"):
                         sql = f"SELECT * FROM ({sql}) {next_read}"
                         next_read = ""
-                    if sql.startswith("DELETE") and "inserted_at" in sql:
+                    if sql.startswith("DELETE") and "uuid = ?" in sql and "inserted_at" in sql:
+                        if scenario == "mid_delete_append":
+                            stamp = datetime(2025, 3, 1, tzinfo=UTC)
+                            session.execute(
+                                f'INSERT INTO {table} (team_id, uuid, "timestamp") VALUES (3, ?, ?)',
+                                ["mid-delete", stamp],
+                            )
+                            progress.issued_rows.append((3, "mid-delete", None, None, stamp, None, None, None, None))
+                            progress._inserts.append("INSERT")
+                            progress.count += 1
                         next_read = {
                             "hidden_append": "WHERE team_id <> 3",
+                            "mid_delete_append": "WHERE uuid <> 'mid-delete'",
                             "misrouted": (
                                 f"UNION ALL SELECT * REPLACE (3 AS team_id) FROM {table} "
                                 "WHERE team_id = 2 AND uuid = 'queued' AND inserted_at IS NULL"

@@ -34,15 +34,15 @@ def _verify_rows(
     operation: str,
     expected: Iterable[tuple[object, ...]],
     writer: AppendProgress | None,
-    confirmed: int,
 ) -> None:
     wanted = Counter(expected)
-    if writer:
-        wanted.update(writer.issued_rows[:confirmed])
     with closing(connection.cursor()) as reader:
+        confirmed = writer.count if writer else 0
         reader.execute(f"SELECT {_COLUMNS} FROM {table}")
         rows = reader.fetchall()
         optional = writer.issued_rows[confirmed:] if writer else []
+    if writer:
+        wanted.update(writer.issued_rows[:confirmed])
     actual = Counter(tuple(row) for row in rows)
     missing = wanted - actual
     unexpected = actual - wanted - Counter(optional)
@@ -98,7 +98,6 @@ def run_cases(connection: Connection, table: str, connect: Connect | None = None
     mutations: list[str] = []
 
     def execute(operation: str, sql: str, params: tuple[object, ...]) -> None:
-        confirmed = writer.count if writer else 0
         started = perf_counter()
         try:
             with closing(connection.cursor()) as cursor:
@@ -109,7 +108,7 @@ def run_cases(connection: Connection, table: str, connect: Connect | None = None
         except Exception as error:
             error.add_note(f"Deletion probe failed during {operation} after {perf_counter() - started:.3f}s")
             raise
-        _verify_rows(connection, table, operation, expected.values(), writer, confirmed)
+        _verify_rows(connection, table, operation, expected.values(), writer)
         timings[operation] = perf_counter() - started
 
     appends = concurrent_appends(connect, table) if connect else nullcontext()
@@ -158,7 +157,7 @@ def run_cases(connection: Connection, table: str, connect: Connect | None = None
         )
         delete("retention", '"timestamp" < ?', (retention,), ("expired",))
     if writer:
-        _verify_rows(connection, table, "after writer stopped", expected.values(), writer, writer.count)
+        _verify_rows(connection, table, "after writer stopped", expected.values(), writer)
         writer.require_overlap(connection, mutations)
     expected = {key: row for key, row in expected.items() if key[0] == 2}
     execute("team_purge", f"DELETE FROM {table} WHERE team_id = ?", (1,))
