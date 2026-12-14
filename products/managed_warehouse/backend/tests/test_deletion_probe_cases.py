@@ -44,7 +44,9 @@ def test_deletion_probe_preserves_controls_and_detects_duplicate_rows() -> None:
             run_cases(connection, table)
 
 
-@pytest.mark.parametrize("scenario", ["overlap", "serial", "different_node", "restored", "lost_control"])
+@pytest.mark.parametrize(
+    "scenario", ["overlap", "serial", "different_node", "restored", "lost_control", "timestamp", "drop"]
+)
 def test_concurrent_probe_requires_overlapping_tasks_and_final_controls(scenario: str) -> None:
     with duckdb.connect(":memory:") as db:
         db.execute("CREATE SCHEMA deletion_probe")
@@ -62,6 +64,7 @@ def test_concurrent_probe_requires_overlapping_tasks_and_final_controls(scenario
         @contextmanager
         def connect() -> Iterator[Connection]:
             connection = MagicMock(spec=Connection)
+            connection.catalog = "development"
             with db.cursor() as session:
                 cursor = connection.cursor.return_value
 
@@ -71,6 +74,8 @@ def test_concurrent_probe_requires_overlapping_tasks_and_final_controls(scenario
                     if sql.startswith("CREATE"):
                         table = sql.split()[2]
                         sql = sql.split(" WITH (partitioning")[0].replace("TIMESTAMP(6) WITH TIME ZONE", "TIMESTAMPTZ")
+                    if sql.startswith("DROP") and scenario == "drop":
+                        raise ConnectionError("lost response")
                     session.execute(sql.replace("system.runtime.tasks", "trino_system.runtime.tasks"), params)
 
                 cursor.execute.side_effect = execute
@@ -78,15 +83,27 @@ def test_concurrent_probe_requires_overlapping_tasks_and_final_controls(scenario
                 yield connection
                 if current_thread() != main_thread():
                     if scenario == "restored":
+                        assert session.execute(f"SELECT count(*) FROM {table} WHERE team_id = 1").fetchone()[0] > 0
                         session.execute(f"INSERT INTO {table} (team_id) VALUES (1)")
                     if scenario == "lost_control":
                         session.execute(f"DELETE FROM {table} WHERE team_id = 2")
+                    if scenario == "timestamp":
+                        session.execute(f'UPDATE {table} SET "timestamp" = NULL WHERE team_id = 3')
 
         if scenario in ("restored", "lost_control"):
             with pytest.raises(AssertionError, match="after writer stopped"):
                 run_probe(connect, concurrent=True)
+        elif scenario == "timestamp":
+            with pytest.raises(RuntimeError, match="append verification failed"):
+                run_probe(connect, concurrent=True)
+        elif scenario == "drop":
+            with pytest.raises(ConnectionError) as error:
+                run_probe(connect, concurrent=False)
+            assert f"development.{table}" in str(error.value.__notes__)
         elif scenario == "overlap":
-            assert run_probe(connect, concurrent=True)["verified_appends"]
+            result = run_probe(connect, concurrent=True)
+            assert result["verified_appends"]
+            assert result["overlap_evidence"] == "query_tasks_only"
         else:
             with pytest.raises(RuntimeError, match="Inconclusive"):
                 run_probe(connect, concurrent=True)
@@ -95,6 +112,7 @@ def test_concurrent_probe_requires_overlapping_tasks_and_final_controls(scenario
 @pytest.mark.parametrize("failure_at", ["CREATE", "INSERT"])
 def test_probe_only_drops_its_own_confirmed_table(failure_at: str) -> None:
     connection = MagicMock(spec=Connection)
+    connection.catalog = "development"
     statements: list[str] = []
 
     def execute(sql: str, *args: object) -> None:

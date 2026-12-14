@@ -515,9 +515,12 @@ python manage.py check_warehouse_deletions --organization-id "$ORG_ID" --concurr
 ```
 
 The first run reports seconds per operation including verification. It compares every synthetic row after each change, including another team's rows with the same UUIDs.
-The second run appends a third team's rows to the March 1 fixture partition. After the writer stops, it checks every appended UUID and rechecks both original teams.
-It requires read access to `system.runtime.tasks` and overlapping insert and mutation tasks on the same Trino node for that partition.
-Missing task history or timestamps that only touch leave the run inconclusive. Task overlap does not prove that commits raced.
+The second run appends a third team's rows to the March 1 fixture partition. After the writer stops, it checks every appended UUID and timestamp and rechecks both original teams.
+It then runs the team purge without concurrent writes and checks all three teams again. This prevents the purge from hiding rows that an append restored.
+The probe uses `system.runtime.tasks` to check whether an insert task and a mutation task overlapped on the same Trino node.
+Missing task history or timestamps that only touch leave the run inconclusive. A pass shows query-task overlap only (`query_tasks_only`).
+Coordinator or exchange tasks can overlap even when data tasks run in sequence. This check cannot establish partition-level overlap or a commit race.
+If creation or cleanup fails, check the catalog and generated table name in the exception before removing any leftover table.
 The probe does not retry conflicts. Compare the results with the catalog's compaction and ingestion metrics.
 
 The fixtures simulate source and export times and use fixed JSON strings to test updates.

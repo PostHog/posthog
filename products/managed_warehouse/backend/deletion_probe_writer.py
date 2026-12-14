@@ -16,6 +16,7 @@ if TYPE_CHECKING:
 
 _APPEND_INTERVAL_SECONDS = 0.25
 _MAX_APPENDS = 1000
+_APPEND_TIMESTAMP = datetime(2025, 3, 1, tzinfo=UTC)
 
 
 class AppendProgress:
@@ -35,7 +36,7 @@ class AppendProgress:
                     if self.count >= _MAX_APPENDS:
                         raise RuntimeError("Concurrent writer reached its append limit before the probe finished")
                     identity = str(uuid4())
-                    cursor.execute(insert, [identity, datetime(2025, 3, 1, tzinfo=UTC)])
+                    cursor.execute(insert, [identity, _APPEND_TIMESTAMP])
                     cursor.fetchall()
                     self._completed.append(identity)
                     if cursor.query_id:
@@ -64,12 +65,12 @@ class AppendProgress:
                     "Inconclusive probe: no overlapping insert and mutation tasks on the same Trino node"
                 )
 
-    def _verify(self, connect: Connect, table: str) -> None:
-        with connect() as connection, closing(connection.cursor()) as cursor:
-            query = f"SELECT uuid FROM {table} WHERE team_id = 3"
+    def verify(self, connection: Connection, table: str) -> None:
+        with closing(connection.cursor()) as cursor:
+            query = f'SELECT uuid, "timestamp" FROM {table} WHERE team_id = 3'
             cursor.execute(query)
-            actual = Counter(row[0] for row in cursor.fetchall())
-        expected = Counter(self._completed)
+            actual = Counter(tuple(row) for row in cursor.fetchall())
+        expected = Counter((identity, _APPEND_TIMESTAMP) for identity in self._completed)
         if actual != expected:
             raise RuntimeError(
                 f"Concurrent append verification failed: {(expected - actual).total()} missing, "
@@ -97,7 +98,8 @@ def concurrent_appends(connect: Connect, table: str) -> Iterator[AppendProgress]
         failures.append(error)
     if progress.count:
         try:
-            progress._verify(connect, table)
+            with connect() as connection:
+                progress.verify(connection, table)
         except Exception as exc:
             failures.append(exc)
     if len(failures) > 1:

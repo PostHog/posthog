@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Iterable
 from contextlib import closing, nullcontext
 from datetime import UTC, datetime, timedelta
 from time import perf_counter
@@ -17,6 +18,17 @@ if TYPE_CHECKING:
 _COLUMNS = 'team_id, uuid, person_id, event, "timestamp", inserted_at, _inserted_at, properties, person_properties'
 _PROPERTIES = '{"remove":1,"keep":2,"$set":{"remove":1,"keep":4},"$set_once":{"remove":1,"keep":6}}'
 _PERSON_PROPERTIES = '{"remove":7,"keep":8}'
+
+
+def _verify_rows(connection: Connection, table: str, operation: str, expected: Iterable[tuple[object, ...]]) -> None:
+    with closing(connection.cursor()) as reader:
+        reader.execute(f"SELECT {_COLUMNS} FROM {table} WHERE team_id IN (?, ?)", (1, 2))
+        actual = Counter(tuple(row) for row in reader.fetchall())
+    wanted = Counter(expected)
+    if actual != wanted:
+        raise AssertionError(
+            f"{operation}: missing {(wanted - actual).total()} rows, unexpected {(actual - wanted).total()} rows"
+        )
 
 
 def run_cases(connection: Connection, table: str, connect: Connect | None = None) -> dict[str, object]:
@@ -60,35 +72,22 @@ def run_cases(connection: Connection, table: str, connect: Connect | None = None
     timings: dict[str, float] = {}
     mutations: list[str] = []
 
-    def verify(operation: str) -> None:
-        with closing(connection.cursor()) as reader:
-            reader.execute(f"SELECT {_COLUMNS} FROM {table} WHERE team_id IN (?, ?)", (1, 2))
-            actual = Counter(tuple(row) for row in reader.fetchall())
-        wanted = Counter(expected.values())
-        if actual != wanted:
-            raise AssertionError(
-                f"{operation}: missing {(wanted - actual).total()} rows, unexpected {(actual - wanted).total()} rows"
-            )
-
-    appends = concurrent_appends(connect, table) if connect else nullcontext()
-    with appends as writer, closing(connection.cursor()) as cursor:
-
-        def execute(operation: str, sql: str, params: tuple[object, ...]) -> None:
-            started = perf_counter()
-            try:
+    def execute(operation: str, sql: str, params: tuple[object, ...]) -> None:
+        started = perf_counter()
+        try:
+            with closing(connection.cursor()) as cursor:
                 cursor.execute(sql, params)
                 cursor.fetchall()
-            except Exception as error:
-                error.add_note(f"Deletion probe failed during {operation} after {perf_counter() - started:.3f}s")
-                raise
-            if (
-                writer
-                and operation in {"adhoc_uuid", "direct_uuid", "person", "property_rewrite", "team_purge"}
-                and cursor.query_id
-            ):
-                mutations.append(cursor.query_id)
-            verify(operation)
-            timings[operation] = perf_counter() - started
+                if connect and operation not in {"seed", "team_purge"} and cursor.query_id:
+                    mutations.append(cursor.query_id)
+        except Exception as error:
+            error.add_note(f"Deletion probe failed during {operation} after {perf_counter() - started:.3f}s")
+            raise
+        _verify_rows(connection, table, operation, expected.values())
+        timings[operation] = perf_counter() - started
+
+    appends = concurrent_appends(connect, table) if connect else nullcontext()
+    with appends as writer:
 
         def delete(operation: str, predicate: str, params: tuple[object, ...], labels: tuple[str, ...]) -> None:
             for label in labels:
@@ -132,10 +131,12 @@ def run_cases(connection: Connection, table: str, connect: Connect | None = None
             ('"remove":1,', "", '"remove":7,', "", 1, "edit", cutoff),
         )
         delete("retention", '"timestamp" < ?', (cutoff,), ("expired", "person_late"))
-        expected = {key: row for key, row in expected.items() if key[0] == 2}
-        execute("team_purge", f"DELETE FROM {table} WHERE team_id = ?", (1,))
     if writer:
-        verify("after writer stopped")
+        _verify_rows(connection, table, "after writer stopped", expected.values())
         writer.require_overlap(connection, mutations)
-        return {"seconds": timings, "verified_appends": writer.count}
+    expected = {key: row for key, row in expected.items() if key[0] == 2}
+    execute("team_purge", f"DELETE FROM {table} WHERE team_id = ?", (1,))
+    if writer:
+        writer.verify(connection, table)
+        return {"seconds": timings, "verified_appends": writer.count, "overlap_evidence": "query_tasks_only"}
     return {"seconds": timings}

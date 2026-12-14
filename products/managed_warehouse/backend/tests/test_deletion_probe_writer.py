@@ -3,6 +3,7 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
+from datetime import datetime
 from threading import Event
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
@@ -42,6 +43,7 @@ class TestConcurrentAppends(TestCase):
             db.create_function("signal_progress", 0, observe_insert)
             connection = MagicMock()
             cursor = db.cursor()
+            cursor.row_factory = lambda _, row: (row[0], datetime.fromisoformat(row[1]))
             connection.cursor.return_value = MagicMock(wraps=cursor, query_id="append")
             connection.cursor.return_value.execute.side_effect = lambda sql, params=(): cursor.execute(
                 sql, tuple(map(str, params))

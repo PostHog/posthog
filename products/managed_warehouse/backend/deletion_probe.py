@@ -21,11 +21,19 @@ def run_probe(connect: Connect, *, concurrent: bool) -> dict[str, object]:
             ) WITH (partitioning = ARRAY['day(timestamp)'])""")
             cursor.fetchall()
         except Exception as error:
-            error.add_note(f"Could not confirm creation of {table}. Check the catalog before cleaning up.")
+            error.add_note(
+                f"Could not confirm creation of {connection.catalog}.{table}. Check the catalog before cleaning up."
+            )
             raise
 
         try:
             return run_cases(connection, table, connect if concurrent else None)
         finally:
-            cursor.execute(f"DROP TABLE {table}")
-            cursor.fetchall()
+            try:
+                cursor.execute(f"DROP TABLE {table}")
+                cursor.fetchall()
+            except Exception as error:
+                error.add_note(
+                    f"Could not confirm removal of {connection.catalog}.{table}. Check the catalog before cleaning up."
+                )
+                raise
