@@ -49,6 +49,7 @@ def test_deletion_probe_preserves_controls_and_detects_duplicate_rows() -> None:
         ("overlap", None, ""),
         ("serial", RuntimeError, "Inconclusive"),
         ("different_node", RuntimeError, "Inconclusive"),
+        ("hidden_append", AssertionError, "adhoc_uuid: missing [1-9]"),
         ("restored", AssertionError, "after writer stopped"),
         ("lost_control", AssertionError, "after writer stopped"),
         ("timestamp", AssertionError, "after writer stopped"),
@@ -87,15 +88,21 @@ def test_probe_verifies_destination_overlap_and_survivors(
             connection.port = 443
             with db.cursor() as session:
                 cursor = connection.cursor.return_value
+                hide_appends = False
 
                 def execute(sql: str, params: object = None) -> None:
-                    nonlocal table
+                    nonlocal table, hide_appends
                     cursor.query_id = sql.split()[0]
                     if sql.startswith("CREATE"):
                         table = sql.split()[2]
                         sql = sql.split(" WITH (partitioning")[0].replace("TIMESTAMP(6) WITH TIME ZONE", "TIMESTAMPTZ")
                     if sql.startswith("DROP") and scenario == "drop":
                         raise ConnectionError("lost response")
+                    if hide_appends and sql.startswith("SELECT"):
+                        sql = f"SELECT * FROM ({sql}) WHERE team_id <> 3"
+                        hide_appends = False
+                    if scenario == "hidden_append" and sql.startswith("DELETE") and "inserted_at" in sql:
+                        hide_appends = True
                     session.execute(sql.replace("system.runtime.tasks", "trino_system.runtime.tasks"), params)
                     if scenario == "unexpected" and sql.endswith("WHERE team_id = ?") and sql.startswith("DELETE"):
                         session.execute(f"INSERT INTO {table} (team_id) VALUES (99)")
@@ -107,14 +114,14 @@ def test_probe_verifies_destination_overlap_and_survivors(
                     if scenario == "restored":
                         assert session.execute(f"SELECT count(*) FROM {table} WHERE team_id = 1").fetchall()[0][0] > 0
                         session.execute(f"INSERT INTO {table} (team_id) VALUES (1)")
-                    if scenario == "null_team":
-                        session.execute(f"INSERT INTO {table} (team_id) VALUES (NULL)")
-                    if scenario == "lost_control":
-                        session.execute(f"DELETE FROM {table} WHERE team_id = 2")
-                    if scenario == "timestamp":
-                        session.execute(f'UPDATE {table} SET "timestamp" = NULL WHERE team_id = 3')
-                    if scenario == "identity":
-                        session.execute(f"UPDATE {table} SET uuid = 'replacement' WHERE team_id = 3")
+                    corruption = {
+                        "null_team": f"INSERT INTO {table} (team_id) VALUES (NULL)",
+                        "lost_control": f"DELETE FROM {table} WHERE team_id = 2",
+                        "timestamp": f'UPDATE {table} SET "timestamp" = NULL WHERE team_id = 3',
+                        "identity": f"UPDATE {table} SET uuid = 'replacement' WHERE team_id = 3",
+                    }
+                    if scenario in corruption:
+                        session.execute(corruption[scenario])
 
         if failure:
             with pytest.raises(failure, match=message) as error:

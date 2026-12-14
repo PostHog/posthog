@@ -524,7 +524,8 @@ python manage.py check_warehouse_deletions --organization-id "$ORG_ID" --concurr
 ```
 
 The first run reports seconds per operation including verification. It compares the entire table after each change, including another team's rows with the same UUIDs.
-The second run appends a third team's rows to the March 1 fixture partition. While the writer runs, the probe excludes only that team from comparisons.
+The second run appends a third team's rows to the March 1 fixture partition.
+Before each mutation, the probe records which appends the writer has confirmed. The next read must return those rows unchanged and may include newer appends.
 After the writer stops, it compares the entire table, including every appended UUID and timestamp.
 It then runs the team purge without concurrent writes and checks all three teams again. This prevents the purge from hiding rows that an append restored.
 The probe uses `system.runtime.tasks` to check whether an insert task and a mutation task overlapped on the same Trino node.
@@ -573,7 +574,8 @@ Use the [async sweep](../../posthog/dags/deletes.py) and [request jobs](../../po
    Test that new tables cannot bypass this classification.
 4. Check the deletion revision again when publishing a backfill or model. Reject stale output, drain writes through a recorded stream position and recheck late arrivals.
    After a lost commit response, reconcile the operation with the catalog before retrying.
-5. Verify fresh reads through both the owning catalog and the customer query path. Check retained rows as well as survivors.
+5. Use fresh reads through both the owning catalog and the customer query path to confirm that targeted rows are absent and retained rows are intact.
+   For property rewrites, verify that the requested keys are absent and the rest of each row is intact.
    Track physical erasure separately: restrict access to older snapshots, rewrite affected files, expire snapshots and confirm cleanup of obsolete objects and temporary selections.
    Agree on deadlines for visibility and physical cleanup before rollout. A timeout leaves the target pending.
 

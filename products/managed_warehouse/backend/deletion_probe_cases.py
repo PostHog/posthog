@@ -24,13 +24,11 @@ _PERSON_PROPERTIES = '{"remove":7,"keep":8}'
 def _verify_rows(
     connection: Connection, table: str, operation: str, expected: Iterable[tuple[object, ...]], *, writing: bool = False
 ) -> None:
-    with closing(connection.cursor()) as reader:
-        query = f"SELECT {_COLUMNS} FROM {table}"
-        if writing:
-            query += " WHERE team_id IS DISTINCT FROM 3"
-        reader.execute(query)
-        actual = Counter(tuple(row) for row in reader.fetchall())
     wanted = Counter(expected)
+    committed = {row[1] for row in wanted if row[0] == 3}
+    with closing(connection.cursor()) as reader:
+        reader.execute(f"SELECT {_COLUMNS} FROM {table}")
+        actual = Counter(tuple(row) for row in reader.fetchall() if not writing or row[0] != 3 or row[1] in committed)
     if actual != wanted:
         raise AssertionError(
             f"{operation}: missing {(wanted - actual).total()} rows, unexpected {(actual - wanted).total()} rows"
@@ -79,9 +77,9 @@ def run_cases(connection: Connection, table: str, connect: Connect | None = None
     }
     timings: dict[str, float] = {}
     mutations: list[str] = []
-    appended: list[tuple[object, ...]] = []
 
     def execute(operation: str, sql: str, params: tuple[object, ...]) -> None:
+        appended = list(writer.expected_rows()) if writer else []
         started = perf_counter()
         try:
             with closing(connection.cursor()) as cursor:
@@ -147,8 +145,7 @@ def run_cases(connection: Connection, table: str, connect: Connect | None = None
         )
         delete("retention", '"timestamp" < ?', (cutoff,), ("expired", "person_late"))
     if writer:
-        appended = list(writer.expected_rows())
-        _verify_rows(connection, table, "after writer stopped", chain(expected.values(), appended))
+        _verify_rows(connection, table, "after writer stopped", chain(expected.values(), writer.expected_rows()))
         writer.require_overlap(connection, mutations)
     expected = {key: row for key, row in expected.items() if key[0] == 2}
     execute("team_purge", f"DELETE FROM {table} WHERE team_id = ?", (1,))
