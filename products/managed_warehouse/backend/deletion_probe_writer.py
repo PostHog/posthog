@@ -20,16 +20,9 @@ _APPEND_TIMESTAMP = datetime(2025, 3, 1, tzinfo=UTC)
 
 class AppendProgress:
     def __init__(self) -> None:
-        self._completed: list[str] = []
+        self.issued_rows: list[tuple[object, ...]] = []
+        self.count = 0
         self._inserts: list[str] = []
-
-    @property
-    def count(self) -> int:
-        return len(self._completed)
-
-    def expected_rows(self) -> Iterator[tuple[object, ...]]:
-        for identity in self._completed.copy():
-            yield (3, identity, None, None, _APPEND_TIMESTAMP, None, None, None, None)
 
     def _write(self, connect: Connect, table: str, ready: Event, stop: Event) -> None:
         try:
@@ -39,9 +32,10 @@ class AppendProgress:
                     if self.count >= _MAX_APPENDS:
                         raise RuntimeError("Concurrent writer reached its append limit before the probe finished")
                     identity = str(uuid4())
+                    self.issued_rows.append((3, identity, None, None, _APPEND_TIMESTAMP, None, None, None, None))
                     cursor.execute(insert, [identity, _APPEND_TIMESTAMP])
                     cursor.fetchall()
-                    self._completed.append(identity)
+                    self.count += 1
                     if cursor.query_id:
                         self._inserts.append(cursor.query_id)
                     ready.set()

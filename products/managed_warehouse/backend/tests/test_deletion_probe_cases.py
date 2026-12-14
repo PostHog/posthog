@@ -50,6 +50,7 @@ def test_deletion_probe_preserves_controls_and_detects_duplicate_rows() -> None:
         ("serial", RuntimeError, "Inconclusive"),
         ("different_node", RuntimeError, "Inconclusive"),
         ("hidden_append", AssertionError, "adhoc_uuid: missing [1-9]"),
+        ("misrouted", AssertionError, "adhoc_uuid: missing 0 rows, unexpected 1 rows"),
         ("restored", AssertionError, "after writer stopped"),
         ("lost_control", AssertionError, "after writer stopped"),
         ("timestamp", AssertionError, "after writer stopped"),
@@ -88,21 +89,27 @@ def test_probe_verifies_destination_overlap_and_survivors(
             connection.port = 443
             with db.cursor() as session:
                 cursor = connection.cursor.return_value
-                hide_appends = False
+                next_read = ""
 
                 def execute(sql: str, params: object = None) -> None:
-                    nonlocal table, hide_appends
+                    nonlocal table, next_read
                     cursor.query_id = sql.split()[0]
                     if sql.startswith("CREATE"):
                         table = sql.split()[2]
                         sql = sql.split(" WITH (partitioning")[0].replace("TIMESTAMP(6) WITH TIME ZONE", "TIMESTAMPTZ")
                     if sql.startswith("DROP") and scenario == "drop":
                         raise ConnectionError("lost response")
-                    if hide_appends and sql.startswith("SELECT"):
-                        sql = f"SELECT * FROM ({sql}) WHERE team_id <> 3"
-                        hide_appends = False
-                    if scenario == "hidden_append" and sql.startswith("DELETE") and "inserted_at" in sql:
-                        hide_appends = True
+                    if next_read and sql.startswith("SELECT"):
+                        sql = f"SELECT * FROM ({sql}) {next_read}"
+                        next_read = ""
+                    if sql.startswith("DELETE") and "inserted_at" in sql:
+                        next_read = {
+                            "hidden_append": "WHERE team_id <> 3",
+                            "misrouted": (
+                                f"UNION ALL SELECT * REPLACE (3 AS team_id) FROM {table} "
+                                "WHERE team_id = 2 AND uuid = 'queued' AND inserted_at IS NULL"
+                            ),
+                        }.get(scenario, "")
                     session.execute(sql.replace("system.runtime.tasks", "trino_system.runtime.tasks"), params)
                     if scenario == "unexpected" and sql.endswith("WHERE team_id = ?") and sql.startswith("DELETE"):
                         session.execute(f"INSERT INTO {table} (team_id) VALUES (99)")
