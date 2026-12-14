@@ -159,7 +159,8 @@ The result is the same as reading the rebuilt document, because the value is ser
 The original function still determines the return type, the missing-value default and any deeper keys.
 Key listings of the whole document, `properties` selected through a subquery, and `JSON_VALUE` (whose second argument is a JSONPath, not a key) keep reading the rebuilt document.
 A `LIKE` or `ILIKE` search of a whole `events_json` document, such as `toString(properties) ILIKE '%text%'`, tests each stored name and value without rebuilding the document.
-It still searches the rebuilt document when the pattern can match across a name and a value, as `'%"plan":"free"%'` can, or when the document has a restricted property.
+It still searches the rebuilt document when the pattern can match across a name and a value, as `'%"plan":"free"%'` can, or when the user running the query cannot see every property of that column (a hidden person property counts, because it hides `$set.<name>` in event properties).
+One result can differ from the rebuilt document: a pattern without `_` no longer matches the letters of a JSON escape, such as the `n` of `\n`.
 A JSON function with a key computed per row fails the query when the key names `$feature/<key>` or `$active_feature_flags`, because no stored document holds those keys.
 The legacy table stores flags as sent, so HogQL reads every flag property there as stored, `$feature_flags` included.
 
