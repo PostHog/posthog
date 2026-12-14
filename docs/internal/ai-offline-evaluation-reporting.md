@@ -203,6 +203,7 @@ Score definitions and experiment runs use the same team and component tags:
 | Dashboards           | `team:product-analytics`, `component:dashboards`                                            |
 | Signals grouping     | `team:self-driving`, `component:signals/grouping`                                           |
 | Signals scout safety | `team:self-driving`, `component:signals/scout-safety`                                       |
+| MCP agent evals      | `team:mcp-analytics`, `component:mcp/agent-evals`                                           |
 
 `OfflineEvalSuite.tags` supplies the experiment tags. Delivery records the successful upload and results link once the experiment has completed, then calls the publisher's `tag()` method to update tags through the Python SDK's `experiment.set_tags(...)`. Tagging has its own five-second deadline outside the upload deadline. Tags are mutable metadata, separate from the immutable creation declaration and scorer versions.
 
@@ -346,6 +347,26 @@ Each execution has a fresh experiment ID, so repeated runs do not overwrite one 
 `--no-capture` suppresses result uploads and trace capture.
 `POSTHOG_PROJECT_API_KEY` and `POSTHOG_HOST` remain the separate trace-capture settings.
 Runs appear in the offline experiments UI.
+
+## MCP agent evals
+
+The MCP agent evals in `products/mcp_analytics/` publish through `OfflineEvalPublisher` as a separate, explicit step.
+Run the agent with `run_mcp_evals`, grade the report with `grade_mcp_evals`, then upload both reports:
+
+```bash
+export POSTHOG_OFFLINE_EVAL_API_KEY='your-secret-key'
+python -m products.mcp_analytics.evals.offline_upload --report run.json --graded graded.json
+```
+
+`grade_mcp_evals` never uploads. It records a SHA-256 digest of the run file it graded.
+The upload refuses a run file edited since grading, or a graded report whose trials are not the run's trials in the run's order. Grade the run again in either case.
+Runs of scenarios drafted from recorded usage are refused unless `--allow-recorded-scenarios` is passed.
+`--server-version` sets the experiment's application version and name, so two builds served from the same origin can be told apart. It defaults to the server origin.
+The command exits nonzero whenever nothing was uploaded, including when the API key is not set, and prints the experiment URL on success.
+
+Each trial becomes one item, with one result per grader (`expected_tools`, `tool_errors`, `judge`, `jev`). These scorers target project `2` with version UUIDs pinned in `offline_upload.py`.
+Items include the scenario's request, the agent's answer and its tool call inputs, but not tool results. The answer can repeat what the server returned, so leave a run out when that data may not go to project `2`.
+A trial whose MCP session failed (`mcp_error`) or whose model call failed (`model_error`) runs no graders and uploads as an error, so it does not count against the server's pass rate. A grader crash uploads as a `grader_failed` scorer error.
 
 ## Postgres experiment ingestion
 
@@ -709,7 +730,7 @@ Opening scorer history from an experiment clears remembered tag filters so they 
 
 ## Postgres experiment reads
 
-The offline UI uses these APIs. The configured SQL pilot and Signals suites publish results here.
+The offline UI uses these APIs. The configured SQL pilot, Signals and MCP agent eval suites publish results here.
 
 The following GET paths are relative to `/api/projects/{project_id}/ai_observability/`:
 
