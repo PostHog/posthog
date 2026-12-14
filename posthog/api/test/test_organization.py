@@ -1339,25 +1339,16 @@ class TestOrganizationAPI(APIBaseTest):
         mock_start_deletion.assert_called_once()
 
     @patch("posthog.temporal.delete_teams.dispatch.start_delete_organization_workflow")
-    def test_delete_organization_sets_pending_deletion_flag(self, mock_delete_task):
+    def test_deleting_an_organization_preserves_membership_while_deletion_is_pending(self, mock_delete_task) -> None:
         self.organization_membership.level = OrganizationMembership.Level.OWNER
         self.organization_membership.save()
 
         response = self.client.delete(f"/api/organizations/{self.organization.id}")
-        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
 
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+        mock_delete_task.assert_called_once()
         self.organization.refresh_from_db()
         self.assertTrue(self.organization.is_pending_deletion)
-        mock_delete_task.assert_called_once()
-
-    @patch("posthog.temporal.delete_teams.dispatch.start_delete_organization_workflow")
-    def test_delete_organization_preserves_memberships(self, mock_delete_task):
-        self.organization_membership.level = OrganizationMembership.Level.OWNER
-        self.organization_membership.save()
-
-        response = self.client.delete(f"/api/organizations/{self.organization.id}")
-        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
-
         self.assertTrue(OrganizationMembership.objects.filter(organization=self.organization, user=self.user).exists())
 
     @patch("posthog.temporal.delete_teams.dispatch.start_delete_organization_workflow")

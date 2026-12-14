@@ -1295,31 +1295,17 @@ class TestComments(APIBaseTest, QueryMatchingTest):
             {"content": "This is a comment", "scope": "Notebook"},
         )
 
+        assert existing.status_code == status.HTTP_201_CREATED
+        original = existing.json()
         response = self.client.patch(
-            f"/api/projects/{self.team.id}/comments/{existing.json()['id']}",
+            f"/api/projects/{self.team.id}/comments/{original['id']}",
             {
                 "content": "This is an edited comment",
             },
         )
 
         assert response.status_code == status.HTTP_200_OK
-        assert response.json() == {
-            "id": mock.ANY,
-            "created_by": response.json()["created_by"],
-            "content": "This is an edited comment",
-            "rich_content": None,
-            "deleted": False,
-            "version": 1,
-            "created_at": mock.ANY,
-            "item_id": None,
-            "item_context": None,
-            "scope": "Notebook",
-            "source_comment": None,
-            "is_task": False,
-            "completed_at": None,
-            "completed_by": None,
-            "slack_thread": None,
-        }
+        assert response.json() == {**original, "content": "This is an edited comment", "version": 1}
 
     def test_empty_comments_list(self) -> None:
         response = self.client.get(f"/api/projects/{self.team.id}/comments")

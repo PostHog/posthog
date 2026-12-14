@@ -22,26 +22,17 @@ class TestWelcomeEndpoint(APIBaseTest):
         cache.clear()
         super().setUp()
 
-    def test_returns_current_organization_name(self):
+    def test_welcome_for_an_empty_organization(self) -> None:
         response = self.client.get("/api/organizations/@current/welcome/current/")
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        data = response.json()
-        self.assertEqual(data["organization_name"], self.organization.name)
-        self.assertIn("team_members", data)
-        self.assertIn("recent_activity", data)
-        self.assertIn("popular_dashboards", data)
-        self.assertIn("products_in_use", data)
-        self.assertIn("suggested_next_steps", data)
 
-    def test_empty_org_renders_empty_cards(self):
-        response = self.client.get("/api/organizations/@current/welcome/current/")
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        assert response.status_code == status.HTTP_200_OK
         data = response.json()
-        self.assertEqual(data["team_members"], [])
-        self.assertEqual(data["recent_activity"], [])
-        self.assertEqual(data["popular_dashboards"], [])
-        # Always falls back to at least one suggested step.
-        self.assertGreaterEqual(len(data["suggested_next_steps"]), 1)
+        assert data["organization_name"] == self.organization.name
+        assert data["team_members"] == []
+        assert data["recent_activity"] == []
+        assert data["popular_dashboards"] == []
+        assert isinstance(data["products_in_use"], list)
+        assert len(data["suggested_next_steps"]) >= 1
 
     @parameterized.expand(
         [

@@ -1,7 +1,11 @@
+from datetime import timedelta
+
+import time_machine
 from posthog.test.base import APIBaseTest
 from unittest.mock import patch
 
 from django.test import SimpleTestCase
+from django.utils import timezone
 
 from parameterized import parameterized
 from rest_framework import status
@@ -78,17 +82,23 @@ class TestEventFilterConfigAPI(APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         return response.json()
 
-    def test_create_upserts_mode(self):
-        seed = self._seed_config()
+    def test_switching_to_dry_run_preserves_the_filter_and_advances_updated_at(self) -> None:
+        with time_machine.travel(timezone.now(), tick=False) as clock:
+            seed = self._seed_config()
+            clock.shift(timedelta(seconds=1))
+            response = self.client.post(self._url(), data={"mode": "dry_run"}, format="json")
 
-        response = self.client.post(self._url(), data={"mode": "dry_run"}, format="json")
-
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        assert response.status_code == status.HTTP_200_OK
         data = response.json()
-        self.assertEqual(data["mode"], "dry_run")
-        self.assertEqual(data["filter_tree"], seed["filter_tree"])
-        self.assertEqual(data["test_cases"], seed["test_cases"])
-        self.assertEqual(data["id"], seed["id"])
+        updated_at = data.pop("updated_at")
+        assert updated_at > seed["updated_at"]
+        assert data == {
+            "id": seed["id"],
+            "mode": "dry_run",
+            "filter_tree": seed["filter_tree"],
+            "test_cases": seed["test_cases"],
+            "created_at": seed["created_at"],
+        }
 
     def test_create_upserts_filter_tree(self):
         seed = self._seed_config()
@@ -175,14 +185,6 @@ class TestEventFilterConfigAPI(APIBaseTest):
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertNotEqual(response.json()["id"], "00000000-0000-0000-0000-000000000000")
-
-    def test_create_updates_updated_at(self):
-        seed = self._seed_config()
-
-        response = self.client.post(self._url(), data={"mode": "dry_run"}, format="json")
-
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertGreaterEqual(response.json()["updated_at"], seed["updated_at"])
 
     # -- Validation --
 
