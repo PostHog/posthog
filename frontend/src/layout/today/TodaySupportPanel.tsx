@@ -1,6 +1,6 @@
 import { useActions, useMountedLogic, useValues } from 'kea'
 
-import { IconExternal, IconFeatures, IconHelmet, IconInfo, IconMap } from '@posthog/icons'
+import { IconBug, IconExternal, IconFeatures, IconHelmet, IconInfo, IconMap } from '@posthog/icons'
 import {
     Button,
     Heading,
@@ -53,6 +53,11 @@ const FEEDBACK_LINKS = [
     { label: "See what we're building", href: 'https://posthog.com/wip', Icon: IconHelmet },
     { label: 'Vote on our roadmap', href: 'https://posthog.com/roadmap', Icon: IconMap },
     { label: 'Request a feature', href: 'https://posthog.com/roadmap?idea=new', Icon: IconFeatures },
+    {
+        label: 'Report a bug on GitHub',
+        href: 'https://github.com/PostHog/posthog/issues/new?template=bug_report.yml',
+        Icon: IconBug,
+    },
 ]
 
 function ExternalLinkButton({ href, children }: { href: string; children: React.ReactNode }): JSX.Element {
