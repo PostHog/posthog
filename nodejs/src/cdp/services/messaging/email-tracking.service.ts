@@ -1,6 +1,5 @@
 import { DateTime } from 'luxon'
 import { Counter } from 'prom-client'
-import express from 'ultimate-express'
 
 import { HogFlow } from '~/cdp/schema/hogflow'
 import {
@@ -10,6 +9,7 @@ import {
     LogEntryLevel,
     MinimalAppMetric,
 } from '~/cdp/types'
+import express from '~/common/api/http'
 import { ModifiedRequest } from '~/common/api/router'
 import { IngestionOutputs } from '~/common/outputs/ingestion-outputs'
 import { RedisV2 } from '~/common/redis/redis-v2'

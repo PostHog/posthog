@@ -1,6 +1,6 @@
 import crypto from 'crypto'
-import { NextFunction, Request, Response } from 'ultimate-express'
 
+import { NextFunction, Request, Response } from '~/common/api/http'
 import { logger } from '~/common/utils/logger'
 
 /**
