@@ -380,7 +380,7 @@ MATERIALIZE INDEX `minmax_inserted_at`
 # this is an added safety mechanism given we control payloads to this topic
 
 
-def KAFKA_EVENTS_TABLE_JSON_SQL(on_cluster: bool = True):
+def KAFKA_EVENTS_TABLE_JSON_SQL():
     return (
         EVENTS_TABLE_BASE_SQL
         + """
@@ -388,9 +388,9 @@ def KAFKA_EVENTS_TABLE_JSON_SQL(on_cluster: bool = True):
 """
     ).format(
         table_name="kafka_events_json",
-        on_cluster_clause=ON_CLUSTER_CLAUSE(on_cluster),
+        on_cluster_clause=ON_CLUSTER_CLAUSE(),
         engine=kafka_engine(topic=KAFKA_EVENTS_JSON, group=CONSUMER_GROUP_EVENTS_JSON),
-        extra_fields=EVENT_SOURCE_IDENTITY_COLUMNS,
+        extra_fields="",
         dynamically_materialized_columns=EVENTS_TABLE_DYNAMICALLY_MATERIALIZED_COLUMNS(),
         materialized_columns="",
         indexes="",
@@ -400,9 +400,7 @@ def KAFKA_EVENTS_TABLE_JSON_SQL(on_cluster: bool = True):
 KAFKA_EVENTS_NATIVE_JSON_EXTRA_FIELDS = ", captured_at Nullable(DateTime64(6, 'UTC'))"
 
 
-def _kafka_events_native_json_table_sql(
-    table_name: str, group: str, on_cluster: bool, extra_fields: str = KAFKA_EVENTS_NATIVE_JSON_EXTRA_FIELDS
-) -> str:
+def _kafka_events_native_json_table_sql(table_name: str, group: str, on_cluster: bool) -> str:
     return (
         EVENTS_TABLE_BASE_SQL
         + """
@@ -412,7 +410,7 @@ def _kafka_events_native_json_table_sql(
         table_name=table_name,
         on_cluster_clause=ON_CLUSTER_CLAUSE(on_cluster),
         engine=kafka_engine(topic=KAFKA_EVENTS_JSON, group=group),
-        extra_fields=extra_fields,
+        extra_fields=KAFKA_EVENTS_NATIVE_JSON_EXTRA_FIELDS,
         dynamically_materialized_columns=EVENTS_TABLE_DYNAMICALLY_MATERIALIZED_COLUMNS(),
         materialized_columns="",
         indexes="",
@@ -421,10 +419,7 @@ def _kafka_events_native_json_table_sql(
 
 def KAFKA_EVENTS_NATIVE_JSON_TABLE_SQL(on_cluster: bool = False) -> str:
     return _kafka_events_native_json_table_sql(
-        KAFKA_EVENTS_NATIVE_JSON_TABLE,
-        CONSUMER_GROUP_EVENTS_JSON_NATIVE_JSON,
-        on_cluster,
-        extra_fields=KAFKA_EVENTS_NATIVE_JSON_EXTRA_FIELDS + EVENT_SOURCE_IDENTITY_COLUMNS,
+        KAFKA_EVENTS_NATIVE_JSON_TABLE, CONSUMER_GROUP_EVENTS_JSON_NATIVE_JSON, on_cluster
     )
 
 
@@ -439,16 +434,25 @@ def KAFKA_EVENTS_NATIVE_JSON_TABLE_SQL(on_cluster: bool = False) -> str:
 #
 # Example: error_tracking_events_test uses custom values to create a parallel
 # pipeline for validating Node.js ingestion output against the Python pipeline.
-def EVENTS_TABLE_JSON_MV_SELECT_SQL(
-    kafka_table: str = "kafka_events_json", *, include_source_identity: bool = True
-) -> str:
-    return """SELECT
+def EVENTS_TABLE_JSON_MV_SQL(
+    mv_name="events_json_mv",
+    kafka_table="kafka_events_json",
+    target_table=None,
+    on_cluster=True,
+):
+    if target_table is None:
+        target_table = WRITABLE_EVENTS_DATA_TABLE()
+
+    return """
+CREATE MATERIALIZED VIEW IF NOT EXISTS {mv_name} {on_cluster_clause}
+TO {database}.{target_table}
+AS SELECT
 uuid,
 event,
 properties,
 timestamp,
 team_id,
-{source_identity_columns}distinct_id,
+distinct_id,
 elements_chain,
 created_at,
 person_id,
@@ -478,28 +482,13 @@ arrayMap(
 ) as consumer_breadcrumbs
 FROM {database}.{kafka_table}
 """.format(
+        mv_name=mv_name,
         kafka_table=kafka_table,
-        source_identity_columns="source_id,\ncopy_id,\n" if include_source_identity else "",
+        target_table=target_table,
         dynamically_materialized_columns=MV_DYNAMICALLY_MATERIALIZED_COLUMNS(),
+        on_cluster_clause=f"ON CLUSTER '{settings.CLICKHOUSE_CLUSTER}'" if on_cluster else "",
         database=settings.CLICKHOUSE_DATABASE,
     )
-
-
-def EVENTS_TABLE_JSON_MV_SQL(
-    mv_name="events_json_mv",
-    kafka_table="kafka_events_json",
-    target_table=None,
-    on_cluster=True,
-    include_source_identity: bool = True,
-):
-    if target_table is None:
-        target_table = WRITABLE_EVENTS_DATA_TABLE()
-
-    return f"""
-CREATE MATERIALIZED VIEW IF NOT EXISTS {mv_name} {f"ON CLUSTER '{settings.CLICKHOUSE_CLUSTER}'" if on_cluster else ""}
-TO {settings.CLICKHOUSE_DATABASE}.{target_table}
-AS {EVENTS_TABLE_JSON_MV_SELECT_SQL(kafka_table, include_source_identity=include_source_identity).rstrip()}
-"""
 
 
 # The subquery alias is computed once per row, so reading six tuple fields costs one process round trip.
@@ -525,9 +514,7 @@ def _cast_temporary_properties(field: str) -> str:
     )
 
 
-def _events_json_rows_sql(
-    kafka_table: str, *, export_documents: bool = False, include_source_identity: bool = True
-) -> str:
+def _events_json_rows_sql(kafka_table: str, *, export_documents: bool = False) -> str:
     cleaner = EVENTS_JSON_CLEANER
     properties_expr = _cast_cleaned_properties("properties", "source.properties", EVENTS_PROPERTIES_JSON_TYPE())
     temporary_properties_expr = _cast_temporary_properties("temporary_properties")
@@ -555,7 +542,7 @@ event,
 now64() AS inserted_at,
 timestamp,
 team_id,
-{source_identity_columns}distinct_id,
+distinct_id,
 elements_chain,
 created_at,
 person_id,
@@ -605,12 +592,7 @@ FROM {database}.{kafka_table}
         temporary_properties_expr=temporary_properties_expr,
         properties_expr=properties_expr,
         person_properties_expr=person_properties_expr,
-        source_identity_columns="source_id,\ncopy_id,\n" if include_source_identity else "",
     )
-
-
-def EVENTS_JSON_TABLE_MV_SELECT_SQL(kafka_table: str = KAFKA_EVENTS_NATIVE_JSON_TABLE) -> str:
-    return _events_json_rows_sql(kafka_table)
 
 
 def EVENTS_JSON_TABLE_MV_SQL(
@@ -626,7 +608,7 @@ def EVENTS_JSON_TABLE_MV_SQL(
 CREATE MATERIALIZED VIEW IF NOT EXISTS {mv_name} {on_cluster_clause}
 TO {settings.CLICKHOUSE_DATABASE}.{target_table}
 AS
-{EVENTS_JSON_TABLE_MV_SELECT_SQL(kafka_table)}SETTINGS {EVENTS_JSON_INSERT_SETTINGS}
+{_events_json_rows_sql(kafka_table)}SETTINGS {EVENTS_JSON_INSERT_SETTINGS}
 """
 
 
@@ -665,7 +647,6 @@ def EVENTS_TABLE_JSON_WS_MV_SQL():
         mv_name=EVENTS_JSON_WS_MV,
         kafka_table=KAFKA_EVENTS_JSON_WS_TABLE,
         on_cluster=False,
-        include_source_identity=False,
     )
 
 
@@ -883,7 +864,7 @@ def EVENTS_JSON_RECENT_MV_SQL(
 CREATE MATERIALIZED VIEW IF NOT EXISTS {mv_name}
 TO {settings.CLICKHOUSE_DATABASE}.{WRITABLE_EVENTS_JSON_RECENT_TABLE}
 AS
-{_events_json_rows_sql(kafka_table, export_documents=True, include_source_identity=False)}"""
+{_events_json_rows_sql(kafka_table, export_documents=True)}"""
 
 
 # Distributed engine tables are only created if CLICKHOUSE_REPLICATED

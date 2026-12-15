@@ -38,7 +38,7 @@
       , `dmat_string_8` Nullable(String)
       , `dmat_string_9` Nullable(String)
       
-      , source_id String, copy_id String
+      
       
   ) ENGINE = Kafka(msk_cluster, kafka_topic_list = 'clickhouse_events_json_test', kafka_group_name = 'group1', kafka_format = 'JSONEachRow')
   
@@ -317,7 +317,7 @@
       , `dmat_string_8` Nullable(String)
       , `dmat_string_9` Nullable(String)
       
-      , source_id String, copy_id String
+      
       
   ) ENGINE = Kafka(msk_cluster, kafka_topic_list = 'clickhouse_events_json_test', kafka_group_name = 'group1', kafka_format = 'JSONEachRow')
   
@@ -364,7 +364,7 @@
       , `dmat_string_8` Nullable(String)
       , `dmat_string_9` Nullable(String)
       
-      , captured_at Nullable(DateTime64(6, 'UTC')), source_id String, copy_id String
+      , captured_at Nullable(DateTime64(6, 'UTC'))
       
   ) ENGINE = Kafka(msk_cluster, kafka_topic_list = 'clickhouse_events_json_test', kafka_group_name = 'clickhouse_events_json_native_json', kafka_format = 'JSONEachRow')
   
@@ -2028,8 +2028,6 @@
   properties,
   timestamp,
   team_id,
-  source_id,
-  copy_id,
   distinct_id,
   elements_chain,
   created_at,
@@ -2204,8 +2202,6 @@
   now64() AS inserted_at,
   timestamp,
   team_id,
-  source_id,
-  copy_id,
   distinct_id,
   elements_chain,
   created_at,
@@ -3095,7 +3091,7 @@
       , `dmat_string_8` Nullable(String)
       , `dmat_string_9` Nullable(String)
       
-      , source_id String, copy_id String
+      
       
   ) ENGINE = Kafka(msk_cluster, kafka_topic_list = 'clickhouse_events_json_test', kafka_group_name = 'group1', kafka_format = 'JSONEachRow')
   
@@ -3142,7 +3138,7 @@
       , `dmat_string_8` Nullable(String)
       , `dmat_string_9` Nullable(String)
       
-      , captured_at Nullable(DateTime64(6, 'UTC')), source_id String, copy_id String
+      , captured_at Nullable(DateTime64(6, 'UTC'))
       
   ) ENGINE = Kafka(msk_cluster, kafka_topic_list = 'clickhouse_events_json_test', kafka_group_name = 'clickhouse_events_json_native_json', kafka_format = 'JSONEachRow')
   

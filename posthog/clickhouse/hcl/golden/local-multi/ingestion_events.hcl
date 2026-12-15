@@ -46,12 +46,6 @@ database "posthog" {
     column "team_id" {
       type = "Int64"
     }
-    column "source_id" {
-      type = "String"
-    }
-    column "copy_id" {
-      type = "String"
-    }
     column "distinct_id" {
       type = "String"
     }
@@ -1346,8 +1340,6 @@ FROM
       now64() AS inserted_at,
       timestamp,
       team_id,
-      source_id,
-      copy_id,
       distinct_id,
       elements_chain,
       created_at,
@@ -1415,12 +1407,6 @@ SQL
     }
     column "team_id" {
       type = "Int64"
-    }
-    column "source_id" {
-      type = "String"
-    }
-    column "copy_id" {
-      type = "String"
     }
     column "distinct_id" {
       type = "String"

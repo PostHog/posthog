@@ -397,8 +397,6 @@ CREATE TABLE posthog.kafka_events_json (
   properties String CODEC(ZSTD(3)),
   timestamp DateTime64(6, 'UTC'),
   team_id Int64,
-  source_id String,
-  copy_id String,
   distinct_id String,
   elements_chain String,
   created_at DateTime64(6, 'UTC'),
@@ -2423,14 +2421,12 @@ CREATE TABLE posthog.writeable_performance_events (
   _offset UInt64,
   _partition UInt64
 ) ENGINE = Distributed('posthog', 'posthog', 'sharded_performance_events', sipHash64(session_id));
-CREATE MATERIALIZED VIEW posthog.events_json_mv TO posthog.writable_events (uuid UUID, event String, properties String, timestamp DateTime64(6, 'UTC'), team_id Int64, source_id String, copy_id String, distinct_id String, elements_chain String, created_at DateTime64(6, 'UTC'), person_id UUID, person_created_at DateTime64(3), person_properties String, group0_properties String, group1_properties String, group2_properties String, group3_properties String, group4_properties String, group0_created_at DateTime64(3), group1_created_at DateTime64(3), group2_created_at DateTime64(3), group3_created_at DateTime64(3), group4_created_at DateTime64(3), person_mode Enum8('full'=0, 'propertyless'=1, 'force_upgrade'=2), historical_migration Bool, dmat_string_0 Nullable(String), dmat_string_1 Nullable(String), dmat_string_2 Nullable(String), dmat_string_3 Nullable(String), dmat_string_4 Nullable(String), dmat_string_5 Nullable(String), dmat_string_6 Nullable(String), dmat_string_7 Nullable(String), dmat_string_8 Nullable(String), dmat_string_9 Nullable(String), _timestamp Nullable(DateTime), _offset UInt64, consumer_breadcrumbs Array(String)) AS SELECT
+CREATE MATERIALIZED VIEW posthog.events_json_mv TO posthog.writable_events (uuid UUID, event String, properties String, timestamp DateTime64(6, 'UTC'), team_id Int64, distinct_id String, elements_chain String, created_at DateTime64(6, 'UTC'), person_id UUID, person_created_at DateTime64(3), person_properties String, group0_properties String, group1_properties String, group2_properties String, group3_properties String, group4_properties String, group0_created_at DateTime64(3), group1_created_at DateTime64(3), group2_created_at DateTime64(3), group3_created_at DateTime64(3), group4_created_at DateTime64(3), person_mode Enum8('full'=0, 'propertyless'=1, 'force_upgrade'=2), historical_migration Bool, dmat_string_0 Nullable(String), dmat_string_1 Nullable(String), dmat_string_2 Nullable(String), dmat_string_3 Nullable(String), dmat_string_4 Nullable(String), dmat_string_5 Nullable(String), dmat_string_6 Nullable(String), dmat_string_7 Nullable(String), dmat_string_8 Nullable(String), dmat_string_9 Nullable(String), _timestamp Nullable(DateTime), _offset UInt64, consumer_breadcrumbs Array(String)) AS SELECT
   uuid,
   event,
   properties,
   timestamp,
   team_id,
-  source_id,
-  copy_id,
   distinct_id,
   elements_chain,
   created_at,

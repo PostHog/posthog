@@ -13,7 +13,6 @@ from posthog.hogql.printer.events_json_document import (
 from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.events_json import is_temporary_event_property
 from posthog.models.event.sql import (
-    EVENT_SOURCE_IDENTITY_COLUMNS,
     EVENTS_JSON_RECENT_MV_SQL,
     EVENTS_JSON_TABLE_MV_SQL,
     EVENTS_TABLE_BASE_SQL,
@@ -49,7 +48,6 @@ class TestEventsJsonRecent(ClickhouseTestMixin, BaseTest):
                 on_cluster_clause="",
                 engine="Null",
                 extra_fields=KAFKA_EVENTS_NATIVE_JSON_EXTRA_FIELDS
-                + EVENT_SOURCE_IDENTITY_COLUMNS
                 + ", _timestamp Nullable(DateTime), _offset UInt64, _partition UInt64"
                 + ", `_headers.name` Array(String), `_headers.value` Array(String)",
                 dynamically_materialized_columns="",
@@ -244,8 +242,8 @@ class TestEventSourceReceiptSchema(ClickhouseTestMixin, BaseTest):
                     "kafka_timestamp": kafka_timestamp,
                 },
             )
-        sync_execute("OPTIMIZE TABLE sharded_events FINAL")
-        sync_execute("OPTIMIZE TABLE sharded_events_json FINAL")
+        sync_execute("OPTIMIZE TABLE sharded_events PARTITION '202601' FINAL")
+        sync_execute("OPTIMIZE TABLE sharded_events_json PARTITION '202601' FINAL")
         assert sync_execute(
             """
             SELECT toString(inserted_at)

@@ -352,12 +352,6 @@ database "posthog" {
     column "team_id" {
       type = "Int64"
     }
-    column "source_id" {
-      type = "String"
-    }
-    column "copy_id" {
-      type = "String"
-    }
     column "distinct_id" {
       type = "String"
     }
@@ -735,12 +729,6 @@ database "posthog" {
     }
     column "team_id" {
       type = "Int64"
-    }
-    column "source_id" {
-      type = "String"
-    }
-    column "copy_id" {
-      type = "String"
     }
     column "distinct_id" {
       type = "String"
