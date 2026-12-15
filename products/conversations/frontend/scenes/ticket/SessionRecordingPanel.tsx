@@ -10,12 +10,13 @@ import { TicketSidebarPanel } from '../../components/TicketSidebarWidgets/Ticket
 interface SessionRecordingPanelProps {
     sessionContext?: {
         replay_url?: unknown
+        session_replay_url?: unknown
         [key: string]: any
     }
     distinctId?: string
 }
 
-/** The widget stores the replay URL under `replay_url`. The id is its last path segment. */
+/** posthog-js stores the replay URL under `session_replay_url`; older tickets use `replay_url`. The id is its last path segment. */
 export function recordingIdFromReplayUrl(replayUrl: unknown): string | null {
     if (typeof replayUrl !== 'string' || !replayUrl) {
         return null
@@ -24,7 +25,9 @@ export function recordingIdFromReplayUrl(replayUrl: unknown): string | null {
 }
 
 export function SessionRecordingPanel({ sessionContext, distinctId }: SessionRecordingPanelProps): JSX.Element {
-    const recordingId = recordingIdFromReplayUrl(sessionContext?.replay_url)
+    const recordingId =
+        recordingIdFromReplayUrl(sessionContext?.replay_url) ??
+        recordingIdFromReplayUrl(sessionContext?.session_replay_url)
 
     return (
         <TicketSidebarPanel title="Session recording">

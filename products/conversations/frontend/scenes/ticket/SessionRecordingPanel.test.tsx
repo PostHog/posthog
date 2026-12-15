@@ -26,8 +26,8 @@ describe('recordingIdFromReplayUrl', () => {
     })
 })
 
-// These exercise the component's `sessionContext?.replay_url` wiring, not just the helper, so a
-// revert to the old `session_replay_url` key would fail here even though the helper still works.
+// These exercise the component's sessionContext wiring, not just the helper: both the
+// `replay_url` key on older tickets and posthog-js's `session_replay_url` key must work.
 describe('SessionRecordingPanel', () => {
     afterEach(() => {
         cleanup()
@@ -35,6 +35,18 @@ describe('SessionRecordingPanel', () => {
 
     it('passes the id parsed from sessionContext.replay_url to the player', async () => {
         render(<SessionRecordingPanel sessionContext={{ replay_url: 'https://us.posthog.com/replay/01890abc' }} />)
+
+        await userEvent.click(screen.getByText('Session recording'))
+
+        expect(screen.getByText('01890abc')).toBeInTheDocument()
+    })
+
+    it('passes the id parsed from sessionContext.session_replay_url to the player', async () => {
+        render(
+            <SessionRecordingPanel
+                sessionContext={{ session_replay_url: 'https://us.posthog.com/replay/01890abc' }}
+            />
+        )
 
         await userEvent.click(screen.getByText('Session recording'))
 
