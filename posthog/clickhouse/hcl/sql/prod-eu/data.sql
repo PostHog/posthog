@@ -1280,7 +1280,7 @@ CREATE TABLE posthog.sharded_event_source_receipts (
   inserted_at Nullable(DateTime64(6, 'UTC')),
   _source_inserted_at_version Int16,
   captured_at DateTime64(6, 'UTC') DEFAULT now64()
-) ENGINE = ReplicatedMergeTree('/clickhouse/tables/{shard}/posthog.sharded_event_source_receipts', '{replica}') ORDER BY (target_table, target_generation, team_id, source_id, copy_id) TTL captured_at + toIntervalDay(7) SETTINGS index_granularity = 8192;
+) ENGINE = ReplicatedMergeTree('/clickhouse/tables/{shard}/posthog.sharded_event_source_receipts', '{replica}') ORDER BY (target_table, target_generation, team_id, source_id, copy_id) PARTITION BY toYYYYMMDD(captured_at) TTL captured_at + toIntervalDay(7) SETTINGS index_granularity = 8192, ttl_only_drop_parts = 1;
 CREATE TABLE posthog.sharded_events (
   uuid UUID,
   event String,
@@ -3092,7 +3092,7 @@ CREATE TABLE posthog.event_source_receipts (
   inserted_at Nullable(DateTime64(6, 'UTC')),
   _source_inserted_at_version Int16,
   captured_at DateTime64(6, 'UTC') DEFAULT now64()
-) ENGINE = Distributed('posthog', 'posthog', 'sharded_event_source_receipts');
+) ENGINE = Distributed('posthog', 'posthog', 'sharded_event_source_receipts', sipHash64(team_id, source_id, copy_id));
 CREATE TABLE posthog.events (
   uuid UUID,
   event String,

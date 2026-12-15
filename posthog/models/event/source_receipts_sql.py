@@ -36,13 +36,18 @@ CREATE TABLE IF NOT EXISTS {SHARDED_EVENT_SOURCE_RECEIPTS_TABLE}
 (
 {_event_source_receipts_columns()})
 ENGINE = {engine}
+PARTITION BY toYYYYMMDD(captured_at)
 ORDER BY (target_table, target_generation, team_id, source_id, copy_id)
 {_event_source_receipt_ttl_sql()}
+SETTINGS ttl_only_drop_parts = 1
 """
 
 
 def EVENT_SOURCE_RECEIPTS_DISTRIBUTED_TABLE_SQL() -> str:
-    engine = Distributed(data_table=SHARDED_EVENT_SOURCE_RECEIPTS_TABLE)
+    engine = Distributed(
+        data_table=SHARDED_EVENT_SOURCE_RECEIPTS_TABLE,
+        sharding_key="sipHash64(team_id, source_id, copy_id)",
+    )
     return f"""
 CREATE TABLE IF NOT EXISTS {EVENT_SOURCE_RECEIPTS_TABLE}
 (

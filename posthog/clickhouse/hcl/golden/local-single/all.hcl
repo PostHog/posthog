@@ -1521,6 +1521,7 @@ database "posthog" {
       cluster_name    = "posthog"
       remote_database = "posthog"
       remote_table    = "sharded_event_source_receipts"
+      sharding_key    = "sipHash64(team_id, source_id, copy_id)"
     }
   }
 
@@ -11175,10 +11176,12 @@ SQL
   }
 
   table "sharded_event_source_receipts" {
-    order_by = ["target_table", "target_generation", "team_id", "source_id", "copy_id"]
-    ttl      = "captured_at + toIntervalDay(7)"
+    order_by     = ["target_table", "target_generation", "team_id", "source_id", "copy_id"]
+    partition_by = "toYYYYMMDD(captured_at)"
+    ttl          = "captured_at + toIntervalDay(7)"
     settings = {
-      index_granularity = "8192"
+      index_granularity   = "8192"
+      ttl_only_drop_parts = "1"
     }
     column "team_id" {
       type = "Int64"

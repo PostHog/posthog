@@ -76,7 +76,9 @@ def test_event_source_receipts_table_keeps_ttl_outside_tests() -> None:
     with override_settings(TEST=False):
         query = EVENT_SOURCE_RECEIPTS_TABLE_SQL()
 
+    assert "PARTITION BY toYYYYMMDD(captured_at)" in query
     assert "\nTTL captured_at + INTERVAL 7 DAY DELETE" in query
+    assert "SETTINGS ttl_only_drop_parts = 1" in query
 
 
 @pytest.mark.parametrize("query", CREATE_KAFKA_TABLE_QUERIES, ids=get_table_name)

@@ -1835,7 +1835,7 @@
       _source_inserted_at_version Int16,
       captured_at DateTime64(6, 'UTC') DEFAULT now64()
   )
-  ENGINE = Distributed('posthog', 'posthog_test', 'sharded_event_source_receipts')
+  ENGINE = Distributed('posthog', 'posthog_test', 'sharded_event_source_receipts', sipHash64(team_id, source_id, copy_id))
   
   '''
 # ---
@@ -8236,8 +8236,10 @@
       captured_at DateTime64(6, 'UTC') DEFAULT now64()
   )
   ENGINE = ReplicatedMergeTree('/clickhouse/tables/77f1df52-4b43-11e9-910f-b8ca3a9b9f3e_{shard}/posthog.sharded_event_source_receipts', '{replica}')
+  PARTITION BY toYYYYMMDD(captured_at)
   ORDER BY (target_table, target_generation, team_id, source_id, copy_id)
   
+  SETTINGS ttl_only_drop_parts = 1
   
   '''
 # ---
@@ -14315,7 +14317,10 @@
       captured_at DateTime64(6, 'UTC') DEFAULT now64()
   )
   ENGINE = ReplicatedMergeTree('/clickhouse/tables/77f1df52-4b43-11e9-910f-b8ca3a9b9f3e_{shard}/posthog.sharded_event_source_receipts', '{replica}')
+  PARTITION BY toYYYYMMDD(captured_at)
   ORDER BY (target_table, target_generation, team_id, source_id, copy_id)
+  
+  SETTINGS ttl_only_drop_parts = 1
   
   '''
 # ---
