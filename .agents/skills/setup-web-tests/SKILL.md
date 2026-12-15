@@ -26,11 +26,11 @@ Download the exact version from [python-build-standalone](https://github.com/ast
 REQUIRED_VERSION=$(grep requires-python pyproject.toml | grep -oP '[\d.]+')
 echo "Required Python: $REQUIRED_VERSION"
 
-# Get the latest release tag from python-build-standalone
-RELEASE_TAG=$(curl -sL "https://api.github.com/repos/astral-sh/python-build-standalone/releases/latest" | grep '"tag_name"' | cut -d'"' -f4)
+# Pin an explicit release tag from python-build-standalone
+RELEASE_TAG=20251014
 
-# Find and download the matching build
-DOWNLOAD_URL=$(curl -sL "https://api.github.com/repos/astral-sh/python-build-standalone/releases/latest" | \
+# Find and download the matching build from that release
+DOWNLOAD_URL=$(curl -sL "https://api.github.com/repos/astral-sh/python-build-standalone/releases/tags/${RELEASE_TAG}" | \
   grep "browser_download_url" | grep "$REQUIRED_VERSION" | grep "x86_64-unknown-linux-gnu-install_only.tar.gz" | head -1 | cut -d'"' -f4)
 
 mkdir -p /tmp/python-install && cd /tmp/python-install
@@ -41,7 +41,7 @@ tar -xzf python.tar.gz
 /tmp/python-install/python/bin/python3 --version
 ```
 
-If the auto-detection doesn't find a URL (e.g., the version is too new), browse the [releases page](https://github.com/astral-sh/python-build-standalone/releases) manually and look for a `cpython-<version>+<tag>-x86_64-unknown-linux-gnu-install_only.tar.gz` asset.
+If the auto-detection doesn't find a URL (e.g., the version is too new), browse the [releases page](https://github.com/astral-sh/python-build-standalone/releases) manually, update `RELEASE_TAG` to a release that contains the required version, and look for a `cpython-<version>+<tag>-x86_64-unknown-linux-gnu-install_only.tar.gz` asset.
 
 ### Install dependencies and run tests
 
