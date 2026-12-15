@@ -50,7 +50,7 @@ Pass a JSON file from that directory to `python manage.py probe_agent_egress --c
 }
 ```
 
-The main VM has an empty CIDR allowlist and can reach the sidecar over Modal's private bridge.
+The main VM blocks external egress with a Modal `OutboundPolicy` and can reach the sidecar over Modal's private bridge.
 The sidecar allows the exact regional hostname on port 443; its admin listener stays on loopback.
 The development-only `dev_proxy_ipv4` option instead allows one public `/32` and pins endpoint resolution to that address, for TCP test tunnels on other ports. This does not prove the production domain restriction.
 Modal 1.6.4 supplies the VM sidecar memory-allocation API; the VM reserves 1 GiB for the relay.

@@ -18,6 +18,8 @@ from django.test import override_settings
 
 from modal import (
     Client as ModalClient,
+    OutboundPolicy,
+    OutboundRoute,
     Probe,
     Sandbox as ModalSandboxHandle,
 )
@@ -98,6 +100,7 @@ from products.tasks.backend.logic.services.modal_sandbox import (
     UNREADY_TERMINATE_MAX_ATTEMPTS,
     ModalSandbox,
     _attach_local_package_mounts,
+    _expand_wildcard_apex_domains,
     _get_modal_region,
     _get_sandbox_image_reference,
     _image_ref_cache,
@@ -1734,11 +1737,24 @@ class TestModalSandboxAgentServerStartupHelpers:
         response = api_pb2.SandboxWaitResponse(
             result=api_pb2.GenericResult(status=status, exitcode=poll_result if isinstance(poll_result, int) else 0)
         )
-        with patch("modal.sandbox._sandbox.SandboxImplV2.lookup_by_id", new_callable=AsyncMock, return_value=response):
-            sandbox._sandbox = ModalSandboxHandle.from_id(
-                "sb-01AAAAAAAAAAAAAAAAAAAAAAAA",
-                client=ModalClient("https://example.com", api_pb2.CLIENT_TYPE_CLIENT, None),
-            )
+        fake_client = MagicMock(_stub=MagicMock(SandboxWaitV2=AsyncMock(return_value=response)))
+        sandbox._sandbox = ModalSandboxHandle.from_id(
+            "sb-01AAAAAAAAAAAAAAAAAAAAAAAA",
+            client=ModalClient("https://example.com", api_pb2.CLIENT_TYPE_CLIENT, None),
+        )
+        with (
+            patch(
+                "modal.sandbox._impl_v2.SandboxImplV2._get_client",
+                new_callable=AsyncMock,
+                return_value=fake_client,
+            ),
+            patch(
+                "modal.sandbox._impl_v2.SandboxImplV2._metadata",
+                new_callable=AsyncMock,
+                return_value=[],
+            ),
+        ):
+            sandbox._sandbox.poll()
         with patch.object(sandbox._sandbox, "poll") as poll:
             if isinstance(poll_result, Exception):
                 poll.side_effect = poll_result
@@ -1984,27 +2000,66 @@ class TestModalSandboxCreateAllowlist:
             ModalSandbox.create(config)
         return mock_create
 
-    def test_create_forwards_exact_outbound_domain_allowlist(self):
+    @staticmethod
+    def _assert_outbound_policy(policy: object, *, domains: list[str] | None = None) -> None:
+        assert isinstance(policy, OutboundPolicy)
+        policy._validate()
+        expected_routes = [OutboundRoute.tls(domains=domains)] if domains else []
+        expected_routes.append(OutboundRoute.any().block())
+        assert policy._to_proto() == OutboundPolicy(routes=expected_routes)._to_proto()
+
+    def test_create_builds_outbound_policy_with_expanded_wildcard_apex_domains(self):
         domains = ["github.com", "api.github.com", "example.com", "*.posthog.com", "api.anthropic.com"]
         config = SandboxConfig(name="t", outbound_domain_allowlist=domains)
 
         mock_create = self._create_with_config(config)
 
-        assert mock_create.call_args.kwargs["outbound_domain_allowlist"] == domains
+        kwargs = mock_create.call_args.kwargs
+        assert "outbound_domain_allowlist" not in kwargs
+        assert "outbound_cidr_allowlist" not in kwargs
+        self._assert_outbound_policy(
+            kwargs["outbound_policy"],
+            domains=[
+                "github.com",
+                "api.github.com",
+                "example.com",
+                "*.posthog.com",
+                "posthog.com",
+                "api.anthropic.com",
+            ],
+        )
 
-    def test_create_omits_allowlist_when_unset(self):
+    @pytest.mark.parametrize(
+        ("domains", "expected"),
+        [
+            (["example.com", "*.example.com"], ["example.com", "*.example.com"]),
+            (["*.example.com", "example.com"], ["*.example.com", "example.com"]),
+            (["*.Example.com", "example.com"], ["*.Example.com", "Example.com"]),
+        ],
+    )
+    def test_expand_wildcard_apex_domains_deduplicates_apex_entries(
+        self, domains: list[str], expected: list[str]
+    ) -> None:
+        assert _expand_wildcard_apex_domains(domains) == expected
+
+    def test_create_omits_outbound_policy_when_allowlist_unset(self):
         config = SandboxConfig(name="t")
 
         mock_create = self._create_with_config(config)
 
-        assert "outbound_domain_allowlist" not in mock_create.call_args.kwargs
+        kwargs = mock_create.call_args.kwargs
+        assert "outbound_policy" not in kwargs
+        assert "outbound_domain_allowlist" not in kwargs
+        assert "outbound_cidr_allowlist" not in kwargs
 
-    def test_create_forwards_empty_allowlist_when_explicitly_set(self):
+    def test_create_blocks_all_outbound_when_allowlist_is_empty(self):
         config = SandboxConfig(name="t", outbound_domain_allowlist=[])
 
         mock_create = self._create_with_config(config)
 
-        assert mock_create.call_args.kwargs["outbound_domain_allowlist"] == []
+        kwargs = mock_create.call_args.kwargs
+        assert "outbound_domain_allowlist" not in kwargs
+        self._assert_outbound_policy(kwargs["outbound_policy"], domains=None)
 
     @pytest.mark.parametrize(
         "probe,observation,enrollment",
@@ -2026,6 +2081,7 @@ class TestModalSandboxCreateAllowlist:
                 "vm_sidecar_memory_reserve_mib": 1024,
             }
             assert "outbound_cidr_allowlist" not in mock_create.call_args.kwargs
+            assert "outbound_policy" not in mock_create.call_args.kwargs
             return
         config = SandboxConfig(
             name="t",
@@ -2043,13 +2099,14 @@ class TestModalSandboxCreateAllowlist:
             else {"vm_runtime": True}
         )
         assert mock_create.call_args.kwargs["experimental_options"] == expected
+        assert "outbound_cidr_allowlist" not in mock_create.call_args.kwargs
         if probe:
             assert mock_create.call_args.kwargs["name"] == "t"
-            assert mock_create.call_args.kwargs["outbound_cidr_allowlist"] == []
+            self._assert_outbound_policy(mock_create.call_args.kwargs["outbound_policy"], domains=None)
             assert "secrets" not in mock_create.call_args.kwargs
         else:
             assert mock_create.call_args.kwargs["name"].startswith("t-")
-            assert "outbound_cidr_allowlist" not in mock_create.call_args.kwargs
+            assert "outbound_policy" not in mock_create.call_args.kwargs
 
     @pytest.mark.parametrize(
         "override",
@@ -2397,15 +2454,47 @@ class TestModalSandboxCreateImageFallback:
 
         assert len(attempts) == 2
         assert all(attempt["experimental_options"] == {"vm_runtime": True} for attempt in attempts)
-        assert all(attempt["outbound_domain_allowlist"] == ["example.com", "*.posthog.com"] for attempt in attempts)
+        expected_policy = OutboundPolicy(
+            routes=[
+                OutboundRoute.tls(domains=["example.com", "*.posthog.com", "posthog.com"]),
+                OutboundRoute.any().block(),
+            ]
+        )._to_proto()
+        assert all("outbound_domain_allowlist" not in attempt for attempt in attempts)
+        assert all(
+            isinstance(attempt["outbound_policy"], OutboundPolicy)
+            and attempt["outbound_policy"]._to_proto() == expected_policy
+            for attempt in attempts
+        )
 
-    def test_network_policy_rejection_is_fatal_without_image_fallback(self):
+    @pytest.mark.parametrize(
+        ("config_kwargs", "server_error"),
+        [
+            (
+                {
+                    "template": SandboxTemplate.VM_BASE,
+                    "custom_image_name": "posthog-dev-stack",
+                    "outbound_domain_allowlist": ["bad_domain"],
+                },
+                None,
+            ),
+            (
+                {
+                    "template": SandboxTemplate.SLIM_BASE,
+                    "vm_runtime": True,
+                    "agent_egress_probe": True,
+                },
+                ModalInvalidError("outbound_policy rejected by Modal"),
+            ),
+        ],
+    )
+    def test_network_policy_rejection_is_fatal_without_image_fallback(
+        self, config_kwargs: dict[str, Any], server_error: ModalInvalidError | None
+    ):
         config = SandboxConfig(
             name="t",
-            template=SandboxTemplate.VM_BASE,
-            custom_image_name="posthog-dev-stack",
-            outbound_domain_allowlist=["example.com"],
             network_policy_fingerprint="policy-hash",
+            **config_kwargs,
         )
         bare_custom = MagicMock(name="bare_custom")
         overlaid_custom = MagicMock(name="overlaid_custom")
@@ -2413,7 +2502,9 @@ class TestModalSandboxCreateImageFallback:
 
         def sandbox_create(**kwargs: Any) -> Any:
             attempts.append(kwargs)
-            raise ModalInvalidError("outbound_domain_allowlist is incompatible with vm_runtime")
+            kwargs["outbound_policy"]._validate()
+            assert server_error is not None
+            raise server_error
 
         with (
             patch("products.tasks.backend.logic.services.modal_sandbox.modal.enable_output"),
@@ -2441,8 +2532,9 @@ class TestModalSandboxCreateImageFallback:
 
         assert error.value.non_retryable is True
         assert len(attempts) == 1
-        assert attempts[0]["outbound_domain_allowlist"] == ["example.com"]
-        assert attempts[0]["experimental_options"] == {"vm_runtime": True}
+        assert "outbound_domain_allowlist" not in attempts[0]
+        assert isinstance(attempts[0]["outbound_policy"], OutboundPolicy)
+        assert attempts[0]["experimental_options"]["vm_runtime"] is True
 
     def _create_with_readiness(
         self,
@@ -3224,7 +3316,7 @@ class TestModalSandboxCreateSnapshot:
                 raise error
 
         with (
-            patch("products.tasks.backend.logic.services.modal_sandbox.modal_image_delete", image_delete),
+            patch("modal.image.ImageManager.delete", side_effect=image_delete),
             pytest.raises(ModalServiceError) if raises else nullcontext(),
         ):
             ModalSandbox.delete_snapshot("im-123")
@@ -3408,9 +3500,11 @@ class TestModalSandboxProxyRateLimit:
         assert not isinstance(exc.value, SandboxControlPlaneError)
 
     def test_get_by_id_rate_limit_is_not_reported_as_missing_sandbox(self):
+        handle = MagicMock()
+        handle.poll.side_effect = _modal_wrapped_rate_limit()
         with patch(
             "products.tasks.backend.logic.services.modal_sandbox.modal.Sandbox.from_id",
-            side_effect=_modal_wrapped_rate_limit(),
+            return_value=handle,
         ):
             with pytest.raises(SandboxRateLimitedError) as exc:
                 ModalSandbox.get_by_id("sb-123")
