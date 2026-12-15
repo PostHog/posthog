@@ -1,0 +1,11 @@
+SHARDED_EVENT_SOURCE_RECEIPTS_TABLE = "sharded_event_source_receipts"
+EVENT_SOURCE_RECEIPTS_TABLE = "event_source_receipts"
+EVENT_SOURCE_RECEIPTS_MV = "event_source_receipts_mv"
+EVENTS_JSON_SOURCE_RECEIPTS_MV = "events_json_source_receipts_mv"
+SOURCE_INSERTED_AT_VERSION = 1
+EVENT_SOURCE_RECEIPT_TTL_DAYS = 7
+# Increment a target's generation when its physical table is replaced so old receipts stop matching.
+EVENT_SOURCE_RECEIPT_TARGET_GENERATIONS = {
+    "sharded_events": "sharded_events-v1",
+    "sharded_events_json": "sharded_events_json-v1",
+}

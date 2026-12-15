@@ -89,9 +89,21 @@ operations = [
     ),
     run_sql_with_exceptions(
         _add_source_identity_columns("writable_events"),
-        node_roles=[NodeRole.DATA, NodeRole.INGESTION_EVENTS],
+        node_roles=[NodeRole.DATA],
         sharded=False,
         is_alter_on_replicated_table=False,
+    ),
+    *(
+        [
+            run_sql_with_exceptions(
+                _add_source_identity_columns("writable_events"),
+                node_roles=[NodeRole.INGESTION_EVENTS],
+                sharded=False,
+                is_alter_on_replicated_table=False,
+            )
+        ]
+        if run_mode().is_deployed_cloud
+        else []
     ),
     run_sql_with_exceptions(
         EVENT_SOURCE_RECEIPTS_MV_SQL(),

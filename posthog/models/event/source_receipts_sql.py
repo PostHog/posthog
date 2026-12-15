@@ -2,7 +2,7 @@ from django.conf import settings
 
 from posthog.hogql.escape_sql import escape_clickhouse_string
 
-from posthog.clickhouse.event_source_receipts import (
+from posthog.clickhouse.event_source_receipts_schema import (
     EVENT_SOURCE_RECEIPT_TARGET_GENERATIONS,
     EVENT_SOURCE_RECEIPT_TTL_DAYS,
     EVENT_SOURCE_RECEIPTS_MV,
@@ -31,6 +31,12 @@ def _event_source_receipts_columns() -> str:
 """
 
 
+def _event_source_receipt_ttl_sql() -> str:
+    if settings.TEST:
+        return ""
+    return f"TTL captured_at + INTERVAL {EVENT_SOURCE_RECEIPT_TTL_DAYS} DAY DELETE"
+
+
 def EVENT_SOURCE_RECEIPTS_TABLE_SQL() -> str:
     engine = MergeTreeEngine(SHARDED_EVENT_SOURCE_RECEIPTS_TABLE, replication_scheme=ReplicationScheme.SHARDED)
     return f"""
@@ -39,7 +45,7 @@ CREATE TABLE IF NOT EXISTS {SHARDED_EVENT_SOURCE_RECEIPTS_TABLE}
 {_event_source_receipts_columns()})
 ENGINE = {engine}
 ORDER BY (target_table, target_generation, team_id, source_id, copy_id)
-TTL captured_at + INTERVAL {EVENT_SOURCE_RECEIPT_TTL_DAYS} DAY DELETE
+{_event_source_receipt_ttl_sql()}
 """
 
 

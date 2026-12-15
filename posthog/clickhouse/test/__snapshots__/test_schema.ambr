@@ -8283,7 +8283,7 @@
   )
   ENGINE = ReplicatedMergeTree('/clickhouse/tables/77f1df52-4b43-11e9-910f-b8ca3a9b9f3e_{shard}/posthog.sharded_event_source_receipts', '{replica}')
   ORDER BY (target_table, target_generation, team_id, source_id, copy_id)
-  TTL captured_at + INTERVAL 7 DAY DELETE
+  
   
   '''
 # ---
@@ -14364,7 +14364,6 @@
   )
   ENGINE = ReplicatedMergeTree('/clickhouse/tables/77f1df52-4b43-11e9-910f-b8ca3a9b9f3e_{shard}/posthog.sharded_event_source_receipts', '{replica}')
   ORDER BY (target_table, target_generation, team_id, source_id, copy_id)
-  TTL captured_at + INTERVAL 7 DAY DELETE
   
   '''
 # ---
