@@ -18,6 +18,7 @@ import { BatchWritingGroupStore } from '~/ingestion/common/groups/batch-writing-
 import { OverflowRedirectService } from '~/ingestion/common/overflow-redirect/overflow-redirect-service'
 import { createMergeFoldPlanningStep } from '~/ingestion/common/persons/person-merge-fold'
 import { PersonsStore } from '~/ingestion/common/persons/persons-store'
+import { createSourceIdentityStep } from '~/ingestion/common/source-identity'
 import { createDenyEventsStep } from '~/ingestion/common/steps/deny-events'
 import {
     createEventFiltersBatchAppMetricsBeforeBatchStep,
@@ -50,6 +51,7 @@ import {
 
 export interface JoinedIngestionPipelineConfig {
     eventSchemaEnforcementEnabled: boolean
+    sourceIdentityGeneration?: string
     overflowMode: IngestionOverflowMode
     preservePartitionLocality: boolean
     personsPrefetchEnabled: boolean
@@ -117,6 +119,7 @@ export function createJoinedIngestionPipeline<
 >(config: JoinedIngestionPipelineConfig, deps: JoinedIngestionPipelineDeps) {
     const {
         eventSchemaEnforcementEnabled,
+        sourceIdentityGeneration,
         overflowMode,
         preservePartitionLocality,
         personsPrefetchEnabled,
@@ -174,33 +177,40 @@ export function createJoinedIngestionPipeline<
         hogTransformer,
         topHog: topHogWrapper,
         flagEvaluationsService,
+        sourceIdentityGeneration,
     }
 
     const mergeFoldPlanningStep = createMergeFoldPlanningStep<EventSubpipelineInput>(perDistinctIdOptions)
 
+    let headerPipeline = newCommonIngestionPipeline<TInput, TContext, OverflowOutput>({
+        teamManager,
+        outputs,
+        promiseScheduler,
+        topHog,
+        // Batch stores are singleton persistent caches, but each batch receives a
+        // batch-bound view so entries can be reference-counted and released after
+        // that batch's flush lifecycle completes. The Rust consumer's per-worker
+        // stream caps un-acked batches at the same value
+        // (INGESTION_WORKER_CONCURRENT_BATCHES).
+        concurrentBatches,
+    })
+        .beforeBatch((beforeBatch) =>
+            beforeBatch
+                .pipe(createEventFiltersBatchAppMetricsBeforeBatchStep(outputs))
+                .pipe(createEventUsageBeforeBatchStep(createEventUsageBatch))
+                .pipe(createPersonsStoreBeforeBatchStep(personsStore))
+                .pipe(createGroupStoreBeforeBatchStep(groupStore))
+        )
+        .parseHeaders()
+
+    if (sourceIdentityGeneration) {
+        headerPipeline = headerPipeline.pipe(createSourceIdentityStep(sourceIdentityGeneration))
+    }
+
     return (
-        newCommonIngestionPipeline<TInput, TContext, OverflowOutput>({
-            teamManager,
-            outputs,
-            promiseScheduler,
-            topHog,
-            // Batch stores are singleton persistent caches, but each batch receives a
-            // batch-bound view so entries can be reference-counted and released after
-            // that batch's flush lifecycle completes. The Rust consumer's per-worker
-            // stream caps un-acked batches at the same value
-            // (INGESTION_WORKER_CONCURRENT_BATCHES).
-            concurrentBatches,
-        })
-            .beforeBatch((beforeBatch) =>
-                beforeBatch
-                    .pipe(createEventFiltersBatchAppMetricsBeforeBatchStep(outputs))
-                    .pipe(createEventUsageBeforeBatchStep(createEventUsageBatch))
-                    .pipe(createPersonsStoreBeforeBatchStep(personsStore))
-                    .pipe(createGroupStoreBeforeBatchStep(groupStore))
-            )
+        headerPipeline
             // Header-only steps: token-level deny list and restrictions. Cheap; runs
             // per-event before we touch the body.
-            .parseHeaders()
             .pipe(createDenyEventsStep(['$exception', '$$client_ingestion_warning', '$$heatmap']))
             .pipe(
                 createApplyEventRestrictionsStep(eventIngestionRestrictionManager, {

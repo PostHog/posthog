@@ -248,6 +248,7 @@ export async function startAnalyticsIngestion(
     // 7. Create the ingestion pipeline
     const joinedPipelineConfig: JoinedIngestionPipelineConfig = {
         eventSchemaEnforcementEnabled: config.EVENT_SCHEMA_ENFORCEMENT_ENABLED,
+        sourceIdentityGeneration: config.INGESTION_SOURCE_IDENTITY_GENERATION,
         overflowMode: config.INGESTION_OVERFLOW_MODE,
         preservePartitionLocality: config.INGESTION_OVERFLOW_PRESERVE_PARTITION_LOCALITY,
         personsPrefetchEnabled: config.PERSONS_PREFETCH_ENABLED,

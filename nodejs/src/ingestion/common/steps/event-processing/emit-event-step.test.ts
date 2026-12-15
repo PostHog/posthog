@@ -5,6 +5,7 @@ import { IngestionWarningsOutput } from '~/common/outputs'
 import { EVENTS_OUTPUT, EventOutput } from '~/common/outputs'
 import { IngestionOutputs } from '~/common/outputs/ingestion-outputs'
 import { MessageSizeTooLarge } from '~/common/utils/db/error'
+import { parseJSON } from '~/common/utils/json-parse'
 import { emitIngestionWarning } from '~/ingestion/common/ingestion-warnings'
 import { eventProcessedAndIngestedCounter } from '~/ingestion/common/metrics'
 import { isOkResult } from '~/ingestion/framework/results'
@@ -316,6 +317,69 @@ describe('emit-event-step', () => {
                     headers: { productTrack: 'general', team_id: '42', event: 'test-event', 'retention-days': '90' },
                 })
             )
+        })
+
+        it('adds source identity and distinct copy ids to events output when enabled', async () => {
+            const step = createEmitEventStep({ ...config, sourceIdentityGeneration: 'gen-1' })
+            const event2 = { ...mockProcessedEvent, uuid: 'second-uuid' }
+
+            await step({
+                ...createInput(),
+                eventsToEmit: [
+                    { event: mockProcessedEvent, output: EVENTS_OUTPUT },
+                    { event: event2, output: EVENTS_OUTPUT },
+                ],
+            })
+
+            const payloads = mockOutputs.produce.mock.calls.map(([, message]) =>
+                parseJSON(message.value?.toString() ?? '{}')
+            )
+            expect(payloads).toEqual([
+                expect.objectContaining({
+                    uuid: 'test-uuid',
+                    source_id: 'v1:gen-1:test-topic:5:100',
+                    copy_id: 'events:0',
+                }),
+                expect.objectContaining({
+                    uuid: 'second-uuid',
+                    source_id: 'v1:gen-1:test-topic:5:100',
+                    copy_id: 'events:1',
+                }),
+            ])
+        })
+
+        it('does not mint a source identity for redirected messages without one', async () => {
+            const step = createEmitEventStep({ ...config, sourceIdentityGeneration: 'gen-1' })
+            const message = createTestMessage({ headers: [{ 'redirect-step': Buffer.from('overflow') }] })
+
+            await step({ ...createInput(), message })
+
+            const payload = parseJSON(mockOutputs.produce.mock.calls[0][1].value?.toString() ?? '{}')
+            expect(payload).not.toHaveProperty('source_id')
+            expect(payload).not.toHaveProperty('copy_id')
+        })
+
+        it('does not add source identity to non-events outputs', async () => {
+            const outputs = createMockIngestionOutputs<'events' | 'ai_events' | IngestionWarningsOutput>()
+            const step = createEmitEventStep({ outputs, sourceIdentityGeneration: 'gen-1' })
+
+            await step({
+                ...createInput(),
+                eventsToEmit: [
+                    { event: mockProcessedEvent, output: 'events' },
+                    { event: mockProcessedEvent, output: 'ai_events' },
+                ],
+            })
+
+            const payloads = outputs.produce.mock.calls.map(([, message]) =>
+                parseJSON(message.value?.toString() ?? '{}')
+            )
+            expect(payloads[0]).toMatchObject({
+                source_id: 'v1:gen-1:test-topic:5:100',
+                copy_id: 'events:0',
+            })
+            expect(payloads[1]).not.toHaveProperty('source_id')
+            expect(payloads[1]).not.toHaveProperty('copy_id')
         })
     })
 

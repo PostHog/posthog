@@ -384,6 +384,8 @@ export interface RawKafkaEvent extends RawClickHouseEvent {
      * That's because we need it in `property-defs-rs` and not elsewhere.
      */
     project_id: ProjectId
+    source_id?: string
+    copy_id?: string
 }
 
 /** Pre-serialization event produced by create-event, before ClickHouse formatting. */

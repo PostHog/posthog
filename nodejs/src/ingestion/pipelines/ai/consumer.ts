@@ -59,6 +59,7 @@ export type AiConsumerConfig = CommonIngestionConsumerConfig &
         | 'SKIP_PERSONS_PROCESSING_BY_TOKEN_DISTINCT_ID'
         | 'INGESTION_FORCE_OVERFLOW_BY_TOKEN_DISTINCT_ID'
         | 'EVENT_SCHEMA_ENFORCEMENT_ENABLED'
+        | 'INGESTION_SOURCE_IDENTITY_GENERATION'
         | 'TEAMS_PREFETCH_ENABLED'
         | 'HOG_FUNCTIONS_PREFETCH_ENABLED'
         | 'AI_BLOB_S3_BUCKET'
@@ -206,6 +207,7 @@ export function createAiConsumer(config: AiConsumerConfig, sharedScope: AiShared
             overflowLaneTTLRefreshService: container.overflowLaneTTLRefreshService,
             concurrentBatches: config.INGESTION_WORKER_CONCURRENT_BATCHES,
             eventSchemaEnforcementEnabled: config.EVENT_SCHEMA_ENFORCEMENT_ENABLED,
+            sourceIdentityGeneration: config.INGESTION_SOURCE_IDENTITY_GENERATION,
             teamsPrefetchEnabled: config.TEAMS_PREFETCH_ENABLED,
             hogFunctionsPrefetchEnabled: config.HOG_FUNCTIONS_PREFETCH_ENABLED,
             // Schema loads run detached in the LazyLoader buffer, so an un-retried transient

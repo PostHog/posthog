@@ -65,6 +65,7 @@ export interface EventSubpipelineConfig {
     hogTransformer: HogTransformer
     topHog: TopHogWrapper
     flagEvaluationsService?: FlagEvaluationsService
+    sourceIdentityGeneration?: string
 }
 
 // The WithMergeFoldDecision constraint (not a field on EventSubpipelineInput) is deliberate: the
@@ -74,7 +75,16 @@ export function createEventSubpipeline<TInput extends EventSubpipelineInput & Wi
     builder: StartPipelineBuilder<TInput, TContext>,
     config: EventSubpipelineConfig
 ): PipelineBuilder<TInput, EmitEventStepOutput, TContext> {
-    const { options, outputs, teamManager, groupTypeManager, hogTransformer, topHog, flagEvaluationsService } = config
+    const {
+        options,
+        outputs,
+        teamManager,
+        groupTypeManager,
+        hogTransformer,
+        topHog,
+        flagEvaluationsService,
+        sourceIdentityGeneration,
+    } = config
 
     let pipeline = builder
         .pipe(createNormalizeProcessPersonFlagStep())
@@ -181,6 +191,7 @@ export function createEventSubpipeline<TInput extends EventSubpipelineInput & Wi
             topHog(
                 createEmitEventStep({
                     outputs,
+                    sourceIdentityGeneration,
                 }),
                 [
                     sum(

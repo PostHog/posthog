@@ -243,6 +243,18 @@ describe('AiIngestionPipeline', () => {
         expect(producedForTopic(DLQ_TOPIC)).toHaveLength(0)
     })
 
+    it('adds source identity only to the events copy when enabled', async () => {
+        config = { ...config, sourceIdentityGeneration: 'gen-1' }
+        await runPipeline([createMessage('$ai_generation')])
+
+        expect(producedForTopic(EVENTS_TOPIC)[0]).toMatchObject({
+            source_id: 'v1:gen-1:ai_ingestion:0:0',
+            copy_id: 'events:0',
+        })
+        expect(producedForTopic(AI_EVENTS_TOPIC)[0]).not.toHaveProperty('source_id')
+        expect(producedForTopic(AI_EVENTS_TOPIC)[0]).not.toHaveProperty('copy_id')
+    })
+
     it('stamps retention-days only on the ai_events copy of a listed team', async () => {
         config = { ...config, aiEventsRetentionDaysByTeam: new Map([[team.id, 90]]) }
         await runPipeline([createMessage('$ai_generation')])

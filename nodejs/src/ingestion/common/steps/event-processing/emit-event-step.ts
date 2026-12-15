@@ -2,7 +2,7 @@ import { DateTime } from 'luxon'
 import { Message } from 'node-rdkafka'
 
 import { EVENT_NAME_HEADER, TEAM_ID_HEADER } from '~/common/kafka/headers'
-import { IngestionWarningsOutput } from '~/common/outputs'
+import { EVENTS_OUTPUT, IngestionWarningsOutput } from '~/common/outputs'
 import { IngestionOutputs } from '~/common/outputs/ingestion-outputs'
 import { UsageRecord, UsageRecordBatch } from '~/common/usage-ingestion/usage-record-batch'
 import { MessageSizeTooLarge } from '~/common/utils/db/error'
@@ -11,6 +11,7 @@ import { castTimestampOrNow, castTimestampToClickhouseFormat } from '~/common/ut
 import { isAiEventName } from '~/ingestion/common/ai-event-types'
 import { IngestionWarning, emitIngestionWarning } from '~/ingestion/common/ingestion-warnings'
 import { eventProcessedAndIngestedCounter } from '~/ingestion/common/metrics'
+import { normalizeSourceIdentityGeneration, resolveSourceIdForMessage } from '~/ingestion/common/source-identity'
 import { ok } from '~/ingestion/framework/results'
 import { ProcessingStep } from '~/ingestion/framework/steps'
 import { EventHeaders, ProcessedEvent, RawKafkaEvent, TimestampFormat } from '~/types'
@@ -24,6 +25,7 @@ export interface EventToEmit<O extends string> {
 
 export interface EmitEventStepConfig<O extends string> {
     outputs: IngestionOutputs<O | IngestionWarningsOutput>
+    sourceIdentityGeneration?: string
 }
 
 export interface EmitEventStepInput<O extends string> {
@@ -64,9 +66,12 @@ export interface EmitEventStepOutput {
 export function createEmitEventStep<O extends string, T extends EmitEventStepInput<O>>(
     config: EmitEventStepConfig<O>
 ): ProcessingStep<T, EmitEventStepOutput> {
+    const sourceIdentityGeneration = normalizeSourceIdentityGeneration(config.sourceIdentityGeneration)
     return function emitEventStep(input) {
         const { eventsToEmit, headers, message } = input
         const { outputs } = config
+        const sourceId = sourceIdentityGeneration ? resolveSourceIdForMessage(message, sourceIdentityGeneration) : null
+        let eventsCopyIndex = 0
 
         const ingestedInfo: IngestedEventInfo = {
             capturedAt: headers.now,
@@ -78,21 +83,29 @@ export function createEmitEventStep<O extends string, T extends EmitEventStepInp
 
         for (const { event, output, headers: entryHeaders } of eventsToEmit) {
             const serialized = serializeEvent(event)
+            let payload = serialized
+            if (sourceId && (output as string) === EVENTS_OUTPUT) {
+                payload = {
+                    ...serialized,
+                    source_id: sourceId,
+                    copy_id: `${EVENTS_OUTPUT}:${eventsCopyIndex++}`,
+                }
+            }
 
             // TODO: It's not great that we put the produce outcome in side effects, we should probably await it here
             //       but it might slow the pipeline down. Historically, it has always been like that.
             //       We should investigate this later.
             const emitPromise = outputs
                 .produce(output, {
-                    key: serialized.uuid,
-                    value: Buffer.from(JSON.stringify(serialized)),
+                    key: payload.uuid,
+                    value: Buffer.from(JSON.stringify(payload)),
                     headers: {
                         ...entryHeaders,
                         productTrack: productTrackHeader(event),
-                        [TEAM_ID_HEADER]: String(serialized.team_id),
-                        [EVENT_NAME_HEADER]: serialized.event,
+                        [TEAM_ID_HEADER]: String(payload.team_id),
+                        [EVENT_NAME_HEADER]: payload.event,
                     },
-                    teamId: serialized.team_id,
+                    teamId: payload.team_id,
                 })
                 .then(() => {
                     eventProcessedAndIngestedCounter.inc()

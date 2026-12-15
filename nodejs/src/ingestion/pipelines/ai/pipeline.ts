@@ -15,6 +15,7 @@ import { newCommonIngestionPipeline } from '~/ingestion/common/common-ingestion-
 import { CookielessManager } from '~/ingestion/common/cookieless/cookieless-manager'
 import { EventFilterManager } from '~/ingestion/common/event-filters'
 import { OverflowRedirectService } from '~/ingestion/common/overflow-redirect/overflow-redirect-service'
+import { createSourceIdentityStep } from '~/ingestion/common/source-identity'
 import { createAllowEventPrefixStep } from '~/ingestion/common/steps/allow-events'
 import {
     createApplyEventFiltersStep,
@@ -91,6 +92,7 @@ export interface AiIngestionPipelineConfig {
     overflowLaneTTLRefreshService: OverflowRedirectService
     concurrentBatches: number
     eventSchemaEnforcementEnabled: boolean
+    sourceIdentityGeneration?: string
     teamsPrefetchEnabled: boolean
     hogFunctionsPrefetchEnabled: boolean
     eventSchemaEnforcementManager: EventSchemaEnforcementManager
@@ -142,6 +144,7 @@ export function createAiIngestionPipeline<
         overflowLaneTTLRefreshService,
         concurrentBatches,
         eventSchemaEnforcementEnabled,
+        sourceIdentityGeneration,
         teamsPrefetchEnabled,
         hogFunctionsPrefetchEnabled,
         eventSchemaEnforcementManager,
@@ -152,21 +155,27 @@ export function createAiIngestionPipeline<
         createEventUsageBatch,
     } = config
 
+    let headerPipeline = newCommonIngestionPipeline<TInput, TContext, OverflowOutput>({
+        teamManager,
+        outputs,
+        promiseScheduler,
+        concurrentBatches,
+        topHog,
+    })
+        .beforeBatch((b) =>
+            b
+                .pipe(createEventFiltersBatchAppMetricsBeforeBatchStep(outputs))
+                .pipe(createEventUsageBeforeBatchStep(createEventUsageBatch))
+        )
+        .parseHeaders()
+
+    if (sourceIdentityGeneration) {
+        headerPipeline = headerPipeline.pipe(createSourceIdentityStep(sourceIdentityGeneration))
+    }
+
     return (
-        newCommonIngestionPipeline<TInput, TContext, OverflowOutput>({
-            teamManager,
-            outputs,
-            promiseScheduler,
-            concurrentBatches,
-            topHog,
-        })
-            .beforeBatch((b) =>
-                b
-                    .pipe(createEventFiltersBatchAppMetricsBeforeBatchStep(outputs))
-                    .pipe(createEventUsageBeforeBatchStep(createEventUsageBatch))
-            )
+        headerPipeline
             // Header-only steps: allow only AI events, apply token restrictions.
-            .parseHeaders()
             .pipe(createAllowEventPrefixStep(AI_EVENT_NAME_PREFIX))
             .pipe(
                 createApplyEventRestrictionsStep(eventIngestionRestrictionManager, {
@@ -275,7 +284,7 @@ export function createAiIngestionPipeline<
             .pipe(createCreateEventStep(EVENTS_OUTPUT))
             // Double-write to events + ai_events outputs.
             .pipe(createSplitAiEventsStep({ retentionDaysByTeam: aiEventsRetentionDaysByTeam }))
-            .pipe(createEmitEventStep({ outputs }), {
+            .pipe(createEmitEventStep({ outputs, sourceIdentityGeneration }), {
                 retry: { tries: 5, sleepMs: 100, name: 'emit_event' },
                 topHog: [
                     sum(

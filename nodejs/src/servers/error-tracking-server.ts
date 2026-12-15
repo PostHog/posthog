@@ -82,7 +82,10 @@ export type ErrorTrackingServerConfig = BaseServerConfig &
     CookielessServerConfig &
     Pick<
         IngestionConsumerConfig,
-        'KAFKA_BATCH_START_LOGGING_ENABLED' | 'TEAMS_PREFETCH_ENABLED' | 'HOG_FUNCTIONS_PREFETCH_ENABLED'
+        | 'KAFKA_BATCH_START_LOGGING_ENABLED'
+        | 'INGESTION_SOURCE_IDENTITY_GENERATION'
+        | 'TEAMS_PREFETCH_ENABLED'
+        | 'HOG_FUNCTIONS_PREFETCH_ENABLED'
     > &
     Pick<
         CommonConfig,

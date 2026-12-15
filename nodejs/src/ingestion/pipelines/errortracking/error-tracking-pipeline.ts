@@ -21,6 +21,7 @@ import { newCommonIngestionPipeline } from '~/ingestion/common/common-ingestion-
 import { CookielessManager } from '~/ingestion/common/cookieless/cookieless-manager'
 import { EventFilterManager } from '~/ingestion/common/event-filters'
 import { OverflowRedirectService } from '~/ingestion/common/overflow-redirect/overflow-redirect-service'
+import { createSourceIdentityStep } from '~/ingestion/common/source-identity'
 import {
     EventFiltersBatchContext,
     createApplyEventFiltersStep,
@@ -101,6 +102,7 @@ export interface ErrorTrackingPipelineConfig {
     eventIngestionRestrictionManager: EventIngestionRestrictionManager
     eventFilterManager: EventFilterManager
     overflowMode: IngestionOverflowMode
+    sourceIdentityGeneration?: string
     /**
      * When true, overflow redirects (both restriction-driven force-overflow
      * and rate-limit-to-overflow) keep the original partition key. When
@@ -165,6 +167,7 @@ export function createErrorTrackingPipeline(config: ErrorTrackingPipelineConfig)
         eventIngestionRestrictionManager,
         eventFilterManager,
         overflowMode,
+        sourceIdentityGeneration,
         preservePartitionLocality,
         cymbalRetrySoftDeadlineMs,
         overflowRedirectService,
@@ -175,7 +178,7 @@ export function createErrorTrackingPipeline(config: ErrorTrackingPipelineConfig)
         hogFunctionsPrefetchEnabled,
     } = config
 
-    const preCymbal = newCommonIngestionPipeline<ErrorTrackingPipelineInput, { message: Message }, OverflowOutput>({
+    let headerPipeline = newCommonIngestionPipeline<ErrorTrackingPipelineInput, { message: Message }, OverflowOutput>({
         teamManager,
         outputs,
         promiseScheduler,
@@ -187,9 +190,15 @@ export function createErrorTrackingPipeline(config: ErrorTrackingPipelineConfig)
                 .pipe(createEventFiltersBatchAppMetricsBeforeBatchStep(outputs))
                 .pipe(createEventUsageBeforeBatchStep(createEventUsageBatch))
         )
+        .parseHeaders()
+
+    if (sourceIdentityGeneration) {
+        headerPipeline = headerPipeline.pipe(createSourceIdentityStep(sourceIdentityGeneration))
+    }
+
+    const preCymbal = headerPipeline
         // Header-only steps: parse Kafka headers and apply token-level restrictions.
         // Cheap; runs per-event before we touch the body.
-        .parseHeaders()
         .pipe(
             createApplyEventRestrictionsStep(eventIngestionRestrictionManager, {
                 overflowMode,
@@ -252,7 +261,7 @@ export function createErrorTrackingPipeline(config: ErrorTrackingPipelineConfig)
             // After Cymbal, so an exception it suppresses is never billed.
             .pipe(createRecordEventUsageStep(resolveExceptionUsageKey))
             .pipe(createCreateEventStep(EVENTS_OUTPUT))
-            .pipe(createEmitEventStep({ outputs }), {
+            .pipe(createEmitEventStep({ outputs, sourceIdentityGeneration }), {
                 topHog: [
                     count('emitted_events', (input) => ({
                         team_id: String(input.teamId),

@@ -44,7 +44,10 @@ export type ErrorTrackingLaneConfig = CommonIngestionConsumerConfig &
         | 'ERROR_TRACKING_OVERFLOW_PRESERVE_PARTITION_LOCALITY'
         | 'INGESTION_OVERFLOW_MODE'
     > &
-    Pick<IngestionConsumerConfig, 'TEAMS_PREFETCH_ENABLED' | 'HOG_FUNCTIONS_PREFETCH_ENABLED'> &
+    Pick<
+        IngestionConsumerConfig,
+        'INGESTION_SOURCE_IDENTITY_GENERATION' | 'TEAMS_PREFETCH_ENABLED' | 'HOG_FUNCTIONS_PREFETCH_ENABLED'
+    > &
     Pick<CommonConfig, 'PLUGIN_SERVER_MODE'>
 
 /**
@@ -143,6 +146,7 @@ export function createErrorTrackingConsumer(config: ErrorTrackingLaneConfig, sha
             eventIngestionRestrictionManager: container.eventIngestionRestrictionManager,
             eventFilterManager: container.eventFilterManager,
             overflowMode,
+            sourceIdentityGeneration: config.INGESTION_SOURCE_IDENTITY_GENERATION,
             preservePartitionLocality,
             cymbalRetrySoftDeadlineMs: config.ERROR_TRACKING_CYMBAL_RETRY_SOFT_DEADLINE_MS,
             overflowRedirectService: container.overflowRedirectService,
