@@ -438,6 +438,8 @@ CREATE TABLE posthog.kafka_events_json (
   properties String CODEC(ZSTD(3)),
   timestamp DateTime64(6, 'UTC'),
   team_id Int64,
+  source_id String,
+  copy_id String,
   distinct_id String,
   elements_chain String,
   created_at DateTime64(6, 'UTC'),
@@ -473,6 +475,8 @@ CREATE TABLE posthog.kafka_events_json_native_json (
   properties String CODEC(ZSTD(3)),
   timestamp DateTime64(6, 'UTC'),
   team_id Int64,
+  source_id String,
+  copy_id String,
   distinct_id String,
   elements_chain String,
   created_at DateTime64(6, 'UTC'),
@@ -1953,8 +1957,21 @@ CREATE TABLE posthog.sharded_distinct_id_usage (
   minute DateTime,
   event_count UInt64
 ) ENGINE = ReplicatedSummingMergeTree('/clickhouse/tables/{shard}/posthog.distinct_id_usage', '{replica}', (event_count)) ORDER BY (team_id, minute, distinct_id) PARTITION BY toYYYYMMDD(minute) TTL toDate(minute) + toIntervalDay(7) SETTINGS index_granularity = 8192, ttl_only_drop_parts = 1;
+CREATE TABLE posthog.sharded_event_source_receipts (
+  team_id Int64,
+  target_table LowCardinality(String),
+  target_generation String,
+  source_id String,
+  copy_id String,
+  event_uuid UUID,
+  inserted_at Nullable(DateTime64(6, 'UTC')),
+  _source_inserted_at_version Int16,
+  captured_at DateTime64(6, 'UTC') DEFAULT now64()
+) ENGINE = ReplicatedMergeTree('/clickhouse/tables/{shard}/posthog.sharded_event_source_receipts', '{replica}') ORDER BY (target_table, target_generation, team_id, source_id, copy_id) TTL captured_at + toIntervalDay(7) SETTINGS index_granularity = 8192;
 CREATE TABLE posthog.sharded_events (
   uuid UUID,
+  source_id String,
+  copy_id String,
   event String,
   properties String CODEC(ZSTD(3)),
   timestamp DateTime64(6, 'UTC'),
@@ -2057,6 +2074,8 @@ CREATE TABLE posthog.sharded_events_json (
   temporary_properties_null_keys Array(LowCardinality(String)) TTL toDateTime(inserted_at) + toIntervalDay(60),
   timestamp DateTime64(6, 'UTC') CODEC(GCD, Default),
   team_id Int64,
+  source_id String,
+  copy_id String,
   distinct_id String,
   created_at DateTime64(6, 'UTC') DEFAULT now() CODEC(GCD, Default),
   _timestamp DateTime CODEC(T64, Default),
@@ -3708,6 +3727,8 @@ CREATE TABLE posthog.writable_events (
   properties String CODEC(ZSTD(3)),
   timestamp DateTime64(6, 'UTC'),
   team_id Int64,
+  source_id String,
+  copy_id String,
   distinct_id String,
   elements_chain String,
   created_at DateTime64(6, 'UTC'),
@@ -3769,6 +3790,8 @@ CREATE TABLE posthog.writable_events_json (
   temporary_properties_null_keys Array(LowCardinality(String)),
   timestamp DateTime64(6, 'UTC'),
   team_id Int64,
+  source_id String,
+  copy_id String,
   distinct_id String,
   created_at DateTime64(6, 'UTC') DEFAULT now(),
   _timestamp DateTime,
@@ -4666,6 +4689,23 @@ CREATE MATERIALIZED VIEW posthog.error_tracking_issue_tags_mv TO posthog.writabl
   _offset,
   _partition
 FROM posthog.kafka_error_tracking_issue_tags;
+CREATE MATERIALIZED VIEW posthog.event_source_receipts_mv TO posthog.sharded_event_source_receipts (team_id Int64, target_table LowCardinality(String), target_generation String, source_id String, copy_id String, event_uuid UUID, inserted_at Nullable(DateTime64(6, 'UTC')), _source_inserted_at_version Int16, captured_at DateTime64(6, 'UTC')) AS SELECT
+  team_id,
+  'sharded_events' AS target_table,
+  'sharded_events-v1' AS target_generation,
+  source_id,
+  copy_id,
+  uuid AS event_uuid,
+  inserted_at,
+  1 AS _source_inserted_at_version,
+  now64() AS captured_at
+FROM posthog.sharded_events
+WHERE
+  notEmpty(source_id)
+AND
+  notEmpty(copy_id)
+AND
+  team_id > 0;
 CREATE MATERIALIZED VIEW posthog.events_dead_letter_queue_mv TO posthog.writable_events_dead_letter_queue (id UUID, event_uuid UUID, event String, properties String, distinct_id String, team_id Int64, elements_chain String, created_at DateTime64(6, 'UTC'), ip String, site_url String, now DateTime64(6, 'UTC'), raw_payload String, error_timestamp DateTime64(6, 'UTC'), error_location String, error String, tags Array(String), _timestamp Nullable(DateTime), _offset UInt64) AS SELECT
   id,
   event_uuid,
@@ -4686,12 +4726,14 @@ CREATE MATERIALIZED VIEW posthog.events_dead_letter_queue_mv TO posthog.writable
   _timestamp,
   _offset
 FROM posthog.kafka_events_dead_letter_queue;
-CREATE MATERIALIZED VIEW posthog.events_json_mv TO posthog.writable_events (uuid UUID, event String, properties String, timestamp DateTime64(6, 'UTC'), team_id Int64, distinct_id String, elements_chain String, created_at DateTime64(6, 'UTC'), person_id UUID, person_created_at DateTime64(3), person_properties String, group0_properties String, group1_properties String, group2_properties String, group3_properties String, group4_properties String, group0_created_at DateTime64(3), group1_created_at DateTime64(3), group2_created_at DateTime64(3), group3_created_at DateTime64(3), group4_created_at DateTime64(3), person_mode Enum8('full'=0, 'propertyless'=1, 'force_upgrade'=2), historical_migration Bool, dmat_string_0 Nullable(String), dmat_string_1 Nullable(String), dmat_string_2 Nullable(String), dmat_string_3 Nullable(String), dmat_string_4 Nullable(String), dmat_string_5 Nullable(String), dmat_string_6 Nullable(String), dmat_string_7 Nullable(String), dmat_string_8 Nullable(String), dmat_string_9 Nullable(String), _timestamp Nullable(DateTime), _offset UInt64, consumer_breadcrumbs Array(String)) AS SELECT
+CREATE MATERIALIZED VIEW posthog.events_json_mv TO posthog.writable_events (uuid UUID, event String, properties String, timestamp DateTime64(6, 'UTC'), team_id Int64, source_id String, copy_id String, distinct_id String, elements_chain String, created_at DateTime64(6, 'UTC'), person_id UUID, person_created_at DateTime64(3), person_properties String, group0_properties String, group1_properties String, group2_properties String, group3_properties String, group4_properties String, group0_created_at DateTime64(3), group1_created_at DateTime64(3), group2_created_at DateTime64(3), group3_created_at DateTime64(3), group4_created_at DateTime64(3), person_mode Enum8('full'=0, 'propertyless'=1, 'force_upgrade'=2), historical_migration Bool, dmat_string_0 Nullable(String), dmat_string_1 Nullable(String), dmat_string_2 Nullable(String), dmat_string_3 Nullable(String), dmat_string_4 Nullable(String), dmat_string_5 Nullable(String), dmat_string_6 Nullable(String), dmat_string_7 Nullable(String), dmat_string_8 Nullable(String), dmat_string_9 Nullable(String), _timestamp Nullable(DateTime), _offset UInt64, consumer_breadcrumbs Array(String)) AS SELECT
   uuid,
   event,
   properties,
   timestamp,
   team_id,
+  source_id,
+  copy_id,
   distinct_id,
   elements_chain,
   created_at,
@@ -4787,7 +4829,24 @@ FROM
         FROM posthog.kafka_events_json_recent
       ) AS source
   );
-CREATE MATERIALIZED VIEW posthog.events_json_table_mv TO posthog.writable_events_json (uuid UUID, event String, properties String, temporary_properties String, inserted_at DateTime64(3), timestamp DateTime64(6, 'UTC'), team_id Int64, distinct_id String, elements_chain String, created_at DateTime64(6, 'UTC'), person_id UUID, person_properties String, person_created_at DateTime64(3), group0_properties String, group1_properties String, group2_properties String, group3_properties String, group4_properties String, group0_created_at DateTime64(3), group1_created_at DateTime64(3), group2_created_at DateTime64(3), group3_created_at DateTime64(3), group4_created_at DateTime64(3), person_mode Enum8('full'=0, 'propertyless'=1, 'force_upgrade'=2), historical_migration Bool, captured_at DateTime64(6, 'UTC'), _timestamp Nullable(DateTime), _offset UInt64, _partition UInt64, consumer_breadcrumbs Array(String), total_event_size UInt32) AS SELECT
+CREATE MATERIALIZED VIEW posthog.events_json_source_receipts_mv TO posthog.sharded_event_source_receipts (team_id Int64, target_table LowCardinality(String), target_generation String, source_id String, copy_id String, event_uuid UUID, inserted_at Nullable(DateTime64(6, 'UTC')), _source_inserted_at_version Int16, captured_at DateTime64(6, 'UTC')) AS SELECT
+  team_id,
+  'sharded_events_json' AS target_table,
+  'sharded_events_json-v1' AS target_generation,
+  source_id,
+  copy_id,
+  uuid AS event_uuid,
+  inserted_at,
+  1 AS _source_inserted_at_version,
+  now64() AS captured_at
+FROM posthog.sharded_events_json
+WHERE
+  notEmpty(source_id)
+AND
+  notEmpty(copy_id)
+AND
+  team_id > 0;
+CREATE MATERIALIZED VIEW posthog.events_json_table_mv TO posthog.writable_events_json (uuid UUID, event String, properties String, temporary_properties String, inserted_at DateTime64(3), timestamp DateTime64(6, 'UTC'), team_id Int64, source_id String, copy_id String, distinct_id String, elements_chain String, created_at DateTime64(6, 'UTC'), person_id UUID, person_properties String, person_created_at DateTime64(3), group0_properties String, group1_properties String, group2_properties String, group3_properties String, group4_properties String, group0_created_at DateTime64(3), group1_created_at DateTime64(3), group2_created_at DateTime64(3), group3_created_at DateTime64(3), group4_created_at DateTime64(3), person_mode Enum8('full'=0, 'propertyless'=1, 'force_upgrade'=2), historical_migration Bool, captured_at DateTime64(6, 'UTC'), _timestamp Nullable(DateTime), _offset UInt64, _partition UInt64, consumer_breadcrumbs Array(String), total_event_size UInt32) AS SELECT
   *,
   accurateCast(byteSize(*) + byteSize(toUInt32(0)), 'UInt32') AS total_event_size
 FROM
@@ -4802,6 +4861,8 @@ FROM
       now64() AS inserted_at,
       timestamp,
       team_id,
+      source_id,
+      copy_id,
       distinct_id,
       elements_chain,
       created_at,
@@ -6746,8 +6807,21 @@ CREATE TABLE posthog.error_tracking_issue_tags (
   _offset UInt64,
   _partition UInt64
 ) ENGINE = Distributed('aux', 'posthog', 'raw_error_tracking_issue_tags');
+CREATE TABLE posthog.event_source_receipts (
+  team_id Int64,
+  target_table LowCardinality(String),
+  target_generation String,
+  source_id String,
+  copy_id String,
+  event_uuid UUID,
+  inserted_at Nullable(DateTime64(6, 'UTC')),
+  _source_inserted_at_version Int16,
+  captured_at DateTime64(6, 'UTC') DEFAULT now64()
+) ENGINE = Distributed('posthog', 'posthog', 'sharded_event_source_receipts');
 CREATE TABLE posthog.events (
   uuid UUID,
+  source_id String,
+  copy_id String,
   event String,
   properties String CODEC(ZSTD(3)),
   timestamp DateTime64(6, 'UTC'),
@@ -6816,6 +6890,8 @@ CREATE TABLE posthog.events_json (
   temporary_properties_null_keys Array(LowCardinality(String)),
   timestamp DateTime64(6, 'UTC'),
   team_id Int64,
+  source_id String,
+  copy_id String,
   distinct_id String,
   created_at DateTime64(6, 'UTC') DEFAULT now(),
   _timestamp DateTime,

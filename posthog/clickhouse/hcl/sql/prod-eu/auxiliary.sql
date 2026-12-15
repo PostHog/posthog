@@ -51,6 +51,8 @@ CREATE TABLE posthog.events (
   properties String CODEC(ZSTD(3)),
   timestamp DateTime64(6, 'UTC'),
   team_id Int64,
+  source_id String,
+  copy_id String,
   distinct_id String,
   elements_chain String,
   created_at DateTime64(6, 'UTC'),

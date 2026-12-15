@@ -4,6 +4,8 @@ SELECT
   properties,
   timestamp,
   team_id,
+  source_id,
+  copy_id,
   distinct_id,
   elements_chain,
   created_at,

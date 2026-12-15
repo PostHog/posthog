@@ -13,6 +13,8 @@ CREATE TABLE posthog.kafka_events_json_native_json (
   properties String CODEC(ZSTD(3)),
   timestamp DateTime64(6, 'UTC'),
   team_id Int64,
+  source_id String,
+  copy_id String,
   distinct_id String,
   elements_chain String,
   created_at DateTime64(6, 'UTC'),
@@ -245,6 +247,8 @@ CREATE TABLE posthog.writable_events_json (
   temporary_properties_null_keys Array(LowCardinality(String)),
   timestamp DateTime64(6, 'UTC'),
   team_id Int64,
+  source_id String,
+  copy_id String,
   distinct_id String,
   created_at DateTime64(6, 'UTC') DEFAULT now(),
   _timestamp DateTime,
@@ -412,7 +416,7 @@ FROM
         FROM posthog.kafka_events_json_recent
       ) AS source
   );
-CREATE MATERIALIZED VIEW posthog.events_json_table_mv TO posthog.writable_events_json (uuid UUID, event String, properties String, temporary_properties String, inserted_at DateTime64(3), timestamp DateTime64(6, 'UTC'), team_id Int64, distinct_id String, elements_chain String, created_at DateTime64(6, 'UTC'), person_id UUID, person_properties String, person_created_at DateTime64(3), group0_properties String, group1_properties String, group2_properties String, group3_properties String, group4_properties String, group0_created_at DateTime64(3), group1_created_at DateTime64(3), group2_created_at DateTime64(3), group3_created_at DateTime64(3), group4_created_at DateTime64(3), person_mode Enum8('full'=0, 'propertyless'=1, 'force_upgrade'=2), historical_migration Bool, captured_at DateTime64(6, 'UTC'), _timestamp Nullable(DateTime), _offset UInt64, _partition UInt64, consumer_breadcrumbs Array(String), total_event_size UInt32) AS SELECT
+CREATE MATERIALIZED VIEW posthog.events_json_table_mv TO posthog.writable_events_json (uuid UUID, event String, properties String, temporary_properties String, inserted_at DateTime64(3), timestamp DateTime64(6, 'UTC'), team_id Int64, source_id String, copy_id String, distinct_id String, elements_chain String, created_at DateTime64(6, 'UTC'), person_id UUID, person_properties String, person_created_at DateTime64(3), group0_properties String, group1_properties String, group2_properties String, group3_properties String, group4_properties String, group0_created_at DateTime64(3), group1_created_at DateTime64(3), group2_created_at DateTime64(3), group3_created_at DateTime64(3), group4_created_at DateTime64(3), person_mode Enum8('full'=0, 'propertyless'=1, 'force_upgrade'=2), historical_migration Bool, captured_at DateTime64(6, 'UTC'), _timestamp Nullable(DateTime), _offset UInt64, _partition UInt64, consumer_breadcrumbs Array(String), total_event_size UInt32) AS SELECT
   *,
   accurateCast(byteSize(*) + byteSize(toUInt32(0)), 'UInt32') AS total_event_size
 FROM
@@ -427,6 +431,8 @@ FROM
       now64() AS inserted_at,
       timestamp,
       team_id,
+      source_id,
+      copy_id,
       distinct_id,
       elements_chain,
       created_at,
