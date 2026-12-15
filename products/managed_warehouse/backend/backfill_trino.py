@@ -525,29 +525,19 @@ class HoglakeBackfillCatalog(_StatementRunner):
         required_null_initial_default_columns: Collection[str] = (),
     ) -> None:
         self._require_namespace()
-        require_default_proof = bool(required_null_initial_default_columns)
-        # Hoglake does not expose DuckLake initial defaults, so an existing table cannot prove the
-        # columns are safe for v1 files. A table created here uses the v2 DDL without defaults.
-        if require_default_proof and not drop_first and self._table_exists(table):
-            raise DuckLakeTableLayoutError(
-                f"Cannot verify NULL initial defaults for existing Hoglake table {self._schema}.{table}. "
-                "events_export_source_inserted_at requires a new table until Hoglake exposes authoritative "
-                "initial-default metadata."
-            )
+        # Hoglake has no column defaults: files written before a column was added read NULL for
+        # it, so nullable schema validation below is the proof. Existing tables need no drop or
+        # rebuild for repeated days or retries. required_null_initial_default_columns stays on
+        # the shared catalog contract.
         if drop_first:
             self._run(f"DROP TABLE IF EXISTS {self._table(table)}")
         if create_if_missing:
-            create = "CREATE TABLE" if require_default_proof else "CREATE TABLE IF NOT EXISTS"
-            self._run(f"{create} {self._table(table)} ({_column_definitions(columns)}) {self._partitioning(table)}")
+            self._run(
+                f"CREATE TABLE IF NOT EXISTS {self._table(table)} ({_column_definitions(columns)}) "
+                f"{self._partitioning(table)}"
+            )
         if validate:
             self._validate(table, columns, required_nullable_columns)
-
-    def _table_exists(self, table: str) -> bool:
-        rows = self._run(
-            f"SELECT 1 FROM {self._catalog}.information_schema.tables "
-            f"WHERE table_schema = {escape_trino_string(self._schema)} AND table_name = {escape_trino_string(table)}"
-        )
-        return bool(rows)
 
     def _column_metadata(self, table: str) -> dict[str, tuple[str, bool]]:
         rows = self._run(

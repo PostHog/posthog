@@ -55,6 +55,7 @@ __all__ = [
     "CPUnavailableError",
     "DuckLakeBackfillCatalog",
     "DuckLakeDayReplacement",
+    "DuckLakeInitialDefaultError",
     "DuckLakeTableLayoutError",
     "DuckLakeTableReplacement",
     "HoglakeBackfillCatalog",
@@ -532,6 +533,10 @@ class DuckLakeTableReplacement:
 
 class DuckLakeTableLayoutError(ValueError):
     """The table's column types, nullability, or defaults differ from the backfill export."""
+
+
+class DuckLakeInitialDefaultError(DuckLakeTableLayoutError):
+    """The destination's metadata cannot prove legacy files project NULL for the required columns."""
 
 
 # The connector behind an organization's managed Trino catalog. The backend is fixed when the warehouse is created.

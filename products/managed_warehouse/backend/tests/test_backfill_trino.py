@@ -525,20 +525,44 @@ class TestHoglakeBackfillCatalog:
             ensure()
         assert "must allow NULL" in str(raised.value)
 
-    def test_refuses_v2_on_an_existing_table_without_initial_default_proof(self) -> None:
-        catalog, connection = _hoglake_catalog(V2_COLUMNS, table_exists=True)
+    @parameterized.expand([("new_table", False), ("existing_table", True)])
+    def test_repeated_v2_days_and_retries_reuse_the_table_without_rebuilding(
+        self, _name: str, table_exists: bool
+    ) -> None:
+        catalog, connection = _hoglake_catalog(V2_COLUMNS, table_exists=table_exists)
 
-        with pytest.raises(DuckLakeTableLayoutError, match="Cannot verify NULL initial defaults"):
+        for _ in range(2):
             catalog.ensure_table(
                 "events",
                 V2_COLUMNS,
                 drop_first=False,
-                create_if_missing=False,
+                create_if_missing=True,
                 validate=True,
+                required_nullable_columns=REQUIRED_NULLABLE_COLUMNS,
                 required_null_initial_default_columns=REQUIRED_NULLABLE_COLUMNS,
             )
 
-        assert _changes(connection) == []
+        assert not any(statement.startswith(("DROP", "CREATE OR REPLACE")) for statement in connection.statements)
+        assert all(
+            statement.startswith("CREATE TABLE IF NOT EXISTS") or statement.startswith("SELECT")
+            for statement in connection.statements
+        )
+
+    def test_existing_table_with_non_nullable_v2_columns_fails_without_destructive_ddl(self) -> None:
+        catalog, connection = _hoglake_catalog(V2_COLUMNS, table_exists=True, non_nullable=REQUIRED_NULLABLE_COLUMNS)
+
+        with pytest.raises(DuckLakeTableLayoutError, match="must allow NULL"):
+            catalog.ensure_table(
+                "events",
+                V2_COLUMNS,
+                drop_first=False,
+                create_if_missing=True,
+                validate=True,
+                required_nullable_columns=REQUIRED_NULLABLE_COLUMNS,
+                required_null_initial_default_columns=REQUIRED_NULLABLE_COLUMNS,
+            )
+
+        assert not any(statement.startswith(("DROP", "CREATE OR REPLACE")) for statement in connection.statements)
 
     def test_allows_v2_when_creating_a_new_table_without_defaults(self) -> None:
         catalog, connection = _hoglake_catalog(V2_COLUMNS, table_exists=False)
@@ -553,7 +577,7 @@ class TestHoglakeBackfillCatalog:
         )
 
         assert _changes(connection) == [
-            'CREATE TABLE "warehouse"."team_7"."events" '
+            'CREATE TABLE IF NOT EXISTS "warehouse"."team_7"."events" '
             '("team_id" bigint, "timestamp" timestamp(6) with time zone, "person_version" bigint, '
             '"inserted_at" timestamp(6) with time zone, "_source_inserted_at_version" smallint) '
             "WITH (partitioning = ARRAY['day(timestamp)'])"

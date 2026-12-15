@@ -122,6 +122,7 @@ from products.managed_warehouse.backend.facade.contracts import (
     DuckgresOrganizationUnavailable,
     DuckLakeBackfillCatalog,
     DuckLakeDayReplacement,
+    DuckLakeInitialDefaultError,
     DuckLakeTableLayoutError,
     DuckLakeTableReplacement,
     HoglakeBackfillCatalog,
@@ -1815,7 +1816,7 @@ def validate_duckling_schema(
             initial_defaults = {str(row[0]): row[1] for row in cur.fetchall()}
         missing_metadata = sorted(set(required_types) - set(initial_defaults))
         if missing_metadata:
-            raise DuckLakeTableLayoutError(
+            raise DuckLakeInitialDefaultError(
                 f"Duckling events table {target.events_table} has no DuckLake column metadata for columns required "
                 f"for events_export_source_inserted_at: {missing_metadata}. Cannot verify their initial defaults."
             )
@@ -1823,7 +1824,7 @@ def validate_duckling_schema(
             column: initial_defaults[column] for column in required_types if initial_defaults[column] is not None
         }
         if non_null_initial_defaults:
-            raise DuckLakeTableLayoutError(
+            raise DuckLakeInitialDefaultError(
                 f"Duckling events table {target.events_table} has a non-NULL initial default for columns required "
                 f"for events_export_source_inserted_at: {non_null_initial_defaults}. DuckLake fills fields absent "
                 "from previously registered v1 files with the initial default, so legacy rows would look like v2 "
@@ -1961,7 +1962,7 @@ def _validate_trino_ducklake_events_initial_defaults(target: DucklingTarget) -> 
     initial_defaults = {str(row[0]): row[1] for row in rows if row[0] is not None}
     missing_metadata = sorted(EVENTS_SOURCE_INSERTED_AT_REQUIRED_COLUMNS - set(initial_defaults))
     if missing_metadata:
-        raise DuckLakeTableLayoutError(
+        raise DuckLakeInitialDefaultError(
             f"DuckLake table {target.events_table} has no column metadata for columns required for "
             f"events_export_source_inserted_at: {missing_metadata}. Cannot verify their initial defaults."
         )
@@ -1971,7 +1972,7 @@ def _validate_trino_ducklake_events_initial_defaults(target: DucklingTarget) -> 
         if initial_defaults[column] is not None
     }
     if non_null_initial_defaults:
-        raise DuckLakeTableLayoutError(
+        raise DuckLakeInitialDefaultError(
             f"DuckLake table {target.events_table} has a non-NULL initial default for columns required for "
             f"events_export_source_inserted_at: {non_null_initial_defaults}. DuckLake fills fields absent from "
             "previously registered v1 files with the initial default, so legacy rows would look like v2 rows. "
@@ -3430,6 +3431,8 @@ def backfill_through_trino(
                     required_nullable_columns=required_nullable_columns,
                     required_null_initial_default_columns=required_null_initial_default_columns,
                 )
+            except DuckLakeInitialDefaultError:
+                raise
             except DuckLakeTableLayoutError:
                 if not replaces_table:
                     raise

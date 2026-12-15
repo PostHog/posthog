@@ -108,6 +108,7 @@ from products.managed_warehouse.backend.facade.contracts import (
     DuckgresConnectionRefused,
     DuckgresOrganizationUnavailable,
     DuckLakeDayReplacement,
+    DuckLakeInitialDefaultError,
     DuckLakeTableLayoutError,
     DuckLakeTableReplacement,
     DucklingTables,
@@ -3040,10 +3041,17 @@ class TestFannedOutLayoutRoundTrip:
 
 
 class _FakeTrinoBackfillCatalog:
-    def __init__(self, layout_mismatch: bool = False, max_files: int = 2_000, upgraded: bool = False) -> None:
+    def __init__(
+        self,
+        layout_mismatch: bool = False,
+        max_files: int = 2_000,
+        upgraded: bool = False,
+        proof_error: bool = False,
+    ) -> None:
         self.layout_mismatch = layout_mismatch
         self.max_files = max_files
         self.upgraded = upgraded
+        self.proof_error = proof_error
         self.rebuilt = False
         self.calls: list[tuple[Any, ...]] = []
         self.tables: list[tuple[str, dict[str, str]]] = []
@@ -3083,6 +3091,8 @@ class _FakeTrinoBackfillCatalog:
         required_null_initial_default_columns: Collection[str] = (),
     ) -> None:
         self._require_live_connection()
+        if self.proof_error and validate:
+            raise DuckLakeInitialDefaultError("non-NULL initial default for events columns")
         if self.layout_mismatch and validate and not self.rebuilt:
             raise DuckLakeTableLayoutError("the table has unsigned columns")
         self.tables.append((table, dict(columns)))
@@ -4077,6 +4087,24 @@ class TestBackfillThroughTrino:
             assert {call[2] for call in catalog.calls if call[0] == "register"} == {DuckLakeTableReplacement()}
             assert len(catalog.registered) == 2
 
+    @time_machine.travel(datetime(2026, 7, 1, tzinfo=UTC), tick=False)
+    def test_initial_default_proof_failure_never_triggers_a_destructive_rebuild(self):
+        clickhouse = _FakeExportClickHouse(files_per_export=2)
+        catalog = _FakeTrinoBackfillCatalog(proof_error=True)
+
+        with pytest.raises(DuckLakeInitialDefaultError, match="non-NULL initial default"):
+            self._run(
+                _run_duckling_persons_backfill,
+                "2",
+                clickhouse,
+                DucklingBackfillConfig(rebuild_mismatched_table=True),
+                catalog,
+            )
+
+        assert catalog.calls == []
+        assert catalog.registered == []
+        assert clickhouse.inserts == []
+
     @parameterized.expand(
         [
             ("too_many_files", 1, DucklingBackfillConfig(rebuild_mismatched_table=True), "more than 1"),
@@ -4425,6 +4453,23 @@ class TestBackfillThroughHoglake:
         assert "    inserted_at,\n" in insert
         assert "    toInt16(1) as _source_inserted_at_version,\n" in insert
         assert "now64(6) as _inserted_at" in insert
+
+    @time_machine.travel(datetime(2026, 7, 1, tzinfo=UTC), tick=False)
+    def test_repeated_opt_in_days_and_retries_reuse_the_hoglake_table_without_rebuilding(self):
+        catalog = _FakeHoglakeBackfillCatalog()
+
+        for partition_key in ("2_2026-06-17", "2_2026-06-17", "2_2026-06-18"):
+            clickhouse = _FakeExportClickHouse(files_per_export=1)
+            catalog, _ = self._run(
+                _run_duckling_events_backfill,
+                partition_key,
+                clickhouse,
+                DucklingBackfillConfig(events_export_source_inserted_at=True),
+                catalog,
+            )
+
+        assert catalog.tables == [("events", EVENTS_TRINO_COLUMN_TYPES_V2)] * 3
+        assert [call[0] for call in catalog.calls] == ["register", "register", "register"]
 
     @time_machine.travel(datetime(2026, 7, 1, tzinfo=UTC), tick=False)
     def test_v1_replacement_refuses_on_upgraded_table(self):

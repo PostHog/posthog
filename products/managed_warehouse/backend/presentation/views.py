@@ -660,7 +660,6 @@ def create_team(
     *,
     enabled: bool | None = None,
     backfill_enabled: bool | None = None,
-    events_export_source_inserted_at: bool | None = None,
     events_table_name: str | None = None,
     persons_table_name: str | None = None,
     schema_data_imports_name: str | None = None,
@@ -680,7 +679,6 @@ def create_team(
     optional_fields = {
         "enabled": enabled,
         "backfill_enabled": backfill_enabled,
-        "events_export_source_inserted_at": events_export_source_inserted_at,
         "events_table_name": events_table_name,
         "persons_table_name": persons_table_name,
         "schema_data_imports_name": schema_data_imports_name,
