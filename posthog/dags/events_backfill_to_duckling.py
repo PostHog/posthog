@@ -1585,13 +1585,25 @@ def _duckgres_events_columns(
     conn: psycopg.Connection[Any],
     target: DucklingTarget,
 ) -> dict[str, tuple[str, bool]] | None:
-    try:
-        rows = conn.execute(f"DESCRIBE {DUCKLAKE_ALIAS}.posthog.{target.events_table}").fetchall()
-    except (psycopg.errors.UndefinedTable, psycopg.errors.InvalidSchemaName):
+    if not table_exists(conn, DUCKLAKE_ALIAS, "posthog", target.events_table):
         return None
+    rows = conn.execute(f"DESCRIBE {DUCKLAKE_ALIAS}.posthog.{target.events_table}").fetchall()
     if not rows:
-        return None
-    return {str(row[0]): (str(row[1]).upper(), str(row[2]).upper() == "YES") for row in rows if len(row) >= 3}
+        raise DuckLakeTableLayoutError(
+            f"Could not read schema metadata for events table {target.events_table}: DESCRIBE returned no columns."
+        )
+    columns: dict[str, tuple[str, bool]] = {}
+    for row in rows:
+        if len(row) < 3:
+            raise DuckLakeTableLayoutError(
+                f"Could not read schema metadata for events table {target.events_table}: malformed DESCRIBE row."
+            )
+        columns[str(row[0])] = (str(row[1]).upper(), str(row[2]).upper() == "YES")
+    if not columns:
+        raise DuckLakeTableLayoutError(
+            f"Could not read schema metadata for events table {target.events_table}: no columns returned."
+        )
+    return columns
 
 
 def _persons_export_columns(conn: psycopg.Connection[Any], target: DucklingTarget) -> str:

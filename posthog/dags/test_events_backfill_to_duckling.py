@@ -61,6 +61,7 @@ from posthog.dags.events_backfill_to_duckling import (
     _connect_duckgres,
     _connection_dropped,
     _duckgres_backfill_options,
+    _duckgres_events_columns,
     _DuckgresSession,
     _ducklake_file_partition_value_fixup_enabled,
     _estimate_export_row_count,
@@ -427,6 +428,33 @@ class TestTableExists:
         with pytest.raises(ValueError) as exc_info:
             table_exists(MagicMock(), "memory", "main", "test'; DROP TABLE users;--")
         assert "Invalid SQL identifier" in str(exc_info.value)
+
+
+class TestDuckgresEventsColumns:
+    TARGET = DucklingTarget(team_id=2, organization_id="org-1", bucket="bkt", bucket_region="us-east-1")
+
+    def test_missing_table_returns_none(self):
+        conn = MagicMock()
+        conn.execute.side_effect = psycopg.errors.UndefinedTable("missing")
+
+        assert _duckgres_events_columns(conn, self.TARGET) is None
+
+    @parameterized.expand([("empty", []), ("malformed", [("uuid",)])])
+    def test_unreadable_existing_table_fails_closed(self, _name, rows):
+        result = MagicMock()
+        result.fetchall.return_value = rows
+        conn = MagicMock()
+        conn.execute.return_value = result
+
+        with pytest.raises(DuckLakeTableLayoutError, match="Could not read schema metadata"):
+            _duckgres_events_columns(conn, self.TARGET)
+
+    def test_metadata_query_error_propagates(self):
+        conn = MagicMock()
+        conn.execute.side_effect = RuntimeError("metadata unavailable")
+
+        with pytest.raises(RuntimeError, match="metadata unavailable"):
+            _duckgres_events_columns(conn, self.TARGET)
 
 
 class TestEventsDDL:
