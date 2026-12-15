@@ -442,6 +442,23 @@ class TestEnsureTable:
 
         assert catalog.present_columns("events_team_7", REQUIRED_NULLABLE_COLUMNS) == set()
 
+    def test_matches_mixed_case_column_names_case_insensitively(self) -> None:
+        catalog, _connection = _catalog({name.upper(): data_type for name, data_type in V2_COLUMNS.items()})
+
+        catalog.ensure_table(
+            "events_team_7",
+            V2_COLUMNS,
+            drop_first=False,
+            create_if_missing=False,
+            validate=True,
+            required_nullable_columns=REQUIRED_NULLABLE_COLUMNS,
+        )
+
+        assert catalog.present_columns("events_team_7", REQUIRED_NULLABLE_COLUMNS) == REQUIRED_NULLABLE_COLUMNS
+        assert catalog.column_metadata("events_team_7") == {
+            name: (data_type, True) for name, data_type in V2_COLUMNS.items()
+        }
+
 
 class TestHoglakeBackfillCatalog:
     LOCATION = "s3://bucket/warehouses/org/data/team_7/_ph_backfill/events/day=2024-01-31/"
@@ -591,6 +608,21 @@ class TestHoglakeBackfillCatalog:
         catalog, _connection = _hoglake_catalog(COLUMNS)
 
         assert catalog.present_columns("events", REQUIRED_NULLABLE_COLUMNS) == set()
+
+    def test_matches_mixed_case_column_names_case_insensitively(self) -> None:
+        catalog, _connection = _hoglake_catalog({name.upper(): data_type for name, data_type in V2_COLUMNS.items()})
+
+        catalog.ensure_table(
+            "events",
+            V2_COLUMNS,
+            drop_first=False,
+            create_if_missing=False,
+            validate=True,
+            required_nullable_columns=REQUIRED_NULLABLE_COLUMNS,
+        )
+
+        assert catalog.present_columns("events", REQUIRED_NULLABLE_COLUMNS) == REQUIRED_NULLABLE_COLUMNS
+        assert catalog.column_metadata("events") == {name: (data_type, True) for name, data_type in V2_COLUMNS.items()}
 
     def test_rebuilds_the_table_partitioned_by_day_and_keeps_other_columns(self) -> None:
         catalog, connection = _hoglake_catalog({**COLUMNS, "person_version": "decimal(20,0)", "added_later": "varchar"})

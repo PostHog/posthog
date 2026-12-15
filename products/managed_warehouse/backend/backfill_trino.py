@@ -393,7 +393,10 @@ class TrinoBackfillCatalog(_StatementRunner):
             f"SELECT column_name, data_type, is_nullable FROM {self._catalog}.information_schema.columns "
             f"WHERE table_schema = {escape_trino_string(BACKFILL_SCHEMA)} AND table_name = {escape_trino_string(table)}"
         )
-        return {str(name): (str(data_type), str(is_nullable).upper() == "YES") for name, data_type, is_nullable in rows}
+        return {
+            str(name).lower(): (str(data_type), str(is_nullable).upper() == "YES")
+            for name, data_type, is_nullable in rows
+        }
 
     def _columns(self, table: str) -> dict[str, str]:
         return {name: data_type for name, (data_type, _nullable) in self._column_metadata(table).items()}
@@ -402,7 +405,8 @@ class TrinoBackfillCatalog(_StatementRunner):
         return self._column_metadata(table)
 
     def present_columns(self, table: str, columns: Collection[str]) -> set[str]:
-        return set(columns) & set(self._columns(table))
+        actual = set(self._columns(table))
+        return {column for column in columns if column.lower() in actual}
 
     def replace_table(self, table: str, columns: Mapping[str, str]) -> None:
         # Views can select a column that the export does not write, so the rebuilt table keeps it.
@@ -542,7 +546,10 @@ class HoglakeBackfillCatalog(_StatementRunner):
             f"SELECT column_name, data_type, is_nullable FROM {self._catalog}.information_schema.columns "
             f"WHERE table_schema = {escape_trino_string(self._schema)} AND table_name = {escape_trino_string(table)}"
         )
-        return {str(name): (str(data_type), str(is_nullable).upper() == "YES") for name, data_type, is_nullable in rows}
+        return {
+            str(name).lower(): (str(data_type), str(is_nullable).upper() == "YES")
+            for name, data_type, is_nullable in rows
+        }
 
     def _columns(self, table: str) -> dict[str, str]:
         return {name: data_type for name, (data_type, _nullable) in self._column_metadata(table).items()}
@@ -579,7 +586,8 @@ class HoglakeBackfillCatalog(_StatementRunner):
         return self._column_metadata(table)
 
     def present_columns(self, table: str, columns: Collection[str]) -> set[str]:
-        return set(columns) & set(self._columns(table))
+        actual = set(self._columns(table))
+        return {column for column in columns if column.lower() in actual}
 
     def replace_table(self, table: str, columns: Mapping[str, str]) -> None:
         kept = {name: data_type for name, data_type in self._columns(table).items() if name not in columns}

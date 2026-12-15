@@ -614,6 +614,11 @@ def _is_transient_s3_error(exc: BaseException) -> bool:
     return any(marker in msg for marker in _TRANSIENT_S3_MARKERS)
 
 
+def _is_serialization_failure(exc: BaseException) -> bool:
+    """True when duckgres rejected an explicit transaction with SQLSTATE 40001."""
+    return isinstance(exc, psycopg.errors.SerializationFailure) or getattr(exc, "sqlstate", None) == "40001"
+
+
 class _DuckgresSession:
     """A duckgres connection that transparently reconnects to a fresh worker when
     the current worker drops mid-statement.
@@ -655,11 +660,13 @@ class _DuckgresSession:
         return self._conn
 
     def run(self, what: str, op: Callable[[psycopg.Connection[Any]], Any]) -> Any:
-        """Run `op(conn)`, retrying on two recoverable failure classes:
+        """Run `op(conn)`, retrying on three recoverable failure classes:
 
           * worker/connection drop mid-statement → reconnect to a fresh worker and replay;
           * transient S3 5xx/throttle while touching object storage → replay on the SAME
-            connection (the worker is healthy) after a backoff.
+            connection (the worker is healthy) after a backoff;
+          * explicit-transaction serialization failure (SQLSTATE 40001) → replay the whole
+            operation on the SAME connection after a backoff, including a failure at commit.
 
         Any other (genuine SQL/logic) error propagates immediately. The last recoverable
         error is re-raised once the attempt budget is exhausted. `op` MUST be idempotent —
@@ -672,7 +679,8 @@ class _DuckgresSession:
             except Exception as exc:
                 dropped = _connection_dropped(exc)
                 transient_s3 = _is_transient_s3_error(exc)
-                if not (dropped or transient_s3):
+                serialization_failure = _is_serialization_failure(exc)
+                if not (dropped or transient_s3 or serialization_failure):
                     raise
                 last_exc = exc
                 if attempt == self.MAX_ATTEMPTS:
@@ -690,6 +698,18 @@ class _DuckgresSession:
                         error_type=type(exc).__name__,
                     )
                     self._reconnect()
+                elif serialization_failure:
+                    self._context.log.warning(
+                        f"duckgres serialization failure during {what} "
+                        f"(attempt {attempt}/{self.MAX_ATTEMPTS}); replaying the whole operation: {exc}"
+                    )
+                    logger.warning(
+                        "duckling_duckgres_serialization_retry",
+                        what=what,
+                        attempt=attempt,
+                        error=str(exc),
+                        error_type=type(exc).__name__,
+                    )
                 else:
                     # Transient S3 hiccup — the worker is fine, just back off and replay.
                     self._context.log.warning(
@@ -1585,9 +1605,13 @@ def _duckgres_events_columns(
     conn: psycopg.Connection[Any],
     target: DucklingTarget,
 ) -> dict[str, tuple[str, bool]] | None:
-    if not table_exists(conn, DUCKLAKE_ALIAS, "posthog", target.events_table):
+    _validate_identifier(DUCKLAKE_ALIAS)
+    _validate_identifier("posthog")
+    _validate_identifier(target.events_table)
+    try:
+        rows = conn.execute(f"DESCRIBE {DUCKLAKE_ALIAS}.posthog.{target.events_table}").fetchall()
+    except (psycopg.errors.UndefinedTable, psycopg.errors.InvalidSchemaName):
         return None
-    rows = conn.execute(f"DESCRIBE {DUCKLAKE_ALIAS}.posthog.{target.events_table}").fetchall()
     if not rows:
         raise DuckLakeTableLayoutError(
             f"Could not read schema metadata for events table {target.events_table}: DESCRIBE returned no columns."
@@ -1598,11 +1622,7 @@ def _duckgres_events_columns(
             raise DuckLakeTableLayoutError(
                 f"Could not read schema metadata for events table {target.events_table}: malformed DESCRIBE row."
             )
-        columns[str(row[0])] = (str(row[1]).upper(), str(row[2]).upper() == "YES")
-    if not columns:
-        raise DuckLakeTableLayoutError(
-            f"Could not read schema metadata for events table {target.events_table}: no columns returned."
-        )
+        columns[str(row[0]).lower()] = (str(row[1]).upper(), str(row[2]).upper() == "YES")
     return columns
 
 
@@ -1797,9 +1817,9 @@ def validate_duckling_schema(
     with conn.cursor() as cur:
         cur.execute(f"DESCRIBE {alias}.posthog.{target.events_table}")
         rows = cur.fetchall()
-    ducklake_columns = {row[0] for row in rows}
+    ducklake_columns = {str(row[0]).lower() for row in rows}
     ducklake_column_types = {
-        row[0]: (str(row[1]).upper(), str(row[2]).upper() == "YES") for row in rows if len(row) >= 3
+        str(row[0]).lower(): (str(row[1]).upper(), str(row[2]).upper() == "YES") for row in rows if len(row) >= 3
     }
 
     required_types = required_column_types or {}
@@ -1842,7 +1862,7 @@ def validate_duckling_schema(
                 """,
                 ("posthog", target.events_table),
             )
-            initial_defaults = {str(row[0]): row[1] for row in cur.fetchall()}
+            initial_defaults = {str(row[0]).lower(): row[1] for row in cur.fetchall()}
         missing_metadata = sorted(set(required_types) - set(initial_defaults))
         if missing_metadata:
             raise DuckLakeTableLayoutError(
@@ -1906,7 +1926,7 @@ def _assert_v1_events_replacement_on_v1_table(
         rows = conn.execute(f"DESCRIBE {alias}.posthog.{target.events_table}").fetchall()
     except (psycopg.errors.UndefinedTable, psycopg.errors.InvalidSchemaName):
         return
-    columns = {str(row[0]) for row in rows}
+    columns = {str(row[0]).lower() for row in rows}
     present = EVENTS_SOURCE_INSERTED_AT_REQUIRED_COLUMNS & columns
     if present:
         raise _v1_replacement_on_upgraded_table_error(target, present)
@@ -1968,12 +1988,23 @@ def _validate_trino_ducklake_events_initial_defaults(target: DucklingTarget) -> 
     """Check DuckLake's authoritative metadata for NULL initial defaults on the v2 events columns.
 
     The Truffle DuckLake catalog does not expose DuckLake initial defaults through information_schema,
-    so read the DuckLake metadata tables directly. A missing table is allowed because ensure_table
-    creates it with the v2 DDL, which defines both columns without defaults. This check runs before
-    export and is not a lock: destination schema upgrades must be serialized with in-flight backfills
-    so an upgrade cannot commit between this read and registration.
+    so read the DuckLake metadata tables directly through the organization's catalog connection. This
+    check runs only for an existing events table: a new table is created with the v2 DDL, which
+    defines both columns without defaults. A missing or unreadable catalog connection blocks a
+    migrated table instead of inferring NULL defaults from information_schema. This check runs
+    before export and is not a lock: destination schema upgrades must be serialized with in-flight
+    backfills so an upgrade cannot commit between this read and registration.
     """
-    with closing(_open_catalog_conn(target)) as conn:
+    try:
+        conn = _open_catalog_conn(target)
+    except RuntimeError as error:
+        raise DuckLakeTableLayoutError(
+            f"DuckLake table {target.events_table} has columns required for events_export_source_inserted_at, "
+            "but the organization's DuckgresServer has no catalog_* connection to verify their initial defaults. "
+            "Populate catalog_host, catalog_port, catalog_database, catalog_username, and catalog_password before "
+            "enabling this export on an existing table."
+        ) from error
+    with closing(conn) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
@@ -1993,8 +2024,12 @@ def _validate_trino_ducklake_events_initial_defaults(target: DucklingTarget) -> 
             )
             rows = cur.fetchall()
     if not rows:
-        return
-    initial_defaults = {str(row[0]): row[1] for row in rows if row[0] is not None}
+        raise DuckLakeTableLayoutError(
+            f"DuckLake table {target.events_table} has no column metadata for columns required for "
+            f"events_export_source_inserted_at: {sorted(EVENTS_SOURCE_INSERTED_AT_REQUIRED_COLUMNS)}. "
+            "Cannot verify their initial defaults."
+        )
+    initial_defaults = {str(row[0]).lower(): row[1] for row in rows if row[0] is not None}
     missing_metadata = sorted(EVENTS_SOURCE_INSERTED_AT_REQUIRED_COLUMNS - set(initial_defaults))
     if missing_metadata:
         raise DuckLakeTableLayoutError(
@@ -2138,8 +2173,9 @@ def delete_events_partition_data(
     regardless of _source_inserted_at_version: backfill replacement rebuilds the
     slice from source, so legacy NULL-marker rows are intentionally replaced too.
 
-    DuckLake transaction conflicts are retried server-side by duckgres
-    (server/transient.go retryOnConflict, max 5 attempts with jitter). Connection
+    In autocommit mode, DuckLake transaction conflicts are retried server-side by duckgres
+    (server/transient.go retryOnConflict, max 5 attempts with jitter). Inside an explicit
+    transaction, the caller replays the whole operation on SQLSTATE 40001. Connection
     retries live in the caller — this helper operates on a connection it doesn't own.
 
     Returns the number of rows deleted.
@@ -2184,7 +2220,7 @@ def delete_events_partition_data(
         # (_DuckgresSession.run reconnects + replays), so don't emit a loud
         # ERROR/_failed log + false alert for a failure that will recover — let it
         # propagate quietly. Only a genuine failure gets the loud log.
-        if not _connection_dropped(exc):
+        if not (_connection_dropped(exc) or _is_serialization_failure(exc)):
             context.log.exception(f"Failed to delete events for team_id={team_id}, date={date_str}")
             logger.exception(
                 "duckling_events_delete_failed",
@@ -2823,7 +2859,9 @@ def register_files_with_duckling(
     server-side on the duckling's duckgres via IRSA, so the DAG only needs a pgwire
     connection.
 
-    DuckLake transaction conflicts are retried server-side by duckgres. Connection
+    DuckLake transaction conflicts are retried server-side by duckgres in autocommit
+    mode. An explicit transaction returns SQLSTATE 40001 to `_DuckgresSession.run`,
+    which replays the whole operation, including a failure at commit. Connection
     retries live in the caller — this helper operates on a connection it doesn't own.
     Because ducklake_add_data_files APPENDS with no dedup-by-path, the caller must
     have cleared the day's existing rows (DELETE) before calling, so a replay can't
@@ -2888,9 +2926,10 @@ def register_files_with_duckling(
         if _ducklake_file_partition_value_fixup_enabled():
             _fixup_partition_values_for_added_files(context, target, "events", target.events_table, files)
     except Exception as exc:
-        # Connection drops are retried by the caller (_DuckgresSession.run); only
-        # log loudly for genuine failures so a recovered drop doesn't false-alert.
-        if not _connection_dropped(exc):
+        # Connection drops and serialization failures are retried by the caller
+        # (_DuckgresSession.run); only log loudly for genuine failures so a recovered
+        # retry doesn't false-alert.
+        if not (_connection_dropped(exc) or _is_serialization_failure(exc)):
             context.log.exception(f"Failed to register files matching {s3_glob}")
             logger.exception(
                 "duckling_file_registration_failed",
@@ -3699,6 +3738,7 @@ def _events_export_schema_for_destination(
     if existing_columns is None:
         _check_events_export_schema_options(config, use_source_inserted_at=config.events_export_source_inserted_at)
         return _events_export_schema(config.events_export_source_inserted_at)
+    existing_columns = {name.lower(): value for name, value in existing_columns.items()}
     present = EVENTS_SOURCE_INSERTED_AT_REQUIRED_COLUMNS & set(existing_columns)
     missing = EVENTS_SOURCE_INSERTED_AT_REQUIRED_COLUMNS - present
     if present and missing:
@@ -3733,7 +3773,10 @@ def _events_export_schema_for_destination(
 def _backfill_events_through_trino(
     context: AssetExecutionContext, config: DucklingBackfillConfig, target: DucklingTarget, dates: list[datetime]
 ) -> None:
-    if not config.dry_run:
+    if config.dry_run or config.skip_ducklake_registration:
+        _check_events_export_schema_options(config, use_source_inserted_at=config.events_export_source_inserted_at)
+        schema = _events_export_schema(config.events_export_source_inserted_at)
+    else:
         connect = _backfill_catalog_connector(config, target)
         with connect() as catalog:
             existing_columns = catalog.column_metadata(target.events_table)
@@ -3743,11 +3786,8 @@ def _backfill_events_through_trino(
             existing_columns or None,
             expected_required_types=EVENTS_TRINO_SOURCE_INSERTED_AT_REQUIRED_COLUMN_TYPES,
         )
-        if schema.uses_source_inserted_at and target.backend != "hoglake":
+        if schema.uses_source_inserted_at and target.backend != "hoglake" and existing_columns:
             _validate_trino_ducklake_events_initial_defaults(target)
-    else:
-        _check_events_export_schema_options(config, use_source_inserted_at=config.events_export_source_inserted_at)
-        schema = _events_export_schema(config.events_export_source_inserted_at)
     trino_settings = {**_merged_clickhouse_settings(context, config), **TRINO_EXPORT_SETTINGS}
     replacement_guard = (
         functools.partial(_assert_trino_v1_events_replacement_is_on_v1_table, target=target)
@@ -3890,21 +3930,6 @@ def _run_duckling_events_backfill(context: AssetExecutionContext, config: Duckli
                 )
 
             _check_v1_events_replacement(config, schema.uses_source_inserted_at, session, target)
-        elif config.skip_ducklake_registration and not config.dry_run:
-            read_session = _DuckgresSession(context, target)
-            try:
-                existing_columns = read_session.run(
-                    "read events destination schema",
-                    lambda c: _duckgres_events_columns(c, target),
-                )
-            finally:
-                read_session.close()
-            schema = _events_export_schema_for_destination(
-                config,
-                target,
-                existing_columns,
-                expected_required_types=EVENTS_SOURCE_INSERTED_AT_REQUIRED_COLUMN_TYPES,
-            )
         else:
             schema = _events_export_schema(config.events_export_source_inserted_at)
 
@@ -4782,7 +4807,7 @@ def duckling_events_full_backfill_sensor(
 
     # 2. Per-team remaining months (oldest first), skipping already-registered partitions.
     existing = set(context.instance.get_dynamic_partitions("duckling_events_backfill"))
-    per_team_remaining: list[tuple[ManagedWarehouseTeamMembership, list[str]]] = []
+    per_team_remaining: list[list[str]] = []
     existing_historical_partitions: list[str] = []
     for bf in backfills:
         earliest = bf.earliest_event_date
@@ -4795,20 +4820,20 @@ def duckling_events_full_backfill_sensor(
         existing_historical_partitions.extend(key for key in keys if key in existing)
         remaining = [k for k in keys if k not in existing]
         if remaining:
-            per_team_remaining.append((bf, remaining))
+            per_team_remaining.append(remaining)
 
     _reconcile_events_backfill_statuses(context, existing_historical_partitions)
     _repair_stale_running_statuses(context, ManagedWarehouseBackfillPartition.Dataset.EVENTS)
 
     # 3. Round-robin interleave by month index: round r takes each team's r-th remaining
     #    month, so the queue order is team0-m0, team1-m0, ..., team0-m1, ... — fair under FIFO.
-    candidates: list[tuple[str, ManagedWarehouseTeamMembership]] = []
+    candidates: list[str] = []
     round_idx = 0
     while True:
         added = False
-        for bf, team_keys in per_team_remaining:
+        for team_keys in per_team_remaining:
             if round_idx < len(team_keys):
-                candidates.append((team_keys[round_idx], bf))
+                candidates.append(team_keys[round_idx])
                 added = True
         if not added:
             break
@@ -4834,8 +4859,7 @@ def duckling_events_full_backfill_sensor(
         limit=EVENTS_BACKFILL_TARGET_QUEUE_DEPTH + 1,
     )
     slots = max(0, EVENTS_BACKFILL_TARGET_QUEUE_DEPTH - len(inflight))
-    candidates_to_emit = candidates[: min(slots, EVENTS_BACKFILL_MAX_PARTITIONS_PER_TICK)]
-    to_emit = [key for key, _membership in candidates_to_emit]
+    to_emit = candidates[: min(slots, EVENTS_BACKFILL_MAX_PARTITIONS_PER_TICK)]
 
     if not to_emit:
         context.log.debug(
@@ -4846,14 +4870,7 @@ def duckling_events_full_backfill_sensor(
 
     # run_key = partition_key so a re-tick or restart can't double-launch the same month.
     # The tag lets the next tick's in-flight count see these as full-backfill runs.
-    run_requests = [
-        RunRequest(
-            partition_key=key,
-            run_key=key,
-            tags=_FULL_BACKFILL_RUN_TAG,
-        )
-        for key, _membership in candidates_to_emit
-    ]
+    run_requests = [RunRequest(partition_key=k, run_key=k, tags=_FULL_BACKFILL_RUN_TAG) for k in to_emit]
     context.log.info(
         f"Enqueuing {len(to_emit)} monthly partition(s) across {len(per_team_remaining)} team(s); "
         f"{len(inflight)} in flight, {len(candidates) - len(to_emit)} still pending"
