@@ -2,7 +2,7 @@ import os
 import re
 import tempfile
 import itertools
-from collections.abc import Callable, Collection, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 from fnmatch import fnmatch
@@ -2928,15 +2928,15 @@ class TestFannedOutLayoutRoundTrip:
 
 
 class _FakeTrinoBackfillCatalog:
-    def __init__(self, layout_mismatch: bool = False, max_files: int = 2_000, source_marker_rows: bool = False) -> None:
+    def __init__(self, layout_mismatch: bool = False, max_files: int = 2_000, upgraded: bool = False) -> None:
         self.layout_mismatch = layout_mismatch
         self.max_files = max_files
-        self.source_marker_rows = source_marker_rows
+        self.upgraded = upgraded
         self.rebuilt = False
         self.calls: list[tuple[Any, ...]] = []
         self.tables: list[tuple[str, dict[str, str]]] = []
         self.required_nullable_columns: list[tuple[str, frozenset[str]]] = []
-        self.row_checks: list[tuple[str, str, int, str, tuple[date, ...], int]] = []
+        self.column_checks: list[tuple[str, frozenset[str]]] = []
         self.registered: list[tuple[str, list[str], str, DuckLakeDayReplacement | DuckLakeTableReplacement | None]] = []
         self.deleted: list[tuple[str, DuckLakeDayReplacement | DuckLakeTableReplacement]] = []
         self.connection_open = False
@@ -2974,19 +2974,10 @@ class _FakeTrinoBackfillCatalog:
         self.tables.append((table, dict(columns)))
         self.required_nullable_columns.append((table, frozenset(required_nullable_columns)))
 
-    def has_rows_in_days(
-        self,
-        table: str,
-        *,
-        column: str,
-        value: int,
-        day_column: str,
-        days: Sequence[date],
-        team_id: int,
-    ) -> bool:
+    def present_columns(self, table: str, columns: Collection[str]) -> set[str]:
         self._require_live_connection()
-        self.row_checks.append((table, column, value, day_column, tuple(days), team_id))
-        return self.source_marker_rows
+        self.column_checks.append((table, frozenset(columns)))
+        return set(columns) if self.upgraded else set()
 
     def replace_table(self, table: str, columns: dict[str, str]) -> None:
         self._require_live_connection()
@@ -3113,7 +3104,7 @@ class TestEventsSchemaCompatibility:
         context.run.run_id = "0123456789abcdef-run"
 
         def run_op(what: str, op: Any) -> Any:
-            if what in {"ensure events table", "validate events schema", "check v1 replacement of v2 rows"}:
+            if what in {"ensure events table", "validate events schema", "check v1 replacement on v1 table"}:
                 return op(adapter)
             return 0
 
@@ -3301,7 +3292,7 @@ class TestEventsSchemaCompatibility:
         assert clickhouse.inserts == []
 
     @time_machine.travel(datetime(2026, 7, 1, tzinfo=UTC), tick=False)
-    def test_v1_monthly_replacement_refuses_when_replaced_dates_have_v2_rows(self):
+    def test_v1_monthly_replacement_refuses_on_upgraded_table(self):
         with self._ducklake() as (conn, directory):
             conn.execute(EVENTS_TABLE_DDL_V2.format(catalog=DUCKLAKE_ALIAS, table="events"))
             self._register_events_file(conn, directory, source_inserted_at="'2026-06-17 12:34:56+00'::TIMESTAMPTZ")
@@ -3320,20 +3311,36 @@ class TestEventsSchemaCompatibility:
         assert remaining == 1
 
     @time_machine.travel(datetime(2026, 7, 1, tzinfo=UTC), tick=False)
-    def test_v1_replacement_allows_dates_without_v2_rows(self):
+    def test_v1_replacement_refuses_on_upgraded_table_without_v2_rows(self):
         with self._ducklake() as (conn, directory):
             conn.execute(EVENTS_TABLE_DDL_V2.format(catalog=DUCKLAKE_ALIAS, table="events"))
-            self._register_events_file(
-                conn,
-                directory,
-                day="2026-06-16",
-                source_inserted_at="'2026-06-16 12:34:56+00'::TIMESTAMPTZ",
-            )
+            self._register_events_file(conn, directory)
+            v2_rows = conn.execute(
+                f"SELECT count(*) FROM {DUCKLAKE_ALIAS}.posthog.events "
+                f"WHERE {EVENTS_SOURCE_INSERTED_AT_MARKER_COLUMN} = 1"
+            ).fetchone()[0]
             clickhouse = _FakeExportClickHouse(files_per_export=1)
 
-            self._run(conn, clickhouse, DucklingBackfillConfig(cleanup_existing_partition_data=True))
+            with pytest.raises(ValueError, match="events_export_source_inserted_at"):
+                self._run(conn, clickhouse, DucklingBackfillConfig(cleanup_existing_partition_data=True))
 
-        assert len(clickhouse.inserts) == 1
+        assert v2_rows == 0
+        assert clickhouse.inserts == []
+
+    @time_machine.travel(datetime(2026, 7, 1, tzinfo=UTC), tick=False)
+    def test_v1_replacement_allows_v1_table_with_sparse_dates(self):
+        with self._ducklake() as (conn, _directory):
+            conn.execute(EVENTS_TABLE_DDL.format(catalog=DUCKLAKE_ALIAS, table="events"))
+            clickhouse = _FakeExportClickHouse(files_per_export=1)
+            sparse_dates = (2, [datetime(2026, 6, 1), datetime(2026, 6, 17)])
+
+            with patch(
+                "posthog.dags.events_backfill_to_duckling.parse_partition_key_dates",
+                return_value=sparse_dates,
+            ):
+                self._run(conn, clickhouse, DucklingBackfillConfig(cleanup_existing_partition_data=True))
+
+        assert len(clickhouse.inserts) == 2
 
     @parameterized.expand(
         [
@@ -3529,31 +3536,22 @@ class TestBackfillThroughTrino:
             catalog.required_nullable_columns
             == [("events_team_2", frozenset(EVENTS_SOURCE_INSERTED_AT_REQUIRED_COLUMNS))] * 2
         )
-        assert catalog.row_checks == []
+        assert catalog.column_checks == []
         for insert, _settings in clickhouse.inserts:
             assert "    inserted_at,\n" in insert
             assert "    toInt16(1) as _source_inserted_at_version,\n" in insert
             assert "now64(6) as _inserted_at" in insert
 
     @time_machine.travel(datetime(2026, 7, 1, tzinfo=UTC), tick=False)
-    def test_v1_replacement_refuses_when_replaced_dates_have_v2_rows(self):
+    def test_v1_replacement_refuses_on_upgraded_table(self):
         clickhouse = _FakeExportClickHouse(files_per_export=1)
-        catalog = _FakeTrinoBackfillCatalog(source_marker_rows=True)
+        catalog = _FakeTrinoBackfillCatalog(upgraded=True)
 
         with pytest.raises(ValueError, match="events_export_source_inserted_at"):
             self._run(_run_duckling_events_backfill, "2_2026-06-17", clickhouse, DucklingBackfillConfig(), catalog)
 
         assert clickhouse.inserts == []
-        assert catalog.row_checks == [
-            (
-                "events_team_2",
-                EVENTS_SOURCE_INSERTED_AT_MARKER_COLUMN,
-                1,
-                "timestamp",
-                (date(2026, 6, 17),),
-                2,
-            )
-        ]
+        assert catalog.column_checks == [("events_team_2", frozenset(EVENTS_SOURCE_INSERTED_AT_REQUIRED_COLUMNS))]
 
     @parameterized.expand(
         [
@@ -3713,14 +3711,14 @@ class TestBackfillThroughTrino:
 
 
 class _FakeHoglakeBackfillCatalog:
-    def __init__(self, layout_mismatch: bool = False, source_marker_rows: bool = False) -> None:
+    def __init__(self, layout_mismatch: bool = False, upgraded: bool = False) -> None:
         self.layout_mismatch = layout_mismatch
-        self.source_marker_rows = source_marker_rows
+        self.upgraded = upgraded
         self.rebuilt = False
         self.calls: list[tuple[str, str]] = []
         self.tables: list[tuple[str, dict[str, str]]] = []
         self.required_nullable_columns: list[tuple[str, frozenset[str]]] = []
-        self.row_checks: list[tuple[str, str, int, str, tuple[date, ...], int]] = []
+        self.column_checks: list[tuple[str, frozenset[str]]] = []
         self.registered: list[
             tuple[str, str, str, str, int, DuckLakeDayReplacement | DuckLakeTableReplacement | None]
         ] = []
@@ -3744,18 +3742,9 @@ class _FakeHoglakeBackfillCatalog:
         self.tables.append((table, dict(columns)))
         self.required_nullable_columns.append((table, frozenset(required_nullable_columns)))
 
-    def has_rows_in_days(
-        self,
-        table: str,
-        *,
-        column: str,
-        value: int,
-        day_column: str,
-        days: Sequence[date],
-        team_id: int,
-    ) -> bool:
-        self.row_checks.append((table, column, value, day_column, tuple(days), team_id))
-        return self.source_marker_rows
+    def present_columns(self, table: str, columns: Collection[str]) -> set[str]:
+        self.column_checks.append((table, frozenset(columns)))
+        return set(columns) if self.upgraded else set()
 
     def replace_table(self, table: str, columns: dict[str, str]) -> None:
         self.calls.append(("replace", table))
@@ -3928,31 +3917,22 @@ class TestBackfillThroughHoglake:
 
         assert catalog.tables == [("events", EVENTS_TRINO_COLUMN_TYPES_V2)]
         assert catalog.required_nullable_columns == [("events", frozenset(EVENTS_SOURCE_INSERTED_AT_REQUIRED_COLUMNS))]
-        assert catalog.row_checks == []
+        assert catalog.column_checks == []
         [(insert, _settings)] = clickhouse.inserts
         assert "    inserted_at,\n" in insert
         assert "    toInt16(1) as _source_inserted_at_version,\n" in insert
         assert "now64(6) as _inserted_at" in insert
 
     @time_machine.travel(datetime(2026, 7, 1, tzinfo=UTC), tick=False)
-    def test_v1_replacement_refuses_when_replaced_dates_have_v2_rows(self):
+    def test_v1_replacement_refuses_on_upgraded_table(self):
         clickhouse = _FakeExportClickHouse(files_per_export=1)
-        catalog = _FakeHoglakeBackfillCatalog(source_marker_rows=True)
+        catalog = _FakeHoglakeBackfillCatalog(upgraded=True)
 
         with pytest.raises(ValueError, match="events_export_source_inserted_at"):
             self._run(_run_duckling_events_backfill, "2_2026-06-17", clickhouse, DucklingBackfillConfig(), catalog)
 
         assert clickhouse.inserts == []
-        assert catalog.row_checks == [
-            (
-                "events",
-                EVENTS_SOURCE_INSERTED_AT_MARKER_COLUMN,
-                1,
-                "timestamp",
-                (date(2026, 6, 17),),
-                2,
-            )
-        ]
+        assert catalog.column_checks == [("events", frozenset(EVENTS_SOURCE_INSERTED_AT_REQUIRED_COLUMNS))]
 
     @parameterized.expand(
         [

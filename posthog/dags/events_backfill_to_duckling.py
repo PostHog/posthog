@@ -1855,78 +1855,48 @@ def validate_duckling_schema(
     )
 
 
-def _v1_replacement_of_v2_events_error(target: DucklingTarget) -> ValueError:
+def _v1_replacement_on_upgraded_table_error(target: DucklingTarget, columns: Collection[str]) -> ValueError:
     return ValueError(
-        f"Refusing to replace v2 event rows in {target.events_table} with a v1 export: the dates this run replaces "
-        f"contain rows with {EVENTS_SOURCE_INSERTED_AT_MARKER_COLUMN} = {EVENTS_SOURCE_INSERTED_AT_MARKER_VERSION}. "
+        f"Refusing to replace rows in {target.events_table} with a v1 export: the table has {sorted(columns)}, "
+        "so it can contain v2 rows written while this run replaces dates. "
         "Run with events_export_source_inserted_at=true to keep inserted_at and the marker."
     )
 
 
-def _assert_v1_events_replacement_keeps_v2_rows(
+def _assert_v1_events_replacement_on_v1_table(
     target: DucklingTarget,
-    team_id: int,
-    dates: Sequence[datetime],
     conn: psycopg.Connection[Any],
 ) -> None:
-    if not dates:
-        return
     alias = DUCKLAKE_ALIAS
     if not table_exists(conn, alias, "posthog", target.events_table):
         return
     rows = conn.execute(f"DESCRIBE {alias}.posthog.{target.events_table}").fetchall()
     columns = {str(row[0]) for row in rows}
-    if EVENTS_SOURCE_INSERTED_AT_MARKER_COLUMN not in columns or "timestamp" not in columns:
-        return
-    start = min(dates).strftime("%Y-%m-%d")
-    end = (max(dates) + timedelta(days=1)).strftime("%Y-%m-%d")
-    with conn.cursor() as cur:
-        cur.execute(
-            f"""
-            SELECT 1 FROM {alias}.posthog.{target.events_table}
-            WHERE team_id = %s
-              AND {EVENTS_SOURCE_INSERTED_AT_MARKER_COLUMN} = %s
-              AND timestamp >= %s
-              AND timestamp < %s
-            LIMIT 1
-            """,
-            (team_id, EVENTS_SOURCE_INSERTED_AT_MARKER_VERSION, start, end),
-        )
-        if cur.fetchall():
-            raise _v1_replacement_of_v2_events_error(target)
+    present = EVENTS_SOURCE_INSERTED_AT_REQUIRED_COLUMNS & columns
+    if present:
+        raise _v1_replacement_on_upgraded_table_error(target, present)
 
 
 def _check_v1_events_replacement(
     config: DucklingBackfillConfig,
     session: _DuckgresSession,
     target: DucklingTarget,
-    team_id: int,
-    dates: Sequence[datetime],
 ) -> None:
     if config.events_export_source_inserted_at or not config.cleanup_existing_partition_data:
         return
     session.run(
-        "check v1 replacement of v2 rows",
-        lambda c: _assert_v1_events_replacement_keeps_v2_rows(target, team_id, dates, c),
+        "check v1 replacement on v1 table",
+        lambda c: _assert_v1_events_replacement_on_v1_table(target, c),
     )
 
 
-def _assert_trino_v1_events_replacement_keeps_v2_rows(
+def _assert_trino_v1_events_replacement_is_on_v1_table(
     catalog: DuckLakeBackfillCatalog | HoglakeBackfillCatalog,
     target: DucklingTarget,
-    dates: Sequence[datetime],
 ) -> None:
-    if not dates:
-        return
-    if catalog.has_rows_in_days(
-        target.events_table,
-        column=EVENTS_SOURCE_INSERTED_AT_MARKER_COLUMN,
-        value=EVENTS_SOURCE_INSERTED_AT_MARKER_VERSION,
-        day_column="timestamp",
-        days=[partition_date.date() for partition_date in dates],
-        team_id=target.team_id,
-    ):
-        raise _v1_replacement_of_v2_events_error(target)
+    present = catalog.present_columns(target.events_table, EVENTS_SOURCE_INSERTED_AT_REQUIRED_COLUMNS)
+    if present:
+        raise _v1_replacement_on_upgraded_table_error(target, present)
 
 
 def validate_duckling_persons_schema(
@@ -3551,7 +3521,7 @@ def _backfill_events_through_trino(
     schema = _events_export_schema(config)
     trino_settings = {**_merged_clickhouse_settings(context, config), **TRINO_EXPORT_SETTINGS}
     replacement_guard = (
-        functools.partial(_assert_trino_v1_events_replacement_keeps_v2_rows, target=target, dates=dates)
+        functools.partial(_assert_trino_v1_events_replacement_is_on_v1_table, target=target)
         if not config.events_export_source_inserted_at and config.cleanup_existing_partition_data
         else _no_replacement_guard
     )
@@ -3679,7 +3649,7 @@ def _run_duckling_events_backfill(context: AssetExecutionContext, config: Duckli
                     ),
                 )
 
-            _check_v1_events_replacement(config, session, target, team_id, dates)
+            _check_v1_events_replacement(config, session, target)
 
         # Prepare ClickHouse settings
         merged_settings = _merged_clickhouse_settings(context, config)

@@ -551,16 +551,7 @@ class DuckLakeBackfillCatalog(Protocol):
         required_nullable_columns: Collection[str] = (),
     ) -> None: ...
 
-    def has_rows_in_days(
-        self,
-        table: str,
-        *,
-        column: str,
-        value: int,
-        day_column: str,
-        days: Sequence[date],
-        team_id: int,
-    ) -> bool: ...
+    def present_columns(self, table: str, columns: Collection[str]) -> set[str]: ...
 
     def replace_table(self, table: str, columns: Mapping[str, str]) -> None: ...
 
@@ -647,16 +638,7 @@ class HoglakeBackfillCatalog(Protocol):
         required_nullable_columns: Collection[str] = (),
     ) -> None: ...
 
-    def has_rows_in_days(
-        self,
-        table: str,
-        *,
-        column: str,
-        value: int,
-        day_column: str,
-        days: Sequence[date],
-        team_id: int,
-    ) -> bool: ...
+    def present_columns(self, table: str, columns: Collection[str]) -> set[str]: ...
 
     def replace_table(self, table: str, columns: Mapping[str, str]) -> None: ...
 

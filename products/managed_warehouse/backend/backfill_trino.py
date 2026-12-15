@@ -385,29 +385,8 @@ class TrinoBackfillCatalog(_StatementRunner):
     def _columns(self, table: str) -> dict[str, str]:
         return {name: data_type for name, (data_type, _nullable) in self._column_metadata(table).items()}
 
-    def has_rows_in_days(
-        self,
-        table: str,
-        *,
-        column: str,
-        value: int,
-        day_column: str,
-        days: Sequence[date],
-        team_id: int,
-    ) -> bool:
-        actual = self._columns(table)
-        if not days or column not in actual or day_column not in actual:
-            return False
-        day_predicates = " OR ".join(
-            f"({_day_predicate(DuckLakeDayReplacement(column=day_column, day=day))})" for day in days
-        )
-        statement = (
-            f"SELECT 1 FROM {self._table(table)} "
-            f"WHERE {escape_trino_identifier('team_id')} = {int(team_id)} "
-            f"AND {escape_trino_identifier(column)} = {int(value)} "
-            f"AND ({day_predicates}) LIMIT 1"
-        )
-        return bool(self._run(statement))
+    def present_columns(self, table: str, columns: Collection[str]) -> set[str]:
+        return set(columns) & set(self._columns(table))
 
     def replace_table(self, table: str, columns: Mapping[str, str]) -> None:
         # Views can select a column that the export does not write, so the rebuilt table keeps it.
@@ -562,29 +541,8 @@ class HoglakeBackfillCatalog(_StatementRunner):
                 "registering files."
             )
 
-    def has_rows_in_days(
-        self,
-        table: str,
-        *,
-        column: str,
-        value: int,
-        day_column: str,
-        days: Sequence[date],
-        team_id: int,
-    ) -> bool:
-        actual = self._columns(table)
-        if not days or column not in actual or day_column not in actual:
-            return False
-        day_predicates = " OR ".join(
-            f"({_day_predicate(DuckLakeDayReplacement(column=day_column, day=day))})" for day in days
-        )
-        statement = (
-            f"SELECT 1 FROM {self._table(table)} "
-            f"WHERE {escape_trino_identifier('team_id')} = {int(team_id)} "
-            f"AND {escape_trino_identifier(column)} = {int(value)} "
-            f"AND ({day_predicates}) LIMIT 1"
-        )
-        return bool(self._run(statement))
+    def present_columns(self, table: str, columns: Collection[str]) -> set[str]:
+        return set(columns) & set(self._columns(table))
 
     def replace_table(self, table: str, columns: Mapping[str, str]) -> None:
         kept = {name: data_type for name, data_type in self._columns(table).items() if name not in columns}

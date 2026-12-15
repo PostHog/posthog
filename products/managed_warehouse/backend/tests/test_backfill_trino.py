@@ -80,7 +80,6 @@ class _FakeTrino:
         namespaces: tuple[str, ...] = ("team_7",),
         add_files_rows: list[list[object]] | None = None,
         non_nullable: set[str] | None = None,
-        source_marker_rows: bool = False,
     ) -> None:
         self.statements: list[str] = []
         self.failures = failures or []
@@ -89,7 +88,6 @@ class _FakeTrino:
         self._namespaces = namespaces
         self._add_files_rows = add_files_rows if add_files_rows is not None else [["added_data_files", 2]]
         self._non_nullable = non_nullable or set()
-        self._source_marker_rows = source_marker_rows
 
     def cursor(self) -> _Cursor:
         return _Cursor(self)
@@ -104,8 +102,6 @@ class _FakeTrino:
             return [[1]] if any(f"'{name}'" in statement for name in self._namespaces) else []
         if "EXECUTE add_files" in statement:
             return self._add_files_rows
-        if "_source_inserted_at_version" in statement:
-            return [[1]] if self._source_marker_rows else []
         if statement.startswith("SELECT 1 FROM"):
             rows = self._other_team_rows
             return [[1]] if (rows.pop(0) if isinstance(rows, list) else rows) else []
@@ -118,11 +114,8 @@ def _catalog(
     team_id: int | None = None,
     other_team_rows: bool | list[bool] = False,
     non_nullable: set[str] | None = None,
-    source_marker_rows: bool = False,
 ) -> tuple[TrinoBackfillCatalog, _FakeTrino]:
-    connection = _FakeTrino(
-        columns, failures, other_team_rows, non_nullable=non_nullable, source_marker_rows=source_marker_rows
-    )
+    connection = _FakeTrino(columns, failures, other_team_rows, non_nullable=non_nullable)
     return TrinoBackfillCatalog(cast("Connection", connection), team_id=team_id), connection
 
 
@@ -132,7 +125,6 @@ def _hoglake_catalog(
     namespaces: tuple[str, ...] = ("team_7",),
     add_files_rows: list[list[object]] | None = None,
     non_nullable: set[str] | None = None,
-    source_marker_rows: bool = False,
 ) -> tuple[HoglakeBackfillCatalog, _FakeTrino]:
     connection = _FakeTrino(
         columns,
@@ -140,7 +132,6 @@ def _hoglake_catalog(
         namespaces=namespaces,
         add_files_rows=add_files_rows,
         non_nullable=non_nullable,
-        source_marker_rows=source_marker_rows,
     )
     return HoglakeBackfillCatalog(cast("Connection", connection), team_id=7), connection
 
@@ -409,40 +400,18 @@ class TestEnsureTable:
             ensure()
         assert "must allow NULL" in str(raised.value)
 
-    def test_checks_for_marker_rows_in_the_replaced_days(self) -> None:
-        catalog, connection = _catalog(V2_COLUMNS, source_marker_rows=True)
+    def test_reports_present_v2_columns(self) -> None:
+        catalog, connection = _catalog(V2_COLUMNS)
 
-        found = catalog.has_rows_in_days(
-            "events_team_7",
-            column="_source_inserted_at_version",
-            value=1,
-            day_column="timestamp",
-            days=[date(2024, 1, 31)],
-            team_id=7,
-        )
+        present = catalog.present_columns("events_team_7", REQUIRED_NULLABLE_COLUMNS)
 
-        assert found
-        [statement] = [s for s in connection.statements if s.startswith("SELECT 1 FROM")]
-        assert '"warehouse"."posthog"."events_team_7"' in statement
-        assert '"team_id" = 7' in statement
-        assert '"_source_inserted_at_version" = 1' in statement
-        assert "TIMESTAMP '2024-01-31 00:00:00 UTC'" in statement
-        assert "TIMESTAMP '2024-02-01 00:00:00 UTC'" in statement
+        assert present == REQUIRED_NULLABLE_COLUMNS
+        assert "information_schema.columns" in connection.statements[-1]
 
-    def test_does_not_query_rows_when_the_marker_column_is_absent(self) -> None:
-        catalog, connection = _catalog(COLUMNS)
+    def test_reports_no_v2_columns_on_v1_table(self) -> None:
+        catalog, _connection = _catalog(COLUMNS)
 
-        found = catalog.has_rows_in_days(
-            "events_team_7",
-            column="_source_inserted_at_version",
-            value=1,
-            day_column="timestamp",
-            days=[date(2024, 1, 31)],
-            team_id=7,
-        )
-
-        assert not found
-        assert all("SELECT 1 FROM" not in statement for statement in connection.statements)
+        assert catalog.present_columns("events_team_7", REQUIRED_NULLABLE_COLUMNS) == set()
 
 
 class TestHoglakeBackfillCatalog:
@@ -523,40 +492,18 @@ class TestHoglakeBackfillCatalog:
             ensure()
         assert "must allow NULL" in str(raised.value)
 
-    def test_checks_for_marker_rows_in_the_replaced_days(self) -> None:
-        catalog, connection = _hoglake_catalog(V2_COLUMNS, source_marker_rows=True)
+    def test_reports_present_v2_columns(self) -> None:
+        catalog, connection = _hoglake_catalog(V2_COLUMNS)
 
-        found = catalog.has_rows_in_days(
-            "events",
-            column="_source_inserted_at_version",
-            value=1,
-            day_column="timestamp",
-            days=[date(2024, 1, 31)],
-            team_id=7,
-        )
+        present = catalog.present_columns("events", REQUIRED_NULLABLE_COLUMNS)
 
-        assert found
-        [statement] = [s for s in connection.statements if s.startswith("SELECT 1 FROM")]
-        assert '"warehouse"."team_7"."events"' in statement
-        assert '"team_id" = 7' in statement
-        assert '"_source_inserted_at_version" = 1' in statement
-        assert "TIMESTAMP '2024-01-31 00:00:00 UTC'" in statement
-        assert "TIMESTAMP '2024-02-01 00:00:00 UTC'" in statement
+        assert present == REQUIRED_NULLABLE_COLUMNS
+        assert "information_schema.columns" in connection.statements[-1]
 
-    def test_does_not_query_rows_when_the_marker_column_is_absent(self) -> None:
-        catalog, connection = _hoglake_catalog(COLUMNS)
+    def test_reports_no_v2_columns_on_v1_table(self) -> None:
+        catalog, _connection = _hoglake_catalog(COLUMNS)
 
-        found = catalog.has_rows_in_days(
-            "events",
-            column="_source_inserted_at_version",
-            value=1,
-            day_column="timestamp",
-            days=[date(2024, 1, 31)],
-            team_id=7,
-        )
-
-        assert not found
-        assert all("SELECT 1 FROM" not in statement for statement in connection.statements)
+        assert catalog.present_columns("events", REQUIRED_NULLABLE_COLUMNS) == set()
 
     def test_rebuilds_the_table_partitioned_by_day_and_keeps_other_columns(self) -> None:
         catalog, connection = _hoglake_catalog({**COLUMNS, "person_version": "decimal(20,0)", "added_later": "varchar"})
