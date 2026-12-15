@@ -932,6 +932,15 @@ CREATE TABLE posthog.sharded_distinct_id_usage (
   minute DateTime,
   event_count UInt64
 ) ENGINE = ReplicatedSummingMergeTree('/clickhouse/tables/{shard}/posthog.distinct_id_usage', '{replica}', (event_count)) ORDER BY (team_id, minute, distinct_id) PARTITION BY toYYYYMMDD(minute) TTL toDate(minute) + toIntervalDay(7) SETTINGS index_granularity = 8192, ttl_only_drop_parts = 1;
+CREATE TABLE posthog.sharded_event_source_receipt_guards (
+  team_id Int64,
+  target_table LowCardinality(String),
+  target_generation String,
+  key_hash String,
+  captured_at DateTime64(6, 'UTC') DEFAULT now64(),
+  erased UInt8 DEFAULT 0,
+  _version Int64
+) ENGINE = ReplicatedReplacingMergeTree('/clickhouse/tables/{shard}/posthog.sharded_event_source_receipt_guards', '{replica}', _version) ORDER BY (target_table, target_generation, team_id, key_hash) SETTINGS index_granularity = 8192;
 CREATE TABLE posthog.sharded_event_source_receipts (
   team_id Int64,
   target_table LowCardinality(String),
@@ -2328,6 +2337,15 @@ CREATE TABLE posthog.writeable_performance_events (
   _offset UInt64,
   _partition UInt64
 ) ENGINE = Distributed('posthog', 'posthog', 'sharded_performance_events', sipHash64(session_id));
+CREATE MATERIALIZED VIEW posthog.event_source_receipt_guards_mv TO posthog.sharded_event_source_receipt_guards (team_id Int64, target_table LowCardinality(String), target_generation String, key_hash String, captured_at DateTime64(6, 'UTC'), erased UInt8, _version Int64) AS SELECT
+  team_id,
+  target_table,
+  target_generation,
+  hex(sipHash128(source_id, copy_id)) AS key_hash,
+  captured_at,
+  0 AS erased,
+  - toInt64(toUnixTimestamp64Micro(captured_at)) AS _version
+FROM posthog.sharded_event_source_receipts;
 CREATE MATERIALIZED VIEW posthog.event_source_receipts_mv TO posthog.sharded_event_source_receipts (team_id Int64, target_table LowCardinality(String), target_generation String, source_id String, copy_id String, event_uuid UUID, inserted_at Nullable(DateTime64(6, 'UTC')), _source_inserted_at_version Int16, captured_at DateTime64(6, 'UTC')) AS SELECT
   team_id,
   'sharded_events' AS target_table,
@@ -2764,6 +2782,15 @@ CREATE TABLE posthog.distributed_posthog_document_embeddings_text_embedding_3_sm
   _offset UInt64,
   _partition UInt64
 ) ENGINE = Distributed('posthog', 'posthog', 'sharded_posthog_document_embeddings_text_embedding_3_small_1536', cityHash64(document_id));
+CREATE TABLE posthog.event_source_receipt_guards (
+  team_id Int64,
+  target_table LowCardinality(String),
+  target_generation String,
+  key_hash String,
+  captured_at DateTime64(6, 'UTC') DEFAULT now64(),
+  erased UInt8 DEFAULT 0,
+  _version Int64
+) ENGINE = Distributed('posthog', 'posthog', 'sharded_event_source_receipt_guards');
 CREATE TABLE posthog.event_source_receipts (
   team_id Int64,
   target_table LowCardinality(String),

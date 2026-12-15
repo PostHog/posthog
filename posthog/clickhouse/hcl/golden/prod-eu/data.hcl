@@ -1344,6 +1344,37 @@ database "posthog" {
     }
   }
 
+  table "event_source_receipt_guards" {
+    column "team_id" {
+      type = "Int64"
+    }
+    column "target_table" {
+      type = "LowCardinality(String)"
+    }
+    column "target_generation" {
+      type = "String"
+    }
+    column "key_hash" {
+      type = "String"
+    }
+    column "captured_at" {
+      type    = "DateTime64(6, 'UTC')"
+      default = "now64()"
+    }
+    column "erased" {
+      type    = "UInt8"
+      default = "0"
+    }
+    column "_version" {
+      type = "Int64"
+    }
+    engine "distributed" {
+      cluster_name    = "posthog"
+      remote_database = "posthog"
+      remote_table    = "sharded_event_source_receipt_guards"
+    }
+  }
+
   table "event_source_receipts" {
     column "team_id" {
       type = "Int64"
@@ -5146,6 +5177,41 @@ database "posthog" {
       zoo_path     = "/clickhouse/tables/{shard}/posthog.distinct_id_usage"
       replica_name = "{replica}"
       sum_columns  = ["event_count"]
+    }
+  }
+
+  table "sharded_event_source_receipt_guards" {
+    order_by = ["target_table", "target_generation", "team_id", "key_hash"]
+    settings = {
+      index_granularity = "8192"
+    }
+    column "team_id" {
+      type = "Int64"
+    }
+    column "target_table" {
+      type = "LowCardinality(String)"
+    }
+    column "target_generation" {
+      type = "String"
+    }
+    column "key_hash" {
+      type = "String"
+    }
+    column "captured_at" {
+      type    = "DateTime64(6, 'UTC')"
+      default = "now64()"
+    }
+    column "erased" {
+      type    = "UInt8"
+      default = "0"
+    }
+    column "_version" {
+      type = "Int64"
+    }
+    engine "replicated_replacing_merge_tree" {
+      zoo_path       = "/clickhouse/tables/{shard}/posthog.sharded_event_source_receipt_guards"
+      replica_name   = "{replica}"
+      version_column = "_version"
     }
   }
 
@@ -9427,6 +9493,43 @@ database "posthog" {
       remote_database = "posthog"
       remote_table    = "sharded_performance_events"
       sharding_key    = "sipHash64(session_id)"
+    }
+  }
+
+  materialized_view "event_source_receipt_guards_mv" {
+    to_table = "posthog.sharded_event_source_receipt_guards"
+    query    = <<SQL
+SELECT
+  team_id,
+  target_table,
+  target_generation,
+  hex(sipHash128(source_id, copy_id)) AS key_hash,
+  captured_at,
+  0 AS erased,
+  - toInt64(toUnixTimestamp64Micro(captured_at)) AS _version
+FROM posthog.sharded_event_source_receipts
+SQL
+
+    column "team_id" {
+      type = "Int64"
+    }
+    column "target_table" {
+      type = "LowCardinality(String)"
+    }
+    column "target_generation" {
+      type = "String"
+    }
+    column "key_hash" {
+      type = "String"
+    }
+    column "captured_at" {
+      type = "DateTime64(6, 'UTC')"
+    }
+    column "erased" {
+      type = "UInt8"
+    }
+    column "_version" {
+      type = "Int64"
     }
   }
 

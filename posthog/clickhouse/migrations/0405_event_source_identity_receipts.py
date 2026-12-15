@@ -1,6 +1,9 @@
 from posthog.clickhouse.client.connection import NodeRole
 from posthog.clickhouse.client.migration_tools import run_sql_with_exceptions
 from posthog.models.event.source_receipts_sql import (
+    EVENT_SOURCE_RECEIPT_GUARDS_DISTRIBUTED_TABLE_SQL,
+    EVENT_SOURCE_RECEIPT_GUARDS_MV_SQL,
+    EVENT_SOURCE_RECEIPT_GUARDS_TABLE_SQL,
     EVENT_SOURCE_RECEIPTS_DISTRIBUTED_TABLE_SQL,
     EVENT_SOURCE_RECEIPTS_MV_SQL,
     EVENT_SOURCE_RECEIPTS_TABLE_SQL,
@@ -17,8 +20,11 @@ from posthog.run_mode import RunMode, run_mode
 _SOURCE_IDENTITY_COLUMNS_SQL = "ADD COLUMN IF NOT EXISTS source_id String, ADD COLUMN IF NOT EXISTS copy_id String"
 
 
-def _add_source_identity_columns(table: str) -> str:
-    return f"ALTER TABLE {table} {_SOURCE_IDENTITY_COLUMNS_SQL}"
+def _add_source_identity_columns(table: str, *, wait_for_replicas: bool = False) -> str:
+    sql = f"ALTER TABLE {table} {_SOURCE_IDENTITY_COLUMNS_SQL}"
+    if wait_for_replicas:
+        sql += " SETTINGS alter_sync = 2"
+    return sql
 
 
 def _local_operations():
@@ -29,7 +35,7 @@ def _local_operations():
         run_sql_with_exceptions(KAFKA_EVENTS_TABLE_JSON_SQL(on_cluster=False), node_roles=[NodeRole.DATA]),
         run_sql_with_exceptions(EVENTS_TABLE_JSON_MV_SQL(on_cluster=False), node_roles=[NodeRole.DATA]),
         run_sql_with_exceptions(
-            _add_source_identity_columns("sharded_events_json"),
+            _add_source_identity_columns("sharded_events_json", wait_for_replicas=True),
             node_roles=[NodeRole.DATA],
             sharded=True,
             is_alter_on_replicated_table=True,
@@ -76,7 +82,19 @@ operations = [
         node_roles=[NodeRole.DATA],
     ),
     run_sql_with_exceptions(
-        _add_source_identity_columns("sharded_events"),
+        EVENT_SOURCE_RECEIPT_GUARDS_TABLE_SQL(),
+        node_roles=[NodeRole.DATA],
+    ),
+    run_sql_with_exceptions(
+        EVENT_SOURCE_RECEIPT_GUARDS_DISTRIBUTED_TABLE_SQL(),
+        node_roles=[NodeRole.DATA],
+    ),
+    run_sql_with_exceptions(
+        EVENT_SOURCE_RECEIPT_GUARDS_MV_SQL(),
+        node_roles=[NodeRole.DATA],
+    ),
+    run_sql_with_exceptions(
+        _add_source_identity_columns("sharded_events", wait_for_replicas=True),
         node_roles=[NodeRole.DATA],
         sharded=True,
         is_alter_on_replicated_table=True,
