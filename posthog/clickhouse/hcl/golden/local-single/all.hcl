@@ -11180,8 +11180,7 @@ SQL
     partition_by = "toYYYYMMDD(captured_at)"
     ttl          = "captured_at + toIntervalDay(7)"
     settings = {
-      index_granularity   = "8192"
-      ttl_only_drop_parts = "1"
+      index_granularity = "8192"
     }
     column "team_id" {
       type = "Int64"

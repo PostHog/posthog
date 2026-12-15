@@ -39,7 +39,6 @@ ENGINE = {engine}
 PARTITION BY toYYYYMMDD(captured_at)
 ORDER BY (target_table, target_generation, team_id, source_id, copy_id)
 {_event_source_receipt_ttl_sql()}
-SETTINGS ttl_only_drop_parts = 1
 """
 
 
