@@ -1,5 +1,6 @@
 from django.conf import settings
 
+from posthog.clickhouse.cluster import ON_CLUSTER_CLAUSE
 from posthog.clickhouse.event_source_receipts_schema import (
     EVENT_SOURCE_RECEIPT_TTL_DAYS,
     EVENT_SOURCE_RECEIPTS_TABLE,
@@ -48,3 +49,7 @@ CREATE TABLE IF NOT EXISTS {EVENT_SOURCE_RECEIPTS_TABLE}
 {_event_source_receipts_columns()})
 ENGINE = {engine}
 """
+
+
+def TRUNCATE_EVENT_SOURCE_RECEIPTS_TABLE_SQL() -> str:
+    return f"TRUNCATE TABLE IF EXISTS {SHARDED_EVENT_SOURCE_RECEIPTS_TABLE} {ON_CLUSTER_CLAUSE()}"

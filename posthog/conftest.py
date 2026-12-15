@@ -161,6 +161,7 @@ def reset_clickhouse_tables():
     from posthog.models.ai_events.sql import TRUNCATE_AI_EVENTS_TABLE_SQL
     from posthog.models.app_metrics.sql import TRUNCATE_APP_METRICS_TABLE_SQL
     from posthog.models.channel_type.sql import TRUNCATE_CHANNEL_DEFINITION_TABLE_SQL
+    from posthog.models.event.source_receipts_sql import TRUNCATE_EVENT_SOURCE_RECEIPTS_TABLE_SQL
     from posthog.models.event.sql import (
         TRUNCATE_EVENTS_JSON_RECENT_TABLE_SQL,
         TRUNCATE_EVENTS_JSON_TABLE_SQL,
@@ -196,6 +197,7 @@ def reset_clickhouse_tables():
         TRUNCATE_EVENTS_JSON_TABLE_SQL(),
         TRUNCATE_EVENTS_RECENT_TABLE_SQL(),
         TRUNCATE_EVENTS_JSON_RECENT_TABLE_SQL(),
+        TRUNCATE_EVENT_SOURCE_RECEIPTS_TABLE_SQL(),
         TRUNCATE_PERSON_TABLE_SQL,
         TRUNCATE_PERSON_DISTINCT_ID_TABLE_SQL,
         TRUNCATE_PERSON_DISTINCT_ID2_TABLE_SQL,
