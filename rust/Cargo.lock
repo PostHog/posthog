@@ -3204,6 +3204,7 @@ dependencies = [
  "metrics",
  "metrics-util",
  "redis",
+ "rustls 0.23.46",
  "serde-pickle",
  "testcontainers",
  "thiserror 2.0.21",
