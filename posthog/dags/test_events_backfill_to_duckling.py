@@ -1864,8 +1864,20 @@ class TestDuckgresSessionRetry:
         session = _DuckgresSession(MagicMock(), MagicMock())
         op = MagicMock(side_effect=[psycopg.errors.SerializationFailure("could not serialize access"), "ok"])
 
-        assert session.run("register", op) == "ok"
+        assert session.run("register", op, retry_serialization=True) == "ok"
         assert op.call_count == 2
+        assert mock_connect.call_count == 1
+
+    @patch("posthog.dags.events_backfill_to_duckling.time.sleep")
+    @patch("posthog.dags.events_backfill_to_duckling._connect_duckgres")
+    def test_serialization_failure_without_opt_in_propagates(self, mock_connect, _sleep):
+        mock_connect.return_value = MagicMock()
+        session = _DuckgresSession(MagicMock(), MagicMock())
+        op = MagicMock(side_effect=psycopg.errors.SerializationFailure("could not serialize access"))
+
+        with pytest.raises(psycopg.errors.SerializationFailure):
+            session.run("register", op)
+        assert op.call_count == 1
         assert mock_connect.call_count == 1
 
     @patch("posthog.dags.events_backfill_to_duckling._mint_backfill_service_credential", return_value=None)
@@ -1916,7 +1928,7 @@ class TestDuckgresSessionRetry:
                 transaction=True,
             )
 
-        assert session.run("register events files 2026-06-17", replace) == 1
+        assert session.run("register events files 2026-06-17", replace, retry_serialization=True) == 1
         assert events == ["begin", "delete", "add", "conflict", "begin", "delete", "add", "commit"]
         assert mock_connect.call_count == 1
 
@@ -3328,7 +3340,7 @@ class TestEventsSchemaCompatibility:
         context = MagicMock(partition_key=partition_key)
         context.run.run_id = "0123456789abcdef-run"
 
-        def run_op(what: str, op: Any) -> Any:
+        def run_op(what: str, op: Any, **_kwargs: Any) -> Any:
             if what in {
                 "read events destination schema",
                 "drop events table",
@@ -3844,7 +3856,7 @@ class TestEventsSchemaCompatibility:
                 )
                 raise psycopg.OperationalError("connection reset by peer")
 
-            def run_op(what: str, op: Any) -> Any:
+            def run_op(what: str, op: Any, **_kwargs: Any) -> Any:
                 if what in {
                     "read events destination schema",
                     "ensure events table",
@@ -3931,7 +3943,7 @@ class TestDuckgresPersonsExportColumns:
         conn = MagicMock()
         conn.execute.return_value.fetchall.return_value = [("person_version", version_type)]
 
-        def run_op(what: str, op: Any) -> Any:
+        def run_op(what: str, op: Any, **_kwargs: Any) -> Any:
             return op(conn) if what == "read persons column types" else 0
 
         context = MagicMock(partition_key=partition_key)
@@ -4110,7 +4122,7 @@ class TestBackfillThroughTrino:
             "posthog.dags.events_backfill_to_duckling._open_catalog_conn",
             side_effect=RuntimeError("DuckgresServer with catalog_* fields not found"),
         ):
-            with pytest.raises(DuckLakeTableLayoutError, match="catalog_"):
+            with pytest.raises(DuckLakeTableLayoutError) as raised:
                 self._run(
                     _run_duckling_events_backfill,
                     "2_2026-06-17",
@@ -4119,26 +4131,64 @@ class TestBackfillThroughTrino:
                     catalog,
                 )
 
+        message = str(raised.value)
+        assert "DuckLake table events_team_2 has columns required" in message
+        assert "catalog_*" in message
+        assert "existing table" in message
         assert clickhouse.inserts == []
         assert catalog.tables == []
 
     @time_machine.travel(datetime(2026, 7, 1, tzinfo=UTC), tick=False)
-    def test_new_v2_table_does_not_need_the_catalog_metadata_connection(self):
+    def test_new_v2_table_refuses_without_the_catalog_metadata_connection(self):
         clickhouse = _FakeExportClickHouse(files_per_export=1)
         catalog = _FakeTrinoBackfillCatalog()
 
-        with patch("posthog.dags.events_backfill_to_duckling._open_catalog_conn") as open_catalog:
+        with patch(
+            "posthog.dags.events_backfill_to_duckling._open_catalog_conn",
+            side_effect=RuntimeError("DuckgresServer with catalog_* fields not found"),
+        ):
+            with pytest.raises(DuckLakeTableLayoutError) as raised:
+                self._run(
+                    _run_duckling_events_backfill,
+                    "2_2026-06-17",
+                    clickhouse,
+                    DucklingBackfillConfig(events_export_source_inserted_at=True),
+                    catalog,
+                    runs=1,
+                )
+
+        message = str(raised.value)
+        assert "Cannot create DuckLake table events_team_2" in message
+        assert "catalog_*" in message
+        assert "new table" in message
+        assert "has columns required" not in message
+        assert "existing table" not in message
+        assert clickhouse.inserts == []
+        assert catalog.tables == []
+
+    @time_machine.travel(datetime(2026, 7, 1, tzinfo=UTC), tick=False)
+    def test_new_v2_table_with_metadata_connection_reuses_it_on_the_next_run(self):
+        clickhouse = _FakeExportClickHouse(files_per_export=1)
+        catalog = _FakeTrinoBackfillCatalog()
+        missing_table = self._catalog_connection([])
+        null_defaults = self._catalog_connection([("inserted_at", None), ("_source_inserted_at_version", None)])
+
+        with patch(
+            "posthog.dags.events_backfill_to_duckling._open_catalog_conn",
+            side_effect=[missing_table, null_defaults],
+        ) as open_catalog:
             catalog, _ = self._run(
                 _run_duckling_events_backfill,
                 "2_2026-06-17",
                 clickhouse,
                 DucklingBackfillConfig(events_export_source_inserted_at=True),
                 catalog,
-                runs=1,
+                runs=2,
             )
 
-        open_catalog.assert_not_called()
-        assert catalog.tables == [("events_team_2", EVENTS_TRINO_COLUMN_TYPES_V2)]
+        assert open_catalog.call_count == 2
+        assert catalog.tables == [("events_team_2", EVENTS_TRINO_COLUMN_TYPES_V2)] * 2
+        assert len(clickhouse.inserts) == 2
 
     @time_machine.travel(datetime(2026, 7, 1, tzinfo=UTC), tick=False)
     def test_v2_events_export_validates_native_initial_defaults_before_export(self):

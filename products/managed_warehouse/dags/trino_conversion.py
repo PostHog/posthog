@@ -140,7 +140,11 @@ def duckling_trino_conversion(context: dagster.OpExecutionContext, config: Duckl
             def describe(conn: psycopg.Connection[tuple[object, ...]], table: str = table) -> dict[str, str] | None:
                 return _describe(conn, table)
 
-            plan = plan_table_conversion(table, session.run(f"describe {kind}", describe), expected)
+            plan = plan_table_conversion(
+                table,
+                session.run(f"describe {kind}", describe, retry_serialization=True),
+                expected,
+            )
             plans[kind] = plan
             context.log.info(f"Conversion plan for {kind}: {plan}")
             if config.dry_run or not plan.widen:
@@ -155,8 +159,8 @@ def duckling_trino_conversion(context: dagster.OpExecutionContext, config: Duckl
                 ) -> None:
                     _widen_column(conn, table, column, column_type)
 
-                session.run(f"widen {table}.{column}", widen)
-            after = session.run(f"describe {kind}", describe) or {}
+                session.run(f"widen {table}.{column}", widen, retry_serialization=True)
+            after = session.run(f"describe {kind}", describe, retry_serialization=True) or {}
             wrong = {col: after.get(col) for col, ty in plan.widen.items() if after.get(col) != ty}
             if wrong:
                 raise ValueError(f"{table} still has other types than the plan: {wrong}")

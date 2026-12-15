@@ -70,7 +70,7 @@ class _FakeSession:
     def __init__(self, connection: _FakeConnection) -> None:
         self.connection = connection
 
-    def run(self, what: str, op: Any) -> Any:
+    def run(self, what: str, op: Any, *, retry_serialization: bool = False) -> Any:
         return op(self.connection)
 
     def close(self) -> None:

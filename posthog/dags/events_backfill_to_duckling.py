@@ -659,14 +659,21 @@ class _DuckgresSession:
     def conn(self) -> psycopg.Connection[Any]:
         return self._conn
 
-    def run(self, what: str, op: Callable[[psycopg.Connection[Any]], Any]) -> Any:
-        """Run `op(conn)`, retrying on three recoverable failure classes:
+    def run(
+        self,
+        what: str,
+        op: Callable[[psycopg.Connection[Any]], Any],
+        *,
+        retry_serialization: bool = False,
+    ) -> Any:
+        """Run `op(conn)`, retrying on recoverable failure classes:
 
           * worker/connection drop mid-statement → reconnect to a fresh worker and replay;
           * transient S3 5xx/throttle while touching object storage → replay on the SAME
             connection (the worker is healthy) after a backoff;
           * explicit-transaction serialization failure (SQLSTATE 40001) → replay the whole
             operation on the SAME connection after a backoff, including a failure at commit.
+            Callers opt in only when the whole operation is transactional or idempotent.
 
         Any other (genuine SQL/logic) error propagates immediately. The last recoverable
         error is re-raised once the attempt budget is exhausted. `op` MUST be idempotent —
@@ -679,7 +686,7 @@ class _DuckgresSession:
             except Exception as exc:
                 dropped = _connection_dropped(exc)
                 transient_s3 = _is_transient_s3_error(exc)
-                serialization_failure = _is_serialization_failure(exc)
+                serialization_failure = retry_serialization and _is_serialization_failure(exc)
                 if not (dropped or transient_s3 or serialization_failure):
                     raise
                 last_exc = exc
@@ -1972,6 +1979,7 @@ def _check_v1_events_replacement(
     session.run(
         "check v1 replacement on v1 table",
         lambda c: _assert_v1_events_replacement_on_v1_table(target, c),
+        retry_serialization=True,
     )
 
 
@@ -1984,26 +1992,41 @@ def _assert_trino_v1_events_replacement_is_on_v1_table(
         raise _v1_replacement_on_upgraded_table_error(target, present)
 
 
-def _validate_trino_ducklake_events_initial_defaults(target: DucklingTarget) -> None:
+def _validate_trino_ducklake_events_initial_defaults(
+    target: DucklingTarget,
+    *,
+    existing_table: bool = True,
+) -> None:
     """Check DuckLake's authoritative metadata for NULL initial defaults on the v2 events columns.
 
     The Truffle DuckLake catalog does not expose DuckLake initial defaults through information_schema,
     so read the DuckLake metadata tables directly through the organization's catalog connection. This
-    check runs only for an existing events table: a new table is created with the v2 DDL, which
-    defines both columns without defaults. A missing or unreadable catalog connection blocks a
-    migrated table instead of inferring NULL defaults from information_schema. This check runs
-    before export and is not a lock: destination schema upgrades must be serialized with in-flight
-    backfills so an upgrade cannot commit between this read and registration.
+    check runs for every v2 events export on Truffle-backed DuckLake, including a new table, so
+    missing metadata access fails before creating a table that the next run cannot validate. A new
+    table with metadata access available has no existing defaults and is created without defaults.
+    A missing or unreadable catalog connection blocks the export instead of inferring NULL defaults
+    from information_schema. This check runs before export and is not a lock: destination schema
+    upgrades must be serialized with in-flight backfills so an upgrade cannot commit between this
+    read and registration.
     """
     try:
         conn = _open_catalog_conn(target)
     except RuntimeError as error:
-        raise DuckLakeTableLayoutError(
-            f"DuckLake table {target.events_table} has columns required for events_export_source_inserted_at, "
-            "but the organization's DuckgresServer has no catalog_* connection to verify their initial defaults. "
-            "Populate catalog_host, catalog_port, catalog_database, catalog_username, and catalog_password before "
-            "enabling this export on an existing table."
-        ) from error
+        if existing_table:
+            message = (
+                f"DuckLake table {target.events_table} has columns required for events_export_source_inserted_at, "
+                "but the organization's DuckgresServer has no catalog_* connection to verify their initial defaults. "
+                "Populate catalog_host, catalog_port, catalog_database, catalog_username, and catalog_password before "
+                "enabling this export on an existing table."
+            )
+        else:
+            message = (
+                f"Cannot create DuckLake table {target.events_table} for events_export_source_inserted_at because "
+                "the organization's DuckgresServer has no catalog_* connection to verify the new table's initial "
+                "defaults. Populate catalog_host, catalog_port, catalog_database, catalog_username, and "
+                "catalog_password before enabling this export on a new table."
+            )
+        raise DuckLakeTableLayoutError(message) from error
     with closing(conn) as conn:
         with conn.cursor() as cur:
             cur.execute(
@@ -2024,11 +2047,13 @@ def _validate_trino_ducklake_events_initial_defaults(target: DucklingTarget) -> 
             )
             rows = cur.fetchall()
     if not rows:
-        raise DuckLakeTableLayoutError(
-            f"DuckLake table {target.events_table} has no column metadata for columns required for "
-            f"events_export_source_inserted_at: {sorted(EVENTS_SOURCE_INSERTED_AT_REQUIRED_COLUMNS)}. "
-            "Cannot verify their initial defaults."
-        )
+        if existing_table:
+            raise DuckLakeTableLayoutError(
+                f"DuckLake table {target.events_table} has no column metadata for columns required for "
+                f"events_export_source_inserted_at: {sorted(EVENTS_SOURCE_INSERTED_AT_REQUIRED_COLUMNS)}. "
+                "Cannot verify their initial defaults."
+            )
+        return
     initial_defaults = {str(row[0]).lower(): row[1] for row in rows if row[0] is not None}
     missing_metadata = sorted(EVENTS_SOURCE_INSERTED_AT_REQUIRED_COLUMNS - set(initial_defaults))
     if missing_metadata:
@@ -3786,8 +3811,8 @@ def _backfill_events_through_trino(
             existing_columns or None,
             expected_required_types=EVENTS_TRINO_SOURCE_INSERTED_AT_REQUIRED_COLUMN_TYPES,
         )
-        if schema.uses_source_inserted_at and target.backend != "hoglake" and existing_columns:
-            _validate_trino_ducklake_events_initial_defaults(target)
+        if schema.uses_source_inserted_at and target.backend != "hoglake":
+            _validate_trino_ducklake_events_initial_defaults(target, existing_table=bool(existing_columns))
     trino_settings = {**_merged_clickhouse_settings(context, config), **TRINO_EXPORT_SETTINGS}
     replacement_guard = (
         functools.partial(_assert_trino_v1_events_replacement_is_on_v1_table, target=target)
@@ -3882,6 +3907,7 @@ def _run_duckling_events_backfill(context: AssetExecutionContext, config: Duckli
             existing_columns = session.run(
                 "read events destination schema",
                 lambda c: _duckgres_events_columns(c, target),
+                retry_serialization=True,
             )
             schema = _events_export_schema_for_destination(
                 config,
@@ -3897,6 +3923,7 @@ def _run_duckling_events_backfill(context: AssetExecutionContext, config: Duckli
                     session.run(
                         "drop events table",
                         functools.partial(_drop_events_table_for_backfill, schema.uses_source_inserted_at, target),
+                        retry_serialization=True,
                     )
                 except Exception:
                     context.log.exception(f"Failed to drop events table for team_id={team_id}")
@@ -3913,6 +3940,7 @@ def _run_duckling_events_backfill(context: AssetExecutionContext, config: Duckli
                 session.run(
                     "ensure events table",
                     lambda c: ensure_events_table_exists(context, target, c, table_ddl=schema.table_ddl),
+                    retry_serialization=True,
                 )
 
             # Validate schema before starting export
@@ -3927,6 +3955,7 @@ def _run_duckling_events_backfill(context: AssetExecutionContext, config: Duckli
                         expected_columns=schema.expected_columns,
                         required_column_types=schema.required_column_types,
                     ),
+                    retry_serialization=True,
                 )
 
             _check_v1_events_replacement(config, schema.uses_source_inserted_at, session, target)
@@ -4019,7 +4048,11 @@ def _run_duckling_events_backfill(context: AssetExecutionContext, config: Duckli
                             )
                         return registered
 
-                    total_registered += session.run(f"register events files {date_str}", register_events_files)
+                    total_registered += session.run(
+                        f"register events files {date_str}",
+                        register_events_files,
+                        retry_serialization=config.cleanup_existing_partition_data,
+                    )
             elif session is not None and config.cleanup_existing_partition_data:
 
                 def delete_events_partition(conn: psycopg.Connection[Any], date: datetime = partition_date) -> None:
@@ -4032,7 +4065,11 @@ def _run_duckling_events_backfill(context: AssetExecutionContext, config: Duckli
                         before_delete=_v1_events_replacement_guard(schema.uses_source_inserted_at, target, conn),
                     )
 
-                session.run(f"delete events partition {date_str}", delete_events_partition)
+                session.run(
+                    f"delete events partition {date_str}",
+                    delete_events_partition,
+                    retry_serialization=True,
+                )
 
         _report_events_backfill(
             context, config, target, dates, days_exported=days_exported, files_registered=total_registered
@@ -4270,6 +4307,7 @@ def _run_duckling_persons_backfill(context: AssetExecutionContext, config: Duckl
                     session.run(
                         "drop persons table",
                         lambda c: c.execute(f"DROP TABLE IF EXISTS {DUCKLAKE_ALIAS}.posthog.{target.persons_table}"),
+                        retry_serialization=True,
                     )
                 except Exception:
                     context.log.exception(f"Failed to drop persons table for team_id={team_id}")
@@ -4283,14 +4321,26 @@ def _run_duckling_persons_backfill(context: AssetExecutionContext, config: Duckl
             # Create persons table if it doesn't exist
             if config.create_tables_if_missing:
                 context.log.info("Ensuring persons table exists in duckling catalog...")
-                session.run("ensure persons table", lambda c: ensure_persons_table_exists(context, target, c))
+                session.run(
+                    "ensure persons table",
+                    lambda c: ensure_persons_table_exists(context, target, c),
+                    retry_serialization=True,
+                )
 
             if not config.skip_schema_validation:
                 context.log.info("Validating duckling persons schema compatibility...")
-                session.run("validate persons schema", lambda c: validate_duckling_persons_schema(context, target, c))
+                session.run(
+                    "validate persons schema",
+                    lambda c: validate_duckling_persons_schema(context, target, c),
+                    retry_serialization=True,
+                )
 
         persons_columns = (
-            session.run("read persons column types", lambda c: _persons_export_columns(c, target))
+            session.run(
+                "read persons column types",
+                lambda c: _persons_export_columns(c, target),
+                retry_serialization=True,
+            )
             if session is not None
             else PERSONS_COLUMNS
         )
@@ -4310,6 +4360,7 @@ def _run_duckling_persons_backfill(context: AssetExecutionContext, config: Duckl
                 session.run(
                     "delete all persons",
                     lambda c: delete_persons_partition_data(context, target, team_id, partition_date=None, conn=c),
+                    retry_serialization=True,
                 )
 
             def do_full_export(client: Client) -> str | None:
@@ -4344,7 +4395,11 @@ def _run_duckling_persons_backfill(context: AssetExecutionContext, config: Duckl
                         delete_persons_partition_data(context, target, team_id, partition_date=None, conn=conn)
                     return register_persons_files_with_duckling(context, target, glob, config, conn)
 
-                files_registered = session.run("register persons files (full)", register_full_persons_files)
+                files_registered = session.run(
+                    "register persons files (full)",
+                    register_full_persons_files,
+                    retry_serialization=config.cleanup_existing_partition_data,
+                )
 
             _report_persons_backfill(
                 context, config, target, None, partitions_exported=int(bool(s3_glob)), files_registered=files_registered
@@ -4366,7 +4421,11 @@ def _run_duckling_persons_backfill(context: AssetExecutionContext, config: Duckl
                     ) -> None:
                         delete_persons_partition_data(context, target, team_id, date, conn=conn)
 
-                    session.run(f"delete persons partition {date_str}", delete_persons_partition)
+                    session.run(
+                        f"delete persons partition {date_str}",
+                        delete_persons_partition,
+                        retry_serialization=True,
+                    )
 
                 def do_export(client: Client, date: datetime = partition_date) -> str | None:
                     with tags_context(kind="dagster", dagster=tags):
@@ -4407,7 +4466,11 @@ def _run_duckling_persons_backfill(context: AssetExecutionContext, config: Duckl
                                 delete_persons_partition_data(context, target, team_id, date, conn=conn)
                             return register_persons_files_with_duckling(context, target, glob, config, conn)
 
-                        total_registered += session.run(f"register persons files {date_str}", register_persons_files)
+                        total_registered += session.run(
+                            f"register persons files {date_str}",
+                            register_persons_files,
+                            retry_serialization=config.cleanup_existing_partition_data,
+                        )
 
             _report_persons_backfill(
                 context, config, target, dates, partitions_exported=days_exported, files_registered=total_registered

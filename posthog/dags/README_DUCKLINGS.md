@@ -35,9 +35,9 @@ The ClickHouse export is the same, except that it casts each column to the Parqu
 An export-only run (`skip_ducklake_registration: true`) writes the same types, so `add_files` can register its files later.
 The v2 events export (`events_export_source_inserted_at`) requires a verified destination and cannot run with `skip_ducklake_registration`.
 An existing events table must have nullable `inserted_at` and `_source_inserted_at_version` columns whose DuckLake `initial_default` is NULL.
-A Truffle-only DuckLake warehouse reads those defaults through the organization's `DuckgresServer.catalog_*` connection (`catalog_host`, `catalog_port`, `catalog_database`, `catalog_username`, and `catalog_password`).
-Provisioning that omits those fields leaves an existing migrated events table blocked until they are populated; a new table is created without defaults and needs no metadata read.
-Hoglake has no column defaults and does not read DuckLake metadata.
+A Truffle-only DuckLake warehouse reads metadata through the organization's `DuckgresServer.catalog_*` connection (`catalog_host`, `catalog_port`, `catalog_database`, `catalog_username`, and `catalog_password`) before any v2 export.
+Provisioning that omits those fields refuses v2 export before creating or replacing an events table; populate them first.
+A new table created with that metadata access has no defaults; Hoglake has no column defaults and does not read DuckLake metadata.
 ClickHouse lists the files it exported, because nothing else on the path can list the duckling bucket.
 Each export writes under a new file prefix, so a retry never overwrites a file that DuckLake has already registered.
 A Trino backfill connects through the normal Trino hostname.
