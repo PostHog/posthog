@@ -1283,8 +1283,6 @@ CREATE TABLE posthog.sharded_event_source_receipts (
 ) ENGINE = ReplicatedMergeTree('/clickhouse/tables/{shard}/posthog.sharded_event_source_receipts', '{replica}') ORDER BY (target_table, target_generation, team_id, source_id, copy_id) TTL captured_at + toIntervalDay(7) SETTINGS index_granularity = 8192;
 CREATE TABLE posthog.sharded_events (
   uuid UUID,
-  source_id String,
-  copy_id String,
   event String,
   properties String CODEC(ZSTD(3)),
   timestamp DateTime64(6, 'UTC'),
@@ -1345,6 +1343,8 @@ CREATE TABLE posthog.sharded_events (
   dmat_string_9 Nullable(String),
   historical_migration Bool,
   mat_$ai_prompt_name Nullable(String) MATERIALIZED JSONExtract(properties, '$ai_prompt_name', 'Nullable(String)'),
+  source_id String,
+  copy_id String,
   properties_map_ephemeral Map(String, String),
   person_properties_map_ephemeral Map(String, String),
   mat_$ai_experiment_id Nullable(String) DEFAULT JSONExtract(properties, '$ai_experiment_id', 'Nullable(String)'),
@@ -2079,8 +2079,6 @@ CREATE TABLE posthog.writable_events (
   properties String CODEC(ZSTD(3)),
   timestamp DateTime64(6, 'UTC'),
   team_id Int64,
-  source_id String,
-  copy_id String,
   distinct_id String,
   elements_chain String,
   created_at DateTime64(6, 'UTC'),
@@ -3097,8 +3095,6 @@ CREATE TABLE posthog.event_source_receipts (
 ) ENGINE = Distributed('posthog', 'posthog', 'sharded_event_source_receipts');
 CREATE TABLE posthog.events (
   uuid UUID,
-  source_id String,
-  copy_id String,
   event String,
   properties String CODEC(ZSTD(3)),
   timestamp DateTime64(6, 'UTC'),

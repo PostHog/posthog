@@ -17,8 +17,6 @@ CREATE TABLE posthog.cohortpeople (
 ) ENGINE = Distributed('posthog_single_shard', 'posthog', 'cohortpeople', rand());
 CREATE TABLE posthog.events (
   uuid UUID,
-  source_id String,
-  copy_id String,
   event String,
   properties String,
   timestamp DateTime64(6, 'UTC'),

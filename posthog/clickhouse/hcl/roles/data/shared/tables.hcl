@@ -5,6 +5,12 @@
 database "posthog" {
   table "sharded_events" {
     extend = "_event_base"
+    column "source_id" {
+      type = "String"
+    }
+    column "copy_id" {
+      type = "String"
+    }
     patch_column "properties" {
       codec = "ZSTD(3)"
     }

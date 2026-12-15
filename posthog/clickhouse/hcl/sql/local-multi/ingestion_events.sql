@@ -245,8 +245,6 @@ CREATE TABLE posthog.writable_events_json (
   temporary_properties_null_keys Array(LowCardinality(String)),
   timestamp DateTime64(6, 'UTC'),
   team_id Int64,
-  source_id String,
-  copy_id String,
   distinct_id String,
   created_at DateTime64(6, 'UTC') DEFAULT now(),
   _timestamp DateTime,

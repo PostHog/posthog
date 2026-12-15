@@ -1446,12 +1446,6 @@ database "posthog" {
     column "uuid" {
       type = "UUID"
     }
-    column "source_id" {
-      type = "String"
-    }
-    column "copy_id" {
-      type = "String"
-    }
     column "event" {
       type = "String"
     }
@@ -4839,12 +4833,6 @@ database "posthog" {
     column "uuid" {
       type = "UUID"
     }
-    column "source_id" {
-      type = "String"
-    }
-    column "copy_id" {
-      type = "String"
-    }
     column "event" {
       type = "String"
     }
@@ -5058,6 +5046,12 @@ database "posthog" {
     column "mat_$ai_prompt_name" {
       type         = "Nullable(String)"
       materialized = "JSONExtract(properties, '$ai_prompt_name', 'Nullable(String)')"
+    }
+    column "source_id" {
+      type = "String"
+    }
+    column "copy_id" {
+      type = "String"
     }
     column "properties_map_ephemeral" {
       type = "Map(String, String)"
@@ -8001,12 +7995,6 @@ database "posthog" {
     }
     column "team_id" {
       type = "Int64"
-    }
-    column "source_id" {
-      type = "String"
-    }
-    column "copy_id" {
-      type = "String"
     }
     column "distinct_id" {
       type = "String"

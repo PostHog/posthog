@@ -3108,8 +3108,6 @@ CREATE TABLE posthog.event_source_receipts (
 ) ENGINE = Distributed('posthog', 'posthog', 'sharded_event_source_receipts');
 CREATE TABLE posthog.events (
   uuid UUID,
-  source_id String,
-  copy_id String,
   event String,
   properties String,
   timestamp DateTime64(6, 'UTC'),

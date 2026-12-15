@@ -309,7 +309,7 @@ def WRITABLE_EVENTS_JSON_TABLE_SQL(on_cluster: bool = False) -> str:
         elements_columns="",
         compatibility_columns="",
         indexes="",
-        source_identity_columns=EVENTS_JSON_SOURCE_IDENTITY_COLUMNS,
+        source_identity_columns="",
     )
 
 
@@ -332,7 +332,7 @@ def DISTRIBUTED_EVENTS_JSON_TABLE_SQL(on_cluster: bool = False) -> str:
     , elements_chain_elements Array(Enum('a', 'button', 'form', 'input', 'select', 'textarea', 'label'))
 """,
         indexes="",
-        source_identity_columns=EVENTS_JSON_SOURCE_IDENTITY_COLUMNS,
+        source_identity_columns="",
     )
 
 
@@ -876,7 +876,7 @@ def WRITABLE_EVENTS_TABLE_SQL():
         table_name="writable_events",
         on_cluster_clause=ON_CLUSTER_CLAUSE(),
         engine=Distributed(data_table=EVENTS_DATA_TABLE(), sharding_key="sipHash64(distinct_id)"),
-        extra_fields=KAFKA_COLUMNS + KAFKA_CONSUMER_BREADCRUMBS_COLUMN + EVENT_SOURCE_IDENTITY_COLUMNS,
+        extra_fields=KAFKA_COLUMNS + KAFKA_CONSUMER_BREADCRUMBS_COLUMN,
         dynamically_materialized_columns=EVENTS_TABLE_DYNAMICALLY_MATERIALIZED_COLUMNS(),
         materialized_columns="",
         indexes="",
@@ -891,10 +891,7 @@ def DISTRIBUTED_EVENTS_TABLE_SQL(on_cluster=True):
         table_name="events",
         on_cluster_clause=ON_CLUSTER_CLAUSE(on_cluster),
         engine=Distributed(data_table=EVENTS_DATA_TABLE(), sharding_key="sipHash64(distinct_id)"),
-        extra_fields=KAFKA_COLUMNS
-        + INSERTED_AT_COLUMN
-        + KAFKA_CONSUMER_BREADCRUMBS_COLUMN
-        + EVENT_SOURCE_IDENTITY_COLUMNS,
+        extra_fields=KAFKA_COLUMNS + INSERTED_AT_COLUMN + KAFKA_CONSUMER_BREADCRUMBS_COLUMN,
         dynamically_materialized_columns=EVENTS_TABLE_DYNAMICALLY_MATERIALIZED_COLUMNS(),
         materialized_columns=EVENTS_TABLE_PROXY_MATERIALIZED_COLUMNS,
         indexes="",

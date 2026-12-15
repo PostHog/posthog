@@ -9,12 +9,6 @@ database "posthog" {
     column "uuid" {
       type = "UUID"
     }
-    column "source_id" {
-      type = "String"
-    }
-    column "copy_id" {
-      type = "String"
-    }
     column "event" {
       type = "String"
     }
