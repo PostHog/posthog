@@ -142,6 +142,14 @@ class TestEventsJsonRecent(ClickhouseTestMixin, BaseTest):
 
 
 class TestEventSourceReceiptSchema(ClickhouseTestMixin, BaseTest):
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        for table in ("sharded_events", "sharded_events_json"):
+            sync_execute(
+                f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS source_id String, ADD COLUMN IF NOT EXISTS copy_id String"
+            )
+
     def test_identified_event_inserts_do_not_materialize_receipts(self) -> None:
         team_id = self.team.pk
         default_uuid, explicit_uuid, null_uuid, ordinary_uuid, json_uuid, proxy_uuid = (uuid4() for _ in range(6))
