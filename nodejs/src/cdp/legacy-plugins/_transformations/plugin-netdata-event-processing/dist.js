@@ -56,7 +56,7 @@ function processElementsAgent(event) {
 
                 // el_data_testid_outer_0
                 if (element['attr__data-testid'].includes('::')) {
-                    arr = element['attr__data-testid'].split('::')
+                    const arr = element['attr__data-testid'].split('::')
                     event.properties['el_data_testid_outer_0'] = arr[0]
                     event.properties['el_data_testid_outer_1'] = arr[1]
                     event.properties['el_data_testid_outer_2'] = arr[2]
@@ -71,7 +71,7 @@ function processElementsAgent(event) {
 
                 // el_data_ga_outer_0
                 if (element['attr__data-ga'].includes('::')) {
-                    arr = element['attr__data-ga'].split('::')
+                    const arr = element['attr__data-ga'].split('::')
                     event.properties['el_data_ga_outer_0'] = arr[0]
                     event.properties['el_data_ga_outer_1'] = arr[1]
                     event.properties['el_data_ga_outer_2'] = arr[2]
@@ -86,7 +86,7 @@ function processElementsAgent(event) {
 
                 // el_data_track_outer_0
                 if (element['attr__data-track'].includes('::')) {
-                    arr = element['attr__data-track'].split('::')
+                    const arr = element['attr__data-track'].split('::')
                     event.properties['el_data_track_outer_0'] = arr[0]
                     event.properties['el_data_track_outer_1'] = arr[1]
                     event.properties['el_data_track_outer_2'] = arr[2]
@@ -107,7 +107,7 @@ function processElementsAgent(event) {
 
                     // el_data_testid_0
                     if (element['attr__data-testid'].includes('::')) {
-                        arr = element['attr__data-testid'].split('::')
+                        const arr = element['attr__data-testid'].split('::')
                         event.properties['el_data_testid_0'] = arr[0]
                         event.properties['el_data_testid_1'] = arr[1]
                         event.properties['el_data_testid_2'] = arr[2]
@@ -122,7 +122,7 @@ function processElementsAgent(event) {
 
                     // el_data_ga_0
                     if (element['attr__data-ga'].includes('::')) {
-                        arr = element['attr__data-ga'].split('::')
+                        const arr = element['attr__data-ga'].split('::')
                         event.properties['el_data_ga_0'] = arr[0]
                         event.properties['el_data_ga_1'] = arr[1]
                         event.properties['el_data_ga_2'] = arr[2]
@@ -137,7 +137,7 @@ function processElementsAgent(event) {
 
                     // el_data_testid_inner_0
                     if (element['attr__data-testid'].includes('::')) {
-                        arr = element['attr__data-testid'].split('::')
+                        const arr = element['attr__data-testid'].split('::')
                         event.properties['el_data_testid_inner_0'] = arr[0]
                         event.properties['el_data_testid_inner_1'] = arr[1]
                         event.properties['el_data_testid_inner_2'] = arr[2]
@@ -152,7 +152,7 @@ function processElementsAgent(event) {
 
                     // el_data_ga_inner_0
                     if (element['attr__data-ga'].includes('::')) {
-                        arr = element['attr__data-ga'].split('::')
+                        const arr = element['attr__data-ga'].split('::')
                         event.properties['el_data_ga_inner_0'] = arr[0]
                         event.properties['el_data_ga_inner_1'] = arr[1]
                         event.properties['el_data_ga_inner_2'] = arr[2]
@@ -167,7 +167,7 @@ function processElementsAgent(event) {
 
                     // el_data_track_inner_0
                     if (element['attr__data-track'].includes('::')) {
-                        arr = element['attr__data-track'].split('::')
+                        const arr = element['attr__data-track'].split('::')
                         event.properties['el_data_track_inner_0'] = arr[0]
                         event.properties['el_data_track_inner_1'] = arr[1]
                         event.properties['el_data_track_inner_2'] = arr[2]
@@ -226,8 +226,8 @@ function processElementsAgent(event) {
 
                     // el_text_datetime
                     if (element['$el_text'].includes('/20') && isStringDDMMYYYYHHMM(element['$el_text'])) {
-                        dtStr = element['$el_text']
-                        dtStrClean = dtStr
+                        const dtStr = element['$el_text']
+                        const dtStrClean = dtStr
                             .substring(6, 10)
                             .concat(
                                 '-',
@@ -986,7 +986,7 @@ function processElementsCloud(event) {
 
                 // el_data_testid_outer_0
                 if (element['attr__data-testid'].includes('::')) {
-                    arr = element['attr__data-testid'].split('::')
+                    const arr = element['attr__data-testid'].split('::')
                     event.properties['el_data_testid_outer_0'] = arr[0]
                     event.properties['el_data_testid_outer_1'] = arr[1]
                     event.properties['el_data_testid_outer_2'] = arr[2]
@@ -1001,7 +1001,7 @@ function processElementsCloud(event) {
 
                 // el_data_ga_outer_0
                 if (element['attr__data-ga'].includes('::')) {
-                    arr = element['attr__data-ga'].split('::')
+                    const arr = element['attr__data-ga'].split('::')
                     event.properties['el_data_ga_outer_0'] = arr[0]
                     event.properties['el_data_ga_outer_1'] = arr[1]
                     event.properties['el_data_ga_outer_2'] = arr[2]
@@ -1016,7 +1016,7 @@ function processElementsCloud(event) {
 
                 // el_data_track_outer_0
                 if (element['attr__data-track'].includes('::')) {
-                    arr = element['attr__data-track'].split('::')
+                    const arr = element['attr__data-track'].split('::')
                     event.properties['el_data_track_outer_0'] = arr[0]
                     event.properties['el_data_track_outer_1'] = arr[1]
                     event.properties['el_data_track_outer_2'] = arr[2]
@@ -1037,7 +1037,7 @@ function processElementsCloud(event) {
 
                     // el_data_testid_0
                     if (element['attr__data-testid'].includes('::')) {
-                        arr = element['attr__data-testid'].split('::')
+                        const arr = element['attr__data-testid'].split('::')
                         event.properties['el_data_testid_0'] = arr[0]
                         event.properties['el_data_testid_1'] = arr[1]
                         event.properties['el_data_testid_2'] = arr[2]
@@ -1052,7 +1052,7 @@ function processElementsCloud(event) {
 
                     // el_data_ga_0
                     if (element['attr__data-ga'].includes('::')) {
-                        arr = element['attr__data-ga'].split('::')
+                        const arr = element['attr__data-ga'].split('::')
                         event.properties['el_data_ga_0'] = arr[0]
                         event.properties['el_data_ga_1'] = arr[1]
                         event.properties['el_data_ga_2'] = arr[2]
@@ -1073,7 +1073,7 @@ function processElementsCloud(event) {
 
                     // el_data_testid_inner_0
                     if (element['attr__data-testid'].includes('::')) {
-                        arr = element['attr__data-testid'].split('::')
+                        const arr = element['attr__data-testid'].split('::')
                         event.properties['el_data_testid_inner_0'] = arr[0]
                         event.properties['el_data_testid_inner_1'] = arr[1]
                         event.properties['el_data_testid_inner_2'] = arr[2]
@@ -1088,7 +1088,7 @@ function processElementsCloud(event) {
 
                     // el_data_ga_inner_0
                     if (element['attr__data-ga'].includes('::')) {
-                        arr = element['attr__data-ga'].split('::')
+                        const arr = element['attr__data-ga'].split('::')
                         event.properties['el_data_ga_inner_0'] = arr[0]
                         event.properties['el_data_ga_inner_1'] = arr[1]
                         event.properties['el_data_ga_inner_2'] = arr[2]
@@ -1103,7 +1103,7 @@ function processElementsCloud(event) {
 
                     // el_data_track_inner_0
                     if (element['attr__data-track'].includes('::')) {
-                        arr = element['attr__data-track'].split('::')
+                        const arr = element['attr__data-track'].split('::')
                         event.properties['el_data_track_inner_0'] = arr[0]
                         event.properties['el_data_track_inner_1'] = arr[1]
                         event.properties['el_data_track_inner_2'] = arr[2]
@@ -1208,7 +1208,7 @@ function processElementsStaging(event) {
 
                     // el_data_testid_0
                     if (element['attr__data-testid'].includes('::')) {
-                        arr = element['attr__data-testid'].split('::')
+                        const arr = element['attr__data-testid'].split('::')
                         event.properties['el_data_testid_0'] = arr[0]
                         event.properties['el_data_testid_1'] = arr[1]
                         event.properties['el_data_testid_2'] = arr[2]
@@ -1223,7 +1223,7 @@ function processElementsStaging(event) {
 
                     // el_data_ga_0
                     if (element['attr__data-ga'].includes('::')) {
-                        arr = element['attr__data-ga'].split('::')
+                        const arr = element['attr__data-ga'].split('::')
                         event.properties['el_data_ga_0'] = arr[0]
                         event.properties['el_data_ga_1'] = arr[1]
                         event.properties['el_data_ga_2'] = arr[2]
@@ -1238,7 +1238,7 @@ function processElementsStaging(event) {
 
                     // el_data_track_0
                     if (element['attr__data-track'].includes('::')) {
-                        arr = element['attr__data-track'].split('::')
+                        const arr = element['attr__data-track'].split('::')
                         event.properties['el_data_track_0'] = arr[0]
                         event.properties['el_data_track_1'] = arr[1]
                         event.properties['el_data_track_2'] = arr[2]
@@ -1343,7 +1343,7 @@ function processElementsTesting(event) {
 
                     // el_data_testid_0
                     if (element['attr__data-testid'].includes('::')) {
-                        arr = element['attr__data-testid'].split('::')
+                        const arr = element['attr__data-testid'].split('::')
                         event.properties['el_data_testid_0'] = arr[0]
                         event.properties['el_data_testid_1'] = arr[1]
                         event.properties['el_data_testid_2'] = arr[2]
@@ -1358,7 +1358,7 @@ function processElementsTesting(event) {
 
                     // el_data_ga_0
                     if (element['attr__data-ga'].includes('::')) {
-                        arr = element['attr__data-ga'].split('::')
+                        const arr = element['attr__data-ga'].split('::')
                         event.properties['el_data_ga_0'] = arr[0]
                         event.properties['el_data_ga_1'] = arr[1]
                         event.properties['el_data_ga_2'] = arr[2]
@@ -1373,7 +1373,7 @@ function processElementsTesting(event) {
 
                     // el_data_track_0
                     if (element['attr__data-track'].includes('::')) {
-                        arr = element['attr__data-track'].split('::')
+                        const arr = element['attr__data-track'].split('::')
                         event.properties['el_data_track_0'] = arr[0]
                         event.properties['el_data_track_1'] = arr[1]
                         event.properties['el_data_track_2'] = arr[2]
@@ -1478,7 +1478,7 @@ function processElementsWebsite(event) {
 
                     // el_data_testid_0
                     if (element['attr__data-testid'].includes('::')) {
-                        arr = element['attr__data-testid'].split('::')
+                        const arr = element['attr__data-testid'].split('::')
                         event.properties['el_data_testid_0'] = arr[0]
                         event.properties['el_data_testid_1'] = arr[1]
                         event.properties['el_data_testid_2'] = arr[2]
@@ -1493,7 +1493,7 @@ function processElementsWebsite(event) {
 
                     // el_data_ga_0
                     if (element['attr__data-ga'].includes('::')) {
-                        arr = element['attr__data-ga'].split('::')
+                        const arr = element['attr__data-ga'].split('::')
                         event.properties['el_data_ga_0'] = arr[0]
                         event.properties['el_data_ga_1'] = arr[1]
                         event.properties['el_data_ga_2'] = arr[2]
@@ -1508,7 +1508,7 @@ function processElementsWebsite(event) {
 
                     // el_data_track_0
                     if (element['attr__data-track'].includes('::')) {
-                        arr = element['attr__data-track'].split('::')
+                        const arr = element['attr__data-track'].split('::')
                         event.properties['el_data_track_0'] = arr[0]
                         event.properties['el_data_track_1'] = arr[1]
                         event.properties['el_data_track_2'] = arr[2]
@@ -1583,7 +1583,7 @@ function processElementsLearn(event) {
 
                     // el_data_testid_0
                     if (element['attr__data-testid'].includes('::')) {
-                        arr = element['attr__data-testid'].split('::')
+                        const arr = element['attr__data-testid'].split('::')
                         event.properties['el_data_testid_0'] = arr[0]
                         event.properties['el_data_testid_1'] = arr[1]
                         event.properties['el_data_testid_2'] = arr[2]
@@ -1598,7 +1598,7 @@ function processElementsLearn(event) {
 
                     // el_data_ga_0
                     if (element['attr__data-ga'].includes('::')) {
-                        arr = element['attr__data-ga'].split('::')
+                        const arr = element['attr__data-ga'].split('::')
                         event.properties['el_data_ga_0'] = arr[0]
                         event.properties['el_data_ga_1'] = arr[1]
                         event.properties['el_data_ga_2'] = arr[2]
@@ -1613,7 +1613,7 @@ function processElementsLearn(event) {
 
                     // el_data_track_0
                     if (element['attr__data-track'].includes('::')) {
-                        arr = element['attr__data-track'].split('::')
+                        const arr = element['attr__data-track'].split('::')
                         event.properties['el_data_track_0'] = arr[0]
                         event.properties['el_data_track_1'] = arr[1]
                         event.properties['el_data_track_2'] = arr[2]
@@ -1697,7 +1697,7 @@ function processElementsCommunity(event) {
 
                     // el_data_testid_0
                     if (element['attr__data-testid'].includes('::')) {
-                        arr = element['attr__data-testid'].split('::')
+                        const arr = element['attr__data-testid'].split('::')
                         event.properties['el_data_testid_0'] = arr[0]
                         event.properties['el_data_testid_1'] = arr[1]
                         event.properties['el_data_testid_2'] = arr[2]
@@ -1712,7 +1712,7 @@ function processElementsCommunity(event) {
 
                     // el_data_ga_0
                     if (element['attr__data-ga'].includes('::')) {
-                        arr = element['attr__data-ga'].split('::')
+                        const arr = element['attr__data-ga'].split('::')
                         event.properties['el_data_ga_0'] = arr[0]
                         event.properties['el_data_ga_1'] = arr[1]
                         event.properties['el_data_ga_2'] = arr[2]
@@ -1727,7 +1727,7 @@ function processElementsCommunity(event) {
 
                     // el_data_track_0
                     if (element['attr__data-track'].includes('::')) {
-                        arr = element['attr__data-track'].split('::')
+                        const arr = element['attr__data-track'].split('::')
                         event.properties['el_data_track_0'] = arr[0]
                         event.properties['el_data_track_1'] = arr[1]
                         event.properties['el_data_track_2'] = arr[2]
@@ -1802,7 +1802,7 @@ function processElementsBlog(event) {
 
                     // el_data_testid_0
                     if (element['attr__data-testid'].includes('::')) {
-                        arr = element['attr__data-testid'].split('::')
+                        const arr = element['attr__data-testid'].split('::')
                         event.properties['el_data_testid_0'] = arr[0]
                         event.properties['el_data_testid_1'] = arr[1]
                         event.properties['el_data_testid_2'] = arr[2]
@@ -1817,7 +1817,7 @@ function processElementsBlog(event) {
 
                     // el_data_ga_0
                     if (element['attr__data-ga'].includes('::')) {
-                        arr = element['attr__data-ga'].split('::')
+                        const arr = element['attr__data-ga'].split('::')
                         event.properties['el_data_ga_0'] = arr[0]
                         event.properties['el_data_ga_1'] = arr[1]
                         event.properties['el_data_ga_2'] = arr[2]
@@ -1832,7 +1832,7 @@ function processElementsBlog(event) {
 
                     // el_data_track_0
                     if (element['attr__data-track'].includes('::')) {
-                        arr = element['attr__data-track'].split('::')
+                        const arr = element['attr__data-track'].split('::')
                         event.properties['el_data_track_0'] = arr[0]
                         event.properties['el_data_track_1'] = arr[1]
                         event.properties['el_data_track_2'] = arr[2]
