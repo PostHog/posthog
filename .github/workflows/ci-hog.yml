@@ -61,8 +61,8 @@ jobs:
               with:
                   # The version the flox environment pins for hog.
                   bun-version: 1.4.5
-          # No master run saves this cache, so each pull request would save its own copy.
-          no-cache: true
+                  # No master run saves this cache, so each pull request would save its own copy.
+                  no-cache: true
 
             # hog-worker is the Rust program in hog/worker/ that does hog's file work. The tests run
             # hog against it, so it is built before them.
