@@ -338,6 +338,16 @@ describe('AiIngestionPipeline', () => {
         }
     )
 
+    it('does not add a source identity header to DLQ messages when enabled', async () => {
+        config = { ...config, sourceIdentityGeneration: 'gen-1' }
+        await runPipeline([createMessage('$pageview')])
+
+        const dlqHeaders = mockKafkaProducer.produce.mock.calls
+            .map((call) => call[0])
+            .find((arg: any) => arg.topic === DLQ_TOPIC)?.headers
+        expect(dlqHeaders).not.toHaveProperty('source_id')
+    })
+
     it('fetches person data read-only and never writes persons or groups', async () => {
         await runPipeline([createMessage('$ai_generation')])
 

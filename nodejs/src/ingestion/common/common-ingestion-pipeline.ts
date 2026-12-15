@@ -4,6 +4,7 @@ import { DlqOutput, IngestionWarningsOutput } from '~/common/outputs'
 import { IngestionOutputs } from '~/common/outputs/ingestion-outputs'
 import { PromiseScheduler } from '~/common/utils/promise-scheduler'
 import { TeamManager } from '~/common/utils/team-manager'
+import { validateSourceIdentityGeneration } from '~/ingestion/common/source-identity'
 import { ChunkProcessingStep } from '~/ingestion/framework/base-chunk-pipeline'
 import {
     AfterBatchInput,
@@ -94,6 +95,7 @@ export interface CommonIngestionPipelineConfig<ROut extends string = never> {
      * `resolveTeam` factory lists.
      */
     topHog: TopHogRegistry
+    sourceIdentityGeneration?: string
     /** Maximum number of batches accepted concurrently. Defaults to the framework default. */
     concurrentBatches?: number
     /**
@@ -212,6 +214,7 @@ export function newCommonIngestionPipeline<
     TContext extends { message: Message; debugContext?: KafkaDebugContext },
     ROut extends string = never,
 >(config: CommonIngestionPipelineConfig<ROut>): CommonIngestionPipelineBuilder<TInput, TContext, ROut> {
+    validateSourceIdentityGeneration(config.sourceIdentityGeneration)
     return new CommonIngestionPipelineBuilder(config)
 }
 
@@ -666,8 +669,12 @@ export class CommonBuildStage<
         ROut,
         CFeed
     > {
-        const { outputs, promiseScheduler, concurrentBatches, awaitSideEffects } = this.config
-        const pipelineConfig: PipelineConfig<ROut> = { outputs, promiseScheduler }
+        const { outputs, promiseScheduler, concurrentBatches, awaitSideEffects, sourceIdentityGeneration } = this.config
+        const pipelineConfig: PipelineConfig<ROut> = {
+            outputs,
+            promiseScheduler,
+            sourceIdentityGeneration,
+        }
         const sideEffectOptions = { await: awaitSideEffects ?? false }
         const afterBatchCallback: AfterBatchCallback<TFinal, TContext, CBatch, ROut> =
             this.afterBatchCallback ??

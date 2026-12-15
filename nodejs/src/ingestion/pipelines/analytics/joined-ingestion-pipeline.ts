@@ -18,7 +18,7 @@ import { BatchWritingGroupStore } from '~/ingestion/common/groups/batch-writing-
 import { OverflowRedirectService } from '~/ingestion/common/overflow-redirect/overflow-redirect-service'
 import { createMergeFoldPlanningStep } from '~/ingestion/common/persons/person-merge-fold'
 import { PersonsStore } from '~/ingestion/common/persons/persons-store'
-import { createSourceIdentityStep } from '~/ingestion/common/source-identity'
+import { validateSourceIdentityGeneration } from '~/ingestion/common/source-identity'
 import { createDenyEventsStep } from '~/ingestion/common/steps/deny-events'
 import {
     createEventFiltersBatchAppMetricsBeforeBatchStep,
@@ -152,6 +152,7 @@ export function createJoinedIngestionPipeline<
     } = deps
 
     const topHogWrapper = createTopHogWrapper(topHog)
+    const normalizedSourceIdentityGeneration = validateSourceIdentityGeneration(sourceIdentityGeneration)
 
     const postTeamConfig: PostTeamPreprocessingSubpipelineConfig = {
         eventFilterManager,
@@ -177,12 +178,12 @@ export function createJoinedIngestionPipeline<
         hogTransformer,
         topHog: topHogWrapper,
         flagEvaluationsService,
-        sourceIdentityGeneration,
+        sourceIdentityGeneration: normalizedSourceIdentityGeneration ?? undefined,
     }
 
     const mergeFoldPlanningStep = createMergeFoldPlanningStep<EventSubpipelineInput>(perDistinctIdOptions)
 
-    let headerPipeline = newCommonIngestionPipeline<TInput, TContext, OverflowOutput>({
+    const headerPipeline = newCommonIngestionPipeline<TInput, TContext, OverflowOutput>({
         teamManager,
         outputs,
         promiseScheduler,
@@ -193,6 +194,7 @@ export function createJoinedIngestionPipeline<
         // stream caps un-acked batches at the same value
         // (INGESTION_WORKER_CONCURRENT_BATCHES).
         concurrentBatches,
+        sourceIdentityGeneration: normalizedSourceIdentityGeneration ?? undefined,
     })
         .beforeBatch((beforeBatch) =>
             beforeBatch
@@ -202,10 +204,6 @@ export function createJoinedIngestionPipeline<
                 .pipe(createGroupStoreBeforeBatchStep(groupStore))
         )
         .parseHeaders()
-
-    if (sourceIdentityGeneration) {
-        headerPipeline = headerPipeline.pipe(createSourceIdentityStep(sourceIdentityGeneration))
-    }
 
     return (
         headerPipeline

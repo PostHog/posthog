@@ -1,6 +1,7 @@
 import { Message } from 'node-rdkafka'
 import { parse as parseUuid, v5 as uuidv5 } from 'uuid'
 
+import { EVENTS_OUTPUT } from '~/common/outputs'
 import { UsageRecord, UsageRecordBatch } from '~/common/usage-ingestion/usage-record-batch'
 import { parseTeamsList } from '~/common/utils/env-utils'
 import { createEvent } from '~/ingestion/common/steps/event-processing/create-event'
@@ -84,7 +85,7 @@ export function createCreateEventStep<O extends string, T extends CreateEventSte
 
         const capturedAt = headers.now ?? null
         const rawEvent = createEvent(preparedEvent, person, processPerson, historicalMigration, capturedAt)
-        const eventsToEmit: EventToEmit<O>[] = [{ event: rawEvent, output }]
+        const eventsToEmit: EventToEmit<O>[] = [{ event: rawEvent, output, copyId: `${EVENTS_OUTPUT}:0` }]
 
         // Duplicated exposures build up $experiment_exposure data for allowlisted teams during
         // the migration away from $feature_flag_called-based experiment exposures. The duplicate
@@ -102,6 +103,7 @@ export function createCreateEventStep<O extends string, T extends CreateEventSte
                     uuid: uuidv5(rawEvent.uuid, EXPERIMENT_EXPOSURE_UUIDV5_NAMESPACE),
                 },
                 output,
+                copyId: `${EVENTS_OUTPUT}:1`,
             })
         }
 

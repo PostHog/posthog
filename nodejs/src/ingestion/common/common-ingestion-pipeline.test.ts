@@ -393,6 +393,47 @@ describe('CommonIngestionPipelineBuilder', () => {
         expect(okValues(batches)).toHaveLength(1)
     })
 
+    it('adds source identity only to redirected messages, not DLQ or the consumed message', async () => {
+        const redirectMessage = { ...createMessage('user-1', 'redirect_me'), offset: 17 }
+        const dlqMessage = { ...createMessage('user-1', 'poison'), offset: 18 }
+        const pipeline = newCommonIngestionPipeline<MessageOnly, MessageOnly, TestRedirectOutput>({
+            ...config,
+            sourceIdentityGeneration: 'gen-1',
+        })
+            .parseHeaders()
+            .parseMessage()
+            .resolveTeam()
+            .pipe(function resultStep(input) {
+                if (input.event.event === 'redirect_me') {
+                    return Promise.resolve(redirect('overflowing', TEST_REDIRECT_OUTPUT))
+                }
+                return Promise.resolve(dlq('poison_event'))
+            })
+            .build()
+
+        await runPipeline(pipeline, [redirectMessage, dlqMessage])
+
+        const [redirected] = producedTo(REDIRECT_TOPIC)
+        expect(redirected.headers).toMatchObject({ source_id: 'v1:gen-1:events_ingestion:0:17' })
+        const [deadLettered] = producedTo(DLQ_TOPIC)
+        expect(deadLettered.headers).not.toHaveProperty('source_id')
+        for (const message of [redirectMessage, dlqMessage]) {
+            expect(message.headers?.some((header) => 'source_id' in header)).toBe(false)
+        }
+    })
+
+    it.each(['prod:2026', '   ', 'a'.repeat(129)])(
+        'rejects invalid source identity generation %j at pipeline construction',
+        (generation) => {
+            expect(() =>
+                newCommonIngestionPipeline<MessageOnly, MessageOnly, TestRedirectOutput>({
+                    ...config,
+                    sourceIdentityGeneration: generation,
+                })
+            ).toThrow('Invalid source identity generation')
+        }
+    )
+
     it('routes warnings from pre-team and team-aware steps to the warnings output with the resolved team', async () => {
         const pipeline = newCommonIngestionPipeline<MessageOnly, MessageOnly>(config)
             .parseHeaders()

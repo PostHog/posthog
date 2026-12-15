@@ -348,6 +348,21 @@ describe('emit-event-step', () => {
             ])
         })
 
+        it('keeps a carried copy id when an earlier events copy is routed away', async () => {
+            const step = createEmitEventStep({ ...config, sourceIdentityGeneration: 'gen-1' })
+
+            await step({
+                ...createInput(),
+                eventsToEmit: [{ event: mockProcessedEvent, output: EVENTS_OUTPUT, copyId: 'events:1' }],
+            })
+
+            const payload = parseJSON(mockOutputs.produce.mock.calls[0][1].value?.toString() ?? '{}')
+            expect(payload).toMatchObject({
+                source_id: 'v1:gen-1:test-topic:5:100',
+                copy_id: 'events:1',
+            })
+        })
+
         it('does not mint a source identity for redirected messages without one', async () => {
             const step = createEmitEventStep({ ...config, sourceIdentityGeneration: 'gen-1' })
             const message = createTestMessage({ headers: [{ 'redirect-step': Buffer.from('overflow') }] })

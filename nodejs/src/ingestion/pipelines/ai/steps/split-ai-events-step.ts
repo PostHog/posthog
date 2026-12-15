@@ -55,7 +55,7 @@ function splitAiEvent(
     const strippedEvent: ProcessedEvent = { ...entry.event, properties: stripped }
 
     return [
-        { event: strippedEvent, output: entry.output },
+        { event: strippedEvent, output: entry.output, copyId: entry.copyId },
         { event: entry.event, output: AI_EVENTS_OUTPUT, headers: aiHeaders },
     ]
 }

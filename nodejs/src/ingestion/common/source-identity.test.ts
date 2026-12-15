@@ -1,15 +1,12 @@
-import { MessageHeader } from 'node-rdkafka'
-
-import { isOkResult } from '~/ingestion/framework/results'
 import { createTestMessage } from '~/tests/helpers/kafka-message'
 
 import {
     DeriveSourceIdInput,
     SOURCE_ID_HEADER,
-    createSourceIdentityStep,
     deriveSourceId,
     getSourceIdHeader,
     resolveSourceIdForMessage,
+    validateSourceIdentityGeneration,
 } from './source-identity'
 
 describe('source identity', () => {
@@ -61,29 +58,15 @@ describe('source identity', () => {
         expect(resolveSourceIdForMessage(message, 'gen-1')).toBe('v1:gen-1:test-topic:5:100')
     })
 
-    it('stamps the header once and leaves existing valid identities untouched', async () => {
-        const step = createSourceIdentityStep('gen-1')
-        const message = createTestMessage()
-        const result = await step({ message })
-
-        expect(getSourceIdHeader(message.headers)).toBe('v1:gen-1:test-topic:5:100')
-        expect(isOkResult(result)).toBe(true)
-        expect(message.headers?.filter((header: MessageHeader) => SOURCE_ID_HEADER in header)).toHaveLength(1)
-
-        const carried = createTestMessage({
-            headers: [{ [SOURCE_ID_HEADER]: Buffer.from('v1:gen-0:original:1:2') }],
-        })
-        await step({ message: carried })
-
-        expect(getSourceIdHeader(carried.headers)).toBe('v1:gen-0:original:1:2')
-        expect(carried.headers).toHaveLength(1)
+    it.each([undefined, null, ''])('treats %j as disabled', (generation) => {
+        expect(validateSourceIdentityGeneration(generation)).toBeNull()
     })
 
-    it('does nothing when source identity generation is disabled', async () => {
-        const step = createSourceIdentityStep('')
-        const message = createTestMessage()
-        await step({ message })
+    it('trims a valid generation', () => {
+        expect(validateSourceIdentityGeneration(' gen-1 ')).toBe('gen-1')
+    })
 
-        expect(message.headers).toBeUndefined()
+    it.each(['prod:2026', '   ', 'a'.repeat(129)])('rejects invalid generation %j', (generation) => {
+        expect(() => validateSourceIdentityGeneration(generation)).toThrow('Invalid source identity generation')
     })
 })

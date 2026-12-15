@@ -331,7 +331,9 @@ describe('create-event-step', () => {
                 if (isOkResult(result) && isOkResult(rerun)) {
                     expect(result.value.eventsToEmit).toHaveLength(2)
                     const [flagCalled, exposure] = result.value.eventsToEmit
+                    expect(flagCalled.copyId).toBe('events:0')
                     expect(exposure.output).toBe(EVENTS_OUTPUT)
+                    expect(exposure.copyId).toBe('events:1')
                     expect(exposure.event.uuid).not.toBe(flagCalled.event.uuid)
                     expect(exposure.event).toEqual({
                         ...flagCalled.event,

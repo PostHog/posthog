@@ -26,6 +26,7 @@ export type PipelineConfig<R extends string = never> = {
     promiseScheduler: PromiseScheduler
     /** Reject the side effect when the DLQ produce fails. Set it only when the consumer stores no offsets after a rejected side effect. */
     rejectOnDlqFailure?: boolean
+    sourceIdentityGeneration?: string
 }
 
 /**
@@ -112,7 +113,8 @@ export class ResultHandlingPipeline<
                 stepName,
                 result.preserveKey ?? true,
                 result.awaitAck ?? true,
-                result.headers
+                result.headers,
+                this.config.sourceIdentityGeneration
             )
             sideEffects.push(redirectPromise)
         }

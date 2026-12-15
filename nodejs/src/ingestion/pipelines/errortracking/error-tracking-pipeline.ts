@@ -21,7 +21,7 @@ import { newCommonIngestionPipeline } from '~/ingestion/common/common-ingestion-
 import { CookielessManager } from '~/ingestion/common/cookieless/cookieless-manager'
 import { EventFilterManager } from '~/ingestion/common/event-filters'
 import { OverflowRedirectService } from '~/ingestion/common/overflow-redirect/overflow-redirect-service'
-import { createSourceIdentityStep } from '~/ingestion/common/source-identity'
+import { validateSourceIdentityGeneration } from '~/ingestion/common/source-identity'
 import {
     EventFiltersBatchContext,
     createApplyEventFiltersStep,
@@ -178,23 +178,23 @@ export function createErrorTrackingPipeline(config: ErrorTrackingPipelineConfig)
         hogFunctionsPrefetchEnabled,
     } = config
 
-    let headerPipeline = newCommonIngestionPipeline<ErrorTrackingPipelineInput, { message: Message }, OverflowOutput>({
-        teamManager,
-        outputs,
-        promiseScheduler,
-        concurrentBatches: 1,
-        topHog,
-    })
+    const normalizedSourceIdentityGeneration = validateSourceIdentityGeneration(sourceIdentityGeneration)
+    const headerPipeline = newCommonIngestionPipeline<ErrorTrackingPipelineInput, { message: Message }, OverflowOutput>(
+        {
+            teamManager,
+            outputs,
+            promiseScheduler,
+            concurrentBatches: 1,
+            topHog,
+            sourceIdentityGeneration: normalizedSourceIdentityGeneration ?? undefined,
+        }
+    )
         .beforeBatch((b) =>
             b
                 .pipe(createEventFiltersBatchAppMetricsBeforeBatchStep(outputs))
                 .pipe(createEventUsageBeforeBatchStep(createEventUsageBatch))
         )
         .parseHeaders()
-
-    if (sourceIdentityGeneration) {
-        headerPipeline = headerPipeline.pipe(createSourceIdentityStep(sourceIdentityGeneration))
-    }
 
     const preCymbal = headerPipeline
         // Header-only steps: parse Kafka headers and apply token-level restrictions.
@@ -261,17 +261,23 @@ export function createErrorTrackingPipeline(config: ErrorTrackingPipelineConfig)
             // After Cymbal, so an exception it suppresses is never billed.
             .pipe(createRecordEventUsageStep(resolveExceptionUsageKey))
             .pipe(createCreateEventStep(EVENTS_OUTPUT))
-            .pipe(createEmitEventStep({ outputs, sourceIdentityGeneration }), {
-                topHog: [
-                    count('emitted_events', (input) => ({
-                        team_id: String(input.teamId),
-                    })),
-                    count('emitted_events_per_distinct_id', (input) => ({
-                        team_id: String(input.teamId),
-                        distinct_id: input.eventsToEmit[0]?.event.distinct_id ?? '',
-                    })),
-                ],
-            })
+            .pipe(
+                createEmitEventStep({
+                    outputs,
+                    sourceIdentityGeneration: normalizedSourceIdentityGeneration ?? undefined,
+                }),
+                {
+                    topHog: [
+                        count('emitted_events', (input) => ({
+                            team_id: String(input.teamId),
+                        })),
+                        count('emitted_events_per_distinct_id', (input) => ({
+                            team_id: String(input.teamId),
+                            distinct_id: input.eventsToEmit[0]?.event.distinct_id ?? '',
+                        })),
+                    ],
+                }
+            )
             .pipe(createRecordEventUsageAfterIngestStep())
             .pipe(createRecordIngestionLagStep())
             .afterBatch((b) =>

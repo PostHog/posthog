@@ -222,7 +222,10 @@ export type IngestionConsumerConfig = {
     SKIP_UPDATE_EVENT_AND_PROPERTIES_STEP: boolean
     EVENT_SCHEMA_ENFORCEMENT_ENABLED: boolean
     KAFKA_BATCH_START_LOGGING_ENABLED: boolean
-    /** Non-empty stream generation enables deterministic source_id and copy_id output on events. */
+    /**
+     * Optional stream generation. Empty disables source identity. When set, it must be 1-128 characters from
+     * A-Z, a-z, 0-9, ".", "_", or "-"; invalid values fail startup. Enables deterministic source_id and copy_id on events.
+     */
     INGESTION_SOURCE_IDENTITY_GENERATION: string
     /** Teams whose $feature_flag_called events default to personless: '*' for all, '' to disable, or comma-separated team IDs */
     FLAG_CALLED_PERSONLESS_DEFAULT_TEAMS: string

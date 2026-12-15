@@ -15,7 +15,7 @@ import { newCommonIngestionPipeline } from '~/ingestion/common/common-ingestion-
 import { CookielessManager } from '~/ingestion/common/cookieless/cookieless-manager'
 import { EventFilterManager } from '~/ingestion/common/event-filters'
 import { OverflowRedirectService } from '~/ingestion/common/overflow-redirect/overflow-redirect-service'
-import { createSourceIdentityStep } from '~/ingestion/common/source-identity'
+import { validateSourceIdentityGeneration } from '~/ingestion/common/source-identity'
 import { createAllowEventPrefixStep } from '~/ingestion/common/steps/allow-events'
 import {
     createApplyEventFiltersStep,
@@ -155,12 +155,14 @@ export function createAiIngestionPipeline<
         createEventUsageBatch,
     } = config
 
-    let headerPipeline = newCommonIngestionPipeline<TInput, TContext, OverflowOutput>({
+    const normalizedSourceIdentityGeneration = validateSourceIdentityGeneration(sourceIdentityGeneration)
+    const headerPipeline = newCommonIngestionPipeline<TInput, TContext, OverflowOutput>({
         teamManager,
         outputs,
         promiseScheduler,
         concurrentBatches,
         topHog,
+        sourceIdentityGeneration: normalizedSourceIdentityGeneration ?? undefined,
     })
         .beforeBatch((b) =>
             b
@@ -168,10 +170,6 @@ export function createAiIngestionPipeline<
                 .pipe(createEventUsageBeforeBatchStep(createEventUsageBatch))
         )
         .parseHeaders()
-
-    if (sourceIdentityGeneration) {
-        headerPipeline = headerPipeline.pipe(createSourceIdentityStep(sourceIdentityGeneration))
-    }
 
     return (
         headerPipeline
@@ -284,24 +282,30 @@ export function createAiIngestionPipeline<
             .pipe(createCreateEventStep(EVENTS_OUTPUT))
             // Double-write to events + ai_events outputs.
             .pipe(createSplitAiEventsStep({ retentionDaysByTeam: aiEventsRetentionDaysByTeam }))
-            .pipe(createEmitEventStep({ outputs, sourceIdentityGeneration }), {
-                retry: { tries: 5, sleepMs: 100, name: 'emit_event' },
-                topHog: [
-                    sum(
-                        'emitted_events',
-                        (input) => ({ team_id: String(input.teamId) }),
-                        (input) => input.eventsToEmit.length
-                    ),
-                    sum(
-                        'emitted_events_per_partition',
-                        (input) => ({
-                            team_id: String(input.teamId),
-                            partition: String(input.message.partition),
-                        }),
-                        (input) => input.eventsToEmit.length
-                    ),
-                ],
-            })
+            .pipe(
+                createEmitEventStep({
+                    outputs,
+                    sourceIdentityGeneration: normalizedSourceIdentityGeneration ?? undefined,
+                }),
+                {
+                    retry: { tries: 5, sleepMs: 100, name: 'emit_event' },
+                    topHog: [
+                        sum(
+                            'emitted_events',
+                            (input) => ({ team_id: String(input.teamId) }),
+                            (input) => input.eventsToEmit.length
+                        ),
+                        sum(
+                            'emitted_events_per_partition',
+                            (input) => ({
+                                team_id: String(input.teamId),
+                                partition: String(input.message.partition),
+                            }),
+                            (input) => input.eventsToEmit.length
+                        ),
+                    ],
+                }
+            )
             .pipe(createRecordEventUsageAfterIngestStep())
             .pipe(createRecordIngestionLagStep())
             .afterBatch((b) =>

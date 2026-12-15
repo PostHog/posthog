@@ -1,20 +1,11 @@
 import { Message, MessageHeader } from 'node-rdkafka'
 
-import { PipelineResult, ok } from '~/ingestion/framework/results'
-
 export const SOURCE_ID_HEADER = 'source_id'
 const REDIRECT_STEP_HEADER = 'redirect-step'
 const SOURCE_ID_VERSION = 'v1'
 const OPAQUE_PART = /^[A-Za-z0-9._-]+$/
 const SOURCE_ID_PATTERN = /^v1:([A-Za-z0-9._-]{1,128}):([A-Za-z0-9._-]{1,249}):(\d+):(\d+)$/
 const MAX_SOURCE_ID_LENGTH = 512
-
-export interface SourceIdentityMessage {
-    topic: string
-    partition: number
-    offset: number
-    headers?: MessageHeader[]
-}
 
 export interface DeriveSourceIdInput {
     generation: string
@@ -30,6 +21,19 @@ export function normalizeSourceIdentityGeneration(generation: string | null | un
     const normalized = generation.trim()
     if (!normalized || normalized.length > 128 || !OPAQUE_PART.test(normalized)) {
         return null
+    }
+    return normalized
+}
+
+export function validateSourceIdentityGeneration(generation: string | null | undefined): string | null {
+    if (generation === undefined || generation === null || generation === '') {
+        return null
+    }
+    const normalized = normalizeSourceIdentityGeneration(generation)
+    if (!normalized) {
+        throw new Error(
+            'Invalid source identity generation: expected 1-128 characters using A-Z, a-z, 0-9, ".", "_", or "-"'
+        )
     }
     return normalized
 }
@@ -116,31 +120,4 @@ export function resolveSourceIdForMessage(
         partition: message.partition,
         offset: message.offset,
     })
-}
-
-export function withSourceIdHeader(headers: MessageHeader[] | undefined, sourceId: string): MessageHeader[] {
-    const retained = (headers ?? []).filter((header) => !Object.keys(header).includes(SOURCE_ID_HEADER))
-    return [...retained, { [SOURCE_ID_HEADER]: Buffer.from(sourceId) }]
-}
-
-export type SourceIdentityStep = <T extends { message: SourceIdentityMessage }>(
-    input: T
-) => Promise<PipelineResult<T, never>>
-
-export function createSourceIdentityStep(generation: string | null | undefined): SourceIdentityStep {
-    const normalizedGeneration = normalizeSourceIdentityGeneration(generation)
-    if (!normalizedGeneration) {
-        return (input) => Promise.resolve(ok(input))
-    }
-
-    return function sourceIdentityStep(input) {
-        const sourceId = resolveSourceIdForMessage(input.message, normalizedGeneration)
-        if (!sourceId) {
-            return Promise.resolve(ok(input))
-        }
-        if (getSourceIdHeader(input.message.headers) !== sourceId) {
-            input.message.headers = withSourceIdHeader(input.message.headers, sourceId)
-        }
-        return Promise.resolve(ok(input))
-    }
 }

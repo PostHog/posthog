@@ -179,7 +179,8 @@ describe('ResultHandlingPipeline', () => {
                 'unknown',
                 true,
                 false,
-                { attempts: '1' }
+                { attempts: '1' },
+                undefined
             )
         })
 
@@ -234,6 +235,7 @@ describe('ResultHandlingPipeline', () => {
                 'unknown',
                 false,
                 true,
+                undefined,
                 undefined
             )
 
@@ -444,6 +446,7 @@ describe('ResultHandlingPipeline', () => {
                 'unknown',
                 true,
                 true,
+                undefined,
                 undefined
             )
             expect(mockProduceMessageToDLQ).toHaveBeenCalledWith(
@@ -620,6 +623,7 @@ describe('ResultHandlingPipeline', () => {
                 'unknown',
                 true, // default preserveKey
                 true, // default awaitAck
+                undefined,
                 undefined
             )
         })

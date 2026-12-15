@@ -5,6 +5,7 @@ import { IngestionOutputs } from '~/common/outputs/ingestion-outputs'
 import { logger } from '~/common/utils/logger'
 import { captureException } from '~/common/utils/posthog'
 import { PromiseScheduler } from '~/common/utils/promise-scheduler'
+import { SOURCE_ID_HEADER, resolveSourceIdForMessage } from '~/ingestion/common/source-identity'
 
 /**
  * Helper function to copy and extend headers from a Kafka message
@@ -138,15 +139,20 @@ export async function redirectMessageToOutput<O extends string>(
     stepName?: string,
     preserveKey: boolean = true,
     awaitAck: boolean = true,
-    resultHeaders: Record<string, string> = {}
+    resultHeaders: Record<string, string> = {},
+    sourceIdentityGeneration?: string
 ): Promise<void> {
     const step = stepName || 'unknown'
 
     try {
+        const sourceId = sourceIdentityGeneration
+            ? resolveSourceIdForMessage(originalMessage, sourceIdentityGeneration)
+            : null
         const extraHeaders: Record<string, string> = {
             ...resultHeaders,
             'redirect-step': step,
             'redirect-timestamp': new Date().toISOString(),
+            ...(sourceId ? { [SOURCE_ID_HEADER]: sourceId } : {}),
         }
         // Dropping the key spreads the redirected stream across partitions;
         // keep the original key recoverable for consumers of the stream.

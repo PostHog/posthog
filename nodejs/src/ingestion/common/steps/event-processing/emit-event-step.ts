@@ -11,7 +11,7 @@ import { castTimestampOrNow, castTimestampToClickhouseFormat } from '~/common/ut
 import { isAiEventName } from '~/ingestion/common/ai-event-types'
 import { IngestionWarning, emitIngestionWarning } from '~/ingestion/common/ingestion-warnings'
 import { eventProcessedAndIngestedCounter } from '~/ingestion/common/metrics'
-import { normalizeSourceIdentityGeneration, resolveSourceIdForMessage } from '~/ingestion/common/source-identity'
+import { resolveSourceIdForMessage, validateSourceIdentityGeneration } from '~/ingestion/common/source-identity'
 import { ok } from '~/ingestion/framework/results'
 import { ProcessingStep } from '~/ingestion/framework/steps'
 import { EventHeaders, ProcessedEvent, RawKafkaEvent, TimestampFormat } from '~/types'
@@ -19,6 +19,8 @@ import { EventHeaders, ProcessedEvent, RawKafkaEvent, TimestampFormat } from '~/
 export interface EventToEmit<O extends string> {
     event: ProcessedEvent
     output: O
+    /** Stable per-event copy index for the events output, preserved across retries and routing. */
+    copyId?: string
     /** Extra Kafka headers for this message. The step's own headers win on a name clash. */
     headers?: Record<string, string>
 }
@@ -66,7 +68,7 @@ export interface EmitEventStepOutput {
 export function createEmitEventStep<O extends string, T extends EmitEventStepInput<O>>(
     config: EmitEventStepConfig<O>
 ): ProcessingStep<T, EmitEventStepOutput> {
-    const sourceIdentityGeneration = normalizeSourceIdentityGeneration(config.sourceIdentityGeneration)
+    const sourceIdentityGeneration = validateSourceIdentityGeneration(config.sourceIdentityGeneration)
     return function emitEventStep(input) {
         const { eventsToEmit, headers, message } = input
         const { outputs } = config
@@ -81,14 +83,19 @@ export function createEmitEventStep<O extends string, T extends EmitEventStepInp
 
         const ingested: Promise<IngestedEventInfo | null>[] = []
 
-        for (const { event, output, headers: entryHeaders } of eventsToEmit) {
+        for (const { event, output, copyId, headers: entryHeaders } of eventsToEmit) {
             const serialized = serializeEvent(event)
+            const isEventsCopy = (output as string) === EVENTS_OUTPUT
+            const resolvedCopyId = isEventsCopy ? (copyId ?? `${EVENTS_OUTPUT}:${eventsCopyIndex}`) : undefined
+            if (isEventsCopy) {
+                eventsCopyIndex += 1
+            }
             let payload = serialized
-            if (sourceId && (output as string) === EVENTS_OUTPUT) {
+            if (sourceId && resolvedCopyId) {
                 payload = {
                     ...serialized,
                     source_id: sourceId,
-                    copy_id: `${EVENTS_OUTPUT}:${eventsCopyIndex++}`,
+                    copy_id: resolvedCopyId,
                 }
             }
 
