@@ -144,7 +144,7 @@ class TestEventsJsonRecent(ClickhouseTestMixin, BaseTest):
 class TestEventSourceReceiptSchema(ClickhouseTestMixin, BaseTest):
     def test_identified_event_inserts_do_not_materialize_receipts(self) -> None:
         team_id = self.team.pk
-        default_uuid, explicit_uuid, null_uuid, ordinary_uuid, json_uuid = (uuid4() for _ in range(5))
+        default_uuid, explicit_uuid, null_uuid, ordinary_uuid, json_uuid, proxy_uuid = (uuid4() for _ in range(6))
         params = {
             "team_id": team_id,
             "default_uuid": default_uuid,
@@ -152,6 +152,7 @@ class TestEventSourceReceiptSchema(ClickhouseTestMixin, BaseTest):
             "null_uuid": null_uuid,
             "ordinary_uuid": ordinary_uuid,
             "json_uuid": json_uuid,
+            "proxy_uuid": proxy_uuid,
         }
         sync_execute(
             """
@@ -171,6 +172,13 @@ class TestEventSourceReceiptSchema(ClickhouseTestMixin, BaseTest):
                 (uuid, event, timestamp, team_id, distinct_id, source_id, copy_id, inserted_at, _timestamp)
             VALUES
                 (%(json_uuid)s, 'receipt-test', now64(), %(team_id)s, 'distinct', 'source-json', 'copy-json', '2026-01-02 03:04:05.123456', now())
+            """,
+            params,
+        )
+        sync_execute(
+            """
+            INSERT INTO writable_events (uuid, event, properties, timestamp, team_id, distinct_id)
+            VALUES (%(proxy_uuid)s, 'receipt-test', '{}', now64(), %(team_id)s, 'distinct')
             """,
             params,
         )
@@ -196,6 +204,14 @@ class TestEventSourceReceiptSchema(ClickhouseTestMixin, BaseTest):
                 """,
             params,
         ) == [("source-json", "copy-json")]
+        assert sync_execute(
+            """
+            SELECT source_id, copy_id
+            FROM sharded_events
+            WHERE team_id = %(team_id)s AND uuid = %(proxy_uuid)s
+            """,
+            params,
+        ) == [("", "")]
         assert (
             sync_execute(
                 "SELECT count() FROM event_source_receipts WHERE team_id = %(team_id)s",
@@ -293,6 +309,15 @@ class TestEventSourceReceiptSchema(ClickhouseTestMixin, BaseTest):
             """,
             params,
         )
+        assert sync_execute(
+            """
+            SELECT toString(event_uuid) FROM event_source_receipts
+            WHERE team_id = %(team_id)s
+              AND source_id = 'source-tombstone'
+              AND copy_id = 'copy-tombstone'
+            """,
+            params,
+        ) == [(str(old_uuid),)]
         sync_execute(
             """
             ALTER TABLE sharded_event_source_receipts
@@ -354,6 +379,15 @@ class TestEventSourceReceiptSchema(ClickhouseTestMixin, BaseTest):
             """,
             params,
         )
+        assert sync_execute(
+            """
+            SELECT toString(event_uuid) FROM event_source_receipts
+            WHERE team_id = %(team_id)s
+              AND source_id = 'source-ttl'
+              AND copy_id = 'copy-ttl'
+            """,
+            params,
+        ) == [(str(old_uuid),)]
         try:
             sync_execute("ALTER TABLE sharded_event_source_receipts MODIFY TTL captured_at + INTERVAL 7 DAY DELETE")
             sync_execute("OPTIMIZE TABLE sharded_event_source_receipts FINAL")
