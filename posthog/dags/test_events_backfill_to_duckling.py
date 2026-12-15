@@ -29,7 +29,6 @@ from posthog.dags.events_backfill_to_duckling import (
     EVENTS_COLUMNS_V2,
     EVENTS_CONCURRENCY_TAG,
     EVENTS_SOURCE_INSERTED_AT_MARKER_COLUMN,
-    EVENTS_SOURCE_INSERTED_AT_REQUIRED_COLUMNS,
     EVENTS_TABLE_DDL,
     EVENTS_TABLE_DDL_V2,
     EVENTS_TRINO_COLUMN_TYPES,
@@ -2739,8 +2738,8 @@ class _DuckdbPsycopgAdapter:
         sql = query.as_string() if hasattr(query, "as_string") else query.replace("%s", "?")
         try:
             self._result = self._duck.execute(sql, list(params)) if params else self._duck.execute(sql)
-        except duckdb.Error as exc:
-            if sql.lstrip().upper().startswith("DESCRIBE"):
+        except duckdb.CatalogException as exc:
+            if sql.lstrip().upper().startswith("DESCRIBE") and "does not exist" in str(exc):
                 raise psycopg.errors.UndefinedTable(str(exc)) from exc
             raise
         return self
@@ -3100,13 +3099,45 @@ class TestEventsSchemaCompatibility:
 
     @parameterized.expand(
         [
-            ("missing_both", [], ["inserted_at", EVENTS_SOURCE_INSERTED_AT_MARKER_COLUMN]),
-            ("missing_marker", ["inserted_at TIMESTAMPTZ"], [EVENTS_SOURCE_INSERTED_AT_MARKER_COLUMN]),
-            ("missing_inserted_at", [f"{EVENTS_SOURCE_INSERTED_AT_MARKER_COLUMN} SMALLINT"], ["inserted_at"]),
+            (
+                "missing_both",
+                [],
+                "missing columns required for events_export_source_inserted_at: ['_source_inserted_at_version', 'inserted_at']",
+            ),
+            (
+                "missing_marker",
+                ["inserted_at TIMESTAMPTZ"],
+                "missing columns required for events_export_source_inserted_at: ['_source_inserted_at_version']",
+            ),
+            (
+                "missing_inserted_at",
+                [f"{EVENTS_SOURCE_INSERTED_AT_MARKER_COLUMN} SMALLINT"],
+                "missing columns required for events_export_source_inserted_at: ['inserted_at']",
+            ),
+            (
+                "wrong_inserted_at_type",
+                ["inserted_at TIMESTAMP", f"{EVENTS_SOURCE_INSERTED_AT_MARKER_COLUMN} SMALLINT"],
+                "{'inserted_at': (('TIMESTAMP', True), ('TIMESTAMP WITH TIME ZONE', True))}",
+            ),
+            (
+                "wrong_marker_type",
+                ["inserted_at TIMESTAMPTZ", f"{EVENTS_SOURCE_INSERTED_AT_MARKER_COLUMN} INTEGER"],
+                "{'_source_inserted_at_version': (('INTEGER', True), ('SMALLINT', True))}",
+            ),
+            (
+                "non_nullable_inserted_at",
+                ["inserted_at TIMESTAMPTZ NOT NULL", f"{EVENTS_SOURCE_INSERTED_AT_MARKER_COLUMN} SMALLINT"],
+                "{'inserted_at': (('TIMESTAMP WITH TIME ZONE', False), ('TIMESTAMP WITH TIME ZONE', True))}",
+            ),
+            (
+                "non_nullable_marker",
+                ["inserted_at TIMESTAMPTZ", f"{EVENTS_SOURCE_INSERTED_AT_MARKER_COLUMN} SMALLINT NOT NULL"],
+                "{'_source_inserted_at_version': (('SMALLINT', False), ('SMALLINT', True))}",
+            ),
         ]
     )
     @time_machine.travel(datetime(2026, 7, 1, tzinfo=UTC), tick=False)
-    def test_incompatible_events_schema_fails_before_export(self, _name, extra_columns, missing):
+    def test_incompatible_events_schema_fails_before_export(self, _name, extra_columns, expected_error):
         conn = duckdb.connect()
         conn.execute(f"ATTACH ':memory:' AS {DUCKLAKE_ALIAS}")
         conn.execute(f"CREATE SCHEMA IF NOT EXISTS {DUCKLAKE_ALIAS}.posthog")
@@ -3127,9 +3158,37 @@ class TestEventsSchemaCompatibility:
         conn.close()
 
         assert clickhouse.inserts == []
-        assert set(missing) <= EVENTS_SOURCE_INSERTED_AT_REQUIRED_COLUMNS
-        assert str(sorted(missing)) in str(raised.value)
-        assert "events_export_source_inserted_at" in str(raised.value)
+        assert expected_error in str(raised.value)
+
+    @time_machine.travel(datetime(2026, 7, 1, tzinfo=UTC), tick=False)
+    def test_skipping_validation_is_rejected_before_either_destination_guard(self):
+        context = MagicMock(partition_key="2_2026-06-17")
+        context.run.run_id = "0123456789abcdef-run"
+        config = DucklingBackfillConfig(events_export_source_inserted_at=True, skip_schema_validation=True)
+
+        with (
+            patch("posthog.dags.events_backfill_to_duckling._resolve_duckling_target") as resolve_target,
+            patch("posthog.dags.events_backfill_to_duckling._DuckgresSession") as duckgres,
+            patch("posthog.dags.events_backfill_to_duckling.connect_backfill_catalog") as connect_catalog,
+            patch("posthog.dags.events_backfill_to_duckling._get_cluster") as get_cluster,
+        ):
+            with pytest.raises(ValueError, match="events_export_source_inserted_at requires schema validation"):
+                _run_duckling_events_backfill(context, config)
+
+        resolve_target.assert_not_called()
+        duckgres.assert_not_called()
+        connect_catalog.assert_not_called()
+        get_cluster.assert_not_called()
+
+    def test_duckdb_adapter_only_translates_missing_describe_relations(self):
+        conn = duckdb.connect()
+        adapter = _DuckdbPsycopgAdapter(conn)
+
+        with pytest.raises(psycopg.errors.UndefinedTable):
+            adapter.execute("DESCRIBE memory.posthog.missing")
+        with pytest.raises(duckdb.ParserException):
+            adapter.execute("DESCRIBE memory.posthog.events garbage")
+        conn.close()
 
 
 class TestDuckgresPersonsExportColumns:
@@ -3943,7 +4002,24 @@ PERSONS_SOURCE = (
 )
 
 
+def _selected_column_names(columns: str) -> list[str]:
+    return [
+        re.split(r"\s+as\s+", line.strip().rstrip(","), flags=re.IGNORECASE)[-1]
+        for line in columns.strip().splitlines()
+    ]
+
+
 class TestTrinoExportColumnTypes:
+    @parameterized.expand(
+        [
+            ("events", EVENTS_TRINO_COLUMNS, EVENTS_TRINO_COLUMN_TYPES),
+            ("events_v2", EVENTS_TRINO_COLUMNS_V2, EVENTS_TRINO_COLUMN_TYPES_V2),
+            ("persons", PERSONS_TRINO_COLUMNS, PERSONS_TRINO_COLUMN_TYPES),
+        ]
+    )
+    def test_column_types_follow_the_export_column_order(self, _name, columns, column_types):
+        assert list(column_types) == _selected_column_names(columns)
+
     @parameterized.expand(
         [
             ("events", f"SELECT {EVENTS_TRINO_COLUMNS} FROM {EVENTS_SOURCE}", EVENTS_TRINO_COLUMN_TYPES),
@@ -3956,4 +4032,4 @@ class TestTrinoExportColumnTypes:
             described = client.execute(f"DESCRIBE ({select})")
 
         exported = {str(row[0]): TRINO_TYPE_OF_CLICKHOUSE_TYPE.get(str(row[1]), str(row[1])) for row in described}
-        assert exported == column_types
+        assert list(exported.items()) == list(column_types.items())

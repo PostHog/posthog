@@ -739,11 +739,24 @@ class _DuckgresSession:
             pass
 
 
+EVENTS_SOURCE_INSERTED_AT_COLUMN = "inserted_at"
+EVENTS_SOURCE_INSERTED_AT_MARKER_COLUMN = "_source_inserted_at_version"
+EVENTS_SOURCE_INSERTED_AT_MARKER_VERSION = 1
+# A v1 file written without these columns projects both as NULL when the table has them.
+# Only a row whose marker is 1 proves the export selected inserted_at, so deletion must require the marker.
+# DuckLake DESCRIBE reports the type and whether the column is nullable; both new columns must stay nullable.
+EVENTS_SOURCE_INSERTED_AT_REQUIRED_COLUMN_TYPES: dict[str, tuple[str, bool]] = {
+    EVENTS_SOURCE_INSERTED_AT_COLUMN: ("TIMESTAMP WITH TIME ZONE", True),
+    EVENTS_SOURCE_INSERTED_AT_MARKER_COLUMN: ("SMALLINT", True),
+}
+EVENTS_SOURCE_INSERTED_AT_REQUIRED_COLUMNS = frozenset(EVENTS_SOURCE_INSERTED_AT_REQUIRED_COLUMN_TYPES)
+EVENTS_SOURCE_INSERTED_AT_COLUMNS = f"""    {EVENTS_SOURCE_INSERTED_AT_COLUMN},
+    toInt16({EVENTS_SOURCE_INSERTED_AT_MARKER_VERSION}) as {EVENTS_SOURCE_INSERTED_AT_MARKER_COLUMN}"""
+
 # Columns to export from ClickHouse events table for duckling backfill.
 # ClickHouse exports DateTime64 as TIMESTAMP WITH TIME ZONE in Parquet.
 # DuckLake table uses TIMESTAMPTZ to match this format.
-EVENTS_COLUMNS = """
-    toString(uuid) as uuid,
+EVENTS_COMMON_COLUMNS = """    toString(uuid) as uuid,
     event,
     properties,
     timestamp,
@@ -766,7 +779,16 @@ EVENTS_COLUMNS = """
     group3_created_at,
     group4_created_at,
     person_mode,
-    historical_migration,
+    historical_migration"""
+
+EVENTS_COLUMNS = f"""
+{EVENTS_COMMON_COLUMNS},
+    now64(6) as _inserted_at
+"""
+
+EVENTS_COLUMNS_V2 = f"""
+{EVENTS_COMMON_COLUMNS},
+{EVENTS_SOURCE_INSERTED_AT_COLUMNS},
     now64(6) as _inserted_at
 """
 
@@ -799,29 +821,6 @@ EXPECTED_DUCKLAKE_EVENTS_COLUMNS = {
     "_inserted_at",
 }
 
-EVENTS_SOURCE_INSERTED_AT_COLUMN = "inserted_at"
-EVENTS_SOURCE_INSERTED_AT_MARKER_COLUMN = "_source_inserted_at_version"
-EVENTS_SOURCE_INSERTED_AT_MARKER_VERSION = 1
-EVENTS_SOURCE_INSERTED_AT_REQUIRED_COLUMNS = frozenset(
-    {EVENTS_SOURCE_INSERTED_AT_COLUMN, EVENTS_SOURCE_INSERTED_AT_MARKER_COLUMN}
-)
-
-
-def _events_columns_with_source_inserted_at(columns: str) -> str:
-    # A v1 file written without these columns projects both as NULL when the table has them.
-    # Only a row whose marker is 1 proves the export selected inserted_at, so deletion must require the marker.
-    inserted_at_line = "    now64(6) as _inserted_at\n"
-    if columns.count(inserted_at_line) != 1:
-        raise ValueError("Events columns must select _inserted_at once")
-    return columns.replace(
-        inserted_at_line,
-        f"    {EVENTS_SOURCE_INSERTED_AT_COLUMN},\n"
-        f"    toInt16({EVENTS_SOURCE_INSERTED_AT_MARKER_VERSION}) as {EVENTS_SOURCE_INSERTED_AT_MARKER_COLUMN},\n"
-        f"{inserted_at_line}",
-    )
-
-
-EVENTS_COLUMNS_V2 = _events_columns_with_source_inserted_at(EVENTS_COLUMNS)
 EXPECTED_DUCKLAKE_EVENTS_COLUMNS_V2 = EXPECTED_DUCKLAKE_EVENTS_COLUMNS | EVENTS_SOURCE_INSERTED_AT_REQUIRED_COLUMNS
 
 BACKFILL_EVENTS_S3_PREFIX = "backfill/events"
@@ -947,8 +946,7 @@ EXPECTED_DUCKLAKE_PERSONS_COLUMNS = {
 # Export columns for warehouses that register through Trino. add_files refuses any type conversion, so each
 # column has the exact Parquet type that DuckLake writes for its Trino column in EVENTS_TRINO_COLUMN_TYPES.
 # ClickHouse writes the DateTime64 columns without a precision in milliseconds, and the Enum8 as a Parquet enum.
-EVENTS_TRINO_COLUMNS = """
-    toString(uuid) as uuid,
+EVENTS_TRINO_COMMON_COLUMNS = """    toString(uuid) as uuid,
     event,
     properties,
     timestamp,
@@ -971,7 +969,16 @@ EVENTS_TRINO_COLUMNS = """
     toDateTime64(group3_created_at, 6, 'UTC') as group3_created_at,
     toDateTime64(group4_created_at, 6, 'UTC') as group4_created_at,
     toString(person_mode) as person_mode,
-    historical_migration,
+    historical_migration"""
+
+EVENTS_TRINO_COLUMNS = f"""
+{EVENTS_TRINO_COMMON_COLUMNS},
+    now64(6) as _inserted_at
+"""
+
+EVENTS_TRINO_COLUMNS_V2 = f"""
+{EVENTS_TRINO_COMMON_COLUMNS},
+{EVENTS_SOURCE_INSERTED_AT_COLUMNS},
     now64(6) as _inserted_at
 """
 
@@ -1003,11 +1010,11 @@ EVENTS_TRINO_COLUMN_TYPES: dict[str, str] = {
     "_inserted_at": "timestamp(6) with time zone",
 }
 
-EVENTS_TRINO_COLUMNS_V2 = _events_columns_with_source_inserted_at(EVENTS_TRINO_COLUMNS)
-EVENTS_TRINO_COLUMN_TYPES_V2 = {
-    **EVENTS_TRINO_COLUMN_TYPES,
+EVENTS_TRINO_COLUMN_TYPES_V2: dict[str, str] = {
+    **{name: data_type for name, data_type in EVENTS_TRINO_COLUMN_TYPES.items() if name != "_inserted_at"},
     "inserted_at": "timestamp(6) with time zone",
     "_source_inserted_at_version": "smallint",
+    "_inserted_at": EVENTS_TRINO_COLUMN_TYPES["_inserted_at"],
 }
 
 # Trino has no unsigned BIGINT, so the UInt64 person version is exported as a signed Int64.
@@ -1119,9 +1126,7 @@ def _repair_stale_running_statuses(context: SensorEvaluationContext, dataset: st
 
 # SQL for creating the events table in DuckLake if it doesn't exist
 # Uses TIMESTAMPTZ because ClickHouse exports DateTime64 as TIMESTAMP WITH TIME ZONE in Parquet.
-EVENTS_TABLE_DDL = """
-CREATE TABLE IF NOT EXISTS {catalog}.posthog.{table} (
-    uuid VARCHAR,
+EVENTS_TABLE_COMMON_COLUMNS = """    uuid VARCHAR,
     event VARCHAR,
     properties VARCHAR,
     timestamp TIMESTAMPTZ,
@@ -1144,16 +1149,26 @@ CREATE TABLE IF NOT EXISTS {catalog}.posthog.{table} (
     group3_created_at TIMESTAMPTZ,
     group4_created_at TIMESTAMPTZ,
     person_mode VARCHAR,
-    historical_migration BOOLEAN,
+    historical_migration BOOLEAN"""
+
+EVENTS_SOURCE_INSERTED_AT_DDL_COLUMNS = f"""    {EVENTS_SOURCE_INSERTED_AT_COLUMN} TIMESTAMPTZ,
+    {EVENTS_SOURCE_INSERTED_AT_MARKER_COLUMN} SMALLINT"""
+
+# Nullable so v1 files still register under allow_missing. The marker is 1 only when the export selected inserted_at.
+EVENTS_TABLE_DDL = f"""
+CREATE TABLE IF NOT EXISTS {{catalog}}.posthog.{{table}} (
+{EVENTS_TABLE_COMMON_COLUMNS},
     _inserted_at TIMESTAMPTZ
 )
 """
 
-# Nullable so v1 files still register under allow_missing. The marker is 1 only when the export selected inserted_at.
-EVENTS_TABLE_DDL_V2 = EVENTS_TABLE_DDL.replace(
-    "    _inserted_at TIMESTAMPTZ\n",
-    "    inserted_at TIMESTAMPTZ,\n    _source_inserted_at_version SMALLINT,\n    _inserted_at TIMESTAMPTZ\n",
+EVENTS_TABLE_DDL_V2 = f"""
+CREATE TABLE IF NOT EXISTS {{catalog}}.posthog.{{table}} (
+{EVENTS_TABLE_COMMON_COLUMNS},
+{EVENTS_SOURCE_INSERTED_AT_DDL_COLUMNS},
+    _inserted_at TIMESTAMPTZ
 )
+"""
 
 # SQL for creating the persons table in DuckLake if it doesn't exist
 # Uses TIMESTAMPTZ because ClickHouse exports DateTime64 as TIMESTAMP WITH TIME ZONE in Parquet.
@@ -1205,7 +1220,7 @@ class DucklingBackfillConfig(Config):
         default=False,
         description=(
             "Export the source inserted_at and its _source_inserted_at_version marker. "
-            "Requires destination events tables to have both columns."
+            "Requires destination events tables to have both columns and schema validation to stay enabled."
         ),
     )
 
@@ -1739,7 +1754,7 @@ def validate_duckling_schema(
     conn: psycopg.Connection[Any],
     *,
     expected_columns: Collection[str] = EXPECTED_DUCKLAKE_EVENTS_COLUMNS,
-    required_columns: Collection[str] = (),
+    required_column_types: Mapping[str, tuple[str, bool]] | None = None,
 ) -> None:
     """Validate that the duckling's events table schema matches our export columns.
 
@@ -1750,16 +1765,33 @@ def validate_duckling_schema(
 
     with conn.cursor() as cur:
         cur.execute(f"DESCRIBE {alias}.posthog.{target.events_table}")
-        ducklake_columns = {row[0] for row in cur.fetchall()}
+        rows = cur.fetchall()
+    ducklake_columns = {row[0] for row in rows}
+    ducklake_column_types = {
+        row[0]: (str(row[1]).upper(), str(row[2]).upper() == "YES") for row in rows if len(row) >= 3
+    }
 
-    missing_in_ducklake = set(expected_columns) - ducklake_columns
-    missing_required = missing_in_ducklake & set(required_columns)
+    required_types = required_column_types or {}
+    missing_required = sorted(set(required_types) - ducklake_columns)
     if missing_required:
         raise DuckLakeTableLayoutError(
             f"Duckling events table {target.events_table} is missing columns required for "
-            f"events_export_source_inserted_at: {sorted(missing_required)}. Add them to the destination "
+            f"events_export_source_inserted_at: {missing_required}. Add them to the destination "
             "events table before enabling the export."
         )
+    mismatched_required = {
+        column: (ducklake_column_types.get(column), expected)
+        for column, expected in required_types.items()
+        if ducklake_column_types.get(column) != expected
+    }
+    if mismatched_required:
+        raise DuckLakeTableLayoutError(
+            f"Duckling events table {target.events_table} has the wrong type or nullability for columns required "
+            f"for events_export_source_inserted_at: {mismatched_required}. Expected (type, nullable) "
+            f"{dict(required_types)}. Alter the destination events table before enabling the export."
+        )
+
+    missing_in_ducklake = set(expected_columns) - ducklake_columns
     if missing_in_ducklake:
         context.log.warning(
             f"Duckling events table is missing columns that we export: {missing_in_ducklake}. "
@@ -3353,20 +3385,52 @@ def _report_events_backfill(
     )
 
 
+@frozen
+class _EventsExportSchema:
+    columns: str
+    expected_columns: Collection[str]
+    required_column_types: Mapping[str, tuple[str, bool]] | None
+    table_ddl: str
+    trino_columns: str
+    trino_column_types: Mapping[str, str]
+
+
+def _events_export_schema(config: DucklingBackfillConfig) -> _EventsExportSchema:
+    if config.events_export_source_inserted_at and config.skip_schema_validation:
+        raise ValueError(
+            "events_export_source_inserted_at requires schema validation, because the destination events table "
+            "must already have inserted_at and _source_inserted_at_version with the expected types and nullability"
+        )
+    if config.events_export_source_inserted_at:
+        return _EventsExportSchema(
+            columns=EVENTS_COLUMNS_V2,
+            expected_columns=EXPECTED_DUCKLAKE_EVENTS_COLUMNS_V2,
+            required_column_types=EVENTS_SOURCE_INSERTED_AT_REQUIRED_COLUMN_TYPES,
+            table_ddl=EVENTS_TABLE_DDL_V2,
+            trino_columns=EVENTS_TRINO_COLUMNS_V2,
+            trino_column_types=EVENTS_TRINO_COLUMN_TYPES_V2,
+        )
+    return _EventsExportSchema(
+        columns=EVENTS_COLUMNS,
+        expected_columns=EXPECTED_DUCKLAKE_EVENTS_COLUMNS,
+        required_column_types=None,
+        table_ddl=EVENTS_TABLE_DDL,
+        trino_columns=EVENTS_TRINO_COLUMNS,
+        trino_column_types=EVENTS_TRINO_COLUMN_TYPES,
+    )
+
+
 def _backfill_events_through_trino(
     context: AssetExecutionContext, config: DucklingBackfillConfig, target: DucklingTarget, dates: list[datetime]
 ) -> None:
+    schema = _events_export_schema(config)
     trino_settings = {**_merged_clickhouse_settings(context, config), **TRINO_EXPORT_SETTINGS}
-    column_types = (
-        EVENTS_TRINO_COLUMN_TYPES_V2 if config.events_export_source_inserted_at else EVENTS_TRINO_COLUMN_TYPES
-    )
-    columns = EVENTS_TRINO_COLUMNS_V2 if config.events_export_source_inserted_at else EVENTS_TRINO_COLUMNS
     result = backfill_through_trino(
         context,
         config,
         target,
         table=target.events_table,
-        column_types=column_types,
+        column_types=schema.trino_column_types,
         settings=trino_settings,
         exports=[
             TrinoExport(
@@ -3380,7 +3444,7 @@ def _backfill_events_through_trino(
                     team_id=target.team_id,
                     date=partition_date,
                     settings=trino_settings,
-                    columns=columns,
+                    columns=schema.trino_columns,
                 ),
             )
             for partition_date in dates
@@ -3413,17 +3477,7 @@ def _run_duckling_events_backfill(context: AssetExecutionContext, config: Duckli
        c. Registers the Parquet file with the duckling's DuckLake catalog (via cross-account role)
     """
     _events_row_group_buffer_fanout_limit(config)
-
-    if config.events_export_source_inserted_at:
-        events_columns = EVENTS_COLUMNS_V2
-        expected_columns = EXPECTED_DUCKLAKE_EVENTS_COLUMNS_V2
-        required_columns = EVENTS_SOURCE_INSERTED_AT_REQUIRED_COLUMNS
-        events_table_ddl = EVENTS_TABLE_DDL_V2
-    else:
-        events_columns = EVENTS_COLUMNS
-        expected_columns = EXPECTED_DUCKLAKE_EVENTS_COLUMNS
-        required_columns = frozenset()
-        events_table_ddl = EVENTS_TABLE_DDL
+    schema = _events_export_schema(config)
 
     team_id, dates = parse_partition_key_dates(context.partition_key)
     # 16 hex chars (64 bits): the file prefix that scopes each run's glob. The exactly-once
@@ -3476,7 +3530,7 @@ def _run_duckling_events_backfill(context: AssetExecutionContext, config: Duckli
                 context.log.info("Ensuring events table exists in duckling catalog...")
                 session.run(
                     "ensure events table",
-                    lambda c: ensure_events_table_exists(context, target, c, table_ddl=events_table_ddl),
+                    lambda c: ensure_events_table_exists(context, target, c, table_ddl=schema.table_ddl),
                 )
 
             # Validate schema before starting export
@@ -3488,8 +3542,8 @@ def _run_duckling_events_backfill(context: AssetExecutionContext, config: Duckli
                         context,
                         target,
                         c,
-                        expected_columns=expected_columns,
-                        required_columns=required_columns,
+                        expected_columns=schema.expected_columns,
+                        required_column_types=schema.required_column_types,
                     ),
                 )
 
@@ -3528,7 +3582,7 @@ def _run_duckling_events_backfill(context: AssetExecutionContext, config: Duckli
                             date=date,
                             run_id=run_id,
                             settings=merged_settings,
-                            columns=events_columns,
+                            columns=schema.columns,
                         )
                     )
 
