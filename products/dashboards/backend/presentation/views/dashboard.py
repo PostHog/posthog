@@ -2184,6 +2184,9 @@ class DashboardSerializer(DashboardMetadataSerializer):
         else:
             filters = {}
 
+        if existing_dashboard and "description" not in validated_data:
+            validated_data["description"] = existing_dashboard.description
+
         if existing_dashboard and existing_dashboard.variables:
             validated_data["variables"] = existing_dashboard.variables
 

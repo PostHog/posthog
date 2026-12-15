@@ -19,8 +19,9 @@ class TestDashboardDuplication(APIBaseTest, QueryMatchingTest):
 
         self.tile_layout = {"sm": {"x": 0, "y": 0, "w": 6, "h": 5}}
         self.tile_color = "red"
+        self.description = "Weekly signups by channel"
 
-        dashboard_id, _ = self.dashboard_api.create_dashboard({})
+        dashboard_id, _ = self.dashboard_api.create_dashboard({"description": self.description})
 
         self.dashboard_api.create_text_tile(
             dashboard_id,
@@ -56,6 +57,7 @@ class TestDashboardDuplication(APIBaseTest, QueryMatchingTest):
         original_tile_ids = set(self.tile_ids)
         duplicated_tiles = [tile for tile in duplicated_dashboard["tiles"] if tile["id"] not in original_tile_ids]
 
+        assert duplicated_dashboard["description"] == self.description
         assert len(duplicated_tiles) == 2
         # always makes new tiles
         assert [tile["id"] for tile in duplicated_tiles] != self.tile_ids
