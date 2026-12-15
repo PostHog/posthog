@@ -13,7 +13,7 @@ import logging
 import tempfile
 import threading
 import dataclasses
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import lru_cache
@@ -39,7 +39,6 @@ from modal.exception import (
     ServiceError as ModalServiceError,
     TimeoutError as ModalTimeoutError,
 )
-from modal.experimental import image_delete as modal_image_delete
 from modal.stream_type import StreamType
 from modal.types import (
     FileInfo as ModalFileInfo,
@@ -347,6 +346,11 @@ FILESYSTEM_SNAPSHOT_TIMEOUT_SECONDS = 8 * 60
 PUBLISHED_IMAGE_SNAPSHOT_TIMEOUT_SECONDS = 30 * 60
 
 _MODAL_NETWORK_POLICY_REJECTION_MARKERS = (
+    "outbound_policy",
+    "outbound policy",
+    "outboundroute",
+    "outbound route",
+    "invalid domain",
     "outbound_domain_allowlist",
     "outbound domain allowlist",
     "domain allowlist",
@@ -359,6 +363,34 @@ def _is_modal_network_policy_rejection(error: BaseException) -> bool:
         return False
     message = str(error).casefold()
     return any(marker in message for marker in _MODAL_NETWORK_POLICY_REJECTION_MARKERS)
+
+
+def _expand_wildcard_apex_domains(domains: Sequence[str]) -> list[str]:
+    """Include the apex domain for every ``*.`` entry to preserve legacy allowlist matching."""
+    expanded: list[str] = []
+    seen: set[str] = set()
+    for domain in domains:
+        key = domain.lower()
+        if key not in seen:
+            expanded.append(domain)
+            seen.add(key)
+        if domain.startswith("*."):
+            apex = domain[2:]
+            apex_key = apex.lower()
+            if "." in apex and apex_key not in seen:
+                expanded.append(apex)
+                seen.add(apex_key)
+    return expanded
+
+
+def _build_outbound_policy(domains: Sequence[str]) -> modal.OutboundPolicy:
+    """Build a ``modal.OutboundPolicy`` allowing TLS on tcp/443 to ``domains`` and blocking all else."""
+    expanded = _expand_wildcard_apex_domains(domains)
+    routes: list[modal.OutboundRoute] = []
+    if expanded:
+        routes.append(modal.OutboundRoute.tls(domains=expanded))
+    routes.append(modal.OutboundRoute.any().block())
+    return modal.OutboundPolicy(routes=routes)
 
 
 # Modal region mapping based on cloud deployment
@@ -1261,13 +1293,13 @@ class ModalSandbox(AgentServerLaunchMixin):
             if config.agent_egress_probe or config.agent_egress_observation:
                 create_kwargs["experimental_options"] = {"vm_runtime": True, "vm_sidecar_memory_reserve_mib": 1024}
             if config.agent_egress_probe:
-                create_kwargs["outbound_cidr_allowlist"] = []
+                create_kwargs["outbound_policy"] = _build_outbound_policy(())
 
             if config.block_network:
                 create_kwargs["block_network"] = True
 
             if config.outbound_domain_allowlist is not None:
-                create_kwargs["outbound_domain_allowlist"] = config.outbound_domain_allowlist
+                create_kwargs["outbound_policy"] = _build_outbound_policy(config.outbound_domain_allowlist)
 
             if secrets:
                 create_kwargs["secrets"] = secrets
@@ -1435,7 +1467,7 @@ class ModalSandbox(AgentServerLaunchMixin):
                     sb = modal.Sandbox.create(**attempt_kwargs)  # type: ignore[arg-type]
             except Exception as e:
                 _raise_if_proxy_failure(e, None, "create")
-                if config.outbound_domain_allowlist is not None and _is_modal_network_policy_rejection(e):
+                if "outbound_policy" in create_kwargs and _is_modal_network_policy_rejection(e):
                     raise SandboxNetworkPolicyError(
                         "Modal rejected the requested sandbox network policy.",
                         {
@@ -1556,6 +1588,7 @@ class ModalSandbox(AgentServerLaunchMixin):
     def get_by_id(sandbox_id: str) -> ModalSandbox:
         try:
             sb = modal.Sandbox.from_id(sandbox_id)
+            sb.poll()
 
             config = SandboxConfig(name=getattr(sb, "name", f"sandbox-{sandbox_id}"))
 
@@ -2090,7 +2123,7 @@ class ModalSandbox(AgentServerLaunchMixin):
     @staticmethod
     def delete_snapshot(external_id: str) -> None:
         try:
-            modal_image_delete(external_id)
+            modal.Image.objects.delete(external_id)
         except ModalNotFoundError:
             logger.info(f"Snapshot {external_id} is already gone")
             return
