@@ -3,6 +3,7 @@ import csv
 import gzip
 import json
 import zlib
+import codecs
 import tempfile
 from collections.abc import Iterator
 from typing import IO, Any, Literal, cast
@@ -50,6 +51,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.obj
 
 TSV_SUFFIXES = (".tsv", ".tsv.gz")
 UTF8_BOM = b"\xef\xbb\xbf"
+UTF16_BOMS = (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)
 
 
 class _PrefixedStream(io.RawIOBase):
@@ -76,6 +78,19 @@ class _PrefixedStream(io.RawIOBase):
         data = self._rest.read(len(view))
         view[: len(data)] = data
         return len(data)
+
+
+def _as_utf8(stream: IO[bytes]) -> IO[bytes]:
+    """Re-encode a UTF-16 file as UTF-8, because the CSV reader splits lines and parses values as UTF-8.
+
+    Only a byte order mark identifies UTF-16. A file without one is read as it is.
+    """
+    start = stream.read(2)
+    whole = io.BufferedReader(_PrefixedStream(start, stream))
+    if start not in UTF16_BOMS:
+        return cast(IO[bytes], whole)
+    utf8 = pa.transcoding_input_stream(pa.PythonFile(whole, mode="r"), "utf-16", "utf-8")
+    return cast(IO[bytes], io.BufferedReader(utf8))
 
 
 # How ClickHouse writes a null in a CSV file, and reads one back when it is unquoted.
@@ -163,6 +178,7 @@ def iter_csv_tables(
     so a later value that does not fit would fail the whole file mid-stream, and two files of one
     table could disagree on a type. Empty unquoted fields are null.
     """
+    stream = _as_utf8(stream)
     first_record, first_fields = _read_first_csv_record(stream, delimiter, options.allow_double_quotes, file_path)
     if not first_record:
         return
@@ -415,3 +431,5 @@ def iter_file_tables(
             rows_read += table.num_rows
     except (gzip.BadGzipFile, zlib.error, EOFError) as e:
         raise ObjectStorageError(f"{FILE_PARSE_ERROR} '{stored.path}' as gzip: {e}") from e
+    except UnicodeDecodeError as e:
+        raise ObjectStorageError(f"{FILE_PARSE_ERROR} '{stored.path}' as {e.encoding}: {e.reason}") from e
