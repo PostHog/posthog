@@ -1,4 +1,5 @@
 import dns from 'dns/promises'
+import { isIP } from 'net'
 import { Counter, Histogram } from 'prom-client'
 import { z } from 'zod'
 
@@ -577,5 +578,9 @@ export class CymbalClient {
 }
 
 async function defaultDnsResolve(hostname: string): Promise<string[]> {
+    // dns.resolve4 only queries DNS, so it fails for an address literal. URL keeps the brackets of an IPv6 one.
+    if (isIP(hostname.replace(/^\[|\]$/g, '')) !== 0) {
+        return [hostname]
+    }
     return dns.resolve4(hostname)
 }

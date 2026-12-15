@@ -296,6 +296,29 @@ describe('CymbalClient', () => {
             })
         })
 
+        it.each([
+            ['an IPv4 literal', 'http://127.0.0.1:3302', 'http://127.0.0.1:3302/process'],
+            ['an IPv6 literal', 'http://[::1]:3302', 'http://[::1]:3302/process'],
+        ])('connects to %s base URL without a DNS query', async (_name, baseUrl, expectedUrl) => {
+            const client = new CymbalClient({
+                baseUrl,
+                timeoutMs: 5000,
+                maxBodyBytes: 1_800_000,
+                fetch: mockFetch as FetchFunction,
+            })
+            const responses = [createResponse()]
+            mockFetch.mockResolvedValueOnce({
+                status: 200,
+                headers: ITEM_RESULTS_HEADERS,
+                json: () => Promise.resolve({ results: toOutcomes(responses) }),
+            })
+
+            const results = await client.processExceptions(toItems([createRequest()]))
+
+            expect(results).toEqual(toOutcomes(responses))
+            expect(mockFetch).toHaveBeenCalledWith(expectedUrl, expect.anything())
+        })
+
         it('propagates DNS errors', async () => {
             const client = new CymbalClient({
                 baseUrl: 'http://cymbal.example.com:8080',
