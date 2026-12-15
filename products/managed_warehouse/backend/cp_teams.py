@@ -68,6 +68,7 @@ class CPTeam:
     schema_data_imports_name: str | None
     earliest_event_date: date | None
     data_imports_table_naming_version: str = "legacy_batch_v1"
+    events_export_source_inserted_at: bool = False
 
     @property
     def resolved_events_table(self) -> str:
@@ -102,6 +103,7 @@ class CPTeam:
                 data_imports_schema=self.resolved_data_imports_schema,
             ),
             earliest_event_date=self.earliest_event_date,
+            events_export_source_inserted_at=self.events_export_source_inserted_at,
         )
 
 
@@ -145,6 +147,7 @@ def team_from_row(row: dict, *, organization_id: str | None = None) -> CPTeam | 
         schema_data_imports_name=row.get("schema_data_imports_name") or None,
         earliest_event_date=_parse_earliest_event_date(row.get("earliest_event_date")),
         data_imports_table_naming_version=str(row.get("data_imports_table_naming_version") or "legacy_batch_v1"),
+        events_export_source_inserted_at=bool(row.get("events_export_source_inserted_at")),
     )
 
 

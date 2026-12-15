@@ -61,6 +61,10 @@ class _Cursor:
         if self._connection.failures and (failure := self._connection.failures.pop(0)) is not None:
             raise failure
         self._rows = self._connection.rows_for(statement)
+        if statement.startswith(("CREATE TABLE", "CREATE OR REPLACE TABLE")):
+            self._connection.table_exists = True
+        elif statement.startswith("DROP TABLE"):
+            self._connection.table_exists = False
 
     def fetchall(self) -> list[list[object]]:
         return self._rows
@@ -80,8 +84,7 @@ class _FakeTrino:
         namespaces: tuple[str, ...] = ("team_7",),
         add_files_rows: list[list[object]] | None = None,
         non_nullable: set[str] | None = None,
-        non_null_defaults: set[str] | None = None,
-        omit_column_default: bool = False,
+        table_exists: bool = True,
     ) -> None:
         self.statements: list[str] = []
         self.failures = failures or []
@@ -90,18 +93,17 @@ class _FakeTrino:
         self._namespaces = namespaces
         self._add_files_rows = add_files_rows if add_files_rows is not None else [["added_data_files", 2]]
         self._non_nullable = non_nullable or set()
-        self._non_null_defaults = non_null_defaults or set()
-        self._omit_column_default = omit_column_default
+        self.table_exists = table_exists
 
     def cursor(self) -> _Cursor:
         return _Cursor(self)
 
     def rows_for(self, statement: str) -> list[list[object]]:
+        if "information_schema.tables" in statement:
+            return [[1]] if self.table_exists else []
         if "information_schema.columns" in statement:
-            if "column_default" in statement:
-                if self._omit_column_default:
-                    return [[name] for name in self._columns]
-                return [[name, "1" if name in self._non_null_defaults else None] for name in self._columns]
+            if not self.table_exists:
+                return []
             return [
                 [name, data_type, "NO" if name in self._non_nullable else "YES"]
                 for name, data_type in self._columns.items()
@@ -122,16 +124,14 @@ def _catalog(
     team_id: int | None = None,
     other_team_rows: bool | list[bool] = False,
     non_nullable: set[str] | None = None,
-    non_null_defaults: set[str] | None = None,
-    omit_column_default: bool = False,
+    table_exists: bool = True,
 ) -> tuple[TrinoBackfillCatalog, _FakeTrino]:
     connection = _FakeTrino(
         columns,
         failures,
         other_team_rows,
         non_nullable=non_nullable,
-        non_null_defaults=non_null_defaults,
-        omit_column_default=omit_column_default,
+        table_exists=table_exists,
     )
     return TrinoBackfillCatalog(cast("Connection", connection), team_id=team_id), connection
 
@@ -142,8 +142,7 @@ def _hoglake_catalog(
     namespaces: tuple[str, ...] = ("team_7",),
     add_files_rows: list[list[object]] | None = None,
     non_nullable: set[str] | None = None,
-    non_null_defaults: set[str] | None = None,
-    omit_column_default: bool = False,
+    table_exists: bool = True,
 ) -> tuple[HoglakeBackfillCatalog, _FakeTrino]:
     connection = _FakeTrino(
         columns,
@@ -151,8 +150,7 @@ def _hoglake_catalog(
         namespaces=namespaces,
         add_files_rows=add_files_rows,
         non_nullable=non_nullable,
-        non_null_defaults=non_null_defaults,
-        omit_column_default=omit_column_default,
+        table_exists=table_exists,
     )
     return HoglakeBackfillCatalog(cast("Connection", connection), team_id=7), connection
 
@@ -421,48 +419,6 @@ class TestEnsureTable:
             ensure()
         assert "must allow NULL" in str(raised.value)
 
-    @parameterized.expand(
-        [
-            ("null_defaults", set(), None),
-            ("non_null_inserted_at_default", {"inserted_at"}, "inserted_at"),
-            ("non_null_marker_default", {"_source_inserted_at_version"}, "_source_inserted_at_version"),
-        ]
-    )
-    def test_validates_required_null_initial_defaults(
-        self, _name: str, non_null_defaults: set[str], message: str | None
-    ) -> None:
-        catalog, _ = _catalog(V2_COLUMNS, non_null_defaults=non_null_defaults)
-
-        def ensure() -> None:
-            catalog.ensure_table(
-                "events_team_7",
-                V2_COLUMNS,
-                drop_first=False,
-                create_if_missing=False,
-                validate=True,
-                required_null_initial_default_columns=REQUIRED_NULLABLE_COLUMNS,
-            )
-
-        if message is None:
-            ensure()
-            return
-        with pytest.raises(DuckLakeTableLayoutError, match=message) as raised:
-            ensure()
-        assert "non-NULL initial default" in str(raised.value)
-
-    def test_fails_closed_when_column_default_metadata_is_missing(self) -> None:
-        catalog, _ = _catalog(V2_COLUMNS, omit_column_default=True)
-
-        with pytest.raises(DuckLakeTableLayoutError, match="cannot be verified"):
-            catalog.ensure_table(
-                "events_team_7",
-                V2_COLUMNS,
-                drop_first=False,
-                create_if_missing=False,
-                validate=True,
-                required_null_initial_default_columns=REQUIRED_NULLABLE_COLUMNS,
-            )
-
     def test_reports_present_v2_columns(self) -> None:
         catalog, connection = _catalog(V2_COLUMNS)
 
@@ -470,6 +426,20 @@ class TestEnsureTable:
 
         assert present == REQUIRED_NULLABLE_COLUMNS
         assert "information_schema.columns" in connection.statements[-1]
+
+    def test_does_not_read_information_schema_column_default_for_initial_default_proof(self) -> None:
+        catalog, connection = _catalog(V2_COLUMNS)
+
+        catalog.ensure_table(
+            "events_team_7",
+            V2_COLUMNS,
+            drop_first=False,
+            create_if_missing=False,
+            validate=True,
+            required_null_initial_default_columns=REQUIRED_NULLABLE_COLUMNS,
+        )
+
+        assert not any("column_default" in statement for statement in connection.statements)
 
     def test_reports_no_v2_columns_on_v1_table(self) -> None:
         catalog, _connection = _catalog(COLUMNS)
@@ -555,47 +525,39 @@ class TestHoglakeBackfillCatalog:
             ensure()
         assert "must allow NULL" in str(raised.value)
 
-    @parameterized.expand(
-        [
-            ("null_defaults", set(), None),
-            ("non_null_inserted_at_default", {"inserted_at"}, "inserted_at"),
-            ("non_null_marker_default", {"_source_inserted_at_version"}, "_source_inserted_at_version"),
+    def test_refuses_v2_on_an_existing_table_without_initial_default_proof(self) -> None:
+        catalog, connection = _hoglake_catalog(V2_COLUMNS, table_exists=True)
+
+        with pytest.raises(DuckLakeTableLayoutError, match="Cannot verify NULL initial defaults"):
+            catalog.ensure_table(
+                "events",
+                V2_COLUMNS,
+                drop_first=False,
+                create_if_missing=False,
+                validate=True,
+                required_null_initial_default_columns=REQUIRED_NULLABLE_COLUMNS,
+            )
+
+        assert _changes(connection) == []
+
+    def test_allows_v2_when_creating_a_new_table_without_defaults(self) -> None:
+        catalog, connection = _hoglake_catalog(V2_COLUMNS, table_exists=False)
+
+        catalog.ensure_table(
+            "events",
+            V2_COLUMNS,
+            drop_first=False,
+            create_if_missing=True,
+            validate=True,
+            required_null_initial_default_columns=REQUIRED_NULLABLE_COLUMNS,
+        )
+
+        assert _changes(connection) == [
+            'CREATE TABLE "warehouse"."team_7"."events" '
+            '("team_id" bigint, "timestamp" timestamp(6) with time zone, "person_version" bigint, '
+            '"inserted_at" timestamp(6) with time zone, "_source_inserted_at_version" smallint) '
+            "WITH (partitioning = ARRAY['day(timestamp)'])"
         ]
-    )
-    def test_validates_required_null_initial_defaults(
-        self, _name: str, non_null_defaults: set[str], message: str | None
-    ) -> None:
-        catalog, _ = _catalog(V2_COLUMNS, non_null_defaults=non_null_defaults)
-
-        def ensure() -> None:
-            catalog.ensure_table(
-                "events_team_7",
-                V2_COLUMNS,
-                drop_first=False,
-                create_if_missing=False,
-                validate=True,
-                required_null_initial_default_columns=REQUIRED_NULLABLE_COLUMNS,
-            )
-
-        if message is None:
-            ensure()
-            return
-        with pytest.raises(DuckLakeTableLayoutError, match=message) as raised:
-            ensure()
-        assert "non-NULL initial default" in str(raised.value)
-
-    def test_fails_closed_when_column_default_metadata_is_missing(self) -> None:
-        catalog, _ = _catalog(V2_COLUMNS, omit_column_default=True)
-
-        with pytest.raises(DuckLakeTableLayoutError, match="cannot be verified"):
-            catalog.ensure_table(
-                "events_team_7",
-                V2_COLUMNS,
-                drop_first=False,
-                create_if_missing=False,
-                validate=True,
-                required_null_initial_default_columns=REQUIRED_NULLABLE_COLUMNS,
-            )
 
     def test_reports_present_v2_columns(self) -> None:
         catalog, connection = _hoglake_catalog(V2_COLUMNS)

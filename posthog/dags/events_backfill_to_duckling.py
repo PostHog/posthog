@@ -1793,6 +1793,9 @@ def validate_duckling_schema(
         )
 
     if required_types:
+        # Read DuckLake's own column metadata rather than information_schema, which does not expose
+        # initial defaults. This is a check, not a lock: destination schema upgrades must be serialized
+        # with in-flight backfills so an upgrade cannot commit between this read and registration.
         with conn.cursor() as cur:
             cur.execute(
                 """
@@ -1869,9 +1872,10 @@ def _assert_v1_events_replacement_on_v1_table(
     conn: psycopg.Connection[Any],
 ) -> None:
     alias = DUCKLAKE_ALIAS
-    if not table_exists(conn, alias, "posthog", target.events_table):
+    try:
+        rows = conn.execute(f"DESCRIBE {alias}.posthog.{target.events_table}").fetchall()
+    except (psycopg.errors.UndefinedTable, psycopg.errors.InvalidSchemaName):
         return
-    rows = conn.execute(f"DESCRIBE {alias}.posthog.{target.events_table}").fetchall()
     columns = {str(row[0]) for row in rows}
     present = EVENTS_SOURCE_INSERTED_AT_REQUIRED_COLUMNS & columns
     if present:
@@ -1883,7 +1887,10 @@ def _v1_events_replacement_guard(
     target: DucklingTarget,
     conn: psycopg.Connection[Any],
 ) -> Callable[[], None] | None:
-    if config.events_export_source_inserted_at or not config.cleanup_existing_partition_data:
+    # This re-checks the schema before every destructive replacement, drop, and replay/retry, but it is
+    # a check, not a lock. A schema upgrade that commits between the check and the write can still race
+    # it, so destination schema upgrades must be serialized with in-flight v1 backfills.
+    if config.events_export_source_inserted_at:
         return None
     return functools.partial(_assert_v1_events_replacement_on_v1_table, target, conn)
 
@@ -1904,7 +1911,7 @@ def _check_v1_events_replacement(
     session: _DuckgresSession,
     target: DucklingTarget,
 ) -> None:
-    if config.events_export_source_inserted_at or not config.cleanup_existing_partition_data:
+    if config.events_export_source_inserted_at or not (config.cleanup_existing_partition_data or config.delete_tables):
         return
     session.run(
         "check v1 replacement on v1 table",
@@ -1919,6 +1926,57 @@ def _assert_trino_v1_events_replacement_is_on_v1_table(
     present = catalog.present_columns(target.events_table, EVENTS_SOURCE_INSERTED_AT_REQUIRED_COLUMNS)
     if present:
         raise _v1_replacement_on_upgraded_table_error(target, present)
+
+
+def _validate_trino_ducklake_events_initial_defaults(target: DucklingTarget) -> None:
+    """Check DuckLake's authoritative metadata for NULL initial defaults on the v2 events columns.
+
+    The Truffle DuckLake catalog does not expose DuckLake initial defaults through information_schema,
+    so read the DuckLake metadata tables directly. A missing table is allowed because ensure_table
+    creates it with the v2 DDL, which defines both columns without defaults. This check runs before
+    export and is not a lock: destination schema upgrades must be serialized with in-flight backfills
+    so an upgrade cannot commit between this read and registration.
+    """
+    with closing(_open_catalog_conn(target)) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT c.column_name, c.initial_default
+                FROM public.ducklake_table t
+                JOIN public.ducklake_schema s
+                  ON s.schema_id = t.schema_id AND s.end_snapshot IS NULL
+                LEFT JOIN public.ducklake_column c
+                  ON c.table_id = t.table_id
+                 AND c.end_snapshot IS NULL
+                 AND c.parent_column IS NULL
+                WHERE s.schema_name = %s
+                  AND t.table_name = %s
+                  AND t.end_snapshot IS NULL
+                """,
+                ("posthog", target.events_table),
+            )
+            rows = cur.fetchall()
+    if not rows:
+        return
+    initial_defaults = {str(row[0]): row[1] for row in rows if row[0] is not None}
+    missing_metadata = sorted(EVENTS_SOURCE_INSERTED_AT_REQUIRED_COLUMNS - set(initial_defaults))
+    if missing_metadata:
+        raise DuckLakeTableLayoutError(
+            f"DuckLake table {target.events_table} has no column metadata for columns required for "
+            f"events_export_source_inserted_at: {missing_metadata}. Cannot verify their initial defaults."
+        )
+    non_null_initial_defaults = {
+        column: initial_defaults[column]
+        for column in EVENTS_SOURCE_INSERTED_AT_REQUIRED_COLUMNS
+        if initial_defaults[column] is not None
+    }
+    if non_null_initial_defaults:
+        raise DuckLakeTableLayoutError(
+            f"DuckLake table {target.events_table} has a non-NULL initial default for columns required for "
+            f"events_export_source_inserted_at: {non_null_initial_defaults}. DuckLake fills fields absent from "
+            "previously registered v1 files with the initial default, so legacy rows would look like v2 rows. "
+            "Recreate the columns without DEFAULT before enabling the export."
+        )
 
 
 def validate_duckling_persons_schema(
@@ -2718,6 +2776,7 @@ def register_files_with_duckling(
     conn: psycopg.Connection[Any],
     *,
     before_register: Callable[[], None] | None = None,
+    transaction: bool = False,
 ) -> int:
     """Register every Parquet file a fanned-out events export produced.
 
@@ -2730,7 +2789,8 @@ def register_files_with_duckling(
     retries live in the caller — this helper operates on a connection it doesn't own.
     Because ducklake_add_data_files APPENDS with no dedup-by-path, the caller must
     have cleared the day's existing rows (DELETE) before calling, so a replay can't
-    double-register.
+    double-register. `transaction` wraps the clear-and-register sequence in one
+    transaction so an upgrade or failure cannot leave the day without its old rows.
 
     Args:
         context: Dagster asset execution context.
@@ -2761,21 +2821,31 @@ def register_files_with_duckling(
             return 0
 
         context.log.info(f"Registering {len(files)} file(s) with DuckLake from {s3_glob}")
-        if before_register is not None:
-            before_register()
-        for s3_path in files:
-            # allow_missing tolerates columns the live ingestion path added to the
-            # duckling table via schema evolution but the backfill export doesn't carry.
-            # Safe because the export SELECT is a fixed column set — a missing critical
-            # column (team_id/uuid/timestamp) would only arise from an export bug, not
-            # normal operation, and would surface as NULL-filled rows in downstream reads.
-            conn.execute(
-                psql.SQL("CALL ducklake_add_data_files({}, {}, {}, schema => 'posthog', allow_missing => true)").format(
-                    psql.Literal(alias),
-                    psql.Literal(target.events_table),
-                    psql.Literal(s3_path),
+
+        def add_files() -> None:
+            if before_register is not None:
+                before_register()
+            for s3_path in files:
+                # allow_missing tolerates columns the live ingestion path added to the
+                # duckling table via schema evolution but the backfill export doesn't carry.
+                # Safe because the export SELECT is a fixed column set — a missing critical
+                # column (team_id/uuid/timestamp) would only arise from an export bug, not
+                # normal operation, and would surface as NULL-filled rows in downstream reads.
+                conn.execute(
+                    psql.SQL(
+                        "CALL ducklake_add_data_files({}, {}, {}, schema => 'posthog', allow_missing => true)"
+                    ).format(
+                        psql.Literal(alias),
+                        psql.Literal(target.events_table),
+                        psql.Literal(s3_path),
+                    )
                 )
-            )
+
+        if transaction:
+            with conn.transaction():
+                add_files()
+        else:
+            add_files()
 
         if _ducklake_file_partition_value_fixup_enabled():
             _fixup_partition_values_for_added_files(context, target, "events", target.events_table, files)
@@ -3318,6 +3388,10 @@ def backfill_through_trino(
 
     For a hoglake warehouse, add_files lists the files itself, so ClickHouse lists nothing, and a call without files
     still ends the day that it replaces.
+
+    `replacement_guard` re-runs before every replacement attempt and retry. It is a check, not a lock: a
+    schema upgrade that commits between the check and the statement can still race it, so destination
+    schema upgrades must be serialized with in-flight v1 backfills.
     """
     run_id = context.run.run_id[:16]
     cluster = _get_cluster()
@@ -3567,10 +3641,13 @@ def _backfill_events_through_trino(
     context: AssetExecutionContext, config: DucklingBackfillConfig, target: DucklingTarget, dates: list[datetime]
 ) -> None:
     schema = _events_export_schema(config)
+    if config.events_export_source_inserted_at and target.backend != "hoglake":
+        _validate_trino_ducklake_events_initial_defaults(target)
     trino_settings = {**_merged_clickhouse_settings(context, config), **TRINO_EXPORT_SETTINGS}
     replacement_guard = (
         functools.partial(_assert_trino_v1_events_replacement_is_on_v1_table, target=target)
-        if not config.events_export_source_inserted_at and config.cleanup_existing_partition_data
+        if not config.events_export_source_inserted_at
+        and (config.cleanup_existing_partition_data or config.delete_tables)
         else _no_replacement_guard
     )
     result = backfill_through_trino(
@@ -3715,21 +3792,6 @@ def _run_duckling_events_backfill(context: AssetExecutionContext, config: Duckli
             date_str = partition_date.strftime("%Y-%m-%d")
             context.log.info(f"Processing date {date_str}...")
 
-            # Delete existing DuckLake data for this partition before re-processing
-            if session is not None and config.cleanup_existing_partition_data:
-
-                def delete_events_partition(conn: psycopg.Connection[Any], date: datetime = partition_date) -> None:
-                    delete_events_partition_data(
-                        context,
-                        target,
-                        team_id,
-                        date,
-                        conn=conn,
-                        before_delete=_v1_events_replacement_guard(config, target, conn),
-                    )
-
-                session.run(f"delete events partition {date_str}", delete_events_partition)
-
             def do_export(client: Client, date: datetime = partition_date) -> str | None:
                 with tags_context(kind="dagster", dagster=tags):
                     return export_glob(
@@ -3752,7 +3814,9 @@ def _run_duckling_events_backfill(context: AssetExecutionContext, config: Duckli
                 node_role=NodeRole.DATA,
             ).result()
 
-            # Register every file the day's fanned-out export produced
+            # The day's old rows stay in place through the export. The replacement delete
+            # and file registration share one transaction, so an upgrade or failure leaves
+            # the old rows in place rather than an empty day.
             if s3_glob:
                 days_exported += 1
                 if session is not None:
@@ -3768,8 +3832,27 @@ def _run_duckling_events_backfill(context: AssetExecutionContext, config: Duckli
                         # day's range first (idempotent DELETE) then re-add all of this run's
                         # files — the net state is exactly this run's file set for the day,
                         # wherever the prior attempt died.
-                        before_replace = _v1_events_replacement_guard(config, target, conn)
-                        if config.cleanup_existing_partition_data:
+                        before_replace = (
+                            _v1_events_replacement_guard(config, target, conn)
+                            if config.cleanup_existing_partition_data
+                            else None
+                        )
+
+                        def clear_partition() -> None:
+                            if before_replace is not None:
+                                before_replace()
+                            delete_events_partition_data(context, target, team_id, date, conn=conn)
+
+                        registered = register_files_with_duckling(
+                            context,
+                            target,
+                            glob,
+                            config,
+                            conn,
+                            before_register=clear_partition if config.cleanup_existing_partition_data else None,
+                            transaction=config.cleanup_existing_partition_data,
+                        )
+                        if registered == 0 and config.cleanup_existing_partition_data:
                             delete_events_partition_data(
                                 context,
                                 target,
@@ -3778,16 +3861,22 @@ def _run_duckling_events_backfill(context: AssetExecutionContext, config: Duckli
                                 conn=conn,
                                 before_delete=before_replace,
                             )
-                        return register_files_with_duckling(
-                            context,
-                            target,
-                            glob,
-                            config,
-                            conn,
-                            before_register=before_replace,
-                        )
+                        return registered
 
                     total_registered += session.run(f"register events files {date_str}", register_events_files)
+            elif session is not None and config.cleanup_existing_partition_data:
+
+                def delete_events_partition(conn: psycopg.Connection[Any], date: datetime = partition_date) -> None:
+                    delete_events_partition_data(
+                        context,
+                        target,
+                        team_id,
+                        date,
+                        conn=conn,
+                        before_delete=_v1_events_replacement_guard(config, target, conn),
+                    )
+
+                session.run(f"delete events partition {date_str}", delete_events_partition)
 
         _report_events_backfill(
             context, config, target, dates, days_exported=days_exported, files_registered=total_registered
@@ -4246,6 +4335,14 @@ def schedulable_backfill_team_memberships(
 DAILY_BACKFILL_MAX_CATCHUP_PARTITIONS_PER_TICK = 1000
 
 
+def _events_backfill_run_config(
+    membership: ManagedWarehouseTeamMembership,
+) -> dict[str, Any] | None:
+    if not membership.events_export_source_inserted_at:
+        return None
+    return {"ops": {"duckling_events_backfill": {"config": {"events_export_source_inserted_at": True}}}}
+
+
 @sensor(
     name="duckling_events_daily_backfill_sensor",
     minimum_interval_seconds=3600,  # Run hourly
@@ -4314,6 +4411,7 @@ def duckling_events_daily_backfill_sensor(
                     RunRequest(
                         partition_key=partition_key,
                         run_key=f"{partition_key}_new",
+                        run_config=_events_backfill_run_config(backfill),
                     )
                 )
                 if not is_yesterday:
@@ -4338,6 +4436,7 @@ def duckling_events_daily_backfill_sensor(
                             RunRequest(
                                 partition_key=partition_key,
                                 run_key=f"{partition_key}_retry_{latest_run.run_id[:8]}",
+                                run_config=_events_backfill_run_config(backfill),
                             )
                         )
                         context.log.info(
@@ -4562,7 +4661,7 @@ def duckling_events_full_backfill_sensor(
 
     # 2. Per-team remaining months (oldest first), skipping already-registered partitions.
     existing = set(context.instance.get_dynamic_partitions("duckling_events_backfill"))
-    per_team_remaining: list[list[str]] = []
+    per_team_remaining: list[tuple[ManagedWarehouseTeamMembership, list[str]]] = []
     existing_historical_partitions: list[str] = []
     for bf in backfills:
         earliest = bf.earliest_event_date
@@ -4575,20 +4674,20 @@ def duckling_events_full_backfill_sensor(
         existing_historical_partitions.extend(key for key in keys if key in existing)
         remaining = [k for k in keys if k not in existing]
         if remaining:
-            per_team_remaining.append(remaining)
+            per_team_remaining.append((bf, remaining))
 
     _reconcile_events_backfill_statuses(context, existing_historical_partitions)
     _repair_stale_running_statuses(context, ManagedWarehouseBackfillPartition.Dataset.EVENTS)
 
     # 3. Round-robin interleave by month index: round r takes each team's r-th remaining
     #    month, so the queue order is team0-m0, team1-m0, ..., team0-m1, ... — fair under FIFO.
-    candidates: list[str] = []
+    candidates: list[tuple[str, ManagedWarehouseTeamMembership]] = []
     round_idx = 0
     while True:
         added = False
-        for team_keys in per_team_remaining:
+        for bf, team_keys in per_team_remaining:
             if round_idx < len(team_keys):
-                candidates.append(team_keys[round_idx])
+                candidates.append((team_keys[round_idx], bf))
                 added = True
         if not added:
             break
@@ -4614,7 +4713,8 @@ def duckling_events_full_backfill_sensor(
         limit=EVENTS_BACKFILL_TARGET_QUEUE_DEPTH + 1,
     )
     slots = max(0, EVENTS_BACKFILL_TARGET_QUEUE_DEPTH - len(inflight))
-    to_emit = candidates[: min(slots, EVENTS_BACKFILL_MAX_PARTITIONS_PER_TICK)]
+    candidates_to_emit = candidates[: min(slots, EVENTS_BACKFILL_MAX_PARTITIONS_PER_TICK)]
+    to_emit = [key for key, _membership in candidates_to_emit]
 
     if not to_emit:
         context.log.debug(
@@ -4625,7 +4725,15 @@ def duckling_events_full_backfill_sensor(
 
     # run_key = partition_key so a re-tick or restart can't double-launch the same month.
     # The tag lets the next tick's in-flight count see these as full-backfill runs.
-    run_requests = [RunRequest(partition_key=k, run_key=k, tags=_FULL_BACKFILL_RUN_TAG) for k in to_emit]
+    run_requests = [
+        RunRequest(
+            partition_key=key,
+            run_key=key,
+            tags=_FULL_BACKFILL_RUN_TAG,
+            run_config=_events_backfill_run_config(membership),
+        )
+        for key, membership in candidates_to_emit
+    ]
     context.log.info(
         f"Enqueuing {len(to_emit)} monthly partition(s) across {len(per_team_remaining)} team(s); "
         f"{len(inflight)} in flight, {len(candidates) - len(to_emit)} still pending"

@@ -76,6 +76,7 @@ from posthog.dags.events_backfill_to_duckling import (
     _set_table_partitioning,
     _stale_run_outcome,
     _validate_identifier,
+    _validate_trino_ducklake_events_initial_defaults,
     delete_events_partition_data,
     duckling_events_backfill_job,
     duckling_events_daily_backfill_sensor,
@@ -841,7 +842,12 @@ class TestFullBackfillSensorEarliestDate:
         assert EARLIEST_BACKFILL_DATE == datetime(2015, 1, 1)
 
     @staticmethod
-    def _bf(team_id: int, earliest: date | None = None) -> ManagedWarehouseTeamMembership:
+    def _bf(
+        team_id: int,
+        earliest: date | None = None,
+        *,
+        events_export_source_inserted_at: bool = False,
+    ) -> ManagedWarehouseTeamMembership:
         schema_name = f"schema_{team_id}"
         return ManagedWarehouseTeamMembership(
             team_id=team_id,
@@ -855,6 +861,7 @@ class TestFullBackfillSensorEarliestDate:
                 data_imports_schema=f"posthog_data_imports_{schema_name}",
             ),
             earliest_event_date=earliest,
+            events_export_source_inserted_at=events_export_source_inserted_at,
         )
 
     def _run_full_sensor(self, backfills, *, now, get_earliest, existing=None, get_runs=None):
@@ -901,6 +908,22 @@ class TestFullBackfillSensorEarliestDate:
         assert keys == ["1_2020-01", "2_2020-01", "1_2020-02", "2_2020-02"]
         # Every full-backfill run is tagged so the next tick's in-flight count excludes daily runs.
         assert all(rr.tags.get("duckling_backfill_type") == "full" for rr in result.run_requests)
+
+    def test_monthly_run_config_follows_destination_opt_in(self):
+        result, _ = self._run_full_sensor(
+            [
+                self._bf(1, earliest=date(2020, 1, 1), events_export_source_inserted_at=True),
+                self._bf(2, earliest=date(2020, 1, 1)),
+            ],
+            now=datetime(2020, 3, 10, 12, 0, 0),
+            get_earliest=None,
+        )
+        by_key = {rr.partition_key: rr for rr in result.run_requests}
+
+        assert by_key["1_2020-01"].run_config == {
+            "ops": {"duckling_events_backfill": {"config": {"events_export_source_inserted_at": True}}}
+        }
+        assert by_key["2_2020-01"].run_config == {}
 
     def test_excludes_current_in_progress_month(self):
         # The full backfill stops at the end of last month; the current, in-progress month
@@ -1113,9 +1136,10 @@ class TestStaleRunOutcome:
 
 class TestDailyBackfillSensor:
     @staticmethod
-    def _team(team_id: int):
+    def _team(team_id: int, events_export_source_inserted_at: bool = False):
         m = MagicMock()
         m.team_id = team_id
+        m.events_export_source_inserted_at = events_export_source_inserted_at
         return m
 
     @staticmethod
@@ -1186,6 +1210,41 @@ class TestDailyBackfillSensor:
         keys = [rr.partition_key for rr in result.run_requests]
         assert keys == ["1_2020-03-09"]
         assert result.run_requests[0].run_key == "1_2020-03-09_retry_deadbeef"
+
+    def test_fresh_day_run_config_follows_destination_opt_in(self):
+        existing = [f"1_2020-03-0{d}" for d in range(1, 9)] + [f"2_2020-03-0{d}" for d in range(1, 9)]
+        result = self._run_daily(
+            [self._team(1, events_export_source_inserted_at=True), self._team(2)],
+            now=datetime(2020, 3, 10, 12, 0, 0),
+            existing=existing,
+        )
+        by_key = {rr.partition_key: rr for rr in result.run_requests}
+
+        assert by_key["1_2020-03-09"].run_config == {
+            "ops": {"duckling_events_backfill": {"config": {"events_export_source_inserted_at": True}}}
+        }
+        assert by_key["2_2020-03-09"].run_config == {}
+
+    @parameterized.expand([("opt_in_enabled", True), ("opt_in_disabled", False)])
+    def test_retry_run_config_follows_destination_opt_in(self, _name, opt_in):
+        from dagster import DagsterRunStatus
+
+        existing = [f"1_2020-03-0{d}" for d in range(1, 10)]
+        failed = MagicMock()
+        failed.status = DagsterRunStatus.FAILURE
+        failed.run_id = "deadbeefcafef00d"
+        result = self._run_daily(
+            [self._team(1, events_export_source_inserted_at=opt_in)],
+            now=datetime(2020, 3, 10, 12, 0, 0),
+            existing=existing,
+            get_runs=[failed],
+        )
+
+        assert result.run_requests[0].run_config == (
+            {"ops": {"duckling_events_backfill": {"config": {"events_export_source_inserted_at": True}}}}
+            if opt_in
+            else {}
+        )
 
     def test_catchup_is_bounded_per_tick_but_yesterday_always_emitted(self):
         # With the catch-up cap at 3 and two freshly enabled teams on 2020-03-05 (older days
@@ -2735,6 +2794,17 @@ class _DuckdbPsycopgAdapter:
     def __exit__(self, *exc):
         return False
 
+    @contextmanager
+    def transaction(self):
+        self._duck.execute("BEGIN TRANSACTION")
+        try:
+            yield
+        except BaseException:
+            self._duck.execute("ROLLBACK")
+            raise
+        else:
+            self._duck.execute("COMMIT")
+
     def execute(self, query, params=None):
         # register_*_files passes a psql.Composed (render it); _glob_run_files /
         # delete_* pass a %s-parameterized string (translate to duckdb's ? binding).
@@ -2926,6 +2996,48 @@ class TestFannedOutLayoutRoundTrip:
         assert eligible == [("new-0",), ("new-1",)]
         conn.close()
 
+    def test_transactional_replacement_keeps_the_old_day_on_failure(self, lake):
+        conn, root = lake
+        old_glob = self._write_fanned_out_day(conn, root, "run1", n_files=1, rows_per_file=3)
+        assert self._register(conn, old_glob) == 1
+        target = DucklingTarget(team_id=2, organization_id="org-1", bucket="bkt", bucket_region="us-east-1")
+        adapter = cast("psycopg.Connection[Any]", _DuckdbPsycopgAdapter(conn))
+        day_dir = os.path.join(root, "events", "2", "year=2026", "month=06", "day=17")
+        bad_path = os.path.join(day_dir, "bad_0.parquet")
+        with open(bad_path, "wb") as file:
+            file.write(b"not parquet")
+
+        def delete_day() -> None:
+            delete_events_partition_data(MagicMock(), target, 2, datetime(2026, 6, 17), conn=adapter)
+
+        with pytest.raises(duckdb.Error):
+            register_files_with_duckling(
+                MagicMock(),
+                target,
+                os.path.join(day_dir, "bad_*.parquet"),
+                DucklingBackfillConfig(),
+                adapter,
+                before_register=delete_day,
+                transaction=True,
+            )
+
+        assert self._count(conn) == 3
+
+        new_glob = self._write_fanned_out_day(conn, root, "run2", n_files=2, rows_per_file=2)
+        assert (
+            register_files_with_duckling(
+                MagicMock(),
+                target,
+                new_glob,
+                DucklingBackfillConfig(),
+                adapter,
+                before_register=delete_day,
+                transaction=True,
+            )
+            == 2
+        )
+        assert self._count(conn) == 4
+
 
 class _FakeTrinoBackfillCatalog:
     def __init__(self, layout_mismatch: bool = False, max_files: int = 2_000, upgraded: bool = False) -> None:
@@ -3114,7 +3226,7 @@ class TestEventsSchemaCompatibility:
             "allow_missing => true)"
         )
 
-    def _run(self, conn, clickhouse, config, *, partition_key="2_2026-06-17"):
+    def _run(self, conn, clickhouse, config, *, partition_key="2_2026-06-17", glob_files=None):
         adapter = cast("psycopg.Connection[Any]", _DuckdbPsycopgAdapter(conn))
         cluster = MagicMock()
         cluster.any_host_by_role.side_effect = lambda fn, **_: MagicMock(result=MagicMock(return_value=fn(clickhouse)))
@@ -3135,7 +3247,7 @@ class TestEventsSchemaCompatibility:
             patch("posthog.dags.events_backfill_to_duckling._resolve_duckling_target", return_value=self.TARGET),
             patch("posthog.dags.events_backfill_to_duckling.backfills_through_trino", return_value=False),
             patch("posthog.dags.events_backfill_to_duckling._get_cluster", return_value=cluster),
-            patch("posthog.dags.events_backfill_to_duckling._glob_run_files", return_value=[]),
+            patch("posthog.dags.events_backfill_to_duckling._glob_run_files", return_value=glob_files or []),
             patch("posthog.dags.events_backfill_to_duckling._DuckgresSession") as duckgres,
             patch("posthog.dags.events_backfill_to_duckling.record_duckling_backfill_workload"),
         ):
@@ -3182,6 +3294,33 @@ class TestEventsSchemaCompatibility:
         assert columns == expected_columns
         [(insert, _settings)] = clickhouse.inserts
         self._assert_export_columns(insert, export_source)
+
+    @parameterized.expand(
+        [
+            ("opt_in_enabled", True, None),
+            ("opt_in_disabled", False, "events_export_source_inserted_at"),
+        ]
+    )
+    @time_machine.travel(datetime(2026, 7, 1, tzinfo=UTC), tick=False)
+    def test_fresh_day_on_a_migrated_destination_follows_destination_opt_in(self, _name, opt_in, error):
+        with self._ducklake() as (conn, directory):
+            conn.execute(EVENTS_TABLE_DDL_V2.format(catalog=DUCKLAKE_ALIAS, table="events"))
+            self._register_events_file(conn, directory, day="2026-06-16")
+            clickhouse = _FakeExportClickHouse(files_per_export=1)
+            config = DucklingBackfillConfig(
+                events_export_source_inserted_at=opt_in,
+                cleanup_existing_partition_data=True,
+            )
+
+            if error is None:
+                self._run(conn, clickhouse, config)
+            else:
+                with pytest.raises(ValueError, match=error):
+                    self._run(conn, clickhouse, config)
+            rows = conn.execute(f"SELECT uuid FROM {DUCKLAKE_ALIAS}.posthog.events").fetchall()
+
+        assert rows == [("old-0",)]
+        assert len(clickhouse.inserts) == (1 if opt_in else 0)
 
     @parameterized.expand(
         [
@@ -3429,6 +3568,27 @@ class TestEventsSchemaCompatibility:
         assert clickhouse.inserts == []
 
     @time_machine.travel(datetime(2026, 7, 1, tzinfo=UTC), tick=False)
+    def test_v1_delete_tables_refuses_on_upgraded_table_without_partition_cleanup(self):
+        with self._ducklake() as (conn, directory):
+            conn.execute(EVENTS_TABLE_DDL_V2.format(catalog=DUCKLAKE_ALIAS, table="events"))
+            self._register_events_file(conn, directory)
+            clickhouse = _FakeExportClickHouse(files_per_export=1)
+
+            with pytest.raises(ValueError, match="events_export_source_inserted_at"):
+                self._run(
+                    conn,
+                    clickhouse,
+                    DucklingBackfillConfig(
+                        delete_tables=True,
+                        cleanup_existing_partition_data=False,
+                    ),
+                )
+            remaining = conn.execute(f"SELECT count(*) FROM {DUCKLAKE_ALIAS}.posthog.events").fetchone()[0]
+
+        assert remaining == 1
+        assert clickhouse.inserts == []
+
+    @time_machine.travel(datetime(2026, 7, 1, tzinfo=UTC), tick=False)
     def test_v1_replacement_refuses_when_table_is_upgraded_during_export(self):
         with self._ducklake() as (conn, _directory):
             conn.execute(EVENTS_TABLE_DDL.format(catalog=DUCKLAKE_ALIAS, table="events"))
@@ -3448,6 +3608,78 @@ class TestEventsSchemaCompatibility:
         assert len(clickhouse.inserts) == 1
 
     @time_machine.travel(datetime(2026, 7, 1, tzinfo=UTC), tick=False)
+    def test_v1_replacement_replaces_a_populated_day_after_export(self):
+        with self._ducklake() as (conn, directory):
+            conn.execute(EVENTS_TABLE_DDL.format(catalog=DUCKLAKE_ALIAS, table="events"))
+            self._register_events_file(conn, directory)
+            day_dir = os.path.join(str(directory), "events", "2", "year=2026", "month=06", "day=17")
+            os.makedirs(day_dir, exist_ok=True)
+            new_path = os.path.join(day_dir, "new.parquet")
+            conn.execute(
+                f"COPY ({_events_rows_select(2, 'new', '2026-06-17 13:00:00+00')}) TO '{new_path}' (FORMAT PARQUET)"
+            )
+            clickhouse = _FakeExportClickHouse(files_per_export=1)
+
+            self._run(
+                conn,
+                clickhouse,
+                DucklingBackfillConfig(cleanup_existing_partition_data=True),
+                glob_files=[new_path],
+            )
+            rows = conn.execute(f"SELECT uuid FROM {DUCKLAKE_ALIAS}.posthog.events ORDER BY uuid").fetchall()
+
+        assert rows == [("new-0",), ("new-1",)]
+
+    @time_machine.travel(datetime(2026, 7, 1, tzinfo=UTC), tick=False)
+    def test_v1_export_failure_keeps_a_populated_day(self):
+        with self._ducklake() as (conn, directory):
+            conn.execute(EVENTS_TABLE_DDL.format(catalog=DUCKLAKE_ALIAS, table="events"))
+            self._register_events_file(conn, directory)
+
+            def fail_export() -> None:
+                raise RuntimeError("export failed")
+
+            clickhouse = _FakeExportClickHouse(files_per_export=1, on_export=fail_export)
+
+            with pytest.raises(RuntimeError, match="export failed"):
+                self._run(conn, clickhouse, DucklingBackfillConfig(cleanup_existing_partition_data=True))
+            rows = conn.execute(f"SELECT uuid FROM {DUCKLAKE_ALIAS}.posthog.events ORDER BY uuid").fetchall()
+
+        assert rows == [("old-0",)]
+
+    @time_machine.travel(datetime(2026, 7, 1, tzinfo=UTC), tick=False)
+    def test_v1_upgrade_during_export_keeps_a_populated_day(self):
+        with self._ducklake() as (conn, directory):
+            conn.execute(EVENTS_TABLE_DDL.format(catalog=DUCKLAKE_ALIAS, table="events"))
+            self._register_events_file(conn, directory)
+            day_dir = os.path.join(str(directory), "events", "2", "year=2026", "month=06", "day=17")
+            os.makedirs(day_dir, exist_ok=True)
+            new_path = os.path.join(day_dir, "new.parquet")
+            conn.execute(
+                f"COPY ({_events_rows_select(2, 'new', '2026-06-17 13:00:00+00')}) TO '{new_path}' (FORMAT PARQUET)"
+            )
+
+            def upgrade() -> None:
+                conn.execute(f"ALTER TABLE {DUCKLAKE_ALIAS}.posthog.events ADD COLUMN inserted_at TIMESTAMPTZ")
+                conn.execute(
+                    f"ALTER TABLE {DUCKLAKE_ALIAS}.posthog.events "
+                    f"ADD COLUMN {EVENTS_SOURCE_INSERTED_AT_MARKER_COLUMN} SMALLINT"
+                )
+
+            clickhouse = _FakeExportClickHouse(files_per_export=1, on_export=upgrade)
+
+            with pytest.raises(ValueError, match="events_export_source_inserted_at"):
+                self._run(
+                    conn,
+                    clickhouse,
+                    DucklingBackfillConfig(cleanup_existing_partition_data=True),
+                    glob_files=[new_path],
+                )
+            rows = conn.execute(f"SELECT uuid FROM {DUCKLAKE_ALIAS}.posthog.events ORDER BY uuid").fetchall()
+
+        assert rows == [("old-0",)]
+
+    @time_machine.travel(datetime(2026, 7, 1, tzinfo=UTC), tick=False)
     def test_v1_register_rechecks_schema_when_reconnect_replays_after_upgrade(self):
         with self._ducklake() as (conn, _directory):
             conn.execute(EVENTS_TABLE_DDL.format(catalog=DUCKLAKE_ALIAS, table="events"))
@@ -3461,7 +3693,9 @@ class TestEventsSchemaCompatibility:
             context.run.run_id = "0123456789abcdef-run"
             register_attempts: list[int] = []
 
-            def register_files(context, target, glob, config, conn, **kwargs):
+            def register_files(context, target, glob, config, conn, *, before_register=None, **kwargs):
+                if before_register is not None:
+                    before_register()
                 register_attempts.append(1)
                 conn.execute(f"ALTER TABLE {DUCKLAKE_ALIAS}.posthog.events ADD COLUMN inserted_at TIMESTAMPTZ")
                 conn.execute(
@@ -3679,16 +3913,75 @@ class TestBackfillThroughTrino:
             assert cast_column in insert
             assert settings["output_format_parquet_string_as_string"] == 1
 
+    @staticmethod
+    def _catalog_connection(rows: list[tuple[Any, ...]]) -> MagicMock:
+        conn = MagicMock()
+        cursor = conn.cursor.return_value.__enter__.return_value
+        cursor.fetchall.return_value = rows
+        return conn
+
+    @parameterized.expand(
+        [
+            ("null_defaults", [("inserted_at", None), ("_source_inserted_at_version", None)], None),
+            ("missing_table", [], None),
+            ("table_without_column_metadata", [(None, None)], "Cannot verify their initial defaults"),
+            (
+                "non_null_marker_default",
+                [("inserted_at", None), ("_source_inserted_at_version", "1")],
+                "non-NULL initial default",
+            ),
+            (
+                "missing_marker_metadata",
+                [("inserted_at", None)],
+                "Cannot verify their initial defaults",
+            ),
+        ]
+    )
+    def test_validates_trino_ducklake_initial_defaults_from_native_metadata(self, _name, rows, error):
+        conn = self._catalog_connection(rows)
+
+        with patch("posthog.dags.events_backfill_to_duckling._open_catalog_conn", return_value=conn):
+            if error is None:
+                _validate_trino_ducklake_events_initial_defaults(self.TARGET)
+            else:
+                with pytest.raises(DuckLakeTableLayoutError, match=error):
+                    _validate_trino_ducklake_events_initial_defaults(self.TARGET)
+
+        cursor = conn.cursor.return_value.__enter__.return_value
+        cursor.execute.assert_called_once()
+        statement, params = cursor.execute.call_args.args
+        assert "public.ducklake_column" in statement
+        assert "c.parent_column IS NULL" in statement
+        assert params == ("posthog", self.TARGET.events_table)
+
+    @time_machine.travel(datetime(2026, 7, 1, tzinfo=UTC), tick=False)
+    def test_v2_events_export_validates_native_initial_defaults_before_export(self):
+        clickhouse = _FakeExportClickHouse(files_per_export=1)
+        conn = self._catalog_connection([("inserted_at", None), ("_source_inserted_at_version", "1")])
+
+        with patch("posthog.dags.events_backfill_to_duckling._open_catalog_conn", return_value=conn):
+            with pytest.raises(DuckLakeTableLayoutError, match="non-NULL initial default"):
+                self._run(
+                    _run_duckling_events_backfill,
+                    "2_2026-06-17",
+                    clickhouse,
+                    DucklingBackfillConfig(events_export_source_inserted_at=True),
+                )
+
+        assert clickhouse.inserts == []
+
     @time_machine.travel(datetime(2026, 7, 1, tzinfo=UTC), tick=False)
     def test_v2_events_export_uses_source_marker_columns(self):
         clickhouse = _FakeExportClickHouse(files_per_export=1)
+        conn = self._catalog_connection([("inserted_at", None), ("_source_inserted_at_version", None)])
 
-        catalog, _ = self._run(
-            _run_duckling_events_backfill,
-            "2_2026-06-17",
-            clickhouse,
-            DucklingBackfillConfig(events_export_source_inserted_at=True),
-        )
+        with patch("posthog.dags.events_backfill_to_duckling._open_catalog_conn", return_value=conn):
+            catalog, _ = self._run(
+                _run_duckling_events_backfill,
+                "2_2026-06-17",
+                clickhouse,
+                DucklingBackfillConfig(events_export_source_inserted_at=True),
+            )
 
         assert catalog.tables == [("events_team_2", EVENTS_TRINO_COLUMN_TYPES_V2)] * 2
         assert (
@@ -3714,6 +4007,25 @@ class TestBackfillThroughTrino:
             self._run(_run_duckling_events_backfill, "2_2026-06-17", clickhouse, DucklingBackfillConfig(), catalog)
 
         assert clickhouse.inserts == []
+        assert catalog.column_checks == [("events_team_2", frozenset(EVENTS_SOURCE_INSERTED_AT_REQUIRED_COLUMNS))]
+
+    @time_machine.travel(datetime(2026, 7, 1, tzinfo=UTC), tick=False)
+    def test_v1_delete_tables_refuses_on_upgraded_table_without_partition_cleanup(self):
+        clickhouse = _FakeExportClickHouse(files_per_export=1)
+        catalog = _FakeTrinoBackfillCatalog(upgraded=True)
+
+        with pytest.raises(ValueError, match="events_export_source_inserted_at"):
+            self._run(
+                _run_duckling_events_backfill,
+                "2_2026-06-17",
+                clickhouse,
+                DucklingBackfillConfig(delete_tables=True, cleanup_existing_partition_data=False),
+                catalog,
+            )
+
+        assert clickhouse.inserts == []
+        assert catalog.tables == []
+        assert catalog.registered == []
         assert catalog.column_checks == [("events_team_2", frozenset(EVENTS_SOURCE_INSERTED_AT_REQUIRED_COLUMNS))]
 
     @time_machine.travel(datetime(2026, 7, 1, tzinfo=UTC), tick=False)
@@ -4123,6 +4435,25 @@ class TestBackfillThroughHoglake:
             self._run(_run_duckling_events_backfill, "2_2026-06-17", clickhouse, DucklingBackfillConfig(), catalog)
 
         assert clickhouse.inserts == []
+        assert catalog.column_checks == [("events", frozenset(EVENTS_SOURCE_INSERTED_AT_REQUIRED_COLUMNS))]
+
+    @time_machine.travel(datetime(2026, 7, 1, tzinfo=UTC), tick=False)
+    def test_v1_delete_tables_refuses_on_upgraded_table_without_partition_cleanup(self):
+        clickhouse = _FakeExportClickHouse(files_per_export=1)
+        catalog = _FakeHoglakeBackfillCatalog(upgraded=True)
+
+        with pytest.raises(ValueError, match="events_export_source_inserted_at"):
+            self._run(
+                _run_duckling_events_backfill,
+                "2_2026-06-17",
+                clickhouse,
+                DucklingBackfillConfig(delete_tables=True, cleanup_existing_partition_data=False),
+                catalog,
+            )
+
+        assert clickhouse.inserts == []
+        assert catalog.tables == []
+        assert catalog.registered == []
         assert catalog.column_checks == [("events", frozenset(EVENTS_SOURCE_INSERTED_AT_REQUIRED_COLUMNS))]
 
     @time_machine.travel(datetime(2026, 7, 1, tzinfo=UTC), tick=False)

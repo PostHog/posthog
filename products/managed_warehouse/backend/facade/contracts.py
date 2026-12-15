@@ -295,6 +295,7 @@ class ManagedWarehouseTeamMembership:
     backfill_enabled: bool
     table_names: ManagedWarehouseTableNames
     earliest_event_date: date | None
+    events_export_source_inserted_at: bool = False
 
 
 @dataclass(frozen=True, kw_only=True)

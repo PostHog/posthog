@@ -347,6 +347,8 @@ class TrinoBackfillCatalog(_StatementRunner):
         required_nullable_columns: Collection[str] = (),
         required_null_initial_default_columns: Collection[str] = (),
     ) -> None:
+        # Initial defaults are validated from authoritative DuckLake metadata before the events export because
+        # information_schema does not expose them. The parameter stays on the shared catalog contract.
         if drop_first:
             drop = f"DROP TABLE IF EXISTS {self._table(table)}"
             if table in SHARED_TABLES and self._columns(table):
@@ -357,19 +359,13 @@ class TrinoBackfillCatalog(_StatementRunner):
             self._run(f"CREATE SCHEMA IF NOT EXISTS {self._catalog}.{escape_trino_identifier(BACKFILL_SCHEMA)}")
             self._run(f"CREATE TABLE IF NOT EXISTS {self._table(table)} ({_column_definitions(columns)})")
         if validate:
-            self._validate(
-                table,
-                columns,
-                required_nullable_columns,
-                required_null_initial_default_columns,
-            )
+            self._validate(table, columns, required_nullable_columns)
 
     def _validate(
         self,
         table: str,
         columns: Mapping[str, str],
         required_nullable_columns: Collection[str] = (),
-        required_null_initial_default_columns: Collection[str] = (),
     ) -> None:
         # A table can have more columns than the export, because add_files reads a missing column as NULL.
         actual = self._column_metadata(table)
@@ -394,24 +390,6 @@ class TrinoBackfillCatalog(_StatementRunner):
                 f"files. These columns must allow NULL: {non_nullable}. Alter them to drop NOT NULL before "
                 "registering files."
             )
-        if required_null_initial_default_columns:
-            defaults = self._column_defaults(table)
-            missing_defaults = sorted(set(required_null_initial_default_columns) - set(defaults))
-            if missing_defaults:
-                raise DuckLakeTableLayoutError(
-                    f"Table {BACKFILL_SCHEMA}.{table} has no column default metadata for columns required for "
-                    f"events_export_source_inserted_at: {missing_defaults}. Cannot verify their initial defaults."
-                )
-            non_null_initial_defaults = {
-                name: defaults[name] for name in required_null_initial_default_columns if defaults[name] is not None
-            }
-            if non_null_initial_defaults:
-                raise DuckLakeTableLayoutError(
-                    f"Table {BACKFILL_SCHEMA}.{table} does not match the backfill export, so add_files would refuse "
-                    f"its files. These columns have a non-NULL initial default: {non_null_initial_defaults}. "
-                    "DuckLake fills fields absent from previously registered v1 files with the initial default, so "
-                    "legacy rows would look like v2 rows. Recreate them without DEFAULT before registering files."
-                )
 
     def _column_metadata(self, table: str) -> dict[str, tuple[str, bool]]:
         rows = self._run(
@@ -419,22 +397,6 @@ class TrinoBackfillCatalog(_StatementRunner):
             f"WHERE table_schema = {escape_trino_string(BACKFILL_SCHEMA)} AND table_name = {escape_trino_string(table)}"
         )
         return {str(name): (str(data_type), str(is_nullable).upper() == "YES") for name, data_type, is_nullable in rows}
-
-    def _column_defaults(self, table: str) -> dict[str, str | None]:
-        rows = self._run(
-            f"SELECT column_name, column_default FROM {self._catalog}.information_schema.columns "
-            f"WHERE table_schema = {escape_trino_string(BACKFILL_SCHEMA)} AND table_name = {escape_trino_string(table)}"
-        )
-        defaults: dict[str, str | None] = {}
-        for row in rows:
-            if len(row) < 2:
-                raise DuckLakeTableLayoutError(
-                    f"Table {BACKFILL_SCHEMA}.{table} did not return column default metadata, so its initial "
-                    "defaults cannot be verified. Refusing to register files without that check."
-                )
-            name, column_default = row[:2]
-            defaults[str(name)] = None if column_default is None else str(column_default)
-        return defaults
 
     def _columns(self, table: str) -> dict[str, str]:
         return {name: data_type for name, (data_type, _nullable) in self._column_metadata(table).items()}
@@ -563,20 +525,29 @@ class HoglakeBackfillCatalog(_StatementRunner):
         required_null_initial_default_columns: Collection[str] = (),
     ) -> None:
         self._require_namespace()
+        require_default_proof = bool(required_null_initial_default_columns)
+        # Hoglake does not expose DuckLake initial defaults, so an existing table cannot prove the
+        # columns are safe for v1 files. A table created here uses the v2 DDL without defaults.
+        if require_default_proof and not drop_first and self._table_exists(table):
+            raise DuckLakeTableLayoutError(
+                f"Cannot verify NULL initial defaults for existing Hoglake table {self._schema}.{table}. "
+                "events_export_source_inserted_at requires a new table until Hoglake exposes authoritative "
+                "initial-default metadata."
+            )
         if drop_first:
             self._run(f"DROP TABLE IF EXISTS {self._table(table)}")
         if create_if_missing:
-            self._run(
-                f"CREATE TABLE IF NOT EXISTS {self._table(table)} ({_column_definitions(columns)}) "
-                f"{self._partitioning(table)}"
-            )
+            create = "CREATE TABLE" if require_default_proof else "CREATE TABLE IF NOT EXISTS"
+            self._run(f"{create} {self._table(table)} ({_column_definitions(columns)}) {self._partitioning(table)}")
         if validate:
-            self._validate(
-                table,
-                columns,
-                required_nullable_columns,
-                required_null_initial_default_columns,
-            )
+            self._validate(table, columns, required_nullable_columns)
+
+    def _table_exists(self, table: str) -> bool:
+        rows = self._run(
+            f"SELECT 1 FROM {self._catalog}.information_schema.tables "
+            f"WHERE table_schema = {escape_trino_string(self._schema)} AND table_name = {escape_trino_string(table)}"
+        )
+        return bool(rows)
 
     def _column_metadata(self, table: str) -> dict[str, tuple[str, bool]]:
         rows = self._run(
@@ -584,22 +555,6 @@ class HoglakeBackfillCatalog(_StatementRunner):
             f"WHERE table_schema = {escape_trino_string(self._schema)} AND table_name = {escape_trino_string(table)}"
         )
         return {str(name): (str(data_type), str(is_nullable).upper() == "YES") for name, data_type, is_nullable in rows}
-
-    def _column_defaults(self, table: str) -> dict[str, str | None]:
-        rows = self._run(
-            f"SELECT column_name, column_default FROM {self._catalog}.information_schema.columns "
-            f"WHERE table_schema = {escape_trino_string(self._schema)} AND table_name = {escape_trino_string(table)}"
-        )
-        defaults: dict[str, str | None] = {}
-        for row in rows:
-            if len(row) < 2:
-                raise DuckLakeTableLayoutError(
-                    f"Table {self._schema}.{table} did not return column default metadata, so its initial defaults "
-                    "cannot be verified. Refusing to register files without that check."
-                )
-            name, column_default = row[:2]
-            defaults[str(name)] = None if column_default is None else str(column_default)
-        return defaults
 
     def _columns(self, table: str) -> dict[str, str]:
         return {name: data_type for name, (data_type, _nullable) in self._column_metadata(table).items()}
@@ -609,7 +564,6 @@ class HoglakeBackfillCatalog(_StatementRunner):
         table: str,
         columns: Mapping[str, str],
         required_nullable_columns: Collection[str] = (),
-        required_null_initial_default_columns: Collection[str] = (),
     ) -> None:
         actual = self._column_metadata(table)
         if not actual:
@@ -632,24 +586,6 @@ class HoglakeBackfillCatalog(_StatementRunner):
                 f"files. These columns must allow NULL: {non_nullable}. Alter them to drop NOT NULL before "
                 "registering files."
             )
-        if required_null_initial_default_columns:
-            defaults = self._column_defaults(table)
-            missing_defaults = sorted(set(required_null_initial_default_columns) - set(defaults))
-            if missing_defaults:
-                raise DuckLakeTableLayoutError(
-                    f"Table {self._schema}.{table} has no column default metadata for columns required for "
-                    f"events_export_source_inserted_at: {missing_defaults}. Cannot verify their initial defaults."
-                )
-            non_null_initial_defaults = {
-                name: defaults[name] for name in required_null_initial_default_columns if defaults[name] is not None
-            }
-            if non_null_initial_defaults:
-                raise DuckLakeTableLayoutError(
-                    f"Table {self._schema}.{table} does not match the backfill export, so add_files would refuse its "
-                    f"files. These columns have a non-NULL initial default: {non_null_initial_defaults}. DuckLake "
-                    "fills fields absent from previously registered v1 files with the initial default, so legacy "
-                    "rows would look like v2 rows. Recreate them without DEFAULT before registering files."
-                )
 
     def present_columns(self, table: str, columns: Collection[str]) -> set[str]:
         return set(columns) & set(self._columns(table))

@@ -1084,7 +1084,12 @@ def test_create_team_posts_upsert_with_only_set_optional_fields(
     mock_internal.request.return_value = MagicMock(status_code=200, **{"json.return_value": {}})
 
     resp = managed_warehouse.create_team(
-        org_id, 42, "my_schema", events_table_name="events_my", persons_table_name="persons_my"
+        org_id,
+        42,
+        "my_schema",
+        events_export_source_inserted_at=True,
+        events_table_name="events_my",
+        persons_table_name="persons_my",
     )
 
     assert resp.status_code == 200
@@ -1094,6 +1099,7 @@ def test_create_team_posts_upsert_with_only_set_optional_fields(
     assert mock_internal.request.call_args.kwargs["json"] == {
         "team_id": 42,
         "schema_name": "my_schema",
+        "events_export_source_inserted_at": True,
         "events_table_name": "events_my",
         "persons_table_name": "persons_my",
     }
