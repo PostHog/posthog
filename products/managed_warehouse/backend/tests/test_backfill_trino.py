@@ -80,6 +80,8 @@ class _FakeTrino:
         namespaces: tuple[str, ...] = ("team_7",),
         add_files_rows: list[list[object]] | None = None,
         non_nullable: set[str] | None = None,
+        non_null_defaults: set[str] | None = None,
+        omit_column_default: bool = False,
     ) -> None:
         self.statements: list[str] = []
         self.failures = failures or []
@@ -88,12 +90,18 @@ class _FakeTrino:
         self._namespaces = namespaces
         self._add_files_rows = add_files_rows if add_files_rows is not None else [["added_data_files", 2]]
         self._non_nullable = non_nullable or set()
+        self._non_null_defaults = non_null_defaults or set()
+        self._omit_column_default = omit_column_default
 
     def cursor(self) -> _Cursor:
         return _Cursor(self)
 
     def rows_for(self, statement: str) -> list[list[object]]:
         if "information_schema.columns" in statement:
+            if "column_default" in statement:
+                if self._omit_column_default:
+                    return [[name] for name in self._columns]
+                return [[name, "1" if name in self._non_null_defaults else None] for name in self._columns]
             return [
                 [name, data_type, "NO" if name in self._non_nullable else "YES"]
                 for name, data_type in self._columns.items()
@@ -114,8 +122,17 @@ def _catalog(
     team_id: int | None = None,
     other_team_rows: bool | list[bool] = False,
     non_nullable: set[str] | None = None,
+    non_null_defaults: set[str] | None = None,
+    omit_column_default: bool = False,
 ) -> tuple[TrinoBackfillCatalog, _FakeTrino]:
-    connection = _FakeTrino(columns, failures, other_team_rows, non_nullable=non_nullable)
+    connection = _FakeTrino(
+        columns,
+        failures,
+        other_team_rows,
+        non_nullable=non_nullable,
+        non_null_defaults=non_null_defaults,
+        omit_column_default=omit_column_default,
+    )
     return TrinoBackfillCatalog(cast("Connection", connection), team_id=team_id), connection
 
 
@@ -125,6 +142,8 @@ def _hoglake_catalog(
     namespaces: tuple[str, ...] = ("team_7",),
     add_files_rows: list[list[object]] | None = None,
     non_nullable: set[str] | None = None,
+    non_null_defaults: set[str] | None = None,
+    omit_column_default: bool = False,
 ) -> tuple[HoglakeBackfillCatalog, _FakeTrino]:
     connection = _FakeTrino(
         columns,
@@ -132,6 +151,8 @@ def _hoglake_catalog(
         namespaces=namespaces,
         add_files_rows=add_files_rows,
         non_nullable=non_nullable,
+        non_null_defaults=non_null_defaults,
+        omit_column_default=omit_column_default,
     )
     return HoglakeBackfillCatalog(cast("Connection", connection), team_id=7), connection
 
@@ -400,6 +421,48 @@ class TestEnsureTable:
             ensure()
         assert "must allow NULL" in str(raised.value)
 
+    @parameterized.expand(
+        [
+            ("null_defaults", set(), None),
+            ("non_null_inserted_at_default", {"inserted_at"}, "inserted_at"),
+            ("non_null_marker_default", {"_source_inserted_at_version"}, "_source_inserted_at_version"),
+        ]
+    )
+    def test_validates_required_null_initial_defaults(
+        self, _name: str, non_null_defaults: set[str], message: str | None
+    ) -> None:
+        catalog, _ = _catalog(V2_COLUMNS, non_null_defaults=non_null_defaults)
+
+        def ensure() -> None:
+            catalog.ensure_table(
+                "events_team_7",
+                V2_COLUMNS,
+                drop_first=False,
+                create_if_missing=False,
+                validate=True,
+                required_null_initial_default_columns=REQUIRED_NULLABLE_COLUMNS,
+            )
+
+        if message is None:
+            ensure()
+            return
+        with pytest.raises(DuckLakeTableLayoutError, match=message) as raised:
+            ensure()
+        assert "non-NULL initial default" in str(raised.value)
+
+    def test_fails_closed_when_column_default_metadata_is_missing(self) -> None:
+        catalog, _ = _catalog(V2_COLUMNS, omit_column_default=True)
+
+        with pytest.raises(DuckLakeTableLayoutError, match="cannot be verified"):
+            catalog.ensure_table(
+                "events_team_7",
+                V2_COLUMNS,
+                drop_first=False,
+                create_if_missing=False,
+                validate=True,
+                required_null_initial_default_columns=REQUIRED_NULLABLE_COLUMNS,
+            )
+
     def test_reports_present_v2_columns(self) -> None:
         catalog, connection = _catalog(V2_COLUMNS)
 
@@ -491,6 +554,48 @@ class TestHoglakeBackfillCatalog:
         with pytest.raises(DuckLakeTableLayoutError, match=message) as raised:
             ensure()
         assert "must allow NULL" in str(raised.value)
+
+    @parameterized.expand(
+        [
+            ("null_defaults", set(), None),
+            ("non_null_inserted_at_default", {"inserted_at"}, "inserted_at"),
+            ("non_null_marker_default", {"_source_inserted_at_version"}, "_source_inserted_at_version"),
+        ]
+    )
+    def test_validates_required_null_initial_defaults(
+        self, _name: str, non_null_defaults: set[str], message: str | None
+    ) -> None:
+        catalog, _ = _catalog(V2_COLUMNS, non_null_defaults=non_null_defaults)
+
+        def ensure() -> None:
+            catalog.ensure_table(
+                "events_team_7",
+                V2_COLUMNS,
+                drop_first=False,
+                create_if_missing=False,
+                validate=True,
+                required_null_initial_default_columns=REQUIRED_NULLABLE_COLUMNS,
+            )
+
+        if message is None:
+            ensure()
+            return
+        with pytest.raises(DuckLakeTableLayoutError, match=message) as raised:
+            ensure()
+        assert "non-NULL initial default" in str(raised.value)
+
+    def test_fails_closed_when_column_default_metadata_is_missing(self) -> None:
+        catalog, _ = _catalog(V2_COLUMNS, omit_column_default=True)
+
+        with pytest.raises(DuckLakeTableLayoutError, match="cannot be verified"):
+            catalog.ensure_table(
+                "events_team_7",
+                V2_COLUMNS,
+                drop_first=False,
+                create_if_missing=False,
+                validate=True,
+                required_null_initial_default_columns=REQUIRED_NULLABLE_COLUMNS,
+            )
 
     def test_reports_present_v2_columns(self) -> None:
         catalog, connection = _hoglake_catalog(V2_COLUMNS)
@@ -808,6 +913,28 @@ class TestTransientFailures:
 
         assert 1 < len(connection.statements) < 10
 
+    def test_rechecks_the_replacement_guard_when_a_statement_retries(self, _sleep) -> None:
+        conflict = _query_error(TrinoExternalError, "DUCKLAKE_COMMIT_CONFLICT", "EXTERNAL")
+        catalog, connection = _catalog(failures=[conflict])
+        checks: list[int] = []
+
+        def guard() -> None:
+            checks.append(1)
+            if len(checks) == 2:
+                raise ValueError("upgraded")
+
+        with pytest.raises(ValueError, match="upgraded"):
+            catalog.register_files(
+                "events_team_7",
+                ["s3://bucket/backfill/a.parquet"],
+                import_id="run1_ab12",
+                replacement=DuckLakeDayReplacement(column="timestamp", day=date(2024, 1, 31)),
+                before_replace=guard,
+            )
+
+        assert len(checks) == 2
+        assert len(connection.statements) == 1
+
     def test_checks_the_rows_again_when_a_base_table_change_retries(self, _sleep) -> None:
         conflict = _query_error(TrinoExternalError, "DUCKLAKE_COMMIT_CONFLICT", "EXTERNAL")
         catalog, connection = _catalog(team_id=7, failures=[None, conflict], other_team_rows=[False, True])
@@ -850,6 +977,30 @@ class TestHoglakeTransientFailures:
         assert len(connection.statements) == 2
         assert connection.statements[0] == connection.statements[1]
         assert "import_id => 'run1_ab12'" in connection.statements[1]
+
+    def test_rechecks_the_replacement_guard_when_registration_retries(self, _sleep) -> None:
+        conflict = _query_error(TrinoExternalError, "TRANSACTION_CONFLICT", "EXTERNAL")
+        catalog, connection = _hoglake_catalog(failures=[conflict])
+        checks: list[int] = []
+
+        def guard() -> None:
+            checks.append(1)
+            if len(checks) == 2:
+                raise ValueError("upgraded")
+
+        with pytest.raises(ValueError, match="upgraded"):
+            catalog.register_export(
+                "events",
+                location=TestHoglakeBackfillCatalog.LOCATION,
+                file_prefix="run1_ab12_",
+                import_id="run1_ab12",
+                expected_rows=1,
+                replacement=DuckLakeDayReplacement(column="timestamp", day=date(2024, 1, 31)),
+                before_replace=guard,
+            )
+
+        assert len(checks) == 2
+        assert len(connection.statements) == 1
 
     def test_raises_a_rejection_without_repeating_it(self, _sleep) -> None:
         failure = _query_error(TrinoUserError, "INVALID_PROCEDURE_ARGUMENT", "USER_ERROR")

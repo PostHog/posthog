@@ -1805,6 +1805,7 @@ def validate_duckling_schema(
                 WHERE s.schema_name = %s
                   AND t.table_name = %s
                   AND c.end_snapshot IS NULL
+                  AND c.parent_column IS NULL
                 """,
                 ("posthog", target.events_table),
             )
@@ -1875,6 +1876,27 @@ def _assert_v1_events_replacement_on_v1_table(
     present = EVENTS_SOURCE_INSERTED_AT_REQUIRED_COLUMNS & columns
     if present:
         raise _v1_replacement_on_upgraded_table_error(target, present)
+
+
+def _v1_events_replacement_guard(
+    config: DucklingBackfillConfig,
+    target: DucklingTarget,
+    conn: psycopg.Connection[Any],
+) -> Callable[[], None] | None:
+    if config.events_export_source_inserted_at or not config.cleanup_existing_partition_data:
+        return None
+    return functools.partial(_assert_v1_events_replacement_on_v1_table, target, conn)
+
+
+def _drop_events_table_for_backfill(
+    config: DucklingBackfillConfig,
+    target: DucklingTarget,
+    conn: psycopg.Connection[Any],
+) -> None:
+    before_drop = _v1_events_replacement_guard(config, target, conn)
+    if before_drop is not None:
+        before_drop()
+    conn.execute(f"DROP TABLE IF EXISTS {DUCKLAKE_ALIAS}.posthog.{target.events_table}")
 
 
 def _check_v1_events_replacement(
@@ -2012,6 +2034,8 @@ def delete_events_partition_data(
     team_id: int,
     partition_date: datetime,
     conn: psycopg.Connection[Any],
+    *,
+    before_delete: Callable[[], None] | None = None,
 ) -> int:
     """Delete existing events data for a specific team_id and date from DuckLake.
 
@@ -2040,6 +2064,8 @@ def delete_events_partition_data(
     """
 
     try:
+        if before_delete is not None:
+            before_delete()
         with conn.cursor() as cur:
             cur.execute(delete_sql, (team_id, date_str, next_date_str))
             deleted_count = cur.rowcount if cur.rowcount != -1 else 0
@@ -2690,6 +2716,8 @@ def register_files_with_duckling(
     s3_glob: str,
     config: DucklingBackfillConfig,
     conn: psycopg.Connection[Any],
+    *,
+    before_register: Callable[[], None] | None = None,
 ) -> int:
     """Register every Parquet file a fanned-out events export produced.
 
@@ -2733,6 +2761,8 @@ def register_files_with_duckling(
             return 0
 
         context.log.info(f"Registering {len(files)} file(s) with DuckLake from {s3_glob}")
+        if before_register is not None:
+            before_register()
         for s3_path in files:
             # allow_missing tolerates columns the live ingestion path added to the
             # duckling table via schema evolution but the backfill export doesn't carry.
@@ -3244,9 +3274,12 @@ def _register_hoglake_export(
     import_id: str,
     replacement: DuckLakeDayReplacement | DuckLakeTableReplacement | None,
     rebuild: bool,
+    before_replace: Callable[[], None] | None = None,
 ) -> int:
     location = _hoglake_registration_location(exported.s3_glob)
     if rebuild:
+        if before_replace is not None:
+            before_replace()
         catalog.replace_table(table, column_types)
     added = catalog.register_export(
         table,
@@ -3255,6 +3288,7 @@ def _register_hoglake_export(
         import_id=import_id,
         expected_rows=exported.rows,
         replacement=replacement,
+        before_replace=before_replace,
     )
     context.log.info(f"Registered {added} file(s) for {label} in {table} through hoglake")
     logger.info(
@@ -3273,6 +3307,7 @@ def backfill_through_trino(
     exports: Sequence[TrinoExport],
     settings: dict[str, Any],
     required_nullable_columns: Collection[str] = (),
+    required_null_initial_default_columns: Collection[str] = (),
     replacement_guard: Callable[[DuckLakeBackfillCatalog | HoglakeBackfillCatalog], None] = _no_replacement_guard,
 ) -> TrinoBackfillResult:
     """Export each item from ClickHouse and register its files through Trino instead of duckgres.
@@ -3310,6 +3345,7 @@ def backfill_through_trino(
 
     if register:
         with connect() as catalog:
+            replacement_guard(catalog)
             try:
                 catalog.ensure_table(
                     table,
@@ -3318,6 +3354,7 @@ def backfill_through_trino(
                     create_if_missing=config.create_tables_if_missing,
                     validate=not config.skip_schema_validation,
                     required_nullable_columns=required_nullable_columns,
+                    required_null_initial_default_columns=required_null_initial_default_columns,
                 )
             except DuckLakeTableLayoutError:
                 if not replaces_table:
@@ -3327,7 +3364,6 @@ def backfill_through_trino(
                     f"{table} does not have the column types of the export, so this run rebuilds it before it "
                     "registers files"
                 )
-            replacement_guard(catalog)
     for item in exports:
         # A new prefix for every export, because an export under an earlier prefix would overwrite files that
         # DuckLake already registered with their row counts and statistics.
@@ -3357,6 +3393,7 @@ def backfill_through_trino(
                     import_id=prefix,
                     replacement=replacement,
                     rebuild=rebuild,
+                    before_replace=functools.partial(replacement_guard, catalog) if replacement is not None else None,
                 )
             rebuild = False
             continue
@@ -3364,17 +3401,25 @@ def backfill_through_trino(
         # An export can outlive the Trino service credential, which cannot be renewed after it expires.
         with connect() as catalog:
             ducklake_catalog = cast(DuckLakeBackfillCatalog, catalog)
+            before_replace = functools.partial(replacement_guard, ducklake_catalog) if replacement is not None else None
             if rebuild:
                 # The rebuild waits until the export finished, to keep the window with an empty table short. A file
                 # count that add_files refuses fails here, before the rebuild empties the table.
+                replacement_guard(ducklake_catalog)
                 ducklake_catalog.validate_file_count(files)
                 ducklake_catalog.replace_table(table, column_types)
                 rebuild = False
             if files:
-                ducklake_catalog.register_files(table, files, import_id=prefix, replacement=replacement)
+                ducklake_catalog.register_files(
+                    table,
+                    files,
+                    import_id=prefix,
+                    replacement=replacement,
+                    before_replace=before_replace,
+                )
                 files_registered += len(files)
             elif replacement is not None:
-                ducklake_catalog.delete_rows(table, replacement)
+                ducklake_catalog.delete_rows(table, replacement, before_replace=before_replace)
         context.log.info(f"Registered {len(files)} file(s) for {item.label} in {table} through Trino")
         logger.info(
             "duckling_trino_files_registered",
@@ -3478,6 +3523,7 @@ class _EventsExportSchema:
     expected_columns: Collection[str]
     required_column_types: Mapping[str, tuple[str, bool]] | None
     required_nullable_columns: Collection[str]
+    required_null_initial_default_columns: Collection[str]
     table_ddl: str
     trino_columns: str
     trino_column_types: Mapping[str, str]
@@ -3500,6 +3546,7 @@ def _events_export_schema(config: DucklingBackfillConfig) -> _EventsExportSchema
             expected_columns=EXPECTED_DUCKLAKE_EVENTS_COLUMNS_V2,
             required_column_types=EVENTS_SOURCE_INSERTED_AT_REQUIRED_COLUMN_TYPES,
             required_nullable_columns=EVENTS_SOURCE_INSERTED_AT_REQUIRED_COLUMNS,
+            required_null_initial_default_columns=EVENTS_SOURCE_INSERTED_AT_REQUIRED_COLUMNS,
             table_ddl=EVENTS_TABLE_DDL_V2,
             trino_columns=EVENTS_TRINO_COLUMNS_V2,
             trino_column_types=EVENTS_TRINO_COLUMN_TYPES_V2,
@@ -3509,6 +3556,7 @@ def _events_export_schema(config: DucklingBackfillConfig) -> _EventsExportSchema
         expected_columns=EXPECTED_DUCKLAKE_EVENTS_COLUMNS,
         required_column_types=None,
         required_nullable_columns=frozenset(),
+        required_null_initial_default_columns=frozenset(),
         table_ddl=EVENTS_TABLE_DDL,
         trino_columns=EVENTS_TRINO_COLUMNS,
         trino_column_types=EVENTS_TRINO_COLUMN_TYPES,
@@ -3533,6 +3581,7 @@ def _backfill_events_through_trino(
         column_types=schema.trino_column_types,
         settings=trino_settings,
         required_nullable_columns=schema.required_nullable_columns,
+        required_null_initial_default_columns=schema.required_null_initial_default_columns,
         replacement_guard=replacement_guard,
         exports=[
             TrinoExport(
@@ -3616,7 +3665,7 @@ def _run_duckling_events_backfill(context: AssetExecutionContext, config: Duckli
                 try:
                     session.run(
                         "drop events table",
-                        lambda c: c.execute(f"DROP TABLE IF EXISTS {DUCKLAKE_ALIAS}.posthog.{target.events_table}"),
+                        functools.partial(_drop_events_table_for_backfill, config, target),
                     )
                 except Exception:
                     context.log.exception(f"Failed to drop events table for team_id={team_id}")
@@ -3670,7 +3719,14 @@ def _run_duckling_events_backfill(context: AssetExecutionContext, config: Duckli
             if session is not None and config.cleanup_existing_partition_data:
 
                 def delete_events_partition(conn: psycopg.Connection[Any], date: datetime = partition_date) -> None:
-                    delete_events_partition_data(context, target, team_id, date, conn=conn)
+                    delete_events_partition_data(
+                        context,
+                        target,
+                        team_id,
+                        date,
+                        conn=conn,
+                        before_delete=_v1_events_replacement_guard(config, target, conn),
+                    )
 
                 session.run(f"delete events partition {date_str}", delete_events_partition)
 
@@ -3712,9 +3768,24 @@ def _run_duckling_events_backfill(context: AssetExecutionContext, config: Duckli
                         # day's range first (idempotent DELETE) then re-add all of this run's
                         # files — the net state is exactly this run's file set for the day,
                         # wherever the prior attempt died.
+                        before_replace = _v1_events_replacement_guard(config, target, conn)
                         if config.cleanup_existing_partition_data:
-                            delete_events_partition_data(context, target, team_id, date, conn=conn)
-                        return register_files_with_duckling(context, target, glob, config, conn)
+                            delete_events_partition_data(
+                                context,
+                                target,
+                                team_id,
+                                date,
+                                conn=conn,
+                                before_delete=before_replace,
+                            )
+                        return register_files_with_duckling(
+                            context,
+                            target,
+                            glob,
+                            config,
+                            conn,
+                            before_register=before_replace,
+                        )
 
                     total_registered += session.run(f"register events files {date_str}", register_events_files)
 

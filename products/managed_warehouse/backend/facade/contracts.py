@@ -12,7 +12,7 @@ behavior change, not a contract improvement.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
@@ -530,7 +530,7 @@ class DuckLakeTableReplacement:
 
 
 class DuckLakeTableLayoutError(ValueError):
-    """The table's column types or nullability differ from the backfill export, so add_files refuses its files."""
+    """The table's column types, nullability, or defaults differ from the backfill export."""
 
 
 # The connector behind an organization's managed Trino catalog. The backend is fixed when the warehouse is created.
@@ -549,6 +549,7 @@ class DuckLakeBackfillCatalog(Protocol):
         create_if_missing: bool,
         validate: bool,
         required_nullable_columns: Collection[str] = (),
+        required_null_initial_default_columns: Collection[str] = (),
     ) -> None: ...
 
     def present_columns(self, table: str, columns: Collection[str]) -> set[str]: ...
@@ -564,9 +565,16 @@ class DuckLakeBackfillCatalog(Protocol):
         *,
         import_id: str,
         replacement: DuckLakeDayReplacement | DuckLakeTableReplacement | None,
+        before_replace: Callable[[], None] | None = None,
     ) -> int: ...
 
-    def delete_rows(self, table: str, replacement: DuckLakeDayReplacement | DuckLakeTableReplacement) -> None: ...
+    def delete_rows(
+        self,
+        table: str,
+        replacement: DuckLakeDayReplacement | DuckLakeTableReplacement,
+        *,
+        before_replace: Callable[[], None] | None = None,
+    ) -> None: ...
 
 
 @frozen
@@ -636,6 +644,7 @@ class HoglakeBackfillCatalog(Protocol):
         create_if_missing: bool,
         validate: bool,
         required_nullable_columns: Collection[str] = (),
+        required_null_initial_default_columns: Collection[str] = (),
     ) -> None: ...
 
     def present_columns(self, table: str, columns: Collection[str]) -> set[str]: ...
@@ -651,6 +660,7 @@ class HoglakeBackfillCatalog(Protocol):
         import_id: str,
         expected_rows: int,
         replacement: DuckLakeDayReplacement | DuckLakeTableReplacement | None,
+        before_replace: Callable[[], None] | None = None,
     ) -> int: ...
 
 

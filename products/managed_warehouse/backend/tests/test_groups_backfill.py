@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Collection, Iterator
+from collections.abc import Callable, Collection, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -334,6 +334,7 @@ class _FakeGroupsCatalog:
         import_id: str,
         expected_rows: int,
         replacement: DuckLakeDayReplacement | DuckLakeTableReplacement | None,
+        before_replace: Callable[[], None] | None = None,
     ) -> int:
         self.exports.append((table, location, file_prefix, import_id, expected_rows, replacement))
         return 1
@@ -347,6 +348,7 @@ class _FakeGroupsCatalog:
         create_if_missing: bool,
         validate: bool,
         required_nullable_columns: Collection[str] = (),
+        required_null_initial_default_columns: Collection[str] = (),
     ) -> None:
         self.tables.append((table, dict(columns)))
 
@@ -357,6 +359,7 @@ class _FakeGroupsCatalog:
         *,
         import_id: str,
         replacement: DuckLakeDayReplacement | DuckLakeTableReplacement | None,
+        before_replace: Callable[[], None] | None = None,
     ) -> int:
         self.registered.append((table, list(files), replacement))
         return len(files)

@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import time
 import contextlib
-from collections.abc import Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from datetime import date, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -321,8 +321,18 @@ class TrinoBackfillCatalog(_StatementRunner):
         return f"{self._catalog}.{escape_trino_identifier(BACKFILL_SCHEMA)}.{escape_trino_identifier(table)}"
 
     @_retry_transient
-    def _run_removal(self, table: str, change: str, replacement: Replacement | None, statement: str) -> list[list[Any]]:
-        # A commit conflict means that another writer changed the table, so every attempt checks the rows again.
+    def _run_removal(
+        self,
+        table: str,
+        change: str,
+        replacement: Replacement | None,
+        statement: str,
+        before_replace: Callable[[], None] | None = None,
+    ) -> list[list[Any]]:
+        # A commit conflict means that another writer changed the table, so every attempt checks the schema and
+        # rows again before retrying the destructive statement.
+        if before_replace is not None:
+            before_replace()
         self._refuse_shared_table(table, change, replacement)
         return self._execute(statement)
 
@@ -335,6 +345,7 @@ class TrinoBackfillCatalog(_StatementRunner):
         create_if_missing: bool,
         validate: bool,
         required_nullable_columns: Collection[str] = (),
+        required_null_initial_default_columns: Collection[str] = (),
     ) -> None:
         if drop_first:
             drop = f"DROP TABLE IF EXISTS {self._table(table)}"
@@ -346,10 +357,19 @@ class TrinoBackfillCatalog(_StatementRunner):
             self._run(f"CREATE SCHEMA IF NOT EXISTS {self._catalog}.{escape_trino_identifier(BACKFILL_SCHEMA)}")
             self._run(f"CREATE TABLE IF NOT EXISTS {self._table(table)} ({_column_definitions(columns)})")
         if validate:
-            self._validate(table, columns, required_nullable_columns)
+            self._validate(
+                table,
+                columns,
+                required_nullable_columns,
+                required_null_initial_default_columns,
+            )
 
     def _validate(
-        self, table: str, columns: Mapping[str, str], required_nullable_columns: Collection[str] = ()
+        self,
+        table: str,
+        columns: Mapping[str, str],
+        required_nullable_columns: Collection[str] = (),
+        required_null_initial_default_columns: Collection[str] = (),
     ) -> None:
         # A table can have more columns than the export, because add_files reads a missing column as NULL.
         actual = self._column_metadata(table)
@@ -374,6 +394,24 @@ class TrinoBackfillCatalog(_StatementRunner):
                 f"files. These columns must allow NULL: {non_nullable}. Alter them to drop NOT NULL before "
                 "registering files."
             )
+        if required_null_initial_default_columns:
+            defaults = self._column_defaults(table)
+            missing_defaults = sorted(set(required_null_initial_default_columns) - set(defaults))
+            if missing_defaults:
+                raise DuckLakeTableLayoutError(
+                    f"Table {BACKFILL_SCHEMA}.{table} has no column default metadata for columns required for "
+                    f"events_export_source_inserted_at: {missing_defaults}. Cannot verify their initial defaults."
+                )
+            non_null_initial_defaults = {
+                name: defaults[name] for name in required_null_initial_default_columns if defaults[name] is not None
+            }
+            if non_null_initial_defaults:
+                raise DuckLakeTableLayoutError(
+                    f"Table {BACKFILL_SCHEMA}.{table} does not match the backfill export, so add_files would refuse "
+                    f"its files. These columns have a non-NULL initial default: {non_null_initial_defaults}. "
+                    "DuckLake fills fields absent from previously registered v1 files with the initial default, so "
+                    "legacy rows would look like v2 rows. Recreate them without DEFAULT before registering files."
+                )
 
     def _column_metadata(self, table: str) -> dict[str, tuple[str, bool]]:
         rows = self._run(
@@ -381,6 +419,22 @@ class TrinoBackfillCatalog(_StatementRunner):
             f"WHERE table_schema = {escape_trino_string(BACKFILL_SCHEMA)} AND table_name = {escape_trino_string(table)}"
         )
         return {str(name): (str(data_type), str(is_nullable).upper() == "YES") for name, data_type, is_nullable in rows}
+
+    def _column_defaults(self, table: str) -> dict[str, str | None]:
+        rows = self._run(
+            f"SELECT column_name, column_default FROM {self._catalog}.information_schema.columns "
+            f"WHERE table_schema = {escape_trino_string(BACKFILL_SCHEMA)} AND table_name = {escape_trino_string(table)}"
+        )
+        defaults: dict[str, str | None] = {}
+        for row in rows:
+            if len(row) < 2:
+                raise DuckLakeTableLayoutError(
+                    f"Table {BACKFILL_SCHEMA}.{table} did not return column default metadata, so its initial "
+                    "defaults cannot be verified. Refusing to register files without that check."
+                )
+            name, column_default = row[:2]
+            defaults[str(name)] = None if column_default is None else str(column_default)
+        return defaults
 
     def _columns(self, table: str) -> dict[str, str]:
         return {name: data_type for name, (data_type, _nullable) in self._column_metadata(table).items()}
@@ -406,7 +460,13 @@ class TrinoBackfillCatalog(_StatementRunner):
             )
 
     def register_files(
-        self, table: str, files: Sequence[str], *, import_id: str, replacement: Replacement | None
+        self,
+        table: str,
+        files: Sequence[str],
+        *,
+        import_id: str,
+        replacement: Replacement | None,
+        before_replace: Callable[[], None] | None = None,
     ) -> int:
         """Add the files and remove the rows they replace in one snapshot.
 
@@ -432,15 +492,21 @@ class TrinoBackfillCatalog(_StatementRunner):
         if replacement is None:
             rows = self._run(statement)
         else:
-            rows = self._run_removal(table, "replace rows in", replacement, statement)
+            rows = self._run_removal(table, "replace rows in", replacement, statement, before_replace)
         return _added_data_files(rows)
 
-    def delete_rows(self, table: str, replacement: Replacement) -> None:
+    def delete_rows(
+        self,
+        table: str,
+        replacement: Replacement,
+        *,
+        before_replace: Callable[[], None] | None = None,
+    ) -> None:
         """Remove the rows an export replaces when the export wrote no files."""
         statement = f"DELETE FROM {self._table(table)}"
         if isinstance(replacement, DuckLakeDayReplacement):
             statement += f" WHERE {_day_predicate(replacement)}"
-        self._run_removal(table, "replace rows in", replacement, statement)
+        self._run_removal(table, "replace rows in", replacement, statement, before_replace)
 
 
 def hoglake_schema(team_id: int) -> str:
@@ -494,6 +560,7 @@ class HoglakeBackfillCatalog(_StatementRunner):
         create_if_missing: bool,
         validate: bool,
         required_nullable_columns: Collection[str] = (),
+        required_null_initial_default_columns: Collection[str] = (),
     ) -> None:
         self._require_namespace()
         if drop_first:
@@ -504,7 +571,12 @@ class HoglakeBackfillCatalog(_StatementRunner):
                 f"{self._partitioning(table)}"
             )
         if validate:
-            self._validate(table, columns, required_nullable_columns)
+            self._validate(
+                table,
+                columns,
+                required_nullable_columns,
+                required_null_initial_default_columns,
+            )
 
     def _column_metadata(self, table: str) -> dict[str, tuple[str, bool]]:
         rows = self._run(
@@ -513,11 +585,31 @@ class HoglakeBackfillCatalog(_StatementRunner):
         )
         return {str(name): (str(data_type), str(is_nullable).upper() == "YES") for name, data_type, is_nullable in rows}
 
+    def _column_defaults(self, table: str) -> dict[str, str | None]:
+        rows = self._run(
+            f"SELECT column_name, column_default FROM {self._catalog}.information_schema.columns "
+            f"WHERE table_schema = {escape_trino_string(self._schema)} AND table_name = {escape_trino_string(table)}"
+        )
+        defaults: dict[str, str | None] = {}
+        for row in rows:
+            if len(row) < 2:
+                raise DuckLakeTableLayoutError(
+                    f"Table {self._schema}.{table} did not return column default metadata, so its initial defaults "
+                    "cannot be verified. Refusing to register files without that check."
+                )
+            name, column_default = row[:2]
+            defaults[str(name)] = None if column_default is None else str(column_default)
+        return defaults
+
     def _columns(self, table: str) -> dict[str, str]:
         return {name: data_type for name, (data_type, _nullable) in self._column_metadata(table).items()}
 
     def _validate(
-        self, table: str, columns: Mapping[str, str], required_nullable_columns: Collection[str] = ()
+        self,
+        table: str,
+        columns: Mapping[str, str],
+        required_nullable_columns: Collection[str] = (),
+        required_null_initial_default_columns: Collection[str] = (),
     ) -> None:
         actual = self._column_metadata(table)
         if not actual:
@@ -540,6 +632,24 @@ class HoglakeBackfillCatalog(_StatementRunner):
                 f"files. These columns must allow NULL: {non_nullable}. Alter them to drop NOT NULL before "
                 "registering files."
             )
+        if required_null_initial_default_columns:
+            defaults = self._column_defaults(table)
+            missing_defaults = sorted(set(required_null_initial_default_columns) - set(defaults))
+            if missing_defaults:
+                raise DuckLakeTableLayoutError(
+                    f"Table {self._schema}.{table} has no column default metadata for columns required for "
+                    f"events_export_source_inserted_at: {missing_defaults}. Cannot verify their initial defaults."
+                )
+            non_null_initial_defaults = {
+                name: defaults[name] for name in required_null_initial_default_columns if defaults[name] is not None
+            }
+            if non_null_initial_defaults:
+                raise DuckLakeTableLayoutError(
+                    f"Table {self._schema}.{table} does not match the backfill export, so add_files would refuse its "
+                    f"files. These columns have a non-NULL initial default: {non_null_initial_defaults}. DuckLake "
+                    "fills fields absent from previously registered v1 files with the initial default, so legacy "
+                    "rows would look like v2 rows. Recreate them without DEFAULT before registering files."
+                )
 
     def present_columns(self, table: str, columns: Collection[str]) -> set[str]:
         return set(columns) & set(self._columns(table))
@@ -560,6 +670,7 @@ class HoglakeBackfillCatalog(_StatementRunner):
         import_id: str,
         expected_rows: int,
         replacement: Replacement | None,
+        before_replace: Callable[[], None] | None = None,
     ) -> int:
         """Add the files under `location` that start with `file_prefix`, and end the files they replace, in one commit.
 
@@ -594,4 +705,22 @@ class HoglakeBackfillCatalog(_StatementRunner):
                 ]
             case DuckLakeTableReplacement():
                 options.append("replace => true")
-        return _added_data_files(self._run(f"ALTER TABLE {self._table(table)} EXECUTE add_files({', '.join(options)})"))
+        statement = f"ALTER TABLE {self._table(table)} EXECUTE add_files({', '.join(options)})"
+        if replacement is None:
+            rows = self._run(statement)
+        else:
+            rows = self._run_removal(table, "replace rows in", replacement, statement, before_replace)
+        return _added_data_files(rows)
+
+    @_retry_transient
+    def _run_removal(
+        self,
+        table: str,
+        change: str,
+        replacement: Replacement | None,
+        statement: str,
+        before_replace: Callable[[], None] | None = None,
+    ) -> list[list[Any]]:
+        if before_replace is not None:
+            before_replace()
+        return self._execute(statement)
