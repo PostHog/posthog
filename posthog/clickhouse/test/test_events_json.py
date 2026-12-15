@@ -141,3 +141,148 @@ class TestEventsJsonRecent(ClickhouseTestMixin, BaseTest):
             "person_properties": person_properties,
             "temporary_properties": {"$set": {"email": "a@example.com"}},
         }
+
+
+class TestEventSourceReceiptCapture(ClickhouseTestMixin, BaseTest):
+    def test_legacy_insert_captures_only_identified_rows_with_stored_clocks(self) -> None:
+        team_id = self.team.pk
+        default_uuid, explicit_uuid, null_uuid, ordinary_uuid = uuid4(), uuid4(), uuid4(), uuid4()
+        params = {
+            "team_id": team_id,
+            "default_uuid": default_uuid,
+            "explicit_uuid": explicit_uuid,
+            "null_uuid": null_uuid,
+            "ordinary_uuid": ordinary_uuid,
+        }
+        sync_execute(
+            """
+            INSERT INTO sharded_events
+                (uuid, event, properties, timestamp, team_id, distinct_id, source_id, copy_id, inserted_at, _timestamp)
+            VALUES
+                (%(default_uuid)s, 'receipt-test', '{}', now64(), %(team_id)s, 'distinct', 'source-default', 'copy-default', DEFAULT, now()),
+                (%(explicit_uuid)s, 'receipt-test', '{}', now64(), %(team_id)s, 'distinct', 'source-explicit', 'copy-explicit', '2026-01-02 03:04:05.123456', now()),
+                (%(null_uuid)s, 'receipt-test', '{}', now64(), %(team_id)s, 'distinct', 'source-null', 'copy-null', NULL, now()),
+                (%(ordinary_uuid)s, 'receipt-test', '{}', now64(), %(team_id)s, 'distinct', '', '', now64(), now())
+            """,
+            params,
+        )
+        stored_default = sync_execute(
+            "SELECT ifNull(toString(inserted_at), 'NULL') FROM sharded_events WHERE team_id = %(team_id)s AND uuid = %(default_uuid)s",
+            params,
+        )[0][0]
+        rows = sync_execute(
+            """
+            SELECT source_id, copy_id, toString(event_uuid), ifNull(toString(inserted_at), 'NULL'), isNull(inserted_at),
+                   target_table, target_generation, _source_inserted_at_version
+            FROM event_source_receipts
+            WHERE team_id = %(team_id)s
+            ORDER BY source_id
+            """,
+            {"team_id": team_id},
+        )
+        assert rows == [
+            (
+                "source-default",
+                "copy-default",
+                str(default_uuid),
+                stored_default,
+                0,
+                "sharded_events",
+                "sharded_events-v1",
+                1,
+            ),
+            (
+                "source-explicit",
+                "copy-explicit",
+                str(explicit_uuid),
+                "2026-01-02 03:04:05.123456",
+                0,
+                "sharded_events",
+                "sharded_events-v1",
+                1,
+            ),
+            ("source-null", "copy-null", str(null_uuid), "NULL", 1, "sharded_events", "sharded_events-v1", 1),
+        ]
+
+    def test_retry_insert_preserves_each_stored_clock_across_merge(self) -> None:
+        team_id = self.team.pk
+        retry_uuid = uuid4()
+        params = {"team_id": team_id, "retry_uuid": retry_uuid}
+        sync_execute(
+            """
+            INSERT INTO sharded_events
+                (uuid, event, properties, timestamp, team_id, distinct_id, source_id, copy_id, inserted_at, _timestamp)
+            VALUES
+                (%(retry_uuid)s, 'receipt-test', '{}', now64(), %(team_id)s, 'distinct', 'source-retry', 'copy-retry', '2026-01-02 03:04:05.111111', '2026-01-02 03:04:05'),
+                (%(retry_uuid)s, 'receipt-test', '{}', now64(), %(team_id)s, 'distinct', 'source-retry', 'copy-retry', '2026-01-02 03:04:06.222222', '2026-01-02 03:04:06')
+            """,
+            params,
+        )
+        sync_execute("OPTIMIZE TABLE sharded_events FINAL")
+        rows = sync_execute(
+            """
+            SELECT source_id, copy_id, toString(event_uuid), toString(inserted_at), target_table, target_generation
+            FROM event_source_receipts
+            WHERE team_id = %(team_id)s
+            ORDER BY toString(inserted_at)
+            """,
+            params,
+        )
+        assert rows == [
+            (
+                "source-retry",
+                "copy-retry",
+                str(retry_uuid),
+                "2026-01-02 03:04:05.111111",
+                "sharded_events",
+                "sharded_events-v1",
+            ),
+            (
+                "source-retry",
+                "copy-retry",
+                str(retry_uuid),
+                "2026-01-02 03:04:06.222222",
+                "sharded_events",
+                "sharded_events-v1",
+            ),
+        ]
+
+    def test_events_json_insert_captures_only_identified_rows(self) -> None:
+        team_id = self.team.pk
+        identified_uuid, ordinary_uuid = uuid4(), uuid4()
+        sync_execute(
+            """
+            INSERT INTO sharded_events_json
+                (uuid, event, timestamp, team_id, distinct_id, source_id, copy_id, inserted_at, _timestamp)
+            VALUES
+                (%(identified_uuid)s, 'receipt-test', now64(), %(team_id)s, 'distinct', 'source-json', 'copy-json', '2026-01-02 03:04:05.123456', now()),
+                (%(ordinary_uuid)s, 'receipt-test', now64(), %(team_id)s, 'distinct', '', '', now64(), now())
+            """,
+            {
+                "team_id": team_id,
+                "identified_uuid": identified_uuid,
+                "ordinary_uuid": ordinary_uuid,
+            },
+        )
+        rows = sync_execute(
+            """
+            SELECT source_id, copy_id, toString(event_uuid), ifNull(toString(inserted_at), 'NULL'), isNull(inserted_at),
+                   target_table, target_generation, _source_inserted_at_version
+            FROM event_source_receipts
+            WHERE team_id = %(team_id)s
+            ORDER BY source_id
+            """,
+            {"team_id": team_id},
+        )
+        assert rows == [
+            (
+                "source-json",
+                "copy-json",
+                str(identified_uuid),
+                "2026-01-02 03:04:05.123456",
+                0,
+                "sharded_events_json",
+                "sharded_events_json-v1",
+                1,
+            )
+        ]

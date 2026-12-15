@@ -1083,7 +1083,7 @@ COPY_EVENTS_JSON_BETWEEN_TEAMS = (
     temporary_properties_null_keys, timestamp, distinct_id, elements_chain, created_at, captured_at, person_id,
     person_created_at, person_properties, person_properties_null_keys, group0_properties, group1_properties,
     group2_properties, group3_properties, group4_properties, group0_created_at, group1_created_at, group2_created_at,
-    group3_created_at, group4_created_at, person_mode, total_event_size, source_id, copy_id""",
+    group3_created_at, group4_created_at, person_mode, total_event_size""",
     )
     + _SHARD_LOCAL_COPY_SETTINGS
 )

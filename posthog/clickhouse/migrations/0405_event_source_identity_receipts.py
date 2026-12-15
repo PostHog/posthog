@@ -12,7 +12,7 @@ from posthog.models.event.sql import (
     KAFKA_EVENTS_NATIVE_JSON_TABLE_SQL,
     KAFKA_EVENTS_TABLE_JSON_SQL,
 )
-from posthog.run_mode import run_mode
+from posthog.run_mode import RunMode, run_mode
 
 _SOURCE_IDENTITY_COLUMNS_SQL = "ADD COLUMN IF NOT EXISTS source_id String, ADD COLUMN IF NOT EXISTS copy_id String"
 
@@ -88,10 +88,34 @@ operations = [
         is_alter_on_replicated_table=False,
     ),
     run_sql_with_exceptions(
-        _add_source_identity_columns("writable_events"),
-        node_roles=[NodeRole.DATA],
+        _add_source_identity_columns("events"),
+        node_roles=[NodeRole.AUX],
         sharded=False,
         is_alter_on_replicated_table=False,
+    ),
+    *(
+        [
+            run_sql_with_exceptions(
+                _add_source_identity_columns("events"),
+                node_roles=[NodeRole.SESSIONS],
+                sharded=False,
+                is_alter_on_replicated_table=False,
+            )
+        ]
+        if run_mode().is_deployed_cloud
+        else []
+    ),
+    *(
+        [
+            run_sql_with_exceptions(
+                _add_source_identity_columns("writable_events"),
+                node_roles=[NodeRole.DATA],
+                sharded=False,
+                is_alter_on_replicated_table=False,
+            )
+        ]
+        if run_mode() != RunMode.CLOUD_US
+        else []
     ),
     *(
         [
