@@ -32,6 +32,7 @@ from posthog.dags.events_backfill_to_duckling import (
     EVENTS_COLUMNS_V2,
     EVENTS_CONCURRENCY_TAG,
     EVENTS_SOURCE_INSERTED_AT_MARKER_COLUMN,
+    EVENTS_SOURCE_INSERTED_AT_PROVENANCE_GUARD_ERROR,
     EVENTS_SOURCE_INSERTED_AT_REQUIRED_COLUMNS,
     EVENTS_TABLE_COMMON_COLUMNS,
     EVENTS_TABLE_DDL,
@@ -67,6 +68,8 @@ from posthog.dags.events_backfill_to_duckling import (
     _DuckgresSession,
     _ducklake_file_partition_value_fixup_enabled,
     _estimate_export_row_count,
+    _events_source_part_proof_sql,
+    _events_source_part_proof_summary_sql,
     _execute_export_with_retry,
     _fixup_partition_values_for_added_files,
     _get_cluster,
@@ -2158,6 +2161,19 @@ class TestExportClickhouseRetries:
         _execute_export_with_retry(client, "INSERT INTO FUNCTION s3(...)", {}, "info")
         assert client.execute.call_count == 2
 
+    @patch("tenacity.nap.time.sleep")
+    def test_source_provenance_guard_failure_is_not_retried(self, sleep):
+        client = MagicMock()
+        client.execute.side_effect = ClickHouseError(
+            f"Code: 395. DB::Exception: {EVENTS_SOURCE_INSERTED_AT_PROVENANCE_GUARD_ERROR}"
+        )
+
+        with pytest.raises(ValueError, match="Cannot export source inserted_at"):
+            _execute_export_with_retry(client, "INSERT INTO FUNCTION s3(...)", {}, "info")
+
+        assert client.execute.call_count == 1
+        sleep.assert_not_called()
+
     def test_compute_fanout_is_pure(self):
         # No client, no I/O — proves the decorator isn't (re)attached to the arithmetic.
         assert _compute_fanout(10_000_000, 1_000_000, 256) == 10
@@ -2177,7 +2193,6 @@ class TestExportFanOut:
         if kwargs.get("uses_source_inserted_at"):
             client.execute.side_effect = [
                 [("default", "MergeTree", "")],
-                [(0, 0, 0)],
                 [(row_count,)],
                 None,
             ]
@@ -2281,21 +2296,14 @@ class TestExportFanOut:
         assert "now64(6) as _inserted_at" in insert_sql
         statements = [call.args[0] for call in client.execute.call_args_list]
         assert any("system.tables" in statement for statement in statements)
-        assert any("system.parts" in statement for statement in statements)
-        assert any("system.parts_columns" in statement for statement in statements)
+        assert "system.parts" in insert_sql and "system.parts_columns" in insert_sql
+        assert "LEFT JOIN" in insert_sql and "source_part_proof" in insert_sql
+        assert "source_events._part_data_version" in insert_sql
+        assert "throwIf(" in insert_sql
+        assert EVENTS_SOURCE_INSERTED_AT_PROVENANCE_GUARD_ERROR in insert_sql
+        assert "p.database = 'default'" in insert_sql and "p.table = 'events'" in insert_sql
         assert "system.columns" not in insert_sql and "system.columns" not in count_sql
-        parts_call = next(call for call in client.execute.call_args_list if "system.parts" in call.args[0])
-        parts_query, parts_params = parts_call.args
-        assert "SELECT DISTINCT _part" in parts_query
-        assert "FROM default.events" in parts_query
-        assert "team_id = %(team_id)s" in parts_query
-        assert "toDate(timestamp) IN %(dates)s" in parts_query
-        assert parts_params == {
-            "database": "default",
-            "table": "events",
-            "team_id": 2,
-            "dates": ["2026-06-17"],
-        }
+        assert "system.parts" not in count_sql and "throwIf(" not in count_sql
 
     def test_events_export_automatically_caps_fanout_to_writer_buffer_budget(self, target):
         config = DucklingBackfillConfig(
@@ -3294,6 +3302,7 @@ class _FakeExportClickHouse:
         self.inserts: list[tuple[str, dict[str, Any]]] = []
         self.objects: list[str] = []
         self.listings = 0
+        self.source_unproven = 0
         self.source_missing = 0
         self.source_merged = 0
         self.source_rewritten = 0
@@ -3301,10 +3310,6 @@ class _FakeExportClickHouse:
     def execute(
         self, query: str, params: object = None, settings: dict[str, Any] | None = None
     ) -> list[tuple[Any, ...]]:
-        if "system.tables" in query:
-            return [("default", "MergeTree", "")]
-        if "system.parts" in query:
-            return [(self.source_missing, self.source_merged, self.source_rewritten)]
         if "INSERT INTO FUNCTION" in query:
             self.inserts.append((query, settings or {}))
             url = re.search(r"s3\(\s*'([^']+)'", query)
@@ -3316,6 +3321,10 @@ class _FakeExportClickHouse:
             if self.on_export is not None:
                 self.on_export()
             return []
+        if "system.tables" in query:
+            return [("default", "MergeTree", "")]
+        if "system.parts" in query:
+            return [(self.source_unproven, self.source_missing, self.source_merged, self.source_rewritten)]
         if "GROUP BY day" in query:
             return list(self.days)
         if "'One'" in query:
@@ -3466,6 +3475,119 @@ class TestEventsSourceInsertedAtProvenance:
             finally:
                 client.execute(f"DROP TABLE IF EXISTS {distributed} SYNC")
                 client.execute(f"DROP TABLE IF EXISTS {local} SYNC")
+
+    def test_counts_a_selected_part_without_matching_active_metadata_as_unproven(self):
+        table = f"test_source_inserted_at_{uuid4().hex}"
+        with get_client_from_pool() as client:
+            try:
+                self._create(client, table, ", inserted_at Nullable(DateTime64(6, 'UTC')) DEFAULT now64()")
+                client.execute(f"INSERT INTO {table} (team_id, timestamp, id) VALUES (1, '2026-06-17 10:00:00', 1)")
+                client.execute(f"INSERT INTO {table} (team_id, timestamp, id) VALUES (1, '2026-06-17 11:00:00', 2)")
+                old_name, old_data_version = client.execute(
+                    f"SELECT name, data_version FROM system.parts "
+                    "WHERE database = currentDatabase() AND table = %(table)s AND active LIMIT 1",
+                    {"table": table},
+                )[0]
+                client.execute(f"SYSTEM START MERGES {table}")
+                client.execute(f"OPTIMIZE TABLE {table} FINAL")
+                database = client.execute("SELECT currentDatabase()")[0][0]
+                proof_sql = _events_source_part_proof_sql(database, table)
+                selected_parts_sql = f"SELECT {old_name!r} AS name, {int(old_data_version)} AS data_version"
+
+                for join_use_nulls in (0, 1):
+                    rows = client.execute(
+                        _events_source_part_proof_summary_sql(selected_parts_sql, proof_sql),
+                        settings={"join_use_nulls": join_use_nulls},
+                    )
+                    assert rows == [(1, 0, 0, 0)]
+            finally:
+                client.execute(f"SYSTEM START MERGES {table}")
+                client.execute(f"DROP TABLE IF EXISTS {table} SYNC")
+
+    def test_export_query_guard_fails_closed_for_unproven_source_parts(self):
+        database = f"test_export_guard_{uuid4().hex[:8]}"
+        target = DucklingTarget(team_id=1, organization_id="org-1", bucket="bkt", bucket_region="us-east-1")
+        config = DucklingBackfillConfig(dry_run=False, skip_ducklake_registration=True)
+        with get_client_from_pool() as client:
+            original_database = client.execute("SELECT currentDatabase()")[0][0]
+            client.execute(f"CREATE DATABASE {database}")
+            try:
+                client.execute(f"USE {database}")
+
+                class _CaptureExportClient:
+                    def __init__(self) -> None:
+                        self.last_query = None
+                        self.export_sql: str | None = None
+
+                    def execute(self, query: str, params: Any = None, settings: Any = None) -> Any:
+                        if "INSERT INTO FUNCTION s3" in query:
+                            self.export_sql = query
+                            return []
+                        if params:
+                            return client.execute(query, params, settings=settings)
+                        if settings:
+                            return client.execute(query, settings=settings)
+                        return client.execute(query)
+
+                def capture_export() -> str:
+                    wrapper = _CaptureExportClient()
+                    export_events_to_duckling_s3(
+                        context=MagicMock(),
+                        client=wrapper,
+                        config=config,
+                        target=target,
+                        team_id=1,
+                        date=datetime(2026, 6, 17),
+                        run_id="run1",
+                        settings={},
+                        columns="team_id",
+                        uses_source_inserted_at=True,
+                    )
+                    assert wrapper.export_sql is not None
+                    return wrapper.export_sql
+
+                def guard_select(export_sql: str) -> str:
+                    start = export_sql.index("FROM events AS source_events")
+                    end = export_sql.index("SETTINGS s3_truncate_on_insert")
+                    return "SELECT count() " + export_sql[start:end]
+
+                client.execute(
+                    "CREATE TABLE events (team_id Int64, timestamp DateTime64(6, 'UTC'), id UInt32, "
+                    "inserted_at Nullable(DateTime64(6, 'UTC')) DEFAULT now64()) "
+                    "ENGINE=MergeTree PARTITION BY toYYYYMM(timestamp) ORDER BY (team_id, toDate(timestamp), id)"
+                )
+                client.execute("SYSTEM STOP MERGES events")
+                client.execute("INSERT INTO events (team_id, timestamp, id) VALUES (1, '2026-06-17 10:00:00', 1)")
+
+                proven_export = capture_export()
+                assert client.execute(guard_select(proven_export)) == [(1,)]
+
+                client.execute("SYSTEM START MERGES events")
+                client.execute("DROP TABLE events SYNC")
+                client.execute(
+                    "CREATE TABLE events (team_id Int64, timestamp DateTime64(6, 'UTC'), id UInt32) "
+                    "ENGINE=MergeTree PARTITION BY toYYYYMM(timestamp) ORDER BY (team_id, toDate(timestamp), id)"
+                )
+                client.execute("SYSTEM STOP MERGES events")
+                client.execute("INSERT INTO events (team_id, timestamp, id) VALUES (1, '2026-06-17 10:00:00', 1)")
+                client.execute(
+                    "ALTER TABLE events ADD COLUMN inserted_at Nullable(DateTime64(6, 'UTC')) DEFAULT now64()"
+                )
+
+                missing_column_export = capture_export()
+                with pytest.raises(ClickHouseError, match=EVENTS_SOURCE_INSERTED_AT_PROVENANCE_GUARD_ERROR):
+                    client.execute(guard_select(missing_column_export))
+
+                client.execute("INSERT INTO events (team_id, timestamp, id) VALUES (1, '2026-06-17 11:00:00', 2)")
+                client.execute("SYSTEM START MERGES events")
+                client.execute("OPTIMIZE TABLE events FINAL")
+
+                merged_export = capture_export()
+                with pytest.raises(ClickHouseError, match=EVENTS_SOURCE_INSERTED_AT_PROVENANCE_GUARD_ERROR):
+                    client.execute(guard_select(merged_export))
+            finally:
+                client.execute(f"USE {original_database}")
+                client.execute(f"DROP DATABASE IF EXISTS {database} SYNC")
 
 
 class TestEventsSchemaCompatibility:
@@ -4815,14 +4937,23 @@ class TestBackfillThroughHoglake:
         assert "    inserted_at,\n" in insert
         assert "    toInt16(1) as _source_inserted_at_version,\n" in insert
         assert "now64(6) as _inserted_at" in insert
+        assert "throwIf(" in insert and "source_part_proof" in insert
 
+    @parameterized.expand(
+        [
+            ("unproven", "source_unproven", "no matching active part metadata"),
+            ("merged", "source_merged", "produced by a merge"),
+        ]
+    )
     @time_machine.travel(datetime(2026, 7, 1, tzinfo=UTC), tick=False)
-    def test_v2_events_export_refuses_unproven_source_before_touching_the_table(self):
+    def test_v2_events_export_refuses_unproven_source_before_touching_the_table(
+        self, _name, source_field, expected_error
+    ):
         clickhouse = _FakeExportClickHouse(files_per_export=1)
-        clickhouse.source_merged = 1
+        setattr(clickhouse, source_field, 1)
         catalog = _FakeHoglakeBackfillCatalog(upgraded=True)
 
-        with pytest.raises(ValueError, match="produced by a merge"):
+        with pytest.raises(ValueError, match=expected_error):
             self._run(
                 _run_duckling_events_backfill,
                 "2_2026-06-17",

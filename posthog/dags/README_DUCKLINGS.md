@@ -35,7 +35,9 @@ The ClickHouse export is the same, except that it casts each column to the Parqu
 An export-only run (`skip_ducklake_registration: true`) writes the same types, so `add_files` can register its files later.
 The v2 events export (`events_export_source_inserted_at`) requires a verified destination and cannot run with `skip_ducklake_registration`.
 An existing events table must have nullable `inserted_at` and `_source_inserted_at_version` columns whose DuckLake `initial_default` is NULL.
-The ClickHouse source must prove `inserted_at` provenance for the exported team and dates: every active events part that contains rows in that slice must store `inserted_at` and must not have been produced by a merge or rewritten by a mutation.
+The ClickHouse source must prove `inserted_at` provenance for the exported team and dates: every events part that contains rows in that slice must match an active part with the same name and data version, store `inserted_at`, and must not have been produced by a merge or rewritten by a mutation.
+Validation left-joins the selected parts to active `system.parts` and `system.parts_columns` metadata and counts a selected part with no matching active metadata as unproven instead of dropping it.
+The export query joins each row's `_part` and `_part_data_version` to the same metadata on the shard that serves the query and fails the query if any part lacks proof or changes, so the export validates the snapshot it reads and each retry rechecks it.
 ClickHouse evaluates the current column DEFAULT for a part that lacks the column and can persist that synthesized value during a merge or mutation, so the export refuses missing-column, merged, and mutated parts that contain slice rows instead of marking synthesized values as version 1.
 Unrelated parts outside the slice do not block the export.
 ClickHouse metadata does not record whether a merged part synthesized a missing column's default, so rows in merged parts stay blocked until a source-side per-row or part-level provenance marker exists.

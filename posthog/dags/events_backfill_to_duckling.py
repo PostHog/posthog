@@ -769,6 +769,7 @@ class _DuckgresSession:
 EVENTS_SOURCE_INSERTED_AT_COLUMN = "inserted_at"
 EVENTS_SOURCE_INSERTED_AT_MARKER_COLUMN = "_source_inserted_at_version"
 EVENTS_SOURCE_INSERTED_AT_MARKER_VERSION = 1
+EVENTS_SOURCE_INSERTED_AT_PROVENANCE_GUARD_ERROR = "events_source_inserted_at_provenance_failed"
 # A v1 file written without these columns projects both as NULL when the table has them.
 # Only a row whose marker is 1 proves the export selected inserted_at, so row-level deletion
 # eligibility must require the marker. Backfill slice replacement rebuilds the slice from source
@@ -2108,6 +2109,16 @@ def _execute_export_with_retry(
         progress = getattr(getattr(client, "last_query", None), "progress", None)
         return int(progress.written_rows) if progress is not None else None
     except Exception as e:
+        if isinstance(e, ClickHouseError) and EVENTS_SOURCE_INSERTED_AT_PROVENANCE_GUARD_ERROR in str(e):
+            logger.warning(
+                "duckling_export_source_provenance_failed",
+                info=info,
+            )
+            raise ValueError(
+                f"Cannot export source inserted_at for {info}: a source part lacks a stored inserted_at, "
+                "was merged or mutated, or changed while the export read it. Refusing to write unproven "
+                "inserted_at values with the version 1 marker."
+            ) from e
         logger.warning(
             "duckling_export_retry",
             info=info,
@@ -2295,6 +2306,47 @@ def _events_source_table_for_parts(client: Client, table: str) -> _EventsSourceT
     return _EventsSourceTable(database=str(current_database), table=table, cluster=None)
 
 
+def _events_source_part_proof_sql(database: str, table: str) -> str:
+    _validate_identifier(database)
+    _validate_identifier(table)
+    return f"""
+    SELECT
+        p.name AS name,
+        p.data_version AS data_version,
+        max(ifNull(c.name, '') != p.name) AS missing,
+        max(p.level > 0) AS merged,
+        max(p.name != concat(
+            p.partition_id, '_', toString(p.min_block_number), '_',
+            toString(p.max_block_number), '_', toString(p.level)
+        )) AS rewritten
+    FROM system.parts p
+    LEFT JOIN system.parts_columns c
+      ON c.database = p.database
+     AND c.table = p.table
+     AND c.name = p.name
+     AND c.active
+     AND c.column = {escape_clickhouse_string(EVENTS_SOURCE_INSERTED_AT_COLUMN)}
+    WHERE p.database = {escape_clickhouse_string(database)}
+      AND p.table = {escape_clickhouse_string(table)}
+      AND p.active
+    GROUP BY p.name, p.data_version
+    """
+
+
+def _events_source_part_proof_summary_sql(selected_parts_sql: str, proof_sql: str) -> str:
+    return f"""
+    SELECT
+        countIf(ifNull(proof.name, '') != selected.name) AS unproven,
+        countIf(ifNull(proof.name, '') = selected.name AND ifNull(proof.missing, 0) = 1) AS missing,
+        countIf(ifNull(proof.name, '') = selected.name AND ifNull(proof.merged, 0) = 1) AS merged,
+        countIf(ifNull(proof.name, '') = selected.name AND ifNull(proof.rewritten, 0) = 1) AS rewritten
+    FROM ({selected_parts_sql}) selected
+    LEFT JOIN ({proof_sql}) proof
+      ON proof.name = selected.name
+     AND proof.data_version = selected.data_version
+    """
+
+
 def _validate_events_source_inserted_at_provenance(
     client: Client,
     *,
@@ -2310,65 +2362,40 @@ def _validate_events_source_inserted_at_provenance(
         return
     source = _events_source_table_for_parts(client, table)
     day_expression = "toDate(timestamp, 'UTC')" if utc_day else "toDate(timestamp)"
-    part_summary = f"""
-    SELECT
-        countIf(missing) AS missing,
-        countIf(level > 0) AS merged,
-        countIf(rewritten) AS rewritten
-    FROM (
-        SELECT
-            p.level AS level,
-            p.name != concat(
-                p.partition_id, '_', toString(p.min_block_number), '_',
-                toString(p.max_block_number), '_', toString(p.level)
-            ) AS rewritten,
-            p.name NOT IN (
-                SELECT c.name
-                FROM system.parts_columns c
-                WHERE c.database = %(database)s
-                  AND c.table = %(table)s
-                  AND c.active
-                  AND c.column = '{EVENTS_SOURCE_INSERTED_AT_COLUMN}'
-            ) AS missing
-        FROM system.parts p
-        WHERE p.database = %(database)s
-          AND p.table = %(table)s
-          AND p.active
-          AND p.name IN (
-              SELECT DISTINCT _part
-              FROM {source.database}.{source.table}
-              WHERE team_id = %(team_id)s
-                AND {day_expression} IN %(dates)s
-          )
-    )
+    dates_sql = ", ".join(escape_clickhouse_string(value) for value in date_values)
+    proof_sql = _events_source_part_proof_sql(source.database, source.table)
+    selected_parts_sql = f"""
+    SELECT DISTINCT _part AS name, _part_data_version AS data_version
+    FROM {source.database}.{source.table}
+    WHERE team_id = {int(team_id)}
+      AND {day_expression} IN ({dates_sql})
     """
-    params: dict[str, Any] = {
-        "database": source.database,
-        "table": source.table,
-        "team_id": int(team_id),
-        "dates": date_values,
-    }
+    part_summary = _events_source_part_proof_summary_sql(selected_parts_sql, proof_sql)
+    params: dict[str, Any] = {}
     if source.cluster is None:
         query = part_summary
     else:
         params["cluster"] = source.cluster
         query = f"""
         SELECT
+            sum(unproven) AS unproven,
             sum(missing) AS missing,
             sum(merged) AS merged,
             sum(rewritten) AS rewritten
         FROM clusterAllReplicas(%(cluster)s, view({part_summary}))
         """
-    rows = client.execute(query, params)
-    if len(rows) != 1 or len(rows[0]) < 3:
+    rows = client.execute(query, params) if params else client.execute(query)
+    if len(rows) != 1 or len(rows[0]) < 4:
         raise ValueError(
             f"Cannot export source inserted_at from ClickHouse table {table}: "
             "the source part provenance query returned no summary."
         )
-    missing, merged, rewritten = (int(value or 0) for value in rows[0][:3])
-    if missing == 0 and merged == 0 and rewritten == 0:
+    unproven, missing, merged, rewritten = (int(value or 0) for value in rows[0][:4])
+    if unproven == 0 and missing == 0 and merged == 0 and rewritten == 0:
         return
     reasons = []
+    if unproven:
+        reasons.append(f"{unproven} selected part(s) have no matching active part metadata")
     if missing:
         reasons.append(f"{missing} active part(s) do not store inserted_at")
     if merged:
@@ -2477,13 +2504,23 @@ def export_events_to_duckling_s3(
         )
         return None
 
+    export_from_clause = "FROM events"
+    export_where_clause = where_clause
     if uses_source_inserted_at:
-        _validate_events_source_inserted_at_provenance(
-            client,
-            team_id=team_id,
-            dates=[date],
-            utc_day=target.backend == "hoglake",
-        )
+        source = _events_source_table_for_parts(client, "events")
+        proof_sql = _events_source_part_proof_sql(source.database, source.table)
+        export_from_clause = f"""FROM events AS source_events
+    LEFT JOIN ({proof_sql}) AS source_part_proof
+      ON source_part_proof.name = source_events._part
+     AND source_part_proof.data_version = source_events._part_data_version"""
+        export_where_clause = f"""{where_clause}
+      AND throwIf(
+          ifNull(source_part_proof.name, '') != source_events._part
+          OR ifNull(source_part_proof.missing, 0) = 1
+          OR ifNull(source_part_proof.merged, 0) = 1
+          OR ifNull(source_part_proof.rewritten, 0) = 1,
+          {escape_clickhouse_string(EVENTS_SOURCE_INSERTED_AT_PROVENANCE_GUARD_ERROR)}
+      ) = 0"""
 
     # Size the fan-out to this team-day's actual volume.
     row_count = _estimate_export_row_count(client, f"SELECT count() FROM events WHERE {where_clause}", settings)
@@ -2506,8 +2543,8 @@ def export_events_to_duckling_s3(
     PARTITION BY toString(cityHash64(distinct_id) % {fanout})
     SELECT
         {columns}
-    FROM events
-    WHERE {where_clause}
+    {export_from_clause}
+    WHERE {export_where_clause}
     SETTINGS s3_truncate_on_insert=1, use_hive_partitioning=0
     """
 
