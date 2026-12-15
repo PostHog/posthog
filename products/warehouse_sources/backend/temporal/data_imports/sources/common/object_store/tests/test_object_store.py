@@ -4,6 +4,7 @@ import re
 import csv
 import gzip
 import json
+import codecs
 import tempfile
 import dataclasses
 from datetime import UTC, date, datetime, timedelta
@@ -585,6 +586,19 @@ class TestCsv:
                 CsvOptions(),
                 [{"id": "1", "id_2": "2", "c3": "3"}],
             ),
+            (
+                "utf_16_little_endian",
+                # U+010A contains the byte 0x0A, so splitting the raw bytes on newlines would break this row.
+                codecs.BOM_UTF16_LE + 'id,name\r\n1,"\u010a, \U0001f600"\r\n'.encode("utf-16-le"),
+                CsvOptions(),
+                [{"id": "1", "name": "\u010a, \U0001f600"}],
+            ),
+            (
+                "utf_16_big_endian_without_a_header",
+                codecs.BOM_UTF16_BE + "1,a\n2,b\n".encode("utf-16-be"),
+                CsvOptions(has_header=False),
+                [{"c1": "1", "c2": "a"}, {"c1": "2", "c2": "b"}],
+            ),
             ("empty_file", b"", CsvOptions(), []),
             (
                 "headerless_quote_inside_an_unquoted_field_does_not_open_a_record",
@@ -911,8 +925,16 @@ class TestReadTable:
 
         assert error_message_matches(str(error.value), FakeObjectStorageSource().get_non_retryable_errors().keys())
 
-    def test_corrupt_gzip_is_a_parse_error(self, tmp_path: Path) -> None:
-        (tmp_path / "bad.csv.gz").write_bytes(b"not gzip")
+    @pytest.mark.parametrize(
+        "path, content",
+        [
+            ("bad.csv.gz", b"not gzip"),
+            ("bad.csv", "id\n1\n".encode("utf-16")[:-1]),
+        ],
+        ids=["gzip", "truncated_utf_16"],
+    )
+    def test_a_corrupt_encoding_is_a_parse_error(self, tmp_path: Path, path: str, content: bytes) -> None:
+        (tmp_path / path).write_bytes(content)
         store = local_store(tmp_path)
         [table] = group_tables(store.list_objects("", 10), DiscoveryOptions(), root_name="root")
 
