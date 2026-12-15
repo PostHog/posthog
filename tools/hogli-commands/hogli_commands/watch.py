@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import sys
+import stat
 import time
 import fcntl
 import subprocess
@@ -24,7 +25,7 @@ from hogli.manifest import REPO_ROOT
 
 from .doctor import _STOP_GRACE_SECONDS, _compose_project_name
 from .main_checkout import MainCheckoutRefresh, refresh_enabled
-from .worktrees import _UNATTENDED_LOCK
+from .worktrees import _UNATTENDED_LOCK, _registered_worktrees
 
 LOCK_PATH = Path.home() / ".config" / "posthog" / "watch.lock"
 LOG_PATH = Path.home() / ".cache" / "posthog" / "watch.log"
@@ -196,8 +197,42 @@ class ClickHouseIdleStop:
         return now - self.last_active >= self.idle_seconds
 
 
+def _expired_log(path: Path, cutoff: float) -> bool:
+    if not path.name.endswith((".log", ".log.1")):
+        return False
+    info = path.lstat()
+    return stat.S_ISREG(info.st_mode) and info.st_mtime < cutoff
+
+
+def prune_phrocs_logs(repo_root: Path, now: float) -> None:
+    cutoff = now - 7 * 24 * 60 * 60
+    for root, entry in (_registered_worktrees(repo_root) or {}).items():
+        if entry["locked"]:
+            continue
+        generated = root / ".posthog" / ".generated"
+        logs = generated / "logs"
+        lock_path = generated / "phrocs.pid.lock"
+        try:
+            if logs.resolve() != logs or not lock_path.is_file() or lock_path.is_symlink():
+                continue
+            candidates = [path for path in logs.iterdir() if _expired_log(path, cutoff)]
+            if not candidates:
+                continue
+            # A quiet service can still have an old log open. Detached phrocs holds
+            # this lock exclusively for its lifetime, even when the PID file is stale.
+            with lock_path.open("rb") as lock:
+                fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                for path in candidates:
+                    if _expired_log(path, cutoff):
+                        path.unlink()
+        except (FileNotFoundError, BlockingIOError):
+            continue
+        except OSError as error:
+            _log(f"Could not clean phrocs logs in {root}: {error}")
+
+
 class WorktreeCleanup:
-    """Runs `worktrees:clean --unattended` once a day. That command keeps its own lock and log."""
+    """Prunes old phrocs logs and runs `worktrees:clean --unattended` once a day."""
 
     def __init__(self) -> None:
         self.last_attempt: float | None = None
@@ -216,6 +251,7 @@ class WorktreeCleanup:
 
     def run(self) -> None:
         self.last_attempt = time.time()
+        prune_phrocs_logs(REPO_ROOT, self.last_attempt)
         _log("running worktrees:clean --unattended")
         # Its output goes to the watcher's stdout, which is the watch log.
         try:

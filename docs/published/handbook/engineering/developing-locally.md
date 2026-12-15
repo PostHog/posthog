@@ -229,6 +229,13 @@ This starts all services in the background and returns once the IPC socket is bo
 - CI pipelines and automated testing
 - Agent sessions and headless development
 
+In detached mode, phrocs writes each service's output to `.posthog/.generated/logs/<service>.log`.
+At 50 MiB, it moves the file to `<service>.log.1`, replacing the previous backup.
+Restarting the service clears both files. Use `tail -F` to follow the current file across rotations.
+
+During daily worktree cleanup, `hogli watch` removes logs and backups last modified more than seven days ago.
+It skips locked worktrees and running detached stacks. This cleanup only runs when the watcher and automatic worktree cleanup are enabled.
+
 **Companion commands:**
 
 - `hogli wait` – blocks until all services are ready (useful in scripts)

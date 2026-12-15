@@ -150,7 +150,7 @@ type Process struct {
 	hasPrompt bool             // true when last PTY output had no trailing \n (likely waiting for input)
 	unread    bool             // true when new output arrived since the last MarkRead call
 	waitDone  chan struct{}    // closed by the goroutine that calls cmd.Wait()
-	logFile   *os.File         // nil when file logging disabled or file couldn't be opened
+	logFile   *processLog      // nil when file logging disabled or file couldn't be opened
 
 	startedAt      time.Time
 	readyAt        time.Time
@@ -599,22 +599,14 @@ func (p *Process) startInternal(send func(tea.Msg), kind startKind) error {
 		_ = p.stdinPipe.Close()
 		p.stdinPipe = nil
 	}
-	// Rotate the per-process log file: truncate on each start so the file
-	// reflects the current run. Errors are best-effort; file logging is
-	// advisory, the in-memory scrollback is the source of truth.
+	// File logging is best effort. The in-memory scrollback is the source of truth.
 	if p.logFile != nil {
 		_ = p.logFile.Close()
 		p.logFile = nil
 	}
-	if p.logDir != "" {
+	if p.logDir != "" && filepath.Base(p.Name) == p.Name {
 		if err := os.MkdirAll(p.logDir, 0o755); err == nil {
-			if f, err := os.OpenFile(
-				filepath.Join(p.logDir, p.Name+".log"),
-				os.O_CREATE|os.O_WRONLY|os.O_TRUNC,
-				0o644,
-			); err == nil {
-				p.logFile = f
-			}
+			p.logFile, _ = openProcessLog(filepath.Join(p.logDir, p.Name+".log"), processLogMaxBytes)
 		}
 	}
 	p.mu.Unlock()

@@ -950,6 +950,26 @@ func TestProcess_logFileTee(t *testing.T) {
 	}
 }
 
+func TestProcess_logFileRotatesDuringOutput(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "svc.log")
+	p := NewProcess("svc", config.ProcConfig{}, 100, "")
+	log, err := openProcessLog(path, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer log.Close()
+	p.logFile = log
+
+	runReadLoop(t, p, "abc")
+	runReadLoop(t, p, "defghijkl")
+	for file, want := range map[string]string{path: "kl", path + ".1": "fghij"} {
+		got, err := os.ReadFile(file)
+		if err != nil || string(got) != want {
+			t.Errorf("%s: got %q, %v, want %q", file, got, err, want)
+		}
+	}
+}
+
 func TestProcess_logFileTruncatesOnRestart(t *testing.T) {
 	dir := t.TempDir()
 	p := NewProcess("svc", config.ProcConfig{Shell: `echo first-run; sleep 0.05`}, 100, "")
@@ -970,6 +990,9 @@ func TestProcess_logFileTruncatesOnRestart(t *testing.T) {
 	}
 
 	// Replace shell and restart to verify truncation.
+	if err := os.WriteFile(filepath.Join(dir, "svc.log.1"), []byte("first backup"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	p.Cfg.Shell = `echo second-run; sleep 0.05`
 	if err := p.Start(send); err != nil {
 		t.Fatalf("restart: %v", err)
@@ -992,6 +1015,9 @@ func TestProcess_logFileTruncatesOnRestart(t *testing.T) {
 	}
 	if !strings.Contains(string(data), "second-run") {
 		t.Errorf("expected second-run in log, got %q", string(data))
+	}
+	if _, err := os.Stat(filepath.Join(dir, "svc.log.1")); !os.IsNotExist(err) {
+		t.Errorf("expected previous run's backup to be removed, got %v", err)
 	}
 }
 
