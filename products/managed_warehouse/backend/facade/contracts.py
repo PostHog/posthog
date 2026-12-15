@@ -549,13 +549,22 @@ class DuckLakeBackfillCatalog(Protocol):
         create_if_missing: bool,
         validate: bool,
         required_nullable_columns: Collection[str] = (),
+        before_drop: Callable[[], None] | None = None,
     ) -> None: ...
 
     def column_metadata(self, table: str) -> dict[str, tuple[str, bool]]: ...
 
+    def current_snapshot(self, table: str) -> tuple[int, int, int, int] | None: ...
+
     def present_columns(self, table: str, columns: Collection[str]) -> set[str]: ...
 
-    def replace_table(self, table: str, columns: Mapping[str, str]) -> None: ...
+    def replace_table(
+        self,
+        table: str,
+        columns: Mapping[str, str],
+        *,
+        before_replace: Callable[[], None] | None = None,
+    ) -> None: ...
 
     def validate_file_count(self, files: Sequence[str]) -> None: ...
 
@@ -645,13 +654,20 @@ class HoglakeBackfillCatalog(Protocol):
         create_if_missing: bool,
         validate: bool,
         required_nullable_columns: Collection[str] = (),
+        before_drop: Callable[[], None] | None = None,
     ) -> None: ...
 
     def column_metadata(self, table: str) -> dict[str, tuple[str, bool]]: ...
 
     def present_columns(self, table: str, columns: Collection[str]) -> set[str]: ...
 
-    def replace_table(self, table: str, columns: Mapping[str, str]) -> None: ...
+    def replace_table(
+        self,
+        table: str,
+        columns: Mapping[str, str],
+        *,
+        before_replace: Callable[[], None] | None = None,
+    ) -> None: ...
 
     def register_export(
         self,

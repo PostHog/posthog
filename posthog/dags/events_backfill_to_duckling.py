@@ -1991,22 +1991,90 @@ def _assert_trino_v1_events_replacement_is_on_v1_table(
         raise _v1_replacement_on_upgraded_table_error(target, present)
 
 
+def _active_trino_ducklake_snapshot(
+    catalog: DuckLakeBackfillCatalog,
+    target: DucklingTarget,
+) -> tuple[int, int, int, int]:
+    try:
+        snapshot = catalog.current_snapshot(target.events_table)
+    except Exception as error:
+        raise DuckLakeTableLayoutError(
+            f"Cannot verify the active Truffle catalog snapshot for DuckLake table {target.events_table}: {error}. "
+            "Refusing to rely on native DuckLake metadata for events_export_source_inserted_at."
+        ) from error
+    if snapshot is None:
+        raise DuckLakeTableLayoutError(
+            f"Cannot verify the active Truffle catalog snapshot for DuckLake table {target.events_table}: "
+            "the catalog returned no current snapshot. Refusing to rely on native DuckLake metadata for "
+            "events_export_source_inserted_at."
+        )
+    return snapshot
+
+
+def _validate_trino_ducklake_catalog_identity(
+    cur: Any,
+    target: DucklingTarget,
+    *,
+    existing_table: bool,
+    active_snapshot: tuple[int, int, int, int] | None,
+) -> None:
+    cur.execute("SELECT value FROM public.ducklake_metadata WHERE key = 'data_path' AND scope IS NULL")
+    data_path_rows = cur.fetchall()
+    expected_data_path = f"s3://{target.bucket}/"
+    if len(data_path_rows) != 1 or str(data_path_rows[0][0]) != expected_data_path:
+        actual_data_path = str(data_path_rows[0][0]) if data_path_rows else None
+        raise DuckLakeTableLayoutError(
+            f"Cannot verify the organization's native DuckLake catalog for events_export_source_inserted_at: "
+            f"its data_path is {actual_data_path!r}, not {expected_data_path!r} for the active warehouse. "
+            "Point catalog_* at the active Truffle catalog before enabling this export."
+        )
+    cur.execute(
+        "SELECT snapshot_id, schema_version, next_catalog_id, next_file_id "
+        "FROM public.ducklake_snapshot ORDER BY snapshot_id DESC LIMIT 1"
+    )
+    snapshot_rows = cur.fetchall()
+    if len(snapshot_rows) != 1 or len(snapshot_rows[0]) < 4:
+        raise DuckLakeTableLayoutError(
+            "Cannot verify the organization's native DuckLake catalog snapshot for "
+            "events_export_source_inserted_at: the catalog has no readable current snapshot. "
+            "Point catalog_* at the active Truffle catalog before enabling this export."
+        )
+    native_snapshot = tuple(int(value) for value in snapshot_rows[0][:4])
+    if not existing_table:
+        return
+    if active_snapshot is None:
+        raise DuckLakeTableLayoutError(
+            f"Cannot verify the active Truffle catalog snapshot for DuckLake table {target.events_table}: "
+            "no active snapshot was read. Refusing to rely on native DuckLake metadata for "
+            "events_export_source_inserted_at."
+        )
+    if tuple(int(value) for value in active_snapshot) != native_snapshot:
+        raise DuckLakeTableLayoutError(
+            f"DuckLake table {target.events_table} is not at the same snapshot in the active Truffle catalog "
+            f"({tuple(active_snapshot)}) and the organization's native catalog metadata connection "
+            f"({native_snapshot}). Refusing to rely on native initial defaults for events_export_source_inserted_at."
+        )
+
+
 def _validate_trino_ducklake_events_initial_defaults(
     target: DucklingTarget,
     *,
     existing_table: bool = True,
+    active_snapshot: tuple[int, int, int, int] | None = None,
 ) -> None:
     """Check DuckLake's authoritative metadata for NULL initial defaults on the v2 events columns.
 
     The Truffle DuckLake catalog does not expose DuckLake initial defaults through information_schema,
-    so read the DuckLake metadata tables directly through the organization's catalog connection. This
-    check runs for every v2 events export on Truffle-backed DuckLake, including a new table, so
-    missing metadata access fails before creating a table that the next run cannot validate. A new
-    table with metadata access available has no existing defaults and is created without defaults.
-    A missing or unreadable catalog connection blocks the export instead of inferring NULL defaults
-    from information_schema. This check runs before export and is not a lock: destination schema
-    upgrades must be serialized with in-flight backfills so an upgrade cannot commit between this
-    read and registration.
+    so read the DuckLake metadata tables directly through the organization's catalog connection. The
+    native connection must point at the same warehouse data path and current snapshot as the active
+    Truffle catalog, because a stale metadata database can hold a same-named table with different
+    initial defaults. This check runs for every v2 events export on Truffle-backed DuckLake,
+    including a new table, so missing metadata access fails before creating a table that the next
+    run cannot validate. A new table with metadata access available has no existing defaults and is
+    created without defaults. A missing or unreadable catalog connection blocks the export instead
+    of inferring NULL defaults from information_schema. This check runs before export and is not a
+    lock: destination schema upgrades must be serialized with in-flight backfills so an upgrade
+    cannot commit between this read and registration.
     """
     try:
         conn = _open_catalog_conn(target)
@@ -2028,6 +2096,12 @@ def _validate_trino_ducklake_events_initial_defaults(
         raise DuckLakeTableLayoutError(message) from error
     with closing(conn) as conn:
         with conn.cursor() as cur:
+            _validate_trino_ducklake_catalog_identity(
+                cur,
+                target,
+                existing_table=existing_table,
+                active_snapshot=active_snapshot,
+            )
             cur.execute(
                 """
                 SELECT c.column_name, c.initial_default
@@ -2053,6 +2127,12 @@ def _validate_trino_ducklake_events_initial_defaults(
                 "Cannot verify their initial defaults."
             )
         return
+    if not existing_table:
+        raise DuckLakeTableLayoutError(
+            f"DuckLake table {target.events_table} exists in the organization's native catalog metadata "
+            "connection but not in the active Truffle catalog. Refusing to rely on native initial defaults "
+            "for events_export_source_inserted_at."
+        )
     initial_defaults = {str(row[0]).lower(): row[1] for row in rows if row[0] is not None}
     missing_metadata = sorted(EVENTS_SOURCE_INSERTED_AT_REQUIRED_COLUMNS - set(initial_defaults))
     if missing_metadata:
@@ -2325,6 +2405,91 @@ def delete_persons_partition_data(
         raise
 
 
+def _events_source_table_for_parts(client: Client, table: str) -> tuple[str, str, str | None]:
+    _validate_identifier(table)
+    rows = client.execute(
+        "SELECT currentDatabase(), engine, engine_full FROM system.tables "
+        "WHERE database = currentDatabase() AND name = %(table)s",
+        {"table": table},
+    )
+    if not rows:
+        raise ValueError(f"Cannot export source inserted_at: ClickHouse table {table} does not exist.")
+    current_database, engine, engine_full = rows[0]
+    if engine == "Distributed":
+        match = re.search(
+            r"Distributed\(\s*'([^']+)'\s*,\s*'([^']+)'\s*,\s*'([^']+)'",
+            str(engine_full),
+        )
+        if match is None:
+            raise ValueError(
+                f"Cannot verify source inserted_at provenance: could not read the shards of Distributed table {table}."
+            )
+        cluster, database, data_table = match.groups()
+        return str(database), str(data_table), str(cluster)
+    return str(current_database), table, None
+
+
+def _validate_events_source_inserted_at_provenance(client: Client, *, table: str = "events") -> None:
+    database, data_table, cluster = _events_source_table_for_parts(client, table)
+    params: dict[str, Any] = {"database": database, "table": data_table}
+    parts_columns = "hostName(), name, level, partition_id, min_block_number, max_block_number"
+    if cluster is not None:
+        params["cluster"] = cluster
+        parts_query = (
+            f"SELECT {parts_columns} FROM clusterAllReplicas(%(cluster)s, system.parts) "
+            "WHERE database = %(database)s AND table = %(table)s AND active"
+        )
+        stored_query = (
+            "SELECT hostName(), name FROM clusterAllReplicas(%(cluster)s, system.parts_columns) "
+            "WHERE database = %(database)s AND table = %(table)s AND active AND column = 'inserted_at'"
+        )
+    else:
+        parts_query = (
+            f"SELECT {parts_columns} FROM system.parts WHERE database = %(database)s AND table = %(table)s AND active"
+        )
+        stored_query = (
+            "SELECT hostName(), name FROM system.parts_columns "
+            "WHERE database = %(database)s AND table = %(table)s AND active AND column = 'inserted_at'"
+        )
+    part_rows = client.execute(parts_query, params)
+    stored_rows = client.execute(stored_query, params)
+    parts: dict[tuple[str, str], int] = {}
+    rewritten: set[tuple[str, str]] = set()
+    for host, name, level, partition_id, min_block, max_block in part_rows:
+        key = (str(host), str(name))
+        part_level = int(level)
+        parts[key] = part_level
+        expected_name = f"{partition_id}_{int(min_block)}_{int(max_block)}_{part_level}"
+        if str(name) != expected_name:
+            rewritten.add(key)
+    stored_parts = {(str(host), str(name)) for host, name in stored_rows}
+    missing = sorted(set(parts) - stored_parts)
+    merged = sorted(key for key, level in parts.items() if level > 0)
+    if not missing and not merged and not rewritten:
+        return
+    reasons = []
+    if missing:
+        reasons.append(f"{len(missing)} active part(s) do not store inserted_at")
+    if merged:
+        reasons.append(f"{len(merged)} active part(s) were produced by a merge")
+    if rewritten:
+        reasons.append(f"{len(rewritten)} active part(s) were rewritten by a mutation")
+    raise ValueError(
+        f"Cannot export source inserted_at from ClickHouse table {table}: {', '.join(reasons)}. "
+        "ClickHouse fills a column missing from a part from its current DEFAULT and can persist that synthesized value "
+        "during a merge or mutation, so a synthesized ingestion time cannot be distinguished from a stored one. "
+        "Refusing to write unproven inserted_at values with the version 1 marker."
+    )
+
+
+def _assert_events_source_inserted_at_provenance(cluster: ClickhouseCluster) -> None:
+    cluster.any_host_by_role(
+        fn=_validate_events_source_inserted_at_provenance,
+        workload=Workload.OFFLINE if is_cloud() else Workload.DEFAULT,
+        node_role=NodeRole.DATA,
+    ).result()
+
+
 def export_events_to_duckling_s3(
     context: AssetExecutionContext,
     client: Client,
@@ -2335,6 +2500,7 @@ def export_events_to_duckling_s3(
     run_id: str,
     settings: dict[str, Any],
     columns: str = EVENTS_COLUMNS,
+    uses_source_inserted_at: bool = False,
 ) -> str | HoglakeExport | None:
     """Export events for a team/date to the duckling's S3 bucket.
 
@@ -2398,6 +2564,9 @@ def export_events_to_duckling_s3(
             f"{effective_max_fanout} files (~{config.target_rows_per_file} rows/file) to {s3_glob}"
         )
         return None
+
+    if uses_source_inserted_at:
+        _validate_events_source_inserted_at_provenance(client)
 
     # Size the fan-out to this team-day's actual volume.
     row_count = _estimate_export_row_count(client, f"SELECT count() FROM events WHERE {where_clause}", settings)
@@ -3449,9 +3618,7 @@ def _register_hoglake_export(
 ) -> int:
     location = _hoglake_registration_location(exported.s3_glob)
     if rebuild:
-        if before_replace is not None:
-            before_replace()
-        catalog.replace_table(table, column_types)
+        catalog.replace_table(table, column_types, before_replace=before_replace)
     added = catalog.register_export(
         table,
         location=location.directory,
@@ -3479,7 +3646,7 @@ def backfill_through_trino(
     settings: dict[str, Any],
     required_nullable_columns: Collection[str] = (),
     replacement_guard: Callable[[DuckLakeBackfillCatalog | HoglakeBackfillCatalog], None] = _no_replacement_guard,
-    after_ensure_table: Callable[[], None] | None = None,
+    after_ensure_table: Callable[[DuckLakeBackfillCatalog | HoglakeBackfillCatalog], None] | None = None,
 ) -> TrinoBackfillResult:
     """Export each item from ClickHouse and register its files through Trino instead of duckgres.
 
@@ -3532,6 +3699,7 @@ def backfill_through_trino(
                     create_if_missing=config.create_tables_if_missing,
                     validate=not config.skip_schema_validation,
                     required_nullable_columns=required_nullable_columns,
+                    before_drop=functools.partial(replacement_guard, catalog),
                 )
             except DuckLakeTableLayoutError:
                 if not replaces_table:
@@ -3542,7 +3710,7 @@ def backfill_through_trino(
                     "registers files"
                 )
             if after_ensure_table is not None:
-                after_ensure_table()
+                after_ensure_table(catalog)
     for item in exports:
         # A new prefix for every export, because an export under an earlier prefix would overwrite files that
         # DuckLake already registered with their row counts and statistics.
@@ -3584,9 +3752,10 @@ def backfill_through_trino(
             if rebuild:
                 # The rebuild waits until the export finished, to keep the window with an empty table short. A file
                 # count that add_files refuses fails here, before the rebuild empties the table.
-                replacement_guard(ducklake_catalog)
                 ducklake_catalog.validate_file_count(files)
-                ducklake_catalog.replace_table(table, column_types)
+                ducklake_catalog.replace_table(
+                    table, column_types, before_replace=functools.partial(replacement_guard, ducklake_catalog)
+                )
                 rebuild = False
             if files:
                 ducklake_catalog.register_files(
@@ -3708,6 +3877,15 @@ class _EventsExportSchema:
     trino_column_types: Mapping[str, str]
 
 
+def _check_events_source_inserted_at_provenance(
+    schema: _EventsExportSchema,
+    config: DucklingBackfillConfig,
+    cluster: ClickhouseCluster | None = None,
+) -> None:
+    if schema.uses_source_inserted_at and not config.dry_run:
+        _assert_events_source_inserted_at_provenance(cluster or _get_cluster())
+
+
 def _check_events_export_schema_options(
     config: DucklingBackfillConfig,
     *,
@@ -3803,7 +3981,7 @@ def _events_export_schema_for_destination(
 def _backfill_events_through_trino(
     context: AssetExecutionContext, config: DucklingBackfillConfig, target: DucklingTarget, dates: list[datetime]
 ) -> None:
-    after_ensure_table: Callable[[], None] | None = None
+    after_ensure_table: Callable[[DuckLakeBackfillCatalog | HoglakeBackfillCatalog], None] | None = None
     if config.dry_run or config.skip_ducklake_registration:
         _check_events_export_schema_options(config, use_source_inserted_at=config.events_export_source_inserted_at)
         schema = _events_export_schema(config.events_export_source_inserted_at)
@@ -3811,18 +3989,35 @@ def _backfill_events_through_trino(
         connect = _backfill_catalog_connector(config, target)
         with connect() as catalog:
             existing_columns = catalog.column_metadata(target.events_table)
-        schema = _events_export_schema_for_destination(
-            config,
-            target,
-            existing_columns or None,
-            expected_required_types=EVENTS_TRINO_SOURCE_INSERTED_AT_REQUIRED_COLUMN_TYPES,
-        )
+            schema = _events_export_schema_for_destination(
+                config,
+                target,
+                existing_columns or None,
+                expected_required_types=EVENTS_TRINO_SOURCE_INSERTED_AT_REQUIRED_COLUMN_TYPES,
+            )
+            active_snapshot = None
+            if schema.uses_source_inserted_at and target.backend != "hoglake" and existing_columns:
+                active_snapshot = _active_trino_ducklake_snapshot(cast(DuckLakeBackfillCatalog, catalog), target)
         if schema.uses_source_inserted_at and target.backend != "hoglake":
-            _validate_trino_ducklake_events_initial_defaults(target, existing_table=bool(existing_columns))
+            _validate_trino_ducklake_events_initial_defaults(
+                target,
+                existing_table=bool(existing_columns),
+                active_snapshot=active_snapshot,
+            )
             if not existing_columns:
-                after_ensure_table = functools.partial(
-                    _validate_trino_ducklake_events_initial_defaults, target, existing_table=True
-                )
+
+                def validate_after_ensure_table(
+                    catalog: DuckLakeBackfillCatalog | HoglakeBackfillCatalog,
+                ) -> None:
+                    snapshot = _active_trino_ducklake_snapshot(cast(DuckLakeBackfillCatalog, catalog), target)
+                    _validate_trino_ducklake_events_initial_defaults(
+                        target,
+                        existing_table=True,
+                        active_snapshot=snapshot,
+                    )
+
+                after_ensure_table = validate_after_ensure_table
+    _check_events_source_inserted_at_provenance(schema, config)
     trino_settings = {**_merged_clickhouse_settings(context, config), **TRINO_EXPORT_SETTINGS}
     replacement_guard = (
         functools.partial(_assert_trino_v1_events_replacement_is_on_v1_table, target=target)
@@ -3852,6 +4047,7 @@ def _backfill_events_through_trino(
                     date=partition_date,
                     settings=trino_settings,
                     columns=schema.trino_columns,
+                    uses_source_inserted_at=schema.uses_source_inserted_at,
                 ),
             )
             for partition_date in dates
@@ -3914,6 +4110,7 @@ def _run_duckling_events_backfill(context: AssetExecutionContext, config: Duckli
         return
     session = registration.session
     try:
+        cluster = _get_cluster()
         if session is not None:
             existing_columns = session.run(
                 "read events destination schema",
@@ -3925,6 +4122,7 @@ def _run_duckling_events_backfill(context: AssetExecutionContext, config: Duckli
                 existing_columns,
                 expected_required_types=EVENTS_SOURCE_INSERTED_AT_REQUIRED_COLUMN_TYPES,
             )
+            _check_events_source_inserted_at_provenance(schema, config, cluster)
 
             # Delete events table if requested (dangerous - loses all data)
             if config.delete_tables:
@@ -3983,7 +4181,6 @@ def _run_duckling_events_backfill(context: AssetExecutionContext, config: Duckli
         # Prepare ClickHouse settings
         merged_settings = _merged_clickhouse_settings(context, config)
 
-        cluster = _get_cluster()
         tags = dagster_tags(context)
         workload = Workload.OFFLINE if is_cloud() else Workload.DEFAULT
 
@@ -4008,6 +4205,7 @@ def _run_duckling_events_backfill(context: AssetExecutionContext, config: Duckli
                             run_id=run_id,
                             settings=merged_settings,
                             columns=schema.columns,
+                            uses_source_inserted_at=schema.uses_source_inserted_at,
                         )
                     )
 

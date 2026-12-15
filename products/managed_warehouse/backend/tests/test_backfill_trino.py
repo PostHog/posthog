@@ -112,6 +112,8 @@ class _FakeTrino:
             return [[1]] if any(f"'{name}'" in statement for name in self._namespaces) else []
         if "EXECUTE add_files" in statement:
             return self._add_files_rows
+        if "$current_snapshot" in statement:
+            return [[1, 2, 3, 4]]
         if statement.startswith("SELECT 1 FROM"):
             rows = self._other_team_rows
             return [[1]] if (rows.pop(0) if isinstance(rows, list) else rows) else []
@@ -428,6 +430,16 @@ class TestEnsureTable:
         assert present == REQUIRED_NULLABLE_COLUMNS
         assert metadata == {name: (data_type, True) for name, data_type in V2_COLUMNS.items()}
         assert "information_schema.columns" in connection.statements[-1]
+
+    def test_reads_the_current_snapshot_from_the_active_catalog(self) -> None:
+        catalog, connection = _catalog(V2_COLUMNS)
+
+        assert catalog.current_snapshot("events_team_7") == (1, 2, 3, 4)
+
+        assert connection.statements == [
+            "SELECT snapshot_id, schema_version, next_catalog_id, next_file_id "
+            'FROM "warehouse"."posthog"."events_team_7$current_snapshot"'
+        ]
 
     def test_column_metadata_does_not_read_information_schema_column_default(self) -> None:
         catalog, connection = _catalog(V2_COLUMNS)
@@ -963,6 +975,45 @@ class TestTransientFailures:
 
         assert [statement.split()[0] for statement in connection.statements] == ["SELECT", "ALTER", "SELECT"]
 
+    def test_rechecks_the_drop_guard_when_drop_retries(self, _sleep) -> None:
+        conflict = _query_error(TrinoExternalError, "DUCKLAKE_COMMIT_CONFLICT", "EXTERNAL")
+        catalog, connection = _catalog(COLUMNS, team_id=7, failures=[None, None, conflict])
+        checks: list[int] = []
+
+        def guard() -> None:
+            checks.append(1)
+            if len(checks) == 2:
+                raise ValueError("upgraded")
+
+        with pytest.raises(ValueError, match="upgraded"):
+            catalog.ensure_table(
+                "events",
+                COLUMNS,
+                drop_first=True,
+                create_if_missing=True,
+                validate=True,
+                before_drop=guard,
+            )
+
+        assert len(checks) == 2
+        assert [statement.split()[0] for statement in connection.statements] == ["SELECT", "SELECT", "DROP"]
+
+    def test_rechecks_the_rebuild_guard_when_replace_table_retries(self, _sleep) -> None:
+        conflict = _query_error(TrinoExternalError, "DUCKLAKE_COMMIT_CONFLICT", "EXTERNAL")
+        catalog, connection = _catalog(COLUMNS, failures=[None, conflict])
+        checks: list[int] = []
+
+        def guard() -> None:
+            checks.append(1)
+            if len(checks) == 2:
+                raise ValueError("upgraded")
+
+        with pytest.raises(ValueError, match="upgraded"):
+            catalog.replace_table("events_team_7", COLUMNS, before_replace=guard)
+
+        assert len(checks) == 2
+        assert [statement.split()[0] for statement in connection.statements] == ["SELECT", "CREATE"]
+
 
 @patch("tenacity.nap.time.sleep")
 class TestHoglakeTransientFailures:
@@ -1024,6 +1075,45 @@ class TestHoglakeTransientFailures:
             self._register(catalog)
 
         assert len(connection.statements) == 1
+
+    def test_rechecks_the_drop_guard_when_drop_retries(self, _sleep) -> None:
+        conflict = _query_error(TrinoExternalError, "TRANSACTION_CONFLICT", "EXTERNAL")
+        catalog, connection = _hoglake_catalog(failures=[None, conflict])
+        checks: list[int] = []
+
+        def guard() -> None:
+            checks.append(1)
+            if len(checks) == 2:
+                raise ValueError("upgraded")
+
+        with pytest.raises(ValueError, match="upgraded"):
+            catalog.ensure_table(
+                "events",
+                COLUMNS,
+                drop_first=True,
+                create_if_missing=True,
+                validate=True,
+                before_drop=guard,
+            )
+
+        assert len(checks) == 2
+        assert [statement.split()[0] for statement in connection.statements] == ["SELECT", "DROP"]
+
+    def test_rechecks_the_rebuild_guard_when_replace_table_retries(self, _sleep) -> None:
+        conflict = _query_error(TrinoExternalError, "TRANSACTION_CONFLICT", "EXTERNAL")
+        catalog, connection = _hoglake_catalog(failures=[None, conflict])
+        checks: list[int] = []
+
+        def guard() -> None:
+            checks.append(1)
+            if len(checks) == 2:
+                raise ValueError("upgraded")
+
+        with pytest.raises(ValueError, match="upgraded"):
+            catalog.replace_table("events", COLUMNS, before_replace=guard)
+
+        assert len(checks) == 2
+        assert [statement.split()[0] for statement in connection.statements] == ["SELECT", "CREATE"]
 
 
 @pytest.mark.parametrize(

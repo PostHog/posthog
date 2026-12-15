@@ -140,11 +140,7 @@ def duckling_trino_conversion(context: dagster.OpExecutionContext, config: Duckl
             def describe(conn: psycopg.Connection[tuple[object, ...]], table: str = table) -> dict[str, str] | None:
                 return _describe(conn, table)
 
-            plan = plan_table_conversion(
-                table,
-                session.run(f"describe {kind}", describe),
-                expected,
-            )
+            plan = plan_table_conversion(table, session.run(f"describe {kind}", describe), expected)
             plans[kind] = plan
             context.log.info(f"Conversion plan for {kind}: {plan}")
             if config.dry_run or not plan.widen:

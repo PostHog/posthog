@@ -283,6 +283,11 @@ class _StatementRunner:
     def _run(self, statement: str) -> list[list[Any]]:
         return self._execute(statement)
 
+    @_retry_transient
+    def _run_guarded(self, before: Callable[[], None], statement: str) -> list[list[Any]]:
+        before()
+        return self._execute(statement)
+
 
 class TrinoBackfillCatalog(_StatementRunner):
     """The DuckLake statements of one backfill, run in the organization's Trino catalog."""
@@ -345,11 +350,14 @@ class TrinoBackfillCatalog(_StatementRunner):
         create_if_missing: bool,
         validate: bool,
         required_nullable_columns: Collection[str] = (),
+        before_drop: Callable[[], None] | None = None,
     ) -> None:
         if drop_first:
             drop = f"DROP TABLE IF EXISTS {self._table(table)}"
             if table in SHARED_TABLES and self._columns(table):
-                self._run_removal(table, "drop", None, drop)
+                self._run_removal(table, "drop", None, drop, before_drop)
+            elif before_drop is not None:
+                self._run_guarded(before_drop, drop)
             else:
                 self._run(drop)
         if create_if_missing:
@@ -408,7 +416,26 @@ class TrinoBackfillCatalog(_StatementRunner):
         actual = set(self._columns(table))
         return {column for column in columns if column.lower() in actual}
 
-    def replace_table(self, table: str, columns: Mapping[str, str]) -> None:
+    def current_snapshot(self, table: str) -> tuple[int, int, int, int] | None:
+        rows = self._run(
+            f"SELECT snapshot_id, schema_version, next_catalog_id, next_file_id "
+            f"FROM {self._catalog}.{escape_trino_identifier(BACKFILL_SCHEMA)}."
+            f"{escape_trino_identifier(f'{table}$current_snapshot')}"
+        )
+        if len(rows) != 1 or len(rows[0]) < 4:
+            return None
+        try:
+            return (int(rows[0][0]), int(rows[0][1]), int(rows[0][2]), int(rows[0][3]))
+        except (TypeError, ValueError):
+            return None
+
+    def replace_table(
+        self,
+        table: str,
+        columns: Mapping[str, str],
+        *,
+        before_replace: Callable[[], None] | None = None,
+    ) -> None:
         # Views can select a column that the export does not write, so the rebuilt table keeps it.
         kept = {name: data_type for name, data_type in self._columns(table).items() if name not in columns}
         self._run_removal(
@@ -416,6 +443,7 @@ class TrinoBackfillCatalog(_StatementRunner):
             "rebuild",
             None,
             f"CREATE OR REPLACE TABLE {self._table(table)} ({_column_definitions({**columns, **kept})})",
+            before_replace,
         )
 
     def validate_file_count(self, files: Sequence[str]) -> None:
@@ -526,13 +554,18 @@ class HoglakeBackfillCatalog(_StatementRunner):
         create_if_missing: bool,
         validate: bool,
         required_nullable_columns: Collection[str] = (),
+        before_drop: Callable[[], None] | None = None,
     ) -> None:
         self._require_namespace()
         # Hoglake has no column defaults: files written before a column was added read NULL for
         # it, so nullable schema validation below is the proof and existing tables need no drop
         # or rebuild for repeated days or retries.
         if drop_first:
-            self._run(f"DROP TABLE IF EXISTS {self._table(table)}")
+            drop = f"DROP TABLE IF EXISTS {self._table(table)}"
+            if before_drop is not None:
+                self._run_guarded(before_drop, drop)
+            else:
+                self._run(drop)
         if create_if_missing:
             self._run(
                 f"CREATE TABLE IF NOT EXISTS {self._table(table)} ({_column_definitions(columns)}) "
@@ -589,12 +622,22 @@ class HoglakeBackfillCatalog(_StatementRunner):
         actual = set(self._columns(table))
         return {column for column in columns if column.lower() in actual}
 
-    def replace_table(self, table: str, columns: Mapping[str, str]) -> None:
+    def replace_table(
+        self,
+        table: str,
+        columns: Mapping[str, str],
+        *,
+        before_replace: Callable[[], None] | None = None,
+    ) -> None:
         kept = {name: data_type for name, data_type in self._columns(table).items() if name not in columns}
-        self._run(
+        statement = (
             f"CREATE OR REPLACE TABLE {self._table(table)} ({_column_definitions({**columns, **kept})}) "
             f"{self._partitioning(table)}"
         )
+        if before_replace is not None:
+            self._run_guarded(before_replace, statement)
+        else:
+            self._run(statement)
 
     def register_export(
         self,

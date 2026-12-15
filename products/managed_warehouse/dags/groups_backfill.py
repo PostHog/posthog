@@ -364,10 +364,7 @@ def run_groups_backfill(context: AssetExecutionContext, config: DucklingBackfill
     partitions_exported = 0
     try:
         if session is not None:
-            session.run(
-                "ensure groups table",
-                lambda conn: ensure_groups_table(conn, table_name, config),
-            )
+            session.run("ensure groups table", lambda conn: ensure_groups_table(conn, table_name, config))
         for partition_date in dates:
             date_label = partition_date.strftime("%Y-%m-%d") if partition_date is not None else "full"
             if session is not None and config.cleanup_existing_partition_data:
@@ -377,10 +374,7 @@ def run_groups_backfill(context: AssetExecutionContext, config: DucklingBackfill
                 ) -> None:
                     delete_groups_partition_data(conn, target, table_name, date)
 
-                session.run(
-                    f"delete groups partition {date_label}",
-                    delete_groups_partition,
-                )
+                session.run(f"delete groups partition {date_label}", delete_groups_partition)
 
             def export(client: "Client", date: datetime | None = partition_date) -> str | None:
                 with tags_context(kind="dagster", dagster=tags):
@@ -407,10 +401,7 @@ def run_groups_backfill(context: AssetExecutionContext, config: DucklingBackfill
                             delete_groups_partition_data(conn, target, table_name, date)
                         return register_groups_files_with_duckling(context, conn, table_name, glob)
 
-                    files_registered += session.run(
-                        f"register groups files {date_label}",
-                        register_groups_files,
-                    )
+                    files_registered += session.run(f"register groups files {date_label}", register_groups_files)
     finally:
         if session is not None:
             session.close()

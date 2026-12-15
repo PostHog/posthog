@@ -8,6 +8,7 @@ from datetime import UTC, date, datetime, timedelta
 from fnmatch import fnmatch
 from types import SimpleNamespace
 from typing import Any, cast
+from uuid import uuid4
 
 import pytest
 import time_machine
@@ -15,6 +16,7 @@ from unittest.mock import MagicMock, call, patch
 
 import duckdb
 import psycopg
+from clickhouse_driver import Client
 from clickhouse_driver.errors import Error as ClickHouseError
 from dagster import SensorResult
 from parameterized import parameterized
@@ -76,6 +78,7 @@ from posthog.dags.events_backfill_to_duckling import (
     _run_duckling_persons_backfill,
     _set_table_partitioning,
     _stale_run_outcome,
+    _validate_events_source_inserted_at_provenance,
     _validate_identifier,
     _validate_trino_ducklake_events_initial_defaults,
     delete_events_partition_data,
@@ -2172,8 +2175,17 @@ class TestExportFanOut:
     def _run_export(self, export_fn, target, row_count, config=None, settings=None, **kwargs):
         """Run an export with a stubbed count() result; return (insert_sql, glob, client)."""
         client = MagicMock()
-        # First execute is the count() estimate, second is the INSERT.
-        client.execute.side_effect = [[(row_count,)], None]
+        if kwargs.get("uses_source_inserted_at"):
+            client.execute.side_effect = [
+                [("default", "MergeTree", "")],
+                [("host", "all_1_1_0", 0, "all", 1, 1)],
+                [("host", "all_1_1_0")],
+                [(row_count,)],
+                None,
+            ]
+        else:
+            # First execute is the count() estimate, second is the INSERT.
+            client.execute.side_effect = [[(row_count,)], None]
         config = config or DucklingBackfillConfig(dry_run=False, skip_ducklake_registration=True)
         s3_glob = export_fn(
             context=MagicMock(),
@@ -2255,7 +2267,7 @@ class TestExportFanOut:
         assert export_call.kwargs["settings"]["output_format_parquet_row_group_size_bytes"] == row_group_size_bytes
         assert export_call.kwargs["settings"]["output_format_parquet_row_group_size"] == 250_000
 
-    def test_v2_events_export_writes_source_marker_without_a_metadata_query(self, target):
+    def test_v2_events_export_checks_source_provenance_before_writing_the_marker(self, target):
         insert_sql, count_sql, _glob, client = self._run_export(
             export_events_to_duckling_s3,
             target,
@@ -2263,12 +2275,16 @@ class TestExportFanOut:
             team_id=2,
             date=datetime(2026, 6, 17),
             columns=EVENTS_COLUMNS_V2,
+            uses_source_inserted_at=True,
         )
 
         assert "    inserted_at,\n" in insert_sql
         assert "    toInt16(1) as _source_inserted_at_version,\n" in insert_sql
         assert "now64(6) as _inserted_at" in insert_sql
-        assert client.execute.call_count == 2
+        statements = [call.args[0] for call in client.execute.call_args_list]
+        assert any("system.tables" in statement for statement in statements)
+        assert any("system.parts" in statement for statement in statements)
+        assert any("system.parts_columns" in statement for statement in statements)
         assert "system.columns" not in insert_sql and "system.columns" not in count_sql
 
     def test_events_export_automatically_caps_fanout_to_writer_buffer_budget(self, target):
@@ -3146,6 +3162,7 @@ class _FakeTrinoBackfillCatalog:
         self.connection_open = False
         self.exports_at_connect = 0
         self.count_exports: Callable[[], int] = lambda: 0
+        self.current_snapshot_value: tuple[int, int, int, int] = (1, 2, 3, 4)
 
     @contextmanager
     def connect(self, *_args: Any, **_kwargs: Any) -> Iterator["_FakeTrinoBackfillCatalog"]:
@@ -3171,6 +3188,7 @@ class _FakeTrinoBackfillCatalog:
         create_if_missing: bool,
         validate: bool,
         required_nullable_columns: Collection[str] = (),
+        before_drop: Callable[[], None] | None = None,
     ) -> None:
         self._require_live_connection()
         if self.layout_mismatch and validate and not self.rebuilt:
@@ -3178,6 +3196,8 @@ class _FakeTrinoBackfillCatalog:
         self.tables.append((table, dict(columns)))
         self.required_nullable_columns.append((table, frozenset(required_nullable_columns)))
         if drop_first:
+            if before_drop is not None:
+                before_drop()
             self.table_columns.clear()
         if create_if_missing and not self.table_columns:
             nullable = set(required_nullable_columns)
@@ -3194,6 +3214,10 @@ class _FakeTrinoBackfillCatalog:
             }
         return {}
 
+    def current_snapshot(self, table: str) -> tuple[int, int, int, int] | None:
+        self._require_live_connection()
+        return self.current_snapshot_value
+
     def present_columns(self, table: str, columns: Collection[str]) -> set[str]:
         self._require_live_connection()
         self.column_checks.append((table, frozenset(columns)))
@@ -3201,8 +3225,16 @@ class _FakeTrinoBackfillCatalog:
             return set(columns)
         return set(columns) & set(self.column_metadata(table))
 
-    def replace_table(self, table: str, columns: dict[str, str]) -> None:
+    def replace_table(
+        self,
+        table: str,
+        columns: dict[str, str],
+        *,
+        before_replace: Callable[[], None] | None = None,
+    ) -> None:
         self._require_live_connection()
+        if before_replace is not None:
+            before_replace()
         self.calls.append(("replace", table))
         self.rebuilt = True
 
@@ -3257,10 +3289,18 @@ class _FakeExportClickHouse:
         self.inserts: list[tuple[str, dict[str, Any]]] = []
         self.objects: list[str] = []
         self.listings = 0
+        self.source_parts: list[tuple[str, str, int, str, int, int]] = [("host", "all_1_1_0", 0, "all", 1, 1)]
+        self.source_stored_parts: list[tuple[str, str]] = [("host", "all_1_1_0")]
 
     def execute(
         self, query: str, params: object = None, settings: dict[str, Any] | None = None
     ) -> list[tuple[Any, ...]]:
+        if "system.tables" in query:
+            return [("default", "MergeTree", "")]
+        if "system.parts_columns" in query:
+            return list(self.source_stored_parts)
+        if "system.parts" in query:
+            return list(self.source_parts)
         if "INSERT INTO FUNCTION" in query:
             self.inserts.append((query, settings or {}))
             url = re.search(r"s3\(\s*'([^']+)'", query)
@@ -3283,6 +3323,80 @@ class _FakeExportClickHouse:
                 raise ClickHouseError(f"Can not match any files with path {pattern[1]}")
             return matched
         return [(10,)]
+
+
+class TestEventsSourceInsertedAtProvenance:
+    @staticmethod
+    def _create(client: Client, table: str, columns: str) -> None:
+        client.execute(f"DROP TABLE IF EXISTS {table}")
+        client.execute(f"CREATE TABLE {table} ({columns}) ENGINE=MergeTree ORDER BY id")
+        client.execute(f"SYSTEM STOP MERGES {table}")
+
+    def test_blocks_missing_column_parts_before_and_after_a_merge(self):
+        table = f"test_source_inserted_at_{uuid4().hex}"
+        with get_client_from_pool() as client:
+            try:
+                self._create(client, table, "id UInt32")
+                client.execute(f"INSERT INTO {table} (id) VALUES (1)")
+                client.execute(
+                    f"ALTER TABLE {table} ADD COLUMN inserted_at Nullable(DateTime64(6, 'UTC')) DEFAULT NULL"
+                )
+                client.execute(f"INSERT INTO {table} (id) VALUES (2)")
+                client.execute(f"ALTER TABLE {table} MODIFY COLUMN inserted_at DEFAULT now64()")
+                client.execute(f"INSERT INTO {table} (id) VALUES (3)")
+                assert client.execute(f"SELECT inserted_at FROM {table} WHERE id = 1")[0][0] is not None
+
+                with pytest.raises(ValueError, match="do not store inserted_at"):
+                    _validate_events_source_inserted_at_provenance(client, table=table)
+
+                client.execute(f"SYSTEM START MERGES {table}")
+                client.execute(f"OPTIMIZE TABLE {table} FINAL")
+                assert client.execute(f"SELECT inserted_at FROM {table} WHERE id = 1")[0][0] is not None
+
+                with pytest.raises(ValueError, match="produced by a merge"):
+                    _validate_events_source_inserted_at_provenance(client, table=table)
+            finally:
+                client.execute(f"DROP TABLE IF EXISTS {table}")
+
+    def test_blocks_a_mutated_part_that_materialized_inserted_at(self):
+        table = f"test_source_inserted_at_{uuid4().hex}"
+        with get_client_from_pool() as client:
+            try:
+                self._create(client, table, "id UInt32")
+                client.execute(f"INSERT INTO {table} (id) VALUES (1)")
+                client.execute(
+                    f"ALTER TABLE {table} ADD COLUMN inserted_at Nullable(DateTime64(6, 'UTC')) DEFAULT NULL"
+                )
+                client.execute(f"ALTER TABLE {table} MODIFY COLUMN inserted_at DEFAULT now64()")
+                client.execute(f"SYSTEM START MERGES {table}")
+                client.execute(f"ALTER TABLE {table} MATERIALIZE COLUMN inserted_at SETTINGS mutations_sync=2")
+                assert client.execute(f"SELECT inserted_at FROM {table} WHERE id = 1")[0][0] is not None
+
+                with pytest.raises(ValueError, match="rewritten by a mutation"):
+                    _validate_events_source_inserted_at_provenance(client, table=table)
+            finally:
+                client.execute(f"DROP TABLE IF EXISTS {table}")
+
+    def test_allows_active_parts_that_store_inserted_at_without_a_merge(self):
+        table = f"test_source_inserted_at_{uuid4().hex}"
+        with get_client_from_pool() as client:
+            try:
+                self._create(
+                    client,
+                    table,
+                    "id UInt32, inserted_at Nullable(DateTime64(6, 'UTC')) DEFAULT now64()",
+                )
+                client.execute(f"INSERT INTO {table} (id) VALUES (1)")
+                client.execute(f"INSERT INTO {table} (id, inserted_at) VALUES (2, '2024-01-01 00:00:00.000000')")
+
+                _validate_events_source_inserted_at_provenance(client, table=table)
+
+                client.execute(f"SYSTEM START MERGES {table}")
+                client.execute(f"OPTIMIZE TABLE {table} FINAL")
+                with pytest.raises(ValueError, match="produced by a merge"):
+                    _validate_events_source_inserted_at_provenance(client, table=table)
+            finally:
+                client.execute(f"DROP TABLE IF EXISTS {table}")
 
 
 class TestEventsSchemaCompatibility:
@@ -4097,10 +4211,24 @@ class TestBackfillThroughTrino:
             assert settings["output_format_parquet_string_as_string"] == 1
 
     @staticmethod
-    def _catalog_connection(rows: list[tuple[Any, ...]]) -> MagicMock:
+    def _catalog_connection(
+        rows: list[tuple[Any, ...]],
+        *,
+        data_path: str | None = "s3://bkt/",
+        snapshot: tuple[int, int, int, int] | None = (1, 2, 3, 4),
+    ) -> MagicMock:
         conn = MagicMock()
         cursor = conn.cursor.return_value.__enter__.return_value
-        cursor.fetchall.return_value = rows
+
+        def execute(statement: str, params: object = None) -> None:
+            if "public.ducklake_metadata" in statement:
+                cursor.fetchall.return_value = [(data_path,)] if data_path is not None else []
+            elif "public.ducklake_snapshot" in statement:
+                cursor.fetchall.return_value = [snapshot] if snapshot is not None else []
+            else:
+                cursor.fetchall.return_value = rows
+
+        cursor.execute.side_effect = execute
         return conn
 
     @parameterized.expand(
@@ -4130,17 +4258,39 @@ class TestBackfillThroughTrino:
 
         with patch("posthog.dags.events_backfill_to_duckling._open_catalog_conn", return_value=conn):
             if error is None:
-                _validate_trino_ducklake_events_initial_defaults(self.TARGET)
+                _validate_trino_ducklake_events_initial_defaults(self.TARGET, active_snapshot=(1, 2, 3, 4))
             else:
                 with pytest.raises(DuckLakeTableLayoutError, match=error):
-                    _validate_trino_ducklake_events_initial_defaults(self.TARGET)
+                    _validate_trino_ducklake_events_initial_defaults(self.TARGET, active_snapshot=(1, 2, 3, 4))
 
         cursor = conn.cursor.return_value.__enter__.return_value
-        cursor.execute.assert_called_once()
-        statement, params = cursor.execute.call_args.args
-        assert "public.ducklake_column" in statement
+        statements = [call.args[0] for call in cursor.execute.call_args_list]
+        assert any("public.ducklake_metadata" in statement for statement in statements)
+        assert any("public.ducklake_snapshot" in statement for statement in statements)
+        columns_call = next(call for call in cursor.execute.call_args_list if "public.ducklake_column" in call.args[0])
+        statement, params = columns_call.args
         assert "c.parent_column IS NULL" in statement
         assert params == ("posthog", self.TARGET.events_table)
+
+    @parameterized.expand(
+        [
+            ("wrong_data_path", "s3://other/", (1, 2, 3, 4), (1, 2, 3, 4), "data_path"),
+            ("stale_catalog_snapshot", "s3://bkt/", (1, 2, 3, 4), (1, 2, 3, 5), "not at the same snapshot"),
+            ("missing_native_snapshot", "s3://bkt/", None, (1, 2, 3, 4), "no readable current snapshot"),
+        ]
+    )
+    def test_refuses_native_metadata_that_does_not_match_the_active_catalog(
+        self, _name, data_path, snapshot, active_snapshot, error
+    ):
+        conn = self._catalog_connection(
+            [("inserted_at", None), ("_source_inserted_at_version", None)],
+            data_path=data_path,
+            snapshot=snapshot,
+        )
+
+        with patch("posthog.dags.events_backfill_to_duckling._open_catalog_conn", return_value=conn):
+            with pytest.raises(DuckLakeTableLayoutError, match=error):
+                _validate_trino_ducklake_events_initial_defaults(self.TARGET, active_snapshot=active_snapshot)
 
     @time_machine.travel(datetime(2026, 7, 1, tzinfo=UTC), tick=False)
     def test_missing_catalog_connection_blocks_a_migrated_v2_table(self):
@@ -4265,14 +4415,60 @@ class TestBackfillThroughTrino:
         assert catalog.calls == []
         assert catalog.registered == []
 
+    @time_machine.travel(datetime(2026, 7, 1, tzinfo=UTC), tick=False)
+    def test_v2_events_export_refuses_unproven_source_before_dropping_the_destination(self):
+        clickhouse = _FakeExportClickHouse(files_per_export=1)
+        clickhouse.source_parts = [("host", "all_1_1_0", 1, "all", 1, 1)]
+        catalog = _FakeTrinoBackfillCatalog(upgraded=True)
+        conn = self._catalog_connection([("inserted_at", None), ("_source_inserted_at_version", None)])
+
+        with patch("posthog.dags.events_backfill_to_duckling._open_catalog_conn", return_value=conn):
+            with pytest.raises(ValueError, match="produced by a merge"):
+                self._run(
+                    _run_duckling_events_backfill,
+                    "2_2026-06-17",
+                    clickhouse,
+                    DucklingBackfillConfig(delete_tables=True, cleanup_existing_partition_data=False),
+                    catalog,
+                )
+
+        assert clickhouse.inserts == []
+        assert catalog.tables == []
+
+    @time_machine.travel(datetime(2026, 7, 1, tzinfo=UTC), tick=False)
+    def test_v2_events_export_refuses_stale_native_metadata_with_matching_columns(self):
+        clickhouse = _FakeExportClickHouse(files_per_export=1)
+        catalog = _FakeTrinoBackfillCatalog(upgraded=True)
+        catalog.current_snapshot_value = (1, 2, 3, 5)
+        conn = self._catalog_connection([("inserted_at", None), ("_source_inserted_at_version", None)])
+
+        with patch("posthog.dags.events_backfill_to_duckling._open_catalog_conn", return_value=conn):
+            with pytest.raises(DuckLakeTableLayoutError, match="not at the same snapshot"):
+                self._run(
+                    _run_duckling_events_backfill,
+                    "2_2026-06-17",
+                    clickhouse,
+                    DucklingBackfillConfig(),
+                    catalog,
+                )
+
+        assert clickhouse.inserts == []
+        assert catalog.tables == []
+        assert catalog.registered == []
+
     @parameterized.expand([("new_table_opt_in", True, False), ("existing_v2_derived", False, True)])
     @time_machine.travel(datetime(2026, 7, 1, tzinfo=UTC), tick=False)
     def test_v2_events_export_uses_source_marker_columns(self, _name, config_opt_in, upgraded):
         clickhouse = _FakeExportClickHouse(files_per_export=1)
         catalog = _FakeTrinoBackfillCatalog(upgraded=upgraded)
-        conn = self._catalog_connection([("inserted_at", None), ("_source_inserted_at_version", None)])
+        null_defaults = self._catalog_connection([("inserted_at", None), ("_source_inserted_at_version", None)])
+        connections = (
+            [self._catalog_connection([]), null_defaults, null_defaults]
+            if config_opt_in
+            else [null_defaults, null_defaults]
+        )
 
-        with patch("posthog.dags.events_backfill_to_duckling._open_catalog_conn", return_value=conn):
+        with patch("posthog.dags.events_backfill_to_duckling._open_catalog_conn", side_effect=connections):
             catalog, _ = self._run(
                 _run_duckling_events_backfill,
                 "2_2026-06-17",
@@ -4588,12 +4784,15 @@ class _FakeHoglakeBackfillCatalog:
         create_if_missing: bool,
         validate: bool,
         required_nullable_columns: Collection[str] = (),
+        before_drop: Callable[[], None] | None = None,
     ) -> None:
         if self.layout_mismatch and validate and not self.rebuilt:
             raise DuckLakeTableLayoutError("the table has unsigned columns")
         self.tables.append((table, dict(columns)))
         self.required_nullable_columns.append((table, frozenset(required_nullable_columns)))
         if drop_first:
+            if before_drop is not None:
+                before_drop()
             self.table_columns.clear()
         if create_if_missing and not self.table_columns:
             nullable = set(required_nullable_columns)
@@ -4615,7 +4814,15 @@ class _FakeHoglakeBackfillCatalog:
             return set(columns)
         return set(columns) & set(self.column_metadata(table))
 
-    def replace_table(self, table: str, columns: dict[str, str]) -> None:
+    def replace_table(
+        self,
+        table: str,
+        columns: dict[str, str],
+        *,
+        before_replace: Callable[[], None] | None = None,
+    ) -> None:
+        if before_replace is not None:
+            before_replace()
         self.calls.append(("replace", table))
         self.rebuilt = True
 
