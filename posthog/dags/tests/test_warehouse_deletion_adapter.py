@@ -1,5 +1,6 @@
 import json
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
@@ -109,6 +110,8 @@ def _result(
     commit_snapshot_id: int = 0,
     acknowledged: bool = False,
     reconciliation_required: bool = False,
+    replan_safe: bool = False,
+    replan_reason: str | None = None,
     prepared_attempt: dict | None = None,
     recovery: dict | None = None,
     tables: list[dict] | None = None,
@@ -127,6 +130,8 @@ def _result(
         "commit_snapshot_id": commit_snapshot_id,
         "acknowledged": acknowledged,
         "reconciliation_required": reconciliation_required,
+        "replan_safe": replan_safe,
+        "replan_reason": replan_reason,
         "prepared_attempt": prepared_attempt,
         "recovery": recovery,
         "tables": tables or [],
@@ -1101,3 +1106,178 @@ def test_validate_warehouse_deletion_result_enforces_snapshot_truthfulness() -> 
     )
     no_work_recover_ack = _ack_result(recover_no_work, snapshot_id=6, commit_snapshot_id=0)
     assert validate_warehouse_deletion_result(recover_no_work, no_work_recover_ack).outcome == "acknowledged"
+
+
+def test_validate_warehouse_deletion_result_accepts_unmodified_worker_wire_output() -> None:
+    fixture = json.loads((Path(__file__).parent / "fixtures" / "warehouse_deletion_worker_wire.json").read_text())
+    expected_keys = {
+        "contract_version",
+        "mode",
+        "catalog",
+        "namespace",
+        "batch",
+        "proof",
+        "expected_tables",
+        "snapshot_id",
+        "commit_snapshot_id",
+        "acknowledged",
+        "reconciliation_required",
+        "replan_safe",
+        "replan_reason",
+        "prepared_attempt",
+        "recovery",
+        "tables",
+        "error",
+    }
+    for case_name, cases in fixture.items():
+        for mode, pair in cases.items():
+            result = pair["result"]
+            assert set(result) == expected_keys, (case_name, mode)
+            assert result["replan_safe"] is False and result["replan_reason"] is None
+            check = validate_warehouse_deletion_result(pair["request"], result)
+            expected_outcome = "prepared" if mode == "prepare" else "acknowledged"
+            assert check.outcome == expected_outcome, (case_name, mode, check)
+
+            for field in ("replan_safe", "replan_reason"):
+                missing = {key: value for key, value in result.items() if key != field}
+                assert (
+                    validate_warehouse_deletion_result(pair["request"], missing).error_code == "invalid_worker_result"
+                ), (case_name, mode, field)
+
+
+def test_validate_warehouse_deletion_result_validates_replan_fields_on_every_response() -> None:
+    claim = _sample_claim()
+    prepare = build_warehouse_deletion_request(claim, EXPECTED_TABLES, mode="prepare")
+    commit = build_warehouse_deletion_request(claim, EXPECTED_TABLES, mode="commit", prepared_attempt=PREPARED_ATTEMPT)
+    recover = build_warehouse_deletion_request(claim, EXPECTED_TABLES, mode="recover", recovery=RECOVERY_STATE)
+    responses = [
+        (prepare, _prepare_result(prepare)),
+        (commit, _ack_result(commit)),
+        (recover, _result(recover, error={"code": "proof_expired", "message": "expired"})),
+    ]
+    for request, response in responses:
+        for replan_safe, replan_reason in (
+            (None, None),
+            (0, None),
+            ("false", None),
+            (False, "stale_no_work"),
+            (True, None),
+            (True, "unknown"),
+            (False, 1),
+        ):
+            mutated = {**response, "replan_safe": replan_safe, "replan_reason": replan_reason}
+            assert validate_warehouse_deletion_result(request, mutated).error_code == "invalid_worker_result", (
+                request["mode"],
+                replan_safe,
+                replan_reason,
+            )
+
+
+def test_validate_warehouse_deletion_result_enforces_replan_truthfulness() -> None:
+    claim = _sample_claim()
+    prepare = build_warehouse_deletion_request(claim, EXPECTED_TABLES, mode="prepare")
+    commit = build_warehouse_deletion_request(claim, EXPECTED_TABLES, mode="commit", prepared_attempt=PREPARED_ATTEMPT)
+    no_work_commit = build_warehouse_deletion_request(
+        claim, EXPECTED_TABLES, mode="commit", prepared_attempt=NO_WORK_PREPARED_ATTEMPT
+    )
+    recover_work = build_warehouse_deletion_request(
+        claim, EXPECTED_TABLES, mode="recover", recovery={**RECOVERY_STATE, "prepared_attempt": PREPARED_ATTEMPT}
+    )
+    recover_no_work = build_warehouse_deletion_request(
+        claim,
+        EXPECTED_TABLES,
+        mode="recover",
+        recovery={**RECOVERY_STATE, "prepared_attempt": NO_WORK_PREPARED_ATTEMPT},
+    )
+    stale_error = {"code": "stale_conflict", "message": "stale commit conflicts exhausted retries"}
+
+    first_commit = validate_warehouse_deletion_result(
+        commit,
+        _result(
+            commit,
+            snapshot_id=7,
+            commit_snapshot_id=0,
+            replan_safe=True,
+            replan_reason="stale_first_commit",
+            error=stale_error,
+        ),
+    )
+    assert first_commit.outcome == "rejected"
+    assert first_commit.replan_safe is True
+    assert first_commit.replan_reason == "stale_first_commit"
+
+    conflicting_replan = _result(
+        commit,
+        snapshot_id=7,
+        commit_snapshot_id=0,
+        reconciliation_required=True,
+        recovery=RECOVERY_STATE,
+        replan_safe=True,
+        replan_reason="stale_first_commit",
+        error=stale_error,
+    )
+    assert validate_warehouse_deletion_result(commit, conflicting_replan).error_code == "invalid_worker_result"
+
+    first_commit_on_no_work = _result(
+        no_work_commit,
+        snapshot_id=7,
+        commit_snapshot_id=0,
+        replan_safe=True,
+        replan_reason="stale_first_commit",
+        error=stale_error,
+    )
+    assert (
+        validate_warehouse_deletion_result(no_work_commit, first_commit_on_no_work).error_code
+        == "invalid_worker_result"
+    )
+
+    no_work_on_work = _result(
+        commit,
+        snapshot_id=7,
+        commit_snapshot_id=0,
+        replan_safe=True,
+        replan_reason="stale_no_work",
+        error=stale_error,
+    )
+    assert validate_warehouse_deletion_result(commit, no_work_on_work).error_code == "invalid_worker_result"
+
+    no_work_commit_ok = validate_warehouse_deletion_result(
+        no_work_commit,
+        _result(
+            no_work_commit,
+            snapshot_id=6,
+            commit_snapshot_id=0,
+            replan_safe=True,
+            replan_reason="stale_no_work",
+            error=stale_error,
+        ),
+    )
+    assert no_work_commit_ok.outcome == "rejected"
+    assert no_work_commit_ok.replan_safe is True
+
+    recover_no_work_ok = validate_warehouse_deletion_result(
+        recover_no_work,
+        _result(
+            recover_no_work,
+            snapshot_id=6,
+            commit_snapshot_id=0,
+            replan_safe=True,
+            replan_reason="stale_no_work",
+            error=stale_error,
+        ),
+    )
+    assert recover_no_work_ok.outcome == "rejected"
+    assert recover_no_work_ok.replan_safe is True
+
+    recover_work_not_safe = _result(
+        recover_work,
+        snapshot_id=6,
+        commit_snapshot_id=0,
+        replan_safe=True,
+        replan_reason="stale_no_work",
+        error=stale_error,
+    )
+    assert validate_warehouse_deletion_result(recover_work, recover_work_not_safe).error_code == "invalid_worker_result"
+
+    prepare_replan = _result(prepare, replan_safe=True, replan_reason="stale_no_work", error=stale_error)
+    assert validate_warehouse_deletion_result(prepare, prepare_replan).error_code == "invalid_worker_result"

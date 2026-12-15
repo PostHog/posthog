@@ -56,6 +56,7 @@ EXPECTED_TABLES = ("events", "events_tails")
 DEFAULT_CATALOG = "posthog"
 DEFAULT_NAMESPACE = "posthog"
 DEFAULT_WORKER_COMMAND = "hoglake-deletion-worker"
+REPLAN_REASONS = ("stale_first_commit", "stale_no_work")
 _ERROR_CODE_PATTERN = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 
 
@@ -116,6 +117,8 @@ class WarehouseDeletionResultCheck:
     error_code: str | None
     prepared_attempt: dict[str, object] | None
     recovery: dict[str, object] | None
+    replan_safe: bool = False
+    replan_reason: str | None = None
 
 
 def _canonical_uuid(value: object) -> str:
@@ -301,8 +304,17 @@ def _validate_tables(request: Mapping[str, object], tables: object, snapshot_id:
     return None
 
 
-def _rejected(code: str) -> WarehouseDeletionResultCheck:
-    return WarehouseDeletionResultCheck(outcome="rejected", error_code=code, prepared_attempt=None, recovery=None)
+def _rejected(
+    code: str, *, replan_safe: bool = False, replan_reason: str | None = None
+) -> WarehouseDeletionResultCheck:
+    return WarehouseDeletionResultCheck(
+        outcome="rejected",
+        error_code=code,
+        prepared_attempt=None,
+        recovery=None,
+        replan_safe=replan_safe,
+        replan_reason=replan_reason,
+    )
 
 
 def validate_warehouse_deletion_result(request: Mapping[str, object], result: object) -> WarehouseDeletionResultCheck:
@@ -320,6 +332,8 @@ def validate_warehouse_deletion_result(request: Mapping[str, object], result: ob
         "commit_snapshot_id",
         "acknowledged",
         "reconciliation_required",
+        "replan_safe",
+        "replan_reason",
         "prepared_attempt",
         "recovery",
         "tables",
@@ -342,6 +356,16 @@ def validate_warehouse_deletion_result(request: Mapping[str, object], result: ob
     commit_snapshot_id = result.get("commit_snapshot_id")
     if not _is_nonnegative_int(snapshot_id) or not _is_nonnegative_int(commit_snapshot_id):
         return _rejected("invalid_worker_result")
+    replan_safe = result.get("replan_safe")
+    replan_reason = result.get("replan_reason")
+    if not isinstance(replan_safe, bool):
+        return _rejected("invalid_worker_result")
+    if replan_reason is not None and (not isinstance(replan_reason, str) or replan_reason not in REPLAN_REASONS):
+        return _rejected("invalid_worker_result")
+    if replan_safe and replan_reason is None:
+        return _rejected("invalid_worker_result")
+    if not replan_safe and replan_reason is not None:
+        return _rejected("invalid_worker_result")
     acknowledged = result.get("acknowledged")
     reconciliation_required = result.get("reconciliation_required")
     prepared_attempt = result.get("prepared_attempt")
@@ -363,6 +387,36 @@ def validate_warehouse_deletion_result(request: Mapping[str, object], result: ob
         if not isinstance(error.get("code"), str) or not isinstance(error.get("message"), str):
             return _rejected("invalid_worker_result")
         error_code = _safe_error_code(error.get("code"))
+
+    if replan_safe:
+        if (
+            mode not in {"commit", "recover"}
+            or acknowledged is not False
+            or reconciliation_required is not False
+            or prepared_attempt is not None
+            or recovery is not None
+            or tables
+            or error_code != "stale_conflict"
+        ):
+            return _rejected("invalid_worker_result")
+        if replan_reason == "stale_first_commit":
+            if mode != "commit":
+                return _rejected("invalid_worker_result")
+            attempt = request.get("prepared_attempt")
+            if not isinstance(attempt, dict) or attempt.get("has_work") is not True:
+                return _rejected("invalid_worker_result")
+        elif replan_reason == "stale_no_work":
+            attempt = None
+            if mode == "commit":
+                attempt = request.get("prepared_attempt")
+            else:
+                requested_recovery = request.get("recovery")
+                if isinstance(requested_recovery, dict):
+                    attempt = requested_recovery.get("prepared_attempt")
+            if mode == "commit" and not isinstance(attempt, dict):
+                return _rejected("invalid_worker_result")
+            if isinstance(attempt, dict) and attempt.get("has_work") is not False:
+                return _rejected("invalid_worker_result")
 
     if mode == "prepare":
         if snapshot_id != 0 or commit_snapshot_id != 0:
@@ -422,7 +476,7 @@ def validate_warehouse_deletion_result(request: Mapping[str, object], result: ob
             )
         if recovery is not None or error is None:
             return _rejected("invalid_worker_result")
-        return _rejected(error_code or "worker_error")
+        return _rejected(error_code or "worker_error", replan_safe=replan_safe, replan_reason=replan_reason)
     return _rejected("invalid_worker_result")
 
 

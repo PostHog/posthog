@@ -1,0 +1,877 @@
+{
+  "noop": {
+    "commit": {
+      "request": {
+        "batch": {
+          "batch_id": 42,
+          "operation_id": "0192f5b0-1111-7abc-8def-0123456789ab",
+          "store_id": "warehouse"
+        },
+        "catalog": "posthog",
+        "contract_version": 2,
+        "expected_tables": [
+          {
+            "table": "events",
+            "table_uuid": "11111111-1111-1111-1111-111111111111"
+          },
+          {
+            "table": "events_tails",
+            "table_uuid": "22222222-2222-2222-2222-222222222222"
+          }
+        ],
+        "mode": "commit",
+        "namespace": "posthog",
+        "prepared_attempt": {
+          "catalog": "posthog",
+          "contract_version": 2,
+          "expected_tables": [
+            {
+              "table": "events",
+              "table_uuid": "11111111-1111-1111-1111-111111111111"
+            },
+            {
+              "table": "events_tails",
+              "table_uuid": "22222222-2222-2222-2222-222222222222"
+            }
+          ],
+          "has_work": false,
+          "namespace": "posthog",
+          "read_snapshot": 1,
+          "revision_id": "sha256:8a57558e9107295adfc27cf26ee7136c770941c8d4dc5346c79ed492f6b9e9b6",
+          "selection_digest": "5bd17604d487a3ddd34ab223d8ed96774b2afe960576db6d3f6c48f191390975",
+          "tables": [
+            {
+              "deleted_rows": 0,
+              "files_scanned": 0,
+              "scanned_file_ids": [],
+              "table": "events",
+              "table_uuid": "11111111-1111-1111-1111-111111111111",
+              "team_id_type": "long",
+              "uuid_type": "uuid"
+            },
+            {
+              "deleted_rows": 0,
+              "files_scanned": 0,
+              "scanned_file_ids": [],
+              "table": "events_tails",
+              "table_uuid": "22222222-2222-2222-2222-222222222222",
+              "team_id_type": "long",
+              "uuid_type": "uuid"
+            }
+          ]
+        },
+        "proof": {
+          "expires_at": "2026-12-15T05:57:18.639054Z",
+          "sealed_at": "2026-12-15T03:57:18.639054Z",
+          "selection_digest": "sha256:8a57558e9107295adfc27cf26ee7136c770941c8d4dc5346c79ed492f6b9e9b6"
+        },
+        "recovery": null,
+        "selection": {
+          "claimed_keys": [
+            {
+              "original_batch_id": "events:shard:1",
+              "team_id": 7,
+              "uuid": "11111111-2222-3333-4444-555555555555"
+            },
+            {
+              "original_batch_id": "events:shard:1",
+              "team_id": 7,
+              "uuid": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+            },
+            {
+              "original_batch_id": "events:shard:2",
+              "team_id": 7,
+              "uuid": "11111111-2222-3333-4444-555555555555"
+            }
+          ],
+          "cutoffs": [
+            {
+              "max_cutoff": "2026-03-01T12:00:00.123456Z",
+              "team_id": 7,
+              "uuid": "11111111-2222-3333-4444-555555555555"
+            },
+            {
+              "max_cutoff": "2026-03-01T12:00:00.654321Z",
+              "team_id": 7,
+              "uuid": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+            }
+          ]
+        }
+      },
+      "result": {
+        "acknowledged": true,
+        "batch": {
+          "batch_id": 42,
+          "operation_id": "0192f5b0-1111-7abc-8def-0123456789ab",
+          "store_id": "warehouse"
+        },
+        "catalog": "posthog",
+        "commit_snapshot_id": 0,
+        "contract_version": 2,
+        "error": null,
+        "expected_tables": [
+          {
+            "table": "events",
+            "table_uuid": "11111111-1111-1111-1111-111111111111"
+          },
+          {
+            "table": "events_tails",
+            "table_uuid": "22222222-2222-2222-2222-222222222222"
+          }
+        ],
+        "mode": "commit",
+        "namespace": "posthog",
+        "prepared_attempt": null,
+        "proof": {
+          "expires_at": "2026-12-15T05:57:18.639054Z",
+          "sealed_at": "2026-12-15T03:57:18.639054Z",
+          "selection_digest": "sha256:8a57558e9107295adfc27cf26ee7136c770941c8d4dc5346c79ed492f6b9e9b6"
+        },
+        "reconciliation_required": false,
+        "recovery": null,
+        "replan_reason": null,
+        "replan_safe": false,
+        "snapshot_id": 1,
+        "tables": [
+          {
+            "deleted_rows": 0,
+            "files_changed": 0,
+            "files_scanned": 0,
+            "table": "events",
+            "table_uuid": "11111111-1111-1111-1111-111111111111",
+            "verified": true,
+            "verified_snapshot_id": 1
+          },
+          {
+            "deleted_rows": 0,
+            "files_changed": 0,
+            "files_scanned": 0,
+            "table": "events_tails",
+            "table_uuid": "22222222-2222-2222-2222-222222222222",
+            "verified": true,
+            "verified_snapshot_id": 1
+          }
+        ]
+      }
+    },
+    "prepare": {
+      "request": {
+        "batch": {
+          "batch_id": 42,
+          "operation_id": "0192f5b0-1111-7abc-8def-0123456789ab",
+          "store_id": "warehouse"
+        },
+        "catalog": "posthog",
+        "contract_version": 2,
+        "expected_tables": [
+          {
+            "table": "events",
+            "table_uuid": "11111111-1111-1111-1111-111111111111"
+          },
+          {
+            "table": "events_tails",
+            "table_uuid": "22222222-2222-2222-2222-222222222222"
+          }
+        ],
+        "mode": "prepare",
+        "namespace": "posthog",
+        "prepared_attempt": null,
+        "proof": {
+          "expires_at": "2026-12-15T05:57:18.627076Z",
+          "sealed_at": "2026-12-15T03:57:18.627076Z",
+          "selection_digest": "sha256:8a57558e9107295adfc27cf26ee7136c770941c8d4dc5346c79ed492f6b9e9b6"
+        },
+        "recovery": null,
+        "selection": {
+          "claimed_keys": [
+            {
+              "original_batch_id": "events:shard:1",
+              "team_id": 7,
+              "uuid": "11111111-2222-3333-4444-555555555555"
+            },
+            {
+              "original_batch_id": "events:shard:1",
+              "team_id": 7,
+              "uuid": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+            },
+            {
+              "original_batch_id": "events:shard:2",
+              "team_id": 7,
+              "uuid": "11111111-2222-3333-4444-555555555555"
+            }
+          ],
+          "cutoffs": [
+            {
+              "max_cutoff": "2026-03-01T12:00:00.123456Z",
+              "team_id": 7,
+              "uuid": "11111111-2222-3333-4444-555555555555"
+            },
+            {
+              "max_cutoff": "2026-03-01T12:00:00.654321Z",
+              "team_id": 7,
+              "uuid": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+            }
+          ]
+        }
+      },
+      "result": {
+        "acknowledged": false,
+        "batch": {
+          "batch_id": 42,
+          "operation_id": "0192f5b0-1111-7abc-8def-0123456789ab",
+          "store_id": "warehouse"
+        },
+        "catalog": "posthog",
+        "commit_snapshot_id": 0,
+        "contract_version": 2,
+        "error": null,
+        "expected_tables": [
+          {
+            "table": "events",
+            "table_uuid": "11111111-1111-1111-1111-111111111111"
+          },
+          {
+            "table": "events_tails",
+            "table_uuid": "22222222-2222-2222-2222-222222222222"
+          }
+        ],
+        "mode": "prepare",
+        "namespace": "posthog",
+        "prepared_attempt": {
+          "catalog": "posthog",
+          "contract_version": 2,
+          "expected_tables": [
+            {
+              "table": "events",
+              "table_uuid": "11111111-1111-1111-1111-111111111111"
+            },
+            {
+              "table": "events_tails",
+              "table_uuid": "22222222-2222-2222-2222-222222222222"
+            }
+          ],
+          "has_work": false,
+          "namespace": "posthog",
+          "read_snapshot": 1,
+          "revision_id": "sha256:8a57558e9107295adfc27cf26ee7136c770941c8d4dc5346c79ed492f6b9e9b6",
+          "selection_digest": "5bd17604d487a3ddd34ab223d8ed96774b2afe960576db6d3f6c48f191390975",
+          "tables": [
+            {
+              "deleted_rows": 0,
+              "files_scanned": 0,
+              "scanned_file_ids": [],
+              "table": "events",
+              "table_uuid": "11111111-1111-1111-1111-111111111111",
+              "team_id_type": "long",
+              "uuid_type": "uuid"
+            },
+            {
+              "deleted_rows": 0,
+              "files_scanned": 0,
+              "scanned_file_ids": [],
+              "table": "events_tails",
+              "table_uuid": "22222222-2222-2222-2222-222222222222",
+              "team_id_type": "long",
+              "uuid_type": "uuid"
+            }
+          ]
+        },
+        "proof": {
+          "expires_at": "2026-12-15T05:57:18.627076Z",
+          "sealed_at": "2026-12-15T03:57:18.627076Z",
+          "selection_digest": "sha256:8a57558e9107295adfc27cf26ee7136c770941c8d4dc5346c79ed492f6b9e9b6"
+        },
+        "reconciliation_required": false,
+        "recovery": null,
+        "replan_reason": null,
+        "replan_safe": false,
+        "snapshot_id": 0,
+        "tables": []
+      }
+    }
+  },
+  "work": {
+    "commit": {
+      "request": {
+        "batch": {
+          "batch_id": 42,
+          "operation_id": "0192f5b0-1111-7abc-8def-0123456789ab",
+          "store_id": "warehouse"
+        },
+        "catalog": "posthog",
+        "contract_version": 2,
+        "expected_tables": [
+          {
+            "table": "events",
+            "table_uuid": "11111111-1111-1111-1111-111111111111"
+          },
+          {
+            "table": "events_tails",
+            "table_uuid": "22222222-2222-2222-2222-222222222222"
+          }
+        ],
+        "mode": "commit",
+        "namespace": "posthog",
+        "prepared_attempt": {
+          "catalog": "posthog",
+          "commit_payload": "{\"idempotency_key\":\"bd19e793-f567-4562-8d83-985fdaa4cb0a\",\"read_snapshot\":3,\"deletes\":[{\"namespace\":\"posthog\",\"table\":\"events\",\"expected_table_uuid\":\"11111111-1111-1111-1111-111111111111\",\"files\":[{\"data_file_id\":1,\"path\":\"s3://test-bucket/data/events/team_id=7/hoglake-dv-2ad3bbd1-f484-40b6-b982-084ffd94f85a.puffin\",\"delete_count\":4,\"file_size_bytes\":349}]},{\"namespace\":\"posthog\",\"table\":\"events_tails\",\"expected_table_uuid\":\"22222222-2222-2222-2222-222222222222\",\"files\":[{\"data_file_id\":1,\"path\":\"s3://test-bucket/data/events_tails/day=2026-03-01/hoglake-dv-a9ae9f12-34f2-4356-86dc-c7a85b23ab89.puffin\",\"delete_count\":1,\"file_size_bytes\":353}]}],\"author\":\"hogtower-deletion-worker\",\"message\":\"deferred UUID deletion revision sha256:8a57558e9107295adfc27cf26ee7136c770941c8d4dc5346c79ed492f6b9e9b6\"}",
+          "commit_payload_sha256": "af8d4a5871070352dd6dd10a0ad3005d540839d8d8aae15d2c59bfc19a40a209",
+          "contract_version": 2,
+          "expected_tables": [
+            {
+              "table": "events",
+              "table_uuid": "11111111-1111-1111-1111-111111111111"
+            },
+            {
+              "table": "events_tails",
+              "table_uuid": "22222222-2222-2222-2222-222222222222"
+            }
+          ],
+          "has_work": true,
+          "idempotency_key": "bd19e793-f567-4562-8d83-985fdaa4cb0a",
+          "namespace": "posthog",
+          "read_snapshot": 3,
+          "revision_id": "sha256:8a57558e9107295adfc27cf26ee7136c770941c8d4dc5346c79ed492f6b9e9b6",
+          "selection_digest": "5bd17604d487a3ddd34ab223d8ed96774b2afe960576db6d3f6c48f191390975",
+          "tables": [
+            {
+              "deleted_rows": 4,
+              "files_scanned": 1,
+              "scanned_file_ids": [
+                1
+              ],
+              "table": "events",
+              "table_uuid": "11111111-1111-1111-1111-111111111111",
+              "targets": [
+                {
+                  "data_file_id": 1,
+                  "data_file_path": "s3://test-bucket/data/events/team_id=7/events.parquet",
+                  "delete_count": 4,
+                  "deletion_vector_path": "s3://test-bucket/data/events/team_id=7/hoglake-dv-2ad3bbd1-f484-40b6-b982-084ffd94f85a.puffin",
+                  "deletion_vector_sha256": "7d7e142e0f4308abe86d5257637130823099efefc55a87e0eb0de211c29fd95a",
+                  "deletion_vector_size": 349,
+                  "expected_survivor_count": 2,
+                  "expected_survivor_sha256": "b929f9608c9f889349bcd6b7dc4059b6ae95f7569ef2fb179030f3361185a6c2",
+                  "record_count": 6
+                }
+              ],
+              "team_id_type": "long",
+              "uuid_type": "uuid"
+            },
+            {
+              "deleted_rows": 1,
+              "files_scanned": 1,
+              "scanned_file_ids": [
+                1
+              ],
+              "table": "events_tails",
+              "table_uuid": "22222222-2222-2222-2222-222222222222",
+              "targets": [
+                {
+                  "data_file_id": 1,
+                  "data_file_path": "s3://test-bucket/data/events_tails/day=2026-03-01/tails.parquet",
+                  "delete_count": 1,
+                  "deletion_vector_path": "s3://test-bucket/data/events_tails/day=2026-03-01/hoglake-dv-a9ae9f12-34f2-4356-86dc-c7a85b23ab89.puffin",
+                  "deletion_vector_sha256": "7d75bdf91d24cc8ff401349bf030055bf0a7cae0cbb5e14077cba26cb27326fd",
+                  "deletion_vector_size": 353,
+                  "expected_survivor_count": 2,
+                  "expected_survivor_sha256": "f18e633e6275dafb7e74fefce18d462ef9a560c474c71644ed73b5bc52cb24ad",
+                  "record_count": 3
+                }
+              ],
+              "team_id_type": "long",
+              "uuid_type": "uuid"
+            }
+          ],
+          "uploaded_objects": [
+            {
+              "path": "s3://test-bucket/data/events/team_id=7/hoglake-dv-2ad3bbd1-f484-40b6-b982-084ffd94f85a.puffin",
+              "sha256": "7d7e142e0f4308abe86d5257637130823099efefc55a87e0eb0de211c29fd95a",
+              "size_bytes": 349
+            },
+            {
+              "path": "s3://test-bucket/data/events_tails/day=2026-03-01/hoglake-dv-a9ae9f12-34f2-4356-86dc-c7a85b23ab89.puffin",
+              "sha256": "7d75bdf91d24cc8ff401349bf030055bf0a7cae0cbb5e14077cba26cb27326fd",
+              "size_bytes": 353
+            }
+          ]
+        },
+        "proof": {
+          "expires_at": "2026-12-15T05:57:18.560300Z",
+          "sealed_at": "2026-12-15T03:57:18.560300Z",
+          "selection_digest": "sha256:8a57558e9107295adfc27cf26ee7136c770941c8d4dc5346c79ed492f6b9e9b6"
+        },
+        "recovery": null,
+        "selection": {
+          "claimed_keys": [
+            {
+              "original_batch_id": "events:shard:1",
+              "team_id": 7,
+              "uuid": "11111111-2222-3333-4444-555555555555"
+            },
+            {
+              "original_batch_id": "events:shard:1",
+              "team_id": 7,
+              "uuid": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+            },
+            {
+              "original_batch_id": "events:shard:2",
+              "team_id": 7,
+              "uuid": "11111111-2222-3333-4444-555555555555"
+            }
+          ],
+          "cutoffs": [
+            {
+              "max_cutoff": "2026-03-01T12:00:00.123456Z",
+              "team_id": 7,
+              "uuid": "11111111-2222-3333-4444-555555555555"
+            },
+            {
+              "max_cutoff": "2026-03-01T12:00:00.654321Z",
+              "team_id": 7,
+              "uuid": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+            }
+          ]
+        }
+      },
+      "result": {
+        "acknowledged": true,
+        "batch": {
+          "batch_id": 42,
+          "operation_id": "0192f5b0-1111-7abc-8def-0123456789ab",
+          "store_id": "warehouse"
+        },
+        "catalog": "posthog",
+        "commit_snapshot_id": 4,
+        "contract_version": 2,
+        "error": null,
+        "expected_tables": [
+          {
+            "table": "events",
+            "table_uuid": "11111111-1111-1111-1111-111111111111"
+          },
+          {
+            "table": "events_tails",
+            "table_uuid": "22222222-2222-2222-2222-222222222222"
+          }
+        ],
+        "mode": "commit",
+        "namespace": "posthog",
+        "prepared_attempt": null,
+        "proof": {
+          "expires_at": "2026-12-15T05:57:18.560300Z",
+          "sealed_at": "2026-12-15T03:57:18.560300Z",
+          "selection_digest": "sha256:8a57558e9107295adfc27cf26ee7136c770941c8d4dc5346c79ed492f6b9e9b6"
+        },
+        "reconciliation_required": false,
+        "recovery": null,
+        "replan_reason": null,
+        "replan_safe": false,
+        "snapshot_id": 4,
+        "tables": [
+          {
+            "deleted_rows": 4,
+            "files_changed": 1,
+            "files_scanned": 1,
+            "table": "events",
+            "table_uuid": "11111111-1111-1111-1111-111111111111",
+            "verified": true,
+            "verified_snapshot_id": 4
+          },
+          {
+            "deleted_rows": 1,
+            "files_changed": 1,
+            "files_scanned": 1,
+            "table": "events_tails",
+            "table_uuid": "22222222-2222-2222-2222-222222222222",
+            "verified": true,
+            "verified_snapshot_id": 4
+          }
+        ]
+      }
+    },
+    "prepare": {
+      "request": {
+        "batch": {
+          "batch_id": 42,
+          "operation_id": "0192f5b0-1111-7abc-8def-0123456789ab",
+          "store_id": "warehouse"
+        },
+        "catalog": "posthog",
+        "contract_version": 2,
+        "expected_tables": [
+          {
+            "table": "events",
+            "table_uuid": "11111111-1111-1111-1111-111111111111"
+          },
+          {
+            "table": "events_tails",
+            "table_uuid": "22222222-2222-2222-2222-222222222222"
+          }
+        ],
+        "mode": "prepare",
+        "namespace": "posthog",
+        "prepared_attempt": null,
+        "proof": {
+          "expires_at": "2026-12-15T05:57:18.541004Z",
+          "sealed_at": "2026-12-15T03:57:18.541004Z",
+          "selection_digest": "sha256:8a57558e9107295adfc27cf26ee7136c770941c8d4dc5346c79ed492f6b9e9b6"
+        },
+        "recovery": null,
+        "selection": {
+          "claimed_keys": [
+            {
+              "original_batch_id": "events:shard:1",
+              "team_id": 7,
+              "uuid": "11111111-2222-3333-4444-555555555555"
+            },
+            {
+              "original_batch_id": "events:shard:1",
+              "team_id": 7,
+              "uuid": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+            },
+            {
+              "original_batch_id": "events:shard:2",
+              "team_id": 7,
+              "uuid": "11111111-2222-3333-4444-555555555555"
+            }
+          ],
+          "cutoffs": [
+            {
+              "max_cutoff": "2026-03-01T12:00:00.123456Z",
+              "team_id": 7,
+              "uuid": "11111111-2222-3333-4444-555555555555"
+            },
+            {
+              "max_cutoff": "2026-03-01T12:00:00.654321Z",
+              "team_id": 7,
+              "uuid": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+            }
+          ]
+        }
+      },
+      "result": {
+        "acknowledged": false,
+        "batch": {
+          "batch_id": 42,
+          "operation_id": "0192f5b0-1111-7abc-8def-0123456789ab",
+          "store_id": "warehouse"
+        },
+        "catalog": "posthog",
+        "commit_snapshot_id": 0,
+        "contract_version": 2,
+        "error": null,
+        "expected_tables": [
+          {
+            "table": "events",
+            "table_uuid": "11111111-1111-1111-1111-111111111111"
+          },
+          {
+            "table": "events_tails",
+            "table_uuid": "22222222-2222-2222-2222-222222222222"
+          }
+        ],
+        "mode": "prepare",
+        "namespace": "posthog",
+        "prepared_attempt": {
+          "catalog": "posthog",
+          "commit_payload": "{\"idempotency_key\":\"bd19e793-f567-4562-8d83-985fdaa4cb0a\",\"read_snapshot\":3,\"deletes\":[{\"namespace\":\"posthog\",\"table\":\"events\",\"expected_table_uuid\":\"11111111-1111-1111-1111-111111111111\",\"files\":[{\"data_file_id\":1,\"path\":\"s3://test-bucket/data/events/team_id=7/hoglake-dv-2ad3bbd1-f484-40b6-b982-084ffd94f85a.puffin\",\"delete_count\":4,\"file_size_bytes\":349}]},{\"namespace\":\"posthog\",\"table\":\"events_tails\",\"expected_table_uuid\":\"22222222-2222-2222-2222-222222222222\",\"files\":[{\"data_file_id\":1,\"path\":\"s3://test-bucket/data/events_tails/day=2026-03-01/hoglake-dv-a9ae9f12-34f2-4356-86dc-c7a85b23ab89.puffin\",\"delete_count\":1,\"file_size_bytes\":353}]}],\"author\":\"hogtower-deletion-worker\",\"message\":\"deferred UUID deletion revision sha256:8a57558e9107295adfc27cf26ee7136c770941c8d4dc5346c79ed492f6b9e9b6\"}",
+          "commit_payload_sha256": "af8d4a5871070352dd6dd10a0ad3005d540839d8d8aae15d2c59bfc19a40a209",
+          "contract_version": 2,
+          "expected_tables": [
+            {
+              "table": "events",
+              "table_uuid": "11111111-1111-1111-1111-111111111111"
+            },
+            {
+              "table": "events_tails",
+              "table_uuid": "22222222-2222-2222-2222-222222222222"
+            }
+          ],
+          "has_work": true,
+          "idempotency_key": "bd19e793-f567-4562-8d83-985fdaa4cb0a",
+          "namespace": "posthog",
+          "read_snapshot": 3,
+          "revision_id": "sha256:8a57558e9107295adfc27cf26ee7136c770941c8d4dc5346c79ed492f6b9e9b6",
+          "selection_digest": "5bd17604d487a3ddd34ab223d8ed96774b2afe960576db6d3f6c48f191390975",
+          "tables": [
+            {
+              "deleted_rows": 4,
+              "files_scanned": 1,
+              "scanned_file_ids": [
+                1
+              ],
+              "table": "events",
+              "table_uuid": "11111111-1111-1111-1111-111111111111",
+              "targets": [
+                {
+                  "data_file_id": 1,
+                  "data_file_path": "s3://test-bucket/data/events/team_id=7/events.parquet",
+                  "delete_count": 4,
+                  "deletion_vector_path": "s3://test-bucket/data/events/team_id=7/hoglake-dv-2ad3bbd1-f484-40b6-b982-084ffd94f85a.puffin",
+                  "deletion_vector_sha256": "7d7e142e0f4308abe86d5257637130823099efefc55a87e0eb0de211c29fd95a",
+                  "deletion_vector_size": 349,
+                  "expected_survivor_count": 2,
+                  "expected_survivor_sha256": "b929f9608c9f889349bcd6b7dc4059b6ae95f7569ef2fb179030f3361185a6c2",
+                  "record_count": 6
+                }
+              ],
+              "team_id_type": "long",
+              "uuid_type": "uuid"
+            },
+            {
+              "deleted_rows": 1,
+              "files_scanned": 1,
+              "scanned_file_ids": [
+                1
+              ],
+              "table": "events_tails",
+              "table_uuid": "22222222-2222-2222-2222-222222222222",
+              "targets": [
+                {
+                  "data_file_id": 1,
+                  "data_file_path": "s3://test-bucket/data/events_tails/day=2026-03-01/tails.parquet",
+                  "delete_count": 1,
+                  "deletion_vector_path": "s3://test-bucket/data/events_tails/day=2026-03-01/hoglake-dv-a9ae9f12-34f2-4356-86dc-c7a85b23ab89.puffin",
+                  "deletion_vector_sha256": "7d75bdf91d24cc8ff401349bf030055bf0a7cae0cbb5e14077cba26cb27326fd",
+                  "deletion_vector_size": 353,
+                  "expected_survivor_count": 2,
+                  "expected_survivor_sha256": "f18e633e6275dafb7e74fefce18d462ef9a560c474c71644ed73b5bc52cb24ad",
+                  "record_count": 3
+                }
+              ],
+              "team_id_type": "long",
+              "uuid_type": "uuid"
+            }
+          ],
+          "uploaded_objects": [
+            {
+              "path": "s3://test-bucket/data/events/team_id=7/hoglake-dv-2ad3bbd1-f484-40b6-b982-084ffd94f85a.puffin",
+              "sha256": "7d7e142e0f4308abe86d5257637130823099efefc55a87e0eb0de211c29fd95a",
+              "size_bytes": 349
+            },
+            {
+              "path": "s3://test-bucket/data/events_tails/day=2026-03-01/hoglake-dv-a9ae9f12-34f2-4356-86dc-c7a85b23ab89.puffin",
+              "sha256": "7d75bdf91d24cc8ff401349bf030055bf0a7cae0cbb5e14077cba26cb27326fd",
+              "size_bytes": 353
+            }
+          ]
+        },
+        "proof": {
+          "expires_at": "2026-12-15T05:57:18.541004Z",
+          "sealed_at": "2026-12-15T03:57:18.541004Z",
+          "selection_digest": "sha256:8a57558e9107295adfc27cf26ee7136c770941c8d4dc5346c79ed492f6b9e9b6"
+        },
+        "reconciliation_required": false,
+        "recovery": null,
+        "replan_reason": null,
+        "replan_safe": false,
+        "snapshot_id": 0,
+        "tables": []
+      }
+    },
+    "recover": {
+      "request": {
+        "batch": {
+          "batch_id": 42,
+          "operation_id": "0192f5b0-1111-7abc-8def-0123456789ab",
+          "store_id": "warehouse"
+        },
+        "catalog": "posthog",
+        "contract_version": 2,
+        "expected_tables": [
+          {
+            "table": "events",
+            "table_uuid": "11111111-1111-1111-1111-111111111111"
+          },
+          {
+            "table": "events_tails",
+            "table_uuid": "22222222-2222-2222-2222-222222222222"
+          }
+        ],
+        "mode": "recover",
+        "namespace": "posthog",
+        "prepared_attempt": null,
+        "proof": {
+          "expires_at": "2026-12-15T05:57:18.584779Z",
+          "sealed_at": "2026-12-15T03:57:18.584779Z",
+          "selection_digest": "sha256:8a57558e9107295adfc27cf26ee7136c770941c8d4dc5346c79ed492f6b9e9b6"
+        },
+        "recovery": {
+          "kind": "ambiguous_commit",
+          "prepared_attempt": {
+            "catalog": "posthog",
+            "commit_payload": "{\"idempotency_key\":\"bd19e793-f567-4562-8d83-985fdaa4cb0a\",\"read_snapshot\":3,\"deletes\":[{\"namespace\":\"posthog\",\"table\":\"events\",\"expected_table_uuid\":\"11111111-1111-1111-1111-111111111111\",\"files\":[{\"data_file_id\":1,\"path\":\"s3://test-bucket/data/events/team_id=7/hoglake-dv-2ad3bbd1-f484-40b6-b982-084ffd94f85a.puffin\",\"delete_count\":4,\"file_size_bytes\":349}]},{\"namespace\":\"posthog\",\"table\":\"events_tails\",\"expected_table_uuid\":\"22222222-2222-2222-2222-222222222222\",\"files\":[{\"data_file_id\":1,\"path\":\"s3://test-bucket/data/events_tails/day=2026-03-01/hoglake-dv-a9ae9f12-34f2-4356-86dc-c7a85b23ab89.puffin\",\"delete_count\":1,\"file_size_bytes\":353}]}],\"author\":\"hogtower-deletion-worker\",\"message\":\"deferred UUID deletion revision sha256:8a57558e9107295adfc27cf26ee7136c770941c8d4dc5346c79ed492f6b9e9b6\"}",
+            "commit_payload_sha256": "af8d4a5871070352dd6dd10a0ad3005d540839d8d8aae15d2c59bfc19a40a209",
+            "contract_version": 2,
+            "expected_tables": [
+              {
+                "table": "events",
+                "table_uuid": "11111111-1111-1111-1111-111111111111"
+              },
+              {
+                "table": "events_tails",
+                "table_uuid": "22222222-2222-2222-2222-222222222222"
+              }
+            ],
+            "has_work": true,
+            "idempotency_key": "bd19e793-f567-4562-8d83-985fdaa4cb0a",
+            "namespace": "posthog",
+            "read_snapshot": 3,
+            "revision_id": "sha256:8a57558e9107295adfc27cf26ee7136c770941c8d4dc5346c79ed492f6b9e9b6",
+            "selection_digest": "5bd17604d487a3ddd34ab223d8ed96774b2afe960576db6d3f6c48f191390975",
+            "tables": [
+              {
+                "deleted_rows": 4,
+                "files_scanned": 1,
+                "scanned_file_ids": [
+                  1
+                ],
+                "table": "events",
+                "table_uuid": "11111111-1111-1111-1111-111111111111",
+                "targets": [
+                  {
+                    "data_file_id": 1,
+                    "data_file_path": "s3://test-bucket/data/events/team_id=7/events.parquet",
+                    "delete_count": 4,
+                    "deletion_vector_path": "s3://test-bucket/data/events/team_id=7/hoglake-dv-2ad3bbd1-f484-40b6-b982-084ffd94f85a.puffin",
+                    "deletion_vector_sha256": "7d7e142e0f4308abe86d5257637130823099efefc55a87e0eb0de211c29fd95a",
+                    "deletion_vector_size": 349,
+                    "expected_survivor_count": 2,
+                    "expected_survivor_sha256": "b929f9608c9f889349bcd6b7dc4059b6ae95f7569ef2fb179030f3361185a6c2",
+                    "record_count": 6
+                  }
+                ],
+                "team_id_type": "long",
+                "uuid_type": "uuid"
+              },
+              {
+                "deleted_rows": 1,
+                "files_scanned": 1,
+                "scanned_file_ids": [
+                  1
+                ],
+                "table": "events_tails",
+                "table_uuid": "22222222-2222-2222-2222-222222222222",
+                "targets": [
+                  {
+                    "data_file_id": 1,
+                    "data_file_path": "s3://test-bucket/data/events_tails/day=2026-03-01/tails.parquet",
+                    "delete_count": 1,
+                    "deletion_vector_path": "s3://test-bucket/data/events_tails/day=2026-03-01/hoglake-dv-a9ae9f12-34f2-4356-86dc-c7a85b23ab89.puffin",
+                    "deletion_vector_sha256": "7d75bdf91d24cc8ff401349bf030055bf0a7cae0cbb5e14077cba26cb27326fd",
+                    "deletion_vector_size": 353,
+                    "expected_survivor_count": 2,
+                    "expected_survivor_sha256": "f18e633e6275dafb7e74fefce18d462ef9a560c474c71644ed73b5bc52cb24ad",
+                    "record_count": 3
+                  }
+                ],
+                "team_id_type": "long",
+                "uuid_type": "uuid"
+              }
+            ],
+            "uploaded_objects": [
+              {
+                "path": "s3://test-bucket/data/events/team_id=7/hoglake-dv-2ad3bbd1-f484-40b6-b982-084ffd94f85a.puffin",
+                "sha256": "7d7e142e0f4308abe86d5257637130823099efefc55a87e0eb0de211c29fd95a",
+                "size_bytes": 349
+              },
+              {
+                "path": "s3://test-bucket/data/events_tails/day=2026-03-01/hoglake-dv-a9ae9f12-34f2-4356-86dc-c7a85b23ab89.puffin",
+                "sha256": "7d75bdf91d24cc8ff401349bf030055bf0a7cae0cbb5e14077cba26cb27326fd",
+                "size_bytes": 353
+              }
+            ]
+          },
+          "revision_id": "sha256:8a57558e9107295adfc27cf26ee7136c770941c8d4dc5346c79ed492f6b9e9b6"
+        },
+        "selection": {
+          "claimed_keys": [
+            {
+              "original_batch_id": "events:shard:1",
+              "team_id": 7,
+              "uuid": "11111111-2222-3333-4444-555555555555"
+            },
+            {
+              "original_batch_id": "events:shard:1",
+              "team_id": 7,
+              "uuid": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+            },
+            {
+              "original_batch_id": "events:shard:2",
+              "team_id": 7,
+              "uuid": "11111111-2222-3333-4444-555555555555"
+            }
+          ],
+          "cutoffs": [
+            {
+              "max_cutoff": "2026-03-01T12:00:00.123456Z",
+              "team_id": 7,
+              "uuid": "11111111-2222-3333-4444-555555555555"
+            },
+            {
+              "max_cutoff": "2026-03-01T12:00:00.654321Z",
+              "team_id": 7,
+              "uuid": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+            }
+          ]
+        }
+      },
+      "result": {
+        "acknowledged": true,
+        "batch": {
+          "batch_id": 42,
+          "operation_id": "0192f5b0-1111-7abc-8def-0123456789ab",
+          "store_id": "warehouse"
+        },
+        "catalog": "posthog",
+        "commit_snapshot_id": 4,
+        "contract_version": 2,
+        "error": null,
+        "expected_tables": [
+          {
+            "table": "events",
+            "table_uuid": "11111111-1111-1111-1111-111111111111"
+          },
+          {
+            "table": "events_tails",
+            "table_uuid": "22222222-2222-2222-2222-222222222222"
+          }
+        ],
+        "mode": "recover",
+        "namespace": "posthog",
+        "prepared_attempt": null,
+        "proof": {
+          "expires_at": "2026-12-15T05:57:18.584779Z",
+          "sealed_at": "2026-12-15T03:57:18.584779Z",
+          "selection_digest": "sha256:8a57558e9107295adfc27cf26ee7136c770941c8d4dc5346c79ed492f6b9e9b6"
+        },
+        "reconciliation_required": false,
+        "recovery": null,
+        "replan_reason": null,
+        "replan_safe": false,
+        "snapshot_id": 4,
+        "tables": [
+          {
+            "deleted_rows": 4,
+            "files_changed": 1,
+            "files_scanned": 1,
+            "table": "events",
+            "table_uuid": "11111111-1111-1111-1111-111111111111",
+            "verified": true,
+            "verified_snapshot_id": 4
+          },
+          {
+            "deleted_rows": 1,
+            "files_changed": 1,
+            "files_scanned": 1,
+            "table": "events_tails",
+            "table_uuid": "22222222-2222-2222-2222-222222222222",
+            "verified": true,
+            "verified_snapshot_id": 4
+          }
+        ]
+      }
+    }
+  }
+}
