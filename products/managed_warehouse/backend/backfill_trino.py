@@ -416,19 +416,6 @@ class TrinoBackfillCatalog(_StatementRunner):
         actual = set(self._columns(table))
         return {column for column in columns if column.lower() in actual}
 
-    def current_snapshot(self, table: str) -> tuple[int, int, int, int] | None:
-        rows = self._run(
-            f"SELECT snapshot_id, schema_version, next_catalog_id, next_file_id "
-            f"FROM {self._catalog}.{escape_trino_identifier(BACKFILL_SCHEMA)}."
-            f"{escape_trino_identifier(f'{table}$current_snapshot')}"
-        )
-        if len(rows) != 1 or len(rows[0]) < 4:
-            return None
-        try:
-            return (int(rows[0][0]), int(rows[0][1]), int(rows[0][2]), int(rows[0][3]))
-        except (TypeError, ValueError):
-            return None
-
     def replace_table(
         self,
         table: str,

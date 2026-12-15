@@ -35,12 +35,14 @@ The ClickHouse export is the same, except that it casts each column to the Parqu
 An export-only run (`skip_ducklake_registration: true`) writes the same types, so `add_files` can register its files later.
 The v2 events export (`events_export_source_inserted_at`) requires a verified destination and cannot run with `skip_ducklake_registration`.
 An existing events table must have nullable `inserted_at` and `_source_inserted_at_version` columns whose DuckLake `initial_default` is NULL.
-The ClickHouse source must prove `inserted_at` provenance: every active events part must store `inserted_at` and must not have been produced by a merge or rewritten by a mutation.
-ClickHouse evaluates the current column DEFAULT for a part that lacks the column and can persist that synthesized value during a merge or mutation, so the export refuses missing-column, merged, and mutated parts instead of marking synthesized values as version 1.
-A Truffle-only DuckLake warehouse reads metadata through the organization's `DuckgresServer.catalog_*` connection (`catalog_host`, `catalog_port`, `catalog_database`, `catalog_username`, and `catalog_password`) before any v2 export.
-That connection must match the active Truffle catalog's warehouse `data_path` and current snapshot before its initial defaults are trusted.
-Provisioning that omits those fields refuses v2 export before creating or replacing an events table; populate them first.
-A new table created with that metadata access has no defaults; Hoglake has no column defaults and does not read DuckLake metadata.
+The ClickHouse source must prove `inserted_at` provenance for the exported team and dates: every active events part that contains rows in that slice must store `inserted_at` and must not have been produced by a merge or rewritten by a mutation.
+ClickHouse evaluates the current column DEFAULT for a part that lacks the column and can persist that synthesized value during a merge or mutation, so the export refuses missing-column, merged, and mutated parts that contain slice rows instead of marking synthesized values as version 1.
+Unrelated parts outside the slice do not block the export.
+ClickHouse metadata does not record whether a merged part synthesized a missing column's default, so rows in merged parts stay blocked until a source-side per-row or part-level provenance marker exists.
+Truffle-backed DuckLake cannot prove the active catalog's `initial_default` values: DuckLake has no immutable catalog identity to bind the organization's `DuckgresServer.catalog_*` connection to the active Truffle catalog, and no verified active-catalog read of initial defaults exists.
+A matching `data_path` and snapshot counters do not prove identity because two catalogs can share both while holding different initial defaults.
+V2 events export on Truffle-backed DuckLake therefore fails closed before creating or replacing an events table until the catalog exposes an authoritative identity or initial defaults.
+Duckgres-backed DuckLake validates the attached catalog metadata, and Hoglake has no column defaults.
 ClickHouse lists the files it exported, because nothing else on the path can list the duckling bucket.
 Each export writes under a new file prefix, so a retry never overwrites a file that DuckLake has already registered.
 A Trino backfill connects through the normal Trino hostname.
