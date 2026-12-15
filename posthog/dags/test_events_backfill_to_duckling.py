@@ -26,11 +26,18 @@ from posthog.dags.events_backfill_to_duckling import (
     DUCKLAKE_ALIAS,
     DUCKLING_BACKFILL_CONCURRENCY_TAG,
     EVENTS_COLUMNS,
+    EVENTS_COLUMNS_V2,
     EVENTS_CONCURRENCY_TAG,
+    EVENTS_SOURCE_INSERTED_AT_MARKER_COLUMN,
+    EVENTS_SOURCE_INSERTED_AT_REQUIRED_COLUMNS,
     EVENTS_TABLE_DDL,
+    EVENTS_TABLE_DDL_V2,
     EVENTS_TRINO_COLUMN_TYPES,
+    EVENTS_TRINO_COLUMN_TYPES_V2,
     EVENTS_TRINO_COLUMNS,
+    EVENTS_TRINO_COLUMNS_V2,
     EXPECTED_DUCKLAKE_EVENTS_COLUMNS,
+    EXPECTED_DUCKLAKE_EVENTS_COLUMNS_V2,
     EXPECTED_DUCKLAKE_PERSONS_COLUMNS,
     HOGLAKE_ADD_FILES_MAX_FILES,
     HOGLAKE_FLAG_DEFERRED_REASON,
@@ -449,6 +456,19 @@ class TestEventsDDL:
 
         result = conn.execute("DESCRIBE memory.posthog.events_alpha").fetchall()
         assert {row[0] for row in result} == EXPECTED_DUCKLAKE_EVENTS_COLUMNS
+        conn.close()
+
+    def test_events_ddl_v2_adds_nullable_source_timestamp_and_marker(self):
+        conn = duckdb.connect()
+        conn.execute("CREATE SCHEMA IF NOT EXISTS memory.posthog")
+        conn.execute(EVENTS_TABLE_DDL_V2.format(catalog="memory", table="events"))
+
+        columns = {row[0]: row for row in conn.execute("DESCRIBE memory.posthog.events").fetchall()}
+
+        assert set(columns) == EXPECTED_DUCKLAKE_EVENTS_COLUMNS_V2
+        assert columns["inserted_at"][1:3] == ("TIMESTAMP WITH TIME ZONE", "YES")
+        assert columns["_source_inserted_at_version"][1:3] == ("SMALLINT", "YES")
+        assert columns["_inserted_at"][1] == "TIMESTAMP WITH TIME ZONE"
         conn.close()
 
 
@@ -2089,6 +2109,22 @@ class TestExportFanOut:
         assert export_call.kwargs["settings"]["output_format_parquet_row_group_size_bytes"] == row_group_size_bytes
         assert export_call.kwargs["settings"]["output_format_parquet_row_group_size"] == 250_000
 
+    def test_v2_events_export_writes_source_marker_without_a_metadata_query(self, target):
+        insert_sql, count_sql, _glob, client = self._run_export(
+            export_events_to_duckling_s3,
+            target,
+            row_count=42,
+            team_id=2,
+            date=datetime(2026, 6, 17),
+            columns=EVENTS_COLUMNS_V2,
+        )
+
+        assert "    inserted_at,\n" in insert_sql
+        assert "    toInt16(1) as _source_inserted_at_version,\n" in insert_sql
+        assert "now64(6) as _inserted_at" in insert_sql
+        assert client.execute.call_count == 2
+        assert "system.columns" not in insert_sql and "system.columns" not in count_sql
+
     def test_events_export_automatically_caps_fanout_to_writer_buffer_budget(self, target):
         config = DucklingBackfillConfig(
             events_parquet_row_group_size_bytes=512 * 1024 * 1024,
@@ -2638,7 +2674,12 @@ class TestRegisterTriggersFixup:
 
 
 # Column SELECT used to synthesize events Parquet files for the round-trip test.
-def _events_rows_select(n_rows, uuid_prefix, ts):
+def _events_rows_select(n_rows, uuid_prefix, ts, *, source_inserted_at=None):
+    source_columns = (
+        f",\n            {source_inserted_at} AS inserted_at,\n            1::SMALLINT AS _source_inserted_at_version"
+        if source_inserted_at is not None
+        else ""
+    )
     return f"""
         SELECT
             ('{uuid_prefix}-' || i)::VARCHAR AS uuid,
@@ -2664,7 +2705,7 @@ def _events_rows_select(n_rows, uuid_prefix, ts):
             '{ts}'::TIMESTAMPTZ AS group3_created_at,
             '{ts}'::TIMESTAMPTZ AS group4_created_at,
             'full'::VARCHAR AS person_mode,
-            false::BOOLEAN AS historical_migration,
+            false::BOOLEAN AS historical_migration{source_columns},
             '{ts}'::TIMESTAMPTZ AS _inserted_at
         FROM range({n_rows}) AS t(i)
     """
@@ -2696,7 +2737,12 @@ class _DuckdbPsycopgAdapter:
         # register_*_files passes a psql.Composed (render it); _glob_run_files /
         # delete_* pass a %s-parameterized string (translate to duckdb's ? binding).
         sql = query.as_string() if hasattr(query, "as_string") else query.replace("%s", "?")
-        self._result = self._duck.execute(sql, list(params)) if params else self._duck.execute(sql)
+        try:
+            self._result = self._duck.execute(sql, list(params)) if params else self._duck.execute(sql)
+        except duckdb.Error as exc:
+            if sql.lstrip().upper().startswith("DESCRIBE"):
+                raise psycopg.errors.UndefinedTable(str(exc)) from exc
+            raise
         return self
 
     def fetchall(self):
@@ -2823,6 +2869,61 @@ class TestFannedOutLayoutRoundTrip:
         cap_vals = [r[0] for r in conn.execute(f"SELECT captured_at FROM {DUCKLAKE_ALIAS}.posthog.events").fetchall()]
         assert cap_vals == [None] * 5
 
+    def test_v2_marker_distinguishes_source_null_from_old_file_missing_field(self, tmp_path):
+        catalog_path = str(tmp_path / "test.ducklake")
+        data_path = str(tmp_path / "data")
+        os.makedirs(data_path)
+        conn = duckdb.connect()
+        conn.execute("INSTALL ducklake")
+        conn.execute("LOAD ducklake")
+        conn.execute(f"ATTACH 'ducklake:{catalog_path}' AS {DUCKLAKE_ALIAS} (DATA_PATH '{data_path}')")
+        conn.execute(f"CREATE SCHEMA IF NOT EXISTS {DUCKLAKE_ALIAS}.posthog")
+        conn.execute(EVENTS_TABLE_DDL_V2.format(catalog=DUCKLAKE_ALIAS, table="events"))
+        conn.execute(
+            f"ALTER TABLE {DUCKLAKE_ALIAS}.posthog.events "
+            "SET PARTITIONED BY (year(timestamp), month(timestamp), day(timestamp))"
+        )
+        conn.execute("SET TimeZone = 'UTC'")
+        day_dir = os.path.join(str(tmp_path), "events", "2", "year=2026", "month=06", "day=17")
+        os.makedirs(day_dir)
+        old_path = os.path.join(day_dir, "run1_0.parquet")
+        v2_path = os.path.join(day_dir, "run1_1.parquet")
+        conn.execute(
+            f"COPY ({_events_rows_select(2, 'old', '2026-06-17 12:00:00+00')}) TO '{old_path}' (FORMAT PARQUET)"
+        )
+        source_inserted_at = (
+            "CASE WHEN i = 0 THEN NULL::TIMESTAMPTZ ELSE '2026-06-17 12:34:56.123456+00'::TIMESTAMPTZ END"
+        )
+        conn.execute(
+            f"COPY ({_events_rows_select(2, 'new', '2026-06-17 12:00:00+00', source_inserted_at=source_inserted_at)}) "
+            f"TO '{v2_path}' (FORMAT PARQUET)"
+        )
+        target = DucklingTarget(team_id=2, organization_id="org-1", bucket="bkt", bucket_region="us-east-1")
+        adapter = cast("psycopg.Connection[Any]", _DuckdbPsycopgAdapter(conn))
+
+        registered = register_files_with_duckling(
+            MagicMock(), target, os.path.join(day_dir, "run1_*.parquet"), DucklingBackfillConfig(), adapter
+        )
+
+        assert registered == 2
+        rows = {
+            row[0]: row[1:]
+            for row in conn.execute(
+                f"SELECT uuid, inserted_at, _source_inserted_at_version, _inserted_at "
+                f"FROM {DUCKLAKE_ALIAS}.posthog.events"
+            ).fetchall()
+        }
+        assert all(rows[f"old-{i}"][:2] == (None, None) for i in range(2))
+        assert rows["new-0"][0] is None and rows["new-0"][1] == 1
+        assert rows["new-1"][0] == datetime(2026, 6, 17, 12, 34, 56, 123456, tzinfo=UTC)
+        assert rows["new-1"][1] == 1
+        assert rows["new-1"][2] == datetime(2026, 6, 17, 12, 0, tzinfo=UTC)
+        eligible = conn.execute(
+            f"SELECT uuid FROM {DUCKLAKE_ALIAS}.posthog.events WHERE _source_inserted_at_version = 1 ORDER BY uuid"
+        ).fetchall()
+        assert eligible == [("new-0",), ("new-1",)]
+        conn.close()
+
 
 class _FakeTrinoBackfillCatalog:
     def __init__(self, layout_mismatch: bool = False, max_files: int = 2_000) -> None:
@@ -2927,6 +3028,108 @@ class _FakeExportClickHouse:
                 raise ClickHouseError(f"Can not match any files with path {pattern[1]}")
             return matched
         return [(10,)]
+
+
+class TestEventsSchemaCompatibility:
+    TARGET = DucklingTarget(team_id=2, organization_id="org-1", bucket="bkt", bucket_region="us-east-1")
+
+    def _run(self, conn, clickhouse, config):
+        adapter = cast("psycopg.Connection[Any]", _DuckdbPsycopgAdapter(conn))
+        cluster = MagicMock()
+        cluster.any_host_by_role.side_effect = lambda fn, **_: MagicMock(result=MagicMock(return_value=fn(clickhouse)))
+        context = MagicMock(partition_key="2_2026-06-17")
+        context.run.run_id = "0123456789abcdef-run"
+
+        def run_op(what: str, op: Any) -> Any:
+            if what in {"ensure events table", "validate events schema"}:
+                return op(adapter)
+            return 0
+
+        with (
+            patch("posthog.dags.events_backfill_to_duckling._resolve_duckling_target", return_value=self.TARGET),
+            patch("posthog.dags.events_backfill_to_duckling.backfills_through_trino", return_value=False),
+            patch("posthog.dags.events_backfill_to_duckling._get_cluster", return_value=cluster),
+            patch("posthog.dags.events_backfill_to_duckling._DuckgresSession") as duckgres,
+            patch("posthog.dags.events_backfill_to_duckling.record_duckling_backfill_workload"),
+        ):
+            duckgres.return_value.run.side_effect = run_op
+            _run_duckling_events_backfill(context, config)
+
+    @staticmethod
+    def _assert_export_columns(insert: str, export_source: bool) -> None:
+        assert "now64(6) as _inserted_at" in insert
+        if export_source:
+            assert "    inserted_at,\n" in insert
+            assert f"    toInt16(1) as {EVENTS_SOURCE_INSERTED_AT_MARKER_COLUMN},\n" in insert
+        else:
+            assert "    inserted_at,\n" not in insert
+            assert EVENTS_SOURCE_INSERTED_AT_MARKER_COLUMN not in insert
+
+    @parameterized.expand(
+        [
+            ("missing_table_v1_export", None, False, EXPECTED_DUCKLAKE_EVENTS_COLUMNS),
+            ("missing_table_v2_export", None, True, EXPECTED_DUCKLAKE_EVENTS_COLUMNS_V2),
+            ("v1_table_v1_export", EVENTS_TABLE_DDL, False, EXPECTED_DUCKLAKE_EVENTS_COLUMNS),
+            ("v2_table_v1_export", EVENTS_TABLE_DDL_V2, False, EXPECTED_DUCKLAKE_EVENTS_COLUMNS_V2),
+            ("v2_table_v2_export", EVENTS_TABLE_DDL_V2, True, EXPECTED_DUCKLAKE_EVENTS_COLUMNS_V2),
+        ]
+    )
+    @time_machine.travel(datetime(2026, 7, 1, tzinfo=UTC), tick=False)
+    def test_compatible_events_schemas(self, _name, table_ddl, export_source, expected_columns):
+        conn = duckdb.connect()
+        conn.execute(f"ATTACH ':memory:' AS {DUCKLAKE_ALIAS}")
+        conn.execute(f"CREATE SCHEMA IF NOT EXISTS {DUCKLAKE_ALIAS}.posthog")
+        if table_ddl is not None:
+            conn.execute(table_ddl.format(catalog=DUCKLAKE_ALIAS, table="events"))
+        clickhouse = _FakeExportClickHouse(files_per_export=1)
+
+        self._run(
+            conn,
+            clickhouse,
+            DucklingBackfillConfig(
+                events_export_source_inserted_at=export_source,
+                cleanup_existing_partition_data=False,
+            ),
+        )
+
+        columns = {row[0] for row in conn.execute(f"DESCRIBE {DUCKLAKE_ALIAS}.posthog.events").fetchall()}
+        conn.close()
+        assert columns == expected_columns
+        [(insert, _settings)] = clickhouse.inserts
+        self._assert_export_columns(insert, export_source)
+
+    @parameterized.expand(
+        [
+            ("missing_both", [], ["inserted_at", EVENTS_SOURCE_INSERTED_AT_MARKER_COLUMN]),
+            ("missing_marker", ["inserted_at TIMESTAMPTZ"], [EVENTS_SOURCE_INSERTED_AT_MARKER_COLUMN]),
+            ("missing_inserted_at", [f"{EVENTS_SOURCE_INSERTED_AT_MARKER_COLUMN} SMALLINT"], ["inserted_at"]),
+        ]
+    )
+    @time_machine.travel(datetime(2026, 7, 1, tzinfo=UTC), tick=False)
+    def test_incompatible_events_schema_fails_before_export(self, _name, extra_columns, missing):
+        conn = duckdb.connect()
+        conn.execute(f"ATTACH ':memory:' AS {DUCKLAKE_ALIAS}")
+        conn.execute(f"CREATE SCHEMA IF NOT EXISTS {DUCKLAKE_ALIAS}.posthog")
+        conn.execute(EVENTS_TABLE_DDL.format(catalog=DUCKLAKE_ALIAS, table="events"))
+        for column_definition in extra_columns:
+            conn.execute(f"ALTER TABLE {DUCKLAKE_ALIAS}.posthog.events ADD COLUMN {column_definition}")
+        clickhouse = _FakeExportClickHouse(files_per_export=1)
+
+        with pytest.raises(DuckLakeTableLayoutError) as raised:
+            self._run(
+                conn,
+                clickhouse,
+                DucklingBackfillConfig(
+                    events_export_source_inserted_at=True,
+                    cleanup_existing_partition_data=False,
+                ),
+            )
+        conn.close()
+
+        assert clickhouse.inserts == []
+        assert set(missing) <= EVENTS_SOURCE_INSERTED_AT_REQUIRED_COLUMNS
+        assert str(sorted(missing)) in str(raised.value)
+        assert "events_export_source_inserted_at" in str(raised.value)
 
 
 class TestDuckgresPersonsExportColumns:
@@ -3069,6 +3272,23 @@ class TestBackfillThroughTrino:
         for insert, settings in clickhouse.inserts:
             assert cast_column in insert
             assert settings["output_format_parquet_string_as_string"] == 1
+
+    @time_machine.travel(datetime(2026, 7, 1, tzinfo=UTC), tick=False)
+    def test_v2_events_export_uses_source_marker_columns(self):
+        clickhouse = _FakeExportClickHouse(files_per_export=1)
+
+        catalog, _ = self._run(
+            _run_duckling_events_backfill,
+            "2_2026-06-17",
+            clickhouse,
+            DucklingBackfillConfig(events_export_source_inserted_at=True),
+        )
+
+        assert catalog.tables == [("events_team_2", EVENTS_TRINO_COLUMN_TYPES_V2)] * 2
+        for insert, _settings in clickhouse.inserts:
+            assert "    inserted_at,\n" in insert
+            assert "    toInt16(1) as _source_inserted_at_version,\n" in insert
+            assert "now64(6) as _inserted_at" in insert
 
     @parameterized.expand(
         [
@@ -3406,6 +3626,23 @@ class TestBackfillThroughHoglake:
 
         assert predicate in clickhouse.inserts[0][0]
 
+    @time_machine.travel(datetime(2026, 7, 1, tzinfo=UTC), tick=False)
+    def test_v2_events_export_uses_source_marker_columns(self):
+        clickhouse = _FakeExportClickHouse(files_per_export=1)
+
+        catalog, _ = self._run(
+            _run_duckling_events_backfill,
+            "2_2026-06-17",
+            clickhouse,
+            DucklingBackfillConfig(events_export_source_inserted_at=True),
+        )
+
+        assert catalog.tables == [("events", EVENTS_TRINO_COLUMN_TYPES_V2)]
+        [(insert, _settings)] = clickhouse.inserts
+        assert "    inserted_at,\n" in insert
+        assert "    toInt16(1) as _source_inserted_at_version,\n" in insert
+        assert "now64(6) as _inserted_at" in insert
+
     @parameterized.expand(
         [
             ("with_the_flag", True, False),
@@ -3688,6 +3925,7 @@ TRINO_TYPE_OF_CLICKHOUSE_TYPE = {
     "Bool": "boolean",
     "DateTime64(6)": "timestamp(6) with time zone",
     "DateTime64(6, 'UTC')": "timestamp(6) with time zone",
+    "Nullable(DateTime64(6, 'UTC'))": "timestamp(6) with time zone",
 }
 EVENTS_SOURCE = (
     "generateRandom('uuid UUID, event String, properties String, timestamp DateTime64(6, ''UTC''), team_id Int64, "
@@ -3696,7 +3934,7 @@ EVENTS_SOURCE = (
     "group2_properties String, group3_properties String, group4_properties String, group0_created_at DateTime64(3), "
     "group1_created_at DateTime64(3), group2_created_at DateTime64(3), group3_created_at DateTime64(3), "
     "group4_created_at DateTime64(3), person_mode Enum8(''full'' = 0, ''propertyless'' = 1, ''force_upgrade'' = 2), "
-    "historical_migration Bool')"
+    "historical_migration Bool, inserted_at Nullable(DateTime64(6, ''UTC''))')"
 )
 PERSONS_SOURCE = (
     "generateRandom('id UUID, created_at DateTime64(3), team_id Int64, properties String, is_identified Int8, "
@@ -3709,6 +3947,7 @@ class TestTrinoExportColumnTypes:
     @parameterized.expand(
         [
             ("events", f"SELECT {EVENTS_TRINO_COLUMNS} FROM {EVENTS_SOURCE}", EVENTS_TRINO_COLUMN_TYPES),
+            ("events_v2", f"SELECT {EVENTS_TRINO_COLUMNS_V2} FROM {EVENTS_SOURCE}", EVENTS_TRINO_COLUMN_TYPES_V2),
             ("persons", f"SELECT {PERSONS_TRINO_COLUMNS} FROM {PERSONS_SOURCE}", PERSONS_TRINO_COLUMN_TYPES),
         ]
     )

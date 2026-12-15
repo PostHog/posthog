@@ -39,7 +39,7 @@ import secrets
 import calendar
 import functools
 import dataclasses
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import AbstractContextManager, closing
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
@@ -799,6 +799,31 @@ EXPECTED_DUCKLAKE_EVENTS_COLUMNS = {
     "_inserted_at",
 }
 
+EVENTS_SOURCE_INSERTED_AT_COLUMN = "inserted_at"
+EVENTS_SOURCE_INSERTED_AT_MARKER_COLUMN = "_source_inserted_at_version"
+EVENTS_SOURCE_INSERTED_AT_MARKER_VERSION = 1
+EVENTS_SOURCE_INSERTED_AT_REQUIRED_COLUMNS = frozenset(
+    {EVENTS_SOURCE_INSERTED_AT_COLUMN, EVENTS_SOURCE_INSERTED_AT_MARKER_COLUMN}
+)
+
+
+def _events_columns_with_source_inserted_at(columns: str) -> str:
+    # A v1 file written without these columns projects both as NULL when the table has them.
+    # Only a row whose marker is 1 proves the export selected inserted_at, so deletion must require the marker.
+    inserted_at_line = "    now64(6) as _inserted_at\n"
+    if columns.count(inserted_at_line) != 1:
+        raise ValueError("Events columns must select _inserted_at once")
+    return columns.replace(
+        inserted_at_line,
+        f"    {EVENTS_SOURCE_INSERTED_AT_COLUMN},\n"
+        f"    toInt16({EVENTS_SOURCE_INSERTED_AT_MARKER_VERSION}) as {EVENTS_SOURCE_INSERTED_AT_MARKER_COLUMN},\n"
+        f"{inserted_at_line}",
+    )
+
+
+EVENTS_COLUMNS_V2 = _events_columns_with_source_inserted_at(EVENTS_COLUMNS)
+EXPECTED_DUCKLAKE_EVENTS_COLUMNS_V2 = EXPECTED_DUCKLAKE_EVENTS_COLUMNS | EVENTS_SOURCE_INSERTED_AT_REQUIRED_COLUMNS
+
 BACKFILL_EVENTS_S3_PREFIX = "backfill/events"
 BACKFILL_PERSONS_S3_PREFIX = "backfill/persons"
 
@@ -978,6 +1003,13 @@ EVENTS_TRINO_COLUMN_TYPES: dict[str, str] = {
     "_inserted_at": "timestamp(6) with time zone",
 }
 
+EVENTS_TRINO_COLUMNS_V2 = _events_columns_with_source_inserted_at(EVENTS_TRINO_COLUMNS)
+EVENTS_TRINO_COLUMN_TYPES_V2 = {
+    **EVENTS_TRINO_COLUMN_TYPES,
+    "inserted_at": "timestamp(6) with time zone",
+    "_source_inserted_at_version": "smallint",
+}
+
 # Trino has no unsigned BIGINT, so the UInt64 person version is exported as a signed Int64.
 PERSONS_TRINO_COLUMNS = """
     pd.team_id AS team_id,
@@ -1117,6 +1149,12 @@ CREATE TABLE IF NOT EXISTS {catalog}.posthog.{table} (
 )
 """
 
+# Nullable so v1 files still register under allow_missing. The marker is 1 only when the export selected inserted_at.
+EVENTS_TABLE_DDL_V2 = EVENTS_TABLE_DDL.replace(
+    "    _inserted_at TIMESTAMPTZ\n",
+    "    inserted_at TIMESTAMPTZ,\n    _source_inserted_at_version SMALLINT,\n    _inserted_at TIMESTAMPTZ\n",
+)
+
 # SQL for creating the persons table in DuckLake if it doesn't exist
 # Uses TIMESTAMPTZ because ClickHouse exports DateTime64 as TIMESTAMP WITH TIME ZONE in Parquet.
 # Note: person_version uses UBIGINT to match ClickHouse's UInt64 type.
@@ -1163,6 +1201,13 @@ class DucklingBackfillConfig(Config):
     # Huge team-days produce many right-sized files; tiny ones stay a single file.
     target_rows_per_file: int = TARGET_ROWS_PER_FILE
     max_s3_file_fanout: int = MAX_S3_FILE_FANOUT
+    events_export_source_inserted_at: bool = pydantic.Field(
+        default=False,
+        description=(
+            "Export the source inserted_at and its _source_inserted_at_version marker. "
+            "Requires destination events tables to have both columns."
+        ),
+    )
 
 
 @frozen
@@ -1578,6 +1623,8 @@ def ensure_events_table_exists(
     context: AssetExecutionContext,
     target: DucklingTarget,
     conn: psycopg.Connection[Any],
+    *,
+    table_ddl: str = EVENTS_TABLE_DDL,
 ) -> bool:
     """Create the events table in the duckling's DuckLake catalog if it doesn't exist.
 
@@ -1609,7 +1656,7 @@ def ensure_events_table_exists(
     conn.execute(f"CREATE SCHEMA IF NOT EXISTS {alias}.posthog")
 
     context.log.info("Creating events table in duckling catalog...")
-    conn.execute(EVENTS_TABLE_DDL.format(catalog=alias, table=table))
+    conn.execute(table_ddl.format(catalog=alias, table=table))
     context.log.info("Successfully created events table")
 
     # Set partitioning by year/month/day for efficient querying
@@ -1690,6 +1737,9 @@ def validate_duckling_schema(
     context: AssetExecutionContext,
     target: DucklingTarget,
     conn: psycopg.Connection[Any],
+    *,
+    expected_columns: Collection[str] = EXPECTED_DUCKLAKE_EVENTS_COLUMNS,
+    required_columns: Collection[str] = (),
 ) -> None:
     """Validate that the duckling's events table schema matches our export columns.
 
@@ -1702,7 +1752,14 @@ def validate_duckling_schema(
         cur.execute(f"DESCRIBE {alias}.posthog.{target.events_table}")
         ducklake_columns = {row[0] for row in cur.fetchall()}
 
-    missing_in_ducklake = EXPECTED_DUCKLAKE_EVENTS_COLUMNS - ducklake_columns
+    missing_in_ducklake = set(expected_columns) - ducklake_columns
+    missing_required = missing_in_ducklake & set(required_columns)
+    if missing_required:
+        raise DuckLakeTableLayoutError(
+            f"Duckling events table {target.events_table} is missing columns required for "
+            f"events_export_source_inserted_at: {sorted(missing_required)}. Add them to the destination "
+            "events table before enabling the export."
+        )
     if missing_in_ducklake:
         context.log.warning(
             f"Duckling events table is missing columns that we export: {missing_in_ducklake}. "
@@ -1715,19 +1772,19 @@ def validate_duckling_schema(
             missing_columns=list(missing_in_ducklake),
         )
 
-    extra_in_ducklake = ducklake_columns - EXPECTED_DUCKLAKE_EVENTS_COLUMNS
+    extra_in_ducklake = ducklake_columns - set(expected_columns)
     if extra_in_ducklake:
         context.log.info(f"Duckling has additional columns not in our export: {extra_in_ducklake}")
 
     context.log.info(
         f"Schema validation passed. Duckling has {len(ducklake_columns)} columns, "
-        f"we export {len(EXPECTED_DUCKLAKE_EVENTS_COLUMNS)} columns."
+        f"we export {len(expected_columns)} columns."
     )
     logger.info(
         "duckling_schema_validation_passed",
         team_id=target.team_id,
         ducklake_columns=len(ducklake_columns),
-        export_columns=len(EXPECTED_DUCKLAKE_EVENTS_COLUMNS),
+        export_columns=len(expected_columns),
     )
 
 
@@ -3300,12 +3357,16 @@ def _backfill_events_through_trino(
     context: AssetExecutionContext, config: DucklingBackfillConfig, target: DucklingTarget, dates: list[datetime]
 ) -> None:
     trino_settings = {**_merged_clickhouse_settings(context, config), **TRINO_EXPORT_SETTINGS}
+    column_types = (
+        EVENTS_TRINO_COLUMN_TYPES_V2 if config.events_export_source_inserted_at else EVENTS_TRINO_COLUMN_TYPES
+    )
+    columns = EVENTS_TRINO_COLUMNS_V2 if config.events_export_source_inserted_at else EVENTS_TRINO_COLUMNS
     result = backfill_through_trino(
         context,
         config,
         target,
         table=target.events_table,
-        column_types=EVENTS_TRINO_COLUMN_TYPES,
+        column_types=column_types,
         settings=trino_settings,
         exports=[
             TrinoExport(
@@ -3319,7 +3380,7 @@ def _backfill_events_through_trino(
                     team_id=target.team_id,
                     date=partition_date,
                     settings=trino_settings,
-                    columns=EVENTS_TRINO_COLUMNS,
+                    columns=columns,
                 ),
             )
             for partition_date in dates
@@ -3352,6 +3413,17 @@ def _run_duckling_events_backfill(context: AssetExecutionContext, config: Duckli
        c. Registers the Parquet file with the duckling's DuckLake catalog (via cross-account role)
     """
     _events_row_group_buffer_fanout_limit(config)
+
+    if config.events_export_source_inserted_at:
+        events_columns = EVENTS_COLUMNS_V2
+        expected_columns = EXPECTED_DUCKLAKE_EVENTS_COLUMNS_V2
+        required_columns = EVENTS_SOURCE_INSERTED_AT_REQUIRED_COLUMNS
+        events_table_ddl = EVENTS_TABLE_DDL_V2
+    else:
+        events_columns = EVENTS_COLUMNS
+        expected_columns = EXPECTED_DUCKLAKE_EVENTS_COLUMNS
+        required_columns = frozenset()
+        events_table_ddl = EVENTS_TABLE_DDL
 
     team_id, dates = parse_partition_key_dates(context.partition_key)
     # 16 hex chars (64 bits): the file prefix that scopes each run's glob. The exactly-once
@@ -3402,12 +3474,24 @@ def _run_duckling_events_backfill(context: AssetExecutionContext, config: Duckli
             # Create events table if it doesn't exist
             if config.create_tables_if_missing:
                 context.log.info("Ensuring events table exists in duckling catalog...")
-                session.run("ensure events table", lambda c: ensure_events_table_exists(context, target, c))
+                session.run(
+                    "ensure events table",
+                    lambda c: ensure_events_table_exists(context, target, c, table_ddl=events_table_ddl),
+                )
 
             # Validate schema before starting export
             if not config.skip_schema_validation:
                 context.log.info("Validating duckling schema compatibility...")
-                session.run("validate events schema", lambda c: validate_duckling_schema(context, target, c))
+                session.run(
+                    "validate events schema",
+                    lambda c: validate_duckling_schema(
+                        context,
+                        target,
+                        c,
+                        expected_columns=expected_columns,
+                        required_columns=required_columns,
+                    ),
+                )
 
         # Prepare ClickHouse settings
         merged_settings = _merged_clickhouse_settings(context, config)
@@ -3444,6 +3528,7 @@ def _run_duckling_events_backfill(context: AssetExecutionContext, config: Duckli
                             date=date,
                             run_id=run_id,
                             settings=merged_settings,
+                            columns=events_columns,
                         )
                     )
 
