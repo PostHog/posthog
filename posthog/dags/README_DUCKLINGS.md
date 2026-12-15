@@ -29,13 +29,13 @@ An organization that duckgres does not have also registers through Trino.
 hogtower creates new warehouses without a duckgres organization, and duckgres refuses their connection with `this server requires connecting via <org-id>.<managed suffix>`.
 The run does not retry a refused connection. It registers through Trino instead.
 duckgres sends the same message when the run connects to a host that is not a managed warehouse hostname. That run fails without a retry and does not fall back to Trino.
-An export-only v1 or dry run opens no duckgres or Trino catalog connection, so it follows only the flag.
+An export-only v1 or dry run opens no duckgres or Truffle catalog connection, so it follows only the flag.
 For an organization that duckgres does not have, such a run needs `register_through_trino: true` to write files that `add_files` can register later.
 The ClickHouse export is the same, except that it casts each column to the Parquet type that DuckLake writes for its Trino column, because `add_files` refuses any type conversion.
 An export-only run (`skip_ducklake_registration: true`) writes the same types, so `add_files` can register its files later.
 The v2 events export (`events_export_source_inserted_at`) requires a verified destination and cannot run with `skip_ducklake_registration`.
 An existing events table must have nullable `inserted_at` and `_source_inserted_at_version` columns whose DuckLake `initial_default` is NULL.
-A Trino-only DuckLake warehouse reads those defaults through the organization's `DuckgresServer.catalog_*` connection (`catalog_host`, `catalog_port`, `catalog_database`, `catalog_username`, and `catalog_password`).
+A Truffle-only DuckLake warehouse reads those defaults through the organization's `DuckgresServer.catalog_*` connection (`catalog_host`, `catalog_port`, `catalog_database`, `catalog_username`, and `catalog_password`).
 Provisioning that omits those fields leaves an existing migrated events table blocked until they are populated; a new table is created without defaults and needs no metadata read.
 Hoglake has no column defaults and does not read DuckLake metadata.
 ClickHouse lists the files it exported, because nothing else on the path can list the duckling bucket.
