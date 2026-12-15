@@ -94,20 +94,6 @@ class TestTeamFromRow:
         assert team is not None
         assert team.data_imports_table_naming_version == "legacy_batch_v1"
 
-    @parameterized.expand([("enabled", True), ("disabled", False), ("missing", None)])
-    def test_reads_destination_events_export_opt_in(self, _name: str, value: bool | None) -> None:
-        row = _row()
-        if value is None:
-            row.pop("events_export_source_inserted_at", None)
-        else:
-            row["events_export_source_inserted_at"] = value
-
-        team = team_from_row(row)
-
-        assert team is not None
-        assert team.events_export_source_inserted_at is bool(value)
-        assert team.to_membership().events_export_source_inserted_at is bool(value)
-
     @parameterized.expand(
         [
             ("missing_team_id", {"team_id": None}),

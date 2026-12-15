@@ -55,7 +55,6 @@ __all__ = [
     "CPUnavailableError",
     "DuckLakeBackfillCatalog",
     "DuckLakeDayReplacement",
-    "DuckLakeInitialDefaultError",
     "DuckLakeTableLayoutError",
     "DuckLakeTableReplacement",
     "HoglakeBackfillCatalog",
@@ -296,7 +295,6 @@ class ManagedWarehouseTeamMembership:
     backfill_enabled: bool
     table_names: ManagedWarehouseTableNames
     earliest_event_date: date | None
-    events_export_source_inserted_at: bool = False
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -535,10 +533,6 @@ class DuckLakeTableLayoutError(ValueError):
     """The table's column types, nullability, or defaults differ from the backfill export."""
 
 
-class DuckLakeInitialDefaultError(DuckLakeTableLayoutError):
-    """The destination's metadata cannot prove legacy files project NULL for the required columns."""
-
-
 # The connector behind an organization's managed Trino catalog. The backend is fixed when the warehouse is created.
 TrinoBackend = Literal["ducklake", "hoglake"]
 
@@ -555,8 +549,9 @@ class DuckLakeBackfillCatalog(Protocol):
         create_if_missing: bool,
         validate: bool,
         required_nullable_columns: Collection[str] = (),
-        required_null_initial_default_columns: Collection[str] = (),
     ) -> None: ...
+
+    def column_metadata(self, table: str) -> dict[str, tuple[str, bool]]: ...
 
     def present_columns(self, table: str, columns: Collection[str]) -> set[str]: ...
 
@@ -650,8 +645,9 @@ class HoglakeBackfillCatalog(Protocol):
         create_if_missing: bool,
         validate: bool,
         required_nullable_columns: Collection[str] = (),
-        required_null_initial_default_columns: Collection[str] = (),
     ) -> None: ...
+
+    def column_metadata(self, table: str) -> dict[str, tuple[str, bool]]: ...
 
     def present_columns(self, table: str, columns: Collection[str]) -> set[str]: ...
 

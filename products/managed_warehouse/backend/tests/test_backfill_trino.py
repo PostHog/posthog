@@ -423,22 +423,18 @@ class TestEnsureTable:
         catalog, connection = _catalog(V2_COLUMNS)
 
         present = catalog.present_columns("events_team_7", REQUIRED_NULLABLE_COLUMNS)
+        metadata = catalog.column_metadata("events_team_7")
 
         assert present == REQUIRED_NULLABLE_COLUMNS
+        assert metadata == {name: (data_type, True) for name, data_type in V2_COLUMNS.items()}
         assert "information_schema.columns" in connection.statements[-1]
 
-    def test_does_not_read_information_schema_column_default_for_initial_default_proof(self) -> None:
+    def test_column_metadata_does_not_read_information_schema_column_default(self) -> None:
         catalog, connection = _catalog(V2_COLUMNS)
 
-        catalog.ensure_table(
-            "events_team_7",
-            V2_COLUMNS,
-            drop_first=False,
-            create_if_missing=False,
-            validate=True,
-            required_null_initial_default_columns=REQUIRED_NULLABLE_COLUMNS,
-        )
+        metadata = catalog.column_metadata("events_team_7")
 
+        assert set(metadata) == set(V2_COLUMNS)
         assert not any("column_default" in statement for statement in connection.statements)
 
     def test_reports_no_v2_columns_on_v1_table(self) -> None:
@@ -539,7 +535,6 @@ class TestHoglakeBackfillCatalog:
                 create_if_missing=True,
                 validate=True,
                 required_nullable_columns=REQUIRED_NULLABLE_COLUMNS,
-                required_null_initial_default_columns=REQUIRED_NULLABLE_COLUMNS,
             )
 
         assert not any(statement.startswith(("DROP", "CREATE OR REPLACE")) for statement in connection.statements)
@@ -559,7 +554,6 @@ class TestHoglakeBackfillCatalog:
                 create_if_missing=True,
                 validate=True,
                 required_nullable_columns=REQUIRED_NULLABLE_COLUMNS,
-                required_null_initial_default_columns=REQUIRED_NULLABLE_COLUMNS,
             )
 
         assert not any(statement.startswith(("DROP", "CREATE OR REPLACE")) for statement in connection.statements)
@@ -573,7 +567,6 @@ class TestHoglakeBackfillCatalog:
             drop_first=False,
             create_if_missing=True,
             validate=True,
-            required_null_initial_default_columns=REQUIRED_NULLABLE_COLUMNS,
         )
 
         assert _changes(connection) == [
@@ -587,9 +580,12 @@ class TestHoglakeBackfillCatalog:
         catalog, connection = _hoglake_catalog(V2_COLUMNS)
 
         present = catalog.present_columns("events", REQUIRED_NULLABLE_COLUMNS)
+        metadata = catalog.column_metadata("events")
 
         assert present == REQUIRED_NULLABLE_COLUMNS
+        assert metadata == {name: (data_type, True) for name, data_type in V2_COLUMNS.items()}
         assert "information_schema.columns" in connection.statements[-1]
+        assert not any("column_default" in statement for statement in connection.statements)
 
     def test_reports_no_v2_columns_on_v1_table(self) -> None:
         catalog, _connection = _hoglake_catalog(COLUMNS)

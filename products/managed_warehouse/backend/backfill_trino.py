@@ -345,10 +345,7 @@ class TrinoBackfillCatalog(_StatementRunner):
         create_if_missing: bool,
         validate: bool,
         required_nullable_columns: Collection[str] = (),
-        required_null_initial_default_columns: Collection[str] = (),
     ) -> None:
-        # Initial defaults are validated from authoritative DuckLake metadata before the events export because
-        # information_schema does not expose them. The parameter stays on the shared catalog contract.
         if drop_first:
             drop = f"DROP TABLE IF EXISTS {self._table(table)}"
             if table in SHARED_TABLES and self._columns(table):
@@ -400,6 +397,9 @@ class TrinoBackfillCatalog(_StatementRunner):
 
     def _columns(self, table: str) -> dict[str, str]:
         return {name: data_type for name, (data_type, _nullable) in self._column_metadata(table).items()}
+
+    def column_metadata(self, table: str) -> dict[str, tuple[str, bool]]:
+        return self._column_metadata(table)
 
     def present_columns(self, table: str, columns: Collection[str]) -> set[str]:
         return set(columns) & set(self._columns(table))
@@ -522,13 +522,11 @@ class HoglakeBackfillCatalog(_StatementRunner):
         create_if_missing: bool,
         validate: bool,
         required_nullable_columns: Collection[str] = (),
-        required_null_initial_default_columns: Collection[str] = (),
     ) -> None:
         self._require_namespace()
         # Hoglake has no column defaults: files written before a column was added read NULL for
-        # it, so nullable schema validation below is the proof. Existing tables need no drop or
-        # rebuild for repeated days or retries. required_null_initial_default_columns stays on
-        # the shared catalog contract.
+        # it, so nullable schema validation below is the proof and existing tables need no drop
+        # or rebuild for repeated days or retries.
         if drop_first:
             self._run(f"DROP TABLE IF EXISTS {self._table(table)}")
         if create_if_missing:
@@ -576,6 +574,9 @@ class HoglakeBackfillCatalog(_StatementRunner):
                 f"files. These columns must allow NULL: {non_nullable}. Alter them to drop NOT NULL before "
                 "registering files."
             )
+
+    def column_metadata(self, table: str) -> dict[str, tuple[str, bool]]:
+        return self._column_metadata(table)
 
     def present_columns(self, table: str, columns: Collection[str]) -> set[str]:
         return set(columns) & set(self._columns(table))

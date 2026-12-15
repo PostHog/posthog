@@ -348,7 +348,6 @@ class _FakeGroupsCatalog:
         create_if_missing: bool,
         validate: bool,
         required_nullable_columns: Collection[str] = (),
-        required_null_initial_default_columns: Collection[str] = (),
     ) -> None:
         self.tables.append((table, dict(columns)))
 
