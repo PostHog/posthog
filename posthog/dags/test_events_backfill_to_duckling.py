@@ -3712,19 +3712,18 @@ class TestEventsSourceInsertedAtProvenance:
 
     def test_export_query_guard_checks_a_remote_unproven_shard(self):
         with get_client_from_pool() as client:
-            if not client.execute("SELECT count() FROM system.clusters WHERE cluster = 'posthog_two_shards'")[0][0]:
-                pytest.skip("posthog_two_shards cluster is not configured")
+            cluster_rows = client.execute(
+                "SELECT shard_num, host_name, host_address, port, default_database FROM system.clusters "
+                "WHERE cluster = 'posthog_two_shards' ORDER BY shard_num"
+            )
+            assert len(cluster_rows) == 2, "posthog_two_shards must be configured with two shards"
+            assert [row[4] for row in cluster_rows] == ["shard1", "shard2"]
+            assert len({(row[2], row[3]) for row in cluster_rows}) == 2, "each shard needs a distinct endpoint"
             database = f"test_export_guard_two_shard_{uuid4().hex[:8]}"
             local_table = f"local_events_{uuid4().hex[:8]}"
             original_database = client.execute("SELECT currentDatabase()")[0][0]
-            created_shard_databases = []
             for shard_database in ("shard1", "shard2"):
-                if not client.execute(
-                    "SELECT count() FROM system.databases WHERE name = %(name)s",
-                    {"name": shard_database},
-                )[0][0]:
-                    client.execute(f"CREATE DATABASE {shard_database}")
-                    created_shard_databases.append(shard_database)
+                client.execute(f"CREATE DATABASE IF NOT EXISTS {shard_database}")
             client.execute(f"CREATE DATABASE {database}")
             try:
                 client.execute(f"USE {database}")
@@ -3782,8 +3781,6 @@ class TestEventsSourceInsertedAtProvenance:
                 client.execute(f"DROP TABLE IF EXISTS shard1.{local_table} SYNC")
                 client.execute(f"DROP TABLE IF EXISTS shard2.{local_table} SYNC")
                 client.execute(f"DROP DATABASE IF EXISTS {database} SYNC")
-                for shard_database in reversed(created_shard_databases):
-                    client.execute(f"DROP DATABASE IF EXISTS {shard_database} SYNC")
 
 
 class TestEventsSchemaCompatibility:
