@@ -1,13 +1,8 @@
 from posthog.clickhouse.client.connection import NodeRole
 from posthog.clickhouse.client.migration_tools import run_sql_with_exceptions
 from posthog.models.event.source_receipts_sql import (
-    EVENT_SOURCE_RECEIPT_GUARDS_DISTRIBUTED_TABLE_SQL,
-    EVENT_SOURCE_RECEIPT_GUARDS_MV_SQL,
-    EVENT_SOURCE_RECEIPT_GUARDS_TABLE_SQL,
     EVENT_SOURCE_RECEIPTS_DISTRIBUTED_TABLE_SQL,
-    EVENT_SOURCE_RECEIPTS_MV_SQL,
     EVENT_SOURCE_RECEIPTS_TABLE_SQL,
-    EVENTS_JSON_SOURCE_RECEIPTS_MV_SQL,
 )
 from posthog.models.event.sql import (
     EVENTS_JSON_TABLE_MV_SQL,
@@ -65,10 +60,6 @@ def _local_operations():
             EVENTS_JSON_TABLE_MV_SQL(on_cluster=False),
             node_roles=[NodeRole.INGESTION_EVENTS],
         ),
-        run_sql_with_exceptions(
-            EVENTS_JSON_SOURCE_RECEIPTS_MV_SQL(),
-            node_roles=[NodeRole.DATA],
-        ),
     ]
 
 
@@ -79,18 +70,6 @@ operations = [
     ),
     run_sql_with_exceptions(
         EVENT_SOURCE_RECEIPTS_DISTRIBUTED_TABLE_SQL(),
-        node_roles=[NodeRole.DATA],
-    ),
-    run_sql_with_exceptions(
-        EVENT_SOURCE_RECEIPT_GUARDS_TABLE_SQL(),
-        node_roles=[NodeRole.DATA],
-    ),
-    run_sql_with_exceptions(
-        EVENT_SOURCE_RECEIPT_GUARDS_DISTRIBUTED_TABLE_SQL(),
-        node_roles=[NodeRole.DATA],
-    ),
-    run_sql_with_exceptions(
-        EVENT_SOURCE_RECEIPT_GUARDS_MV_SQL(),
         node_roles=[NodeRole.DATA],
     ),
     run_sql_with_exceptions(
@@ -146,10 +125,6 @@ operations = [
         ]
         if run_mode().is_deployed_cloud
         else []
-    ),
-    run_sql_with_exceptions(
-        EVENT_SOURCE_RECEIPTS_MV_SQL(),
-        node_roles=[NodeRole.DATA],
     ),
     *([] if run_mode().is_deployed_cloud else _local_operations()),
 ]

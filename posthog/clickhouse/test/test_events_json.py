@@ -143,16 +143,17 @@ class TestEventsJsonRecent(ClickhouseTestMixin, BaseTest):
         }
 
 
-class TestEventSourceReceiptCapture(ClickhouseTestMixin, BaseTest):
-    def test_legacy_insert_captures_only_identified_rows_with_stored_clocks(self) -> None:
+class TestEventSourceReceiptSchema(ClickhouseTestMixin, BaseTest):
+    def test_identified_event_inserts_do_not_materialize_receipts(self) -> None:
         team_id = self.team.pk
-        default_uuid, explicit_uuid, null_uuid, ordinary_uuid = uuid4(), uuid4(), uuid4(), uuid4()
+        default_uuid, explicit_uuid, null_uuid, ordinary_uuid, json_uuid = (uuid4() for _ in range(5))
         params = {
             "team_id": team_id,
             "default_uuid": default_uuid,
             "explicit_uuid": explicit_uuid,
             "null_uuid": null_uuid,
             "ordinary_uuid": ordinary_uuid,
+            "json_uuid": json_uuid,
         }
         sync_execute(
             """
@@ -166,47 +167,48 @@ class TestEventSourceReceiptCapture(ClickhouseTestMixin, BaseTest):
             """,
             params,
         )
-        stored_default = sync_execute(
-            "SELECT ifNull(toString(inserted_at), 'NULL') FROM sharded_events WHERE team_id = %(team_id)s AND uuid = %(default_uuid)s",
+        sync_execute(
+            """
+            INSERT INTO sharded_events_json
+                (uuid, event, timestamp, team_id, distinct_id, source_id, copy_id, inserted_at, _timestamp)
+            VALUES
+                (%(json_uuid)s, 'receipt-test', now64(), %(team_id)s, 'distinct', 'source-json', 'copy-json', '2026-01-02 03:04:05.123456', now())
+            """,
             params,
-        )[0][0]
+        )
         rows = sync_execute(
             """
-            SELECT source_id, copy_id, toString(event_uuid), ifNull(toString(inserted_at), 'NULL'), isNull(inserted_at),
-                   target_table, target_generation, _source_inserted_at_version
-            FROM event_source_receipts
+            SELECT source_id, copy_id, ifNull(toString(inserted_at), 'NULL'), isNull(inserted_at)
+            FROM sharded_events
             WHERE team_id = %(team_id)s
+              AND uuid IN (%(default_uuid)s, %(explicit_uuid)s, %(null_uuid)s)
             ORDER BY source_id
             """,
-            {"team_id": team_id},
+            params,
         )
-        assert rows == [
-            (
-                "source-default",
-                "copy-default",
-                str(default_uuid),
-                stored_default,
-                0,
-                "sharded_events",
-                "sharded_events-v1",
-                1,
-            ),
-            (
-                "source-explicit",
-                "copy-explicit",
-                str(explicit_uuid),
-                "2026-01-02 03:04:05.123456",
-                0,
-                "sharded_events",
-                "sharded_events-v1",
-                1,
-            ),
-            ("source-null", "copy-null", str(null_uuid), "NULL", 1, "sharded_events", "sharded_events-v1", 1),
-        ]
+        assert rows[0][:2] == ("source-default", "copy-default")
+        assert rows[0][3] == 0
+        assert rows[1] == ("source-explicit", "copy-explicit", "2026-01-02 03:04:05.123456", 0)
+        assert rows[2] == ("source-null", "copy-null", "NULL", 1)
+        assert sync_execute(
+            """
+                SELECT source_id, copy_id
+                FROM sharded_events_json
+                WHERE team_id = %(team_id)s AND source_id != ''
+                """,
+            params,
+        ) == [("source-json", "copy-json")]
+        assert (
+            sync_execute(
+                "SELECT count() FROM event_source_receipts WHERE team_id = %(team_id)s",
+                params,
+            )[0][0]
+            == 0
+        )
 
-    def test_retry_insert_preserves_each_stored_clock_across_merge(self) -> None:
+    def test_event_retry_keeps_latest_stored_clock_without_materializing_receipts(self) -> None:
         team_id = self.team.pk
-        retry_uuid = uuid4()
+        retry_uuid, json_retry_uuid = uuid4(), uuid4()
         insert = """
             INSERT INTO sharded_events
                 (uuid, event, properties, timestamp, team_id, distinct_id, source_id, copy_id, inserted_at, _timestamp)
@@ -227,45 +229,114 @@ class TestEventSourceReceiptCapture(ClickhouseTestMixin, BaseTest):
                     "kafka_timestamp": kafka_timestamp,
                 },
             )
+            sync_execute(
+                """
+                INSERT INTO sharded_events_json
+                    (uuid, event, timestamp, team_id, distinct_id, source_id, copy_id, inserted_at, _timestamp)
+                VALUES
+                    (%(json_retry_uuid)s, 'receipt-test', toDateTime64(%(event_timestamp)s, 6, 'UTC'), %(team_id)s, 'distinct', 'source-json-retry', 'copy-json-retry', toDateTime64(%(inserted_at)s, 6, 'UTC'), toDateTime(%(kafka_timestamp)s))
+                """,
+                {
+                    "team_id": team_id,
+                    "json_retry_uuid": json_retry_uuid,
+                    "event_timestamp": "2026-01-02 03:04:05",
+                    "inserted_at": inserted_at,
+                    "kafka_timestamp": kafka_timestamp,
+                },
+            )
         sync_execute("OPTIMIZE TABLE sharded_events FINAL")
-        source_rows = sync_execute(
+        sync_execute("OPTIMIZE TABLE sharded_events_json FINAL")
+        assert sync_execute(
             """
             SELECT toString(inserted_at)
             FROM sharded_events
             WHERE team_id = %(team_id)s AND source_id = 'source-retry' AND copy_id = 'copy-retry'
             """,
             {"team_id": team_id},
-        )
-        assert source_rows == [("2026-01-02 03:04:06.222222",)]
-        rows = sync_execute(
+        ) == [("2026-01-02 03:04:06.222222",)]
+        assert sync_execute(
             """
-            SELECT source_id, copy_id, toString(event_uuid), toString(inserted_at), target_table, target_generation
-            FROM event_source_receipts
-            WHERE team_id = %(team_id)s
-            ORDER BY toString(inserted_at)
+            SELECT toString(inserted_at)
+            FROM sharded_events_json
+            WHERE team_id = %(team_id)s AND source_id = 'source-json-retry' AND copy_id = 'copy-json-retry'
             """,
             {"team_id": team_id},
+        ) == [("2026-01-02 03:04:06.222222",)]
+        assert (
+            sync_execute(
+                """
+                SELECT count()
+                FROM event_source_receipts
+                WHERE team_id = %(team_id)s
+                  AND source_id IN ('source-retry', 'source-json-retry')
+                """,
+                {"team_id": team_id},
+            )[0][0]
+            == 0
         )
-        assert rows == [
-            (
-                "source-retry",
-                "copy-retry",
-                str(retry_uuid),
-                "2026-01-02 03:04:05.111111",
-                "sharded_events",
-                "sharded_events-v1",
-            ),
-            (
-                "source-retry",
-                "copy-retry",
-                str(retry_uuid),
-                "2026-01-02 03:04:06.222222",
-                "sharded_events",
-                "sharded_events-v1",
-            ),
-        ]
 
-    def test_ttl_deleted_receipt_keeps_original_deadline_in_guard_after_retry(self) -> None:
+    def test_event_retry_does_not_restore_receipt_after_tombstone(self) -> None:
+        team_id = self.team.pk
+        old_uuid, retry_uuid = uuid4(), uuid4()
+        params = {
+            "team_id": team_id,
+            "old_uuid": old_uuid,
+            "retry_uuid": retry_uuid,
+            "old_captured_at": "2020-01-01 00:00:00.000000",
+        }
+        sync_execute(
+            """
+            INSERT INTO sharded_event_source_receipts
+                (team_id, target_table, target_generation, source_id, copy_id, event_uuid, inserted_at,
+                 _source_inserted_at_version, captured_at)
+            VALUES
+                (%(team_id)s, 'sharded_events', 'sharded_events-v1', 'source-tombstone', 'copy-tombstone', %(old_uuid)s,
+                 '2026-01-02 03:04:05.123456', 1, toDateTime64(%(old_captured_at)s, 6, 'UTC'))
+            """,
+            params,
+        )
+        sync_execute(
+            """
+            ALTER TABLE sharded_event_source_receipts
+            DELETE WHERE team_id = %(team_id)s
+              AND source_id = 'source-tombstone'
+              AND copy_id = 'copy-tombstone'
+            SETTINGS mutations_sync = 2
+            """,
+            params,
+        )
+        assert (
+            sync_execute(
+                """
+                SELECT count() FROM event_source_receipts
+                WHERE team_id = %(team_id)s AND source_id = 'source-tombstone'
+                """,
+                params,
+            )[0][0]
+            == 0
+        )
+        sync_execute(
+            """
+            INSERT INTO sharded_events
+                (uuid, event, properties, timestamp, team_id, distinct_id, source_id, copy_id, inserted_at, _timestamp)
+            VALUES
+                (%(retry_uuid)s, 'receipt-test', '{}', now64(), %(team_id)s, 'distinct', 'source-tombstone', 'copy-tombstone',
+                 '2026-01-02 03:04:06.654321', now())
+            """,
+            params,
+        )
+        assert (
+            sync_execute(
+                """
+                SELECT count() FROM event_source_receipts
+                WHERE team_id = %(team_id)s AND source_id = 'source-tombstone'
+                """,
+                params,
+            )[0][0]
+            == 0
+        )
+
+    def test_event_retry_does_not_restore_receipt_after_ttl(self) -> None:
         team_id = self.team.pk
         old_uuid, retry_uuid = uuid4(), uuid4()
         params = {
@@ -292,7 +363,7 @@ class TestEventSourceReceiptCapture(ClickhouseTestMixin, BaseTest):
                 sync_execute(
                     """
                     SELECT count() FROM event_source_receipts
-                    WHERE team_id = %(team_id)s AND source_id = 'source-ttl' AND copy_id = 'copy-ttl'
+                    WHERE team_id = %(team_id)s AND source_id = 'source-ttl'
                     """,
                     params,
                 )[0][0]
@@ -308,53 +379,15 @@ class TestEventSourceReceiptCapture(ClickhouseTestMixin, BaseTest):
                 """,
                 params,
             )
-            guard_query = """
-                SELECT toString(min(captured_at)), max(erased), count()
-                FROM event_source_receipt_guards
-                WHERE team_id = %(team_id)s AND key_hash = hex(sipHash128('source-ttl', 'copy-ttl'))
-                """
-            assert sync_execute(guard_query, params) == [(params["old_captured_at"], 0, 2)]
-            sync_execute("OPTIMIZE TABLE sharded_event_source_receipt_guards FINAL")
-            assert sync_execute(guard_query, params) == [(params["old_captured_at"], 0, 1)]
+            assert (
+                sync_execute(
+                    """
+                    SELECT count() FROM event_source_receipts
+                    WHERE team_id = %(team_id)s AND source_id = 'source-ttl'
+                    """,
+                    params,
+                )[0][0]
+                == 0
+            )
         finally:
             sync_execute("ALTER TABLE sharded_event_source_receipts REMOVE TTL")
-
-    def test_events_json_insert_captures_only_identified_rows(self) -> None:
-        team_id = self.team.pk
-        identified_uuid, ordinary_uuid = uuid4(), uuid4()
-        sync_execute(
-            """
-            INSERT INTO sharded_events_json
-                (uuid, event, timestamp, team_id, distinct_id, source_id, copy_id, inserted_at, _timestamp)
-            VALUES
-                (%(identified_uuid)s, 'receipt-test', now64(), %(team_id)s, 'distinct', 'source-json', 'copy-json', '2026-01-02 03:04:05.123456', now()),
-                (%(ordinary_uuid)s, 'receipt-test', now64(), %(team_id)s, 'distinct', '', '', now64(), now())
-            """,
-            {
-                "team_id": team_id,
-                "identified_uuid": identified_uuid,
-                "ordinary_uuid": ordinary_uuid,
-            },
-        )
-        rows = sync_execute(
-            """
-            SELECT source_id, copy_id, toString(event_uuid), ifNull(toString(inserted_at), 'NULL'), isNull(inserted_at),
-                   target_table, target_generation, _source_inserted_at_version
-            FROM event_source_receipts
-            WHERE team_id = %(team_id)s
-            ORDER BY source_id
-            """,
-            {"team_id": team_id},
-        )
-        assert rows == [
-            (
-                "source-json",
-                "copy-json",
-                str(identified_uuid),
-                "2026-01-02 03:04:05.123456",
-                0,
-                "sharded_events_json",
-                "sharded_events_json-v1",
-                1,
-            )
-        ]

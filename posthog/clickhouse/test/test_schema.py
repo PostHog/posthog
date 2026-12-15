@@ -29,10 +29,7 @@ from posthog.clickhouse.schema import (
     get_table_name,
 )
 from posthog.dags.flag_evaluations_backfill import _COPIED_COLUMNS
-from posthog.models.event.source_receipts_sql import (
-    EVENT_SOURCE_RECEIPT_GUARDS_TABLE_SQL,
-    EVENT_SOURCE_RECEIPTS_TABLE_SQL,
-)
+from posthog.models.event.source_receipts_sql import EVENT_SOURCE_RECEIPTS_TABLE_SQL
 from posthog.models.event.sql import (
     EVENTS_JSON_TABLE_MV_SQL,
     KAFKA_EVENTS_NATIVE_JSON_TABLE,
@@ -80,13 +77,6 @@ def test_event_source_receipts_table_keeps_ttl_outside_tests() -> None:
         query = EVENT_SOURCE_RECEIPTS_TABLE_SQL()
 
     assert "\nTTL captured_at + INTERVAL 7 DAY DELETE" in query
-
-
-def test_event_source_receipt_guards_have_no_ttl() -> None:
-    with override_settings(TEST=False):
-        query = EVENT_SOURCE_RECEIPT_GUARDS_TABLE_SQL()
-
-    assert "\nTTL " not in query
 
 
 @pytest.mark.parametrize("query", CREATE_KAFKA_TABLE_QUERIES, ids=get_table_name)
