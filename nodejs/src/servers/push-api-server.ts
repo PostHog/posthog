@@ -57,7 +57,7 @@ export type PushApiServerConfig = BaseServerConfig &
 /** Serves `/api/push_subscriptions/`, the endpoint every mobile SDK calls on app open.
  *
  * The registration endpoint listens on its own `node:http` port rather than on the shared express
- * app. `ultimate-express` discards the request body on DELETE, and DELETE with a JSON body is how
+ * app. By default `fulmine.js` does not read the body on DELETE, and DELETE with a JSON body is how
  * every released SDK unregisters a device, so serving it there would answer `invalid_json` to every
  * logout. The lifecycle's express app still serves health and metrics on HTTP_SERVER_PORT.
  */

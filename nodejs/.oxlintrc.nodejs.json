@@ -81,7 +81,7 @@
                         "message": "Use the request util from ~/common/utils/request instead of undici"
                     },
                     {
-                        "name": "ultimate-express",
+                        "name": "fulmine.js",
                         "message": "Import the HTTP framework from ~/common/api/http, which keeps the choice of framework in one place"
                     }
                 ],
@@ -148,7 +148,7 @@
                                 "message": "Use the request util from ~/common/utils/request instead of undici"
                             },
                             {
-                                "name": "ultimate-express",
+                                "name": "fulmine.js",
                                 "message": "Import the HTTP framework from ~/common/api/http, which keeps the choice of framework in one place"
                             }
                         ],
@@ -184,7 +184,7 @@
                                 "message": "Use the request util from ~/common/utils/request instead of undici"
                             },
                             {
-                                "name": "ultimate-express",
+                                "name": "fulmine.js",
                                 "message": "Import the HTTP framework from ~/common/api/http, which keeps the choice of framework in one place"
                             },
                             {
@@ -218,7 +218,7 @@
                                 "message": "Use the request util from ~/common/utils/request instead of undici"
                             },
                             {
-                                "name": "ultimate-express",
+                                "name": "fulmine.js",
                                 "message": "Import the HTTP framework from ~/common/api/http, which keeps the choice of framework in one place"
                             }
                         ],

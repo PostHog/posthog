@@ -28,7 +28,7 @@ describe('createRecordingApiAuthMiddleware', () => {
     }
 
     // Mirrors what the middleware actually receives: it is mounted on the '/api/projects' prefix, so
-    // ultimate-express strips the mount from req.path and exposes no req.params, leaving originalUrl
+    // Express strips the mount from req.path and exposes no req.params, leaving originalUrl
     // as the only source of team_id.
     const mockRequest = (teamIdSegment: string, headers: Record<string, string> = {}, route = 'block') =>
         ({

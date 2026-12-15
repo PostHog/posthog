@@ -47,7 +47,7 @@ function getBearerToken(req: Request): string | undefined {
 }
 
 // The team_id from the request URL. This middleware is mounted on a path prefix, where
-// ultimate-express does not surface req.params, so the segment is read from the URL directly;
+// Express does not surface req.params, so the segment is read from the URL directly;
 // originalUrl preserves the full path across the mount. Only canonical digits are accepted, so a
 // segment like '0123', '1e3' or '0x10' yields NaN and fails the team check instead of depending on
 // the route handler coercing it to the same number this does. Leading zeros are rejected too, so
