@@ -186,6 +186,12 @@ impl RedisClient {
         response_timeout: Option<Duration>,
         connection_timeout: Option<Duration>,
     ) -> Result<RedisClient, CustomRedisError> {
+        // The workspace enables both rustls crypto backends, so rustls cannot pick one and
+        // panics on the first rediss:// connection unless the process has installed a default.
+        if rustls::crypto::CryptoProvider::get_default().is_none() {
+            drop(rustls::crypto::aws_lc_rs::default_provider().install_default());
+        }
+
         let client = redis::Client::open(addr)?;
 
         // Validate that Duration::ZERO is not passed - use None instead
