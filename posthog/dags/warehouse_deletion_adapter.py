@@ -32,6 +32,7 @@ from posthog.models.deferred_uuid_deletion import (
     OperationExpired,
     OperationIncomplete,
     RecoveryEvidenceMismatch,
+    RecoveryStateConflict,
     StoreOffline,
     UnknownStore,
     acknowledge_batch,
@@ -40,6 +41,7 @@ from posthog.models.deferred_uuid_deletion import (
     ensure_batch_recovery_evidence,
     ensure_store,
     format_rfc3339_utc,
+    get_batch_recovery_state,
     normalize_cutoff,
     persist_batch_prepared_state,
     record_batch_recovery_state,
@@ -255,7 +257,7 @@ def _is_nonnegative_int(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
-def _validate_tables(request: Mapping[str, object], tables: object) -> str | None:
+def _validate_tables(request: Mapping[str, object], tables: object, snapshot_id: int) -> str | None:
     if not isinstance(tables, list) or len(tables) != len(EXPECTED_TABLES):
         return "partial_outcome"
     expected_map = {item["table"]: item["table_uuid"] for item in request["expected_tables"]}  # type: ignore[index]
@@ -288,12 +290,14 @@ def _validate_tables(request: Mapping[str, object], tables: object) -> str | Non
             return "invalid_worker_result"
         if table.get("verified") is not True:
             return "unverified_table"
-        snapshot_id = table.get("verified_snapshot_id")
-        if not _is_positive_int(snapshot_id):
+        verified_snapshot_id = table.get("verified_snapshot_id")
+        if not _is_positive_int(verified_snapshot_id):
             return "unverified_table"
-        snapshot_ids.add(snapshot_id)
-    if seen != set(EXPECTED_TABLES) or len(snapshot_ids) != 1:
+        snapshot_ids.add(verified_snapshot_id)
+    if seen != set(EXPECTED_TABLES):
         return "partial_outcome"
+    if snapshot_ids != {snapshot_id}:
+        return "unverified_table"
     return None
 
 
@@ -312,6 +316,8 @@ def validate_warehouse_deletion_result(request: Mapping[str, object], result: ob
         "batch",
         "proof",
         "expected_tables",
+        "snapshot_id",
+        "commit_snapshot_id",
         "acknowledged",
         "reconciliation_required",
         "prepared_attempt",
@@ -332,6 +338,10 @@ def validate_warehouse_deletion_result(request: Mapping[str, object], result: ob
     if result.get("expected_tables") != request["expected_tables"]:
         return _rejected("expected_tables_mismatch")
 
+    snapshot_id = result.get("snapshot_id")
+    commit_snapshot_id = result.get("commit_snapshot_id")
+    if not _is_nonnegative_int(snapshot_id) or not _is_nonnegative_int(commit_snapshot_id):
+        return _rejected("invalid_worker_result")
     acknowledged = result.get("acknowledged")
     reconciliation_required = result.get("reconciliation_required")
     prepared_attempt = result.get("prepared_attempt")
@@ -355,6 +365,8 @@ def validate_warehouse_deletion_result(request: Mapping[str, object], result: ob
         error_code = _safe_error_code(error.get("code"))
 
     if mode == "prepare":
+        if snapshot_id != 0 or commit_snapshot_id != 0:
+            return _rejected("invalid_worker_result")
         if acknowledged is not False or reconciliation_required is not False or recovery is not None or tables:
             return _rejected("invalid_worker_result")
         if error is not None:
@@ -375,9 +387,24 @@ def validate_warehouse_deletion_result(request: Mapping[str, object], result: ob
     if acknowledged is True:
         if error is not None or reconciliation_required is not False or recovery is not None:
             return _rejected("invalid_worker_result")
-        table_error = _validate_tables(request, tables)
+        if snapshot_id <= 0:
+            return _rejected("invalid_worker_result")
+        table_error = _validate_tables(request, tables, snapshot_id)
         if table_error is not None:
             return _rejected(table_error)
+        attempt = request.get("prepared_attempt") if mode == "commit" else None
+        if mode == "recover":
+            requested_recovery = request.get("recovery")
+            attempt = requested_recovery.get("prepared_attempt") if isinstance(requested_recovery, dict) else None
+        has_work = attempt.get("has_work") if isinstance(attempt, dict) else None
+        if has_work is False:
+            if commit_snapshot_id != 0:
+                return _rejected("invalid_worker_result")
+        else:
+            if commit_snapshot_id <= 0 or commit_snapshot_id > snapshot_id:
+                return _rejected("invalid_worker_result")
+            if mode == "commit" and commit_snapshot_id != snapshot_id:
+                return _rejected("invalid_worker_result")
         return WarehouseDeletionResultCheck(
             outcome="acknowledged", error_code=None, prepared_attempt=None, recovery=None
         )
@@ -453,6 +480,7 @@ def invoke_warehouse_deletion_worker(
         env["HOGLAKE_DELETION_TOKEN"] = config.token
         env.pop("HOGLAKE_DELETION_TOKEN_FILE", None)
     try:
+        # nosemgrep: python.django.security.injection.command.subprocess-injection.subprocess-injection -- operator-configured worker command, passed as an argv list with no shell
         completed = subprocess.run(
             list(config.command),
             input=json.dumps(request, separators=(",", ":")),
@@ -478,6 +506,8 @@ def _queue_error_code(error: Exception) -> str:
         return "store_offline"
     if isinstance(error, RecoveryEvidenceMismatch):
         return "table_generation_mismatch"
+    if isinstance(error, RecoveryStateConflict):
+        return "state_conflict"
     if isinstance(error, (UnknownStore, BatchNotFound)):
         return "batch_not_found"
     if isinstance(error, WarehouseDeletionAdapterError):
@@ -493,17 +523,26 @@ def _ambiguous_recovery(claim: ClaimedBatch, prepared_attempt: Mapping[str, obje
     }
 
 
-def _record_blocked(batch_id: int, error_code: str, *, recovery: Mapping[str, object] | None = None) -> None:
+def _record_blocked(
+    batch_id: int,
+    error_code: str,
+    *,
+    expected_status: str,
+    expected_version: int,
+    recovery: Mapping[str, object] | None = None,
+) -> dict | None:
     try:
-        record_batch_recovery_state(
+        return record_batch_recovery_state(
             WAREHOUSE_QUEUE_STORE_ID,
             batch_id,
             status="recovery_required",
             error_code=error_code,
             recovery=recovery,
+            expected_status=expected_status,
+            expected_version=expected_version,
         )
     except Exception:
-        pass
+        return None
 
 
 @frozen
@@ -675,7 +714,14 @@ def run_warehouse_deletion_batch(
     except Exception as error:
         code = _queue_error_code(error)
         if code == "table_generation_mismatch":
-            _record_blocked(batch_id, code)
+            current = get_batch_recovery_state(WAREHOUSE_QUEUE_STORE_ID, batch_id)
+            if current is not None and current.get("status") == "claimed":
+                _record_blocked(
+                    batch_id,
+                    code,
+                    expected_status="claimed",
+                    expected_version=int(current.get("version", 0)),
+                )
         return WarehouseDeletionBatchOutcome(
             claimed=True,
             acknowledged=False,
@@ -686,7 +732,8 @@ def run_warehouse_deletion_batch(
         )
 
     runner = worker_runner or invoke_warehouse_deletion_worker
-    status = state.get("status")
+    status = str(state.get("status") or "claimed")
+    state_version = int(state.get("version", 0))
     prepared_attempt = state.get("prepared_attempt") if isinstance(state.get("prepared_attempt"), dict) else None
     recovery_state = state.get("recovery") if isinstance(state.get("recovery"), dict) else None
 
@@ -703,12 +750,23 @@ def run_warehouse_deletion_batch(
             )
         recovery_state = _ambiguous_recovery(claim, prepared_attempt)
         try:
-            record_batch_recovery_state(
+            updated = record_batch_recovery_state(
                 WAREHOUSE_QUEUE_STORE_ID,
                 batch_id,
                 status="recovery_required",
                 error_code=str(state.get("error_code") or "commit_ambiguous"),
                 recovery=recovery_state,
+                expected_status=status,
+                expected_version=state_version,
+            )
+        except RecoveryStateConflict:
+            return WarehouseDeletionBatchOutcome(
+                claimed=True,
+                acknowledged=False,
+                batch_id=batch_id,
+                exit_code=None,
+                worker_acknowledged=None,
+                error_code="state_conflict",
             )
         except Exception as error:
             return WarehouseDeletionBatchOutcome(
@@ -719,10 +777,17 @@ def run_warehouse_deletion_batch(
                 worker_acknowledged=None,
                 error_code=_queue_error_code(error),
             )
+        status = str(updated.get("status") or "recovery_required")
+        state_version = int(updated.get("version", 0))
 
     if recovery_state is not None:
         if clock() >= claim.expires_at:
-            _record_blocked(batch_id, "proof_expired")
+            _record_blocked(
+                batch_id,
+                "proof_expired",
+                expected_status=status,
+                expected_version=state_version,
+            )
             return WarehouseDeletionBatchOutcome(
                 claimed=True,
                 acknowledged=False,
@@ -745,7 +810,7 @@ def run_warehouse_deletion_batch(
         failure = invocation.failure
         if failure is not None or check is None:
             code = failure or "invalid_worker_result"
-            _record_blocked(batch_id, code)
+            _record_blocked(batch_id, code, expected_status=status, expected_version=state_version)
             return WarehouseDeletionBatchOutcome(
                 claimed=True,
                 acknowledged=False,
@@ -756,7 +821,12 @@ def run_warehouse_deletion_batch(
             )
         if check.outcome == "acknowledged":
             if clock() >= claim.expires_at:
-                _record_blocked(batch_id, "proof_expired")
+                _record_blocked(
+                    batch_id,
+                    "proof_expired",
+                    expected_status=status,
+                    expected_version=state_version,
+                )
                 return WarehouseDeletionBatchOutcome(
                     claimed=True,
                     acknowledged=False,
@@ -768,7 +838,13 @@ def run_warehouse_deletion_batch(
             return _acknowledge_verified(claim, exit_code=exit_code or 0)
         if check.outcome == "recovery_required":
             code = check.error_code or "recovery_missing"
-            _record_blocked(batch_id, code, recovery=check.recovery)
+            _record_blocked(
+                batch_id,
+                code,
+                recovery=check.recovery,
+                expected_status=status,
+                expected_version=state_version,
+            )
             return WarehouseDeletionBatchOutcome(
                 claimed=True,
                 acknowledged=False,
@@ -778,7 +854,7 @@ def run_warehouse_deletion_batch(
                 error_code=code,
             )
         code = check.error_code or "invalid_worker_result"
-        _record_blocked(batch_id, code)
+        _record_blocked(batch_id, code, expected_status=status, expected_version=state_version)
         return WarehouseDeletionBatchOutcome(
             claimed=True,
             acknowledged=False,
@@ -790,7 +866,12 @@ def run_warehouse_deletion_batch(
 
     if prepared_attempt is None:
         if clock() >= claim.expires_at:
-            _record_blocked(batch_id, "proof_expired")
+            _record_blocked(
+                batch_id,
+                "proof_expired",
+                expected_status=status,
+                expected_version=state_version,
+            )
             return WarehouseDeletionBatchOutcome(
                 claimed=True,
                 acknowledged=False,
@@ -812,7 +893,7 @@ def run_warehouse_deletion_batch(
         failure = invocation.failure
         if failure is not None or check is None:
             code = failure or "invalid_worker_result"
-            _record_blocked(batch_id, code)
+            _record_blocked(batch_id, code, expected_status=status, expected_version=state_version)
             return WarehouseDeletionBatchOutcome(
                 claimed=True,
                 acknowledged=False,
@@ -823,7 +904,7 @@ def run_warehouse_deletion_batch(
             )
         if check.outcome != "prepared" or check.prepared_attempt is None:
             code = check.error_code or "invalid_worker_result"
-            _record_blocked(batch_id, code)
+            _record_blocked(batch_id, code, expected_status=status, expected_version=state_version)
             return WarehouseDeletionBatchOutcome(
                 claimed=True,
                 acknowledged=False,
@@ -840,7 +921,7 @@ def run_warehouse_deletion_batch(
             )
         except Exception as error:
             code = _queue_error_code(error)
-            _record_blocked(batch_id, code)
+            _record_blocked(batch_id, code, expected_status=status, expected_version=state_version)
             return WarehouseDeletionBatchOutcome(
                 claimed=True,
                 acknowledged=False,
@@ -849,9 +930,11 @@ def run_warehouse_deletion_batch(
                 worker_acknowledged=worker_ack,
                 error_code=code,
             )
+        status = str(state.get("status") or "prepared")
+        state_version = int(state.get("version", 0))
         prepared_attempt = state.get("prepared_attempt") if isinstance(state.get("prepared_attempt"), dict) else None
         if prepared_attempt is None:
-            _record_blocked(batch_id, "recovery_missing")
+            _record_blocked(batch_id, "recovery_missing", expected_status=status, expected_version=state_version)
             return WarehouseDeletionBatchOutcome(
                 claimed=True,
                 acknowledged=False,
@@ -862,7 +945,7 @@ def run_warehouse_deletion_batch(
             )
 
     if prepared_attempt is None:
-        _record_blocked(batch_id, "recovery_missing")
+        _record_blocked(batch_id, "recovery_missing", expected_status=status, expected_version=state_version)
         return WarehouseDeletionBatchOutcome(
             claimed=True,
             acknowledged=False,
@@ -873,7 +956,12 @@ def run_warehouse_deletion_batch(
         )
 
     if clock() >= claim.expires_at:
-        _record_blocked(batch_id, "proof_expired")
+        _record_blocked(
+            batch_id,
+            "proof_expired",
+            expected_status=status,
+            expected_version=state_version,
+        )
         return WarehouseDeletionBatchOutcome(
             claimed=True,
             acknowledged=False,
@@ -883,7 +971,23 @@ def run_warehouse_deletion_batch(
             error_code="proof_expired",
         )
     try:
-        record_batch_recovery_state(WAREHOUSE_QUEUE_STORE_ID, batch_id, status="committing", error_code=None)
+        committing = record_batch_recovery_state(
+            WAREHOUSE_QUEUE_STORE_ID,
+            batch_id,
+            status="committing",
+            error_code=None,
+            expected_status="prepared",
+            expected_version=state_version,
+        )
+    except RecoveryStateConflict:
+        return WarehouseDeletionBatchOutcome(
+            claimed=True,
+            acknowledged=False,
+            batch_id=batch_id,
+            exit_code=None,
+            worker_acknowledged=None,
+            error_code="state_conflict",
+        )
     except Exception as error:
         return WarehouseDeletionBatchOutcome(
             claimed=True,
@@ -893,6 +997,8 @@ def run_warehouse_deletion_batch(
             worker_acknowledged=None,
             error_code=_queue_error_code(error),
         )
+    status = str(committing.get("status") or "committing")
+    state_version = int(committing.get("version", 0))
     ambiguous_recovery = _ambiguous_recovery(claim, prepared_attempt)
     invocation = _invoke_mode(
         claim=claim,
@@ -908,7 +1014,13 @@ def run_warehouse_deletion_batch(
     failure = invocation.failure
     if failure is not None or check is None:
         code = failure or "invalid_worker_result"
-        _record_blocked(batch_id, code, recovery=ambiguous_recovery)
+        _record_blocked(
+            batch_id,
+            code,
+            recovery=ambiguous_recovery,
+            expected_status=status,
+            expected_version=state_version,
+        )
         return WarehouseDeletionBatchOutcome(
             claimed=True,
             acknowledged=False,
@@ -919,7 +1031,12 @@ def run_warehouse_deletion_batch(
         )
     if check.outcome == "acknowledged":
         if clock() >= claim.expires_at:
-            _record_blocked(batch_id, "proof_expired")
+            _record_blocked(
+                batch_id,
+                "proof_expired",
+                expected_status=status,
+                expected_version=state_version,
+            )
             return WarehouseDeletionBatchOutcome(
                 claimed=True,
                 acknowledged=False,
@@ -935,6 +1052,8 @@ def run_warehouse_deletion_batch(
             batch_id,
             code,
             recovery=check.recovery if check.recovery is not None else ambiguous_recovery,
+            expected_status=status,
+            expected_version=state_version,
         )
         return WarehouseDeletionBatchOutcome(
             claimed=True,
@@ -945,7 +1064,13 @@ def run_warehouse_deletion_batch(
             error_code=code,
         )
     code = check.error_code or "invalid_worker_result"
-    _record_blocked(batch_id, code, recovery=ambiguous_recovery)
+    _record_blocked(
+        batch_id,
+        code,
+        recovery=ambiguous_recovery,
+        expected_status=status,
+        expected_version=state_version,
+    )
     return WarehouseDeletionBatchOutcome(
         claimed=True,
         acknowledged=False,

@@ -21,6 +21,7 @@ from posthog.models.deferred_uuid_deletion import (
     ClaimedCutoff,
     ClaimedKey,
     DeferredUuidDeletionStoreAck,
+    RecoveryStateConflict,
     acknowledge_batch,
     begin_operation,
     begin_producer_batch_selection,
@@ -44,10 +45,16 @@ EXPECTED_TABLES = [
     {"table": "events", "table_uuid": EVENTS_UUID},
     {"table": "events_tails", "table_uuid": TAILS_UUID},
 ]
+ACK_SNAPSHOT = 11
 PREPARED_ATTEMPT = {
+    "has_work": True,
     "idempotency_key": "33333333-4444-4555-8666-777777777777",
     "commit_request": {"read_snapshot": 7, "uploads": ["s3://bucket/vector.puffin"]},
     "uploads": [{"path": "s3://bucket/vector.puffin", "size": 123}],
+    "expected_tables": EXPECTED_TABLES,
+}
+NO_WORK_PREPARED_ATTEMPT = {
+    "has_work": False,
     "expected_tables": EXPECTED_TABLES,
 }
 RECOVERY_STATE = {
@@ -69,7 +76,7 @@ def _make_warehouse_claim(*, expires_at: datetime | None = None):
     return operation, claim
 
 
-def _valid_tables(request: dict) -> list[dict]:
+def _valid_tables(request: dict, snapshot_id: int = ACK_SNAPSHOT) -> list[dict]:
     return [
         {
             "table": "events",
@@ -77,7 +84,7 @@ def _valid_tables(request: dict) -> list[dict]:
             "files_scanned": 2,
             "files_changed": 1,
             "deleted_rows": 3,
-            "verified_snapshot_id": 11,
+            "verified_snapshot_id": snapshot_id,
             "verified": True,
         },
         {
@@ -86,7 +93,7 @@ def _valid_tables(request: dict) -> list[dict]:
             "files_scanned": 1,
             "files_changed": 1,
             "deleted_rows": 1,
-            "verified_snapshot_id": 11,
+            "verified_snapshot_id": snapshot_id,
             "verified": True,
         },
     ]
@@ -98,6 +105,8 @@ def _result(
     mode: str | None = None,
     catalog: str | None = None,
     namespace: str | None = None,
+    snapshot_id: int = 0,
+    commit_snapshot_id: int = 0,
     acknowledged: bool = False,
     reconciliation_required: bool = False,
     prepared_attempt: dict | None = None,
@@ -114,6 +123,8 @@ def _result(
         "batch": request["batch"],
         "proof": request["proof"] if proof is None else proof,
         "expected_tables": request["expected_tables"],
+        "snapshot_id": snapshot_id,
+        "commit_snapshot_id": commit_snapshot_id,
         "acknowledged": acknowledged,
         "reconciliation_required": reconciliation_required,
         "prepared_attempt": prepared_attempt,
@@ -127,8 +138,16 @@ def _prepare_result(request: dict) -> dict:
     return _result(request, prepared_attempt=PREPARED_ATTEMPT)
 
 
-def _ack_result(request: dict) -> dict:
-    return _result(request, acknowledged=True, tables=_valid_tables(request))
+def _ack_result(request: dict, *, snapshot_id: int = ACK_SNAPSHOT, commit_snapshot_id: int | None = None) -> dict:
+    if commit_snapshot_id is None:
+        commit_snapshot_id = snapshot_id
+    return _result(
+        request,
+        snapshot_id=snapshot_id,
+        commit_snapshot_id=commit_snapshot_id,
+        acknowledged=True,
+        tables=_valid_tables(request, snapshot_id),
+    )
 
 
 def _resolver(_config):
@@ -138,6 +157,22 @@ def _resolver(_config):
 def _worker_config() -> WarehouseDeletionWorkerConfig:
     return WarehouseDeletionWorkerConfig(
         hoglake_url="https://hoglake.example.test", command=("worker",), environment={}
+    )
+
+
+def _sample_claim() -> ClaimedBatch:
+    operation_id = uuid4()
+    sealed_at = datetime(2026, 1, 2, 3, 4, 5, 123456, tzinfo=UTC)
+    uuid_value = UUID("11111111-2222-3333-4444-555555555555")
+    return ClaimedBatch(
+        store_id="warehouse",
+        batch_id=1,
+        operation_id=operation_id,
+        team_id=TEAM,
+        sealed_at=sealed_at,
+        expires_at=sealed_at + timedelta(days=1),
+        keys=(ClaimedKey(operation_id=operation_id, original_batch_id="b", team_id=TEAM, uuid=uuid_value),),
+        cutoffs=(ClaimedCutoff(team_id=TEAM, uuid=uuid_value, max_cutoff=sealed_at),),
     )
 
 
@@ -414,7 +449,13 @@ def test_adapter_rejects_mismatched_echo_partial_or_generation_changed_success_r
         if request["mode"] == "prepare":
             return 0, json.dumps(_prepare_result(request))
         tables = _valid_tables(request)
-        result = _result(request, acknowledged=True, tables=tables)
+        result = _result(
+            request,
+            snapshot_id=ACK_SNAPSHOT,
+            commit_snapshot_id=ACK_SNAPSHOT,
+            acknowledged=True,
+            tables=tables,
+        )
         if case == "proof":
             result["proof"] = {**result["proof"], "selection_digest": "sha256:" + "0" * 64}
         elif case == "partial":
@@ -668,6 +709,61 @@ def test_committing_write_failure_prevents_commit_and_allows_prepared_retry() ->
 
 
 @pytest.mark.django_db
+def test_committing_transition_conflict_prevents_commit_and_keeps_prepared_state() -> None:
+    _, claim = _make_warehouse_claim()
+    modes: list[str] = []
+
+    def runner(request, config):
+        modes.append(request["mode"])
+        return 0, json.dumps(_prepare_result(request))
+
+    with patch(
+        "posthog.dags.warehouse_deletion_adapter.record_batch_recovery_state",
+        side_effect=RecoveryStateConflict("another worker already owns commit"),
+    ):
+        outcome = run_warehouse_deletion_batch(
+            config=_worker_config(), expected_tables_resolver=_resolver, worker_runner=runner
+        )
+    assert modes == ["prepare"]
+    assert outcome.acknowledged is False
+    assert outcome.error_code == "state_conflict"
+    state = get_batch_recovery_state(WAREHOUSE_QUEUE_STORE_ID, claim.batch_id)
+    assert state is not None
+    assert state["status"] == "prepared"
+    assert state["prepared_attempt"] == PREPARED_ATTEMPT
+
+
+@pytest.mark.django_db
+def test_no_work_commit_acknowledges_with_read_snapshot_and_zero_commit_snapshot() -> None:
+    operation, claim = _make_warehouse_claim()
+    ensure_store(CLICKHOUSE_QUEUE_STORE_ID)
+    clickhouse_claim = claim_batch(CLICKHOUSE_QUEUE_STORE_ID, 10)
+    assert clickhouse_claim is not None
+    verify_batch(CLICKHOUSE_QUEUE_STORE_ID, clickhouse_claim.batch_id)
+    acknowledge_batch(CLICKHOUSE_QUEUE_STORE_ID, clickhouse_claim.batch_id)
+    modes: list[str] = []
+
+    def runner(request, config):
+        modes.append(request["mode"])
+        if request["mode"] == "prepare":
+            return 0, json.dumps(_result(request, prepared_attempt=NO_WORK_PREPARED_ATTEMPT))
+        return 0, json.dumps(_ack_result(request, snapshot_id=6, commit_snapshot_id=0))
+
+    outcome = run_warehouse_deletion_batch(
+        config=_worker_config(), expected_tables_resolver=_resolver, worker_runner=runner
+    )
+    assert modes == ["prepare", "commit"]
+    assert outcome.acknowledged is True
+    assert outcome.error_code is None
+    state = get_batch_recovery_state(WAREHOUSE_QUEUE_STORE_ID, claim.batch_id)
+    assert state is not None
+    assert state["status"] == "acknowledged"
+    assert state["prepared_attempt"] == NO_WORK_PREPARED_ATTEMPT
+    operation.refresh_from_db()
+    assert operation.state == "closed"
+
+
+@pytest.mark.django_db
 def test_committing_status_with_only_prepared_attempt_recovers_ambiguous_commit() -> None:
     _, claim = _make_warehouse_claim()
     ensure_batch_recovery_evidence(
@@ -676,8 +772,17 @@ def test_committing_status_with_only_prepared_attempt_recovers_ambiguous_commit(
         expected_tables=EXPECTED_TABLES,
         selection_digest=claim.selection_digest,
     )
-    persist_batch_prepared_state(WAREHOUSE_QUEUE_STORE_ID, claim.batch_id, prepared_attempt=PREPARED_ATTEMPT)
-    record_batch_recovery_state(WAREHOUSE_QUEUE_STORE_ID, claim.batch_id, status="committing", error_code=None)
+    prepared_state = persist_batch_prepared_state(
+        WAREHOUSE_QUEUE_STORE_ID, claim.batch_id, prepared_attempt=PREPARED_ATTEMPT
+    )
+    record_batch_recovery_state(
+        WAREHOUSE_QUEUE_STORE_ID,
+        claim.batch_id,
+        status="committing",
+        error_code=None,
+        expected_status="prepared",
+        expected_version=int(prepared_state["version"]),
+    )
     requests: list[dict] = []
 
     def runner(request, config):
@@ -926,19 +1031,7 @@ def test_changed_table_generation_on_restart_is_refused_before_any_worker_call()
 
 
 def test_validate_warehouse_deletion_result_accepts_prepare_commit_and_recover_shapes() -> None:
-    operation_id = uuid4()
-    sealed_at = datetime(2026, 1, 2, 3, 4, 5, 123456, tzinfo=UTC)
-    uuid_value = UUID("11111111-2222-3333-4444-555555555555")
-    claim = ClaimedBatch(
-        store_id="warehouse",
-        batch_id=1,
-        operation_id=operation_id,
-        team_id=TEAM,
-        sealed_at=sealed_at,
-        expires_at=sealed_at + timedelta(days=1),
-        keys=(ClaimedKey(operation_id=operation_id, original_batch_id="b", team_id=TEAM, uuid=uuid_value),),
-        cutoffs=(ClaimedCutoff(team_id=TEAM, uuid=uuid_value, max_cutoff=sealed_at),),
-    )
+    claim = _sample_claim()
     prepare = build_warehouse_deletion_request(claim, EXPECTED_TABLES, mode="prepare")
     checked = validate_warehouse_deletion_result(prepare, _prepare_result(prepare))
     assert checked.outcome == "prepared"
@@ -957,3 +1050,54 @@ def test_validate_warehouse_deletion_result_accepts_prepare_commit_and_recover_s
     )
     assert recovery_check.outcome == "recovery_required"
     assert recovery_check.recovery == RECOVERY_STATE
+
+
+def test_validate_warehouse_deletion_result_enforces_snapshot_truthfulness() -> None:
+    claim = _sample_claim()
+    prepare = build_warehouse_deletion_request(claim, EXPECTED_TABLES, mode="prepare")
+    bad_prepare = _prepare_result(prepare)
+    bad_prepare["snapshot_id"] = 1
+    assert validate_warehouse_deletion_result(prepare, bad_prepare).error_code == "invalid_worker_result"
+
+    commit = build_warehouse_deletion_request(claim, EXPECTED_TABLES, mode="commit", prepared_attempt=PREPARED_ATTEMPT)
+    missing_snapshot = _ack_result(commit)
+    missing_snapshot.pop("snapshot_id")
+    assert validate_warehouse_deletion_result(commit, missing_snapshot).error_code == "invalid_worker_result"
+
+    missing_commit_snapshot = _ack_result(commit)
+    missing_commit_snapshot.pop("commit_snapshot_id")
+    assert validate_warehouse_deletion_result(commit, missing_commit_snapshot).error_code == "invalid_worker_result"
+
+    table_snapshot_mismatch = _ack_result(commit)
+    table_snapshot_mismatch["tables"][0]["verified_snapshot_id"] = ACK_SNAPSHOT + 1
+    assert validate_warehouse_deletion_result(commit, table_snapshot_mismatch).error_code == "unverified_table"
+
+    top_level_snapshot_mismatch = _ack_result(commit)
+    top_level_snapshot_mismatch["snapshot_id"] = ACK_SNAPSHOT + 1
+    top_level_snapshot_mismatch["commit_snapshot_id"] = ACK_SNAPSHOT + 1
+    assert validate_warehouse_deletion_result(commit, top_level_snapshot_mismatch).error_code == "unverified_table"
+
+    commit_snapshot_mismatch = _ack_result(commit, commit_snapshot_id=ACK_SNAPSHOT - 1)
+    assert validate_warehouse_deletion_result(commit, commit_snapshot_mismatch).error_code == "invalid_worker_result"
+
+    no_work_commit = build_warehouse_deletion_request(
+        claim, EXPECTED_TABLES, mode="commit", prepared_attempt=NO_WORK_PREPARED_ATTEMPT
+    )
+    no_work_ack = _ack_result(no_work_commit, snapshot_id=6, commit_snapshot_id=0)
+    assert validate_warehouse_deletion_result(no_work_commit, no_work_ack).outcome == "acknowledged"
+    bad_no_work_ack = _ack_result(no_work_commit, snapshot_id=6, commit_snapshot_id=6)
+    assert validate_warehouse_deletion_result(no_work_commit, bad_no_work_ack).error_code == "invalid_worker_result"
+
+    recovery_with_work = {**RECOVERY_STATE, "prepared_attempt": PREPARED_ATTEMPT}
+    recover = build_warehouse_deletion_request(claim, EXPECTED_TABLES, mode="recover", recovery=recovery_with_work)
+    late_ack = _ack_result(recover, snapshot_id=14, commit_snapshot_id=13)
+    assert validate_warehouse_deletion_result(recover, late_ack).outcome == "acknowledged"
+    bad_late_ack = _ack_result(recover, snapshot_id=14, commit_snapshot_id=15)
+    assert validate_warehouse_deletion_result(recover, bad_late_ack).error_code == "invalid_worker_result"
+
+    recovery_without_work = {**RECOVERY_STATE, "prepared_attempt": NO_WORK_PREPARED_ATTEMPT}
+    recover_no_work = build_warehouse_deletion_request(
+        claim, EXPECTED_TABLES, mode="recover", recovery=recovery_without_work
+    )
+    no_work_recover_ack = _ack_result(recover_no_work, snapshot_id=6, commit_snapshot_id=0)
+    assert validate_warehouse_deletion_result(recover_no_work, no_work_recover_ack).outcome == "acknowledged"

@@ -1,3 +1,4 @@
+import threading
 from datetime import (
     UTC,
     datetime,
@@ -9,7 +10,7 @@ from uuid import UUID, uuid4
 import pytest
 from unittest.mock import patch
 
-from django.db import DatabaseError, IntegrityError, transaction
+from django.db import DatabaseError, IntegrityError, connections, transaction
 from django.test import override_settings
 
 from posthog.models.deferred_uuid_deletion import (
@@ -36,6 +37,7 @@ from posthog.models.deferred_uuid_deletion import (
     ProducerBatchMembershipMismatch,
     ProducerBatchSelectionIncomplete,
     RecoveryEvidenceMismatch,
+    RecoveryStateConflict,
     SourceClockUnavailable,
     StoreOffline,
     acknowledge_batch,
@@ -773,6 +775,8 @@ def test_recovery_evidence_and_prepared_state_are_immutable_and_survive_claim_re
         status="recovery_required",
         error_code="commit_ambiguous",
         recovery={"receipt": None, "uploads": prepared["uploads"]},
+        expected_status="prepared",
+        expected_version=int(state["version"]),
     )
     assert state["status"] == "recovery_required"
     assert state["prepared_attempt"] == prepared
@@ -788,6 +792,97 @@ def test_recovery_evidence_and_prepared_state_are_immutable_and_survive_claim_re
     assert acknowledged["error_code"] is None
     assert acknowledged["prepared_attempt"] == prepared
     assert operation.pk == claim.operation_id
+
+
+@pytest.mark.django_db(transaction=True)
+def test_concurrent_committing_transition_has_one_winner_and_rejects_stale_error_write() -> None:
+    _enqueued_operation()
+    register_store(WAREHOUSE_QUEUE_STORE_ID)
+    claim = claim_batch(WAREHOUSE_QUEUE_STORE_ID, limit=10)
+    assert claim is not None
+    ensure_batch_recovery_evidence(
+        WAREHOUSE_QUEUE_STORE_ID,
+        claim.batch_id,
+        expected_tables=[
+            {"table": "events", "table_uuid": str(uuid4())},
+            {"table": "events_tails", "table_uuid": str(uuid4())},
+        ],
+        selection_digest=claim.selection_digest,
+    )
+    prepared = persist_batch_prepared_state(
+        WAREHOUSE_QUEUE_STORE_ID,
+        claim.batch_id,
+        prepared_attempt={"has_work": True, "idempotency_key": str(uuid4())},
+    )
+    prepared_version = int(prepared["version"])
+    barrier = threading.Barrier(2)
+    outcomes: list[object] = []
+    errors: list[BaseException] = []
+
+    def worker() -> None:
+        try:
+            observed = get_batch_recovery_state(WAREHOUSE_QUEUE_STORE_ID, claim.batch_id)
+            assert observed is not None
+            assert observed["status"] == "prepared"
+            barrier.wait(timeout=10)
+            outcomes.append(
+                record_batch_recovery_state(
+                    WAREHOUSE_QUEUE_STORE_ID,
+                    claim.batch_id,
+                    status="committing",
+                    error_code=None,
+                    expected_status="prepared",
+                    expected_version=int(observed["version"]),
+                )
+            )
+        except RecoveryStateConflict as error:
+            outcomes.append(error)
+        except BaseException as error:
+            errors.append(error)
+        finally:
+            connections.close_all()
+
+    threads = [threading.Thread(target=worker) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=10)
+    assert errors == []
+    winners = [outcome for outcome in outcomes if isinstance(outcome, dict)]
+    conflicts = [outcome for outcome in outcomes if isinstance(outcome, RecoveryStateConflict)]
+    assert len(winners) == 1
+    assert len(conflicts) == 1
+    winner = winners[0]
+    assert winner["status"] == "committing"
+    assert int(winner["version"]) == prepared_version + 1
+
+    winner_error = record_batch_recovery_state(
+        WAREHOUSE_QUEUE_STORE_ID,
+        claim.batch_id,
+        status="recovery_required",
+        error_code="commit_ambiguous",
+        recovery={"receipt": None},
+        expected_status="committing",
+        expected_version=prepared_version + 1,
+    )
+    assert winner_error["version"] == prepared_version + 2
+
+    with pytest.raises(RecoveryStateConflict):
+        record_batch_recovery_state(
+            WAREHOUSE_QUEUE_STORE_ID,
+            claim.batch_id,
+            status="recovery_required",
+            error_code="stale_owner",
+            recovery={"receipt": "stale"},
+            expected_status="prepared",
+            expected_version=prepared_version,
+        )
+    current = get_batch_recovery_state(WAREHOUSE_QUEUE_STORE_ID, claim.batch_id)
+    assert current is not None
+    assert current["status"] == "recovery_required"
+    assert current["error_code"] == "commit_ambiguous"
+    assert current["recovery"] == {"receipt": None}
+    assert current["version"] == prepared_version + 2
 
 
 @pytest.mark.django_db

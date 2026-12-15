@@ -118,6 +118,10 @@ class RecoveryStateMissing(DeferredUuidDeletionQueueError):
     pass
 
 
+class RecoveryStateConflict(DeferredUuidDeletionQueueError):
+    pass
+
+
 @frozen
 class EnqueueResult:
     result: Literal["inserted", "existing"]
@@ -963,6 +967,7 @@ def ensure_batch_recovery_evidence(
             "error_code": None,
             "prepared_attempt": None,
             "recovery": None,
+            "version": 0,
         }
         batch.recovery_state = state
         batch.save(update_fields=["recovery_state"])
@@ -1010,6 +1015,7 @@ def persist_batch_prepared_state(store_id: str, batch_id: int, *, prepared_attem
         state["prepared_attempt"] = normalized
         state["status"] = "prepared"
         state["error_code"] = None
+        state["version"] = int(state.get("version", 0)) + 1
         batch.recovery_state = state
         batch.save(update_fields=["recovery_state"])
         return state
@@ -1021,8 +1027,15 @@ def record_batch_recovery_state(
     *,
     status: str,
     error_code: str | None,
+    expected_status: str,
+    expected_version: int,
     recovery: Mapping[str, object] | None = None,
 ) -> dict:
+    """Compare-and-swap the saved recovery state so concurrent workers cannot both win a transition.
+
+    A worker must pass the status and version it observed before acting. The commit boundary is
+    only reachable from ``prepared``, and a stale error write cannot overwrite a newer state.
+    """
     with transaction.atomic():
         store = DeferredUuidDeletionStore.objects.select_for_update().filter(pk=store_id).first()
         if store is None:
@@ -1035,10 +1048,19 @@ def record_batch_recovery_state(
         state = dict(batch.recovery_state or {})
         if not state:
             raise RecoveryStateMissing(f"{store_id}:{batch_id}")
+        current_status = state.get("status")
+        current_version = int(state.get("version", 0))
+        if status == "committing" and expected_status != "prepared":
+            raise RecoveryStateConflict("committing transition requires expected_status='prepared'")
+        if current_status != expected_status:
+            raise RecoveryStateConflict(f"expected status {expected_status!r}, found {current_status!r}")
+        if current_version != expected_version:
+            raise RecoveryStateConflict(f"expected version {expected_version}, found {current_version}")
         state["status"] = status
         state["error_code"] = error_code
         if recovery is not None:
             state["recovery"] = dict(recovery)
+        state["version"] = current_version + 1
         batch.recovery_state = state
         batch.save(update_fields=["recovery_state"])
         return state
@@ -1116,6 +1138,7 @@ def acknowledge_batch(store_id: str, batch_id: int) -> AckResult:
             state = dict(batch.recovery_state)
             state["status"] = "acknowledged"
             state["error_code"] = None
+            state["version"] = int(state.get("version", 0)) + 1
             batch.recovery_state = state
             batch.save(update_fields=["recovery_state"])
         return AckResult(acknowledged_keys=len(keys), newly_acknowledged=len(missing))
