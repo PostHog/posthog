@@ -37,7 +37,9 @@ The v2 events export (`events_export_source_inserted_at`) requires a verified de
 An existing events table must have nullable `inserted_at` and `_source_inserted_at_version` columns whose DuckLake `initial_default` is NULL.
 The ClickHouse source must prove `inserted_at` provenance for the exported team and dates: every events part that contains rows in that slice must match an active part with the same name and data version, store `inserted_at`, and must not have been produced by a merge or rewritten by a mutation.
 Validation left-joins the selected parts to active `system.parts` and `system.parts_columns` metadata and counts a selected part with no matching active metadata as unproven instead of dropping it.
-The export query joins each row's `_part` and `_part_data_version` to the same metadata on the shard that serves the query and fails the query if any part lacks proof or changes, so the export validates the snapshot it reads and each retry rechecks it.
+The metadata proof is bounded to the exported date range using `system.parts` min/max times.
+The export query joins each row's `_database`, `_table`, `_part`, and `_part_data_version` to the same metadata on the shard that serves the query and fails the query if any part lacks proof or changes, so the export validates the snapshot it reads and each retry rechecks it.
+The v2 events export cannot run with `delete_tables`, because dropping the destination before a guarded export can leave it empty when the source changes and block retries.
 ClickHouse evaluates the current column DEFAULT for a part that lacks the column and can persist that synthesized value during a merge or mutation, so the export refuses missing-column, merged, and mutated parts that contain slice rows instead of marking synthesized values as version 1.
 Unrelated parts outside the slice do not block the export.
 ClickHouse metadata does not record whether a merged part synthesized a missing column's default, so rows in merged parts stay blocked until a source-side per-row or part-level provenance marker exists.

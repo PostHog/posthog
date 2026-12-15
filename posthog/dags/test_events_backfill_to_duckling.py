@@ -2298,7 +2298,10 @@ class TestExportFanOut:
         assert any("system.tables" in statement for statement in statements)
         assert "system.parts" in insert_sql and "system.parts_columns" in insert_sql
         assert "LEFT JOIN" in insert_sql and "source_part_proof" in insert_sql
+        assert "source_events._database" in insert_sql and "source_events._table" in insert_sql
         assert "source_events._part_data_version" in insert_sql
+        assert "p.max_time >= toDateTime('2026-06-17 00:00:00')" in insert_sql
+        assert "p.min_time < toDateTime('2026-06-18 00:00:00')" in insert_sql
         assert "throwIf(" in insert_sql
         assert EVENTS_SOURCE_INSERTED_AT_PROVENANCE_GUARD_ERROR in insert_sql
         assert "p.database = 'default'" in insert_sql and "p.table = 'events'" in insert_sql
@@ -3338,6 +3341,61 @@ class _FakeExportClickHouse:
         return [(10,)]
 
 
+class _CaptureExportClickHouse:
+    def __init__(self, client: Client) -> None:
+        self._client = client
+        self.last_query: Any = None
+        self.export_sql: str | None = None
+
+    def execute(self, query: str, params: Any = None, settings: Any = None) -> Any:
+        if "INSERT INTO FUNCTION s3" in query:
+            self.export_sql = query
+            return []
+        if params:
+            return self._client.execute(query, params, settings=settings)
+        if settings:
+            return self._client.execute(query, settings=settings)
+        return self._client.execute(query)
+
+
+def _capture_events_export_sql(
+    client: Client,
+    *,
+    target: DucklingTarget,
+    config: DucklingBackfillConfig,
+    team_id: int = 1,
+) -> str:
+    wrapper = _CaptureExportClickHouse(client)
+    export_events_to_duckling_s3(
+        context=MagicMock(),
+        client=wrapper,
+        config=config,
+        target=target,
+        team_id=team_id,
+        date=datetime(2026, 6, 17),
+        run_id="run1",
+        settings={},
+        columns="team_id",
+        uses_source_inserted_at=True,
+    )
+    assert wrapper.export_sql is not None
+    return wrapper.export_sql
+
+
+def _events_guard_select(export_sql: str) -> str:
+    start = export_sql.index("FROM events AS source_events")
+    end = export_sql.index("SETTINGS s3_truncate_on_insert")
+    return "SELECT count() " + export_sql[start:end]
+
+
+def _single_shard_cluster(client: Client) -> str:
+    rows = client.execute(
+        "SELECT cluster FROM system.clusters GROUP BY cluster HAVING count() = 1 ORDER BY cluster LIMIT 1"
+    )
+    assert rows
+    return rows[0][0]
+
+
 class TestEventsSourceInsertedAtProvenance:
     DAY = datetime(2026, 6, 17)
 
@@ -3453,7 +3511,7 @@ class TestEventsSourceInsertedAtProvenance:
         distributed = f"test_source_inserted_at_dist_{uuid4().hex}"
         with get_client_from_pool() as client:
             try:
-                cluster = client.execute("SELECT cluster FROM system.clusters LIMIT 1")[0][0]
+                cluster = _single_shard_cluster(client)
                 database = client.execute("SELECT currentDatabase()")[0][0]
                 self._create(client, local, ", inserted_at DateTime64(6, 'UTC') DEFAULT now64()")
                 client.execute(
@@ -3491,8 +3549,16 @@ class TestEventsSourceInsertedAtProvenance:
                 client.execute(f"SYSTEM START MERGES {table}")
                 client.execute(f"OPTIMIZE TABLE {table} FINAL")
                 database = client.execute("SELECT currentDatabase()")[0][0]
-                proof_sql = _events_source_part_proof_sql(database, table)
-                selected_parts_sql = f"SELECT {old_name!r} AS name, {int(old_data_version)} AS data_version"
+                proof_sql = _events_source_part_proof_sql(
+                    database,
+                    table,
+                    date_start=date(2026, 6, 17),
+                    date_end=date(2026, 6, 18),
+                )
+                selected_parts_sql = (
+                    f"SELECT {database!r} AS database, {table!r} AS table, "
+                    f"{old_name!r} AS name, {int(old_data_version)} AS data_version"
+                )
 
                 for join_use_nulls in (0, 1):
                     rows = client.execute(
@@ -3500,6 +3566,31 @@ class TestEventsSourceInsertedAtProvenance:
                         settings={"join_use_nulls": join_use_nulls},
                     )
                     assert rows == [(1, 0, 0, 0)]
+            finally:
+                client.execute(f"SYSTEM START MERGES {table}")
+                client.execute(f"DROP TABLE IF EXISTS {table} SYNC")
+
+    def test_bounds_part_proof_to_the_exported_date(self):
+        table = f"test_source_inserted_at_{uuid4().hex}"
+        with get_client_from_pool() as client:
+            try:
+                self._create(client, table, ", inserted_at Nullable(DateTime64(6, 'UTC')) DEFAULT now64()")
+                client.execute(f"INSERT INTO {table} (team_id, timestamp, id) VALUES (1, '2026-05-01 10:00:00', 1)")
+                client.execute(f"INSERT INTO {table} (team_id, timestamp, id) VALUES (1, '2026-06-17 10:00:00', 2)")
+                database = client.execute("SELECT currentDatabase()")[0][0]
+                june_part = client.execute(
+                    f"SELECT DISTINCT _part FROM {table} WHERE team_id = 1 AND toDate(timestamp) = '2026-06-17'"
+                )[0][0]
+
+                proof_sql = _events_source_part_proof_sql(
+                    database,
+                    table,
+                    date_start=date(2026, 6, 17),
+                    date_end=date(2026, 6, 18),
+                )
+                rows = client.execute(f"SELECT name FROM ({proof_sql}) ORDER BY name")
+
+                assert rows == [(june_part,)]
             finally:
                 client.execute(f"SYSTEM START MERGES {table}")
                 client.execute(f"DROP TABLE IF EXISTS {table} SYNC")
@@ -3514,42 +3605,8 @@ class TestEventsSourceInsertedAtProvenance:
             try:
                 client.execute(f"USE {database}")
 
-                class _CaptureExportClient:
-                    def __init__(self) -> None:
-                        self.last_query = None
-                        self.export_sql: str | None = None
-
-                    def execute(self, query: str, params: Any = None, settings: Any = None) -> Any:
-                        if "INSERT INTO FUNCTION s3" in query:
-                            self.export_sql = query
-                            return []
-                        if params:
-                            return client.execute(query, params, settings=settings)
-                        if settings:
-                            return client.execute(query, settings=settings)
-                        return client.execute(query)
-
                 def capture_export() -> str:
-                    wrapper = _CaptureExportClient()
-                    export_events_to_duckling_s3(
-                        context=MagicMock(),
-                        client=wrapper,
-                        config=config,
-                        target=target,
-                        team_id=1,
-                        date=datetime(2026, 6, 17),
-                        run_id="run1",
-                        settings={},
-                        columns="team_id",
-                        uses_source_inserted_at=True,
-                    )
-                    assert wrapper.export_sql is not None
-                    return wrapper.export_sql
-
-                def guard_select(export_sql: str) -> str:
-                    start = export_sql.index("FROM events AS source_events")
-                    end = export_sql.index("SETTINGS s3_truncate_on_insert")
-                    return "SELECT count() " + export_sql[start:end]
+                    return _capture_events_export_sql(client, target=target, config=config)
 
                 client.execute(
                     "CREATE TABLE events (team_id Int64, timestamp DateTime64(6, 'UTC'), id UInt32, "
@@ -3560,7 +3617,7 @@ class TestEventsSourceInsertedAtProvenance:
                 client.execute("INSERT INTO events (team_id, timestamp, id) VALUES (1, '2026-06-17 10:00:00', 1)")
 
                 proven_export = capture_export()
-                assert client.execute(guard_select(proven_export)) == [(1,)]
+                assert client.execute(_events_guard_select(proven_export)) == [(1,)]
 
                 client.execute("SYSTEM START MERGES events")
                 client.execute("DROP TABLE events SYNC")
@@ -3576,7 +3633,7 @@ class TestEventsSourceInsertedAtProvenance:
 
                 missing_column_export = capture_export()
                 with pytest.raises(ClickHouseError, match=EVENTS_SOURCE_INSERTED_AT_PROVENANCE_GUARD_ERROR):
-                    client.execute(guard_select(missing_column_export))
+                    client.execute(_events_guard_select(missing_column_export))
 
                 client.execute("INSERT INTO events (team_id, timestamp, id) VALUES (1, '2026-06-17 11:00:00', 2)")
                 client.execute("SYSTEM START MERGES events")
@@ -3584,10 +3641,149 @@ class TestEventsSourceInsertedAtProvenance:
 
                 merged_export = capture_export()
                 with pytest.raises(ClickHouseError, match=EVENTS_SOURCE_INSERTED_AT_PROVENANCE_GUARD_ERROR):
-                    client.execute(guard_select(merged_export))
+                    client.execute(_events_guard_select(merged_export))
             finally:
                 client.execute(f"USE {original_database}")
                 client.execute(f"DROP DATABASE IF EXISTS {database} SYNC")
+
+    def test_export_query_guard_rejects_a_source_table_cutover(self):
+        database = f"test_export_guard_cutover_{uuid4().hex[:8]}"
+        proven_table = f"proven_events_{uuid4().hex[:8]}"
+        unproven_table = f"unproven_events_{uuid4().hex[:8]}"
+        target = DucklingTarget(team_id=1, organization_id="org-1", bucket="bkt", bucket_region="us-east-1")
+        config = DucklingBackfillConfig(dry_run=False, skip_ducklake_registration=True)
+        with get_client_from_pool() as client:
+            original_database = client.execute("SELECT currentDatabase()")[0][0]
+            cluster = _single_shard_cluster(client)
+            client.execute(f"CREATE DATABASE {database}")
+            try:
+                client.execute(f"USE {database}")
+                client.execute(
+                    f"CREATE TABLE {proven_table} (team_id Int64, timestamp DateTime64(6, 'UTC'), id UInt32, "
+                    "inserted_at Nullable(DateTime64(6, 'UTC')) DEFAULT now64()) "
+                    "ENGINE=MergeTree PARTITION BY toYYYYMM(timestamp) ORDER BY (team_id, toDate(timestamp), id)"
+                )
+                client.execute(f"SYSTEM STOP MERGES {proven_table}")
+                client.execute(
+                    f"INSERT INTO {proven_table} (team_id, timestamp, id) VALUES (1, '2026-06-17 10:00:00', 1)"
+                )
+                client.execute(
+                    f"CREATE TABLE {unproven_table} (team_id Int64, timestamp DateTime64(6, 'UTC'), id UInt32) "
+                    "ENGINE=MergeTree PARTITION BY toYYYYMM(timestamp) ORDER BY (team_id, toDate(timestamp), id)"
+                )
+                client.execute(f"SYSTEM STOP MERGES {unproven_table}")
+                client.execute(
+                    f"INSERT INTO {unproven_table} (team_id, timestamp, id) VALUES (1, '2026-06-17 11:00:00', 2)"
+                )
+                client.execute(
+                    f"ALTER TABLE {unproven_table} ADD COLUMN inserted_at "
+                    "Nullable(DateTime64(6, 'UTC')) DEFAULT now64()"
+                )
+                proven_parts = client.execute(
+                    "SELECT name, data_version FROM system.parts "
+                    "WHERE database = currentDatabase() AND table = %(table)s AND active",
+                    {"table": proven_table},
+                )
+                unproven_parts = client.execute(
+                    "SELECT name, data_version FROM system.parts "
+                    "WHERE database = currentDatabase() AND table = %(table)s AND active",
+                    {"table": unproven_table},
+                )
+                assert proven_parts == unproven_parts
+                client.execute(
+                    f"CREATE TABLE events AS {proven_table} "
+                    f"ENGINE=Distributed('{cluster}', '{database}', '{proven_table}', rand())"
+                )
+                client.execute(
+                    f"CREATE TABLE events_other AS {proven_table} "
+                    f"ENGINE=Distributed('{cluster}', '{database}', '{unproven_table}', rand())"
+                )
+                export_sql = _capture_events_export_sql(client, target=target, config=config)
+
+                client.execute("EXCHANGE TABLES events AND events_other")
+
+                with pytest.raises(ClickHouseError, match=EVENTS_SOURCE_INSERTED_AT_PROVENANCE_GUARD_ERROR):
+                    client.execute(_events_guard_select(export_sql))
+            finally:
+                client.execute(f"USE {original_database}")
+                for table in ("events", "events_other", proven_table, unproven_table):
+                    client.execute(f"DROP TABLE IF EXISTS {database}.{table} SYNC")
+                client.execute(f"DROP DATABASE IF EXISTS {database} SYNC")
+
+    def test_export_query_guard_checks_a_remote_unproven_shard(self):
+        with get_client_from_pool() as client:
+            if not client.execute("SELECT count() FROM system.clusters WHERE cluster = 'posthog_two_shards'")[0][0]:
+                pytest.skip("posthog_two_shards cluster is not configured")
+            database = f"test_export_guard_two_shard_{uuid4().hex[:8]}"
+            local_table = f"local_events_{uuid4().hex[:8]}"
+            original_database = client.execute("SELECT currentDatabase()")[0][0]
+            created_shard_databases = []
+            for shard_database in ("shard1", "shard2"):
+                if not client.execute(
+                    "SELECT count() FROM system.databases WHERE name = %(name)s",
+                    {"name": shard_database},
+                )[0][0]:
+                    client.execute(f"CREATE DATABASE {shard_database}")
+                    created_shard_databases.append(shard_database)
+            client.execute(f"CREATE DATABASE {database}")
+            try:
+                client.execute(f"USE {database}")
+                client.execute(
+                    f"CREATE TABLE shard1.{local_table} (team_id Int64, timestamp DateTime64(6, 'UTC'), id UInt32, "
+                    "inserted_at Nullable(DateTime64(6, 'UTC')) DEFAULT now64()) "
+                    "ENGINE=MergeTree PARTITION BY toYYYYMM(timestamp) ORDER BY (team_id, toDate(timestamp), id)"
+                )
+                client.execute(f"SYSTEM STOP MERGES shard1.{local_table}")
+                client.execute(
+                    f"INSERT INTO shard1.{local_table} (team_id, timestamp, id) VALUES (1, '2026-06-17 10:00:00', 1)"
+                )
+                client.execute(
+                    f"CREATE TABLE shard2.{local_table} (team_id Int64, timestamp DateTime64(6, 'UTC'), id UInt32) "
+                    "ENGINE=MergeTree PARTITION BY toYYYYMM(timestamp) ORDER BY (team_id, toDate(timestamp), id)"
+                )
+                client.execute(f"SYSTEM STOP MERGES shard2.{local_table}")
+                client.execute(
+                    f"INSERT INTO shard2.{local_table} (team_id, timestamp, id) VALUES (1, '2026-06-17 11:00:00', 2)"
+                )
+                client.execute(
+                    f"ALTER TABLE shard2.{local_table} ADD COLUMN inserted_at "
+                    "Nullable(DateTime64(6, 'UTC')) DEFAULT now64()"
+                )
+                client.execute(
+                    f"CREATE TABLE events AS shard1.{local_table} "
+                    f"ENGINE=Distributed('posthog_two_shards', '', '{local_table}', rand())"
+                )
+                target = DucklingTarget(team_id=1, organization_id="org-1", bucket="bkt", bucket_region="us-east-1")
+                config = DucklingBackfillConfig(dry_run=False, skip_ducklake_registration=True)
+
+                with pytest.raises(ValueError, match="1 active part\\(s\\) do not store inserted_at"):
+                    _validate_events_source_inserted_at_provenance(client, team_id=1, dates=[self.DAY])
+                unproven_export = _capture_events_export_sql(client, target=target, config=config)
+                with pytest.raises(ClickHouseError, match=EVENTS_SOURCE_INSERTED_AT_PROVENANCE_GUARD_ERROR):
+                    client.execute(_events_guard_select(unproven_export))
+
+                client.execute(f"SYSTEM START MERGES shard2.{local_table}")
+                client.execute(f"DROP TABLE shard2.{local_table} SYNC")
+                client.execute(
+                    f"CREATE TABLE shard2.{local_table} (team_id Int64, timestamp DateTime64(6, 'UTC'), id UInt32, "
+                    "inserted_at Nullable(DateTime64(6, 'UTC')) DEFAULT now64()) "
+                    "ENGINE=MergeTree PARTITION BY toYYYYMM(timestamp) ORDER BY (team_id, toDate(timestamp), id)"
+                )
+                client.execute(
+                    f"INSERT INTO shard2.{local_table} (team_id, timestamp, id) VALUES (1, '2026-06-17 11:00:00', 2)"
+                )
+
+                _validate_events_source_inserted_at_provenance(client, team_id=1, dates=[self.DAY])
+                proven_export = _capture_events_export_sql(client, target=target, config=config)
+                assert client.execute(_events_guard_select(proven_export)) == [(2,)]
+            finally:
+                client.execute(f"USE {original_database}")
+                client.execute(f"DROP TABLE IF EXISTS {database}.events SYNC")
+                client.execute(f"DROP TABLE IF EXISTS shard1.{local_table} SYNC")
+                client.execute(f"DROP TABLE IF EXISTS shard2.{local_table} SYNC")
+                client.execute(f"DROP DATABASE IF EXISTS {database} SYNC")
+                for shard_database in reversed(created_shard_databases):
+                    client.execute(f"DROP DATABASE IF EXISTS {shard_database} SYNC")
 
 
 class TestEventsSchemaCompatibility:
@@ -4021,28 +4217,30 @@ class TestEventsSchemaCompatibility:
 
     @parameterized.expand([("with_cleanup", True), ("without_cleanup", False)])
     @time_machine.travel(datetime(2026, 7, 1, tzinfo=UTC), tick=False)
-    def test_delete_tables_recreates_an_upgraded_table_with_v2_schema(self, _name, cleanup):
+    def test_delete_tables_is_rejected_for_v2_before_dropping_the_table(self, _name, cleanup):
         with self._ducklake() as (conn, directory):
             conn.execute(EVENTS_TABLE_DDL_V2.format(catalog=DUCKLAKE_ALIAS, table="events"))
             self._register_events_file(conn, directory)
             clickhouse = _FakeExportClickHouse(files_per_export=1)
 
-            self._run(
-                conn,
-                clickhouse,
-                DucklingBackfillConfig(
-                    delete_tables=True,
-                    cleanup_existing_partition_data=cleanup,
-                ),
-            )
+            with pytest.raises(ValueError, match="cannot run with delete_tables"):
+                self._run(
+                    conn,
+                    clickhouse,
+                    DucklingBackfillConfig(
+                        delete_tables=True,
+                        cleanup_existing_partition_data=cleanup,
+                    ),
+                )
             columns = {row[0] for row in conn.execute(f"DESCRIBE {DUCKLAKE_ALIAS}.posthog.events").fetchall()}
+            rows = conn.execute(f"SELECT count() FROM {DUCKLAKE_ALIAS}.posthog.events").fetchone()[0]
 
         assert columns == EXPECTED_DUCKLAKE_EVENTS_COLUMNS_V2
-        assert len(clickhouse.inserts) == 1
-        self._assert_export_columns(clickhouse.inserts[0][0], True)
+        assert rows == 1
+        assert clickhouse.inserts == []
 
     @time_machine.travel(datetime(2026, 7, 1, tzinfo=UTC), tick=False)
-    def test_delete_tables_refuses_non_null_initial_default_before_dropping_the_table(self):
+    def test_non_null_initial_default_is_rejected_before_export(self):
         with self._ducklake() as (conn, directory):
             self._create_events_table(
                 conn,
@@ -4058,7 +4256,7 @@ class TestEventsSchemaCompatibility:
                 self._run(
                     conn,
                     clickhouse,
-                    DucklingBackfillConfig(delete_tables=True, cleanup_existing_partition_data=True),
+                    DucklingBackfillConfig(delete_tables=False, cleanup_existing_partition_data=True),
                 )
 
             columns = {row[0] for row in conn.execute(f"DESCRIBE {DUCKLAKE_ALIAS}.posthog.events").fetchall()}
@@ -4403,15 +4601,12 @@ class TestBackfillThroughTrino:
 
     @parameterized.expand(
         [
-            ("existing_v2_table", False, True, False),
-            ("new_table_opt_in", True, False, False),
-            ("existing_v2_delete_tables", False, True, True),
+            ("existing_v2_table", False, True),
+            ("new_table_opt_in", True, False),
         ]
     )
     @time_machine.travel(datetime(2026, 7, 1, tzinfo=UTC), tick=False)
-    def test_v2_events_export_fails_closed_without_a_catalog_identity_proof(
-        self, _name, config_opt_in, upgraded, delete_tables
-    ):
+    def test_v2_events_export_fails_closed_without_a_catalog_identity_proof(self, _name, config_opt_in, upgraded):
         clickhouse = _FakeExportClickHouse(files_per_export=1)
         catalog = _FakeTrinoBackfillCatalog(upgraded=upgraded)
 
@@ -4423,8 +4618,7 @@ class TestBackfillThroughTrino:
                     clickhouse,
                     DucklingBackfillConfig(
                         events_export_source_inserted_at=config_opt_in,
-                        delete_tables=delete_tables,
-                        cleanup_existing_partition_data=not delete_tables,
+                        cleanup_existing_partition_data=True,
                     ),
                     catalog,
                 )
@@ -4435,6 +4629,25 @@ class TestBackfillThroughTrino:
         assert "catalog_*" in message
         assert "non-NULL initial default" not in message
         open_catalog.assert_not_called()
+        assert clickhouse.inserts == []
+        assert catalog.tables == []
+        assert catalog.calls == []
+        assert catalog.registered == []
+
+    @time_machine.travel(datetime(2026, 7, 1, tzinfo=UTC), tick=False)
+    def test_v2_events_export_rejects_delete_tables_before_touching_the_table(self):
+        clickhouse = _FakeExportClickHouse(files_per_export=1)
+        catalog = _FakeTrinoBackfillCatalog(upgraded=True)
+
+        with pytest.raises(ValueError, match="cannot run with delete_tables"):
+            self._run(
+                _run_duckling_events_backfill,
+                "2_2026-06-17",
+                clickhouse,
+                DucklingBackfillConfig(delete_tables=True, cleanup_existing_partition_data=False),
+                catalog,
+            )
+
         assert clickhouse.inserts == []
         assert catalog.tables == []
         assert catalog.calls == []
@@ -4938,6 +5151,8 @@ class TestBackfillThroughHoglake:
         assert "    toInt16(1) as _source_inserted_at_version,\n" in insert
         assert "now64(6) as _inserted_at" in insert
         assert "throwIf(" in insert and "source_part_proof" in insert
+        assert "p.max_time >= toDateTime('2026-06-17 00:00:00', 'UTC')" in insert
+        assert "p.min_time < toDateTime('2026-06-18 00:00:00', 'UTC')" in insert
 
     @parameterized.expand(
         [
@@ -4958,7 +5173,7 @@ class TestBackfillThroughHoglake:
                 _run_duckling_events_backfill,
                 "2_2026-06-17",
                 clickhouse,
-                DucklingBackfillConfig(delete_tables=True, cleanup_existing_partition_data=False),
+                DucklingBackfillConfig(delete_tables=False, cleanup_existing_partition_data=False),
                 catalog,
             )
 
@@ -5031,21 +5246,23 @@ class TestBackfillThroughHoglake:
         assert catalog.registered == []
 
     @time_machine.travel(datetime(2026, 7, 1, tzinfo=UTC), tick=False)
-    def test_delete_tables_keeps_v2_schema_on_existing_v2_table(self):
+    def test_delete_tables_is_rejected_for_v2_before_touching_the_table(self):
         clickhouse = _FakeExportClickHouse(files_per_export=1)
         catalog = _FakeHoglakeBackfillCatalog(upgraded=True)
 
-        self._run(
-            _run_duckling_events_backfill,
-            "2_2026-06-17",
-            clickhouse,
-            DucklingBackfillConfig(delete_tables=True, cleanup_existing_partition_data=False),
-            catalog,
-        )
+        with pytest.raises(ValueError, match="cannot run with delete_tables"):
+            self._run(
+                _run_duckling_events_backfill,
+                "2_2026-06-17",
+                clickhouse,
+                DucklingBackfillConfig(delete_tables=True, cleanup_existing_partition_data=False),
+                catalog,
+            )
 
-        assert catalog.tables == [("events", EVENTS_TRINO_COLUMN_TYPES_V2)]
-        assert len(clickhouse.inserts) == 1
-        assert "    inserted_at,\n" in clickhouse.inserts[0][0]
+        assert clickhouse.inserts == []
+        assert catalog.tables == []
+        assert catalog.calls == []
+        assert catalog.registered == []
 
     @time_machine.travel(datetime(2026, 7, 1, tzinfo=UTC), tick=False)
     def test_v1_replacement_refuses_when_table_is_upgraded_during_export(self):

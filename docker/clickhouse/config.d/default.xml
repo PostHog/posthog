@@ -42,6 +42,23 @@
                 </replica>
             </shard>
         </posthog_primary_replica>
+        <posthog_two_shards>
+            <shard>
+                <replica>
+                    <host>clickhouse</host>
+                    <port>9000</port>
+                    <default_database>shard1</default_database>
+                </replica>
+            </shard>
+            <shard>
+                <replica>
+                    <!-- Distinct endpoint from shard 1 so clusterAllReplicas visits both shards. -->
+                    <host>127.0.0.1</host>
+                    <port>9000</port>
+                    <default_database>shard2</default_database>
+                </replica>
+            </shard>
+        </posthog_two_shards>
 
         <ai_events>
             <shard>

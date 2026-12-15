@@ -2291,7 +2291,7 @@ def _events_source_table_for_parts(client: Client, table: str) -> _EventsSourceT
     current_database, engine, engine_full = rows[0]
     if engine == "Distributed":
         match = re.search(
-            r"Distributed\(\s*'([^']+)'\s*,\s*'([^']+)'\s*,\s*'([^']+)'",
+            r"Distributed\(\s*'([^']+)'\s*,\s*'([^']*)'\s*,\s*'([^']+)'",
             str(engine_full),
         )
         if match is None:
@@ -2299,18 +2299,39 @@ def _events_source_table_for_parts(client: Client, table: str) -> _EventsSourceT
                 f"Cannot verify source inserted_at provenance: could not read the shards of Distributed table {table}."
             )
         cluster, database, data_table = match.groups()
-        _validate_identifier(str(database))
+        database = str(database)
+        if database:
+            _validate_identifier(database)
         _validate_identifier(str(data_table))
-        return _EventsSourceTable(database=str(database), table=str(data_table), cluster=str(cluster))
+        return _EventsSourceTable(database=database, table=str(data_table), cluster=str(cluster))
     _validate_identifier(str(current_database))
     return _EventsSourceTable(database=str(current_database), table=table, cluster=None)
 
 
-def _events_source_part_proof_sql(database: str, table: str) -> str:
-    _validate_identifier(database)
+def _events_source_part_proof_sql(
+    database: str,
+    table: str,
+    *,
+    date_start: date | None = None,
+    date_end: date | None = None,
+    utc_day: bool = False,
+) -> str:
     _validate_identifier(table)
+    filters = [f"p.table = {escape_clickhouse_string(table)}"]
+    if database:
+        _validate_identifier(database)
+        filters.append(f"p.database = {escape_clickhouse_string(database)}")
+    if date_start is not None and date_end is not None:
+        timezone_suffix = ", 'UTC'" if utc_day else ""
+        start = escape_clickhouse_string(f"{date_start.isoformat()} 00:00:00")
+        end = escape_clickhouse_string(f"{date_end.isoformat()} 00:00:00")
+        filters.append(f"p.max_time >= toDateTime({start}{timezone_suffix})")
+        filters.append(f"p.min_time < toDateTime({end}{timezone_suffix})")
+    where_filter = "\n      AND ".join(filters)
     return f"""
     SELECT
+        p.database AS database,
+        p.table AS table,
         p.name AS name,
         p.data_version AS data_version,
         max(ifNull(c.name, '') != p.name) AS missing,
@@ -2326,23 +2347,43 @@ def _events_source_part_proof_sql(database: str, table: str) -> str:
      AND c.name = p.name
      AND c.active
      AND c.column = {escape_clickhouse_string(EVENTS_SOURCE_INSERTED_AT_COLUMN)}
-    WHERE p.database = {escape_clickhouse_string(database)}
-      AND p.table = {escape_clickhouse_string(table)}
+    WHERE {where_filter}
       AND p.active
-    GROUP BY p.name, p.data_version
+    GROUP BY p.database, p.table, p.name, p.data_version
     """
 
 
 def _events_source_part_proof_summary_sql(selected_parts_sql: str, proof_sql: str) -> str:
     return f"""
     SELECT
-        countIf(ifNull(proof.name, '') != selected.name) AS unproven,
-        countIf(ifNull(proof.name, '') = selected.name AND ifNull(proof.missing, 0) = 1) AS missing,
-        countIf(ifNull(proof.name, '') = selected.name AND ifNull(proof.merged, 0) = 1) AS merged,
-        countIf(ifNull(proof.name, '') = selected.name AND ifNull(proof.rewritten, 0) = 1) AS rewritten
+        countIf(
+            ifNull(proof.database, '') != selected.database
+            OR ifNull(proof.table, '') != selected.table
+            OR ifNull(proof.name, '') != selected.name
+        ) AS unproven,
+        countIf(
+            ifNull(proof.database, '') = selected.database
+            AND ifNull(proof.table, '') = selected.table
+            AND ifNull(proof.name, '') = selected.name
+            AND ifNull(proof.missing, 0) = 1
+        ) AS missing,
+        countIf(
+            ifNull(proof.database, '') = selected.database
+            AND ifNull(proof.table, '') = selected.table
+            AND ifNull(proof.name, '') = selected.name
+            AND ifNull(proof.merged, 0) = 1
+        ) AS merged,
+        countIf(
+            ifNull(proof.database, '') = selected.database
+            AND ifNull(proof.table, '') = selected.table
+            AND ifNull(proof.name, '') = selected.name
+            AND ifNull(proof.rewritten, 0) = 1
+        ) AS rewritten
     FROM ({selected_parts_sql}) selected
     LEFT JOIN ({proof_sql}) proof
-      ON proof.name = selected.name
+      ON proof.database = selected.database
+     AND proof.table = selected.table
+     AND proof.name = selected.name
      AND proof.data_version = selected.data_version
     """
 
@@ -2360,13 +2401,21 @@ def _validate_events_source_inserted_at_provenance(
     )
     if not date_values:
         return
+    date_objects = sorted({value.date() if isinstance(value, datetime) else value for value in dates})
     source = _events_source_table_for_parts(client, table)
     day_expression = "toDate(timestamp, 'UTC')" if utc_day else "toDate(timestamp)"
     dates_sql = ", ".join(escape_clickhouse_string(value) for value in date_values)
-    proof_sql = _events_source_part_proof_sql(source.database, source.table)
+    proof_sql = _events_source_part_proof_sql(
+        source.database,
+        source.table,
+        date_start=date_objects[0],
+        date_end=date_objects[-1] + timedelta(days=1),
+        utc_day=utc_day,
+    )
+    source_table_ref = f"{source.database}.{source.table}" if source.database else source.table
     selected_parts_sql = f"""
-    SELECT DISTINCT _part AS name, _part_data_version AS data_version
-    FROM {source.database}.{source.table}
+    SELECT DISTINCT _database AS database, _table AS table, _part AS name, _part_data_version AS data_version
+    FROM {source_table_ref}
     WHERE team_id = {int(team_id)}
       AND {day_expression} IN ({dates_sql})
     """
@@ -2508,14 +2557,25 @@ def export_events_to_duckling_s3(
     export_where_clause = where_clause
     if uses_source_inserted_at:
         source = _events_source_table_for_parts(client, "events")
-        proof_sql = _events_source_part_proof_sql(source.database, source.table)
+        export_date = date.date() if isinstance(date, datetime) else date
+        proof_sql = _events_source_part_proof_sql(
+            source.database,
+            source.table,
+            date_start=export_date,
+            date_end=export_date + timedelta(days=1),
+            utc_day=target.backend == "hoglake",
+        )
         export_from_clause = f"""FROM events AS source_events
     LEFT JOIN ({proof_sql}) AS source_part_proof
-      ON source_part_proof.name = source_events._part
+      ON source_part_proof.database = source_events._database
+     AND source_part_proof.table = source_events._table
+     AND source_part_proof.name = source_events._part
      AND source_part_proof.data_version = source_events._part_data_version"""
         export_where_clause = f"""{where_clause}
       AND throwIf(
-          ifNull(source_part_proof.name, '') != source_events._part
+          ifNull(source_part_proof.database, '') != source_events._database
+          OR ifNull(source_part_proof.table, '') != source_events._table
+          OR ifNull(source_part_proof.name, '') != source_events._part
           OR ifNull(source_part_proof.missing, 0) = 1
           OR ifNull(source_part_proof.merged, 0) = 1
           OR ifNull(source_part_proof.rewritten, 0) = 1,
@@ -3860,6 +3920,12 @@ def _check_events_export_schema_options(
             "events_export_source_inserted_at requires schema validation, so it cannot run with "
             "skip_ducklake_registration: the destination events table must be checked before any export"
         )
+    if config.delete_tables:
+        raise ValueError(
+            "events_export_source_inserted_at cannot run with delete_tables: the destination events table is "
+            "dropped before the guarded export, so a source change can fail the export after the drop and block "
+            "retries. Use cleanup_existing_partition_data instead."
+        )
 
 
 def _events_export_schema(use_source_inserted_at: bool) -> _EventsExportSchema:
@@ -4074,17 +4140,6 @@ def _run_duckling_events_backfill(context: AssetExecutionContext, config: Duckli
 
             # Delete events table if requested (dangerous - loses all data)
             if config.delete_tables:
-                if schema.uses_source_inserted_at and existing_columns:
-                    session.run(
-                        "validate existing events schema",
-                        lambda c: validate_duckling_schema(
-                            context,
-                            target,
-                            c,
-                            expected_columns=schema.expected_columns,
-                            required_column_types=schema.required_column_types,
-                        ),
-                    )
                 context.log.warning("delete_tables=True: Deleting events table...")
                 try:
                     session.run(
