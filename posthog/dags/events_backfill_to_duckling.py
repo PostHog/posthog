@@ -744,7 +744,8 @@ EVENTS_SOURCE_INSERTED_AT_MARKER_COLUMN = "_source_inserted_at_version"
 EVENTS_SOURCE_INSERTED_AT_MARKER_VERSION = 1
 # A v1 file written without these columns projects both as NULL when the table has them.
 # Only a row whose marker is 1 proves the export selected inserted_at, so deletion must require the marker.
-# DuckLake DESCRIBE reports the type and whether the column is nullable; both new columns must stay nullable.
+# Both new columns must stay nullable with a NULL initial default, because DuckLake fills columns absent from
+# previously registered files with the initial default, which would make legacy v1 rows look like v2 rows.
 EVENTS_SOURCE_INSERTED_AT_REQUIRED_COLUMN_TYPES: dict[str, tuple[str, bool]] = {
     EVENTS_SOURCE_INSERTED_AT_COLUMN: ("TIMESTAMP WITH TIME ZONE", True),
     EVENTS_SOURCE_INSERTED_AT_MARKER_COLUMN: ("SMALLINT", True),
@@ -1791,6 +1792,40 @@ def validate_duckling_schema(
             f"{dict(required_types)}. Alter the destination events table before enabling the export."
         )
 
+    if required_types:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT c.column_name, c.initial_default
+                FROM __ducklake_metadata_ducklake.ducklake_column c
+                JOIN __ducklake_metadata_ducklake.ducklake_table t
+                  ON t.table_id = c.table_id AND t.end_snapshot IS NULL
+                JOIN __ducklake_metadata_ducklake.ducklake_schema s
+                  ON s.schema_id = t.schema_id AND s.end_snapshot IS NULL
+                WHERE s.schema_name = %s
+                  AND t.table_name = %s
+                  AND c.end_snapshot IS NULL
+                """,
+                ("posthog", target.events_table),
+            )
+            initial_defaults = {str(row[0]): row[1] for row in cur.fetchall()}
+        missing_metadata = sorted(set(required_types) - set(initial_defaults))
+        if missing_metadata:
+            raise DuckLakeTableLayoutError(
+                f"Duckling events table {target.events_table} has no DuckLake column metadata for columns required "
+                f"for events_export_source_inserted_at: {missing_metadata}. Cannot verify their initial defaults."
+            )
+        non_null_initial_defaults = {
+            column: initial_defaults[column] for column in required_types if initial_defaults[column] is not None
+        }
+        if non_null_initial_defaults:
+            raise DuckLakeTableLayoutError(
+                f"Duckling events table {target.events_table} has a non-NULL initial default for columns required "
+                f"for events_export_source_inserted_at: {non_null_initial_defaults}. DuckLake fills fields absent "
+                "from previously registered v1 files with the initial default, so legacy rows would look like v2 "
+                "rows. Recreate the columns without DEFAULT before enabling the export."
+            )
+
     missing_in_ducklake = set(expected_columns) - ducklake_columns
     if missing_in_ducklake:
         context.log.warning(
@@ -1818,6 +1853,80 @@ def validate_duckling_schema(
         ducklake_columns=len(ducklake_columns),
         export_columns=len(expected_columns),
     )
+
+
+def _v1_replacement_of_v2_events_error(target: DucklingTarget) -> ValueError:
+    return ValueError(
+        f"Refusing to replace v2 event rows in {target.events_table} with a v1 export: the dates this run replaces "
+        f"contain rows with {EVENTS_SOURCE_INSERTED_AT_MARKER_COLUMN} = {EVENTS_SOURCE_INSERTED_AT_MARKER_VERSION}. "
+        "Run with events_export_source_inserted_at=true to keep inserted_at and the marker."
+    )
+
+
+def _assert_v1_events_replacement_keeps_v2_rows(
+    target: DucklingTarget,
+    team_id: int,
+    dates: Sequence[datetime],
+    conn: psycopg.Connection[Any],
+) -> None:
+    if not dates:
+        return
+    alias = DUCKLAKE_ALIAS
+    if not table_exists(conn, alias, "posthog", target.events_table):
+        return
+    rows = conn.execute(f"DESCRIBE {alias}.posthog.{target.events_table}").fetchall()
+    columns = {str(row[0]) for row in rows}
+    if EVENTS_SOURCE_INSERTED_AT_MARKER_COLUMN not in columns or "timestamp" not in columns:
+        return
+    start = min(dates).strftime("%Y-%m-%d")
+    end = (max(dates) + timedelta(days=1)).strftime("%Y-%m-%d")
+    with conn.cursor() as cur:
+        cur.execute(
+            f"""
+            SELECT 1 FROM {alias}.posthog.{target.events_table}
+            WHERE team_id = %s
+              AND {EVENTS_SOURCE_INSERTED_AT_MARKER_COLUMN} = %s
+              AND timestamp >= %s
+              AND timestamp < %s
+            LIMIT 1
+            """,
+            (team_id, EVENTS_SOURCE_INSERTED_AT_MARKER_VERSION, start, end),
+        )
+        if cur.fetchall():
+            raise _v1_replacement_of_v2_events_error(target)
+
+
+def _check_v1_events_replacement(
+    config: DucklingBackfillConfig,
+    session: _DuckgresSession,
+    target: DucklingTarget,
+    team_id: int,
+    dates: Sequence[datetime],
+) -> None:
+    if config.events_export_source_inserted_at or not config.cleanup_existing_partition_data:
+        return
+    session.run(
+        "check v1 replacement of v2 rows",
+        lambda c: _assert_v1_events_replacement_keeps_v2_rows(target, team_id, dates, c),
+    )
+
+
+def _assert_trino_v1_events_replacement_keeps_v2_rows(
+    catalog: DuckLakeBackfillCatalog | HoglakeBackfillCatalog,
+    target: DucklingTarget,
+    dates: Sequence[datetime],
+) -> None:
+    if not dates:
+        return
+    if catalog.has_rows_in_days(
+        target.events_table,
+        column=EVENTS_SOURCE_INSERTED_AT_MARKER_COLUMN,
+        value=EVENTS_SOURCE_INSERTED_AT_MARKER_VERSION,
+        day_column="timestamp",
+        days=[partition_date.date() for partition_date in dates],
+        team_id=target.team_id,
+    ):
+        raise _v1_replacement_of_v2_events_error(target)
 
 
 def validate_duckling_persons_schema(
@@ -3113,6 +3222,10 @@ def _describe_export(exported: list[str] | HoglakeExport) -> str:
 BackfillCatalogConnector = Callable[[], AbstractContextManager[DuckLakeBackfillCatalog | HoglakeBackfillCatalog]]
 
 
+def _no_replacement_guard(_catalog: DuckLakeBackfillCatalog | HoglakeBackfillCatalog) -> None:
+    return
+
+
 def _backfill_catalog_connector(config: DucklingBackfillConfig, target: DucklingTarget) -> BackfillCatalogConnector:
     # A connection per use, because an export can outlive the Trino service credential, which cannot be renewed.
     connect = connect_hoglake_backfill_catalog if target.backend == "hoglake" else connect_backfill_catalog
@@ -3189,6 +3302,8 @@ def backfill_through_trino(
     column_types: Mapping[str, str],
     exports: Sequence[TrinoExport],
     settings: dict[str, Any],
+    required_nullable_columns: Collection[str] = (),
+    replacement_guard: Callable[[DuckLakeBackfillCatalog | HoglakeBackfillCatalog], None] = _no_replacement_guard,
 ) -> TrinoBackfillResult:
     """Export each item from ClickHouse and register its files through Trino instead of duckgres.
 
@@ -3232,6 +3347,7 @@ def backfill_through_trino(
                     drop_first=config.delete_tables,
                     create_if_missing=config.create_tables_if_missing,
                     validate=not config.skip_schema_validation,
+                    required_nullable_columns=required_nullable_columns,
                 )
             except DuckLakeTableLayoutError:
                 if not replaces_table:
@@ -3241,6 +3357,7 @@ def backfill_through_trino(
                     f"{table} does not have the column types of the export, so this run rebuilds it before it "
                     "registers files"
                 )
+            replacement_guard(catalog)
     for item in exports:
         # A new prefix for every export, because an export under an earlier prefix would overwrite files that
         # DuckLake already registered with their row counts and statistics.
@@ -3390,6 +3507,7 @@ class _EventsExportSchema:
     columns: str
     expected_columns: Collection[str]
     required_column_types: Mapping[str, tuple[str, bool]] | None
+    required_nullable_columns: Collection[str]
     table_ddl: str
     trino_columns: str
     trino_column_types: Mapping[str, str]
@@ -3401,11 +3519,17 @@ def _events_export_schema(config: DucklingBackfillConfig) -> _EventsExportSchema
             "events_export_source_inserted_at requires schema validation, because the destination events table "
             "must already have inserted_at and _source_inserted_at_version with the expected types and nullability"
         )
+    if config.events_export_source_inserted_at and config.skip_ducklake_registration:
+        raise ValueError(
+            "events_export_source_inserted_at requires schema validation, so it cannot run with "
+            "skip_ducklake_registration: the destination events table must be checked before any export"
+        )
     if config.events_export_source_inserted_at:
         return _EventsExportSchema(
             columns=EVENTS_COLUMNS_V2,
             expected_columns=EXPECTED_DUCKLAKE_EVENTS_COLUMNS_V2,
             required_column_types=EVENTS_SOURCE_INSERTED_AT_REQUIRED_COLUMN_TYPES,
+            required_nullable_columns=EVENTS_SOURCE_INSERTED_AT_REQUIRED_COLUMNS,
             table_ddl=EVENTS_TABLE_DDL_V2,
             trino_columns=EVENTS_TRINO_COLUMNS_V2,
             trino_column_types=EVENTS_TRINO_COLUMN_TYPES_V2,
@@ -3414,6 +3538,7 @@ def _events_export_schema(config: DucklingBackfillConfig) -> _EventsExportSchema
         columns=EVENTS_COLUMNS,
         expected_columns=EXPECTED_DUCKLAKE_EVENTS_COLUMNS,
         required_column_types=None,
+        required_nullable_columns=frozenset(),
         table_ddl=EVENTS_TABLE_DDL,
         trino_columns=EVENTS_TRINO_COLUMNS,
         trino_column_types=EVENTS_TRINO_COLUMN_TYPES,
@@ -3425,6 +3550,11 @@ def _backfill_events_through_trino(
 ) -> None:
     schema = _events_export_schema(config)
     trino_settings = {**_merged_clickhouse_settings(context, config), **TRINO_EXPORT_SETTINGS}
+    replacement_guard = (
+        functools.partial(_assert_trino_v1_events_replacement_keeps_v2_rows, target=target, dates=dates)
+        if not config.events_export_source_inserted_at and config.cleanup_existing_partition_data
+        else _no_replacement_guard
+    )
     result = backfill_through_trino(
         context,
         config,
@@ -3432,6 +3562,8 @@ def _backfill_events_through_trino(
         table=target.events_table,
         column_types=schema.trino_column_types,
         settings=trino_settings,
+        required_nullable_columns=schema.required_nullable_columns,
+        replacement_guard=replacement_guard,
         exports=[
             TrinoExport(
                 label=partition_date.strftime("%Y-%m-%d"),
@@ -3546,6 +3678,8 @@ def _run_duckling_events_backfill(context: AssetExecutionContext, config: Duckli
                         required_column_types=schema.required_column_types,
                     ),
                 )
+
+            _check_v1_events_replacement(config, session, target, team_id, dates)
 
         # Prepare ClickHouse settings
         merged_settings = _merged_clickhouse_settings(context, config)

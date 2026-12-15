@@ -12,7 +12,7 @@ behavior change, not a contract improvement.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
@@ -530,7 +530,7 @@ class DuckLakeTableReplacement:
 
 
 class DuckLakeTableLayoutError(ValueError):
-    """The table's column types differ from the backfill export, so add_files refuses the export's files."""
+    """The table's column types or nullability differ from the backfill export, so add_files refuses its files."""
 
 
 # The connector behind an organization's managed Trino catalog. The backend is fixed when the warehouse is created.
@@ -541,8 +541,26 @@ class DuckLakeBackfillCatalog(Protocol):
     """The DuckLake statements a backfill runs in the organization's Trino catalog."""
 
     def ensure_table(
-        self, table: str, columns: Mapping[str, str], *, drop_first: bool, create_if_missing: bool, validate: bool
+        self,
+        table: str,
+        columns: Mapping[str, str],
+        *,
+        drop_first: bool,
+        create_if_missing: bool,
+        validate: bool,
+        required_nullable_columns: Collection[str] = (),
     ) -> None: ...
+
+    def has_rows_in_days(
+        self,
+        table: str,
+        *,
+        column: str,
+        value: int,
+        day_column: str,
+        days: Sequence[date],
+        team_id: int,
+    ) -> bool: ...
 
     def replace_table(self, table: str, columns: Mapping[str, str]) -> None: ...
 
@@ -619,8 +637,26 @@ class HoglakeBackfillCatalog(Protocol):
     """The hoglake statements of one team's backfill, run in the organization's Trino catalog."""
 
     def ensure_table(
-        self, table: str, columns: Mapping[str, str], *, drop_first: bool, create_if_missing: bool, validate: bool
+        self,
+        table: str,
+        columns: Mapping[str, str],
+        *,
+        drop_first: bool,
+        create_if_missing: bool,
+        validate: bool,
+        required_nullable_columns: Collection[str] = (),
     ) -> None: ...
+
+    def has_rows_in_days(
+        self,
+        table: str,
+        *,
+        column: str,
+        value: int,
+        day_column: str,
+        days: Sequence[date],
+        team_id: int,
+    ) -> bool: ...
 
     def replace_table(self, table: str, columns: Mapping[str, str]) -> None: ...
 

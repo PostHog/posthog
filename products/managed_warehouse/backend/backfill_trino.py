@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import time
 import contextlib
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from datetime import date, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -327,7 +327,14 @@ class TrinoBackfillCatalog(_StatementRunner):
         return self._execute(statement)
 
     def ensure_table(
-        self, table: str, columns: Mapping[str, str], *, drop_first: bool, create_if_missing: bool, validate: bool
+        self,
+        table: str,
+        columns: Mapping[str, str],
+        *,
+        drop_first: bool,
+        create_if_missing: bool,
+        validate: bool,
+        required_nullable_columns: Collection[str] = (),
     ) -> None:
         if drop_first:
             drop = f"DROP TABLE IF EXISTS {self._table(table)}"
@@ -339,30 +346,68 @@ class TrinoBackfillCatalog(_StatementRunner):
             self._run(f"CREATE SCHEMA IF NOT EXISTS {self._catalog}.{escape_trino_identifier(BACKFILL_SCHEMA)}")
             self._run(f"CREATE TABLE IF NOT EXISTS {self._table(table)} ({_column_definitions(columns)})")
         if validate:
-            self._validate(table, columns)
+            self._validate(table, columns, required_nullable_columns)
 
-    def _validate(self, table: str, columns: Mapping[str, str]) -> None:
+    def _validate(
+        self, table: str, columns: Mapping[str, str], required_nullable_columns: Collection[str] = ()
+    ) -> None:
         # A table can have more columns than the export, because add_files reads a missing column as NULL.
-        actual = self._columns(table)
+        actual = self._column_metadata(table)
         if not actual:
             raise ValueError(
                 f"Table {BACKFILL_SCHEMA}.{table} does not exist. Run with create_tables_if_missing: true."
             )
         mismatched = {
-            name: actual.get(name, "missing") for name, data_type in columns.items() if actual.get(name) != data_type
+            name: (actual[name][0] if name in actual else "missing")
+            for name, data_type in columns.items()
+            if name not in actual or actual[name][0] != data_type
         }
         if mismatched:
             raise DuckLakeTableLayoutError(
                 f"Table {BACKFILL_SCHEMA}.{table} does not match the backfill export, so add_files would refuse its "
                 f"files. Expected {dict(columns)}, but these columns differ: {mismatched}. {REBUILD_HINT}"
             )
+        non_nullable = sorted(name for name in required_nullable_columns if name not in actual or not actual[name][1])
+        if non_nullable:
+            raise DuckLakeTableLayoutError(
+                f"Table {BACKFILL_SCHEMA}.{table} does not match the backfill export, so add_files would refuse its "
+                f"files. These columns must allow NULL: {non_nullable}. Alter them to drop NOT NULL before "
+                "registering files."
+            )
 
-    def _columns(self, table: str) -> dict[str, str]:
+    def _column_metadata(self, table: str) -> dict[str, tuple[str, bool]]:
         rows = self._run(
-            f"SELECT column_name, data_type FROM {self._catalog}.information_schema.columns "
+            f"SELECT column_name, data_type, is_nullable FROM {self._catalog}.information_schema.columns "
             f"WHERE table_schema = {escape_trino_string(BACKFILL_SCHEMA)} AND table_name = {escape_trino_string(table)}"
         )
-        return {str(name): str(data_type) for name, data_type in rows}
+        return {str(name): (str(data_type), str(is_nullable).upper() == "YES") for name, data_type, is_nullable in rows}
+
+    def _columns(self, table: str) -> dict[str, str]:
+        return {name: data_type for name, (data_type, _nullable) in self._column_metadata(table).items()}
+
+    def has_rows_in_days(
+        self,
+        table: str,
+        *,
+        column: str,
+        value: int,
+        day_column: str,
+        days: Sequence[date],
+        team_id: int,
+    ) -> bool:
+        actual = self._columns(table)
+        if not days or column not in actual or day_column not in actual:
+            return False
+        day_predicates = " OR ".join(
+            f"({_day_predicate(DuckLakeDayReplacement(column=day_column, day=day))})" for day in days
+        )
+        statement = (
+            f"SELECT 1 FROM {self._table(table)} "
+            f"WHERE {escape_trino_identifier('team_id')} = {int(team_id)} "
+            f"AND {escape_trino_identifier(column)} = {int(value)} "
+            f"AND ({day_predicates}) LIMIT 1"
+        )
+        return bool(self._run(statement))
 
     def replace_table(self, table: str, columns: Mapping[str, str]) -> None:
         # Views can select a column that the export does not write, so the rebuilt table keeps it.
@@ -462,7 +507,14 @@ class HoglakeBackfillCatalog(_StatementRunner):
             )
 
     def ensure_table(
-        self, table: str, columns: Mapping[str, str], *, drop_first: bool, create_if_missing: bool, validate: bool
+        self,
+        table: str,
+        columns: Mapping[str, str],
+        *,
+        drop_first: bool,
+        create_if_missing: bool,
+        validate: bool,
+        required_nullable_columns: Collection[str] = (),
     ) -> None:
         self._require_namespace()
         if drop_first:
@@ -473,21 +525,28 @@ class HoglakeBackfillCatalog(_StatementRunner):
                 f"{self._partitioning(table)}"
             )
         if validate:
-            self._validate(table, columns)
+            self._validate(table, columns, required_nullable_columns)
 
-    def _columns(self, table: str) -> dict[str, str]:
+    def _column_metadata(self, table: str) -> dict[str, tuple[str, bool]]:
         rows = self._run(
-            f"SELECT column_name, data_type FROM {self._catalog}.information_schema.columns "
+            f"SELECT column_name, data_type, is_nullable FROM {self._catalog}.information_schema.columns "
             f"WHERE table_schema = {escape_trino_string(self._schema)} AND table_name = {escape_trino_string(table)}"
         )
-        return {str(name): str(data_type) for name, data_type in rows}
+        return {str(name): (str(data_type), str(is_nullable).upper() == "YES") for name, data_type, is_nullable in rows}
 
-    def _validate(self, table: str, columns: Mapping[str, str]) -> None:
-        actual = self._columns(table)
+    def _columns(self, table: str) -> dict[str, str]:
+        return {name: data_type for name, (data_type, _nullable) in self._column_metadata(table).items()}
+
+    def _validate(
+        self, table: str, columns: Mapping[str, str], required_nullable_columns: Collection[str] = ()
+    ) -> None:
+        actual = self._column_metadata(table)
         if not actual:
             raise ValueError(f"Table {self._schema}.{table} does not exist. Run with create_tables_if_missing: true.")
         mismatched = {
-            name: actual.get(name, "missing") for name, data_type in columns.items() if actual.get(name) != data_type
+            name: (actual[name][0] if name in actual else "missing")
+            for name, data_type in columns.items()
+            if name not in actual or actual[name][0] != data_type
         }
         if mismatched:
             raise DuckLakeTableLayoutError(
@@ -495,6 +554,37 @@ class HoglakeBackfillCatalog(_StatementRunner):
                 f"files. Expected {dict(columns)}, but these columns differ: {mismatched}. "
                 "Run a full backfill with rebuild_mismatched_table: true."
             )
+        non_nullable = sorted(name for name in required_nullable_columns if name not in actual or not actual[name][1])
+        if non_nullable:
+            raise DuckLakeTableLayoutError(
+                f"Table {self._schema}.{table} does not match the backfill export, so add_files would refuse its "
+                f"files. These columns must allow NULL: {non_nullable}. Alter them to drop NOT NULL before "
+                "registering files."
+            )
+
+    def has_rows_in_days(
+        self,
+        table: str,
+        *,
+        column: str,
+        value: int,
+        day_column: str,
+        days: Sequence[date],
+        team_id: int,
+    ) -> bool:
+        actual = self._columns(table)
+        if not days or column not in actual or day_column not in actual:
+            return False
+        day_predicates = " OR ".join(
+            f"({_day_predicate(DuckLakeDayReplacement(column=day_column, day=day))})" for day in days
+        )
+        statement = (
+            f"SELECT 1 FROM {self._table(table)} "
+            f"WHERE {escape_trino_identifier('team_id')} = {int(team_id)} "
+            f"AND {escape_trino_identifier(column)} = {int(value)} "
+            f"AND ({day_predicates}) LIMIT 1"
+        )
+        return bool(self._run(statement))
 
     def replace_table(self, table: str, columns: Mapping[str, str]) -> None:
         kept = {name: data_type for name, data_type in self._columns(table).items() if name not in columns}

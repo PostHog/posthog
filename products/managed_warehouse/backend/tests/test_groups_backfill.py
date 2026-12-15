@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -339,7 +339,14 @@ class _FakeGroupsCatalog:
         return 1
 
     def ensure_table(
-        self, table: str, columns: dict[str, str], *, drop_first: bool, create_if_missing: bool, validate: bool
+        self,
+        table: str,
+        columns: dict[str, str],
+        *,
+        drop_first: bool,
+        create_if_missing: bool,
+        validate: bool,
+        required_nullable_columns: Collection[str] = (),
     ) -> None:
         self.tables.append((table, dict(columns)))
 

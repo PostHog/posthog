@@ -43,6 +43,12 @@ if TYPE_CHECKING:
     from trino.dbapi import Connection
 
 COLUMNS = {"team_id": "bigint", "timestamp": "timestamp(6) with time zone", "person_version": "bigint"}
+V2_COLUMNS = {
+    **COLUMNS,
+    "inserted_at": "timestamp(6) with time zone",
+    "_source_inserted_at_version": "smallint",
+}
+REQUIRED_NULLABLE_COLUMNS = {"inserted_at", "_source_inserted_at_version"}
 
 
 class _Cursor:
@@ -73,6 +79,8 @@ class _FakeTrino:
         other_team_rows: bool | list[bool] = False,
         namespaces: tuple[str, ...] = ("team_7",),
         add_files_rows: list[list[object]] | None = None,
+        non_nullable: set[str] | None = None,
+        source_marker_rows: bool = False,
     ) -> None:
         self.statements: list[str] = []
         self.failures = failures or []
@@ -80,17 +88,24 @@ class _FakeTrino:
         self._other_team_rows = other_team_rows
         self._namespaces = namespaces
         self._add_files_rows = add_files_rows if add_files_rows is not None else [["added_data_files", 2]]
+        self._non_nullable = non_nullable or set()
+        self._source_marker_rows = source_marker_rows
 
     def cursor(self) -> _Cursor:
         return _Cursor(self)
 
     def rows_for(self, statement: str) -> list[list[object]]:
         if "information_schema.columns" in statement:
-            return [[name, data_type] for name, data_type in self._columns.items()]
+            return [
+                [name, data_type, "NO" if name in self._non_nullable else "YES"]
+                for name, data_type in self._columns.items()
+            ]
         if "information_schema.schemata" in statement:
             return [[1]] if any(f"'{name}'" in statement for name in self._namespaces) else []
         if "EXECUTE add_files" in statement:
             return self._add_files_rows
+        if "_source_inserted_at_version" in statement:
+            return [[1]] if self._source_marker_rows else []
         if statement.startswith("SELECT 1 FROM"):
             rows = self._other_team_rows
             return [[1]] if (rows.pop(0) if isinstance(rows, list) else rows) else []
@@ -102,8 +117,12 @@ def _catalog(
     failures: list[Exception | None] | None = None,
     team_id: int | None = None,
     other_team_rows: bool | list[bool] = False,
+    non_nullable: set[str] | None = None,
+    source_marker_rows: bool = False,
 ) -> tuple[TrinoBackfillCatalog, _FakeTrino]:
-    connection = _FakeTrino(columns, failures, other_team_rows)
+    connection = _FakeTrino(
+        columns, failures, other_team_rows, non_nullable=non_nullable, source_marker_rows=source_marker_rows
+    )
     return TrinoBackfillCatalog(cast("Connection", connection), team_id=team_id), connection
 
 
@@ -112,8 +131,17 @@ def _hoglake_catalog(
     failures: list[Exception | None] | None = None,
     namespaces: tuple[str, ...] = ("team_7",),
     add_files_rows: list[list[object]] | None = None,
+    non_nullable: set[str] | None = None,
+    source_marker_rows: bool = False,
 ) -> tuple[HoglakeBackfillCatalog, _FakeTrino]:
-    connection = _FakeTrino(columns, failures, namespaces=namespaces, add_files_rows=add_files_rows)
+    connection = _FakeTrino(
+        columns,
+        failures,
+        namespaces=namespaces,
+        add_files_rows=add_files_rows,
+        non_nullable=non_nullable,
+        source_marker_rows=source_marker_rows,
+    )
     return HoglakeBackfillCatalog(cast("Connection", connection), team_id=7), connection
 
 
@@ -354,6 +382,68 @@ class TestEnsureTable:
         # A rebuild must not create a table that does not exist, so a missing table is not a layout mismatch.
         assert (raised.type is DuckLakeTableLayoutError) == (error is DuckLakeTableLayoutError)
 
+    @parameterized.expand(
+        [
+            ("nullable", set(), None),
+            ("non_nullable_inserted_at", {"inserted_at"}, "inserted_at"),
+            ("non_nullable_marker", {"_source_inserted_at_version"}, "_source_inserted_at_version"),
+        ]
+    )
+    def test_validates_required_nullable_columns(self, _name: str, non_nullable: set[str], message: str | None) -> None:
+        catalog, _ = _catalog(V2_COLUMNS, non_nullable=non_nullable)
+
+        def ensure() -> None:
+            catalog.ensure_table(
+                "events_team_7",
+                V2_COLUMNS,
+                drop_first=False,
+                create_if_missing=False,
+                validate=True,
+                required_nullable_columns=REQUIRED_NULLABLE_COLUMNS,
+            )
+
+        if message is None:
+            ensure()
+            return
+        with pytest.raises(DuckLakeTableLayoutError, match=message) as raised:
+            ensure()
+        assert "must allow NULL" in str(raised.value)
+
+    def test_checks_for_marker_rows_in_the_replaced_days(self) -> None:
+        catalog, connection = _catalog(V2_COLUMNS, source_marker_rows=True)
+
+        found = catalog.has_rows_in_days(
+            "events_team_7",
+            column="_source_inserted_at_version",
+            value=1,
+            day_column="timestamp",
+            days=[date(2024, 1, 31)],
+            team_id=7,
+        )
+
+        assert found
+        [statement] = [s for s in connection.statements if s.startswith("SELECT 1 FROM")]
+        assert '"warehouse"."posthog"."events_team_7"' in statement
+        assert '"team_id" = 7' in statement
+        assert '"_source_inserted_at_version" = 1' in statement
+        assert "TIMESTAMP '2024-01-31 00:00:00 UTC'" in statement
+        assert "TIMESTAMP '2024-02-01 00:00:00 UTC'" in statement
+
+    def test_does_not_query_rows_when_the_marker_column_is_absent(self) -> None:
+        catalog, connection = _catalog(COLUMNS)
+
+        found = catalog.has_rows_in_days(
+            "events_team_7",
+            column="_source_inserted_at_version",
+            value=1,
+            day_column="timestamp",
+            days=[date(2024, 1, 31)],
+            team_id=7,
+        )
+
+        assert not found
+        assert all("SELECT 1 FROM" not in statement for statement in connection.statements)
+
 
 class TestHoglakeBackfillCatalog:
     LOCATION = "s3://bucket/warehouses/org/data/team_7/_ph_backfill/events/day=2024-01-31/"
@@ -405,6 +495,68 @@ class TestHoglakeBackfillCatalog:
             with pytest.raises(error, match=message):
                 ensure()
         assert "table_schema = 'team_7'" in connection.statements[-1]
+
+    @parameterized.expand(
+        [
+            ("nullable", set(), None),
+            ("non_nullable_inserted_at", {"inserted_at"}, "inserted_at"),
+            ("non_nullable_marker", {"_source_inserted_at_version"}, "_source_inserted_at_version"),
+        ]
+    )
+    def test_validates_required_nullable_columns(self, _name: str, non_nullable: set[str], message: str | None) -> None:
+        catalog, _ = _hoglake_catalog(V2_COLUMNS, non_nullable=non_nullable)
+
+        def ensure() -> None:
+            catalog.ensure_table(
+                "events",
+                V2_COLUMNS,
+                drop_first=False,
+                create_if_missing=False,
+                validate=True,
+                required_nullable_columns=REQUIRED_NULLABLE_COLUMNS,
+            )
+
+        if message is None:
+            ensure()
+            return
+        with pytest.raises(DuckLakeTableLayoutError, match=message) as raised:
+            ensure()
+        assert "must allow NULL" in str(raised.value)
+
+    def test_checks_for_marker_rows_in_the_replaced_days(self) -> None:
+        catalog, connection = _hoglake_catalog(V2_COLUMNS, source_marker_rows=True)
+
+        found = catalog.has_rows_in_days(
+            "events",
+            column="_source_inserted_at_version",
+            value=1,
+            day_column="timestamp",
+            days=[date(2024, 1, 31)],
+            team_id=7,
+        )
+
+        assert found
+        [statement] = [s for s in connection.statements if s.startswith("SELECT 1 FROM")]
+        assert '"warehouse"."team_7"."events"' in statement
+        assert '"team_id" = 7' in statement
+        assert '"_source_inserted_at_version" = 1' in statement
+        assert "TIMESTAMP '2024-01-31 00:00:00 UTC'" in statement
+        assert "TIMESTAMP '2024-02-01 00:00:00 UTC'" in statement
+
+    def test_does_not_query_rows_when_the_marker_column_is_absent(self) -> None:
+        catalog, connection = _hoglake_catalog(COLUMNS)
+
+        found = catalog.has_rows_in_days(
+            "events",
+            column="_source_inserted_at_version",
+            value=1,
+            day_column="timestamp",
+            days=[date(2024, 1, 31)],
+            team_id=7,
+        )
+
+        assert not found
+        assert all("SELECT 1 FROM" not in statement for statement in connection.statements)
 
     def test_rebuilds_the_table_partitioned_by_day_and_keeps_other_columns(self) -> None:
         catalog, connection = _hoglake_catalog({**COLUMNS, "person_version": "decimal(20,0)", "added_later": "varchar"})
