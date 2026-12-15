@@ -43,6 +43,16 @@ from posthog.dags.common.staged_dictionary import (
 from posthog.dags.person_overrides import squash_person_overrides
 from posthog.dataclasses import frozen
 from posthog.models.async_deletion import AsyncDeletion, DeletionRunJob, DeletionType
+from posthog.models.deferred_uuid_deletion import (
+    CLICKHOUSE_QUEUE_STORE_ID,
+    ClaimRef,
+    OperationIncomplete,
+    acknowledge_batch,
+    claim_batch,
+    close_operation,
+    ensure_store,
+    verify_batch,
+)
 from posthog.models.deletion_targets import (
     COVERAGE_DOC,
     DEFAULT_DELETION_TARGETS,
@@ -132,6 +142,12 @@ class DeleteConfig(dagster.Config):
         description="Seconds each attempt may spend counting rows the sweep should have removed but did not. "
         "Proving none survive is a full scan of the events tables, and the count only reports, so the budget "
         "buys a cheap answer where one is available rather than a long wait for one that is not.",
+    )
+    uuid_queue_batch_limit: int = pydantic.Field(
+        default=10_000,
+        gt=0,
+        description="Maximum number of distinct team and UUID groups claimed from the Postgres deferred UUID "
+        "deletion queue in one run when that queue is enabled.",
     )
 
     @property
@@ -450,6 +466,58 @@ class AdhocEventDeletesTable(Table):
         client.execute(f"OPTIMIZE TABLE {self.qualified_name} FINAL")
 
 
+@dataclass(frozen=False)
+class DeferredUuidQueueDeletesTable(Table):
+    """The run-local copy of one claimed Postgres queue batch, with its explicit cutoffs."""
+
+    token: str
+
+    @property
+    def table_name(self) -> str:
+        return f"deferred_uuid_queue_deletes_{self.token}"
+
+    @property
+    def qualified_name(self):
+        return f"{settings.CLICKHOUSE_DATABASE}.{self.table_name}"
+
+    @property
+    def zk_path(self) -> str:
+        testing = f"testing/{self.token}/" if settings.TEST else ""
+        return f"/clickhouse/tables/{testing}noshard/{self.table_name}"
+
+    @property
+    def create_table_query(self) -> str:
+        return f"""
+            CREATE TABLE IF NOT EXISTS {self.qualified_name}
+            (
+                team_id Int64,
+                uuid UUID,
+                created_at DateTime64(6, 'UTC'),
+                is_deleted UInt8 DEFAULT 0
+            )
+            ENGINE = ReplicatedReplacingMergeTree('{self.zk_path}', '{{shard}}-{{replica}}')
+            ORDER BY (team_id, uuid)
+            SETTINGS replicated_can_become_leader = 1
+        """
+
+    @property
+    def drop_table_query(self) -> str:
+        return f"DROP TABLE IF EXISTS {self.qualified_name}"
+
+    def create(self, client: Client) -> None:
+        client.execute(self.create_table_query)
+
+    def drop(self, client: Client) -> None:
+        client.execute(self.drop_table_query)
+
+    @property
+    def populate_query(self) -> str:
+        return f"""
+            INSERT INTO {self.qualified_name} (team_id, uuid, created_at, is_deleted)
+            VALUES
+        """
+
+
 @frozen
 class PendingDeletesDictionary(Dictionary):
     source: PendingDeletesTable
@@ -480,7 +548,8 @@ class PendingDeletesDictionary(Dictionary):
 
 @frozen
 class AdhocEventDeletesDictionary(Dictionary):
-    source: AdhocEventDeletesTable
+    source: Table
+    queue_claim: ClaimRef | None = None
 
     @property
     def name(self) -> str:
@@ -502,8 +571,8 @@ class AdhocEventDeletesDictionary(Dictionary):
         # arrive, and that order is not stable when a host parses a staged Parquet in parallel.
         # max(is_deleted) = 0 is the same exclusion the NOT IN subquery made, on one scan.
         return (
-            f"SELECT team_id, uuid, max(created_at) AS created_at FROM {self.source.qualified_name} "
-            f"GROUP BY team_id, uuid HAVING max(is_deleted) = 0"
+            f"SELECT team_id, uuid, toDateTime64(max(created_at), 6, 'UTC') AS created_at "
+            f"FROM {self.source.qualified_name} GROUP BY team_id, uuid HAVING max(is_deleted) = 0"
         )
 
     def staged(self) -> StagedDictionary:
@@ -775,6 +844,80 @@ def create_deletes_dict(
     return del_dict
 
 
+def _create_deferred_uuid_queue_dict(
+    context: dagster.OpExecutionContext,
+    swept_targets: list[str],
+    config: DeleteConfig,
+    cluster: ClickhouseCluster,
+) -> AdhocEventDeletesDictionary:
+    ensure_store(CLICKHOUSE_QUEUE_STORE_ID)
+    claim = claim_batch(CLICKHOUSE_QUEUE_STORE_ID, config.uuid_queue_batch_limit)
+    token = f"{CLICKHOUSE_QUEUE_STORE_ID}_{claim.batch_id}" if claim is not None else f"empty_{uuid.uuid4().hex[:12]}"
+    table = DeferredUuidQueueDeletesTable(token=token)
+    cluster.map_all_hosts(table.create).result()
+    if claim is not None and claim.cutoffs:
+        rows = [
+            {
+                "team_id": cutoff.team_id,
+                "uuid": str(cutoff.uuid),
+                "created_at": cutoff.max_cutoff,
+                "is_deleted": 0,
+            }
+            for cutoff in claim.cutoffs
+        ]
+        cluster.any_host_by_role(Query(table.populate_query, rows), NodeRole.DATA).result()
+
+        def sync_replica(client: Client) -> None:
+            client.execute(f"SYSTEM SYNC REPLICA {table.qualified_name} STRICT")
+
+        cluster.map_all_hosts(sync_replica).result()
+
+    claim_ref = (
+        ClaimRef(
+            store_id=claim.store_id,
+            batch_id=claim.batch_id,
+            operation_id=claim.operation_id,
+            team_id=claim.team_id,
+        )
+        if claim is not None
+        else None
+    )
+    del_dict = AdhocEventDeletesDictionary(
+        source=table,
+        load_timeout=config.dictionary_load_timeout,
+        queue_claim=claim_ref,
+    )
+    create_on_every_cluster(
+        context,
+        sweep_clusters(cluster, _targets_named(swept_targets)),
+        del_dict,
+        shards=config.shards,
+        max_execution_time=config.max_execution_time,
+        max_memory_usage=config.max_memory_usage,
+    )
+
+    def count_ids(client: Client) -> int:
+        result = client.execute(f"SELECT count() FROM {del_dict.qualified_name}")
+        return result[0][0] if result else 0
+
+    ids_added = cluster.any_host_by_role(count_ids, NodeRole.DATA).result()
+    expected_ids = len(claim.cutoffs) if claim is not None else 0
+    if ids_added != expected_ids:
+        raise dagster.Failure(
+            description=(
+                f"Deferred UUID queue dictionary loaded {ids_added} rows, expected {expected_ids}; refusing to sweep"
+            )
+        )
+    metadata = {
+        "ids_added": dagster.MetadataValue.int(ids_added),
+        "dictionary_name": dagster.MetadataValue.text(del_dict.qualified_name),
+    }
+    if claim is not None:
+        metadata["deferred_uuid_queue_batch_id"] = dagster.MetadataValue.int(claim.batch_id)
+    context.add_output_metadata(metadata)
+    return del_dict
+
+
 @dagster.op
 def create_adhoc_event_deletes_dict(
     context: dagster.OpExecutionContext,
@@ -783,6 +926,8 @@ def create_adhoc_event_deletes_dict(
     cluster: dagster.ResourceParam[ClickhouseCluster],
 ) -> AdhocEventDeletesDictionary:
     """Create a dictionary in ClickHouse to store pending event deletions."""
+    if getattr(settings, "DEFERRED_UUID_DELETION_QUEUE_ENABLED", False):
+        return _create_deferred_uuid_queue_dict(context, swept_targets, config, cluster)
 
     adhoc_event_deletions = AdhocEventDeletesTable()
 
@@ -1200,6 +1345,7 @@ def _count_unswept_rows(
     pending_deletes_dictionary: "PendingDeletesDictionary",
     adhoc_event_deletes_dictionary: "AdhocEventDeletesDictionary",
     max_execution_time: int,
+    verification_team_id: int | None = None,
 ) -> dict[str, int | None]:
     """Count rows this run was supposed to remove and that are still readable, per table.
 
@@ -1219,9 +1365,13 @@ def _count_unswept_rows(
     than left to run for as long as it takes.
     """
     params = _delete_predicate_params(pending_deletes_dictionary, adhoc_event_deletes_dictionary)
+    if verification_team_id is not None:
+        params["verification_team_id"] = verification_team_id
     counts: dict[str, int | None] = {}
     for placement in resolve_placements(cluster, targets):
         predicate = _delete_predicate(placement.target)
+        if verification_team_id is not None:
+            predicate += " AND team_id = %(verification_team_id)s"
         counts[placement.target.read_table] = _count_through(
             context,
             partial(_rows_from_any_host, cluster),
@@ -1240,6 +1390,10 @@ def _count_unswept_rows(
                 predicate=predicate,
             )
     document_params = _document_delete_predicate_params(pending_deletes_dictionary)
+    document_predicate = _DOCUMENT_DELETE_PREDICATE
+    if verification_team_id is not None:
+        document_params["verification_team_id"] = verification_team_id
+        document_predicate += " AND team_id = %(verification_team_id)s"
     for table in _present_document_embedding_tables(cluster):
         counts[table.distributed_table] = _count_through(
             context,
@@ -1247,7 +1401,7 @@ def _count_unswept_rows(
             table.distributed_table,
             document_params,
             max_execution_time,
-            predicate=_DOCUMENT_DELETE_PREDICATE,
+            predicate=document_predicate,
         )
     return counts
 
@@ -1261,6 +1415,8 @@ def mark_deletions_verified(
     pending_deletions_dictionary: PendingDeletesDictionary,
     adhoc_event_deletes_dictionary: AdhocEventDeletesDictionary,
 ) -> VerifiedDeletionResources:
+    queue_mode = isinstance(adhoc_event_deletes_dictionary.source, DeferredUuidQueueDeletesTable)
+    queue_claim = adhoc_event_deletes_dictionary.queue_claim
     unswept = _count_unswept_rows(
         context,
         cluster,
@@ -1268,39 +1424,58 @@ def mark_deletions_verified(
         pending_deletions_dictionary,
         adhoc_event_deletes_dictionary,
         config.verification_max_execution_time,
+        verification_team_id=queue_claim.team_id if queue_claim is not None else None,
     )
-    context.add_output_metadata({"unswept_rows": dagster.MetadataValue.json(unswept)})
-
-    # Reported, never raised, and a non-zero count is not on its own evidence this job skipped work.
-    #
-    # Every mutation is waited to completion before this op runs, and the person and adhoc arms of
-    # the predicate only match rows ingested at or before their request's created_at. That scope
-    # closes when the mutation finishes, so a survivor those arms still match would mean ClickHouse
-    # did not apply a mutation it reported as done.
-    #
-    # The team and event arms carry no such bound, deliberately: a row can arrive after the mutation
-    # was enqueued and still match one. A count that finds those is reading an ordinary straggler
-    # the next sweep converges on, so failing the run on it would stall the queue on live ingestion.
-    #
-    # An unknown count is this check's usual outcome regardless. No branch of the predicate can use
-    # an index, because each keys a dictionary on team_id and a dictionary lookup is opaque to the
-    # primary key, so counting survivors on events reads the whole table and exhausts every attempt
-    # against the cluster's read-bytes limit rather than its time budget. Narrowing the count to the
-    # teams the dictionaries name is what would make it affordable, and worth gating on.
-    survivors = {table: count for table, count in unswept.items() if count}
-    if survivors:
-        context.log.error(
-            "The sweep finished and rows it should have removed are still readable: "
-            + ", ".join(f"{table}={count}" for table, count in survivors.items())
-            + f". Marking these requests verified anyway. See {COVERAGE_DOC}."
-        )
-    uncounted = sorted(table for table, count in unswept.items() if count is None)
-    if uncounted:
-        context.log.error(
-            "No survivor count attempt completed on: "
-            + ", ".join(uncounted)
-            + f". Marking these requests verified without that check. See {COVERAGE_DOC}."
-        )
+    metadata = {"unswept_rows": dagster.MetadataValue.json(unswept)}
+    if queue_mode:
+        if queue_claim is not None:
+            unverified = {table: count for table, count in unswept.items() if count != 0}
+            if unverified:
+                raise dagster.Failure(
+                    description=(
+                        "Deferred UUID queue batch verification failed: "
+                        + ", ".join(f"{table}={count}" for table, count in unverified.items())
+                    )
+                )
+            verify_batch(queue_claim.store_id, queue_claim.batch_id)
+            ack = acknowledge_batch(queue_claim.store_id, queue_claim.batch_id)
+            try:
+                close_operation(queue_claim.operation_id)
+            except OperationIncomplete:
+                context.log.info("Deferred UUID queue operation remains open after acknowledgement")
+            metadata["deferred_uuid_queue_acknowledged"] = dagster.MetadataValue.int(ack.newly_acknowledged)
+            metadata["deferred_uuid_queue_batch_id"] = dagster.MetadataValue.int(queue_claim.batch_id)
+    else:
+        # Reported, never raised, and a non-zero count is not on its own evidence this job skipped work.
+        #
+        # Every mutation is waited to completion before this op runs, and the person and adhoc arms of
+        # the predicate only match rows ingested at or before their request's created_at. That scope
+        # closes when the mutation finishes, so a survivor those arms still match would mean ClickHouse
+        # did not apply a mutation it reported as done.
+        #
+        # The team and event arms carry no such bound, deliberately: a row can arrive after the mutation
+        # was enqueued and still match one. A count that finds those is an ordinary straggler
+        # the next sweep converges on, so failing the run on it would stall the queue on live ingestion.
+        #
+        # An unknown count is this check's usual outcome regardless. No branch of the predicate can use
+        # an index, because each keys a dictionary on team_id and a dictionary lookup is opaque to the
+        # primary key, so counting survivors on events reads the whole table and exhausts every attempt
+        # against the cluster's read-bytes limit rather than its time budget. Narrowing the count to the
+        # teams the dictionaries name is what would make it affordable, and worth gating on.
+        survivors = {table: count for table, count in unswept.items() if count}
+        if survivors:
+            context.log.error(
+                "The sweep finished and rows it should have removed are still readable: "
+                + ", ".join(f"{table}={count}" for table, count in survivors.items())
+                + f". Marking these requests verified anyway. See {COVERAGE_DOC}."
+            )
+        uncounted = sorted(table for table, count in unswept.items() if count is None)
+        if uncounted:
+            context.log.error(
+                "No survivor count attempt completed on: "
+                + ", ".join(uncounted)
+                + f". Marking these requests verified without that check. See {COVERAGE_DOC}."
+            )
 
     now = timezone.now()
     deletion_ids = [
@@ -1312,16 +1487,18 @@ def mark_deletions_verified(
     for chunk in chunked(deletion_ids, n=10000):
         AsyncDeletion.objects.filter(id__in=chunk).update(delete_verified_at=now)
 
-    # Mark adhoc event deletes as verified
-    def mark_adhoc_event_deletes_done(client: Client) -> None:
-        client.execute(f"""
-            INSERT INTO {adhoc_event_deletes_dictionary.source.qualified_name} (team_id, uuid, created_at, deleted_at, is_deleted)
-            SELECT team_id, uuid, created_at, now64(), 1
-            FROM {adhoc_event_deletes_dictionary.qualified_name}
-        """)
+    if not queue_mode:
+        # Mark adhoc event deletes as verified
+        def mark_adhoc_event_deletes_done(client: Client) -> None:
+            client.execute(f"""
+                INSERT INTO {adhoc_event_deletes_dictionary.source.qualified_name} (team_id, uuid, created_at, deleted_at, is_deleted)
+                SELECT team_id, uuid, created_at, now64(), 1
+                FROM {adhoc_event_deletes_dictionary.qualified_name}
+            """)
 
-    cluster.any_host(mark_adhoc_event_deletes_done).result()
+        cluster.any_host(mark_adhoc_event_deletes_done).result()
 
+    context.add_output_metadata(metadata)
     return VerifiedDeletionResources(pending_deletions_dictionary, adhoc_event_deletes_dictionary)
 
 
@@ -1345,9 +1522,13 @@ def cleanup_delete_assets(
         handle.map_all_hosts(resources.adhoc_event_deletes_dictionary.drop).result()
 
     cluster.map_all_hosts(resources.pending_deletions_dictionary.source.drop).result()
-    cluster.any_host_by_role(
-        resources.adhoc_event_deletes_dictionary.source.optimize, NodeRole.DATA, Workload.ONLINE
-    ).result()
+    adhoc_source = resources.adhoc_event_deletes_dictionary.source
+    if isinstance(adhoc_source, DeferredUuidQueueDeletesTable):
+        cluster.map_all_hosts(adhoc_source.drop).result()
+    elif isinstance(adhoc_source, AdhocEventDeletesTable):
+        cluster.any_host_by_role(adhoc_source.optimize, NodeRole.DATA, Workload.ONLINE).result()
+    else:
+        raise dagster.Failure(description=f"Unknown event deletion dictionary source {adhoc_source!r}")
 
     return True
 

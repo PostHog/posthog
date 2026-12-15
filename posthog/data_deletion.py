@@ -59,14 +59,14 @@ def validate_payload_size(query: str, variables: dict[str, object]) -> None:
         )
 
 
-def compile_event_uuid_query(
+def compile_event_uuid_query_with_column(
     *,
     query: str,
     variables: Mapping[str, object],
     team: Team,
     user: User,
     ch_user: ClickHouseUser = ClickHouseUser.DEFAULT,
-) -> EmbeddedClickHouseQuery:
+) -> tuple[EmbeddedClickHouseQuery, str]:
     try:
         parsed_variables = {key: HogQLVariable.model_validate(value) for key, value in variables.items()}
     except pydantic.ValidationError as error:
@@ -100,6 +100,20 @@ def compile_event_uuid_query(
         raise DjangoValidationError({"query": "The selected column must contain event UUIDs."})
     if _misses_flag_calls_only_in_flag_evaluations(prepared_ast, prepared_ast.type, selected.context, team):
         raise DjangoValidationError({"query": MISSES_FLAG_CALLS_ERROR})
+    return selected, next(iter(prepared_ast.type.columns))
+
+
+def compile_event_uuid_query(
+    *,
+    query: str,
+    variables: Mapping[str, object],
+    team: Team,
+    user: User,
+    ch_user: ClickHouseUser = ClickHouseUser.DEFAULT,
+) -> EmbeddedClickHouseQuery:
+    selected, _column = compile_event_uuid_query_with_column(
+        query=query, variables=variables, team=team, user=user, ch_user=ch_user
+    )
     return selected
 
 

@@ -1024,12 +1024,17 @@ def count_pending_hogql_event_removals(request: "DataDeletionRequest") -> int:
         workload=Workload.OFFLINE,
         query_type="data_deletion_request_verify_queued",
     ):
-        return _count_via_sync_execute(
+        total = _count_via_sync_execute(
             request.team_id,
             f"SELECT count() FROM {ADHOC_EVENTS_DELETION_TABLE} FINAL "
             "WHERE team_id = %(team_id)s AND data_deletion_request_id = %(request_id)s AND is_deleted = 0",
             {"team_id": request.team_id, "request_id": str(request.pk)},
         )
+    if getattr(settings, "DEFERRED_UUID_DELETION_QUEUE_ENABLED", False):
+        from posthog.models.deferred_uuid_deletion import pending_queue_work_for_request
+
+        total += pending_queue_work_for_request(request.pk)
+    return total
 
 
 @frozen
@@ -1291,6 +1296,10 @@ def verify_queued_request(request: "DataDeletionRequest") -> VerifyOutcome:
     atomically promotes it to COMPLETED via a status-guarded update. Idempotent; safe to call from
     both the Dagster sweep job and the Django admin button.
     """
+    if getattr(settings, "DEFERRED_UUID_DELETION_QUEUE_ENABLED", False):
+        from posthog.models.deferred_uuid_deletion import close_operations_for_request
+
+        close_operations_for_request(request.pk)
     if request.request_type == RequestType.HOGQL_EVENT_REMOVAL:
         remaining = count_pending_hogql_event_removals(request)
     else:
@@ -1382,7 +1391,13 @@ def _queued_uuids_by_team() -> dict[int, int]:
             workload=Workload.OFFLINE,
             ch_user=ClickHouseUser.META,
         )
-    return {int(team_id): int(uuids) for team_id, uuids in rows or []}
+    by_team = {int(team_id): int(uuids) for team_id, uuids in rows or []}
+    if getattr(settings, "DEFERRED_UUID_DELETION_QUEUE_ENABLED", False):
+        from posthog.models.deferred_uuid_deletion import pending_queue_uuids_by_team
+
+        for team_id, uuids in pending_queue_uuids_by_team().items():
+            by_team[team_id] = by_team.get(team_id, 0) + uuids
+    return by_team
 
 
 def pending_uuid_deletions() -> PendingUuidDeletions:

@@ -29,7 +29,9 @@ from clickhouse_driver import Client
 # packages already get cached this way; common.hogvm is the only fresh import on the predicate
 # path, so it is the one that breaks without this.
 import posthog.hogql.compiler.bytecode  # noqa: F401
+from posthog.hogql.escape_sql import backquote_clickhouse_identifier
 from posthog.hogql.printer.events_json_document import is_container_string_member_sql
+from posthog.hogql.query import EmbeddedClickHouseQuery
 
 from posthog.clickhouse.adhoc_events_deletion import ADHOC_EVENTS_DELETION_TABLE
 from posthog.clickhouse.client import sync_execute
@@ -44,7 +46,7 @@ from posthog.clickhouse.workload import Workload
 from posthog.dags.common import JobOwners
 from posthog.dags.common.s3_staging import S3StagingLocation
 from posthog.dags.deletes import deletes_job
-from posthog.data_deletion import QUERY_BACKED_MAX_EXECUTION_TIME, compile_event_uuid_query
+from posthog.data_deletion import QUERY_BACKED_MAX_EXECUTION_TIME, compile_event_uuid_query_with_column
 from posthog.dataclasses import frozen
 from posthog.models.data_deletion_request import (
     AUTO_APPROVE_INTERVAL_MINUTES,
@@ -62,6 +64,18 @@ from posthog.models.data_deletion_request import (
     queued_requests_to_verify,
     unfinished_property_removals,
     verify_queued_request,
+)
+from posthog.models.deferred_uuid_deletion import (
+    DeferredUuidSelectionTooLarge,
+    SourceClockUnavailable,
+    begin_operation,
+    begin_producer_batch_selection,
+    close_operation_if_empty,
+    enqueue_producer_batch,
+    operation_id_for_request,
+    parse_clickhouse_cutoff,
+    seal_operation,
+    seal_producer_batch,
 )
 from posthog.models.deletion_targets import (
     COVERAGE_DOC,
@@ -487,7 +501,7 @@ class HogQLEventDeletionExecutor:
             raise dagster.Failure("The request team or creator no longer exists.") from error
 
         try:
-            selected = compile_event_uuid_query(
+            selected, output_column = compile_event_uuid_query_with_column(
                 query=request.query,
                 variables=request.variables,
                 team=team,
@@ -496,6 +510,9 @@ class HogQLEventDeletionExecutor:
             )
         except DjangoValidationError as error:
             raise dagster.Failure(str(error)) from error
+
+        if _deferred_uuid_queue_enabled():
+            return self._execute_into_postgres_queue(request, selected, output_column)
 
         database = django_settings.CLICKHOUSE_DATABASE
         insert_sql = (  # nosemgrep: clickhouse-injection-taint
@@ -518,6 +535,57 @@ class HogQLEventDeletionExecutor:
             external_tables=list(selected.context.external_tables.values()) or None,
         )
         return result if isinstance(result, int) else 0
+
+    def _execute_into_postgres_queue(
+        self, request: HogQLEventRemovalContext, selected: EmbeddedClickHouseQuery, output_column: str
+    ) -> int:
+        operation = begin_operation(
+            team_id=request.team_id,
+            expected_batch_ids=["hogql"],
+            operation_id=operation_id_for_request(request.request_id),
+            request_id=request.request_id,
+        )
+        if operation.sealed_at is not None:
+            result = enqueue_producer_batch(operation.operation_id, "hogql")
+            close_operation_if_empty(operation.operation_id)
+            return result.inserted_keys
+
+        batch = begin_producer_batch_selection(operation.operation_id, "hogql")
+        if batch.sealed_at is None:
+            quoted_column = backquote_clickhouse_identifier(output_column)
+            select_sql = (
+                "SELECT now64(3, 'UTC') AS cutoff, count() AS total, "
+                f"groupArray({_MAX_DEFERRED_UUID_SELECTION})(selected.{quoted_column}) AS uuids "
+                f"FROM ({selected.sql}) AS selected"
+            )
+            rows = sync_execute(
+                select_sql,
+                {**selected.context.values},
+                workload=Workload.OFFLINE,
+                team_id=request.team_id,
+                ch_user=ClickHouseUser.DELETION_EXECUTOR,
+                settings={**selected.settings, "max_execution_time": QUERY_BACKED_MAX_EXECUTION_TIME},
+                external_tables=list(selected.context.external_tables.values()) or None,
+            )
+            if not rows:
+                raise SourceClockUnavailable("hogql")
+            cutoff_raw, total_raw, uuids_raw = rows[0]
+            if int(total_raw) > _MAX_DEFERRED_UUID_SELECTION:
+                raise DeferredUuidSelectionTooLarge(
+                    f"selected {int(total_raw)} UUIDs, above the {_MAX_DEFERRED_UUID_SELECTION} queue batch bound"
+                )
+            cutoff = parse_clickhouse_cutoff(cutoff_raw)
+            uuids = [uuid.UUID(str(value)) for value in (uuids_raw or [])]
+            seal_producer_batch(
+                operation.operation_id,
+                "hogql",
+                [("hogql", request.team_id, value) for value in uuids],
+                cutoff,
+            )
+        seal_operation(operation.operation_id)
+        result = enqueue_producer_batch(operation.operation_id, "hogql")
+        close_operation_if_empty(operation.operation_id)
+        return result.inserted_keys
 
 
 _HOGQL_UNSWEEPABLE_REASON = (
@@ -718,6 +786,134 @@ class _DeferredQueueing:
     queued_from: list[str]
 
 
+@frozen
+class _ShardSelection:
+    batch_id: str
+    shard_id: str
+    cutoff: datetime
+    uuids: list[uuid.UUID]
+
+
+def _deferred_uuid_queue_enabled() -> bool:
+    return bool(getattr(django_settings, "DEFERRED_UUID_DELETION_QUEUE_ENABLED", False))
+
+
+_MAX_DEFERRED_UUID_SELECTION = 1_000_000
+
+
+def _select_uuids_with_cutoff(
+    client: Client, source_table: str, where: tuple[str, dict]
+) -> tuple[datetime, list[uuid.UUID]]:
+    predicate, params = where
+    db = django_settings.CLICKHOUSE_DATABASE
+    # groupArray always returns one row, so an empty selection still records its cutoff. count()
+    # detects a selection larger than the bounded array instead of silently truncating it.
+    select_sql = (
+        "SELECT now64(3, 'UTC') AS cutoff, count() AS total, "
+        f"groupArray({_MAX_DEFERRED_UUID_SELECTION})(uuid) AS uuids "
+        f"FROM {db}.{source_table} WHERE {predicate}"
+    )
+    rows = client.execute(select_sql, params, settings={"max_execution_time": 1800})
+    if not rows:
+        raise SourceClockUnavailable(source_table)
+    cutoff_raw, total_raw, uuids_raw = rows[0]
+    if int(total_raw) > _MAX_DEFERRED_UUID_SELECTION:
+        raise DeferredUuidSelectionTooLarge(
+            f"selected {int(total_raw)} UUIDs, above the {_MAX_DEFERRED_UUID_SELECTION} queue batch bound"
+        )
+    return parse_clickhouse_cutoff(cutoff_raw), [uuid.UUID(str(value)) for value in (uuids_raw or [])]
+
+
+def _queue_events_for_deferred_deletion_in_postgres(
+    context: dagster.OpExecutionContext,
+    cluster: ClickhouseCluster,
+    deletion_request: DeletionRequestContext,
+    placements: list[TargetPlacement],
+    reads: list[tuple[TargetPlacement, tuple[str, dict]]],
+) -> _DeferredQueueing:
+    local_reads = [(p.target.data_table, where) for p, where in reads if p.cluster is cluster]
+    distributed_reads = [
+        (p.target.data_table, p.target.read_table, where) for p, where in reads if p.cluster is not cluster
+    ]
+    shards = sorted(cluster.shards)
+    local_batches = [
+        (f"{data_table}:shard:{shard_num}", str(shard_num), shard_num, data_table, where)
+        for shard_num in shards
+        for data_table, where in local_reads
+    ]
+    distributed_batches = [
+        (f"{data_table}:distributed", "distributed", data_table, read_table, where)
+        for data_table, read_table, where in distributed_reads
+    ]
+    expected_batch_ids = [batch[0] for batch in local_batches] + [batch[0] for batch in distributed_batches]
+    operation = begin_operation(
+        team_id=deletion_request.team_id,
+        expected_batch_ids=expected_batch_ids,
+        operation_id=operation_id_for_request(deletion_request.request_id),
+        request_id=deletion_request.request_id,
+    )
+    queued_from = [p.target.data_table for p in placements]
+
+    if operation.sealed_at is not None:
+        inserted = sum(
+            enqueue_producer_batch(operation.operation_id, batch_id).inserted_keys for batch_id in expected_batch_ids
+        )
+        close_operation_if_empty(operation.operation_id)
+        return _DeferredQueueing(queued_rows=inserted, queued_from=queued_from)
+
+    batches_to_select: set[str] = set()
+    for batch_id in expected_batch_ids:
+        batch = begin_producer_batch_selection(operation.operation_id, batch_id)
+        if batch.sealed_at is None:
+            batches_to_select.add(batch_id)
+
+    def select_shard_batches(
+        client: Client, batches: list[tuple[str, str, int, str, tuple[str, dict]]]
+    ) -> list[_ShardSelection]:
+        results = []
+        for batch_id, shard_id, _, data_table, where in batches:
+            cutoff, uuids = _select_uuids_with_cutoff(client, data_table, where)
+            results.append(_ShardSelection(batch_id=batch_id, shard_id=shard_id, cutoff=cutoff, uuids=uuids))
+        return results
+
+    for shard_num in shards:
+        shard_batches = [batch for batch in local_batches if batch[2] == shard_num and batch[0] in batches_to_select]
+        if not shard_batches:
+            continue
+        context.log.info(f"Selecting deferred UUIDs for shard {shard_num} into the Postgres queue")
+        shard_result = cluster.map_any_host_in_shards(
+            {shard_num: partial(select_shard_batches, batches=shard_batches)}
+        ).result()
+        _host, results = next(iter(shard_result.items()))
+        for selection in results:
+            seal_producer_batch(
+                operation.operation_id,
+                selection.batch_id,
+                [(selection.shard_id, deletion_request.team_id, value) for value in selection.uuids],
+                selection.cutoff,
+            )
+
+    for batch_id, shard_id, _data_table, read_table, where in distributed_batches:
+        if batch_id not in batches_to_select:
+            continue
+        cutoff, uuids = cluster.any_host_by_role(
+            partial(_select_uuids_with_cutoff, source_table=read_table, where=where), NodeRole.DATA
+        ).result()
+        seal_producer_batch(
+            operation.operation_id,
+            batch_id,
+            [(shard_id, deletion_request.team_id, value) for value in uuids],
+            cutoff,
+        )
+
+    seal_operation(operation.operation_id)
+    inserted = sum(
+        enqueue_producer_batch(operation.operation_id, batch_id).inserted_keys for batch_id in expected_batch_ids
+    )
+    close_operation_if_empty(operation.operation_id)
+    return _DeferredQueueing(queued_rows=inserted, queued_from=queued_from)
+
+
 def _queue_events_for_deferred_deletion(
     context: dagster.OpExecutionContext,
     cluster: ClickhouseCluster,
@@ -729,6 +925,8 @@ def _queue_events_for_deferred_deletion(
     # events off it.
     placements = [p for p in _event_removal_placements(cluster, deletion_request) if p.target.queue_uuid_candidates]
     reads = [(p, event_removal_where(deletion_request, p.target)) for p in placements]
+    if _deferred_uuid_queue_enabled():
+        return _queue_events_for_deferred_deletion_in_postgres(context, cluster, deletion_request, placements, reads)
     db = django_settings.CLICKHOUSE_DATABASE
 
     def queue_uuids(client: Client, source_table: str, where: tuple[str, dict]) -> None:

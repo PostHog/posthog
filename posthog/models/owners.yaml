@@ -54,3 +54,5 @@ rules:
     - match:
           - '/integration/test/test_*.py'
       owners: team-warehouse-sources
+    - match: '/test/test_deferred_uuid_deletion.py'
+      owners: team-managed-warehouse

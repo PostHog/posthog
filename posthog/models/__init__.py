@@ -5,6 +5,18 @@ from ._deprecated_prompts import Prompt, PromptSequence, UserPromptState
 from .activity_logging.activity_log import ActivityLog
 from .activity_logging.notification_viewed import NotificationViewed
 from .async_deletion import AsyncDeletion, DeletionType
+from .deferred_uuid_deletion import (
+    DeferredUuidDeletionEnqueuedBatch,
+    DeferredUuidDeletionOperation,
+    DeferredUuidDeletionProducerBatch,
+    DeferredUuidDeletionQueueEntry,
+    DeferredUuidDeletionSealedKey,
+    DeferredUuidDeletionStore,
+    DeferredUuidDeletionStoreAck,
+    DeferredUuidDeletionStoreBatch,
+    DeferredUuidDeletionStoreBatchCutoff,
+    DeferredUuidDeletionStoreBatchKey,
+)
 from .workload_trust_policy import WorkloadTrustPolicy, WorkloadTrustPolicyRequest
 from .column_configuration import ColumnConfiguration
 from .comment import Comment, CommentSlackThread
@@ -99,6 +111,16 @@ __all__ = [
     "ColumnConfiguration",
     "CoreEvent",
     "DataDeletionRequest",
+    "DeferredUuidDeletionEnqueuedBatch",
+    "DeferredUuidDeletionOperation",
+    "DeferredUuidDeletionProducerBatch",
+    "DeferredUuidDeletionQueueEntry",
+    "DeferredUuidDeletionSealedKey",
+    "DeferredUuidDeletionStore",
+    "DeferredUuidDeletionStoreAck",
+    "DeferredUuidDeletionStoreBatch",
+    "DeferredUuidDeletionStoreBatchCutoff",
+    "DeferredUuidDeletionStoreBatchKey",
     "DataColorTheme",
     "DeletionType",
     "Element",

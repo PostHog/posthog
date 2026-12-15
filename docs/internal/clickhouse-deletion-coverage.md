@@ -364,6 +364,18 @@ Verification counts the request's queue rows that the drain has not marked delet
 The queue rows hold the request until `deletes_job` drains them, including a queued row that a property removal changed so that the predicate no longer matches it.
 When the predicate does not compile for a table, verification counts the rows that match the request's other criteria there, which can only hold the request.
 
+### Durable deferred UUID queue
+
+The legacy deferred queue is the ClickHouse `adhoc_events_deletion` table.
+`DEFERRED_UUID_DELETION_QUEUE_ENABLED` switches producers and drains to the Postgres queue in `posthog/models/deferred_uuid_deletion.py` and defaults off, so the legacy table remains the default until a coordinated cutover imports or fences its backlog.
+With the switch on, a producer freezes its expected statement list, seals each statement's UUID membership and query-constant millisecond cutoff, seals the operation, and only then enqueues `(operation_id, original_batch_id, team_id, uuid)` entries with immutable UTC microsecond cutoffs.
+A lost or incomplete selection cannot be resampled; a retry must reuse the sealed batch and cutoff or wait for explicit recovery.
+The ClickHouse drain claims one fixed batch from one revision for one team, includes every pending key for the claimed team and UUIDs at claim time, stores the maximum cutoff per pair, and retries the same saved batch after a failure.
+It verifies only the claimed team, requires the loaded dictionary count to equal the claimed cutoff count before mutating, acknowledges only after the sweep is verified, and closes an operation only after both required stores (`clickhouse` and `warehouse`) acknowledge every sealed key.
+The warehouse drain is a subprocess adapter (`posthog/dags/warehouse_deletion_adapter.py`) using contract v2 prepare, commit, and recover modes against the physical shared `posthog` namespace.
+The adapter persists the prepared attempt on the claimed store batch before commit, persists any reconciliation state returned for an unresolved commit, only acknowledges a fully verified result, and leaves unresolved claims open and blocked across restarts rather than starting a fresh apply.
+Recovery state contains object, table, hash, path, count, snapshot, and commit metadata only, never event row payloads; it remains part of the expiry and cleanup obligations for an unresolved operation.
+
 ### What `ai_events` does not take
 
 Ingestion writes every AI event to `events` and to `ai_events` with the same uuid.

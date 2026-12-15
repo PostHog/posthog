@@ -149,6 +149,12 @@ PERSON_ON_EVENTS_V2_OVERRIDE: bool = get_from_env("PERSON_ON_EVENTS_V2_OVERRIDE"
 # each person's distinct IDs, instead of tombstoning them inline in the request.
 PERSON_BULK_DELETE_ASYNC: bool = get_from_env("PERSON_BULK_DELETE_ASYNC", False, type_cast=str_to_bool)
 
+# Cutover switch for the deferred UUID deletion queue. Off keeps the legacy ClickHouse
+# adhoc_events_deletion producer and drain; flipping it requires the coordinated cutover.
+DEFERRED_UUID_DELETION_QUEUE_ENABLED: bool = get_from_env(
+    "DEFERRED_UUID_DELETION_QUEUE_ENABLED", False, type_cast=str_to_bool
+)
+
 # Events data retention enforcement override (ops kill switch / local + test toggle). When unset (None),
 # enforcement falls back to the per-project `events-data-retention` cohort flag, and deletion past the default period
 # also needs the `events-data-retention-deletion` flag. When set, forces both on/off everywhere.

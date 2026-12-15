@@ -141,6 +141,14 @@ def get_scoped_models() -> tuple[dict[str, set[str]], set[str], set[str], set[st
         "AsyncDeletion",
         # Instance-wide log of deletion Dagster runs, read by staff in Django admin only.
         "DeletionRunLog",
+        # Internal deferred UUID deletion queue, written and read only by deletion workers;
+        # no API looks these rows up by a user-supplied id.
+        "DeferredUuidDeletionOperation",
+        "DeferredUuidDeletionSealedKey",
+        "DeferredUuidDeletionQueueEntry",
+        "DeferredUuidDeletionStoreBatchKey",
+        "DeferredUuidDeletionStoreBatchCutoff",
+        "DeferredUuidDeletionStoreAck",
         # Outbound email delivery queue — looked up by PK / comment FK from internal
         # tasks (send + sweeper), never by user-supplied ID through an API.
         "EmailOutboxMessage",
@@ -387,6 +395,11 @@ def get_scoped_models() -> tuple[dict[str, set[str]], set[str], set[str], set[st
         "MessagingRecord",
         "UserActivitySummaryQueueCursor",  # one global read position per input source, no rows of a team
         "MailgunDomainRegistration",  # sending domains this region added to the shared Mailgun account; outlives teams
+        # Deferred UUID deletion queue infrastructure keyed by operation, batch and store rather than team.
+        "DeferredUuidDeletionProducerBatch",
+        "DeferredUuidDeletionEnqueuedBatch",
+        "DeferredUuidDeletionStore",
+        "DeferredUuidDeletionStoreBatch",
     }
 
     # Baseline violations — these models SHOULD have team_id but don't yet.
