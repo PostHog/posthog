@@ -863,6 +863,42 @@ def test_delete_tables_refuses_legacy_shared_table(lake: psycopg.Connection[tupl
         ensure_groups_table(lake, "groups", DucklingBackfillConfig(delete_tables=True))
 
 
+def test_groups_ensure_does_not_replay_drop_after_create_serialization_failure(
+    lake: psycopg.Connection[tuple[object, ...]],
+) -> None:
+    statements: list[str] = []
+    adapter = cast(_LakeConnection, cast(object, lake))
+    original_execute = adapter.execute
+
+    def execute(query: str | sql.Composable, params: tuple[object, ...] | None = None) -> _LakeConnection:
+        statement = query.as_string() if isinstance(query, sql.Composable) else query
+        statements.append(statement)
+        if statement.startswith("CREATE TABLE"):
+            raise psycopg.errors.SerializationFailure("could not serialize access")
+        return original_execute(query, params)
+
+    target = DucklingTarget(team_id=7, organization_id="org", bucket="unused", bucket_region="us-east-1")
+    context = MagicMock()
+    context.partition_key = "7_2025-12-31"
+    context.run.run_id = "synthetic-run"
+
+    with (
+        patch("products.managed_warehouse.dags.groups_backfill._resolve_duckling_target", return_value=target),
+        patch("products.managed_warehouse.dags.groups_backfill.resolve_groups_table", return_value="groups_production"),
+        patch("products.managed_warehouse.dags.groups_backfill.dagster_tags", return_value={}),
+        patch("posthog.dags.events_backfill_to_duckling.backfills_through_trino", return_value=False),
+        patch("posthog.dags.events_backfill_to_duckling._mint_backfill_service_credential", return_value=None),
+        patch("posthog.dags.events_backfill_to_duckling._connect_duckgres", return_value=lake),
+        patch("posthog.dags.events_backfill_to_duckling.time.sleep"),
+        patch.object(adapter, "execute", side_effect=execute),
+    ):
+        with pytest.raises(psycopg.errors.SerializationFailure):
+            run_groups_backfill(context, DucklingBackfillConfig(delete_tables=True))
+
+    assert len([statement for statement in statements if statement.startswith("DROP TABLE")]) == 1
+    assert len([statement for statement in statements if statement.startswith("CREATE TABLE")]) == 1
+
+
 @pytest.mark.parametrize(
     "alter,accepted",
     [

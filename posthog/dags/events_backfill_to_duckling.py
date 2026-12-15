@@ -1979,7 +1979,6 @@ def _check_v1_events_replacement(
     session.run(
         "check v1 replacement on v1 table",
         lambda c: _assert_v1_events_replacement_on_v1_table(target, c),
-        retry_serialization=True,
     )
 
 
@@ -3480,6 +3479,7 @@ def backfill_through_trino(
     settings: dict[str, Any],
     required_nullable_columns: Collection[str] = (),
     replacement_guard: Callable[[DuckLakeBackfillCatalog | HoglakeBackfillCatalog], None] = _no_replacement_guard,
+    after_ensure_table: Callable[[], None] | None = None,
 ) -> TrinoBackfillResult:
     """Export each item from ClickHouse and register its files through Trino instead of duckgres.
 
@@ -3493,6 +3493,9 @@ def backfill_through_trino(
     `replacement_guard` re-runs before every replacement attempt and retry. It is a check, not a lock: a
     schema upgrade that commits between the check and the statement can still race it, so destination
     schema upgrades must be serialized with in-flight v1 backfills.
+
+    `after_ensure_table` runs after the catalog table exists and before any export, so a caller can verify
+    metadata that must be visible through a separate connection.
     """
     run_id = context.run.run_id[:16]
     cluster = _get_cluster()
@@ -3538,6 +3541,8 @@ def backfill_through_trino(
                     f"{table} does not have the column types of the export, so this run rebuilds it before it "
                     "registers files"
                 )
+            if after_ensure_table is not None:
+                after_ensure_table()
     for item in exports:
         # A new prefix for every export, because an export under an earlier prefix would overwrite files that
         # DuckLake already registered with their row counts and statistics.
@@ -3798,6 +3803,7 @@ def _events_export_schema_for_destination(
 def _backfill_events_through_trino(
     context: AssetExecutionContext, config: DucklingBackfillConfig, target: DucklingTarget, dates: list[datetime]
 ) -> None:
+    after_ensure_table: Callable[[], None] | None = None
     if config.dry_run or config.skip_ducklake_registration:
         _check_events_export_schema_options(config, use_source_inserted_at=config.events_export_source_inserted_at)
         schema = _events_export_schema(config.events_export_source_inserted_at)
@@ -3813,6 +3819,10 @@ def _backfill_events_through_trino(
         )
         if schema.uses_source_inserted_at and target.backend != "hoglake":
             _validate_trino_ducklake_events_initial_defaults(target, existing_table=bool(existing_columns))
+            if not existing_columns:
+                after_ensure_table = functools.partial(
+                    _validate_trino_ducklake_events_initial_defaults, target, existing_table=True
+                )
     trino_settings = {**_merged_clickhouse_settings(context, config), **TRINO_EXPORT_SETTINGS}
     replacement_guard = (
         functools.partial(_assert_trino_v1_events_replacement_is_on_v1_table, target=target)
@@ -3828,6 +3838,7 @@ def _backfill_events_through_trino(
         settings=trino_settings,
         required_nullable_columns=schema.required_nullable_columns,
         replacement_guard=replacement_guard,
+        after_ensure_table=after_ensure_table,
         exports=[
             TrinoExport(
                 label=partition_date.strftime("%Y-%m-%d"),
@@ -3907,7 +3918,6 @@ def _run_duckling_events_backfill(context: AssetExecutionContext, config: Duckli
             existing_columns = session.run(
                 "read events destination schema",
                 lambda c: _duckgres_events_columns(c, target),
-                retry_serialization=True,
             )
             schema = _events_export_schema_for_destination(
                 config,
@@ -3918,12 +3928,22 @@ def _run_duckling_events_backfill(context: AssetExecutionContext, config: Duckli
 
             # Delete events table if requested (dangerous - loses all data)
             if config.delete_tables:
+                if schema.uses_source_inserted_at and existing_columns:
+                    session.run(
+                        "validate existing events schema",
+                        lambda c: validate_duckling_schema(
+                            context,
+                            target,
+                            c,
+                            expected_columns=schema.expected_columns,
+                            required_column_types=schema.required_column_types,
+                        ),
+                    )
                 context.log.warning("delete_tables=True: Deleting events table...")
                 try:
                     session.run(
                         "drop events table",
                         functools.partial(_drop_events_table_for_backfill, schema.uses_source_inserted_at, target),
-                        retry_serialization=True,
                     )
                 except Exception:
                     context.log.exception(f"Failed to drop events table for team_id={team_id}")
@@ -3940,7 +3960,6 @@ def _run_duckling_events_backfill(context: AssetExecutionContext, config: Duckli
                 session.run(
                     "ensure events table",
                     lambda c: ensure_events_table_exists(context, target, c, table_ddl=schema.table_ddl),
-                    retry_serialization=True,
                 )
 
             # Validate schema before starting export
@@ -3955,7 +3974,6 @@ def _run_duckling_events_backfill(context: AssetExecutionContext, config: Duckli
                         expected_columns=schema.expected_columns,
                         required_column_types=schema.required_column_types,
                     ),
-                    retry_serialization=True,
                 )
 
             _check_v1_events_replacement(config, schema.uses_source_inserted_at, session, target)
@@ -4068,7 +4086,6 @@ def _run_duckling_events_backfill(context: AssetExecutionContext, config: Duckli
                 session.run(
                     f"delete events partition {date_str}",
                     delete_events_partition,
-                    retry_serialization=True,
                 )
 
         _report_events_backfill(
@@ -4307,7 +4324,6 @@ def _run_duckling_persons_backfill(context: AssetExecutionContext, config: Duckl
                     session.run(
                         "drop persons table",
                         lambda c: c.execute(f"DROP TABLE IF EXISTS {DUCKLAKE_ALIAS}.posthog.{target.persons_table}"),
-                        retry_serialization=True,
                     )
                 except Exception:
                     context.log.exception(f"Failed to drop persons table for team_id={team_id}")
@@ -4324,7 +4340,6 @@ def _run_duckling_persons_backfill(context: AssetExecutionContext, config: Duckl
                 session.run(
                     "ensure persons table",
                     lambda c: ensure_persons_table_exists(context, target, c),
-                    retry_serialization=True,
                 )
 
             if not config.skip_schema_validation:
@@ -4332,14 +4347,12 @@ def _run_duckling_persons_backfill(context: AssetExecutionContext, config: Duckl
                 session.run(
                     "validate persons schema",
                     lambda c: validate_duckling_persons_schema(context, target, c),
-                    retry_serialization=True,
                 )
 
         persons_columns = (
             session.run(
                 "read persons column types",
                 lambda c: _persons_export_columns(c, target),
-                retry_serialization=True,
             )
             if session is not None
             else PERSONS_COLUMNS
@@ -4360,7 +4373,6 @@ def _run_duckling_persons_backfill(context: AssetExecutionContext, config: Duckl
                 session.run(
                     "delete all persons",
                     lambda c: delete_persons_partition_data(context, target, team_id, partition_date=None, conn=c),
-                    retry_serialization=True,
                 )
 
             def do_full_export(client: Client) -> str | None:
@@ -4398,7 +4410,6 @@ def _run_duckling_persons_backfill(context: AssetExecutionContext, config: Duckl
                 files_registered = session.run(
                     "register persons files (full)",
                     register_full_persons_files,
-                    retry_serialization=config.cleanup_existing_partition_data,
                 )
 
             _report_persons_backfill(
@@ -4424,7 +4435,6 @@ def _run_duckling_persons_backfill(context: AssetExecutionContext, config: Duckl
                     session.run(
                         f"delete persons partition {date_str}",
                         delete_persons_partition,
-                        retry_serialization=True,
                     )
 
                 def do_export(client: Client, date: datetime = partition_date) -> str | None:
@@ -4469,7 +4479,6 @@ def _run_duckling_persons_backfill(context: AssetExecutionContext, config: Duckl
                         total_registered += session.run(
                             f"register persons files {date_str}",
                             register_persons_files,
-                            retry_serialization=config.cleanup_existing_partition_data,
                         )
 
             _report_persons_backfill(

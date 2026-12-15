@@ -142,7 +142,7 @@ def duckling_trino_conversion(context: dagster.OpExecutionContext, config: Duckl
 
             plan = plan_table_conversion(
                 table,
-                session.run(f"describe {kind}", describe, retry_serialization=True),
+                session.run(f"describe {kind}", describe),
                 expected,
             )
             plans[kind] = plan
@@ -159,8 +159,8 @@ def duckling_trino_conversion(context: dagster.OpExecutionContext, config: Duckl
                 ) -> None:
                     _widen_column(conn, table, column, column_type)
 
-                session.run(f"widen {table}.{column}", widen, retry_serialization=True)
-            after = session.run(f"describe {kind}", describe, retry_serialization=True) or {}
+                session.run(f"widen {table}.{column}", widen)
+            after = session.run(f"describe {kind}", describe) or {}
             wrong = {col: after.get(col) for col, ty in plan.widen.items() if after.get(col) != ty}
             if wrong:
                 raise ValueError(f"{table} still has other types than the plan: {wrong}")

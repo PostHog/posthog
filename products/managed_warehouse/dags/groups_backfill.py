@@ -367,7 +367,6 @@ def run_groups_backfill(context: AssetExecutionContext, config: DucklingBackfill
             session.run(
                 "ensure groups table",
                 lambda conn: ensure_groups_table(conn, table_name, config),
-                retry_serialization=True,
             )
         for partition_date in dates:
             date_label = partition_date.strftime("%Y-%m-%d") if partition_date is not None else "full"
@@ -381,7 +380,6 @@ def run_groups_backfill(context: AssetExecutionContext, config: DucklingBackfill
                 session.run(
                     f"delete groups partition {date_label}",
                     delete_groups_partition,
-                    retry_serialization=True,
                 )
 
             def export(client: "Client", date: datetime | None = partition_date) -> str | None:
@@ -412,7 +410,6 @@ def run_groups_backfill(context: AssetExecutionContext, config: DucklingBackfill
                     files_registered += session.run(
                         f"register groups files {date_label}",
                         register_groups_files,
-                        retry_serialization=config.cleanup_existing_partition_data,
                     )
     finally:
         if session is not None:
