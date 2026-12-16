@@ -430,7 +430,8 @@ impl FingerprintStrategy {
         let mut pieces = vec![];
         fp.update(exception_type.as_bytes());
         pieces.push("Exception Type".to_string());
-        if !matches!(exc.stack, Some(Stacktrace::Resolved { frames: _ })) {
+        // An empty resolved stack carries no frame signal, so fall back to the message
+        if !matches!(&exc.stack, Some(Stacktrace::Resolved { frames }) if !frames.is_empty()) {
             fp.update(
                 self.message_normalize
                     .apply(&exc.exception_message)
@@ -578,6 +579,19 @@ mod test {
             .strategy()
             .from_exception_list(&exceptions.into())
             .value
+    }
+
+    #[test]
+    fn empty_resolved_stack_includes_message() {
+        for version in [FingerprintVersion::V1, FingerprintVersion::V2] {
+            let exc = |msg: &str| vec![exception("Error", msg, resolved_stack(vec![]))];
+            assert_ne!(value(version, exc("disk full")), value(version, exc("timeout")));
+            // Same as having no stack at all
+            assert_eq!(
+                value(version, exc("disk full")),
+                value(version, vec![exception("Error", "disk full", None)])
+            );
+        }
     }
 
     #[test]
