@@ -1016,6 +1016,10 @@ services:
             # Workload.LOGS.
             CLICKHOUSE_LOGS_CLUSTER_HOST: 'clickhouse'
             CLICKHOUSE_LOGS_CLUSTER_SECURE: 'false'
+            # Cymbal caches exception event properties in redis7 for the Error Tracking
+            # lifecycle activities this worker runs. Without this URL the activities skip
+            # the cache and query ClickHouse, where the event may not be visible yet.
+            ERROR_TRACKING_EVENT_PROPERTIES_REDIS_URL: 'redis://redis7:6379/'
             # AI provider keys for PostHog's AI features. Blank unless set in .env.
             ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
             OPENAI_API_KEY: ${OPENAI_API_KEY:-}
