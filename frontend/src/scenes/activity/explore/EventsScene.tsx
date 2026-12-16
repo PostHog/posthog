@@ -26,6 +26,7 @@ import { useAttachedContext } from 'products/posthog_ai/frontend/api/logics'
 import { buildExploreAgentContext } from '../activityAgentContext'
 import { widerActivityRange } from './defaults'
 import { eventsSceneLogic } from './eventsSceneLogic'
+import { EventTrendMenu } from './EventTrendMenu'
 import { SAMPLE_EVENTS_SOURCE } from './sampleEventRows'
 
 export function EventsScene(): JSX.Element {
@@ -78,6 +79,7 @@ export function EventsScene(): JSX.Element {
                 setQuery={setQuery}
                 context={{
                     showOpenEditorButton: true,
+                    customActions: <EventTrendMenu key="event-trend" />,
                     extraDataTableQueryFeatures: [QueryFeature.highlightExceptionEventRows],
                     dataTableMaxPaginationLimit: 200,
                     // A live-data explorer over captured events, so it keeps the hidden ones selectable.
