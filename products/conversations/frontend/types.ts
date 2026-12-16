@@ -171,6 +171,7 @@ export interface Ticket {
     session_id?: string
     session_context?: {
         replay_url?: string
+        session_replay_url?: string
         current_url?: string
         [key: string]: any
     }
@@ -209,6 +210,7 @@ export interface ConversationTicket {
     session_id?: string
     session_context?: {
         replay_url?: string
+        session_replay_url?: string
         current_url?: string
         [key: string]: any
     }
