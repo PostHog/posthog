@@ -3885,6 +3885,56 @@ describe('dashboardLogic', () => {
         })
     })
 
+    it.each([
+        [urls.dashboard(5), urls.dashboard(5), true],
+        [urls.projectHomepage(), urls.projectHomepage(), true],
+        [urls.sharedDashboard('example'), urls.sharedDashboard('example'), true],
+        [urls.dashboard(6), urls.dashboard(6), false],
+        [urls.dashboard(5), urls.dashboard(6), false],
+        [urls.dashboard(5), urls.projectHomepage(), false],
+        [urls.dashboard(5), urls.dashboards(), false],
+    ])('reports dashboard analysis from %s to %s only for the original route', async (start, end, expected) => {
+        const capture = jest.spyOn(posthog, 'capture').mockImplementation()
+        jest.useFakeTimers()
+        try {
+            logic = dashboardLogic({ id: 5 })
+            logic.mount()
+            logic.actions.loadDashboardMetadataSuccess(dashboardResult(5, []))
+            router.actions.push(start)
+            logic.actions.reportDashboardViewed()
+            expect(router.values.location.pathname).toBe(`/project/${MOCK_TEAM_ID}${start}`)
+            router.actions.push(end)
+
+            await jest.advanceTimersByTimeAsync(1)
+
+            expect(capture.mock.calls.filter(([event]) => event === 'dashboard analyzed')).toEqual(
+                expected ? [['dashboard analyzed', expect.objectContaining({ dashboard_id: 5, source: 'web' })]] : []
+            )
+        } finally {
+            jest.useRealTimers()
+            capture.mockRestore()
+        }
+    })
+
+    it('keeps a pending dashboard view when another dashboard reports analysis', async () => {
+        const capture = jest.spyOn(posthog, 'capture').mockImplementation()
+        jest.useFakeTimers()
+        try {
+            logic = dashboardLogic({ id: 5 })
+            logic.mount()
+            logic.actions.reportDashboardViewedEvent(dashboards[5], null)
+            logic.actions.reportDashboardViewedEvent(dashboards[6], null, 10)
+
+            await jest.advanceTimersByTimeAsync(500)
+
+            expect(capture).toHaveBeenCalledWith('viewed dashboard', expect.objectContaining({ dashboard_id: 5 }))
+            expect(capture).toHaveBeenCalledWith('dashboard analyzed', expect.objectContaining({ dashboard_id: 6 }))
+        } finally {
+            jest.useRealTimers()
+            capture.mockRestore()
+        }
+    })
+
     it('captures a dashboard view after the logic unmounts during the debounce', async () => {
         const capture = jest.spyOn(posthog, 'capture').mockImplementation()
         jest.useFakeTimers()

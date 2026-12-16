@@ -57,6 +57,7 @@ import { accessLevelSatisfied } from 'lib/utils/accessControlUtils'
 import { deleteInsightWithUndo } from 'lib/utils/deleteWithUndo'
 import { getJSHeapMemory, uuid } from 'lib/utils/dom'
 import { DashboardEventSource, eventUsageLogic, filtersForAnalytics, sanitizeQuery } from 'lib/utils/eventUsageLogic'
+import { pathFromWindowToRoutes } from 'lib/utils/kea-router'
 import { objectsEqual } from 'lib/utils/objects'
 import { shouldCancelQuery } from 'lib/utils/requests'
 import { getRelativeNextPath, toParams } from 'lib/utils/url'
@@ -7208,7 +7209,6 @@ export const dashboardLogic = kea<dashboardLogicType>([
             }
         },
         reportDashboardViewedEvent: ({ dashboard, lastRefreshed, delay }) => {
-            clearTimeout(dashboardViewedTimeout)
             const captureDashboardView = (): void => {
                 const properties = dashboardViewedProperties(dashboard, lastRefreshed, userLogic.values.user?.uuid)
                 const eventName = delay ? 'dashboard analyzed' : 'viewed dashboard' // `viewed dashboard` name is kept for backwards compatibility
@@ -7217,6 +7217,7 @@ export const dashboardLogic = kea<dashboardLogicType>([
             if (delay) {
                 captureDashboardView()
             } else {
+                clearTimeout(dashboardViewedTimeout)
                 dashboardViewedTimeout = setTimeout(captureDashboardView, 500) // Debounce to avoid noisy events from continuous navigation
             }
         },
@@ -7230,11 +7231,17 @@ export const dashboardLogic = kea<dashboardLogicType>([
                 const insights = tiles.map((t) => t.insight).filter((i): i is InsightModel => !!i)
                 actions.reportInsightsViewed(insights)
 
+                const { pathname } = router.values.location
                 await breakpoint(IS_TEST_MODE ? 1 : 10000) // Tests will wait for all breakpoints to finish
+                if (router.values.location.pathname !== pathname) {
+                    return
+                }
+
+                const route = pathFromWindowToRoutes(pathname)
                 if (
-                    router.values.location.pathname === urls.dashboard(dashboard.id) ||
-                    router.values.location.pathname === urls.projectHomepage() ||
-                    router.values.location.pathname.startsWith(urls.sharedDashboard(''))
+                    route === urls.dashboard(dashboard.id) ||
+                    route === urls.projectHomepage() ||
+                    route.startsWith(urls.sharedDashboard(''))
                 ) {
                     actions.reportDashboardViewedEvent(dashboard, lastDashboardRefresh, 10)
                 }
