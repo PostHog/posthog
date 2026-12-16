@@ -473,7 +473,10 @@ class EventsQueryRunner(AnalyticsQueryRunner[EventsQueryResponse]):
         return FLAG_EVALUATIONS_LIST_TABLE
 
     def get_cache_key_variant(self) -> str:
-        return super().get_cache_key_variant() + self._list_table.cache_key_variant
+        variant = super().get_cache_key_variant() + self._list_table.cache_key_variant
+        if self._list_table is EVENTS_LIST_TABLE and not self.team.ingested_event:
+            return f"{variant}_before_ingestion"
+        return variant
 
     def _property_where_expr(self, prop: QueryPropertyFilter, table: EventsListTable) -> ast.Expr:
         if table is not FLAG_EVALUATIONS_LIST_TABLE:

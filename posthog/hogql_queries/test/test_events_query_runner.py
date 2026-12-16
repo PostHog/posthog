@@ -1674,6 +1674,32 @@ class TestEventsQueryRunner(ClickhouseTestMixin, APIBaseTest):
         assert isinstance(response, CachedEventsQueryResponse)
         assert [row[0] for row in response.results] == [expected_flag_key]
 
+    def test_first_ingestion_refreshes_a_cached_empty_events_list(self) -> None:
+        query = EventsQuery(kind="EventsQuery", select=["event"], after="-1h", orderBy=["timestamp DESC"])
+
+        def read_events() -> CachedEventsQueryResponse:
+            response = EventsQueryRunner(query=query, team=self.team).run()
+            assert isinstance(response, CachedEventsQueryResponse)
+            return response
+
+        self.team.ingested_event = False
+        with time_machine.travel("2026-01-15T12:00:00Z", tick=False) as clock:
+            assert read_events().results == []
+            assert read_events().is_cached
+
+            clock.shift(timedelta(seconds=10))
+            _create_event(team=self.team, distinct_id="visitor", event="order_placed")
+            flush_persons_and_events()
+            self.team.ingested_event = True
+            clock.shift(timedelta(seconds=1))
+
+            after = read_events()
+            assert [row[0] for row in after.results] == ["order_placed"]
+
+            repeated = read_events()
+            assert repeated.is_cached
+            assert repeated.results == after.results
+
     def test_forcing_reads_to_events_skips_a_list_cached_from_flag_evaluations(self):
         self._set_flag_evaluations_mode(FlagEvaluationsMode.READ_FLAG_EVALUATIONS)
         self._create_flag_calls_in_both_tables()
