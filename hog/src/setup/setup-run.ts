@@ -130,7 +130,8 @@ export class SetupRun {
             return !base || base.completed.includes(step) ? base : { ...base, completed: [...base.completed, step] }
         })
 
-        this.ctx.telemetry.capture('hog setup step completed', { step })
+        // Keep step for existing queries. setup_step lets command and completion events share a breakdown.
+        this.ctx.telemetry.capture('hog setup step completed', { step, setup_step: step })
     }
 
     // What `hog setup` returns when a step stops for the person or the agent.

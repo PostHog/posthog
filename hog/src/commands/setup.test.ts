@@ -361,11 +361,18 @@ describe('hog setup', () => {
             { product_type: 'feature_flags', metadata: { source: 'hog setup' } },
         ])
         const installId = machine.files['/home/test/.posthog/hog-telemetry-id']?.trim()
-        expect(telemetryEvents(loggedIn)[0]).toMatchObject({
+        const events = telemetryEvents(loggedIn)
+        expect(events[0]).toMatchObject({
             event: '$identify',
             distinct_id: 'user-1',
             properties: { $anon_distinct_id: installId },
         })
+        expect(events.filter(({ event }) => event === 'hog setup step completed')).toMatchObject([
+            { properties: { step: 'login', setup_step: 'login' } },
+            { properties: { step: 'project', setup_step: 'project' } },
+            { properties: { step: 'agents-md', setup_step: 'agents-md' } },
+        ])
+        expect(events.find(({ event }) => event === 'posthog cli command run')?.properties.setup_step).toBe('install')
 
         await machine.run(['skills', 'read', 'instrument-integration'])
         await machine.run([
