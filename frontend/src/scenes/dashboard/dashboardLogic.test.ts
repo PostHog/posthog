@@ -41,7 +41,7 @@ import { dashboardsModel } from '~/models/dashboardsModel'
 import { insightsModel } from '~/models/insightsModel'
 import { examples } from '~/queries/examples'
 import { variableDataLogic } from '~/queries/nodes/DataVisualization/Components/Variables/variableDataLogic'
-import { HogQLVariable, InsightVizNode, NodeKind, TrendsQuery } from '~/queries/schema/schema-general'
+import { DashboardFilter, HogQLVariable, InsightVizNode, NodeKind, TrendsQuery } from '~/queries/schema/schema-general'
 import { initKeaTests } from '~/test/init'
 import {
     DashboardPlacement,
@@ -5314,11 +5314,13 @@ describe('dashboardLogic', () => {
             urlValue,
             dashboardOverride,
             insightOverride,
+            savedFilters,
             insightCount = 1,
         }: {
             urlValue?: string | null
             dashboardOverride?: Partial<HogQLVariable>
             insightOverride?: Partial<HogQLVariable>
+            savedFilters?: DashboardFilter
             insightCount?: number
         }): Promise<void> => {
             router.actions.push(
@@ -5362,6 +5364,7 @@ describe('dashboardLogic', () => {
                         })
                     ),
                 ]),
+                persisted_filters: savedFilters,
                 persisted_variables: dashboardOverride
                     ? {
                           [variableId]: {
@@ -5593,7 +5596,11 @@ describe('dashboardLogic', () => {
         })
 
         it('discards filter and SQL variable changes and restores the saved settings', async () => {
-            await mountDashboardWithVariable({ urlValue: 'url-val' })
+            await mountDashboardWithVariable({
+                urlValue: 'url-val',
+                dashboardOverride: { value: 'persisted', isNull: false },
+                savedFilters: { date_from: '-24h' },
+            })
             router.actions.push('/', {
                 [dashboardUtils.SEARCH_PARAM_FILTERS_KEY]: JSON.stringify({ date_from: '-7d' }),
                 [dashboardUtils.SEARCH_PARAM_QUERY_VARIABLES_KEY]: JSON.stringify({ organization: 'url-val' }),
@@ -5606,7 +5613,10 @@ describe('dashboardLogic', () => {
             }).toFinishAllListeners()
 
             expect(router.values.searchParams).toEqual({})
-            expect(logic.values.currentDashboardSettings).toEqual({ filters: {}, variables: {} })
+            expect(logic.values.currentDashboardSettings).toEqual({
+                filters: { date_from: '-24h' },
+                variables: { [variableId]: { ...baseVariable, value: 'persisted', isNull: false } },
+            })
         })
 
         it('saves filter and SQL variable edits in one dashboard update', async () => {
