@@ -175,10 +175,15 @@ _CONNECTOR_WRITE_VERBS = frozenset(
 
 def is_read_only_connector_tool(tool_name: str, annotations: dict[str, Any] | None = None) -> bool:
     tokens = [token for token in _WORD_SPLIT.split(_CAMEL_CASE_BOUNDARY.sub(" ", tool_name).lower()) if token]
+    write_tokens = {
+        token
+        for index, token in enumerate(tokens)
+        if not (token == "merge" and index + 1 < len(tokens) and tokens[index + 1] in {"request", "requests"})
+    }
     return bool(
         tokens
         and tokens[0] in _CONNECTOR_READ_VERBS
-        and not set(tokens) & _CONNECTOR_WRITE_VERBS
+        and not write_tokens & _CONNECTOR_WRITE_VERBS
         and not is_destructive_tool(tool_name, annotations)
         and (annotations or {}).get("readOnlyHint") is True
     )

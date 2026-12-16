@@ -38,6 +38,9 @@ class TestReadOnlyToolDetection(SimpleTestCase):
             ("hint_non_bool_ignored", "list_issues", {"readOnlyHint": "true"}, False),
             ("write_verb_ignores_hint", "create_issue", {"readOnlyHint": True}, False),
             ("chained_write_verb", "get_and_update_issue", {"readOnlyHint": True}, False),
+            ("merge_request_noun", "get_merge_request", {"readOnlyHint": True}, True),
+            ("merge_requests_noun", "list_merge_requests", {"readOnlyHint": True}, True),
+            ("merge_as_verb_still_write", "merge_branches", {"readOnlyHint": True}, False),
             ("destructive_hint_wins", "get_issue", {"readOnlyHint": True, "destructiveHint": True}, False),
         ]
     )
