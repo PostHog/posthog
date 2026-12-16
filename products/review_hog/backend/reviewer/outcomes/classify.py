@@ -539,7 +539,6 @@ async def classify_report(
             logger.warning(
                 "Report %s hit the %d judge-call ceiling; %d candidate finding(s) settled unjudged",
                 report.id,
-                OUTCOME_MAX_EXTRA_COMPARE_BASES,
                 OUTCOME_MAX_JUDGE_CALLS_PER_REPORT,
                 len(candidates) - judged,
             )
