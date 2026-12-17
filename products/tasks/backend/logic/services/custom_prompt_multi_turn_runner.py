@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 from uuid import UUID
 
 from pydantic import BaseModel, JsonValue, ValidationError
+from temporalio.service import RPCError, RPCStatusCode
 
 from products.tasks.backend.facade.api import record_run_failure_cause
 from products.tasks.backend.facade.contracts import SessionFile
@@ -26,6 +27,7 @@ from products.tasks.backend.logic.services.custom_prompt_internals import (
     EmptyAgentTurnError,
     OutputFn,
     TurnPollTimeout,
+    WorkflowClosedError,
     _create_task_and_trigger as create_task_and_trigger,
     extract_json_from_text,
     poll_for_turn,
@@ -56,6 +58,8 @@ def turn_failure_error_type(error: BaseException) -> str | None:
         return "poll_timeout"
     if isinstance(error, AgentTurnRefused):
         return error.category
+    if isinstance(error, WorkflowClosedError):
+        return "workflow_closed"
     if isinstance(error, (EmptyAgentTurnError, ValidationError, ValueError)):
         return "output_parse_failed"
     return None
@@ -418,7 +422,16 @@ class MultiTurnSession:
         self._last_turn_error_type = None
         if self.poll_deadline is not None and time.monotonic() >= self.poll_deadline:
             raise TimeoutError("The case time budget expired before the next turn")
-        await self._workflow_handle.signal(ProcessTaskWorkflow.send_followup_message, message)
+        try:
+            await self._workflow_handle.signal(ProcessTaskWorkflow.send_followup_message, message)
+        except RPCError as error:
+            if error.status == RPCStatusCode.NOT_FOUND:
+                closed = WorkflowClosedError(
+                    f"Task workflow already closed when sending follow-up (run={self.task_run.id}, label={label})"
+                )
+                self._last_turn_error_type = turn_failure_error_type(closed)
+                raise closed from error
+            raise
         logger.info(
             "multi_turn: sent followup run=%s label=%s attempt=%d",
             self.task_run.id,

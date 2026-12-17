@@ -118,6 +118,7 @@ from products.tasks.backend.facade.agents import (
     MultiTurnSession,
     RepositoryContextUnavailable,
     SandboxRunFailed,
+    WorkflowClosedError,
 )
 from products.tasks.backend.facade.contracts import AgentStartupFailure
 from products.tasks.backend.facade.repo_selection_types import ReportResearchContext, RepositoryDiscoveryScope
@@ -2810,6 +2811,26 @@ async def test_run_multi_turn_research_ends_session_when_followup_fails():
 
     session.end.assert_awaited_once()
     assert session.end.await_args.kwargs["status"] == "failed"
+
+
+async def test_run_multi_turn_research_ends_session_failed_when_workflow_already_closed() -> None:
+    signals = _build_signals()
+    workflow_closed = WorkflowClosedError("Task workflow already closed when sending follow-up")
+
+    session = Mock()
+    session.send_followup = AsyncMock(side_effect=workflow_closed)
+    session.end = AsyncMock()
+    first_finding = SignalFinding(signal_id="sig-1", relevant_code_paths=[], data_queried="", verified=True)
+
+    with patch(
+        "products.tasks.backend.facade.agents.MultiTurnSession.start",
+        AsyncMock(return_value=(session, first_finding)),
+    ):
+        with pytest.raises(WorkflowClosedError) as raised:
+            await run_multi_turn_research(signals, Mock())
+
+    assert raised.value is workflow_closed
+    session.end.assert_awaited_once_with(status="failed", error=str(workflow_closed), error_type="workflow_closed")
 
 
 @pytest.mark.asyncio

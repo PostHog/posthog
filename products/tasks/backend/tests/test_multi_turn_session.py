@@ -3,7 +3,7 @@ import asyncio
 import logging
 from pathlib import Path
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 from uuid import UUID, uuid4
 
 import pytest
@@ -33,6 +33,7 @@ from products.tasks.backend.logic.services.custom_prompt_internals import (
     SandboxRunFailed,
     TurnPollResult,
     TurnPollTimeout,
+    WorkflowClosedError,
     _create_task_and_trigger,
     _extract_agent_error,
     create_task_and_trigger,
@@ -1955,6 +1956,100 @@ class TestMultiTurnSessionRetry:
             await session.send_followup("x", _Resp, label="priority")
 
         assert captured_skip_lines == [5, 99]
+
+
+class TestMultiTurnSessionFollowupAfterWorkflowClosed:
+    """Follow-up delivery to a task workflow that already closed must surface a
+    typed terminal-session error, distinct from JSON parse failures and
+    unrelated transport failures."""
+
+    def _make_session(self, signal_side_effect: Any) -> MultiTurnSession:
+        workflow_handle = AsyncMock()
+        workflow_handle.signal = AsyncMock(side_effect=signal_side_effect)
+        return MultiTurnSession(
+            task=object(),  # type: ignore[arg-type]
+            task_run=FakeTaskRun(),  # type: ignore[arg-type]
+            _workflow_handle=workflow_handle,
+        )
+
+    @pytest.mark.asyncio
+    async def test_send_followup_raises_workflow_closed_error_when_signal_is_rejected(self) -> None:
+        session = self._make_session(RPCError("workflow execution already completed", RPCStatusCode.NOT_FOUND, b""))
+        poll = AsyncMock()
+        with patch(
+            "products.tasks.backend.logic.services.custom_prompt_multi_turn_runner.poll_for_turn",
+            new=poll,
+        ):
+            with pytest.raises(WorkflowClosedError):
+                await session.send_followup("question", _Resp, label="followup", json_retry_prompt="Return valid JSON")
+        poll.assert_not_awaited()
+        cast(AsyncMock, session._workflow_handle).signal.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_send_followup_raw_raises_workflow_closed_error_when_signal_is_rejected(self) -> None:
+        session = self._make_session(RPCError("workflow execution already completed", RPCStatusCode.NOT_FOUND, b""))
+        poll = AsyncMock()
+        with patch(
+            "products.tasks.backend.logic.services.custom_prompt_multi_turn_runner.poll_for_turn",
+            new=poll,
+        ):
+            with pytest.raises(WorkflowClosedError):
+                await session.send_followup_raw("question", label="followup")
+        poll.assert_not_awaited()
+        cast(AsyncMock, session._workflow_handle).signal.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_unrelated_rpc_error_propagates_from_followup_signal(self) -> None:
+        session = self._make_session(RPCError("unavailable", RPCStatusCode.UNAVAILABLE, b""))
+        poll = AsyncMock()
+        with patch(
+            "products.tasks.backend.logic.services.custom_prompt_multi_turn_runner.poll_for_turn",
+            new=poll,
+        ):
+            with pytest.raises(RPCError):
+                await session.send_followup("question", _Resp, label="followup")
+        poll.assert_not_awaited()
+        cast(AsyncMock, session._workflow_handle).signal.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_workflow_closing_between_turns_is_terminal_for_the_next_followup(self) -> None:
+        session = self._make_session(
+            [None, RPCError("workflow execution already completed", RPCStatusCode.NOT_FOUND, b"")]
+        )
+        poll = AsyncMock(
+            return_value=TurnPollResult(last_message='{"value": "ok"}', full_log=None, total_lines=10, printed_lines=5)
+        )
+        with patch(
+            "products.tasks.backend.logic.services.custom_prompt_multi_turn_runner.poll_for_turn",
+            new=poll,
+        ):
+            result = await session.send_followup("first", _Resp, label="first")
+            assert result.value == "ok"
+            with pytest.raises(WorkflowClosedError):
+                await session.send_followup("second", _Resp, label="second")
+        assert poll.await_count == 1
+
+    @pytest.mark.asyncio
+    async def test_ended_session_records_workflow_closed_failure_cause(self) -> None:
+        session = self._make_session(RPCError("workflow execution already completed", RPCStatusCode.NOT_FOUND, b""))
+        with patch(
+            "products.tasks.backend.logic.services.custom_prompt_multi_turn_runner.poll_for_turn",
+            new=AsyncMock(),
+        ):
+            with pytest.raises(WorkflowClosedError):
+                await session.send_followup("question", _Resp, label="followup")
+        recorded: dict[str, str] = {}
+        with patch(
+            "products.tasks.backend.logic.services.custom_prompt_multi_turn_runner.record_run_failure_cause",
+            side_effect=lambda run_id, error_type: recorded.update({run_id: error_type}),
+        ):
+            await session.end(status="failed", error="workflow closed")
+        assert recorded == {session.task_run.id: "workflow_closed"}
+
+    def test_turn_failure_error_type_distinguishes_workflow_closed_from_parse_and_transport_failures(self) -> None:
+        assert turn_failure_error_type(WorkflowClosedError("workflow already closed")) == "workflow_closed"
+        assert turn_failure_error_type(ValueError("bad json")) == "output_parse_failed"
+        assert turn_failure_error_type(RPCError("unavailable", RPCStatusCode.UNAVAILABLE, b"")) is None
 
 
 @pytest.mark.django_db(transaction=True)
