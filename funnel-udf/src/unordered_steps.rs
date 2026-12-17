@@ -1,12 +1,19 @@
-use crate::steps::{Args, EnteredTimestamp, Event, Result, DEFAULT_ENTERED_TIMESTAMP};
+use crate::steps::{Args, Event, Result};
 use crate::PropVal;
 use std::collections::VecDeque;
 use std::iter::repeat;
 use uuid::Uuid;
 
-struct Vars {
-    max_step: (usize, EnteredTimestamp),
-    events_by_step: Vec<VecDeque<Event>>,
+#[derive(Default)]
+struct MaxStep {
+    step: usize,
+    timings: Vec<f64>,
+    uuids: Vec<Uuid>,
+}
+
+struct Vars<'a> {
+    max_step: MaxStep,
+    events_by_step: Vec<VecDeque<&'a Event>>,
     num_steps_completed: usize,
 }
 
@@ -33,7 +40,7 @@ impl AggregateFunnelRowUnordered {
     fn loop_prop_val(&mut self, args: &Args, prop_val: &PropVal) {
         let mut vars = Vars {
             events_by_step: repeat(VecDeque::new()).take(args.num_steps).collect(),
-            max_step: (0, DEFAULT_ENTERED_TIMESTAMP.clone()),
+            max_step: MaxStep::default(),
             num_steps_completed: 0,
         };
 
@@ -53,37 +60,37 @@ impl AggregateFunnelRowUnordered {
         for (i, event) in all_events.iter().enumerate() {
             self.process_event(args, &mut vars, event, prop_val);
             // If we've completed all steps, we can finalize right away
-            if vars.max_step.0 == args.num_steps {
+            if vars.max_step.step == args.num_steps {
                 break;
             }
             // Call update_max_step if this is the last event
             if i == all_events.len() - 1 {
-                self.update_max_step(&mut vars, event);
+                self.update_max_step(&mut vars);
             }
         }
 
         // After processing all events, return the result
         self.results.push(Result(
-            vars.max_step.0 as i8 - 1,
+            vars.max_step.step as i8 - 1,
             prop_val.clone(),
             vars.max_step
-                .1
                 .timings
                 .windows(2)
                 .map(|w| w[1] - w[0])
                 .collect(),
-            vars.max_step
-                .1
-                .uuids
-                .iter()
-                .map(|uuid| vec![*uuid])
-                .collect(),
-            2_u32.pow(vars.max_step.0 as u32) - 1,
+            vars.max_step.uuids.iter().map(|uuid| vec![*uuid]).collect(),
+            2_u32.pow(vars.max_step.step as u32) - 1,
         ));
     }
 
     #[inline(always)]
-    fn process_event(&mut self, args: &Args, vars: &mut Vars, event: &Event, prop_val: &PropVal) {
+    fn process_event<'a>(
+        &mut self,
+        args: &Args,
+        vars: &mut Vars<'a>,
+        event: &'a Event,
+        prop_val: &PropVal,
+    ) {
         // Find the latest event timestamp
         let latest_timestamp = event.timestamp;
 
@@ -118,7 +125,7 @@ impl AggregateFunnelRowUnordered {
             }
 
             // Update max_step if we've completed more steps than before
-            self.update_max_step(vars, event);
+            self.update_max_step(vars);
 
             // Here we need to remove the oldest event and potentially decrement the num_steps_completed
             vars.events_by_step[oldest_event_index].pop_front();
@@ -166,12 +173,12 @@ impl AggregateFunnelRowUnordered {
         if vars.events_by_step[min_timestamp_step - 1].is_empty() {
             vars.num_steps_completed += 1;
         }
-        vars.events_by_step[min_timestamp_step - 1].push_back(event.clone());
+        vars.events_by_step[min_timestamp_step - 1].push_back(event);
     }
 
     #[inline(always)]
-    fn update_max_step(&self, vars: &mut Vars, event: &Event) {
-        if vars.num_steps_completed > vars.max_step.0 {
+    fn update_max_step(&self, vars: &mut Vars) {
+        if vars.num_steps_completed > vars.max_step.step {
             let mut timestamps_with_uuids: Vec<(f64, Uuid)> = vars
                 .events_by_step
                 .iter()
@@ -189,17 +196,11 @@ impl AggregateFunnelRowUnordered {
                 .map(|(_, u)| *u)
                 .collect::<Vec<Uuid>>();
 
-            vars.max_step = (
-                vars.num_steps_completed,
-                EnteredTimestamp {
-                    timestamp: event.timestamp,
-                    excluded: false,
-                    timings,
-                    uuids,
-                    steps: 0,
-                    step_uuids: vec![],
-                },
-            );
+            vars.max_step = MaxStep {
+                step: vars.num_steps_completed,
+                timings,
+                uuids,
+            };
         }
     }
 }

@@ -4,21 +4,24 @@ use crate::unordered_steps::AggregateFunnelRowUnordered;
 use itertools::Itertools;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::iter::repeat;
+use std::iter::{repeat, successors};
+use std::slice::from_ref;
 use uuid::Uuid;
 
-#[derive(Clone, Deserialize)]
-pub struct EnteredTimestamp {
-    pub timestamp: f64,
-    pub excluded: bool,
-    pub timings: Vec<f64>,
-    pub uuids: Vec<Uuid>,
-    pub steps: u32,
-    // The event of every step on the path, optional steps included, in step order. Only the replay slots read it.
-    // `uuids` keeps the required steps only, because the duplicate-event check reads it and an optional step must
-    // not change which paths count.
-    #[serde(default)]
-    pub step_uuids: Vec<Uuid>,
+#[derive(Clone, Copy)]
+struct EnteredTimestamp {
+    timestamp: f64,
+    excluded: bool,
+    steps: u32,
+    last_node: Option<usize>,
+}
+
+struct PathNode {
+    timestamp: f64,
+    uuid: Uuid,
+    // Optional steps must not change timings or which paths count.
+    required: bool,
+    previous: Option<usize>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -55,6 +58,16 @@ struct Vars {
     max_step: (usize, EnteredTimestamp),
     event_uuids: Vec<Vec<Uuid>>,
     entered_timestamp: Vec<EnteredTimestamp>,
+    path_nodes: Vec<PathNode>,
+}
+
+fn path_from_last_step(
+    nodes: &[PathNode],
+    last_node: Option<usize>,
+) -> impl Iterator<Item = &PathNode> {
+    successors(last_node.map(|index| &nodes[index]), |node| {
+        node.previous.map(|index| &nodes[index])
+    })
 }
 
 struct AggregateFunnelRow {
@@ -64,13 +77,11 @@ struct AggregateFunnelRow {
 
 const MAX_REPLAY_EVENTS: usize = 10;
 
-pub const DEFAULT_ENTERED_TIMESTAMP: EnteredTimestamp = EnteredTimestamp {
+const DEFAULT_ENTERED_TIMESTAMP: EnteredTimestamp = EnteredTimestamp {
     timestamp: 0.0,
     excluded: false,
-    timings: vec![],
-    uuids: vec![],
     steps: 0,
-    step_uuids: vec![],
+    last_node: None,
 };
 
 pub fn run(args: &Args) -> Vec<Result> {
@@ -124,12 +135,13 @@ impl AggregateFunnelRow {
     #[inline(always)]
     fn loop_prop_val(&mut self, args: &Args, prop_val: &PropVal) {
         let mut vars = Vars {
-            max_step: (0, DEFAULT_ENTERED_TIMESTAMP.clone()),
+            max_step: (0, DEFAULT_ENTERED_TIMESTAMP),
             event_uuids: repeat(Vec::new()).take(args.num_steps).collect(),
-            entered_timestamp: vec![DEFAULT_ENTERED_TIMESTAMP.clone(); args.num_steps + 1],
+            entered_timestamp: vec![DEFAULT_ENTERED_TIMESTAMP; args.num_steps + 1],
+            path_nodes: Vec::new(),
         };
 
-        let filtered_events = args
+        let filtered_events: Vec<&Event> = args
             .value
             .iter()
             .filter(|e| {
@@ -139,27 +151,19 @@ impl AggregateFunnelRow {
                     true
                 }
             })
-            .chunk_by(|e| e.timestamp);
+            .collect();
 
-        for (timestamp, events_with_same_timestamp) in &filtered_events {
-            let events_with_same_timestamp: Vec<_> = events_with_same_timestamp.collect();
+        for events_with_same_timestamp in
+            filtered_events.chunk_by(|a, b| a.timestamp == b.timestamp)
+        {
             vars.entered_timestamp[0] = EnteredTimestamp {
-                timestamp,
-                excluded: false,
-                timings: vec![],
-                uuids: vec![],
-                steps: 0,
-                step_uuids: vec![],
+                timestamp: events_with_same_timestamp[0].timestamp,
+                ..DEFAULT_ENTERED_TIMESTAMP
             };
 
             if events_with_same_timestamp.len() == 1 {
-                self.process_event(
-                    args,
-                    &mut vars,
-                    events_with_same_timestamp[0],
-                    prop_val,
-                    false,
-                );
+                let event = events_with_same_timestamp[0];
+                self.process_event(args, &mut vars, event, &event.steps, prop_val, false);
             } else if events_with_same_timestamp
                 .iter()
                 .map(|x| &x.steps)
@@ -167,7 +171,7 @@ impl AggregateFunnelRow {
             {
                 // Deal with the most common case where they are all the same event (order doesn't matter)
                 for event in events_with_same_timestamp {
-                    self.process_event(args, &mut vars, event, prop_val, false);
+                    self.process_event(args, &mut vars, event, &event.steps, prop_val, false);
                 }
             } else {
                 // Handle permutations for different events with the same timestamp
@@ -181,16 +185,13 @@ impl AggregateFunnelRow {
                             .steps
                             .iter()
                             .filter(|&&step| step > 0)
-                            .map(|&step| Event {
-                                steps: vec![step],
-                                ..event.clone()
-                            })
+                            .map(move |step| (step, event))
                     })
-                    .sorted_by_key(|event| event.steps[0]);
+                    .sorted_by_key(|(step, _)| **step);
 
                 // Run exclusions, if they exist, then run matching events.
-                for event in sorted_events {
-                    self.process_event(args, &mut vars, &event, prop_val, true);
+                for (step, event) in sorted_events {
+                    self.process_event(args, &mut vars, event, from_ref(step), prop_val, true);
                 }
             }
 
@@ -202,7 +203,7 @@ impl AggregateFunnelRow {
 
         // Find the furthest step we have made it to and print it
         let final_index = vars.max_step.0;
-        let final_value = &vars.max_step.1;
+        let final_value = vars.max_step.1;
 
         if final_value.excluded {
             self.results
@@ -216,21 +217,26 @@ impl AggregateFunnelRow {
             .filter(|i| **i <= final_index as i8)
             .count();
 
-        let matched_steps = (0..final_index).filter(|i| final_value.steps & (1 << i) != 0);
-        for (step_index, uuid) in matched_steps.zip(&final_value.step_uuids) {
+        let matched_steps = (0..final_index)
+            .rev()
+            .filter(|i| final_value.steps & (1 << i) != 0);
+        let mut timings = Vec::with_capacity(final_index);
+        for (step_index, node) in
+            matched_steps.zip(path_from_last_step(&vars.path_nodes, final_value.last_node))
+        {
             // Always put the actual event uuids first, we use it to extract timestamps
             // This might create duplicates, but that's fine (we can remove it in clickhouse)
-            vars.event_uuids[step_index].insert(0, *uuid);
+            vars.event_uuids[step_index].insert(0, node.uuid);
+            if node.required {
+                timings.push(node.timestamp);
+            }
         }
+        timings.reverse();
 
         self.results.push(Result(
             (final_index - 1 - optional_count) as i8,
             prop_val.clone(),
-            final_value
-                .timings
-                .windows(2)
-                .map(|w| w[1] - w[0])
-                .collect(),
+            timings.windows(2).map(|w| w[1] - w[0]).collect(),
             vars.event_uuids,
             final_value.steps,
         ))
@@ -242,10 +248,11 @@ impl AggregateFunnelRow {
         args: &Args,
         vars: &mut Vars,
         event: &Event,
+        steps: &[i8],
         prop_val: &PropVal,
         processing_multiple_events: bool,
     ) {
-        for step in event.steps.iter().rev() {
+        for step in steps.iter().rev() {
             let mut exclusion = false;
             let step = (if *step < 0 {
                 exclusion = true;
@@ -278,7 +285,7 @@ impl AggregateFunnelRow {
                 && vars.entered_timestamp[step].timestamp != 0.0;
 
             if in_match_window && !already_reached_this_step {
-                let previous_step = &vars.entered_timestamp[previous_step_index];
+                let previous_step = vars.entered_timestamp[previous_step_index];
 
                 if exclusion {
                     if !previous_step.excluded {
@@ -298,29 +305,26 @@ impl AggregateFunnelRow {
                         .map(|breakdown_step| previous_step_index == breakdown_step)
                         .unwrap_or(false)
                         && *prop_val != event.breakdown;
-                    let already_used_event =
-                        processing_multiple_events && previous_step.uuids.contains(&event.uuid);
+                    let already_used_event = processing_multiple_events
+                        && path_from_last_step(&vars.path_nodes, previous_step.last_node)
+                            .any(|node| node.required && node.uuid == event.uuid);
 
                     if !is_unmatched_step_attribution && !already_used_event {
-                        let mut t = previous_step.timings.clone();
-                        let mut u = previous_step.uuids.clone();
-                        if !args.optional_steps.contains(&(step as i8)) {
-                            t.push(event.timestamp);
-                            u.push(event.uuid);
-                        }
-                        let mut s = previous_step.step_uuids.clone();
-                        s.push(event.uuid);
+                        vars.path_nodes.push(PathNode {
+                            timestamp: event.timestamp,
+                            uuid: event.uuid,
+                            required: !args.optional_steps.contains(&(step as i8)),
+                            previous: previous_step.last_node,
+                        });
                         let new_entered_timestamp = EnteredTimestamp {
                             timestamp: previous_step.timestamp,
                             excluded: previous_step.excluded,
-                            timings: t,
-                            uuids: u,
                             steps: previous_step.steps | (1 << (step - 1)),
-                            step_uuids: s,
+                            last_node: Some(vars.path_nodes.len() - 1),
                         };
 
                         if !previous_step.excluded {
-                            vars.entered_timestamp[step] = new_entered_timestamp.clone();
+                            vars.entered_timestamp[step] = new_entered_timestamp;
                             if vars.event_uuids[step - 1].len() < MAX_REPLAY_EVENTS - 1 {
                                 vars.event_uuids[step - 1].push(event.uuid);
                             }
@@ -340,8 +344,8 @@ impl AggregateFunnelRow {
         // If we are processing multiple events, skip this step, because ordering makes it complicated
         if !processing_multiple_events && args.funnel_order_type == "strict" {
             for i in 1..vars.entered_timestamp.len() {
-                if !event.steps.contains(&(i as i8)) {
-                    vars.entered_timestamp[i] = DEFAULT_ENTERED_TIMESTAMP.clone();
+                if !steps.contains(&(i as i8)) {
+                    vars.entered_timestamp[i] = DEFAULT_ENTERED_TIMESTAMP;
                 }
             }
         }
@@ -446,6 +450,14 @@ mod tests {
         2,
         0b1111,
         vec![1, 10, 11, 10]
+    )]
+    #[case::one_event_does_not_fill_two_required_steps(
+        3,
+        vec![],
+        vec![(1.0, 1, vec![1]), (2.0, 2, vec![2, 3]), (2.0, 3, vec![1])],
+        1,
+        0b011,
+        vec![3, 2]
     )]
     fn optional_step_matches_do_not_change_counts(
         #[case] num_steps: usize,
