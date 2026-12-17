@@ -437,6 +437,10 @@ struct AnswerIfDependencyMatched {
     answer: ConditionAnswer,
 }
 
+/// Must not outlive one evaluation batch, because it never sees later property changes.
+#[derive(Default)]
+struct MergedPersonProperties(std::sync::OnceLock<HashMap<String, Value>>);
+
 static EMPTY_PROPERTY_MAP: std::sync::LazyLock<HashMap<String, Value>> =
     std::sync::LazyLock::new(HashMap::new);
 
@@ -1598,6 +1602,7 @@ impl FeatureFlagMatcher {
 
         match eval_type {
             EvaluationType::Sequential => {
+                let merged_person_properties = MergedPersonProperties::default();
                 flags_to_evaluate.iter().for_each(|flag| {
                     let result = self.evaluate_single_flag(
                         flag,
@@ -1606,6 +1611,7 @@ impl FeatureFlagMatcher {
                         flags_with_missing_deps,
                         hash_key_overrides,
                         request_hash_key_override,
+                        &merged_person_properties,
                     );
                     self.process_flag_result(
                         flag,
@@ -1673,21 +1679,23 @@ impl FeatureFlagMatcher {
                     .add_flag_evaluation_result(flag.id, flag_match.get_flag_value());
                 let flag_details = if self.detailed_analysis {
                     // Use merged person properties (DB + overrides) for condition analysis
-                    let merged_person_props = self
-                        .get_person_properties(person_property_overrides.as_ref())
-                        .ok();
+                    let person_properties_cache = MergedPersonProperties::default();
+                    let merged_person_props = Some(self.cached_person_properties(
+                        &person_properties_cache,
+                        person_property_overrides.as_ref(),
+                    ));
                     // Merged group properties (DB + overrides, including the injected
                     // `$group_key`) keyed by group type index, so group-typed condition
                     // filters resolve against the group rather than the person.
                     let merged_group_props =
                         self.merged_group_properties_for_flag(flag, group_property_overrides);
                     let cohort_matches =
-                        self.cohort_matches_for_analysis(flag, merged_person_props.as_ref());
+                        self.cohort_matches_for_analysis(flag, merged_person_props);
                     FlagDetails::create_with_analysis(
                         flag,
                         flag_match,
                         true,
-                        merged_person_props.as_ref(),
+                        merged_person_props,
                         Some(&merged_group_props),
                         Some(&self.flag_evaluation_state.flag_evaluation_results),
                         Some(&self.flag_evaluation_state.failed_flag_ids),
@@ -1826,6 +1834,7 @@ impl FeatureFlagMatcher {
         // returned alongside each flag result and merged into the request's
         // tokio task-local canonical log.
         let work = move || {
+            let merged_person_properties = MergedPersonProperties::default();
             flags_to_evaluate
                 .into_par_iter()
                 .map(|flag| {
@@ -1837,6 +1846,7 @@ impl FeatureFlagMatcher {
                         &missing_deps,
                         &hash_overrides,
                         &req_hash_override,
+                        &merged_person_properties,
                     );
                     let delta = take_rayon_canonical_log();
                     (flag, result, delta)
@@ -1914,6 +1924,7 @@ impl FeatureFlagMatcher {
             .collect()
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn evaluate_single_flag(
         &self,
         flag: &FeatureFlag,
@@ -1922,17 +1933,19 @@ impl FeatureFlagMatcher {
         flags_with_missing_deps: &HashSet<i32>,
         hash_key_overrides: &Option<HashMap<String, String>>,
         request_hash_key_override: &Option<String>,
+        merged_person_properties: &MergedPersonProperties,
     ) -> Result<FeatureFlagMatch, FlagError> {
         if flags_with_missing_deps.contains(&flag.id) {
             return Ok(FeatureFlagMatch::missing_dependency());
         }
 
-        self.get_match(
+        self.get_match_sharing_properties(
             flag,
             person_property_overrides.as_ref(),
             group_property_overrides.as_ref(),
             hash_key_overrides.as_ref(),
             request_hash_key_override,
+            merged_person_properties,
         )
     }
 
@@ -1957,8 +1970,27 @@ impl FeatureFlagMatcher {
         hash_key_overrides: Option<&HashMap<String, String>>,
         request_hash_key_override: &Option<String>,
     ) -> Result<FeatureFlagMatch, FlagError> {
+        self.get_match_sharing_properties(
+            flag,
+            person_property_overrides,
+            group_property_overrides,
+            hash_key_overrides,
+            request_hash_key_override,
+            &MergedPersonProperties::default(),
+        )
+    }
+
+    fn get_match_sharing_properties(
+        &self,
+        flag: &FeatureFlag,
+        person_property_overrides: Option<&HashMap<String, Value>>,
+        group_property_overrides: Option<&HashMap<String, HashMap<String, Value>>>,
+        hash_key_overrides: Option<&HashMap<String, String>>,
+        request_hash_key_override: &Option<String>,
+        merged_person_properties: &MergedPersonProperties,
+    ) -> Result<FeatureFlagMatch, FlagError> {
         if let Some(config) = flag.filters.supported_v2() {
-            return self.get_match_v2(config, person_property_overrides);
+            return self.get_match_v2(config, person_property_overrides, merged_person_properties);
         }
         flag.filters.require_v1()?;
         // Seed with the lowest-priority "could not evaluate" reason so any real evaluation
@@ -1973,7 +2005,7 @@ impl FeatureFlagMatcher {
 
         // Lazily compute properties per aggregation type. Person and group properties are
         // cached separately so conditions with different aggregation modes can share them.
-        let mut cached_person_properties: Option<HashMap<String, Value>> = None;
+        let mut cached_person_properties: Option<&HashMap<String, Value>> = None;
         let mut cached_group_properties: HashMap<i32, HashMap<String, Value>> = HashMap::new();
 
         // Evaluate feature enrollment (early access features) first.
@@ -1981,7 +2013,8 @@ impl FeatureFlagMatcher {
         // group-based flags.
         if flag.filters.feature_enrollment == Some(true) {
             let enrollment_key = FlagFilters::enrollment_key(&flag.key);
-            let person_properties = self.get_person_properties(person_property_overrides)?;
+            let person_properties =
+                self.cached_person_properties(merged_person_properties, person_property_overrides);
 
             if let Some(v) = person_properties.get(&enrollment_key) {
                 let is_match = FlagFilters::is_enrolled(v);
@@ -2157,8 +2190,10 @@ impl FeatureFlagMatcher {
                     Self::condition_property_type_needs(condition, aggregation);
 
                 if needs_person && cached_person_properties.is_none() {
-                    cached_person_properties =
-                        Some(self.get_person_properties(person_property_overrides)?);
+                    cached_person_properties = Some(self.cached_person_properties(
+                        merged_person_properties,
+                        person_property_overrides,
+                    ));
                 }
 
                 for &gti in &needed_group_types {
@@ -2174,7 +2209,7 @@ impl FeatureFlagMatcher {
             }
 
             let property_context = PropertyContext {
-                person_properties: cached_person_properties.as_ref(),
+                person_properties: cached_person_properties,
                 group_properties: &cached_group_properties,
                 aggregation,
                 request_has_group_context,
@@ -2334,15 +2369,16 @@ impl FeatureFlagMatcher {
         &self,
         config: &Config,
         person_property_overrides: Option<&HashMap<String, Value>>,
+        merged_person_properties: &MergedPersonProperties,
     ) -> Result<FeatureFlagMatch, FlagError> {
         // A config without predicates never reads properties, so skip the merge.
         let merged = if config.rules.iter().any(|rule| !rule.targeting.is_empty()) {
-            Some(self.get_person_properties(person_property_overrides)?)
+            Some(self.cached_person_properties(merged_person_properties, person_property_overrides))
         } else {
             None
         };
         // An overrides-only request treats its map as authoritative, as v1 does.
-        let properties = match &merged {
+        let properties = match merged {
             Some(map)
                 if self.only_use_override_person_properties
                     || self.flag_evaluation_state.get_person_properties().is_some() =>
@@ -2858,21 +2894,29 @@ impl FeatureFlagMatcher {
         Ok(merged_properties)
     }
 
-    /// Gets person properties by merging DB properties with overrides (overrides take precedence).
-    /// Keys the request lists as known absent are removed.
-    fn get_person_properties(
+    fn cached_person_properties<'c>(
         &self,
+        cache: &'c MergedPersonProperties,
         property_overrides: Option<&HashMap<String, Value>>,
-    ) -> Result<HashMap<String, Value>, FlagError> {
-        let mut merged_properties = if self.only_use_override_person_properties {
-            // When only_use_override_person_properties is true, ignore DB properties entirely
-            HashMap::new()
+    ) -> &'c HashMap<String, Value> {
+        let stored_properties = if self.only_use_override_person_properties {
+            None
         } else {
-            // Start with DB properties (clone only when we need a mutable copy)
-            self.get_person_properties_from_evaluation_state()
-                .cloned()
-                .unwrap_or_default()
+            self.get_person_properties_from_evaluation_state().ok()
         };
+        cache
+            .0
+            .get_or_init(|| self.merge_person_properties(stored_properties, property_overrides))
+    }
+
+    /// Merges DB properties with overrides (overrides take precedence).
+    /// Keys the request lists as known absent are removed.
+    fn merge_person_properties(
+        &self,
+        stored_properties: Option<&HashMap<String, Value>>,
+        property_overrides: Option<&HashMap<String, Value>>,
+    ) -> HashMap<String, Value> {
+        let mut merged_properties = stored_properties.cloned().unwrap_or_default();
 
         // Merge in overrides (overrides take precedence).
         //
@@ -2908,7 +2952,7 @@ impl FeatureFlagMatcher {
         populate_missing_initial_properties(&mut merged_properties);
         remove_known_absent(&mut merged_properties);
 
-        Ok(merged_properties)
+        merged_properties
     }
 
     fn is_holdout_condition_match(
@@ -3512,6 +3556,79 @@ impl FeatureFlagMatcher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[rstest::rstest]
+    #[case::sequential(usize::MAX)]
+    #[case::parallel(1)]
+    #[tokio::test]
+    async fn flags_in_a_batch_share_merged_properties_and_each_record_a_cache_hit(
+        #[case] parallel_eval_threshold: usize,
+    ) {
+        use crate::handler::canonical_log::{run_with_canonical_log, FlagsCanonicalLogLine};
+        use crate::utils::test_utils::{mock_group_type_cache, setup_invalid_pg_client};
+        use serde_json::json;
+
+        let client = setup_invalid_pg_client().await;
+        let mut matcher = FeatureFlagMatcher::new(
+            "user".to_string(),
+            None,
+            1,
+            PostgresRouter::new(
+                client.clone(),
+                client.clone(),
+                client.clone(),
+                client.clone(),
+            ),
+            Arc::new(CohortCacheManager::new(client, None, None)),
+            mock_group_type_cache(HashMap::new()),
+            None,
+        )
+        .with_parallel_eval_threshold(parallel_eval_threshold);
+        matcher
+            .flag_evaluation_state
+            .set_person_properties(HashMap::from([
+                ("plan".to_string(), json!("free")),
+                ("region".to_string(), json!("eu")),
+            ]));
+        let overrides = Some(HashMap::from([("plan".to_string(), json!("paid"))]));
+        let flags = [("plan", "paid"), ("region", "eu"), ("plan", "free")]
+            .iter()
+            .zip(1..)
+            .map(|((key, value), id)| {
+                serde_json::from_value(json!({
+                    "id": id,
+                    "team_id": 1,
+                    "key": format!("{key}-{value}"),
+                    "active": true,
+                    "filters": {"groups": [{
+                        "properties": [{"key": key, "type": "person", "operator": "exact", "value": value}],
+                        "rollout_percentage": 100,
+                    }]},
+                }))
+                .unwrap()
+            })
+            .collect();
+
+        let (result, log) = run_with_canonical_log(
+            FlagsCanonicalLogLine::default(),
+            matcher.evaluate_flags_in_level(
+                flags,
+                &mut HashMap::new(),
+                &overrides,
+                &None,
+                &None,
+                &None,
+                &HashSet::new(),
+            ),
+        )
+        .await;
+
+        let (details, _) = result.unwrap();
+        assert!(details["plan-paid"].enabled);
+        assert!(details["region-eu"].enabled);
+        assert!(!details["plan-free"].enabled);
+        assert_eq!(log.eval.property_cache_hits, 3);
+    }
 
     #[test]
     fn test_promote_evaluation_type_none_to_sequential() {
