@@ -2,6 +2,7 @@ import os
 from collections.abc import Callable, Generator
 from datetime import datetime, timedelta
 from io import BytesIO
+from pathlib import Path
 from typing import Any, Optional
 
 import pytest
@@ -1927,6 +1928,44 @@ class TestExcelWriter:
                 assert sheet.row_dimensions[2].height == 409
         finally:
             os.unlink(path)
+
+
+def test_csv_headers_are_independent_of_row_keys() -> None:
+    asset = ExportedAsset(
+        export_format=ExportedAsset.ExportFormat.CSV,
+        export_context={
+            "source": {"kind": "LogsQuery"},
+            "columns": ["attributes.request_id", "service", "cached", "service", "tags", "duration", "body"],
+            "csv_headers": {"service": ["Service", "body"], "cached": ["=flag"], "tags": ["Tags"], "duration": ["ms"]},
+        },
+    )
+    rows = [
+        {
+            "attributes": {"request_id": "abc"},
+            "service": "API",
+            "cached": False,
+            "tags": ["@web", "test"],
+            "duration": 1.0,
+            "body": "=message",
+        },
+        {"duration": 0.000001, "body": "second"},
+    ]
+    output = BytesIO()
+
+    def capture_csv(asset: ExportedAsset, path: str) -> None:
+        output.write(Path(path).read_bytes())
+
+    with (
+        patch.object(csv_exporter, "get_from_query", return_value=iter(rows)),
+        patch.object(csv_exporter, "save_content_from_file", side_effect=capture_csv),
+    ):
+        csv_exporter.export_tabular(asset, limit=10)
+
+    assert output.getvalue().splitlines() == [
+        b"attributes.request_id,Service,'=flag,body,Tags,ms,body",
+        b"abc,API,false,API,\"'@web,test\",1,'=message",
+        b",,,,,0.000001,second",
+    ]
 
 
 @override_settings(SITE_URL="http://testserver")

@@ -95,6 +95,18 @@ export function customColumnExpressionError(type: LogsColumnType, expression: st
     return type === 'custom' && !expression?.trim() ? 'Custom columns need an expression' : null
 }
 
+/** Read a server-computed column value off the raw row by its canonical alias. */
+export function customColumnValue(log: ParsedLogMessage, alias: string | undefined): string {
+    if (!alias) {
+        return ''
+    }
+    const value = (log.originalLog as unknown as Record<string, unknown>)[alias]
+    if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
+        return JSON.stringify(value)
+    }
+    return value == null ? '' : String(value)
+}
+
 export function columnLabel(column: LogsColumnConfig): string {
     if (column.name) {
         return column.name

@@ -7,6 +7,8 @@ import { copyToClipboard } from 'lib/utils/copyToClipboard'
 import { LogMessage } from '~/queries/schema/schema-general'
 import { initKeaTests } from '~/test/init'
 
+import { attributeLookupExpression } from './config/columns'
+import { logsViewerDataLogic } from './data/logsViewerDataLogic'
 import { getExportColumns, logsExportLogic } from './logsExportLogic'
 import { logsViewerLogic } from './logsViewerLogic'
 
@@ -88,7 +90,7 @@ describe('logsExportLogic', () => {
 
         describe('exportServerSide', () => {
             beforeEach(() => {
-                ;(api.logs.exportQuery as jest.Mock).mockResolvedValue({})
+                ;(api.create as jest.Mock).mockResolvedValue({})
             })
 
             it('calls API with correct query parameters', async () => {
@@ -96,10 +98,12 @@ describe('logsExportLogic', () => {
                     exportLogic.actions.exportServerSide(100)
                 }).toFinishAllListeners()
 
-                expect(api.logs.exportQuery).toHaveBeenCalledWith(
+                expect(api.create).toHaveBeenCalledWith(
+                    expect.stringMatching(/\/logs\/export\/$/),
                     expect.objectContaining({
                         columns: expect.arrayContaining(['timestamp', 'severity_text', 'body']),
-                    })
+                    }),
+                    expect.anything()
                 )
             })
 
@@ -111,10 +115,17 @@ describe('logsExportLogic', () => {
                     exportLogic.actions.exportServerSide(50)
                 }).toFinishAllListeners()
 
-                expect(api.logs.exportQuery).toHaveBeenCalledWith(
+                expect(api.create).toHaveBeenCalledWith(
+                    expect.stringMatching(/\/logs\/export\/$/),
                     expect.objectContaining({
-                        columns: ['timestamp', 'severity_text', 'service.name', 'body'],
-                    })
+                        columns: [
+                            'timestamp',
+                            'severity_text',
+                            { label: 'service.name', expression: attributeLookupExpression('service.name') },
+                            'body',
+                        ],
+                    }),
+                    expect.anything()
                 )
             })
 
@@ -123,10 +134,12 @@ describe('logsExportLogic', () => {
                     exportLogic.actions.exportServerSide(50)
                 }).toFinishAllListeners()
 
-                expect(api.logs.exportQuery).toHaveBeenCalledWith(
+                expect(api.create).toHaveBeenCalledWith(
+                    expect.stringMatching(/\/logs\/export\/$/),
                     expect.objectContaining({
                         columns: ['timestamp', 'severity_text', 'body', 'attributes', 'resource_attributes'],
-                    })
+                    }),
+                    expect.anything()
                 )
             })
         })
@@ -141,7 +154,7 @@ describe('logsExportLogic', () => {
                 URL.revokeObjectURL = jest.fn()
                 const anchorClick = jest.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
                 try {
-                    const log: LogMessage = {
+                    const log: LogMessage & { col_tags: string[]; col_flag: boolean } = {
                         uuid: 'log-1',
                         trace_id: 'trace-1',
                         span_id: 'span-1',
@@ -152,7 +165,9 @@ describe('logsExportLogic', () => {
                         severity_text: 'info',
                         severity_number: 9,
                         level: 'info',
-                        resource_attributes: { 'service.tags': ['@worker', 'batch'] },
+                        resource_attributes: {},
+                        col_tags: ['@worker', 'batch'],
+                        col_flag: false,
                         instrumentation_scope: 'test',
                         event_name: 'log',
                     }
@@ -160,10 +175,16 @@ describe('logsExportLogic', () => {
                         {
                             id: 'tags',
                             type: 'custom',
-                            name: 'service.tags',
+                            name: 'Tags',
                             expression: 'resource_attributes.service.tags',
                         },
+                        { id: 'flag', type: 'custom', name: 'Cached', expression: 'attributes.cached' },
                     ])
+                    await expectLogic(viewerLogic).toFinishAllListeners()
+                    logsViewerDataLogic({ id: 'test-tab' }).actions.setCustomColumnAliases({
+                        'resource_attributes.service.tags': 'col_tags',
+                        'attributes.cached': 'col_flag',
+                    })
                     viewerLogic.actions.setLogs([log])
                     viewerLogic.actions.setSelectedLogIds({ 'log-1': true })
 
@@ -178,7 +199,8 @@ describe('logsExportLogic', () => {
                             timestamp: '2024-01-01T00:00:00Z',
                             severity_text: 'info',
                             body: `'${body}`,
-                            'service.tags': "'@worker,batch",
+                            Tags: "'@worker,batch",
+                            Cached: 'false',
                         },
                     ])
                 } finally {

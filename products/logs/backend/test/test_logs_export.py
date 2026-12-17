@@ -4,6 +4,8 @@ from unittest.mock import patch
 from parameterized import parameterized
 from rest_framework import status
 
+from products.logs.backend.presentation.views.api import LogsExportRequestSerializer
+
 
 def _minimal_query_data() -> dict:
     return {
@@ -12,6 +14,22 @@ def _minimal_query_data() -> dict:
         "severityLevels": [],
         "serviceNames": [],
     }
+
+
+@parameterized.expand(
+    [
+        ("boolean", False),
+        ("object", {}),
+        ("string", ""),
+        ("invalid item", [42]),
+        ("missing label", [{"expression": "body"}]),
+        ("blank expression", [{"label": "Service", "expression": " "}]),
+    ]
+)
+def test_rejects_invalid_export_columns(_case: str, columns: object) -> None:
+    serializer = LogsExportRequestSerializer(data={"query": _minimal_query_data(), "columns": columns})
+    assert not serializer.is_valid()
+    assert "columns" in serializer.errors
 
 
 class TestLogsExportEndpoint(APIBaseTest):

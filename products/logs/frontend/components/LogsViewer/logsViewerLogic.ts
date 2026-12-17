@@ -75,7 +75,6 @@ export interface logsViewerLogicValues {
     prettifyJson: boolean // logsViewerSettingsLogic
     timezone: string // logsViewerSettingsLogic
     wrapBody: boolean // logsViewerSettingsLogic
-    attributeColumns: string[]
     cursor: LogCursor
     cursorIndex: number | null
     cursorLogId: string | null
@@ -259,7 +258,6 @@ export interface logsViewerLogicMeta {
             logs: ParsedLogMessage[]
         ) => VisibleLogsTimeRange | null
         logsCount: (logs: ParsedLogMessage[]) => number
-        attributeColumns: (columns: LogsColumnConfig[]) => string[]
         isAttributeColumn: (columns: LogsColumnConfig[]) => (attributeKey: string) => boolean
         isSelectionActive: (selectedLogIds: Record<string, boolean>) => boolean
         selectedCount: (selectedLogIds: Record<string, boolean>) => number
@@ -567,16 +565,6 @@ export const logsViewerLogic = kea<logsViewerLogicType>([
         ],
 
         logsCount: [(s) => [s.logs], (logs: ParsedLogMessage[]): number => logs.length],
-
-        // Attribute keys shown as columns (custom columns carry the key as their name) —
-        // consumed by the export logic for CSV/server export column lists
-        attributeColumns: [
-            (s) => [s.columns],
-            (columns: LogsColumnConfig[]): string[] =>
-                columns
-                    .filter((column) => column.type === 'custom')
-                    .map((column) => column.name ?? column.expression ?? ''),
-        ],
 
         isAttributeColumn: [
             (s) => [s.columns],
