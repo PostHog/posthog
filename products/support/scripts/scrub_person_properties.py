@@ -142,7 +142,8 @@ def find_affected_persons_hogql(
             host,
             project_id,
             f"SELECT person_id, any(distinct_id) FROM person_distinct_ids "
-            f"WHERE person_id IN ({id_list}) GROUP BY person_id",
+            # Explicit LIMIT: without one, the query API caps results at 100 rows and silently drops the rest
+            f"WHERE person_id IN ({id_list}) GROUP BY person_id LIMIT {len(chunk)}",
             max_retries=2,
         )
         for person_id, distinct_id in rows:
