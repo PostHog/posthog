@@ -232,6 +232,7 @@ import { PasskeySettings } from './user/PasskeySettings'
 import { PersonalAPIKeys } from './user/PersonalAPIKeys'
 import { PersonalCodexIntegration } from './user/PersonalCodexIntegration'
 import { PersonalGitHubIntegrations, PersonalSlackIntegrations } from './user/PersonalIntegrations'
+import { PosthogAiBrowserNotificationsSetting } from './user/PosthogAiBrowserNotificationsSetting'
 import { ProfilePictureSettings } from './user/ProfilePictureSettings'
 import { RealtimeNotificationPreferences } from './user/RealtimeNotificationPreferences'
 import { Reminders } from './user/Reminders'
@@ -3103,6 +3104,15 @@ export const SETTINGS_MAP: SettingSection[] = [
                 component: <RealtimeNotificationPreferences />,
                 flag: 'REAL_TIME_NOTIFICATIONS',
                 keywords: ['notification', 'in-app', 'realtime', 'popover', 'mention'],
+            },
+            {
+                id: 'posthog-ai-browser-notifications',
+                title: 'PostHog AI browser notifications',
+                description:
+                    'Get a browser notification when PostHog AI finishes, needs your input, or runs into an error. A PostHog tab has to be open.',
+                component: <PosthogAiBrowserNotificationsSetting />,
+                flag: ['REAL_TIME_NOTIFICATIONS', 'POSTHOG_AI_ATTENTION_NOTIFICATIONS'],
+                keywords: ['notification', 'browser', 'desktop', 'posthog ai', 'max'],
             },
             {
                 id: 'task-comments-slack-dm',

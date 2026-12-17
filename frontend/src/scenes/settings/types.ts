@@ -300,6 +300,7 @@ export type SettingId =
     | 'project-events-table'
     | 'project-move'
     | 'realtime-notifications'
+    | 'posthog-ai-browser-notifications'
     | 'replay'
     | 'replay-ai-config'
     | 'replay-authorized-domains'
