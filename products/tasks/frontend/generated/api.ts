@@ -1363,7 +1363,7 @@ export const getTasksPresenceCreateUrl = (projectId: string, id: string) => {
 }
 
 /**
- * Idempotent upsert: marks the calling user + `device_id` as actively watching this task for the next ~60 seconds. While at least one device for the user has a non-expired presence row for this task, the push fanout will skip ALL of that user's other registered devices for task notifications — the contract is 'if any device is demonstrably watching, suppress the others'. Clients call this every ~30s while the task screen is foregrounded. `device_id` is the UUID of the caller's UserPushToken row.
+ * Idempotent upsert: marks the calling user + `device_id` as actively watching this task for the next ~60 seconds. While at least one device for the user has a non-expired presence row for this task, task notifications skip that user on every channel — the contract is 'if any device is demonstrably watching, suppress the others'. Clients call this every ~30s while the task screen is foregrounded. `device_id` is the UUID of the caller's UserPushToken row on mobile, or a random per-tab UUID on the web.
  * @summary Beacon presence for a device watching this task
  */
 export const tasksPresenceCreate = async (
@@ -1385,7 +1385,7 @@ export const getTasksPresenceDestroyUrl = (projectId: string, id: string) => {
 }
 
 /**
- * Idempotent upsert: marks the calling user + `device_id` as actively watching this task for the next ~60 seconds. While at least one device for the user has a non-expired presence row for this task, the push fanout will skip ALL of that user's other registered devices for task notifications — the contract is 'if any device is demonstrably watching, suppress the others'. Clients call this every ~30s while the task screen is foregrounded. `device_id` is the UUID of the caller's UserPushToken row.
+ * Idempotent upsert: marks the calling user + `device_id` as actively watching this task for the next ~60 seconds. While at least one device for the user has a non-expired presence row for this task, task notifications skip that user on every channel — the contract is 'if any device is demonstrably watching, suppress the others'. Clients call this every ~30s while the task screen is foregrounded. `device_id` is the UUID of the caller's UserPushToken row on mobile, or a random per-tab UUID on the web.
  * @summary Beacon presence for a device watching this task
  */
 export const tasksPresenceDestroy = async (projectId: string, id: string, options?: RequestInit): Promise<void> => {

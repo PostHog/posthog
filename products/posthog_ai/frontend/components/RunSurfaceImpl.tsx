@@ -1,14 +1,16 @@
-import { BindLogic, useActions, useValues } from 'kea'
+import { BindLogic, useActions, useMountedLogic, useValues } from 'kea'
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 
 import { LemonBanner, LemonButton, LemonDivider } from '@posthog/lemon-ui'
 
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { cn } from 'lib/utils/css-classes'
 
 import { useThreadSkin } from '../hooks/useThreadSkin'
 import { isLogicRetained, RETAINED_RUN_STREAMS, retainMountedLogic } from '../logics/retainedLogics'
 import { findLiveRunStreamKey, isTerminalRunStatus, runStreamLogic } from '../logics/runStreamLogic'
 import { taskLogic } from '../logics/taskLogic'
+import { taskPresenceLogic } from '../logics/taskPresenceLogic'
 import { OriginProduct } from '../types/taskTypes'
 import { type TurnTrailer } from '../utils/turnTrailers'
 import { ContextUsageChip } from './ContextUsageChip'
@@ -170,10 +172,23 @@ function RunSurfaceRoot({
                 }}
             >
                 <RunSurfaceBootstrap taskId={taskId} />
+                {taskId && interaction === 'live' && task?.origin_product === OriginProduct.POSTHOG_AI ? (
+                    <RunSurfacePresence taskId={taskId} />
+                ) : null}
                 {children}
             </RunSurfaceContext.Provider>
         </BindLogic>
     )
+}
+
+function RunSurfacePresence({ taskId }: { taskId: string }): JSX.Element | null {
+    const enabled = useFeatureFlag('POSTHOG_AI_ATTENTION_NOTIFICATIONS')
+    return enabled ? <TaskPresenceBeacon taskId={taskId} /> : null
+}
+
+function TaskPresenceBeacon({ taskId }: { taskId: string }): null {
+    useMountedLogic(taskPresenceLogic({ taskId }))
+    return null
 }
 
 /** Drives the run bootstrap as a side effect; renders nothing. Kept separate so slots stay presentational. */

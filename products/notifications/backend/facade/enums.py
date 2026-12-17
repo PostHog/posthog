@@ -30,6 +30,7 @@ class NotificationType(str, Enum):
     ALERT_DESTINATION_REFUSED = "alert_destination_refused"
     COHORT_REALTIME_READY = "cohort_realtime_ready"
     MESSAGING_WORKFLOW_FAILING = "messaging_workflow_failing"
+    POSTHOG_AI_ATTENTION = "posthog_ai_attention"
 
 
 class Priority(str, Enum):

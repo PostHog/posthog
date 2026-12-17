@@ -4894,10 +4894,11 @@ class TaskPresence(TeamScopedRootMixin):
     """Per-device 'this user is actively watching this task' beacon.
 
     Created/refreshed by the desktop and mobile PostHog Desktop clients while a
-    task screen is foregrounded. The push fanout consults this table to skip
-    devices that are demonstrably already watching the task, so we don't fire
-    phantom notifications at a phone while the user is mid-conversation with
-    the agent on their laptop.
+    task screen is foregrounded, and by the web PostHog AI chat while its tab is
+    visible. Notification fanout consults this table to skip a user who is
+    demonstrably already watching the task, so we don't fire phantom
+    notifications at a phone while the user is mid-conversation with the agent
+    on their laptop.
 
     Rows are ephemeral (expire after ``TASK_PRESENCE_TTL_SECONDS``). Cleanup is
     lazy: every push fanout filters on ``expires_at > now``, so stale rows are
@@ -4916,14 +4917,15 @@ class TaskPresence(TeamScopedRootMixin):
     team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, related_name="+")
     task = models.ForeignKey(Task, on_delete=models.CASCADE, related_name="+")
     user = models.ForeignKey("posthog.User", on_delete=models.CASCADE, related_name="+")
-    # Identifies the device that's watching. Push fanout joins on this FK to
-    # decide which tokens to suppress, and CASCADE means unregistering the push
-    # token automatically clears the presence too.
+    # CASCADE clears a mobile device's presence when its push token is unregistered.
     push_token = models.ForeignKey(
         "posthog.UserPushToken",
         on_delete=models.CASCADE,
         related_name="+",
+        null=True,
     )
+    # The push token UUID on mobile, a per-tab ID on the web.
+    device_id = models.CharField(max_length=64, null=True)
     last_seen_at = models.DateTimeField(auto_now=True)
     expires_at = models.DateTimeField(db_index=True)
 
@@ -4937,7 +4939,7 @@ class TaskPresence(TeamScopedRootMixin):
         ]
 
     def __str__(self):
-        return f"Presence: user {self.user_id} on task {self.task_id} via device {self.push_token_id}"
+        return f"Presence: user {self.user_id} on task {self.task_id} via device {self.device_id or self.push_token_id}"
 
 
 @receiver(post_delete, sender=TaskSession)

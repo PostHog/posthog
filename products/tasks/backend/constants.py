@@ -56,6 +56,7 @@ DEV_STACK_IMAGE_BAKE_FEATURE_FLAG = "tasks-dev-stack-image-bake"
 HOGLAND_SANDBOX_FEATURE_FLAG = "tasks-hogland-sandbox"
 HOGLAND_HOTPLUG_GOLDEN_FEATURE_FLAG = "tasks-hogland-hotplug-golden"
 GITLAB_TASKS_FEATURE_FLAG = "tasks-gitlab"
+POSTHOG_AI_ATTENTION_FEATURE_FLAG = "posthog-ai-attention-notifications"
 # Per-user gate for reading a model or effort request out of a PostHog AI message.
 PROMPT_MODEL_SWITCH_FEATURE_FLAG = "phai-prompt-model-switch"
 REASONING_EFFORTS = model_catalog.REASONING_EFFORTS

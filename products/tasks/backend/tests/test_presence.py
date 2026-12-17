@@ -28,7 +28,7 @@ def _flag_check_factory():
 
 
 def _make_presence(
-    *, team: Team, task: Task, user: User, push_token: UserPushToken, expires_in: timedelta
+    *, team: Team, task: Task, user: User, push_token: UserPushToken | None, expires_in: timedelta
 ) -> TaskPresence:
     """Create a presence row directly without needing a team_scope context.
 
@@ -42,6 +42,7 @@ def _make_presence(
         task=task,
         user=user,
         push_token=push_token,
+        device_id=str(push_token.id) if push_token else "00000000-0000-0000-0000-0000000000ab",
         expires_at=timezone.now() + expires_in,
     )
     instance.save()
@@ -128,28 +129,25 @@ class PresenceAPITestCase(TestCase):
         response = self.client.delete(self._presence_url(), {"device_id": str(self.push_token.id)}, format="json")
         self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
 
-    @parameterized.expand(
-        [
-            ("unknown_device_id", "unknown"),
-            ("device_id_belonging_to_another_user", "other_user"),
-        ]
-    )
-    def test_beacon_rejects_invalid_device_id(self, _name, kind) -> None:
-        if kind == "unknown":
-            device_id = "00000000-0000-0000-0000-000000000000"
-        else:
-            other = User.objects.create_user(email="other@example.com", first_name="O", password="x")
-            self.organization.members.add(other)
-            other_token = UserPushToken.objects.create(
-                user=other,
-                token="ExponentPushToken[other-device]",
-                platform=UserPushToken.Platform.IOS,
-            )
-            device_id = str(other_token.id)
+    def test_web_tabs_beacon_and_leave_only_their_own_rows(self) -> None:
+        other = User.objects.create_user(email="other@example.com", first_name="O", password="x")
+        self.organization.members.add(other)
+        other_token = UserPushToken.objects.create(
+            user=other, token="ExponentPushToken[other-device]", platform=UserPushToken.Platform.IOS
+        )
+        tab_a, tab_b = "00000000-0000-0000-0000-00000000000a", str(other_token.id)
 
-        response = self.client.post(self._presence_url(), {"device_id": device_id}, format="json")
-        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
-        self.assertFalse(self._all_presence().exists())
+        for device_id in (tab_a, tab_b, tab_a):
+            response = self.client.post(self._presence_url(), {"device_id": device_id}, format="json")
+            self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertEqual(
+            sorted(self._all_presence().filter(task=self.task, user=self.user).values_list("device_id", "push_token")),
+            sorted([(tab_a, None), (tab_b, None)]),
+        )
+
+        response = self.client.delete(self._presence_url(), {"device_id": tab_a}, format="json")
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertEqual(list(self._all_presence().values_list("device_id", flat=True)), [tab_b])
 
     def test_beacon_on_inaccessible_task_returns_404(self) -> None:
         other_user = User.objects.create_user(email="taskowner@example.com", first_name="To", password="x")
@@ -198,7 +196,7 @@ class PresenceFanoutSuppressionTestCase(TestCase):
             user=self.user, token="ExponentPushToken[B]", platform=UserPushToken.Platform.ANDROID
         )
 
-    def _present(self, device: UserPushToken, *, on_task: Task | None = None, expires_in: timedelta) -> None:
+    def _present(self, device: UserPushToken | None, *, on_task: Task | None = None, expires_in: timedelta) -> None:
         _make_presence(
             team=self.team,
             task=on_task or self.task,
@@ -216,6 +214,7 @@ class PresenceFanoutSuppressionTestCase(TestCase):
             #   "all"  -> both device_a and device_b
             #   "none" -> no devices
             ("one_device_watching_suppresses_all", "one_active", "all"),
+            ("web_tab_watching_suppresses_all", "web_tab_active", "all"),
             ("both_devices_watching_suppresses_all", "both_active", "all"),
             ("only_expired_presence_suppresses_none", "expired_only", "none"),
             ("presence_on_other_task_suppresses_none", "other_task_only", "none"),
@@ -225,6 +224,8 @@ class PresenceFanoutSuppressionTestCase(TestCase):
     def test_fanout_suppression_matrix(self, _name, scenario, expected, mock_delay) -> None:
         if scenario == "one_active":
             self._present(self.device_a, expires_in=timedelta(seconds=30))
+        elif scenario == "web_tab_active":
+            self._present(None, expires_in=timedelta(seconds=30))
         elif scenario == "both_active":
             self._present(self.device_a, expires_in=timedelta(seconds=30))
             self._present(self.device_b, expires_in=timedelta(seconds=30))

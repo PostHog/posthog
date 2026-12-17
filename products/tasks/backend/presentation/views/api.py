@@ -2252,16 +2252,16 @@ class TaskViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         request_serializer=TaskPresenceBeaconRequestSerializer,
         responses={
             204: OpenApiResponse(description="Presence recorded for this device."),
-            404: OpenApiResponse(description="`device_id` does not match a push token registered by the caller."),
+            404: OpenApiResponse(description="Task not found or not visible to the caller."),
         },
         summary="Beacon presence for a device watching this task",
         description=(
             "Idempotent upsert: marks the calling user + `device_id` as actively watching this task "
             "for the next ~60 seconds. While at least one device for the user has a non-expired "
-            "presence row for this task, the push fanout will skip ALL of that user's other "
-            "registered devices for task notifications — the contract is 'if any device is "
+            "presence row for this task, task notifications skip that user on every channel — the contract is 'if any device is "
             "demonstrably watching, suppress the others'. Clients call this every ~30s while the "
-            "task screen is foregrounded. `device_id` is the UUID of the caller's UserPushToken row."
+            "task screen is foregrounded. `device_id` is the UUID of the caller's UserPushToken row on "
+            "mobile, or a random per-tab UUID on the web."
         ),
     )
     @action(
@@ -2277,7 +2277,7 @@ class TaskViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         else:
             outcome = tasks_facade.beacon_task_presence(pk, self.team_id, self._user_id(), device_id=device_id)
         if outcome == "not_found":
-            raise NotFound("device_id does not match a push token registered by the caller")
+            raise NotFound("Task not found.")
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 

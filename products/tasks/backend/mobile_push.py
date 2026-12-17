@@ -24,9 +24,18 @@ def task_mobile_push_eligible(task: Task, user_id: int) -> bool:
     )
 
 
+def user_is_watching_task(*, user_id: int, task_id: str | UUID, team_id: int) -> bool:
+    """Whether any of the user's devices or tabs has live presence on the task."""
+    return (
+        TaskPresence.objects.for_team(team_id)
+        .filter(task_id=task_id, user_id=user_id, expires_at__gt=timezone.now())
+        .exists()
+    )
+
+
 def suppressed_push_token_ids_for_task(*, user_id: int, task_id: str | UUID, team_id: int) -> list[str]:
-    """Return all of the user's UserPushToken UUIDs (as strings) when at least one device
-    has beaconed presence for this task, otherwise an empty list.
+    """Return all of the user's UserPushToken UUIDs (as strings) when they are watching the task,
+    otherwise an empty list.
 
     The contract documented on the beacon endpoint is "if any device is
     provably watching, suppress the others". The watching device doesn't need
@@ -35,12 +44,7 @@ def suppressed_push_token_ids_for_task(*, user_id: int, task_id: str | UUID, tea
     Computed at enqueue time; the Celery dispatch is essentially instant so
     the race window against the 30-second beacon cadence is irrelevant.
     """
-    has_active_presence = (
-        TaskPresence.objects.for_team(team_id)
-        .filter(task_id=task_id, user_id=user_id, expires_at__gt=timezone.now())
-        .exists()
-    )
-    if not has_active_presence:
+    if not user_is_watching_task(user_id=user_id, task_id=task_id, team_id=team_id):
         return []
     return [str(pid) for pid in UserPushToken.objects.filter(user_id=user_id).values_list("id", flat=True)]
 

@@ -143,6 +143,7 @@ from products.tasks.backend.feature_flags import (
     get_model_access_error,
     gitlab_tasks_enabled,
     own_subscription_cloud_enabled as own_subscription_cloud_enabled,
+    posthog_ai_attention_notifications_enabled,
     run_stream_presence_gated,
 )
 from products.tasks.backend.github_api_resume import GitHubApiResumeUnavailable as GitHubApiResumeUnavailable
@@ -502,6 +503,7 @@ __all__ = [
     "list_workflow_last_runs",
     "gitlab_repository_error",
     "gitlab_tasks_enabled",
+    "posthog_ai_attention_notifications_enabled",
     "prepare_task_run_artifact_uploads",
     "prepare_task_staged_artifacts",
     "presign_task_run_artifact",
@@ -11508,51 +11510,32 @@ def run_task(
 def beacon_task_presence(task_id: str | UUID, team_id: int, user_id: int | None, *, device_id) -> str:
     """Idempotent upsert of a presence row for a device watching a task.
 
-    Returns ``"not_found"`` (task not visible or device_id doesn't match the caller's push
-    token), or ``"ok"``. Mirrors ``TaskViewSet._presence_beacon``.
+    Returns ``"not_found"`` when the task isn't visible to the caller, otherwise ``"ok"``.
     """
-    from posthog.models.user_push_token import UserPushToken  # noqa: PLC0415
-
-    from products.tasks.backend.models import TASK_PRESENCE_TTL_SECONDS, TaskPresence  # noqa: PLC0415
+    from products.tasks.backend.logic.presence import record_presence  # noqa: PLC0415
 
     if user_id is None:
         return "not_found"
     task = _visible_task_qs(team_id, user_id).filter(id=task_id).first()
     if task is None:
         return "not_found"
-    push_token = UserPushToken.objects.filter(user_id=user_id, id=device_id).first()
-    if push_token is None:
-        return "not_found"
-
-    now = django_timezone.now()
-    # nosemgrep: idor-lookup-without-team — team scope is enforced by TaskScopedManager
-    # and via the `task` FK whose row is fetched (visibility-gated) above.
-    TaskPresence.objects.update_or_create(
-        task=task,
-        push_token=push_token,
-        defaults={
-            "team": task.team,
-            "user_id": user_id,
-            "expires_at": now + timedelta(seconds=TASK_PRESENCE_TTL_SECONDS),
-        },
-    )
+    record_presence(task, user_id=user_id, device_id=str(device_id))
     return "ok"
 
 
 def leave_task_presence(task_id: str | UUID, team_id: int, user_id: int | None, *, device_id) -> str:
     """Best-effort delete of a presence row. ``"not_found"`` if the task isn't visible, else ``"ok"``.
 
-    No 404 on missing presence rows — leave runs from blur/background handlers. Mirrors
-    ``TaskViewSet._presence_leave``.
+    No 404 on missing presence rows, because leave runs from blur and background handlers.
     """
-    from products.tasks.backend.models import TaskPresence  # noqa: PLC0415
+    from products.tasks.backend.logic.presence import clear_presence  # noqa: PLC0415
 
     if user_id is None:
         return "not_found"
     task = _visible_task_qs(team_id, user_id).filter(id=task_id).first()
     if task is None:
         return "not_found"
-    TaskPresence.objects.filter(task=task, push_token_id=device_id, user_id=user_id).delete()
+    clear_presence(task, user_id=user_id, device_id=str(device_id))
     return "ok"
 
 
