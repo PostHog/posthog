@@ -90,6 +90,7 @@ rules:
     - match:
           - '/HTMLElementsDisplay/*.test.*'
           - '/ProductSetup/*.test.*'
+          - '/ScopeAccessRow/*.test.*'
       owners: team-growth
     - match:
           - '/Account/*.test.*'

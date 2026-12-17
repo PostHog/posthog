@@ -29,12 +29,12 @@ export function ScopeAccessRow({ row, onChange }: ScopeAccessRowProps): JSX.Elem
                 <div className={clsx('flex items-center gap-1', muted && 'text-muted')}>
                     <b>{label}</b>
                     {disabledReasons.none ? (
-                        <Tooltip title={disabledReasons.none}>
+                        <Tooltip title={disabledReasons.none} openOnClick>
                             <IconLock className="text-secondary text-base" />
                         </Tooltip>
                     ) : null}
                     {info ? (
-                        <Tooltip title={info}>
+                        <Tooltip title={info} openOnClick>
                             <IconInfo className="text-secondary text-base" />
                         </Tooltip>
                     ) : null}
