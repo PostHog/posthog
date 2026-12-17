@@ -31,6 +31,7 @@ class TestLogsCustomColumns(ClickhouseTestMixin, APIBaseTest):
         with open(os.path.join(os.path.dirname(__file__), "test_logs.jsonnd")) as f:
             log_item = json.loads(f.readline())
             log_item["team_id"] = cls.team.id
+            log_item["attributes_map_str"].update({"request_id__str": "req-123", "cached__str": "false"})
             sync_execute(f"INSERT INTO logs FORMAT JSONEachRow {json.dumps(log_item)}")
 
     @classmethod
@@ -67,7 +68,14 @@ class TestLogsCustomColumns(ClickhouseTestMixin, APIBaseTest):
         # Empty rather than absent: the fixture predates pattern mining, but the field must resolve.
         self.assertEqual(row[canonical_key("pattern")], "")
 
-    def test_export_preserves_nested_fields_and_repeated_custom_columns(self) -> None:
+    def test_export_includes_viewer_attributes_and_computed_columns(self) -> None:
+        # Match attributeLookupExpression in the viewer's Configure columns menu.
+        def attribute_column(key: str) -> dict[str, str]:
+            return {
+                "label": key,
+                "expression": f"if(mapContains(attributes, '{key}'), attributes['{key}'], resource_attributes['{key}'])",
+            }
+
         query = {
             "dateRange": {"date_from": DATE_FROM, "date_to": DATE_TO},
             "filterGroup": {"type": "AND", "values": []},
@@ -75,6 +83,10 @@ class TestLogsCustomColumns(ClickhouseTestMixin, APIBaseTest):
             "severityLevels": [],
         }
         columns = [
+            attribute_column("request_id"),
+            attribute_column("cached"),
+            attribute_column("missing"),
+            attribute_column("k8s.container.name"),
             "resource_attributes.k8s.container.name",
             {"label": "Service", "expression": "upper(service_name)"},
             {"label": "severity_text", "expression": "upper(service_name)"},
@@ -94,8 +106,26 @@ class TestLogsCustomColumns(ClickhouseTestMixin, APIBaseTest):
 
         assert download.status_code == 200
         assert list(csv.reader(download.content.decode().splitlines())) == [
-            ["resource_attributes.k8s.container.name", "Service", "severity_text", "severity_text"],
-            ["argo-rollouts-dashboard", "ARGO-ROLLOUTS", "ARGO-ROLLOUTS", "info"],
+            [
+                "request_id",
+                "cached",
+                "missing",
+                "k8s.container.name",
+                "resource_attributes.k8s.container.name",
+                "Service",
+                "severity_text",
+                "severity_text",
+            ],
+            [
+                "req-123",
+                "false",
+                "",
+                "argo-rollouts-dashboard",
+                "argo-rollouts-dashboard",
+                "ARGO-ROLLOUTS",
+                "ARGO-ROLLOUTS",
+                "info",
+            ],
         ]
 
     def test_no_custom_columns_leaves_columns_null(self):
