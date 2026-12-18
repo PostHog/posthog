@@ -287,6 +287,17 @@ class AgentTurnRefused(AgentTurnFailed):
         self.printed_lines = printed_lines
 
 
+class WorkflowClosedError(RuntimeError):
+    """The task workflow the session signals is already closed.
+
+    A follow-up signal to a workflow that already completed or was cancelled is rejected
+    by Temporal with an RPC error whose status is NOT_FOUND. That condition is terminal
+    for the session: no further follow-ups can be delivered on it. It stays distinct from
+    `ValueError` parse failures and from unrelated transport failures, so callers can
+    classify the run failure by cause.
+    """
+
+
 class RepositoryContextUnavailable(SandboxRunFailed):
     def __init__(self, error_type: str, message: str | None = None) -> None:
         super().__init__(message or error_type, error_type=error_type)
