@@ -459,6 +459,7 @@ class LogsExportRequestSerializer(serializers.Serializer):
     columns = serializers.ListField(
         child=_ExportColumnField(),
         required=False,
+        allow_null=True,
         help_text="Ordered field names or custom columns with a CSV label and a log expression.",
     )
 
@@ -2436,7 +2437,7 @@ class LogsViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet):
         serializer = LogsExportRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         query_data = serializer.validated_data["query"]
-        columns = serializer.validated_data.get("columns", [])
+        columns = serializer.validated_data.get("columns") or []
         context = build_export_context(query_data, columns)
         filename = self._generate_export_filename(query_data)
 

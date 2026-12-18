@@ -1305,7 +1305,7 @@ export const LogsExportCreateBody = /* @__PURE__ */ zod.object({
                 }),
             ])
         )
-        .optional()
+        .nullish()
         .describe('Ordered field names or custom columns with a CSV label and a log expression.'),
 })
 

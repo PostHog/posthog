@@ -95,16 +95,20 @@ export function customColumnExpressionError(type: LogsColumnType, expression: st
     return type === 'custom' && !expression?.trim() ? 'Custom columns need an expression' : null
 }
 
-/** Read a server-computed column value off the raw row by its canonical alias. */
-export function customColumnValue(log: ParsedLogMessage, alias: string | undefined): string {
-    if (!alias) {
+function formatCustomColumnValue(value: unknown): string {
+    if (value == null) {
         return ''
     }
-    const value = (log.originalLog as unknown as Record<string, unknown>)[alias]
-    if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
-        return JSON.stringify(value)
+    if (Array.isArray(value)) {
+        return value.map(formatCustomColumnValue).join(',')
     }
-    return value == null ? '' : String(value)
+    return typeof value === 'object' ? JSON.stringify(value) : String(value)
+}
+
+/** Read a server-computed column value off the raw row by its canonical alias. */
+export function customColumnValue(log: ParsedLogMessage, alias: string | undefined): string {
+    const row = log.originalLog as unknown as Record<string, unknown>
+    return alias ? formatCustomColumnValue(row[alias]) : ''
 }
 
 export function columnLabel(column: LogsColumnConfig): string {

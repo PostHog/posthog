@@ -6,9 +6,11 @@ import { copyToClipboard } from 'lib/utils/copyToClipboard'
 import { useMocks } from '~/mocks/jest'
 import { LogMessage } from '~/queries/schema/schema-general'
 import { initKeaTests } from '~/test/init'
+import { FilterLogicalOperator, LogPropertyFilter, PropertyFilterType, PropertyOperator } from '~/types'
 
 import { attributeLookupExpression } from './config/columns'
 import { logsViewerDataLogic } from './data/logsViewerDataLogic'
+import { logsViewerFiltersLogic } from './Filters/logsViewerFiltersLogic'
 import { getExportColumns, logsExportLogic } from './logsExportLogic'
 import { logsViewerLogic } from './logsViewerLogic'
 
@@ -96,6 +98,25 @@ describe('logsExportLogic', () => {
         })
 
         describe('exportServerSide', () => {
+            it('includes pinned filters in the exported query', async () => {
+                const filter: LogPropertyFilter = {
+                    type: PropertyFilterType.LogAttribute,
+                    key: 'region',
+                    operator: PropertyOperator.Exact,
+                    value: ['us'],
+                }
+                logsViewerFiltersLogic({ id: 'test-tab' }).actions.setPinnedFilters({
+                    type: FilterLogicalOperator.And,
+                    values: [filter],
+                })
+
+                await expectLogic(exportLogic, () => {
+                    exportLogic.actions.exportServerSide(50)
+                }).toFinishAllListeners()
+
+                expect(exportRequest).toMatchObject({ query: { filterGroup: { values: [{ values: [filter] }] } } })
+            })
+
             it('sends the viewer expression and label for an attribute column', async () => {
                 viewerLogic.actions.toggleAttributeColumn('service.name')
                 await expectLogic(viewerLogic).toFinishAllListeners()
@@ -135,7 +156,7 @@ describe('logsExportLogic', () => {
                 URL.revokeObjectURL = jest.fn()
                 const anchorClick = jest.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
                 try {
-                    const log: LogMessage & { col_tags: string[]; col_flag: boolean } = {
+                    const log: LogMessage & { col_tags: (string | { id: number })[]; col_flag: boolean } = {
                         uuid: 'log-1',
                         trace_id: 'trace-1',
                         span_id: 'span-1',
@@ -147,7 +168,7 @@ describe('logsExportLogic', () => {
                         severity_number: 9,
                         level: 'info',
                         resource_attributes: {},
-                        col_tags: ['@worker', 'batch'],
+                        col_tags: ['@worker', { id: 1 }, { id: 2 }],
                         col_flag: false,
                         instrumentation_scope: 'test',
                         event_name: 'log',
@@ -180,7 +201,7 @@ describe('logsExportLogic', () => {
                             timestamp: '2024-01-01T00:00:00Z',
                             severity_text: 'info',
                             body: `'${body}`,
-                            Tags: "'@worker,batch",
+                            Tags: `'@worker,{"id":1},{"id":2}`,
                             Cached: 'false',
                         },
                     ])

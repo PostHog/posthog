@@ -76515,8 +76515,11 @@ export namespace Schemas {
     export interface LogsExportRequest {
       /** The logs query to export. */
       query: _LogsQueryBody;
-      /** Ordered field names or custom columns with a CSV label and a log expression. */
-      columns?: LogsExportRequestColumnsItem[];
+      /**
+         * Ordered field names or custom columns with a CSV label and a log expression.
+         * @nullable
+         */
+      columns?: LogsExportRequestColumnsItem[] | null;
     }
 
     /**

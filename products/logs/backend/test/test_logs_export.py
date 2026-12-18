@@ -1,10 +1,14 @@
+import pytest
 from posthog.test.base import APIBaseTest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from parameterized import parameterized
 from rest_framework import status
+from rest_framework.exceptions import ValidationError
 
-from products.logs.backend.presentation.views.api import LogsExportRequestSerializer
+from products.exports.backend.models.exported_asset import ExportedAsset
+from products.logs.backend.logs_query_runner import MAX_CUSTOM_COLUMNS
+from products.logs.backend.presentation.views.api import LogsExportRequestSerializer, build_export_context
 
 
 def _minimal_query_data() -> dict:
@@ -32,10 +36,30 @@ def test_rejects_invalid_export_columns(_case: str, columns: object) -> None:
     assert "columns" in serializer.errors
 
 
+@pytest.mark.parametrize("custom_columns", ["body", ["   "], [42]])
+def test_rejects_invalid_custom_columns(custom_columns: object) -> None:
+    with pytest.raises(ValidationError, match="customColumns"):
+        build_export_context({"customColumns": custom_columns}, [])
+
+
+def test_export_limit_counts_distinct_expressions_across_query_and_columns() -> None:
+    expressions = [f"attributes.key{i}" for i in range(MAX_CUSTOM_COLUMNS)]
+    query: dict[str, object] = {"customColumns": expressions}
+    context = build_export_context(query, [{"label": "Duplicate", "expression": expressions[0]}])
+    source = context["source"]
+    assert isinstance(source, dict)
+    assert source["customColumns"] == expressions
+
+    with pytest.raises(ValidationError, match="Too many custom columns"):
+        build_export_context(query, [{"label": "Extra", "expression": "body"}])
+
+
 class TestLogsExportEndpoint(APIBaseTest):
     @patch("products.logs.backend.presentation.views.api.report_user_action")
     @patch("products.logs.backend.presentation.views.api.export_asset")
-    def test_export_creates_asset_with_correct_context(self, mock_export_asset, mock_report):
+    def test_export_creates_asset_with_correct_context(
+        self, mock_export_asset: MagicMock, mock_report: MagicMock
+    ) -> None:
         response = self.client.post(
             f"/api/projects/{self.team.pk}/logs/export/",
             data={
@@ -46,8 +70,6 @@ class TestLogsExportEndpoint(APIBaseTest):
         )
         assert response.status_code == status.HTTP_201_CREATED
         assert response.json()["export_format"] == "text/csv"
-
-        from products.exports.backend.models.exported_asset import ExportedAsset
 
         asset = ExportedAsset.objects.get(id=response.json()["id"])
         assert asset.export_context is not None
@@ -85,8 +107,8 @@ class TestLogsExportEndpoint(APIBaseTest):
     )
     @patch("products.logs.backend.presentation.views.api.export_asset")
     def test_export_filename_includes_service_and_date_range(
-        self, service_names, date_range, expected_filename, mock_export_asset
-    ):
+        self, service_names: list[str], date_range: dict[str, str], expected_filename: str, mock_export_asset: MagicMock
+    ) -> None:
         query_data = _minimal_query_data()
         query_data["serviceNames"] = service_names
         query_data["dateRange"] = date_range
@@ -98,20 +120,22 @@ class TestLogsExportEndpoint(APIBaseTest):
         )
         assert response.status_code == status.HTTP_201_CREATED
 
-        from products.exports.backend.models.exported_asset import ExportedAsset
-
         asset = ExportedAsset.objects.get(id=response.json()["id"])
         assert asset.export_context is not None
         assert asset.export_context["filename"] == expected_filename
 
+    @parameterized.expand([("omitted", {}), ("null", {"columns": None})])
     @patch("products.logs.backend.presentation.views.api.export_asset")
-    def test_export_creates_asset_successfully(self, mock_export_asset):
+    def test_export_without_columns(self, _case: str, data: dict[str, object], mock_export_asset: MagicMock) -> None:
         response = self.client.post(
             f"/api/projects/{self.team.pk}/logs/export/",
-            data={"query": _minimal_query_data()},
+            data={"query": _minimal_query_data(), **data},
             format="json",
         )
         assert response.status_code == status.HTTP_201_CREATED
+        asset = ExportedAsset.objects.get(id=response.json()["id"])
+        assert asset.export_context is not None
+        assert asset.export_context["columns"] == []
 
     def test_export_rejects_missing_query(self):
         response = self.client.post(

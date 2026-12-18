@@ -2232,8 +2232,11 @@ export interface _LogsQueryBodyApi {
 export interface LogsExportRequestApi {
     /** The logs query to export. */
     query: _LogsQueryBodyApi
-    /** Ordered field names or custom columns with a CSV label and a log expression. */
-    columns?: LogsExportRequestApiColumnsItem[]
+    /**
+     * Ordered field names or custom columns with a CSV label and a log expression.
+     * @nullable
+     */
+    columns?: LogsExportRequestApiColumnsItem[] | null
 }
 
 /**

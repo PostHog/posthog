@@ -766,7 +766,7 @@ def _format_csv_cell(value: object) -> str:
     """Keep a labeled field in one cell, using the same text as the viewer."""
     if value is None:
         return ""
-    if isinstance(value, list):
+    if isinstance(value, (list, tuple)):
         return ",".join(_format_csv_cell(item) for item in value)
     if isinstance(value, (bool, dict)):
         return json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
