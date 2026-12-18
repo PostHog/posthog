@@ -1,13 +1,16 @@
 import os
+import csv
 import json
 
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin
+from unittest.mock import patch
 
 from posthog.schema import DateRange, LogsQuery
 
 from posthog.hogql.errors import QueryError
 
 from posthog.clickhouse.client import sync_execute
+from posthog.tasks.exporter import export_asset
 
 from products.logs.backend.column_expressions import canonical_key
 from products.logs.backend.logs_query_runner import MAX_CUSTOM_COLUMNS, LogsQueryRunner
@@ -22,12 +25,13 @@ class TestLogsCustomColumns(ClickhouseTestMixin, APIBaseTest):
     CLASS_DATA_LEVEL_SETUP = True
 
     @classmethod
-    def setUpTestData(cls):
+    def setUpTestData(cls) -> None:
         super().setUpTestData()
         sync_execute("TRUNCATE TABLE IF EXISTS logs32")
         with open(os.path.join(os.path.dirname(__file__), "test_logs.jsonnd")) as f:
             log_item = json.loads(f.readline())
             log_item["team_id"] = cls.team.id
+            log_item["attributes_map_str"].update({"request_id__str": "req-123", "cached__str": "false"})
             sync_execute(f"INSERT INTO logs FORMAT JSONEachRow {json.dumps(log_item)}")
 
     @classmethod
@@ -63,6 +67,72 @@ class TestLogsCustomColumns(ClickhouseTestMixin, APIBaseTest):
         self.assertEqual(row[canonical_key(expression)], "ARGO-ROLLOUTS")
         # Empty rather than absent: the fixture predates pattern mining, but the field must resolve.
         self.assertEqual(row[canonical_key("pattern")], "")
+
+    def test_export_includes_viewer_attributes_and_computed_columns(self) -> None:
+        # Match attributeLookupExpression in the viewer's Configure columns menu.
+        def attribute_column(key: str) -> dict[str, str]:
+            return {
+                "label": key,
+                "expression": f"if(mapContains(attributes, '{key}'), attributes['{key}'], resource_attributes['{key}'])",
+            }
+
+        query = {
+            "dateRange": {"date_from": DATE_FROM, "date_to": DATE_TO},
+            "filterGroup": {"type": "AND", "values": []},
+            "serviceNames": ["argo-rollouts"],
+            "severityLevels": [],
+        }
+        columns = [
+            attribute_column("request_id"),
+            attribute_column("cached"),
+            attribute_column("missing"),
+            attribute_column("k8s.container.name"),
+            "resource_attributes.k8s.container.name",
+            {"label": "Service", "expression": "upper(service_name)"},
+            {"label": "severity_text", "expression": "upper(service_name)"},
+            "severity_text",
+            {"label": "=Tags", "expression": "['@web', 'test']"},
+            {"label": "Duration", "expression": "0.000001"},
+        ]
+        with (
+            patch("products.logs.backend.presentation.views.api.export_asset.delay"),
+            self.settings(OBJECT_STORAGE_ENABLED=False),
+        ):
+            response = self.client.post(
+                f"/api/projects/{self.team.pk}/logs/export/", {"query": query, "columns": columns}, format="json"
+            )
+            assert response.status_code == 201
+            asset_id = response.json()["id"]
+            export_asset(asset_id)
+            download = self.client.get(f"/api/projects/{self.team.pk}/exports/{asset_id}/content?download=true")
+
+        assert download.status_code == 200
+        assert list(csv.reader(download.content.decode().splitlines())) == [
+            [
+                "request_id",
+                "cached",
+                "missing",
+                "k8s.container.name",
+                "resource_attributes.k8s.container.name",
+                "Service",
+                "severity_text",
+                "severity_text",
+                "'=Tags",
+                "Duration",
+            ],
+            [
+                "req-123",
+                "false",
+                "",
+                "argo-rollouts-dashboard",
+                "argo-rollouts-dashboard",
+                "ARGO-ROLLOUTS",
+                "ARGO-ROLLOUTS",
+                "info",
+                "'@web,test",
+                "0.000001",
+            ],
+        ]
 
     def test_no_custom_columns_leaves_columns_null(self):
         # The frontend keys off a null `columns` to decide there are no custom columns to render.

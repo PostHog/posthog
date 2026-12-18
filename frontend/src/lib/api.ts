@@ -829,10 +829,6 @@ export class ApiRequest {
         return this.logs(projectId).addPathComponent('explainLogWithAI')
     }
 
-    public logsExport(projectId?: ProjectType['id']): ApiRequest {
-        return this.logs(projectId).addPathComponent('export')
-    }
-
     // # Tracing
     public tracingSpans(): ApiRequest {
         return this.teamProjectDetail().addPathComponent('tracing').addPathComponent('spans')
@@ -2799,14 +2795,6 @@ const api = {
         },
         async explain(uuid: string, timestamp: string): Promise<LogExplanation> {
             return new ApiRequest().logsExplainWithAI().create({ data: { uuid, timestamp } })
-        },
-        async exportQuery({ query, columns }: { query: Omit<LogsQuery, 'kind'>; columns?: string[] }): Promise<{
-            id: number
-            export_format: string
-            has_content: boolean
-            filename: string
-        }> {
-            return new ApiRequest().logsExport().create({ data: { query, columns } })
         },
     },
 

@@ -10,6 +10,7 @@ from collections.abc import Generator, Iterator, Mapping
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Any, NoReturn, Optional, Protocol
 from urllib.parse import parse_qsl, quote, unquote, urlencode, urlparse, urlunparse
 
@@ -80,14 +81,17 @@ class TabularWriter(Protocol):
 
 
 class CsvWriter(TabularWriter):
-    def __init__(self) -> None:
+    def __init__(self, headers: dict[str, list[str]] | None = None) -> None:
+        # One query field can appear several times under different display labels.
+        self._headers = {key: iter(labels) for key, labels in (headers or {}).items()}
         self._tmp = tempfile.NamedTemporaryFile(mode="w", suffix=".csv", delete=False, newline="")
         self._writer: csv.DictWriter | None = None
 
     def write_header(self, columns: list[str]) -> None:
         self._writer = csv.DictWriter(self._tmp, fieldnames=columns, extrasaction="ignore")
         # Write sanitized header manually — fieldnames must stay raw for dict key lookup
-        self._writer.writer.writerow([sanitize_formula_injection(c) for c in columns])
+        labels = (next(self._headers[c], c) if c in self._headers else c for c in columns)
+        self._writer.writer.writerow([sanitize_formula_injection(label) for label in labels])
 
     def write_row(self, row: dict) -> None:
         assert self._writer is not None
@@ -758,6 +762,24 @@ def _iter_rows(
         yield from get_from_insights_api(exported_asset, CSV_EXPORT_BREAKDOWN_LIMIT_INITIAL, resource)
 
 
+def _format_csv_cell(value: object) -> str:
+    """Keep a labeled field in one cell, using the same text as the viewer."""
+    if value is None:
+        return ""
+    if isinstance(value, (list, tuple)):
+        return ",".join(_format_csv_cell(item) for item in value)
+    if isinstance(value, (bool, dict)):
+        return json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
+    if isinstance(value, float):
+        # JavaScript uses fixed notation in [1e-6, 1e21) and unpadded exponents elsewhere.
+        if value == 0:
+            return "0"
+        if 1e-6 <= abs(value) < 1e21:
+            return format(Decimal(str(value)), "f").removesuffix(".0")
+        return str(value).replace("e-0", "e-")
+    return str(value)
+
+
 def _write_rows_to_jsonl(
     jsonl_file: Any, exported_asset: ExportedAsset, limit: int, analytics_props: Optional[AnalyticsProps] = None
 ) -> tuple[int, list[str], set[str]]:
@@ -767,11 +789,15 @@ def _write_rows_to_jsonl(
         Tuple of (row_count, all_keys, seen_keys)
     """
     renderer = CSVRenderer()
+    headers = (exported_asset.export_context or {}).get("csv_headers", {})
     all_keys: list[str] = []
     seen_keys: set[str] = set()
     row_count = 0
 
     for row in _iter_rows(exported_asset, limit, analytics_props=analytics_props):
+        if headers:
+            # Only explicit cells stay atomic. Other fields still expand into nested keys.
+            row = {**row, **{key: _format_csv_cell(row.get(key)) for key in headers}}
         flat_row = dict(renderer.flatten_item(row))
 
         for key in flat_row.keys():
@@ -930,7 +956,8 @@ def export_tabular(
     try:
         with EXPORT_TIMER.labels(type=exported_asset.export_format).time():
             if exported_asset.export_format == ExportedAsset.ExportFormat.CSV:
-                _export_tabular(exported_asset, limit, CsvWriter(), analytics_props=analytics_props)
+                headers = (exported_asset.export_context or {}).get("csv_headers")
+                _export_tabular(exported_asset, limit, CsvWriter(headers), analytics_props=analytics_props)
             elif exported_asset.export_format == ExportedAsset.ExportFormat.XLSX:
                 _export_tabular(exported_asset, limit, ExcelWriter(), analytics_props=analytics_props)
             else:

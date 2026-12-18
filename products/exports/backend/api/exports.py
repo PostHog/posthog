@@ -210,7 +210,7 @@ class ExportedAssetSerializer(UserAccessControlSerializerMixin, serializers.Mode
         export_context = data.get("export_context") or {}
         self._validate_image_size(export_context, data["export_format"])
         self._validate_viewport(export_context)
-        for internal_key in ("limit_context", "execution_mode", "kind"):
+        for internal_key in ("limit_context", "execution_mode", "kind", "csv_headers"):
             if internal_key in export_context:
                 raise ValidationError({"export_context": [f"{internal_key} is not supported for exports."]})
         if export_context.get("path") and (

@@ -76338,6 +76338,36 @@ export namespace Schemas {
       RateLimit: 'rate_limit',
     } as const;
 
+    export type LogsExportRequestColumnsItem = string | {
+      label: string;
+      expression: string;
+    };
+
+    export interface _DateRange {
+      /**
+         * Start of the date range. Accepts ISO 8601 timestamps or relative formats: -7d, -1h, -1mStart, etc.
+         * @nullable
+         */
+      date_from?: string | null;
+      /**
+         * End of the date range. Same format as date_from. Omit or null for "now".
+         * @nullable
+         */
+      date_to?: string | null;
+    }
+
+    /**
+     * * `latest` - latest
+     * * `earliest` - earliest
+     */
+    export type OrderByEnum = typeof OrderByEnum[keyof typeof OrderByEnum];
+
+
+    export const OrderByEnum = {
+      Latest: 'latest',
+      Earliest: 'earliest',
+    } as const;
+
     /**
      * * `log` - log
      * * `log_attribute` - log_attribute
@@ -76448,6 +76478,49 @@ export namespace Schemas {
     }
 
     export type LogsFilterGroupInput = _LogPropertyFilter[] | _LogsFilterGroup;
+
+    export interface _LogsQueryBody {
+      /** Date range for the query. Defaults to last hour. */
+      dateRange?: _DateRange;
+      /** Filter by log severity levels. */
+      severityLevels?: LogsSeverityLevelEnum[];
+      /** Filter by service names. */
+      serviceNames?: string[];
+      /** Order results by timestamp.
+       *
+       * * `latest` - latest
+       * * `earliest` - earliest */
+      orderBy?: OrderByEnum;
+      /** Full-text search term to filter log bodies. */
+      searchTerm?: string;
+      /** Property filters for the query. Pass a list of filters, which are all combined with AND, or a filter group object with nested AND/OR groups. */
+      filterGroup?: LogsFilterGroupInput;
+      /**
+         * Max results. Values above 2000 are capped at 2000.
+         * @minimum 1
+         */
+      limit?: number;
+      /** Pagination cursor from previous response. */
+      after?: string;
+      /** Omit the per-log attributes and resource_attributes maps from results to keep payloads compact. Defaults to false. */
+      excludeAttributes?: boolean;
+      /** Custom column expressions evaluated per log row. Each entry is either a source-prefixed shorthand (`attributes.<key>`, `resource_attributes.<key>`, `body.<json.path>`) or a scalar HogQL expression (`upper(level)`, `coalesce(attributes['a'], attributes['b'])`). Aggregations and subqueries are rejected. Values come back on each result row keyed by the aliases echoed in the response `columns` field. */
+      customColumns?: string[];
+      /** Scope results to one person (UUID or numeric ID). Expanded server-side to the person's distinct IDs and matched against the team's configured distinct-id log attribute keys. */
+      personId?: string;
+      /** Scope results to one session ID. Matched server-side against the team's configured session-id log attribute keys plus the built-in conventions, in both log attributes and resource attributes. */
+      sessionId?: string;
+    }
+
+    export interface LogsExportRequest {
+      /** The logs query to export. */
+      query: _LogsQueryBody;
+      /**
+         * Ordered field names or custom columns with a CSV label and a log expression.
+         * @nullable
+         */
+      columns?: LogsExportRequestColumnsItem[] | null;
+    }
 
     /**
      * * `log` - log
@@ -84678,18 +84751,6 @@ export namespace Schemas {
       source: string | null;
       created_at: string | null;
     }
-
-    /**
-     * * `latest` - latest
-     * * `earliest` - earliest
-     */
-    export type OrderByEnum = typeof OrderByEnum[keyof typeof OrderByEnum];
-
-
-    export const OrderByEnum = {
-      Latest: 'latest',
-      Earliest: 'earliest',
-    } as const;
 
     /**
      * * `log_count` - log_count
@@ -142502,19 +142563,6 @@ export namespace Schemas {
       compare_to?: string | null;
     }
 
-    export interface _DateRange {
-      /**
-         * Start of the date range. Accepts ISO 8601 timestamps or relative formats: -7d, -1h, -1mStart, etc.
-         * @nullable
-         */
-      date_from?: string | null;
-      /**
-         * End of the date range. Same format as date_from. Omit or null for "now".
-         * @nullable
-         */
-      date_to?: string | null;
-    }
-
     /**
      * DRF's default error envelope — `{ "detail": str }` — typed for the OpenAPI schema.
      */
@@ -143178,39 +143226,6 @@ export namespace Schemas {
       sample_coverage_pct: number;
       /** Time buckets that every pattern's `sparkline` aligns to. When the scan was bounded to time slices, the buckets are the slices themselves (evenly spaced, gaps between them were never eligible for sampling); otherwise they divide the window uniformly. */
       sparkline_buckets: _LogsPatternsSparklineBucket[];
-    }
-
-    export interface _LogsQueryBody {
-      /** Date range for the query. Defaults to last hour. */
-      dateRange?: _DateRange;
-      /** Filter by log severity levels. */
-      severityLevels?: LogsSeverityLevelEnum[];
-      /** Filter by service names. */
-      serviceNames?: string[];
-      /** Order results by timestamp.
-       *
-       * * `latest` - latest
-       * * `earliest` - earliest */
-      orderBy?: OrderByEnum;
-      /** Full-text search term to filter log bodies. */
-      searchTerm?: string;
-      /** Property filters for the query. Pass a list of filters, which are all combined with AND, or a filter group object with nested AND/OR groups. */
-      filterGroup?: LogsFilterGroupInput;
-      /**
-         * Max results. Values above 2000 are capped at 2000.
-         * @minimum 1
-         */
-      limit?: number;
-      /** Pagination cursor from previous response. */
-      after?: string;
-      /** Omit the per-log attributes and resource_attributes maps from results to keep payloads compact. Defaults to false. */
-      excludeAttributes?: boolean;
-      /** Custom column expressions evaluated per log row. Each entry is either a source-prefixed shorthand (`attributes.<key>`, `resource_attributes.<key>`, `body.<json.path>`) or a scalar HogQL expression (`upper(level)`, `coalesce(attributes['a'], attributes['b'])`). Aggregations and subqueries are rejected. Values come back on each result row keyed by the aliases echoed in the response `columns` field. */
-      customColumns?: string[];
-      /** Scope results to one person (UUID or numeric ID). Expanded server-side to the person's distinct IDs and matched against the team's configured distinct-id log attribute keys. */
-      personId?: string;
-      /** Scope results to one session ID. Matched server-side against the team's configured session-id log attribute keys plus the built-in conventions, in both log attributes and resource attributes. */
-      sessionId?: string;
     }
 
     export interface _LogsQueryRequest {

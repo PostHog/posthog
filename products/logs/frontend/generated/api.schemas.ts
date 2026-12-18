@@ -2148,6 +2148,97 @@ export interface ExplainRequestApi {
     force_refresh?: boolean
 }
 
+export type LogsExportRequestApiColumnsItem =
+    | string
+    | {
+          label: string
+          expression: string
+      }
+
+/**
+ * * `latest` - latest
+ * * `earliest` - earliest
+ */
+export type OrderByEnumApi = (typeof OrderByEnumApi)[keyof typeof OrderByEnumApi]
+
+export const OrderByEnumApi = {
+    Latest: 'latest',
+    Earliest: 'earliest',
+} as const
+
+export type PropertyGroupOperatorEnumApi =
+    (typeof PropertyGroupOperatorEnumApi)[keyof typeof PropertyGroupOperatorEnumApi]
+
+export const PropertyGroupOperatorEnumApi = {
+    And: 'AND',
+    Or: 'OR',
+} as const
+
+export interface _LogsFilterInnerGroupApi {
+    /** How to combine the filters in `values`.
+     *
+     * * `AND` - AND
+     * * `OR` - OR */
+    type: PropertyGroupOperatorEnumApi
+    /** Property filters in this group. */
+    values: _LogPropertyFilterApi[]
+}
+
+export interface _LogsFilterGroupApi {
+    /** How to combine the groups in `values`.
+     *
+     * * `AND` - AND
+     * * `OR` - OR */
+    type: PropertyGroupOperatorEnumApi
+    /** Groups of property filters. */
+    values: _LogsFilterInnerGroupApi[]
+}
+
+export type LogsFilterGroupInputApi = _LogPropertyFilterApi[] | _LogsFilterGroupApi
+
+export interface _LogsQueryBodyApi {
+    /** Date range for the query. Defaults to last hour. */
+    dateRange?: _DateRangeApi
+    /** Filter by log severity levels. */
+    severityLevels?: LogsSeverityLevelEnumApi[]
+    /** Filter by service names. */
+    serviceNames?: string[]
+    /** Order results by timestamp.
+     *
+     * * `latest` - latest
+     * * `earliest` - earliest */
+    orderBy?: OrderByEnumApi
+    /** Full-text search term to filter log bodies. */
+    searchTerm?: string
+    /** Property filters for the query. Pass a list of filters, which are all combined with AND, or a filter group object with nested AND/OR groups. */
+    filterGroup?: LogsFilterGroupInputApi
+    /**
+     * Max results. Values above 2000 are capped at 2000.
+     * @minimum 1
+     */
+    limit?: number
+    /** Pagination cursor from previous response. */
+    after?: string
+    /** Omit the per-log attributes and resource_attributes maps from results to keep payloads compact. Defaults to false. */
+    excludeAttributes?: boolean
+    /** Custom column expressions evaluated per log row. Each entry is either a source-prefixed shorthand (`attributes.<key>`, `resource_attributes.<key>`, `body.<json.path>`) or a scalar HogQL expression (`upper(level)`, `coalesce(attributes['a'], attributes['b'])`). Aggregations and subqueries are rejected. Values come back on each result row keyed by the aliases echoed in the response `columns` field. */
+    customColumns?: string[]
+    /** Scope results to one person (UUID or numeric ID). Expanded server-side to the person's distinct IDs and matched against the team's configured distinct-id log attribute keys. */
+    personId?: string
+    /** Scope results to one session ID. Matched server-side against the team's configured session-id log attribute keys plus the built-in conventions, in both log attributes and resource attributes. */
+    sessionId?: string
+}
+
+export interface LogsExportRequestApi {
+    /** The logs query to export. */
+    query: _LogsQueryBodyApi
+    /**
+     * Ordered field names or custom columns with a CSV label and a log expression.
+     * @nullable
+     */
+    columns?: LogsExportRequestApiColumnsItem[] | null
+}
+
 /**
  * * `severity_text` - severity_text
  * * `service_name` - service_name
@@ -2912,80 +3003,6 @@ export interface _LogsPatternsDiffResponseApi {
     current: _LogsPatternsDiffWindowApi
     /** Mining metadata for the baseline window. Check `total_count` before trusting a wall of "new" entries: an empty or tiny baseline (e.g. logging only started this week) makes everything look new. */
     baseline: _LogsPatternsDiffWindowApi
-}
-
-/**
- * * `latest` - latest
- * * `earliest` - earliest
- */
-export type OrderByEnumApi = (typeof OrderByEnumApi)[keyof typeof OrderByEnumApi]
-
-export const OrderByEnumApi = {
-    Latest: 'latest',
-    Earliest: 'earliest',
-} as const
-
-export type PropertyGroupOperatorEnumApi =
-    (typeof PropertyGroupOperatorEnumApi)[keyof typeof PropertyGroupOperatorEnumApi]
-
-export const PropertyGroupOperatorEnumApi = {
-    And: 'AND',
-    Or: 'OR',
-} as const
-
-export interface _LogsFilterInnerGroupApi {
-    /** How to combine the filters in `values`.
-     *
-     * * `AND` - AND
-     * * `OR` - OR */
-    type: PropertyGroupOperatorEnumApi
-    /** Property filters in this group. */
-    values: _LogPropertyFilterApi[]
-}
-
-export interface _LogsFilterGroupApi {
-    /** How to combine the groups in `values`.
-     *
-     * * `AND` - AND
-     * * `OR` - OR */
-    type: PropertyGroupOperatorEnumApi
-    /** Groups of property filters. */
-    values: _LogsFilterInnerGroupApi[]
-}
-
-export type LogsFilterGroupInputApi = _LogPropertyFilterApi[] | _LogsFilterGroupApi
-
-export interface _LogsQueryBodyApi {
-    /** Date range for the query. Defaults to last hour. */
-    dateRange?: _DateRangeApi
-    /** Filter by log severity levels. */
-    severityLevels?: LogsSeverityLevelEnumApi[]
-    /** Filter by service names. */
-    serviceNames?: string[]
-    /** Order results by timestamp.
-     *
-     * * `latest` - latest
-     * * `earliest` - earliest */
-    orderBy?: OrderByEnumApi
-    /** Full-text search term to filter log bodies. */
-    searchTerm?: string
-    /** Property filters for the query. Pass a list of filters, which are all combined with AND, or a filter group object with nested AND/OR groups. */
-    filterGroup?: LogsFilterGroupInputApi
-    /**
-     * Max results. Values above 2000 are capped at 2000.
-     * @minimum 1
-     */
-    limit?: number
-    /** Pagination cursor from previous response. */
-    after?: string
-    /** Omit the per-log attributes and resource_attributes maps from results to keep payloads compact. Defaults to false. */
-    excludeAttributes?: boolean
-    /** Custom column expressions evaluated per log row. Each entry is either a source-prefixed shorthand (`attributes.<key>`, `resource_attributes.<key>`, `body.<json.path>`) or a scalar HogQL expression (`upper(level)`, `coalesce(attributes['a'], attributes['b'])`). Aggregations and subqueries are rejected. Values come back on each result row keyed by the aliases echoed in the response `columns` field. */
-    customColumns?: string[]
-    /** Scope results to one person (UUID or numeric ID). Expanded server-side to the person's distinct IDs and matched against the team's configured distinct-id log attribute keys. */
-    personId?: string
-    /** Scope results to one session ID. Matched server-side against the team's configured session-id log attribute keys plus the built-in conventions, in both log attributes and resource attributes. */
-    sessionId?: string
 }
 
 /**

@@ -31,6 +31,7 @@ import type {
     LogsContextRequestApi,
     LogsContextResponseApi,
     LogsExportCreate201,
+    LogsExportRequestApi,
     LogsHasLogsRetrieve200,
     LogsMetricRuleApi,
     LogsMetricRulesListParams,
@@ -592,10 +593,16 @@ export const getLogsExportCreateUrl = (projectId: string) => {
     return `/api/projects/${projectId}/logs/export/`
 }
 
-export const logsExportCreate = async (projectId: string, options?: RequestInit): Promise<LogsExportCreate201> => {
+export const logsExportCreate = async (
+    projectId: string,
+    logsExportRequestApi: LogsExportRequestApi,
+    options?: RequestInit
+): Promise<LogsExportCreate201> => {
     return apiMutator<LogsExportCreate201>(getLogsExportCreateUrl(projectId), {
         ...options,
         method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(logsExportRequestApi),
     })
 }
 

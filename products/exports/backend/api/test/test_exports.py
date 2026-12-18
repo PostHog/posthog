@@ -659,7 +659,9 @@ class TestExports(APIBaseTest):
             },
         )
 
-    @parameterized.expand([("limit_context", "posthog_ai"), ("execution_mode", "blocking"), ("kind", "dataset")])
+    @parameterized.expand(
+        [("limit_context", "posthog_ai"), ("execution_mode", "blocking"), ("kind", "dataset"), ("csv_headers", "label")]
+    )
     def test_errors_if_the_request_picks_an_internal_export_setting(self, key: str, value: str) -> None:
         response = self.client.post(
             f"/api/projects/{self.team.id}/exports",

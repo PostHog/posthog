@@ -18,6 +18,7 @@ import {
     LogsColumnType,
     columnLabel,
     customColumnFilterTarget,
+    customColumnValue,
 } from 'products/logs/frontend/components/LogsViewer/config/columns'
 import { logsViewerLogic } from 'products/logs/frontend/components/LogsViewer/logsViewerLogic'
 import { AttributeCell } from 'products/logs/frontend/components/VirtualizedLogsList/cells/AttributeCell'
@@ -236,15 +237,6 @@ const DEFAULT_COLUMN_WIDTHS: Partial<Record<LogsColumnType, number>> = {
     pattern: PATTERN_WIDTH,
     person: PERSON_WIDTH,
     session: SESSION_WIDTH,
-}
-
-/** Read a server-computed column value off the raw row by its canonical alias. */
-function customColumnValue(log: ParsedLogMessage, alias: string | undefined): string {
-    if (!alias) {
-        return ''
-    }
-    const value = (log.originalLog as unknown as Record<string, unknown>)[alias]
-    return value == null ? '' : String(value)
 }
 
 function ColumnHeaderMenu({
