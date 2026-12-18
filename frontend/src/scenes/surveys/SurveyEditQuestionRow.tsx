@@ -5,7 +5,7 @@ import { CSS } from '@dnd-kit/utilities'
 import { useActions, useValues } from 'kea'
 import { Group } from 'kea-forms'
 
-import { IconPlusSmall, IconTrash, IconWarning } from '@posthog/icons'
+import { IconCopy, IconPlusSmall, IconTrash, IconWarning } from '@posthog/icons'
 import { LemonButton, LemonCheckbox, LemonDialog, LemonInput, LemonSelect, LemonTag, Tooltip } from '@posthog/lemon-ui'
 
 import { LemonField } from 'lib/lemon-ui/LemonField'
@@ -63,7 +63,7 @@ export function SurveyEditQuestionHeader({
     translationErrorsByQuestion,
 }: SurveyQuestionHeaderProps): JSX.Element {
     const { editingLanguage } = useValues(surveyLogic)
-    const { removeQuestion } = useActions(surveyLogic)
+    const { removeQuestion, duplicateQuestion } = useActions(surveyLogic)
     const { setNodeRef, attributes, transform, transition, listeners, isDragging } = useSortable({
         id: index.toString(),
     })
@@ -71,9 +71,16 @@ export function SurveyEditQuestionHeader({
     // Get errors for this specific question in current language
     const questionErrors = translationErrorsByQuestion ? translationErrorsByQuestion(index) : []
 
+    // Duplicate the question at `index` and insert the copy directly below it
+    const duplicate = () => {
+        duplicateQuestion(index)
+        // Select the newly duplicated question's panel
+        setSelectedPageIndex(index + 1)
+    }
+
     return (
         <div
-            className="flex flex-row w-full items-center justify-between relative"
+            className="flex flex-row w-full items-center justify-between relative group"
             ref={setNodeRef}
             {...attributes}
             // eslint-disable-next-line react/forbid-dom-props
@@ -102,6 +109,18 @@ export function SurveyEditQuestionHeader({
                         <IconWarning className="text-warning" />
                     </Tooltip>
                 )}
+                <LemonButton
+                    icon={<IconCopy />}
+                    size="xsmall"
+                    data-attr={`copy-survey-question-${index}`}
+                    tooltip="Duplicate question"
+                    tooltipPlacement="top-end"
+                    onClick={(e) => {
+                        e.stopPropagation()
+                        duplicate()
+                    }}
+                    className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+                />
                 {survey.questions.length > 1 && (
                     <LemonButton
                         icon={<IconTrash />}
