@@ -1,9 +1,9 @@
 import { expectLogic } from 'kea-test-utils'
 import Papa from 'papaparse'
 
-import api from 'lib/api'
 import { copyToClipboard } from 'lib/utils/copyToClipboard'
 
+import { useMocks } from '~/mocks/jest'
 import { LogMessage } from '~/queries/schema/schema-general'
 import { initKeaTests } from '~/test/init'
 
@@ -12,7 +12,6 @@ import { logsViewerDataLogic } from './data/logsViewerDataLogic'
 import { getExportColumns, logsExportLogic } from './logsExportLogic'
 import { logsViewerLogic } from './logsViewerLogic'
 
-jest.mock('lib/api')
 jest.mock('lib/utils/copyToClipboard')
 
 describe('logsExportLogic', () => {
@@ -43,28 +42,36 @@ describe('logsExportLogic', () => {
         let viewerLogic: ReturnType<typeof logsViewerLogic.build>
         let exportLogic: ReturnType<typeof logsExportLogic.build>
 
-        beforeEach(() => {
+        let exportRequest: unknown
+
+        beforeEach(async () => {
             localStorage.clear()
-            initKeaTests()
             jest.clearAllMocks()
-            ;(api.get as jest.Mock).mockResolvedValue({
-                logs_distinct_id_attribute_key: 'posthogDistinctId',
-                logs_distinct_id_attribute_keys: ['posthogDistinctId'],
-                logs_session_id_attribute_keys: ['posthogSessionId'],
+            exportRequest = undefined
+            useMocks({
+                get: {
+                    '/api/projects/:id/logs_config/': {
+                        logs_distinct_id_attribute_keys: ['posthogDistinctId'],
+                        logs_session_id_attribute_keys: ['posthogSessionId'],
+                    },
+                },
+                post: {
+                    '/api/projects/:id/logs/query/': () => [200, { results: [], maxExportableLogs: 10_000 }],
+                    '/api/projects/:id/logs/sparkline/': () => [200, []],
+                    '/api/projects/:id/logs/export/': async ({ request }) => {
+                        exportRequest = await request.json()
+                        return [201, {}]
+                    },
+                },
             })
-            ;(api.logs.query as jest.Mock).mockResolvedValue({
-                results: [],
-                hasMore: false,
-                nextCursor: null,
-                maxExportableLogs: 10_000,
-            })
-            ;(api.logs.sparkline as jest.Mock).mockResolvedValue([])
+            initKeaTests()
 
             viewerLogic = logsViewerLogic({ id: 'test-tab' })
             viewerLogic.mount()
 
             exportLogic = logsExportLogic({ id: 'test-tab' })
             exportLogic.mount()
+            await expectLogic(viewerLogic).toFinishAllListeners()
         })
 
         afterEach(() => {
@@ -89,25 +96,7 @@ describe('logsExportLogic', () => {
         })
 
         describe('exportServerSide', () => {
-            beforeEach(() => {
-                ;(api.create as jest.Mock).mockResolvedValue({})
-            })
-
-            it('calls API with correct query parameters', async () => {
-                await expectLogic(exportLogic, () => {
-                    exportLogic.actions.exportServerSide(100)
-                }).toFinishAllListeners()
-
-                expect(api.create).toHaveBeenCalledWith(
-                    expect.stringMatching(/\/logs\/export\/$/),
-                    expect.objectContaining({
-                        columns: expect.arrayContaining(['timestamp', 'severity_text', 'body']),
-                    }),
-                    expect.anything()
-                )
-            })
-
-            it('includes attribute columns when configured', async () => {
+            it('sends the viewer expression and label for an attribute column', async () => {
                 viewerLogic.actions.toggleAttributeColumn('service.name')
                 await expectLogic(viewerLogic).toFinishAllListeners()
 
@@ -115,32 +104,24 @@ describe('logsExportLogic', () => {
                     exportLogic.actions.exportServerSide(50)
                 }).toFinishAllListeners()
 
-                expect(api.create).toHaveBeenCalledWith(
-                    expect.stringMatching(/\/logs\/export\/$/),
-                    expect.objectContaining({
-                        columns: [
-                            'timestamp',
-                            'severity_text',
-                            { label: 'service.name', expression: attributeLookupExpression('service.name') },
-                            'body',
-                        ],
-                    }),
-                    expect.anything()
-                )
+                expect(exportRequest).toMatchObject({
+                    columns: [
+                        'timestamp',
+                        'severity_text',
+                        { label: 'service.name', expression: attributeLookupExpression('service.name') },
+                        'body',
+                    ],
+                })
             })
 
-            it('includes raw attributes when no columns configured', async () => {
+            it('includes raw attributes when no columns are configured', async () => {
                 await expectLogic(exportLogic, () => {
                     exportLogic.actions.exportServerSide(50)
                 }).toFinishAllListeners()
 
-                expect(api.create).toHaveBeenCalledWith(
-                    expect.stringMatching(/\/logs\/export\/$/),
-                    expect.objectContaining({
-                        columns: ['timestamp', 'severity_text', 'body', 'attributes', 'resource_attributes'],
-                    }),
-                    expect.anything()
-                )
+                expect(exportRequest).toMatchObject({
+                    columns: ['timestamp', 'severity_text', 'body', 'attributes', 'resource_attributes'],
+                })
             })
         })
 

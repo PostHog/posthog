@@ -25,7 +25,7 @@ class TestLogsCustomColumns(ClickhouseTestMixin, APIBaseTest):
     CLASS_DATA_LEVEL_SETUP = True
 
     @classmethod
-    def setUpTestData(cls):
+    def setUpTestData(cls) -> None:
         super().setUpTestData()
         sync_execute("TRUNCATE TABLE IF EXISTS logs32")
         with open(os.path.join(os.path.dirname(__file__), "test_logs.jsonnd")) as f:
@@ -91,6 +91,8 @@ class TestLogsCustomColumns(ClickhouseTestMixin, APIBaseTest):
             {"label": "Service", "expression": "upper(service_name)"},
             {"label": "severity_text", "expression": "upper(service_name)"},
             "severity_text",
+            {"label": "=Tags", "expression": "['@web', 'test']"},
+            {"label": "Duration", "expression": "0.000001"},
         ]
         with (
             patch("products.logs.backend.presentation.views.api.export_asset.delay"),
@@ -115,6 +117,8 @@ class TestLogsCustomColumns(ClickhouseTestMixin, APIBaseTest):
                 "Service",
                 "severity_text",
                 "severity_text",
+                "'=Tags",
+                "Duration",
             ],
             [
                 "req-123",
@@ -125,6 +129,8 @@ class TestLogsCustomColumns(ClickhouseTestMixin, APIBaseTest):
                 "ARGO-ROLLOUTS",
                 "ARGO-ROLLOUTS",
                 "info",
+                "'@web,test",
+                "0.000001",
             ],
         ]
 

@@ -463,7 +463,7 @@ class LogsExportRequestSerializer(serializers.Serializer):
     )
 
 
-def build_export_context(query: dict, columns: list[str | _CustomExportColumn]) -> dict:
+def build_export_context(query: dict[str, object], columns: list[str | _CustomExportColumn]) -> dict[str, object]:
     fields: list[str] = []
     headers: dict[str, list[str]] = {}
     requested = query.get("customColumns")
@@ -484,7 +484,7 @@ def build_export_context(query: dict, columns: list[str | _CustomExportColumn]) 
     source = {**query, "kind": "LogsQuery", "limit": LOGS_MAX_EXPORT_ROWS}
     if headers:
         source["customColumns"] = list(expressions)
-    count = len(source.get("customColumns") or [])
+    count = len(expressions) if headers else len(requested)
     if count > MAX_CUSTOM_COLUMNS:
         raise serializers.ValidationError(f"Too many custom columns: {count} (max {MAX_CUSTOM_COLUMNS})")
 
@@ -2431,7 +2431,7 @@ class LogsViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet):
 
     @extend_schema(request=LogsExportRequestSerializer, responses={201: OpenApiTypes.OBJECT})
     @action(detail=False, methods=["POST"], required_scopes=["logs:read"])
-    def export(self, request: Request, *args, **kwargs) -> Response:
+    def export(self, request: Request, *args: object, **kwargs: object) -> Response:
         tag_queries(product=Product.LOGS, feature=Feature.QUERY)
         serializer = LogsExportRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
