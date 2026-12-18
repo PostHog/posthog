@@ -613,4 +613,90 @@ describe('CanvasReplayerPlugin', () => {
             expect(context).toEqual({ canvas_node_id: 7, canvas_context: 'WebGL' })
         })
     })
+
+    describe('CSS transform scaled ancestor sizing', () => {
+        it.each([
+            {
+                name: 'scaled down (0.5x) with displayWidth',
+                rectW: 120,
+                rectH: 40,
+                displayWidth: 240,
+                displayHeight: 80,
+            },
+            {
+                name: 'scaled up (1.5x) without displayWidth',
+                rectW: 360,
+                rectH: 120,
+                displayWidth: undefined,
+                displayHeight: undefined,
+            },
+        ])(
+            'uses layout dimensions instead of transformed bounding rect when $name',
+            async ({ rectW, rectH, displayWidth, displayHeight }) => {
+                const canvas = document.createElement('canvas')
+                canvas.width = 240
+                canvas.height = 80
+                const parent = document.createElement('div')
+                parent.appendChild(canvas)
+
+                Object.defineProperty(canvas, 'offsetWidth', { value: 240, configurable: true })
+                Object.defineProperty(canvas, 'offsetHeight', { value: 80, configurable: true })
+                Object.defineProperty(canvas, 'clientWidth', { value: 240, configurable: true })
+                Object.defineProperty(canvas, 'clientHeight', { value: 80, configurable: true })
+                canvas.getBoundingClientRect = jest.fn(() => ({
+                    width: rectW,
+                    height: rectH,
+                    top: 0,
+                    left: 0,
+                    right: rectW,
+                    bottom: rectH,
+                    x: 0,
+                    y: 0,
+                    toJSON: () => ({}),
+                }))
+                ;(window.getComputedStyle as jest.Mock).mockReturnValue({
+                    width: '240px',
+                    height: '80px',
+                    display: 'block',
+                    getPropertyValue: jest.fn(() => ''),
+                })
+
+                const img = document.createElement('img')
+                const origCreate = document.createElement.bind(document)
+                jest.spyOn(document, 'createElement').mockImplementation((tagName: string) =>
+                    tagName === 'img' ? img : origCreate(tagName)
+                )
+                const blobCalled = new Promise<void>((resolve) => {
+                    canvas.toBlob = jest.fn((cb) => {
+                        cb?.(new Blob(['img'], { type: 'image/webp' }))
+                        resolve()
+                    })
+                })
+
+                const event: eventWithTime = {
+                    type: EventType.IncrementalSnapshot,
+                    data: {
+                        source: IncrementalSource.CanvasMutation,
+                        id: 11,
+                        type: 0,
+                        commands: [{ property: 'clearRect', args: [0, 0, 240, 80] }],
+                        ...(displayWidth ? { displayWidth, displayHeight } : {}),
+                    },
+                    timestamp: 1000,
+                }
+
+                const plugin = CanvasReplayerPlugin([event])
+                const replayer = { getMirror: () => ({ getNode: (id: number) => (id === 11 ? canvas : null) }) }
+                plugin.onBuild?.(canvas, { id: 11, replayer } as any)
+                plugin.handler!(event, false, { replayer } as any)
+
+                await blobCalled
+                img.dispatchEvent(new Event('load'))
+
+                expect(img.style.width).toBe('240px')
+                expect(img.style.height).toBe('80px')
+                expect(img.parentNode).toBe(parent)
+            }
+        )
+    })
 })
