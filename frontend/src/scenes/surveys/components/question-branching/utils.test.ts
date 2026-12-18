@@ -320,7 +320,7 @@ describe('branching utils', () => {
         it.each([
             ['insertion at the start', 3, 0, [1, 2, 3]],
             ['insertion in the middle', 4, 1, [0, 2, 3, 4]],
-            ['insertion at the end', 3, 3, [0, 1, 2, 3]],
+            ['insertion at the end (append)', 3, 3, [0, 1, 2]],
             ['single-item array', 1, 0, [1]],
         ])('builds the index map for %s', (_label, length, insertIndex, expected) => {
             expect(buildInsertIndexMap(length, insertIndex)).toEqual(expected)
