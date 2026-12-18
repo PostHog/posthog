@@ -25,12 +25,12 @@ function HiddenRowMarkers({ rows }: { rows: ScopePickerRow[] }): JSX.Element {
     return (
         <>
             {rows.some((row) => row.disabledReasons.none) && (
-                <Tooltip title="Some of these permissions can't be removed">
+                <Tooltip title="Some of these permissions can't be removed" openOnClick>
                     <IconLock className="shrink-0 text-muted" />
                 </Tooltip>
             )}
             {rows.some((row) => row.warning) && (
-                <Tooltip title="Some of these permissions have a warning">
+                <Tooltip title="Some of these permissions have a warning" openOnClick>
                     <IconWarning className="shrink-0 text-warning" />
                 </Tooltip>
             )}
