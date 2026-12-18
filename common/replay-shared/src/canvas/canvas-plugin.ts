@@ -221,12 +221,13 @@ export const CanvasReplayerPlugin = (
             return
         }
 
+        const displayWidth = 'displayWidth' in data ? (data.displayWidth as number) : 0
+        const displayHeight = 'displayHeight' in data ? (data.displayHeight as number) : 0
+
         if (source) {
             let snapshotWidth = 0
             let snapshotHeight = 0
 
-            const displayWidth = 'displayWidth' in data ? (data.displayWidth as number) : 0
-            const displayHeight = 'displayHeight' in data ? (data.displayHeight as number) : 0
             if (displayWidth && displayHeight) {
                 snapshotWidth = displayWidth
                 snapshotHeight = displayHeight
@@ -268,36 +269,30 @@ export const CanvasReplayerPlugin = (
                         return
                     }
 
-                    const canvasRect = originalCanvas.getBoundingClientRect()
                     const computedStyle = window.getComputedStyle(originalCanvas)
-
-                    const usesPercentageWidth = computedStyle.width.includes('%')
-                    const usesPercentageHeight = computedStyle.height.includes('%')
-
-                    let finalWidthStyle: string
-                    let finalHeightStyle: string
-
-                    if (usesPercentageWidth) {
-                        finalWidthStyle = computedStyle.width
-                    } else {
-                        const measuredWidth =
-                            canvasRect.width || originalCanvas.offsetWidth || originalCanvas.clientWidth
-                        finalWidthStyle =
-                            measuredWidth && measuredWidth >= 10
-                                ? measuredWidth + 'px'
-                                : (originalCanvas.width || 300) + 'px'
+                    // Size from pre-transform layout dimensions (not getBoundingClientRect),
+                    // because img.style.width/height sit inside the same transformed ancestor.
+                    const resolveCssDimension = (
+                        computed: string,
+                        layoutSize: number,
+                        fallbackSize: number
+                    ): string => {
+                        if (computed.includes('%')) {
+                            return computed
+                        }
+                        return (layoutSize >= 10 ? layoutSize : fallbackSize) + 'px'
                     }
 
-                    if (usesPercentageHeight) {
-                        finalHeightStyle = computedStyle.height
-                    } else {
-                        const measuredHeight =
-                            canvasRect.height || originalCanvas.offsetHeight || originalCanvas.clientHeight
-                        finalHeightStyle =
-                            measuredHeight && measuredHeight >= 10
-                                ? measuredHeight + 'px'
-                                : (originalCanvas.height || 150) + 'px'
-                    }
+                    const finalWidthStyle = resolveCssDimension(
+                        computedStyle.width,
+                        originalCanvas.offsetWidth || originalCanvas.clientWidth || displayWidth,
+                        originalCanvas.width || 300
+                    )
+                    const finalHeightStyle = resolveCssDimension(
+                        computedStyle.height,
+                        originalCanvas.offsetHeight || originalCanvas.clientHeight || displayHeight,
+                        originalCanvas.height || 150
+                    )
 
                     const url = URL.createObjectURL(blob)
 
