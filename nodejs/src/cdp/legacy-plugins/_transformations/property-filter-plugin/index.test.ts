@@ -1,7 +1,7 @@
 import { PluginEvent } from '~/plugin-scaffold'
 
 import { LegacyTransformationPluginMeta } from '../../types'
-import { processEvent } from './index'
+import { processEvent, setupPlugin } from './index'
 
 const createEvent = (event: Partial<PluginEvent>): PluginEvent =>
     ({
@@ -102,3 +102,22 @@ test.each(['__proto__.hasOwnProperty', 'constructor.prototype.toString'])(
         expect(Object.prototype.toString).toBe(toString)
     }
 )
+
+test('properties listed with spaces after the commas are all filtered', () => {
+    const spacedMeta = {
+        config: { properties: '$ip, gender , $set.age' },
+        global: {},
+    } as unknown as LegacyTransformationPluginMeta
+    setupPlugin(spacedMeta)
+
+    const event = processEvent(
+        createEvent({
+            ip: '127.0.0.1',
+            properties: { $ip: '127.0.0.1', gender: 'male', name: 'Mr. Hog', $set: { age: 35 } },
+        }),
+        spacedMeta
+    )
+
+    expect(event.ip).toBeNull()
+    expect(event.properties).toEqual({ name: 'Mr. Hog', $set: {} })
+})
