@@ -2326,6 +2326,11 @@ Background calculation can be tracked using the `query_status` response field.""
                 description="JSON-encoded array of dashboard IDs. Returns insights attached to every listed dashboard (AND).",
             ),
             OpenApiParameter(
+                name="not_on_any_dashboard",
+                type=OpenApiTypes.BOOL,
+                description="When truthy, restricts results to insights that are not on any visible dashboard.",
+            ),
+            OpenApiParameter(
                 name="tags",
                 type=OpenApiTypes.STR,
                 description="JSON-encoded array of tag names. Returns insights with any of the listed tags.",
@@ -2671,6 +2676,10 @@ class InsightViewSet(
             elif key == "hide_feature_flag_insights":
                 if str_to_bool(request.GET["hide_feature_flag_insights"]):
                     queryset = queryset.exclude(feature_flag_generated_insight_q())
+            elif key == "not_on_any_dashboard":
+                if str_to_bool(request.GET["not_on_any_dashboard"]):
+                    # The same tiles that count an insight as saved: on a dashboard the UI lists.
+                    queryset = queryset.exclude(insight_has_listed_tile())
             elif key == "date_from":
                 queryset = queryset.filter(
                     last_modified_at__gt=relative_date_parse(request.GET["date_from"], self.team.timezone_info)

@@ -267,6 +267,10 @@ export const InsightsListQueryParams = () => zod.object({
         .optional()
         .describe('Filter by `last_viewed_at < last_viewed_date_to`. Accepts absolute or relative dates.'),
     limit: zod.number().optional().describe('Number of results to return per page.'),
+    not_on_any_dashboard: zod
+        .boolean()
+        .optional()
+        .describe('When truthy, restricts results to insights that are not on any visible dashboard.'),
     offset: zod.number().optional().describe('The initial index from which to return the results.'),
     order: zod
         .string()

@@ -870,6 +870,38 @@ class TestInsight(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
             f"({unsaved_no_dashboard.short_id}) must be excluded."
         )
 
+    def test_not_on_any_dashboard_filter_returns_insights_without_a_visible_tile(self) -> None:
+        listed_dashboard = Dashboard.objects.create(name="d-default", team=self.team, creation_mode="default")
+        unlisted_dashboard = Dashboard.objects.create(name="d-unlisted", team=self.team, creation_mode="unlisted")
+        deleted_dashboard = Dashboard.objects.create(name="d-deleted", team=self.team, deleted=True)
+
+        filters = {"events": [{"id": "$pageview"}]}
+        on_listed = Insight.objects.create(short_id="ins-ol", saved=True, team=self.team, filters=filters)
+        no_dashboard = Insight.objects.create(short_id="ins-nd", saved=True, team=self.team, filters=filters)
+        on_unlisted = Insight.objects.create(short_id="ins-ou", saved=True, team=self.team, filters=filters)
+        removed_tile = Insight.objects.create(short_id="ins-rt", saved=True, team=self.team, filters=filters)
+        on_deleted = Insight.objects.create(short_id="ins-od", saved=True, team=self.team, filters=filters)
+
+        DashboardTile.objects.create(insight=on_listed, dashboard=listed_dashboard)
+        DashboardTile.objects.create(insight=on_unlisted, dashboard=unlisted_dashboard)
+        DashboardTile.objects_including_soft_deleted.create(
+            insight=removed_tile, dashboard=listed_dashboard, deleted=True
+        )
+        DashboardTile.objects.create(insight=on_deleted, dashboard=deleted_dashboard)
+
+        def listed_short_ids(not_on_any_dashboard: str) -> list[str]:
+            response = self.client.get(
+                f"/api/projects/{self.team.id}/insights/",
+                data={"saved": "true", "not_on_any_dashboard": not_on_any_dashboard},
+            )
+            assert response.status_code == status.HTTP_200_OK
+            return sorted(r["short_id"] for r in response.json()["results"])
+
+        # An unlisted dashboard, a removed tile and a deleted dashboard do not count, as for `saved`.
+        not_on_a_visible_dashboard = [no_dashboard, on_unlisted, removed_tile, on_deleted]
+        assert listed_short_ids("true") == sorted(i.short_id for i in not_on_a_visible_dashboard)
+        assert listed_short_ids("false") == sorted(i.short_id for i in [on_listed, *not_on_a_visible_dashboard])
+
     @parameterized.expand([("mixed_case", '["Finance"]'), ("upper_case_with_whitespace", '[" FINANCE "]')])
     def test_list_tag_filter_matches_stored_tag_names(self, _name: str, tags: str) -> None:
         from posthog.models.tag import Tag

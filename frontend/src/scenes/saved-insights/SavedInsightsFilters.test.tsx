@@ -148,3 +148,45 @@ describe('SavedInsightsFilters Created by dropdown', () => {
         expect(setFilters).toHaveBeenCalledWith({ createdBy: [MOCK_SECOND_BASIC_USER.id] })
     })
 })
+
+describe('SavedInsightsFilters not on any dashboard toggle', () => {
+    let setFilters: jest.Mock
+
+    beforeEach(() => {
+        initKeaTests()
+        setFilters = jest.fn()
+    })
+
+    afterEach(() => {
+        cleanup()
+    })
+
+    it('is one of the default quick filters', () => {
+        render(
+            <Provider>
+                <SavedInsightsFilters filters={DEFAULT_FILTERS} setFilters={setFilters} />
+            </Provider>
+        )
+
+        expect(screen.getByText('Not on any dashboard')).toBeInTheDocument()
+    })
+
+    it.each([
+        [false, true],
+        [true, false],
+    ])('turns the filter from %s to %s on click', async (current, next) => {
+        render(
+            <Provider>
+                <SavedInsightsFilters
+                    filters={{ ...DEFAULT_FILTERS, notOnAnyDashboard: current }}
+                    setFilters={setFilters}
+                    quickFilters={['notOnAnyDashboard']}
+                />
+            </Provider>
+        )
+
+        await userEvent.click(screen.getByText('Not on any dashboard'))
+
+        expect(setFilters).toHaveBeenCalledWith({ notOnAnyDashboard: next })
+    })
+})

@@ -275,6 +275,22 @@ describe('savedInsightsLogic', () => {
             .toMatchValues(router, { searchParams: { search: 'hoi' } })
     })
 
+    it('asks the API for insights that are not on any dashboard and keeps that filter in the url', async () => {
+        expect(logic.values.paramsFromFilters).not.toHaveProperty('not_on_any_dashboard')
+
+        logic.actions.setSavedInsightsFilters({ notOnAnyDashboard: true })
+        await expectLogic(logic)
+            .toDispatchActions(['loadInsightsSuccess'])
+            .toMatchValues(router, { searchParams: { notOnAnyDashboard: true } })
+        expect(logic.values.paramsFromFilters).toMatchObject({ not_on_any_dashboard: true })
+
+        router.actions.push(router.values.location.pathname, {})
+        await expectLogic(logic)
+            .toDispatchActions(['loadInsightsSuccess'])
+            .toMatchValues({ filters: partial({ notOnAnyDashboard: false }) })
+        expect(logic.values.paramsFromFilters).not.toHaveProperty('not_on_any_dashboard')
+    })
+
     it('does not push the list url when the user opens an insight before a search applies', async () => {
         logic.actions.setSavedInsightsFilters({ search: 'hello' })
         const insightUrl = urls.project(MOCK_TEAM_ID, urls.insightView('abc123' as InsightShortId))
@@ -519,6 +535,7 @@ describe('savedInsightsLogic', () => {
             ['tags', { tags: ['marketing'] }],
             ['created by', { createdBy: [1] }],
             ['favorites', { favorited: true }],
+            ['not on any dashboard', { notOnAnyDashboard: true }],
             ['a date range', { dateFrom: '-7d' }],
             ['a dashboard', { dashboardId: 5 }],
         ])('counts %s as a narrowing filter', (_label, overrides) => {
