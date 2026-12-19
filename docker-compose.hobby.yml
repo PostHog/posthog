@@ -997,6 +997,10 @@ services:
             PERSONHOG_WRITE_PATH: 'leader'
             PERSONHOG_LIFECYCLE_ADDR: 'personhog-router-leader:50054'
             PERSONHOG_ENABLED: 'true'
+            # The error tracking lifecycle activities read the exception properties that cymbal
+            # cached here. Without it they fall back to ClickHouse and race event ingestion.
+            # Same Redis as cymbal's ISSUE_BUCKETS_REDIS_URL.
+            ERROR_TRACKING_EVENT_PROPERTIES_REDIS_URL: 'redis://redis7:6379/'
             <<: [*single-temporal-queue, *batch-exports, *instance-config, *internal-capture]
             # The worker imports only the data warehouse sources that this install has, because
             # importing every source's vendor SDK costs memory that a small host needs.
