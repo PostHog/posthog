@@ -3,6 +3,8 @@ from unittest.mock import patch
 
 from django.test import override_settings
 
+import posthoganalytics
+
 from posthog.models.team.team import Team
 from posthog.models.user import User
 
@@ -11,6 +13,7 @@ from products.tasks.backend.feature_flags import (
     gitlab_tasks_enabled,
     is_dev_stack_image_bake_enabled,
     is_mcp_exec_skills_enabled,
+    posthog_ai_attention_notifications_enabled,
 )
 
 
@@ -190,3 +193,43 @@ class TestGitlabTasksEnabled:
             side_effect=RuntimeError("flags down"),
         ):
             assert gitlab_tasks_enabled(self.team, User(id=7, distinct_id="user-1")) is False
+
+
+class TestPosthogAiAttentionNotificationsEnabled:
+    @pytest.mark.parametrize("email, expected", [("ada@example.com", True), ("ada@example.org", False)])
+    def test_local_evaluation_resolves_an_email_targeted_rollout(self, email, expected):
+        client = posthoganalytics.Client("test-key", send=False, enable_local_evaluation=False)
+        client.feature_flags = [
+            {
+                "id": 1,
+                "key": "posthog-ai-attention-notifications",
+                "active": True,
+                "filters": {
+                    "groups": [
+                        {
+                            "properties": [
+                                {
+                                    "key": "email",
+                                    "type": "person",
+                                    "value": "@example.com",
+                                    "operator": "icontains",
+                                }
+                            ],
+                            "rollout_percentage": 100,
+                        }
+                    ]
+                },
+            }
+        ]
+
+        with patch(
+            "products.tasks.backend.feature_flags.posthoganalytics.feature_enabled",
+            new=client.feature_enabled,
+        ):
+            enabled = posthog_ai_attention_notifications_enabled(
+                Team(organization_id="org-1"),
+                User(id=7, distinct_id="user-1", email=email),
+                only_evaluate_locally=True,
+            )
+
+        assert enabled is expected

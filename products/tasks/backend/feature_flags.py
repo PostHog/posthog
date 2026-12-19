@@ -108,6 +108,7 @@ def _user_flag_enabled(flag: str, team: "Team", user: "User", *, only_evaluate_l
                 flag,
                 user.distinct_id or f"user_{user.id}",
                 groups={"organization": organization_id},
+                person_properties={"email": user.email},
                 group_properties={"organization": {"id": organization_id}},
                 only_evaluate_locally=only_evaluate_locally,
                 send_feature_flag_events=False,
