@@ -1,5 +1,6 @@
 import { expectLogic } from 'kea-test-utils'
 
+import api from 'lib/api'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 
@@ -7,6 +8,7 @@ import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 import { InAppNotification } from '~/types'
 
+import { posthogAiBrowserNotificationsLogic } from './posthogAiBrowserNotificationsLogic'
 import { groupKey, NotificationGroup, sidePanelNotificationsLogic } from './sidePanelNotificationsLogic'
 
 function makeNotification(overrides: Partial<InAppNotification> = {}): InAppNotification {
@@ -343,5 +345,71 @@ describe('sidePanelNotificationsLogic.manuallyToggledIds', () => {
         logic.actions.toggleRead('a')
         logic.actions.markAllAsRead()
         expect(logic.values.manuallyToggledIds.size).toBe(0)
+    })
+})
+
+describe('sidePanelNotificationsLogic notification stream', () => {
+    const chatNotification = makeNotification({ id: 'chat-1', notification_type: 'posthog_ai_attention' })
+    let logic: ReturnType<typeof sidePanelNotificationsLogic.build>
+    let streamSpy: jest.SpyInstance
+    let shownTitles: string[]
+
+    const mountAsOptedInLeader = (): void => {
+        initKeaTests()
+        featureFlagLogic.actions.setFeatureFlags([], {
+            [FEATURE_FLAGS.REAL_TIME_NOTIFICATIONS]: true,
+            [FEATURE_FLAGS.POSTHOG_AI_ATTENTION_NOTIFICATIONS]: true,
+        })
+        logic = sidePanelNotificationsLogic()
+        logic.mount()
+        posthogAiBrowserNotificationsLogic.actions.setPermission('granted')
+        posthogAiBrowserNotificationsLogic.actions.setOptedIn(true)
+        posthogAiBrowserNotificationsLogic.actions.setIsLeader(true)
+    }
+
+    const receiveFromStream = (notification: InAppNotification): void => {
+        const [, { onMessage }] = streamSpy.mock.calls[streamSpy.mock.calls.length - 1]
+        onMessage({ data: JSON.stringify(notification), event: '', id: '' })
+    }
+
+    beforeEach(() => {
+        shownTitles = []
+        streamSpy = jest.spyOn(api, 'stream').mockReturnValue(new Promise(() => {}))
+    })
+
+    afterEach(() => {
+        logic.unmount()
+        streamSpy.mockRestore()
+        window.localStorage.clear()
+        delete (globalThis as any).Notification
+    })
+
+    it('keeps the bell row and unread count when the browser refuses to construct a notification', () => {
+        ;(globalThis as any).Notification = class {
+            constructor() {
+                throw new TypeError('Illegal constructor')
+            }
+        }
+        mountAsOptedInLeader()
+        logic.actions.initialLoadDone()
+
+        receiveFromStream(chatNotification)
+
+        expect(logic.values.inAppNotifications.map((n: InAppNotification) => n.id)).toEqual(['chat-1'])
+        expect(logic.values.inAppUnreadCount).toBe(1)
+    })
+
+    it('shows a browser notification that arrives before the first load completes', () => {
+        ;(globalThis as any).Notification = class {
+            constructor(title: string) {
+                shownTitles.push(title)
+            }
+        }
+        mountAsOptedInLeader()
+        expect(logic.values.isInitialLoadComplete).toBe(false)
+
+        receiveFromStream(chatNotification)
+
+        expect(shownTitles).toEqual(['t'])
     })
 })

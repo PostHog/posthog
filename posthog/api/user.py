@@ -177,6 +177,7 @@ from products.authorization.backend.facade.contracts import Resource, Subject
 from products.authorization.backend.facade.enums import Action, ResourceType
 from products.dashboards.backend.facade.api import find_dashboard_team_id
 from products.notifications.backend.facade.api import NotificationType
+from products.tasks.backend.facade import api as tasks_api
 from products.workflows.backend.facade import api as workflows_api
 
 REDIRECT_TO_SITE_COUNTER = Counter("posthog_redirect_to_site", "Redirect to site")
@@ -666,17 +667,24 @@ class UserSerializer(serializers.ModelSerializer):
         return [t.value for t in NotificationType]
 
     @staticmethod
-    def _filter_active_realtime_notification_types(data: dict[str, object], shown_team: Team | None) -> None:
+    def _filter_active_realtime_notification_types(
+        data: dict[str, object], shown_team: Team | None, user: User
+    ) -> None:
         raw_types = data.get("active_realtime_notification_types")
         if not isinstance(raw_types, list):
             return
+        hidden: set[str] = set()
         if shown_team is None or not workflows_api.messaging_failure_notices_enabled(
             shown_team, only_evaluate_locally=True
         ):
+            hidden.add(NotificationType.MESSAGING_WORKFLOW_FAILING.value)
+        if shown_team is None or not tasks_api.posthog_ai_attention_notifications_enabled(
+            shown_team, user, only_evaluate_locally=True
+        ):
+            hidden.add(NotificationType.POSTHOG_AI_ATTENTION.value)
+        if hidden:
             data["active_realtime_notification_types"] = [
-                notification_type
-                for notification_type in raw_types
-                if notification_type != NotificationType.MESSAGING_WORKFLOW_FAILING.value
+                notification_type for notification_type in raw_types if notification_type not in hidden
             ]
 
     @extend_schema_field(OrganizationNotificationLockSerializer(many=True))
@@ -995,7 +1003,7 @@ class UserSerializer(serializers.ModelSerializer):
             data["team"] = TeamBasicSerializer(sole_team, context=self.context).data
             data["organization"] = OrganizationSerializer(sole_team.organization, context=self.context).data
             shown_team = sole_team
-        self._filter_active_realtime_notification_types(data, shown_team)
+        self._filter_active_realtime_notification_types(data, shown_team, instance)
         scoped_teams = get_authenticator_scoped_team_ids(getattr(request, "successful_authenticator", None))
         if scoped_teams and (organization := data.get("organization")) is not None:
             organization["teams"] = [team for team in organization.get("teams") or [] if team["id"] in scoped_teams]

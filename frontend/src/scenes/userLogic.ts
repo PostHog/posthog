@@ -467,6 +467,12 @@ export interface userLogicMeta {
 
 export type userLogicType = MakeLogicType<userLogicValues, userLogicActions, Record<string, any>, userLogicMeta>
 
+function capturePostHogAINotificationsToggled(types: string[], teamIds: number[], enabled: boolean): void {
+    if (types.includes('posthog_ai_attention')) {
+        posthog.capture('posthog_ai notifications toggled', { setting: 'in_app', enabled, team_ids: teamIds })
+    }
+}
+
 export const userLogic = kea<userLogicType>([
     path(['scenes', 'userLogic']),
     actions(() => ({
@@ -974,6 +980,7 @@ export const userLogic = kea<userLogicType>([
             }
             const current = values.user.notification_settings.realtime_notifications_disabled ?? {}
             const typeMap = { ...current[type], [String(teamId)]: !enabled }
+            capturePostHogAINotificationsToggled([type], [teamId], enabled)
             actions.updateUser({
                 notification_settings: {
                     realtime_notifications_disabled: { ...current, [type]: typeMap },
@@ -989,6 +996,7 @@ export const userLogic = kea<userLogicType>([
             for (const type of types) {
                 next[type] = { ...next[type], [String(teamId)]: !enabled }
             }
+            capturePostHogAINotificationsToggled(types, [teamId], enabled)
             actions.updateUser({
                 notification_settings: {
                     realtime_notifications_disabled: next,
@@ -1008,6 +1016,7 @@ export const userLogic = kea<userLogicType>([
                 }
                 next[type] = typeMap
             }
+            capturePostHogAINotificationsToggled(types, teamIds, enabled)
             actions.updateUser({
                 notification_settings: {
                     realtime_notifications_disabled: next,

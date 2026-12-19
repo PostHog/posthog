@@ -3277,8 +3277,6 @@ facade-no-state	products.tasks.backend.models.TaskActivity	products.tasks.backen
 facade-no-state	products.tasks.backend.models.TaskCommentActivity	products.tasks.backend.facade.api	write(update)	1
 facade-no-state	products.tasks.backend.models.TaskPin	products.tasks.backend.facade.api	write(delete)	1
 facade-no-state	products.tasks.backend.models.TaskPin	products.tasks.backend.facade.api	write(get_or_create)	1
-facade-no-state	products.tasks.backend.models.TaskPresence	products.tasks.backend.facade.api	write(delete)	1
-facade-no-state	products.tasks.backend.models.TaskPresence	products.tasks.backend.facade.api	write(update_or_create)	1
 facade-no-state	products.tasks.backend.models.TaskRun	products.tasks.backend.facade.api	instance-many(exclude)	1
 facade-no-state	products.tasks.backend.models.TaskRun	products.tasks.backend.facade.api	instance-many(filter)	3
 facade-no-state	products.tasks.backend.models.TaskRun	products.tasks.backend.facade.api	instance-single	1

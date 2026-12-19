@@ -40,6 +40,7 @@ from products.tasks.backend.mobile_push import (
     task_mobile_push_eligible,
 )
 from products.tasks.backend.models import Task, TaskRun
+from products.tasks.backend.posthog_ai_notifications import notify_posthog_ai_attention
 from products.tasks.backend.redis import get_tasks_cache
 from products.tasks.backend.visibility import task_visibility_q
 
@@ -169,9 +170,7 @@ def notify_task_thread_message(message: TaskThreadMessage, mentioned_user_ids: C
 
 def _notify_task_thread_message(message: TaskThreadMessage, mentioned_user_ids: Collection[int]) -> None:
     message.task.refresh_from_db(fields=["state"])
-    recipient_ids = set(mentioned_user_ids) | mobile_push_user_ids(message.task)
-    if message.task.created_by_id is not None:
-        recipient_ids.add(message.task.created_by_id)
+    recipient_ids = set(mentioned_user_ids) | task_recipient_ids(message.task)
     if message.author_id is not None:
         recipient_ids.discard(message.author_id)
 
@@ -210,6 +209,14 @@ def _notify_task_thread_message(message: TaskThreadMessage, mentioned_user_ids: 
                 kind="thread_message",
                 exc_info=True,
             )
+
+
+def task_recipient_ids(task: Task) -> set[int]:
+    """Users told about a task on every channel: its creator and anyone who picked it up on mobile."""
+    recipient_ids = mobile_push_user_ids(task)
+    if task.created_by_id is not None:
+        recipient_ids.add(task.created_by_id)
+    return recipient_ids
 
 
 def _project_awaiting_input_activity(task_run: TaskRun) -> None:
@@ -304,9 +311,7 @@ def _enqueue_inner(
     task = Task.objects.filter(id=task_run.task_id, team_id=task_run.team_id).first()
     if task is None:
         return False
-    recipient_ids = mobile_push_user_ids(task)
-    if task.created_by_id is not None:
-        recipient_ids.add(task.created_by_id)
+    recipient_ids = task_recipient_ids(task)
     if not recipient_ids:
         PUSH_DISPATCHER_OUTCOMES_TOTAL.labels(kind=kind, outcome="no_recipient").inc()
         return False
@@ -314,6 +319,14 @@ def _enqueue_inner(
         f"pr:{task.id}:{hashlib.sha256(pull_request_url.encode()).hexdigest()}"
         if pull_request_url
         else str(task_run.id)
+    )
+    bell_accepted = notify_posthog_ai_attention(
+        task,
+        task_run,
+        kind=kind,
+        recipient_ids=recipient_ids,
+        cooldown_seconds=_COOLDOWN_SECONDS[kind],
+        on_enqueued=on_enqueued,
     )
     if kind == "cancelled":
         # Cancellation records its actor atomically, leaving the caller's run instance stale.
@@ -337,7 +350,7 @@ def _enqueue_inner(
             on_enqueued=on_enqueued,
         )
         accepted = accepted or enqueued
-    return accepted
+    return accepted or bell_accepted
 
 
 def _enqueue_user(

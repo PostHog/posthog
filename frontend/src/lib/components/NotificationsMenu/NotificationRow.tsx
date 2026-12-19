@@ -109,6 +109,11 @@ export const REALTIME_NOTIFICATION_TYPE_META: Record<string, { label: string; de
         label: 'Workflow failures',
         description: 'When a workflow you manage keeps failing',
     },
+    posthog_ai_attention: {
+        label: 'PostHog AI',
+        description:
+            "When PostHog AI finishes, needs your input, or runs into an error while you're away from the chat",
+    },
 }
 
 export function NotificationTitle({

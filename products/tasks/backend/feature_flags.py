@@ -13,6 +13,7 @@ from products.tasks.backend.constants import (
     GITLAB_TASKS_FEATURE_FLAG,
     MCP_EXEC_SKILLS_FEATURE_FLAG,
     OWN_SUBSCRIPTION_CLOUD_FEATURE_FLAGS,
+    POSTHOG_AI_ATTENTION_FEATURE_FLAG,
     PROMPT_MODEL_SWITCH_FEATURE_FLAG,
     get_required_model_flag,
 )
@@ -98,7 +99,7 @@ def own_subscription_cloud_enabled(adapter: str, *, distinct_id: str | None, org
         return False
 
 
-def _user_flag_enabled(flag: str, team: "Team", user: "User") -> bool:
+def _user_flag_enabled(flag: str, team: "Team", user: "User", *, only_evaluate_locally: bool = False) -> bool:
     """Evaluate a per-user flag with the user's organization as its group; fail-closed when evaluation fails."""
     organization_id = str(team.organization_id)
     try:
@@ -107,8 +108,9 @@ def _user_flag_enabled(flag: str, team: "Team", user: "User") -> bool:
                 flag,
                 user.distinct_id or f"user_{user.id}",
                 groups={"organization": organization_id},
+                person_properties={"email": user.email},
                 group_properties={"organization": {"id": organization_id}},
-                only_evaluate_locally=False,
+                only_evaluate_locally=only_evaluate_locally,
                 send_feature_flag_events=False,
             )
         )
@@ -120,6 +122,15 @@ def _user_flag_enabled(flag: str, team: "Team", user: "User") -> bool:
 def gitlab_tasks_enabled(team: "Team", user: "User") -> bool:
     """Whether this user may start coding tasks in GitLab projects; fail-closed when evaluation fails."""
     return _user_flag_enabled(GITLAB_TASKS_FEATURE_FLAG, team, user)
+
+
+def posthog_ai_attention_notifications_enabled(
+    team: "Team", user: "User", *, only_evaluate_locally: bool = False
+) -> bool:
+    """Whether this user gets bell notifications when a PostHog AI chat needs them; fail-closed."""
+    return _user_flag_enabled(
+        POSTHOG_AI_ATTENTION_FEATURE_FLAG, team, user, only_evaluate_locally=only_evaluate_locally
+    )
 
 
 def prompt_model_switch_enabled(team: "Team", user: "User") -> bool:
