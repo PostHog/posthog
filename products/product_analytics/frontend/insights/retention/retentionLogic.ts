@@ -414,7 +414,7 @@ export const retentionLogic = kea<retentionLogicType>([
                             ...value,
                             percentage,
                             cellDate,
-                            isCurrentPeriod: cellDate.isSame(now, periodUnit),
+                            isCurrentPeriod: isIncomplete(result.date, index),
                             isFuture: cellDate.isAfter(now),
                         }
                     }),
