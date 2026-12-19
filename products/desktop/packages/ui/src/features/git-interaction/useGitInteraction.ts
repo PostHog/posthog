@@ -11,6 +11,7 @@ import {
 import { useService } from "@posthog/di/react";
 import { useHostTRPC } from "@posthog/host-router/react";
 import type { ChangedFile } from "@posthog/shared/domain-types";
+import { useSettingsStore } from "@posthog/ui/features/settings/settingsStore";
 import { useConnectivity } from "@posthog/ui/hooks/useConnectivity";
 import { useQueryClient } from "@tanstack/react-query";
 import { useMemo, useRef } from "react";
@@ -92,6 +93,7 @@ export function useGitInteraction(
   );
   const service = useService<GitInteractionService>(GIT_INTERACTION_SERVICE);
   const trpc = useHostTRPC();
+  const branchPrefix = useSettingsStore((s) => s.branchPrefix);
   const store = useGitInteractionStore();
   const { actions: modal } = store;
   const pushAbortRef = useRef<AbortController | null>(null);
@@ -168,6 +170,7 @@ export function useGitInteraction(
             queryClient,
             cacheKeyProvider,
             taskId,
+            branchPrefix,
             repoPath,
           )
         : undefined,
@@ -266,6 +269,7 @@ export function useGitInteraction(
             queryClient,
             cacheKeyProvider,
             taskId,
+            branchPrefix,
             repoPath,
           ),
         ),

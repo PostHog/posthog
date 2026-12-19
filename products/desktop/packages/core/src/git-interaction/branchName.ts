@@ -1,5 +1,3 @@
-import { BRANCH_PREFIX } from "@posthog/shared";
-
 export function sanitizeBranchName(input: string): string {
   return input.replace(/ /g, "-");
 }
@@ -54,7 +52,33 @@ export function validateBranchName(name: string): string | null {
   return null;
 }
 
-export function deriveBranchName(title: string, fallbackId: string): string {
+/**
+ * A branch prefix as the settings store holds it: "" for none, otherwise a
+ * name ending in "/". Spaces become dashes as in `sanitizeBranchName`, and
+ * slashes at either end are trimmed before the one separator is added.
+ */
+export function normalizeBranchPrefix(input: string): string {
+  const name = sanitizeBranchName(input.trim()).replace(/^\/+|\/+$/g, "");
+  return name ? `${name}/` : "";
+}
+
+/**
+ * Why git would refuse branches under a normalized prefix, or null when it
+ * would take them: a prefix only has to work with a name after it. Git also
+ * refuses any branch name that starts with "-", which `validateBranchName`
+ * does not check.
+ */
+export function validateBranchPrefix(prefix: string): string | null {
+  if (prefix === "") return null;
+  if (prefix.startsWith("-")) return 'Branch name cannot start with "-".';
+  return validateBranchName(`${prefix}x`);
+}
+
+export function deriveBranchName(
+  title: string,
+  fallbackId: string,
+  prefix: string,
+): string {
   const slug = title
     .toLowerCase()
     .trim()
@@ -64,16 +88,17 @@ export function deriveBranchName(title: string, fallbackId: string): string {
     .slice(0, 60)
     .replace(/-$/, "");
 
-  if (!slug) return `${BRANCH_PREFIX}task-${fallbackId}`;
-  return `${BRANCH_PREFIX}${slug}`;
+  if (!slug) return `${prefix}task-${fallbackId}`;
+  return `${prefix}${slug}`;
 }
 
 export function suggestBranchName(
   title: string,
   fallbackId: string,
   existingBranches: string[],
+  prefix: string,
 ): string {
-  const base = deriveBranchName(title, fallbackId);
+  const base = deriveBranchName(title, fallbackId, prefix);
 
   if (!existingBranches.includes(base)) return base;
 

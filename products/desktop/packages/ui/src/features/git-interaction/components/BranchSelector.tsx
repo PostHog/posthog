@@ -25,6 +25,7 @@ import type {
   GitBusyOperation,
   GitBusyState,
 } from "@posthog/shared/domain-types";
+import { useSettingsStore } from "@posthog/ui/features/settings/settingsStore";
 import { Spin, Spinner } from "@posthog/ui/primitives/Spinner";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
@@ -138,6 +139,7 @@ export function BranchSelector({
   const cacheKeyProvider = useService<GitCacheKeyProvider>(
     GIT_CACHE_KEY_PROVIDER,
   );
+  const branchPrefix = useSettingsStore((s) => s.branchPrefix);
   const { actions } = useGitInteractionStore();
 
   const isCloudMode = workspaceMode === "cloud";
@@ -289,6 +291,7 @@ export function BranchSelector({
               queryClient,
               cacheKeyProvider,
               taskId,
+              branchPrefix,
               repoPath ?? undefined,
             )
           : undefined,

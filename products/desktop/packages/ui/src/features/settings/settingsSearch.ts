@@ -190,6 +190,11 @@ const SETTINGS_SEARCH_INDEX: SettingsSearchEntry[] = [
     keywords: ["repos", "folders", "projects", "directories"],
   },
   {
+    category: "workspaces",
+    label: "Branch prefix",
+    keywords: ["git", "branch name", "posthog/"],
+  },
+  {
     category: "worktrees",
     label: "Worktrees",
     keywords: ["git worktree", "cleanup", "disk"],
