@@ -6,7 +6,7 @@ import { PluginEvent } from '~/plugin-scaffold'
 import { numericProperty, stringProperty } from './cost-utils'
 import { ResolvedModelCost } from './providers/types'
 
-const REASONING_COST_MODELS = [/^gemini-2\.5-/, /^gemini-3(\.\d+)?-/]
+const REASONING_COST_MODELS = [/^gemini-2\.5-/, /^gemini-3(\.\d+)?-/, /^gemini-4(\.\d+)?-/, /^gemini-helium/]
 
 export const mustAddReasoningCost = (model: string): boolean => {
     const lowerCaseModel = model.toLowerCase()
@@ -58,7 +58,7 @@ const computeImageOutputCost = (event: PluginEvent, cost: ResolvedModelCost, ima
  * visible). Modality tokens are subtracted from the text pool to avoid
  * double-counting.
  *
- * Reasoning tokens are added to the text pool for Gemini 2.5/3 — those models
+ * Reasoning tokens are added to the text pool for Gemini 2.5, 3 and 4 — those models
  * report reasoning separately but still bill it at the completion rate.
  */
 export const calculateOutputCost = (event: PluginEvent, cost: ResolvedModelCost): string => {

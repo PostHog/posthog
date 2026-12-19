@@ -228,6 +228,33 @@ describe('calculateOutputCost()', () => {
         })
     })
 
+    describe('gemini 4 models - reasoning token handling', () => {
+        const gemini4Model = createModel('gemini-4-hydrogen', 'google', 1.5e-6, 7.5e-6)
+
+        it.each([
+            'gemini-helium',
+            'gemini-4-hydrogen',
+            'gemini-4-neon',
+            'gemini-4-argon',
+            'gemini-4-carbon',
+            'gemini-4.5-neon',
+            'models/gemini-4-neon',
+            'google/gemini-helium',
+        ])('includes reasoning tokens for %s', (modelName) => {
+            const event = createAIEvent({
+                $ai_provider: 'google',
+                $ai_model: modelName,
+                $ai_output_tokens: 340,
+                $ai_reasoning_tokens: 620,
+            })
+
+            const result = calculateOutputCost(event, gemini4Model)
+
+            // (340 + 620) * 7.5e-6 = 0.0072
+            expectCost(result, 0.0072)
+        })
+    })
+
     describe('gemini 2.0 models - no reasoning token handling', () => {
         const gemini20FlashModel = createModel('gemini-2.0-flash', 'google', 1e-7, 4e-7)
 
