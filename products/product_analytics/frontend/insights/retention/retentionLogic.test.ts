@@ -180,6 +180,18 @@ describe('retentionLogic', () => {
         expect(logic.values.results[0].values.map((value) => value.count)).toEqual(expectedCounts)
     })
 
+    it('marks a custom bracket as in progress until the whole bracket window has elapsed', async () => {
+        await loadResults(
+            {
+                ...retentionQuery(),
+                retentionFilter: { ...retentionQuery().retentionFilter, retentionCustomBrackets: [7, 7] },
+            },
+            [cohortRow(daysAgo(10), [100, 40, 30])]
+        )
+
+        expect(logic.values.results[0].values.map((value) => value.isCurrentPeriod)).toEqual([false, false, true])
+    })
+
     it('drops the current week of a Monday-start project on a Sunday', async () => {
         jest.useFakeTimers({ advanceTimers: true })
         jest.setSystemTime(new Date('2024-01-14T12:00:00Z'))
