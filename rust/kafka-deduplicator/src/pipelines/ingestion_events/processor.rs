@@ -330,17 +330,14 @@ impl IngestionEventsBatchProcessor {
         let mut keys = Vec::with_capacity(successful_count);
         let mut event_indices: Vec<usize> = Vec::with_capacity(successful_count);
 
-        for (idx, msg) in messages.iter().enumerate() {
-            if let Ok(event) = &parsed_events[idx] {
+        for (msg, parsed) in messages.iter().zip(parsed_events) {
+            if let Ok(event) = parsed {
                 event_indices.push(events_owned.len());
                 events_owned.push(RawEvent {
-                    uuid: event.uuid,
-                    event: event.event.clone(),
-                    distinct_id: event.distinct_id.clone(),
-                    token: event.token.clone(),
-                    timestamp: event.timestamp.clone(),
-                    properties: event.properties.clone(),
-                    ..Default::default()
+                    offset: None,
+                    set: None,
+                    set_once: None,
+                    ..event
                 });
 
                 // Extract original contents (both borrow, no cloning!)
@@ -357,7 +354,7 @@ impl IngestionEventsBatchProcessor {
                     .unwrap_or("")
                     .to_string();
                 keys.push(key);
-            } else if let Err(e) = &parsed_events[idx] {
+            } else if let Err(e) = parsed {
                 error!("Failed to parse event: {e:#}");
             }
         }
