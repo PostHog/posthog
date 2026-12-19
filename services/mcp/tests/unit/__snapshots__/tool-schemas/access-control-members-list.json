@@ -1,0 +1,21 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "id": {
+            "description": "Project id. If omitted, uses the active project.",
+            "maximum": 2147483647,
+            "minimum": -2147483648,
+            "type": "number"
+        },
+        "member_id": {
+            "description": "Filter by organization membership ID.",
+            "type": "string"
+        },
+        "user_type": {
+            "description": "Filter by account type. Omit to include humans and service accounts.",
+            "enum": ["human", "service_account"],
+            "type": "string"
+        }
+    },
+    "type": "object"
+}

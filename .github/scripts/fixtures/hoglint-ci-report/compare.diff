@@ -1,0 +1,19 @@
+diff --git a/products/visual_review/backend/facade/contracts.py b/products/visual_review/backend/facade/contracts.py
+index b610a59b305..f2d4ab24fed 100644
+--- a/products/visual_review/backend/facade/contracts.py
++++ b/products/visual_review/backend/facade/contracts.py
+@@ -20,0 +21 @@ from uuid import UUID
++from django.db import models  # ci probe
+diff --git a/products/visual_review/backend/logic/ci_probe.py b/products/visual_review/backend/logic/ci_probe.py
+new file mode 100644
+index 00000000000..1482a5c07f7
+--- /dev/null
++++ b/products/visual_review/backend/logic/ci_probe.py
+@@ -0,0 +1,7 @@
++import importlib
++
++from products.event_definitions.backend.models.event_definition import EventDefinition
++
++
++def load(name: str):
++    return importlib.import_module(name), EventDefinition

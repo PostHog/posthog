@@ -1,0 +1,189 @@
+{
+  "advisory_unknowns": [],
+  "attribution": {
+    "against": "HEAD",
+    "counts": {
+      "ambiguous": 0,
+      "inherited": 109,
+      "introduced": 0
+    }
+  },
+  "command": "check",
+  "counts": {
+    "accepted": 9060,
+    "advisory": 4863,
+    "advisory_unknowns": 0,
+    "moved": 0,
+    "new": 0,
+    "old_unknowns": 109
+  },
+  "exit_code": 1,
+  "findings": [
+    {
+      "blocking": false,
+      "identity": [
+        "products.cdp.backend.internal_events.LEGACY_INSIGHT_ALERT_EVENT",
+        "products.alerts.backend.facade.contracts",
+        "import"
+      ],
+      "line": 26,
+      "message": "products.alerts.backend.facade.contracts names products.cdp.backend.internal_events.LEGACY_INSIGHT_ALERT_EVENT, which is not exported to it",
+      "module": "products.alerts.backend.facade.contracts",
+      "owners": [
+        "team-apm"
+      ],
+      "path": "products/alerts/backend/facade/contracts.py",
+      "rule": "public-surface",
+      "staged": null,
+      "status": "advisory",
+      "subjects": [
+        "products.alerts.backend.facade.contracts",
+        "products.cdp.backend.internal_events"
+      ],
+      "unknown": false,
+      "witnesses": [
+        {
+          "column": 49,
+          "kind": "import",
+          "line": 26,
+          "path": "products/alerts/backend/facade/contracts.py",
+          "surface": "products.cdp.backend.internal_events.LEGACY_INSIGHT_ALERT_EVENT",
+          "targets": [
+            "products.cdp.backend.internal_events.LEGACY_INSIGHT_ALERT_EVENT"
+          ]
+        }
+      ]
+    }
+  ],
+  "format": 1,
+  "headline": "hoglint: this commit is blocked: 1 other problem.",
+  "levels": {
+    "isolated": {
+      "fail": 51,
+      "pass": 52
+    }
+  },
+  "lines": null,
+  "notes": [],
+  "problems": [
+    {
+      "blocking": true,
+      "explain": null,
+      "items": [
+        {
+          "identity": [
+            "products.actions.backend.models.action.Action",
+            "posthog.api.file_system.deletion",
+            "registered"
+          ],
+          "recorded": 2,
+          "rule": "model-registrations",
+          "scanned": 1
+        }
+      ],
+      "kind": "ledger-stale",
+      "notes": [],
+      "rows": [
+        "stale  model-registrations products.actions.backend.models.action.Action posthog.api.file_system.deletion registered  2 -> 1"
+      ],
+      "title": "hoglint.ledger records 1 finding that the code no longer has.",
+      "ways": [
+        {
+          "safety": "safe",
+          "text": "run `hoglint ledger shrink`, then stage hoglint.ledger. It removes stale lines and never adds one."
+        }
+      ],
+      "why": "the ledger must equal the scan, so a fixed finding leaves the ledger."
+    }
+  ],
+  "rules": {
+    "dynamic-imports": {
+      "advisory": false,
+      "explain": "hoglint explain dynamic-imports",
+      "ways": [
+        {
+          "safety": "safe",
+          "text": "If the set of modules is fixed, import each module by its name."
+        },
+        {
+          "safety": "person",
+          "text": "If core loads modules by a pattern, stop and tell the person. A registry loader in the root config declares the pattern."
+        }
+      ],
+      "why": "Rules that read the import graph cannot judge a computed import. hoglint does not follow this channel."
+    },
+    "model-registrations": {
+      "advisory": false,
+      "explain": "hoglint explain model-registrations",
+      "ways": [
+        {
+          "safety": "care",
+          "text": "For resource transfer, move the visitor into the product. A visitor registers itself when it subclasses ResourceTransferVisitor, so core never holds the model."
+        },
+        {
+          "safety": "care",
+          "text": "For a file-system type, register a deleter behavior for the type instead of the model."
+        },
+        {
+          "safety": "person",
+          "text": "If neither way fits, stop and tell the person."
+        }
+      ],
+      "why": "A model handed into another package's registry lets that package query and change the tables of the model's product. No import shows the coupling, so the owners of the product cannot see it."
+    },
+    "public-surface": {
+      "advisory": true,
+      "explain": "hoglint explain public-surface",
+      "ways": [
+        {
+          "safety": "safe",
+          "text": "If the facade of the product exports the same object, import it from the facade."
+        },
+        {
+          "safety": "care",
+          "text": "If the code belongs to the product, move it into the product."
+        },
+        {
+          "safety": "person",
+          "text": "If the facade must export a new name, stop and tell the person. The owners of the product decide what its facade exports."
+        },
+        {
+          "safety": "care",
+          "text": "For a patch target in a test: patch the name in the module of your own package that looks it up, or test through the product's facade instead of patching its internals."
+        }
+      ],
+      "why": "Code outside a product must use the product only through its facade. A name from inside the product makes a coupling that the owners of the product cannot see."
+    }
+  },
+  "unknowns": [
+    {
+      "blocking": false,
+      "cause": "inherited",
+      "key": "bin.granian_preload|dynamic-import|",
+      "kind": "not-modelled",
+      "line": 60,
+      "path": "bin/granian_preload.py",
+      "reason": "dynamic-import '' did not resolve",
+      "rule": "dynamic-imports",
+      "staged": null,
+      "subjects": [
+        "bin.granian_preload"
+      ]
+    },
+    {
+      "blocking": false,
+      "cause": "inherited",
+      "key": "ee.hogai.core.agent_modes.test.test_toolkit_imports|dynamic-import|",
+      "kind": "not-modelled",
+      "line": 27,
+      "path": "ee/hogai/core/agent_modes/test/test_toolkit_imports.py",
+      "reason": "dynamic-import '' did not resolve",
+      "rule": "dynamic-imports",
+      "staged": null,
+      "subjects": [
+        "ee.hogai.core.agent_modes.test.test_toolkit_imports"
+      ]
+    }
+  ],
+  "verdict": "fail"
+}

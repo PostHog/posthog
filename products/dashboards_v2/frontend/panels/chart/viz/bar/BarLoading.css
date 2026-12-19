@@ -1,0 +1,37 @@
+.BarLoading__bar {
+    flex: 1 1 0%;
+    border-bottom-right-radius: 0;
+    border-bottom-left-radius: 0;
+}
+
+.BarLoading__bar--1-3 {
+    height: calc(100% / 3);
+}
+
+.BarLoading__bar--1-2 {
+    height: 50%;
+}
+
+.BarLoading__bar--2-5 {
+    height: 40%;
+}
+
+.BarLoading__bar--3-5 {
+    height: 60%;
+}
+
+.BarLoading__bar--3-4 {
+    height: 75%;
+}
+
+.BarLoading__bar--4-5 {
+    height: 80%;
+}
+
+.BarLoading__bar--2-3 {
+    height: calc(200% / 3);
+}
+
+.BarLoading__bar--5-6 {
+    height: calc(500% / 6);
+}

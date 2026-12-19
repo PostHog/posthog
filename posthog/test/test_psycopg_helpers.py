@@ -1,0 +1,239 @@
+import socket
+import asyncio
+import threading
+
+import pytest
+from unittest.mock import patch
+
+import psycopg
+from parameterized import parameterized
+
+from posthog.psycopg_helpers import (
+    UserServerAsyncCursor,
+    UserServerCursor,
+    prefer_routable_addresses,
+    resolve_psycopg_hostaddr_with_timeout,
+)
+
+_V6 = ["2600:1f16:1c4:661c:d148:b481:5246:e29d", "2600:1f16:1c4:6621:c8f:607d:ea25:4345"]
+_V4 = ["13.58.18.166", "16.59.10.57"]
+_HELPERS = "posthog.psycopg_helpers"
+
+
+class TestPreferRoutableAddresses:
+    @parameterized.expand(
+        [
+            ("v6_first", [*_V6, *_V4]),
+            ("interleaved", [_V6[0], _V4[0], _V6[1], _V4[1]]),
+            ("v6_last", [*_V4, *_V6]),
+        ]
+    )
+    def test_unroutable_addresses_are_dropped_when_ipv6_has_no_route(self, _name, addresses):
+        # An unroutable address left at the end of the list is not just wasted latency: psycopg
+        # reports only the last attempt's error, so it overwrites the real one from an address
+        # that reached the server.
+        with patch(f"{_HELPERS}.has_ipv6_route", return_value=False):
+            assert prefer_routable_addresses(addresses) == _V4
+
+    def test_every_address_stands_when_ipv6_routes(self):
+        with patch(f"{_HELPERS}.has_ipv6_route", return_value=True):
+            assert prefer_routable_addresses([*_V6, *_V4]) == [*_V6, *_V4]
+
+    def test_a_v6_only_host_keeps_its_addresses(self):
+        # Unroutable beats nothing to connect to — and the route probe can be wrong.
+        with patch(f"{_HELPERS}.has_ipv6_route", return_value=False):
+            assert prefer_routable_addresses(_V6) == _V6
+
+    def test_anything_that_is_not_an_ipv6_address_survives(self):
+        with patch(f"{_HELPERS}.has_ipv6_route", return_value=False):
+            assert prefer_routable_addresses(["db.example.com", _V6[0]]) == ["db.example.com"]
+
+
+class TestResolveTemporaryFailure:
+    @parameterized.expand(
+        [
+            ("try_again", socket.EAI_AGAIN, "Temporary failure in name resolution"),
+            ("system_error", socket.EAI_SYSTEM, "System error"),
+            ("out_of_memory", socket.EAI_MEMORY, "Memory allocation failure"),
+        ]
+    )
+    def test_a_resolver_failure_raises_a_retryable_error_when_asked(self, _name, errno, message) -> None:
+        with patch(f"{_HELPERS}.socket.getaddrinfo", side_effect=socket.gaierror(errno, message)):
+            with pytest.raises(psycopg.OperationalError, match="Temporary failure"):
+                resolve_psycopg_hostaddr_with_timeout("db.example.com", 5432, 5, raise_on_temporary_failure=True)
+
+    def test_a_name_that_does_not_exist_stays_a_refusal(self) -> None:
+        missing = socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+        with patch(f"{_HELPERS}.socket.getaddrinfo", side_effect=missing):
+            assert (
+                resolve_psycopg_hostaddr_with_timeout("db.example.com", 5432, 5, raise_on_temporary_failure=True)
+                is None
+            )
+
+    def test_a_try_again_answer_is_none_by_default(self) -> None:
+        blip = socket.gaierror(socket.EAI_AGAIN, "Temporary failure in name resolution")
+        with patch(f"{_HELPERS}.socket.getaddrinfo", side_effect=blip):
+            assert resolve_psycopg_hostaddr_with_timeout("db.example.com", 5432, 5) is None
+
+
+# ---------------------------------------------------------------------------
+# Binary-format result refusal.
+#
+# A minimal Postgres wire server answers one query with one text column.
+# `binary_column_format` sets the format code in RowDescription: 0 is text,
+# 1 is binary. The guarded cursors must refuse a binary result before parsing
+# starts, so the value bytes do not matter.
+
+
+def _pg_message(tag: bytes, body: bytes) -> bytes:
+    return tag + (len(body) + 4).to_bytes(4, "big") + body
+
+
+def _row_description(format_code: int) -> bytes:
+    body = (1).to_bytes(2, "big")
+    body += b"a\x00"  # column name
+    body += (0).to_bytes(4, "big")  # table oid
+    body += (0).to_bytes(2, "big")  # column attnum
+    body += (25).to_bytes(4, "big")  # text oid
+    body += (-1).to_bytes(2, "big", signed=True)  # typlen
+    body += (-1).to_bytes(4, "big", signed=True)  # typmod
+    body += format_code.to_bytes(2, "big")
+    return _pg_message(b"T", body)
+
+
+def _data_row(value: bytes) -> bytes:
+    body = (1).to_bytes(2, "big") + len(value).to_bytes(4, "big") + value
+    return _pg_message(b"D", body)
+
+
+def _startup_ok() -> list[bytes]:
+    messages = [_pg_message(b"R", (0).to_bytes(4, "big"))]  # AuthenticationOk
+    for name, value in [
+        (b"client_encoding", b"UTF8"),
+        (b"server_version", b"16.0"),
+        (b"standard_conforming_strings", b"on"),
+    ]:
+        messages.append(_pg_message(b"S", name + b"\x00" + value + b"\x00"))
+    messages.append(_pg_message(b"K", (1234).to_bytes(4, "big") + (5678).to_bytes(4, "big")))
+    messages.append(_pg_message(b"Z", b"I"))
+    return messages
+
+
+class _FakeUserDatabaseServer:
+    """Serve exactly one connection on a loopback socket, then stop."""
+
+    def __init__(self, binary_column_format: int) -> None:
+        self._binary_column_format = binary_column_format
+        self._socket = socket.socket()
+        self._socket.bind(("127.0.0.1", 0))
+        self._socket.listen(1)
+        self.port = self._socket.getsockname()[1]
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    def close(self) -> None:
+        self._socket.close()
+
+    def _serve(self) -> None:
+        try:
+            connection, _ = self._socket.accept()
+        except OSError:
+            return
+        with connection:
+            try:
+                self._handle(connection)
+            except OSError:
+                pass
+
+    def _handle(self, connection: socket.socket) -> None:
+        # The startup packet has no message tag: a length, then the payload.
+        header = self._recv_exact(connection, 4)
+        self._recv_exact(connection, int.from_bytes(header, "big") - 4)
+        self._send_all(connection, _startup_ok())
+        while True:
+            header = self._recv_exact(connection, 5)
+            tag = header[0:1]
+            length = int.from_bytes(header[1:5], "big")
+            if length > 4:
+                self._recv_exact(connection, length - 4)
+            if tag == b"Q":
+                self._answer_query(connection)
+            elif tag == b"P":  # Parse
+                self._send_all(connection, _pg_message(b"1", b""))
+            elif tag == b"B":  # Bind
+                self._send_all(connection, _pg_message(b"2", b""))
+            elif tag == b"D":  # Describe
+                self._send_all(connection, _row_description(self._binary_column_format))
+            elif tag == b"E":  # Execute
+                self._answer_query(connection, command_complete_only=True)
+            elif tag == b"S":  # Sync
+                self._send_all(connection, _pg_message(b"Z", b"I"))
+            elif tag == b"X":  # Terminate
+                return
+
+    def _answer_query(self, connection: socket.socket, command_complete_only: bool = False) -> None:
+        if self._binary_column_format:
+            value = b"refused"
+        else:
+            value = b"hello"
+        messages = [_row_description(self._binary_column_format), _data_row(value)]
+        if command_complete_only:
+            messages = [_data_row(value)]
+        messages.append(_pg_message(b"C", b"SELECT 1\x00"))
+        messages.append(_pg_message(b"Z", b"I"))
+        self._send_all(connection, messages)
+
+    def _send_all(self, connection: socket.socket, messages: bytes | list[bytes]) -> None:
+        connection.sendall(b"".join(messages if isinstance(messages, list) else [messages]))
+
+    def _recv_exact(self, connection: socket.socket, size: int) -> bytes:
+        data = bytearray()
+        while len(data) < size:
+            chunk = connection.recv(size - len(data))
+            if not chunk:
+                raise OSError("client closed the connection")
+            data.extend(chunk)
+        return bytes(data)
+
+
+class TestRefuseBinaryResults:
+    def test_user_server_cursor_refuses_a_binary_format_result(self) -> None:
+        server = _FakeUserDatabaseServer(binary_column_format=1)
+        try:
+            with psycopg.connect(
+                host="127.0.0.1", port=server.port, sslmode="disable", cursor_factory=UserServerCursor
+            ) as connection:
+                with connection.cursor() as cursor:
+                    with pytest.raises(psycopg.errors.ProtocolViolation, match="binary-format result"):
+                        cursor.execute("SELECT a FROM example")
+                    with pytest.raises(psycopg.ProgrammingError):
+                        cursor.fetchall()
+        finally:
+            server.close()
+
+    def test_user_server_cursor_accepts_a_text_format_result(self) -> None:
+        server = _FakeUserDatabaseServer(binary_column_format=0)
+        try:
+            with psycopg.connect(
+                host="127.0.0.1", port=server.port, sslmode="disable", cursor_factory=UserServerCursor
+            ) as connection:
+                with connection.cursor() as cursor:
+                    cursor.execute("SELECT a FROM example")
+                    assert cursor.fetchall() == [("hello",)]
+        finally:
+            server.close()
+
+    def test_user_server_async_cursor_refuses_a_binary_format_result(self) -> None:
+        server = _FakeUserDatabaseServer(binary_column_format=1)
+        try:
+            asyncio.run(self._run_binary_query(server.port))
+        finally:
+            server.close()
+
+    async def _run_binary_query(self, port: int) -> None:
+        async with await psycopg.AsyncConnection.connect(
+            host="127.0.0.1", port=port, sslmode="disable", cursor_factory=UserServerAsyncCursor
+        ) as connection:
+            async with connection.cursor() as cursor:
+                with pytest.raises(psycopg.errors.ProtocolViolation, match="binary-format result"):
+                    await cursor.execute("SELECT a FROM example")

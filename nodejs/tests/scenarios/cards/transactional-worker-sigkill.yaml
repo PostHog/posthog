@@ -1,0 +1,48 @@
+id: transactional-worker-sigkill
+version: 1
+clock: real
+profile: synthetic-transactional-baseline
+seed: 103
+seedable: true
+setup:
+    teams: 2
+drive:
+    for: 75s
+    traffic:
+        - name: transactional_email
+valves:
+    - valve: ses.ambiguous
+      target: ses
+      dose:
+          accepted: false
+          count: 2
+      at: 37s
+      for: 8s
+    - valve: role.kill
+      target: cdp-cyclotron-worker-email
+      dose: {}
+      at: 50s
+      when:
+          name: edge_accepted
+          params:
+              channel: ses
+              share: 0.5
+      for: 1s
+convergeWithin: 4m
+invariants:
+    - name: at_least_once
+    - name: duplicate_sends
+    - name: resent_after_possible_send
+    - name: refused_at_intake
+    - name: no_loss
+gates:
+    duplicate_sends: 0
+    resent_after_possible_send: 0
+    refused_at_intake: 0
+measure:
+    - name: transactional_delivery_latency_ms
+    - name: transactional_delivery_outcomes
+    - name: delivery_latency_ms
+    - name: role_cpu_seconds
+    - name: role_rss_max_bytes
+pair: true

@@ -1,0 +1,16 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "compare": {
+            "default": true,
+            "description": "When true (default), include period-over-period change for each metric comparing against the `days` complete days before the window. Set to false to skip the comparison query (faster).",
+            "type": "boolean"
+        },
+        "days": {
+            "default": 7,
+            "description": "Number of complete days to summarize (1–90), ending yesterday in the project timezone. Defaults to 7.",
+            "type": "number"
+        }
+    },
+    "type": "object"
+}

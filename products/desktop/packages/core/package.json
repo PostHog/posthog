@@ -1,0 +1,45 @@
+{
+  "name": "@posthog/core",
+  "version": "1.0.0",
+  "description": "Host-agnostic business layer. Domain types, schemas, pure functions, and orchestration services that consume @posthog/platform capability interfaces via Inversify constructor injection. No I/O implementation, no Electron/Node host syscalls, no UI. Runs anywhere the platform interfaces are bound (desktop, web, mobile, cloud).",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./*": [
+      "./src/*.ts"
+    ]
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "clean": "node ../../scripts/rimraf.mjs .turbo"
+  },
+  "dependencies": {
+    "@agentclientprotocol/sdk": "0.22.1",
+    "@modelcontextprotocol/ext-apps": "^1.7.5",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@pierre/diffs": "^1.2.11",
+    "@posthog/agent": "link:../../../../packages/agent/packages/agent",
+    "@posthog/api-client": "workspace:*",
+    "@posthog/di": "workspace:*",
+    "@posthog/platform": "workspace:*",
+    "@posthog/shared": "workspace:*",
+    "@posthog/workspace-client": "workspace:*",
+    "@tanstack/react-query": "catalog:",
+    "fuse.js": "^7.3.0",
+    "immer": "^11.2.10",
+    "inversify": "catalog:",
+    "reflect-metadata": "catalog:",
+    "yaml": "^2.9.1",
+    "zod": "^4.1.12",
+    "zustand": "^4.5.0"
+  },
+  "devDependencies": {
+    "@posthog/tsconfig": "workspace:*",
+    "typescript": "catalog:",
+    "vitest": "^4.1.12"
+  },
+  "files": [
+    "src/**/*"
+  ]
+}

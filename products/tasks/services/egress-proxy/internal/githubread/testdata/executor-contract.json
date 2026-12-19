@@ -1,0 +1,46 @@
+{
+    "issued": 1794484800,
+    "region": "test-us",
+    "key": "synthetic-executor-contract-key-0000000000",
+    "registration": {
+        "team_id": 42,
+        "run_id": "00000000-0000-4000-8000-000000000001",
+        "execution_id": "00000000-0000-4000-8000-000000000002"
+    },
+    "cases": [
+        {
+            "request": "{\"operation\":\"pull_request_get\",\"repository\":\"example/repo\",\"pull_number\":42}",
+            "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJhdWQiOiJwb3N0aG9nOmFnZW50X2VncmVzc19naXRodWIiLCJib2R5X3NoYTI1NiI6IjkwOTFlM2I4MmRlOTIxOWYzOThjNTQ0NDRhYjJiODU2NDAwMjc3MmM5YzE4NjcxNjYzYjgxZmViMzU4Y2VkNGMiLCJleGVjdXRpb25faWQiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDIiLCJleHAiOjE3OTQ0ODQ4MzAsImlhdCI6MTc5NDQ4NDgwMCwib3BlcmF0aW9uIjoicHVsbF9yZXF1ZXN0X2dldCIsInJlZ2lvbiI6InRlc3QtdXMiLCJyZXBvc2l0b3J5IjoiZXhhbXBsZS9yZXBvIiwic3ViIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwidGVhbV9pZCI6NDJ9.OwGbwmDmGF9-ufvLz1vt9rEz3fw2utxHzxlqULfteZQ",
+            "result": {
+                "repository": "example/repo",
+                "operation": "pull_request_get",
+                "credential_version": "00000000-0000-4000-8000-000000000003",
+                "items": [
+                    {
+                        "number": 42,
+                        "title": "Synthetic pull request"
+                    }
+                ],
+                "next_page": null,
+                "incomplete": false
+            }
+        },
+        {
+            "request": "{\"operation\":\"pull_request_list\",\"repository\":\"example/repo\",\"state\":\"all\",\"page\":1,\"per_page\":30}",
+            "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJhdWQiOiJwb3N0aG9nOmFnZW50X2VncmVzc19naXRodWIiLCJib2R5X3NoYTI1NiI6IjU3NzQ5NWY2ODk0MjgyNDFhNDM5OTAxOTk3NTRkZmFhM2E2Y2U5OWY2Yjg4YTNlZjFiNmJjMWI0ZWFkNTQ5MjMiLCJleGVjdXRpb25faWQiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDIiLCJleHAiOjE3OTQ0ODQ4MzAsImlhdCI6MTc5NDQ4NDgwMCwib3BlcmF0aW9uIjoicHVsbF9yZXF1ZXN0X2xpc3QiLCJyZWdpb24iOiJ0ZXN0LXVzIiwicmVwb3NpdG9yeSI6ImV4YW1wbGUvcmVwbyIsInN1YiI6IjAwMDAwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwMSIsInRlYW1faWQiOjQyfQ.WRrzZg4yAEL49dqRDjybtPUFifmEvbrXE4j_0L0ommc",
+            "result": {
+                "repository": "example/repo",
+                "operation": "pull_request_list",
+                "credential_version": "00000000-0000-4000-8000-000000000003",
+                "items": [
+                    {
+                        "number": 42,
+                        "title": "Synthetic pull request"
+                    }
+                ],
+                "next_page": null,
+                "incomplete": false
+            }
+        }
+    ]
+}

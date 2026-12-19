@@ -1,0 +1,20 @@
+version: 1
+owners:
+    - team-context-and-mcp
+rules:
+    - match: '/**/__snapshots__/'
+      status: generated
+    - match:
+          - '/hono/analytics.test.ts'
+          - '/unit/client-conversation.test.ts'
+          - '/unit/posthog/analytics.test.ts'
+          - '/tools/projects.integration.test.ts'
+      owners: mcp-analytics
+    - match:
+          - '/unit/error-tracking-issue-reports-hooks.test.ts'
+          - '/unit/scout-config-urls.test.ts'
+          - '/unit/scout-list-tools-size.test.ts'
+      owners: team-self-driving
+    - match:
+          - '/hono/guidance-messaging.test.ts'
+      owners: team-workflows

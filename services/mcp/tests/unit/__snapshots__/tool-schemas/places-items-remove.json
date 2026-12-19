@@ -1,0 +1,15 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "item_id": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "type": "string"
+        },
+        "place_id": {
+            "pattern": "^(?!(?:display|reset|create|icons)(?:\\/|$))[A-Za-z0-9_-]{1,64}$",
+            "type": "string"
+        }
+    },
+    "required": ["item_id", "place_id"],
+    "type": "object"
+}

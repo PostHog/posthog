@@ -1,0 +1,33 @@
+{
+    "name": "@posthog/auth-proxy",
+    "version": "1.0.0",
+    "description": "Cross-region OAuth proxy for PostHog Cloud (oauth.posthog.com)",
+    "keywords": [
+        "auth",
+        "multi-region",
+        "oauth",
+        "posthog",
+        "proxy"
+    ],
+    "license": "MIT",
+    "author": "PostHog Inc.",
+    "scripts": {
+        "dev": "wrangler dev",
+        "deploy": "wrangler deploy",
+        "cf-typegen": "wrangler types",
+        "test": "vitest",
+        "test:watch": "vitest watch",
+        "typecheck": "tsc --noEmit"
+    },
+    "dependencies": {
+        "jose": "^6.2.3"
+    },
+    "devDependencies": {
+        "@cloudflare/workers-types": "^5.20261102.1",
+        "@posthog/brand": "catalog:",
+        "typescript": "catalog:",
+        "vite-tsconfig-paths": "^6.1.1",
+        "vitest": "catalog:",
+        "wrangler": "^4.149.0"
+    }
+}

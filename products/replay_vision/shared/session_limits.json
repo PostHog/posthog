@@ -1,0 +1,5 @@
+{
+    "min_session_duration_s": 15,
+    "min_active_seconds_s": 10,
+    "max_active_seconds_s": 3600
+}
