@@ -254,3 +254,20 @@ export function buildDeleteIndexMap(length: number, deletedIndex: number): (numb
     }
     return map
 }
+
+/**
+ * Builds an index map for an insertion at `insertIndex` within an array of `length`
+ * items. Existing questions at or after `insertIndex` shift right by one; the new
+ * question occupies `insertIndex`.
+ */
+export function buildInsertIndexMap(length: number, insertIndex: number): (number | null)[] {
+    const map: (number | null)[] = Array.from({ length })
+    for (let i = 0; i < length; i++) {
+        if (i < insertIndex) {
+            map[i] = i
+        } else {
+            map[i] = i + 1
+        }
+    }
+    return map
+}

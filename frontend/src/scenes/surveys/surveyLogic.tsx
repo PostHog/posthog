@@ -39,6 +39,7 @@ import { Scene } from 'scenes/sceneTypes'
 import {
     branchingConfigToDropdownValue,
     buildDeleteIndexMap,
+    buildInsertIndexMap,
     buildReorderIndexMap,
     canQuestionHaveResponseBasedBranching,
     createBranchingConfig,
@@ -1121,6 +1122,9 @@ export interface surveyLogicActions {
     removeQuestion: (questionIndex: number) => {
         questionIndex: number
     }
+    duplicateQuestion: (questionIndex: number) => {
+        questionIndex: number
+    }
     removeResponseColumn: (column: SurveyResponseColumn) => {
         column: SurveyResponseColumn
     }
@@ -1550,6 +1554,7 @@ export const surveyLogic = kea<surveyLogicType>([
         deleteBranchingLogic: true,
         moveQuestion: (oldIndex: number, newIndex: number) => ({ oldIndex, newIndex }),
         removeQuestion: (questionIndex: number) => ({ questionIndex }),
+        duplicateQuestion: (questionIndex: number) => ({ questionIndex }),
         archiveSurvey: true,
         setWritingHTMLDescription: (writingHTML: boolean) => ({ writingHTML }),
         setSelectedPageIndex: (idx: number | null) => ({ idx }),
@@ -2752,6 +2757,23 @@ export const surveyLogic = kea<surveyLogicType>([
                         ...state,
                         questions: remapBranchingIndices(filtered, indexMap),
                     }
+                },
+                duplicateQuestion: (state, { questionIndex }) => {
+                    const question = state.questions[questionIndex]
+                    if (!question) {
+                        return state
+                    }
+                    const duplicated = structuredClone(question)
+                    const indexMap = buildInsertIndexMap(state.questions.length, questionIndex + 1)
+                    const questions = remapBranchingIndices(
+                        [
+                            ...state.questions.slice(0, questionIndex + 1),
+                            duplicated,
+                            ...state.questions.slice(questionIndex + 1),
+                        ],
+                        indexMap
+                    )
+                    return { ...state, questions }
                 },
             },
         ],
