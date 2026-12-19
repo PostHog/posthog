@@ -7,12 +7,13 @@ import {
 } from "@posthog/core/billing/spendLimits";
 import type { UserRepositoryIntegrationRef } from "@posthog/core/integrations/repositories";
 import { clampAutoCompactPercent } from "@posthog/core/sessions/autoCompact";
-import type {
-  Adapter,
-  AgentRuntime,
-  ExecutionMode,
-  ModelAccess,
-  WorkspaceMode,
+import {
+  type Adapter,
+  type AgentRuntime,
+  BRANCH_PREFIX,
+  type ExecutionMode,
+  type ModelAccess,
+  type WorkspaceMode,
 } from "@posthog/shared";
 import type { EffortLevel } from "@posthog/shared/domain-types";
 import { SIMPLIFIED_TECHNICAL_ENGLISH_INSTRUCTION } from "@posthog/shared/product-engineer-prompt";
@@ -300,6 +301,12 @@ export interface SettingsStore {
   setWarnOnMidSessionModelSwitch: (enabled: boolean) => void;
   markCostChecklistDone: (kind: CostChecklistItemKind) => void;
   setAutoCompactPercent: (percent: number | null) => void;
+
+  // Git
+  // What suggested branch names start with: "" for none, otherwise a
+  // normalized prefix ending in "/" (see normalizeBranchPrefix).
+  branchPrefix: string;
+  setBranchPrefix: (prefix: string) => void;
 
   // System / power / permissions
   allowBypassPermissions: boolean;
@@ -610,6 +617,10 @@ export const useSettingsStore = create<SettingsStore>()(
             : { costChecklistDone: [...state.costChecklistDone, kind] },
         ),
 
+      // Git
+      branchPrefix: BRANCH_PREFIX,
+      setBranchPrefix: (prefix) => set({ branchPrefix: prefix }),
+
       // System / power / permissions
       allowBypassPermissions: false,
       preventSleepWhileRunning: false,
@@ -780,6 +791,9 @@ export const useSettingsStore = create<SettingsStore>()(
         warnOnMidSessionModelSwitch: state.warnOnMidSessionModelSwitch,
         costChecklistDone: state.costChecklistDone,
         autoCompactPercent: state.autoCompactPercent,
+
+        // Git
+        branchPrefix: state.branchPrefix,
 
         // System / power / permissions
         allowBypassPermissions: state.allowBypassPermissions,

@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  normalizeBranchPrefix,
   sanitizeBranchName,
   suggestBranchName,
   validateBranchName,
+  validateBranchPrefix,
 } from "./branchName";
 
 describe("sanitizeBranchName", () => {
@@ -92,22 +94,65 @@ describe("validateBranchName", () => {
 
 describe("suggestBranchName", () => {
   it("returns the base name when no collision exists", () => {
-    expect(suggestBranchName("Fix bug", "abc", [])).toBe("posthog/fix-bug");
+    expect(suggestBranchName("Fix bug", "abc", [], "posthog/")).toBe(
+      "posthog/fix-bug",
+    );
   });
 
   it("appends -2 on first collision", () => {
-    expect(suggestBranchName("Fix bug", "abc", ["posthog/fix-bug"])).toBe(
-      "posthog/fix-bug-2",
-    );
+    expect(
+      suggestBranchName("Fix bug", "abc", ["posthog/fix-bug"], "posthog/"),
+    ).toBe("posthog/fix-bug-2");
   });
 
   it("increments past consecutive collisions", () => {
     expect(
-      suggestBranchName("Fix bug", "abc", [
-        "posthog/fix-bug",
-        "posthog/fix-bug-2",
-        "posthog/fix-bug-3",
-      ]),
+      suggestBranchName(
+        "Fix bug",
+        "abc",
+        ["posthog/fix-bug", "posthog/fix-bug-2", "posthog/fix-bug-3"],
+        "posthog/",
+      ),
     ).toBe("posthog/fix-bug-4");
   });
+
+  it("checks collisions under the given prefix", () => {
+    expect(suggestBranchName("Fix bug", "abc", ["fix-bug"], "")).toBe(
+      "fix-bug-2",
+    );
+    expect(suggestBranchName("Fix bug", "abc", ["fix-bug"], "raj/")).toBe(
+      "raj/fix-bug",
+    );
+  });
+});
+
+describe("normalizeBranchPrefix", () => {
+  it.each([
+    ["", ""],
+    ["   ", ""],
+    ["/", ""],
+    ["posthog", "posthog/"],
+    ["posthog/", "posthog/"],
+    ["/raj//", "raj/"],
+    ["team/raj", "team/raj/"],
+    ["  my prefix ", "my-prefix/"],
+  ])("turns %j into %j", (input, expected) => {
+    expect(normalizeBranchPrefix(input)).toBe(expected);
+  });
+});
+
+describe("validateBranchPrefix", () => {
+  it.each(["", "posthog/", "team/raj/", "user@home/"])(
+    "accepts %j",
+    (prefix) => {
+      expect(validateBranchPrefix(prefix)).toBeNull();
+    },
+  );
+
+  it.each(["feat:", "a..b", "a//b", "~me", ".hidden", "team/.x", "-wip"])(
+    "rejects %j once normalized",
+    (input) => {
+      expect(validateBranchPrefix(normalizeBranchPrefix(input))).not.toBeNull();
+    },
+  );
 });

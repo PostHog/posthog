@@ -1,5 +1,9 @@
 import { z } from "zod";
 import {
+  normalizeBranchPrefix,
+  validateBranchPrefix,
+} from "../git-interaction/branchName";
+import {
   AUTO_COMPACT_MAX_PERCENT,
   AUTO_COMPACT_MIN_PERCENT,
 } from "../sessions/autoCompact";
@@ -74,6 +78,13 @@ const voiceId = z
   .string()
   .max(64)
   .regex(/^[A-Za-z0-9_-]*$/);
+// The settings field only ever stores "" or a normalized prefix git accepts,
+// so an imported prefix has to be one the field could have stored.
+const branchPrefix = text.refine(
+  (prefix) =>
+    normalizeBranchPrefix(prefix) === prefix &&
+    validateBranchPrefix(prefix) === null,
+);
 
 // This allowlist is the portable contract. Account state, credentials, caches,
 // paths and preferences owned by the operating system must not cross machines.
@@ -145,6 +156,7 @@ export const portableSettingsSchema = z
     terminalCustomFontFamily: text,
     terminalGpuRendering: z.boolean(),
     showSidebarWorktrees: z.boolean(),
+    branchPrefix,
     hedgehogMode: z.boolean(),
     slotMachineMode: z.boolean(),
     brainrotMode: z.boolean(),

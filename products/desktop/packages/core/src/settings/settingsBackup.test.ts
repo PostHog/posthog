@@ -192,6 +192,27 @@ describe("SettingsBackupService", () => {
     });
   });
 
+  it("imports a branch prefix only in the form the settings field stores", () => {
+    const target = setup();
+    const inspectPrefix = (branchPrefix: string) =>
+      target.service.inspect(
+        JSON.stringify(backup({ settings: { branchPrefix } })),
+        "2.0.0",
+      );
+    for (const accepted of ["", "posthog/", "team/raj/"]) {
+      const review = inspectPrefix(accepted);
+      expect(review.warnings).toEqual([]);
+      expect(review.settings.branchPrefix).toBe(accepted);
+    }
+    for (const refused of ["feat:", "-wip/", " team/raj ", "team/raj"]) {
+      const review = inspectPrefix(refused);
+      expect(review.warnings).toEqual([
+        { key: "branchPrefix", reason: "changed" },
+      ]);
+      expect(review.settings).not.toHaveProperty("branchPrefix");
+    }
+  });
+
   it("keeps the instructions on this machine when the backup carries none", async () => {
     const target = setup({
       settings: { theme: "light", customInstructions: "Use short sentences." },

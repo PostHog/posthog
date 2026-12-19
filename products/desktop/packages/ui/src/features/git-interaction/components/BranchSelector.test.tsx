@@ -79,6 +79,8 @@ vi.mock("@tanstack/react-query", () => ({
   }),
 }));
 
+import { useSettingsStore } from "../../settings/settingsStore";
+import { getSuggestedBranchName } from "../utils/getSuggestedBranchName";
 import { BranchSelector } from "./BranchSelector";
 
 function renderInTheme(children: React.ReactElement) {
@@ -321,6 +323,34 @@ describe("BranchSelector cloud mode", () => {
     );
 
     expect(onCloudBranchCommit).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("BranchSelector create branch", () => {
+  it("suggests the new branch under the prefix set in settings", async () => {
+    useSettingsStore.setState({ branchPrefix: "team/raj/" });
+    const user = userEvent.setup();
+    renderInTheme(
+      <BranchSelector
+        repoPath="/repos/code"
+        currentBranch="main"
+        workspaceMode="local"
+        taskId="task-1"
+      />,
+    );
+
+    await user.click(screen.getByRole("combobox", { name: "Branch" }));
+    await user.click(
+      await screen.findByRole("option", { name: /create new branch/i }),
+    );
+
+    expect(getSuggestedBranchName).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      "task-1",
+      "team/raj/",
+      "/repos/code",
+    );
   });
 });
 

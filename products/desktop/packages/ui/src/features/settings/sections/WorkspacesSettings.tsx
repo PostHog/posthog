@@ -11,6 +11,7 @@ import { useEffect, useState } from "react";
 import { toast } from "../../../primitives/toast";
 import { logger } from "../../../shell/logger";
 import { FolderPicker } from "../../folder-picker/FolderPicker";
+import { BranchPrefixField } from "./BranchPrefixField";
 
 const log = logger.scope("workspaces-settings");
 
@@ -96,6 +97,12 @@ export function WorkspacesSettings() {
               placeholder="~/.posthog-desktop/worktrees"
             />
           </div>
+        </SettingsCardRow>
+        <SettingsCardRow
+          label="Branch prefix"
+          description="Start of the branch names suggested for a task, such as posthog/ in posthog/fix-login; leave it empty for no prefix"
+        >
+          <BranchPrefixField />
         </SettingsCardRow>
       </SettingsCard>
       <SettingsSection
