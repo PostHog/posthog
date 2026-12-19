@@ -241,11 +241,18 @@ export const posthogAiBrowserNotificationsLogic = kea<posthogAiBrowserNotificati
                 ) {
                     return
                 }
-                const browserNotification = new Notification(notification.title, {
-                    body: notification.body,
-                    // One tag per chat, so a newer notification for the same chat replaces the older one.
-                    tag: notification.resource_id || notification.id,
-                })
+                let browserNotification: Notification
+                try {
+                    browserNotification = new Notification(notification.title, {
+                        body: notification.body,
+                        // One tag per chat, so a newer notification for the same chat replaces the older one.
+                        tag: notification.resource_id || notification.id,
+                    })
+                } catch {
+                    // Android Chrome grants permission but throws here, because it only allows
+                    // notifications from a service worker. The bell still shows this one.
+                    return
+                }
                 browserNotification.onclick = () => {
                     window.focus()
                     if (notification.source_url) {

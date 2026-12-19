@@ -920,14 +920,15 @@ export const sidePanelNotificationsLogic = kea<sidePanelNotificationsLogicType>(
                                             actions.resourceEdited(notification as unknown as ResourceEditedEvent)
                                             return
                                         }
+                                        if (values.isInitialLoadComplete) {
+                                            actions.notificationReceived(notification)
+                                            if (notification.priority === 'critical') {
+                                                showCriticalNotificationToast(notification)
+                                            }
+                                        }
+                                        // Last, because connectToNotificationsSSE swallows errors, so a
+                                        // failure here would otherwise drop the bell row.
                                         actions.notificationArrived(notification)
-                                        if (!values.isInitialLoadComplete) {
-                                            return
-                                        }
-                                        actions.notificationReceived(notification)
-                                        if (notification.priority === 'critical') {
-                                            showCriticalNotificationToast(notification)
-                                        }
                                     },
                                     {
                                         // TEMPORARY: livestream SSE lifecycle tracking.

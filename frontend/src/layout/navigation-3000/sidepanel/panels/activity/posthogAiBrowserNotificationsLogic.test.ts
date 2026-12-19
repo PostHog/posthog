@@ -171,6 +171,19 @@ describe('posthogAiBrowserNotificationsLogic', () => {
         expect(FakeNotification.shown).toHaveLength(0)
     })
 
+    it('does not throw or capture a shown event when the browser refuses to construct a notification', async () => {
+        await optInAsLeader()
+        ;(globalThis as any).Notification = class {
+            constructor() {
+                throw new TypeError('Illegal constructor')
+            }
+        }
+
+        expect(() => logic.actions.notificationArrived(makeNotification())).not.toThrow()
+
+        expect(captureSpy).not.toHaveBeenCalledWith('posthog_ai notification shown', expect.anything())
+    })
+
     it('focuses the tab and opens the chat when the notification is clicked', async () => {
         const focusSpy = jest.spyOn(window, 'focus').mockImplementation(() => {})
         await optInAsLeader()
