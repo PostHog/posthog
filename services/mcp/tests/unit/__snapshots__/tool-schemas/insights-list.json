@@ -69,6 +69,10 @@
             "description": "Number of results to return per page.",
             "type": "number"
         },
+        "not_on_any_dashboard": {
+            "description": "When truthy, restricts results to insights that are not on any visible dashboard.",
+            "type": "boolean"
+        },
         "offset": {
             "description": "The initial index from which to return the results.",
             "type": "number"

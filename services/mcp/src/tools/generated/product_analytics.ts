@@ -798,6 +798,7 @@ const insightsList = (): ToolBase<
                 last_viewed_date_from: params.last_viewed_date_from,
                 last_viewed_date_to: params.last_viewed_date_to,
                 limit: params.limit,
+                not_on_any_dashboard: params.not_on_any_dashboard,
                 offset: params.offset,
                 order: params.order,
                 saved: params.saved,

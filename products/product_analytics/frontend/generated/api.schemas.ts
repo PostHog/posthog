@@ -10732,6 +10732,10 @@ export type InsightsListParams = {
      */
     limit?: number
     /**
+     * When truthy, restricts results to insights that are not on any visible dashboard.
+     */
+    not_on_any_dashboard?: boolean
+    /**
      * The initial index from which to return the results.
      */
     offset?: number
