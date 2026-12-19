@@ -35,7 +35,7 @@ rayon = "1.10.0"
 rdkafka = { workspace = true }
 rocksdb = "0.24.0"
 serde = { workspace = true }
-serde_json = { workspace = true }
+serde_json = { workspace = true, features = ["raw_value"] }
 thiserror = { workspace = true }
 serve-metrics = { path = "../common/serve_metrics" }
 sha2 = "0.10.9"

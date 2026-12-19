@@ -3,8 +3,10 @@
 use anyhow::{Context, Result};
 use common_types::RawEvent;
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 use std::collections::{HashMap, HashSet};
 
+use super::IngestionEvent;
 use crate::pipelines::traits::DeduplicationMetadata;
 use crate::pipelines::EventSimilarity;
 
@@ -90,6 +92,10 @@ pub struct TimestampMetadata {
 
 impl TimestampMetadata {
     pub fn new(event: &RawEvent) -> Self {
+        Self::with_original_event(event, SerializableRawEvent::from(event))
+    }
+
+    fn with_original_event(event: &RawEvent, original_event: SerializableRawEvent) -> Self {
         let mut seen_uuids = HashSet::new();
         let mut no_uuid_count = 0;
 
@@ -100,7 +106,7 @@ impl TimestampMetadata {
         }
 
         Self {
-            original_event: SerializableRawEvent::from(event),
+            original_event,
             seen_uuids,
             duplicate_count: 0,
             no_uuid_count,
@@ -138,21 +144,30 @@ impl TimestampMetadata {
     }
 }
 
-impl DeduplicationMetadata<RawEvent> for TimestampMetadata {
-    fn new(event: &RawEvent) -> Self {
-        TimestampMetadata::new(event)
+impl DeduplicationMetadata<IngestionEvent> for TimestampMetadata {
+    fn new(event: &IngestionEvent) -> Self {
+        let original_event = SerializableRawEvent {
+            properties_json: event.properties_json().to_owned(),
+            ..SerializableRawEvent::from(&event.raw)
+        };
+        TimestampMetadata::with_original_event(&event.raw, original_event)
     }
 
-    fn update_duplicate(&mut self, new_event: &RawEvent) {
-        TimestampMetadata::update_duplicate(self, new_event)
+    fn update_duplicate(&mut self, new_event: &IngestionEvent) {
+        TimestampMetadata::update_duplicate(self, &new_event.raw)
     }
 
-    fn get_original_event(&self) -> Result<RawEvent> {
-        TimestampMetadata::get_original_event(self)
+    fn get_original_event(&self) -> Result<IngestionEvent> {
+        let raw = RawEvent {
+            properties: HashMap::new(),
+            ..TimestampMetadata::get_original_event(self)?
+        };
+        let properties = RawValue::from_string(self.original_event.properties_json.clone())?;
+        Ok(IngestionEvent::with_properties(raw, Some(properties))?)
     }
 
-    fn calculate_similarity(&self, new_event: &RawEvent) -> Result<EventSimilarity> {
-        TimestampMetadata::calculate_similarity(self, new_event)
+    fn calculate_similarity(&self, new_event: &IngestionEvent) -> Result<EventSimilarity> {
+        TimestampMetadata::calculate_similarity(self, &new_event.to_raw_event()?)
     }
 
     fn unique_uuids_count(&self) -> usize {
@@ -244,7 +259,8 @@ mod tests {
         let uuid = Uuid::new_v4();
         let event = create_test_event(Some(uuid));
 
-        let metadata = <TimestampMetadata as DeduplicationMetadata<RawEvent>>::new(&event);
+        let metadata =
+            <TimestampMetadata as DeduplicationMetadata<IngestionEvent>>::new(&event.into());
 
         assert_eq!(metadata.duplicate_count, 0);
         assert!(metadata.seen_uuids.contains(&uuid.to_string()));
@@ -253,11 +269,13 @@ mod tests {
     #[test]
     fn test_metadata_serialization_roundtrip() {
         let event = create_test_event(Some(Uuid::new_v4()));
-        let metadata = <TimestampMetadata as DeduplicationMetadata<RawEvent>>::new(&event);
+        let metadata =
+            <TimestampMetadata as DeduplicationMetadata<IngestionEvent>>::new(&event.into());
 
         let bytes = metadata.to_bytes().unwrap();
         let restored =
-            <TimestampMetadata as DeduplicationMetadata<RawEvent>>::from_bytes(&bytes).unwrap();
+            <TimestampMetadata as DeduplicationMetadata<IngestionEvent>>::from_bytes(&bytes)
+                .unwrap();
 
         assert_eq!(metadata.duplicate_count, restored.duplicate_count);
         assert_eq!(metadata.seen_uuids, restored.seen_uuids);
@@ -268,7 +286,8 @@ mod tests {
         let event1 = create_test_event(Some(Uuid::new_v4()));
         let event2 = create_test_event(Some(Uuid::new_v4()));
 
-        let mut metadata = <TimestampMetadata as DeduplicationMetadata<RawEvent>>::new(&event1);
+        let mut metadata =
+            <TimestampMetadata as DeduplicationMetadata<IngestionEvent>>::new(&event1.into());
         metadata.update_duplicate(&event2);
 
         assert_eq!(metadata.duplicate_count, 1);
@@ -280,7 +299,8 @@ mod tests {
         let uuid = Uuid::new_v4();
         let event = create_test_event(Some(uuid));
 
-        let metadata = <TimestampMetadata as DeduplicationMetadata<RawEvent>>::new(&event);
+        let metadata =
+            <TimestampMetadata as DeduplicationMetadata<IngestionEvent>>::new(&event.into());
         let original = metadata.get_original_event().unwrap();
 
         assert_eq!(original.event, "test_event");
@@ -292,7 +312,9 @@ mod tests {
         let uuid = Uuid::new_v4();
         let event = create_test_event(Some(uuid));
 
-        let metadata = <TimestampMetadata as DeduplicationMetadata<RawEvent>>::new(&event);
+        let metadata = <TimestampMetadata as DeduplicationMetadata<IngestionEvent>>::new(
+            &event.clone().into(),
+        );
         let similarity = metadata.calculate_similarity(&event).unwrap();
 
         assert_eq!(similarity.overall_score, 1.0);

@@ -2,6 +2,7 @@
 
 use common_types::RawEvent;
 
+use super::IngestionEvent;
 use crate::pipelines::traits::DeduplicationKeyExtractor;
 use crate::store::keys::TimestampKey;
 
@@ -9,6 +10,12 @@ impl DeduplicationKeyExtractor for RawEvent {
     fn extract_dedup_key(&self) -> Vec<u8> {
         let key = TimestampKey::from(self);
         (&key).into()
+    }
+}
+
+impl DeduplicationKeyExtractor for IngestionEvent {
+    fn extract_dedup_key(&self) -> Vec<u8> {
+        self.raw.extract_dedup_key()
     }
 }
 

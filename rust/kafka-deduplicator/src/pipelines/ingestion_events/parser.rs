@@ -1,9 +1,10 @@
 //! Event parser for ingestion events (CapturedEvent -> RawEvent).
 
 use anyhow::Result;
-use common_types::{CapturedEvent, RawEvent};
+use common_types::CapturedEvent;
 use tracing::{debug, error};
 
+use super::IngestionEvent;
 use crate::kafka::batch_message::KafkaMessage;
 use crate::pipelines::traits::EventParser;
 use crate::utils::timestamp;
@@ -14,8 +15,8 @@ use crate::utils::timestamp;
 /// into `RawEvent` (the domain event used for deduplication).
 pub struct IngestionEventParser;
 
-impl EventParser<CapturedEvent, RawEvent> for IngestionEventParser {
-    fn parse(message: &KafkaMessage<CapturedEvent>) -> Result<RawEvent> {
+impl EventParser<CapturedEvent, IngestionEvent> for IngestionEventParser {
+    fn parse(message: &KafkaMessage<CapturedEvent>) -> Result<IngestionEvent> {
         let captured_event = match message.get_message() {
             Some(captured_event) => captured_event,
             None => {
@@ -43,8 +44,9 @@ impl EventParser<CapturedEvent, RawEvent> for IngestionEventParser {
         let extracted_uuid = captured_event.uuid;
 
         // The RawEvent is serialized in the data field
-        match serde_json::from_str::<RawEvent>(&captured_event.data) {
-            Ok(mut raw_event) => {
+        match IngestionEvent::parse(&captured_event.data) {
+            Ok(mut event) => {
+                let raw_event = &mut event.raw;
                 // Validate timestamp: if it's None or unparseable, use CapturedEvent.now
                 // This ensures we always have a valid timestamp for deduplication
                 match raw_event.timestamp {
@@ -79,7 +81,7 @@ impl EventParser<CapturedEvent, RawEvent> for IngestionEventParser {
                     raw_event.token = Some(extracted_token);
                 }
 
-                Ok(raw_event)
+                Ok(event)
             }
             Err(e) => {
                 error!(
@@ -135,7 +137,7 @@ mod tests {
         let result = IngestionEventParser::parse(&message);
         assert!(result.is_ok());
 
-        let raw_event = result.unwrap();
+        let raw_event = result.unwrap().raw;
         assert_eq!(raw_event.event, "page_view");
         // UUID should be filled from CapturedEvent
         assert!(raw_event.uuid.is_some());
@@ -153,7 +155,7 @@ mod tests {
         let result = IngestionEventParser::parse(&message);
         assert!(result.is_ok());
 
-        let raw_event = result.unwrap();
+        let raw_event = result.unwrap().raw;
         // Timestamp should be filled from CapturedEvent.now
         assert_eq!(
             raw_event.timestamp,
@@ -206,7 +208,7 @@ mod tests {
         let result = IngestionEventParser::parse(&message);
         assert!(result.is_ok());
 
-        let raw_event = result.unwrap();
+        let raw_event = result.unwrap().raw;
         // Invalid timestamp should be replaced with CapturedEvent.now
         assert_eq!(
             raw_event.timestamp,
@@ -226,7 +228,7 @@ mod tests {
         let result = IngestionEventParser::parse(&message);
         assert!(result.is_ok());
 
-        let raw_event = result.unwrap();
+        let raw_event = result.unwrap().raw;
         // Invalid timestamp should be replaced with CapturedEvent.now
         assert_eq!(
             raw_event.timestamp,
@@ -246,7 +248,7 @@ mod tests {
         let result = IngestionEventParser::parse(&message);
         assert!(result.is_ok());
 
-        let raw_event = result.unwrap();
+        let raw_event = result.unwrap().raw;
         // Valid timestamp should be preserved
         assert_eq!(
             raw_event.timestamp,
@@ -265,7 +267,7 @@ mod tests {
         let result = IngestionEventParser::parse(&message);
         assert!(result.is_ok());
 
-        let raw_event = result.unwrap();
+        let raw_event = result.unwrap().raw;
         // Empty string is still Some(""), not replaced since RawEvent.distinct_id is Some
         // The logic only fills if raw_event.distinct_id.is_none()
         assert_eq!(
@@ -285,7 +287,7 @@ mod tests {
         let result = IngestionEventParser::parse(&message);
         assert!(result.is_ok());
 
-        let raw_event = result.unwrap();
+        let raw_event = result.unwrap().raw;
         // JSON null deserializes to None for Option<Value>, so it gets filled from CapturedEvent
         assert_eq!(
             raw_event.distinct_id,
@@ -304,7 +306,7 @@ mod tests {
         let result = IngestionEventParser::parse(&message);
         assert!(result.is_ok());
 
-        let raw_event = result.unwrap();
+        let raw_event = result.unwrap().raw;
         // Missing distinct_id should be filled from CapturedEvent
         assert_eq!(
             raw_event.distinct_id,
@@ -323,7 +325,7 @@ mod tests {
         let result = IngestionEventParser::parse(&message);
         assert!(result.is_ok());
 
-        let raw_event = result.unwrap();
+        let raw_event = result.unwrap().raw;
         // Empty string is still Some(""), not replaced since raw_event.token is Some
         // The logic only fills if raw_event.token.is_none()
         assert_eq!(raw_event.token, Some("".to_string()));
@@ -340,7 +342,7 @@ mod tests {
         let result = IngestionEventParser::parse(&message);
         assert!(result.is_ok());
 
-        let raw_event = result.unwrap();
+        let raw_event = result.unwrap().raw;
         // Missing token should be filled from CapturedEvent
         assert_eq!(raw_event.token, Some("test_token".to_string()));
     }
@@ -357,7 +359,7 @@ mod tests {
         let result = IngestionEventParser::parse(&message);
         assert!(result.is_ok());
 
-        let raw_event = result.unwrap();
+        let raw_event = result.unwrap().raw;
         // Missing uuid should be filled from CapturedEvent
         assert_eq!(raw_event.uuid, Some(expected_uuid));
     }
@@ -375,7 +377,7 @@ mod tests {
         let result = IngestionEventParser::parse(&message);
         assert!(result.is_ok());
 
-        let raw_event = result.unwrap();
+        let raw_event = result.unwrap().raw;
         // Existing uuid should be preserved (not replaced with CapturedEvent uuid)
         assert_eq!(raw_event.uuid, Some(uuid));
         assert_ne!(raw_event.uuid, Some(captured_uuid));
@@ -393,7 +395,7 @@ mod tests {
         let result = IngestionEventParser::parse(&message);
         assert!(result.is_ok());
 
-        let raw_event = result.unwrap();
+        let raw_event = result.unwrap().raw;
         // RawEvent.distinct_id should remain None since CapturedEvent.distinct_id is empty
         assert_eq!(raw_event.distinct_id, None);
     }
@@ -410,7 +412,7 @@ mod tests {
         let result = IngestionEventParser::parse(&message);
         assert!(result.is_ok());
 
-        let raw_event = result.unwrap();
+        let raw_event = result.unwrap().raw;
         // RawEvent.token should remain None since CapturedEvent.token is empty
         assert_eq!(raw_event.token, None);
     }

@@ -1,7 +1,8 @@
 //! Duplicate event representation for ingestion events pipeline.
 
-use common_types::RawEvent;
 use serde::{Deserialize, Serialize, Serializer};
+
+use super::IngestionEvent;
 
 use crate::pipelines::{DeduplicationResult, DuplicateReason};
 
@@ -78,8 +79,8 @@ pub struct DifferentField {
 impl DuplicateEvent {
     /// Create a DuplicateEvent from deduplication result (which includes similarity data)
     pub fn from_result(
-        source_event: &RawEvent,
-        result: &DeduplicationResult<RawEvent>,
+        source_event: &IngestionEvent,
+        result: &DeduplicationResult<IngestionEvent>,
     ) -> Option<Self> {
         // Extract similarity from the result
         let similarity = result.get_similarity()?;
@@ -112,6 +113,8 @@ impl DuplicateEvent {
                 return None;
             }
         };
+        let source_event = &source_event.to_raw_event().ok()?;
+        let original_event = &original_event.to_raw_event().ok()?;
 
         // For now, leave as None
         let team_id = None;
@@ -214,6 +217,7 @@ impl DuplicateEvent {
 mod tests {
     use super::*;
     use crate::pipelines::{DuplicateInfo, EventSimilarity};
+    use common_types::RawEvent;
     use serde_json::json;
 
     #[test]
@@ -264,11 +268,11 @@ mod tests {
         let result = DeduplicationResult::ConfirmedDuplicate(DuplicateInfo {
             reason: DuplicateReason::OnlyUuidDifferent,
             similarity,
-            original_event: result_event,
+            original_event: result_event.into(),
             unique_uuids_count: 2,
         });
 
-        let duplicate_event = DuplicateEvent::from_result(&source_event, &result).unwrap();
+        let duplicate_event = DuplicateEvent::from_result(&source_event.into(), &result).unwrap();
 
         // Verify the fields
         assert!(duplicate_event.is_confirmed);
@@ -319,11 +323,11 @@ mod tests {
         let result = DeduplicationResult::PotentialDuplicate(DuplicateInfo {
             reason: DuplicateReason::ContentDiffers,
             similarity,
-            original_event: result_event,
+            original_event: result_event.into(),
             unique_uuids_count: 2,
         });
 
-        let duplicate_event = DuplicateEvent::from_result(&source_event, &result).unwrap();
+        let duplicate_event = DuplicateEvent::from_result(&source_event.into(), &result).unwrap();
 
         assert!(!duplicate_event.is_confirmed);
         assert_eq!(duplicate_event.dedup_type, "timestamp");
@@ -388,11 +392,11 @@ mod tests {
         let result = DeduplicationResult::PotentialDuplicate(DuplicateInfo {
             reason: DuplicateReason::OnlyUuidDifferent,
             similarity,
-            original_event: result_event,
+            original_event: result_event.into(),
             unique_uuids_count: 2,
         });
 
-        let duplicate_event = DuplicateEvent::from_result(&source_event, &result).unwrap();
+        let duplicate_event = DuplicateEvent::from_result(&source_event.into(), &result).unwrap();
 
         // Verify distinct_fields includes property differences
         if let serde_json::Value::Array(fields) = &duplicate_event.distinct_fields {
@@ -439,11 +443,11 @@ mod tests {
         let result = DeduplicationResult::PotentialDuplicate(DuplicateInfo {
             reason: DuplicateReason::OnlyUuidDifferent,
             similarity,
-            original_event: result_event,
+            original_event: result_event.into(),
             unique_uuids_count: 2,
         });
 
-        let duplicate_event = DuplicateEvent::from_result(&source_event, &result).unwrap();
+        let duplicate_event = DuplicateEvent::from_result(&source_event.into(), &result).unwrap();
 
         // Verify distinct_fields does NOT include property differences (only field differences)
         if let serde_json::Value::Array(fields) = &duplicate_event.distinct_fields {

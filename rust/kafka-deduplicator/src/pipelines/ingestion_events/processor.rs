@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use common_kafka::kafka_producer::KafkaContext;
-use common_types::{CapturedEvent, EventWithLibraryInfo, RawEvent};
+use common_types::{CapturedEvent, EventWithLibraryInfo};
 use futures::future::join_all;
 use itertools::Itertools;
 use rayon::prelude::*;
@@ -37,7 +37,7 @@ use crate::store::DeduplicationStoreConfig;
 use crate::store_manager::StoreManager;
 
 use super::duplicate_event::DuplicateEvent;
-use super::IngestionEventParser;
+use super::{IngestionEvent, IngestionEventParser};
 
 /// Configuration for the ingestion events deduplication processor
 #[derive(Debug, Clone)]
@@ -131,7 +131,7 @@ pub struct IngestionEventsBatchProcessor {
     duplicate_producer: Option<DuplicateEventProducerWrapper>,
 
     /// Generic timestamp-based deduplicator
-    deduplicator: TimestampDeduplicator<RawEvent>,
+    deduplicator: TimestampDeduplicator<IngestionEvent>,
 
     /// Offset tracker for recording producer offsets (used for checkpointing)
     offset_tracker: Option<Arc<OffsetTracker>>,
@@ -312,7 +312,7 @@ impl IngestionEventsBatchProcessor {
         // Parse events in parallel (CPU-bound work - good use of rayon)
         // Use block_in_place to avoid blocking the async runtime thread pool
         let parsing_start = Instant::now();
-        let parsed_events: Vec<Result<RawEvent>> = tokio::task::block_in_place(|| {
+        let parsed_events: Vec<Result<IngestionEvent>> = tokio::task::block_in_place(|| {
             messages
                 .par_iter()
                 .map(|msg| IngestionEventParser::parse(msg))
@@ -324,7 +324,7 @@ impl IngestionEventsBatchProcessor {
         // Collect successful parses and extract metadata sequentially
         // This avoids cloning the entire message - we just copy the small pieces we need
         let successful_count = parsed_events.iter().filter(|r| r.is_ok()).count();
-        let mut events_owned: Vec<RawEvent> = Vec::with_capacity(successful_count);
+        let mut events_owned: Vec<IngestionEvent> = Vec::with_capacity(successful_count);
         let mut payloads = Vec::with_capacity(successful_count);
         let mut headers_vec = Vec::with_capacity(successful_count);
         let mut keys = Vec::with_capacity(successful_count);
@@ -333,12 +333,7 @@ impl IngestionEventsBatchProcessor {
         for (msg, parsed) in messages.iter().zip(parsed_events) {
             if let Ok(event) = parsed {
                 event_indices.push(events_owned.len());
-                events_owned.push(RawEvent {
-                    offset: None,
-                    set: None,
-                    set_once: None,
-                    ..event
-                });
+                events_owned.push(event);
 
                 // Extract original contents (both borrow, no cloning!)
                 let (payload_ref, headers_ref) = msg.to_original_contents();
@@ -364,7 +359,7 @@ impl IngestionEventsBatchProcessor {
         }
 
         // Deduplicate the batch for this partition using TimestampDeduplicator
-        let event_refs: Vec<&RawEvent> = events_owned.iter().collect();
+        let event_refs: Vec<&IngestionEvent> = events_owned.iter().collect();
         let dedup_results = self
             .deduplicator
             .deduplicate_batch(partition.topic(), partition.partition_number(), event_refs)
@@ -476,7 +471,7 @@ impl IngestionEventsBatchProcessor {
     }
 
     /// Determine if an event should be published to the duplicate events topic
-    fn should_publish_duplicate_event(&self, result: &DeduplicationResult<RawEvent>) -> bool {
+    fn should_publish_duplicate_event(&self, result: &DeduplicationResult<IngestionEvent>) -> bool {
         matches!(
             result,
             DeduplicationResult::ConfirmedDuplicate(_) | DeduplicationResult::PotentialDuplicate(_)
@@ -533,8 +528,8 @@ impl IngestionEventsBatchProcessor {
     /// These metrics track how similar duplicate events are to their originals,
     /// helping identify SDK bugs vs legitimate retries.
     fn emit_similarity_metrics(
-        result: &DeduplicationResult<RawEvent>,
-        raw_event: &RawEvent,
+        result: &DeduplicationResult<IngestionEvent>,
+        raw_event: &IngestionEvent,
         metrics: &MetricsHelper,
     ) {
         let duplicate_info = match result {
@@ -589,6 +584,7 @@ mod tests {
     use crate::rocksdb::store::RocksDbConfig;
     use crate::store::DeduplicationStoreConfig;
     use crate::test_utils::create_test_tracker;
+    use common_types::RawEvent;
     use serde_json::json;
     use std::collections::HashMap;
     use tempfile::TempDir;
@@ -624,7 +620,7 @@ mod tests {
         event: &str,
         distinct_id: &str,
         timestamp: &str,
-    ) -> RawEvent {
+    ) -> IngestionEvent {
         let mut properties = HashMap::new();
         properties.insert("test_property".to_string(), json!("test_value"));
 
@@ -637,6 +633,7 @@ mod tests {
             properties,
             ..Default::default()
         }
+        .into()
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -678,7 +675,7 @@ mod tests {
             ),
         ];
 
-        let event_refs: Vec<&RawEvent> = events.iter().collect();
+        let event_refs: Vec<&IngestionEvent> = events.iter().collect();
         let results = processor
             .deduplicator
             .deduplicate_batch("test-topic", 0, event_refs)
@@ -733,7 +730,7 @@ mod tests {
             create_test_raw_event(Some(uuid2), "event2", "user2", "2024-01-01T00:00:01Z"),
         ];
 
-        let refs2: Vec<&RawEvent> = batch2.iter().collect();
+        let refs2: Vec<&IngestionEvent> = batch2.iter().collect();
         let results2 = processor
             .deduplicator
             .deduplicate_batch("test-topic", 0, refs2)
@@ -865,7 +862,7 @@ mod tests {
 
         // Create a large batch of unique events
         let batch_size = 100;
-        let events: Vec<RawEvent> = (0..batch_size)
+        let events: Vec<IngestionEvent> = (0..batch_size)
             .map(|i| {
                 create_test_raw_event(
                     Some(Uuid::new_v4()),
@@ -889,7 +886,7 @@ mod tests {
         }
 
         // Process the same batch again - all should be duplicates
-        let events2: Vec<RawEvent> = (0..batch_size)
+        let events2: Vec<IngestionEvent> = (0..batch_size)
             .map(|i| {
                 create_test_raw_event(
                     Some(Uuid::new_v4()),
@@ -1030,7 +1027,7 @@ mod tests {
             "2024-01-01T00:00:00Z",
         )];
 
-        let event_refs: Vec<&RawEvent> = events.iter().collect();
+        let event_refs: Vec<&IngestionEvent> = events.iter().collect();
 
         // deduplicate_batch should return Ok(vec![]) - graceful drop, not an error
         let result = processor
