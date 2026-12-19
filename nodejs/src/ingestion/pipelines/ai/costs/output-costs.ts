@@ -6,7 +6,13 @@ import { PluginEvent } from '~/plugin-scaffold'
 import { numericProperty, stringProperty } from './cost-utils'
 import { ResolvedModelCost } from './providers/types'
 
-const REASONING_COST_MODELS = [/^gemini-2\.5-/, /^gemini-3(\.\d+)?-/]
+// Google bills reasoning ("thinking") tokens at the output rate for every Gemini
+// model that reports them. Gemini 4 models are named both numerically
+// (`gemini-4-*`) and with codenames (`gemini-helium`, ...), so match every
+// `gemini-` model except the 1.x and 2.0 releases, which never report reasoning
+// tokens and keep their existing output-only pricing.
+const REASONING_COST_MODELS = [/^gemini-/]
+const NON_REASONING_COST_MODELS = [/^gemini-1(\.\d+)?-/, /^gemini-2\.0-/]
 
 export const mustAddReasoningCost = (model: string): boolean => {
     const lowerCaseModel = model.toLowerCase()
@@ -18,6 +24,9 @@ export const mustAddReasoningCost = (model: string): boolean => {
     const bareModel = lowerCaseModel.includes('/')
         ? (lowerCaseModel.split('/').pop() ?? lowerCaseModel)
         : lowerCaseModel
+    if (NON_REASONING_COST_MODELS.some((candidate) => candidate.test(bareModel))) {
+        return false
+    }
     return REASONING_COST_MODELS.some((candidate) => candidate.test(bareModel))
 }
 
