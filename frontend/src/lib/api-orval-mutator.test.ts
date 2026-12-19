@@ -22,25 +22,6 @@ describe('apiMutator', () => {
         }
     )
 
-    it('sends a json body on delete', async () => {
-        useMocks({
-            delete: {
-                '/api/projects/:team_id/probe/:id/': async ({ request }) => ({
-                    content_type: request.headers.get('Content-Type'),
-                    received: await request.json(),
-                }),
-            },
-        })
-
-        const result = await apiMutator('/api/projects/1/probe/2/', {
-            method: 'DELETE',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ device_id: 'device-1' }),
-        })
-
-        expect(result).toEqual({ content_type: 'application/json', received: { device_id: 'device-1' } })
-    })
-
     it('resolves a binary get as a blob with the served bytes', async () => {
         useMocks({
             get: {

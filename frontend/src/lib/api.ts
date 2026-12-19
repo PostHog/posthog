@@ -6920,23 +6920,21 @@ const api = {
         return await getJSONFromSuccessResponse(response, 'POST', url)
     },
 
-    async delete(url: string, options?: ApiMethodOptions & { data?: unknown }): Promise<any> {
+    async delete(url: string, options?: ApiMethodOptions): Promise<any> {
         url = prepareUrl(url)
         ensureProjectIdNotInvalid(url)
-        const hasBody = options?.data !== undefined
         return await handleFetch(url, 'DELETE', async () =>
             fetch(url, {
                 method: 'DELETE',
                 headers: {
                     ...objectClean(options?.headers ?? {}),
-                    'Content-Type': hasBody ? 'application/json' : 'application/x-www-form-urlencoded',
+                    'Content-Type': 'application/x-www-form-urlencoded',
                     'X-CSRFToken': getCookie(CSRF_COOKIE_NAME) || '',
                     ...tracingHeaders(),
                     ...clientBuildHeader(url),
                     ...newEventsTableHeader(url),
                     ...oauthAuthHeaders(url),
                 },
-                body: hasBody ? JSON.stringify(options?.data) : undefined,
                 signal: options?.signal,
             })
         )
