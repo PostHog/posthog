@@ -6,7 +6,11 @@ import { PluginEvent } from '~/plugin-scaffold'
 import { numericProperty, stringProperty } from './cost-utils'
 import { ResolvedModelCost } from './providers/types'
 
-const REASONING_COST_MODELS = [/^gemini-2\.5-/, /^gemini-3(\.\d+)?-/]
+// Google bills reasoning ("thinking") tokens at the output rate for every
+// Gemini model that reports them, including Gemini 4 (gemini-4-*) and the
+// element-style codenames (gemini-helium, gemini-neon, ...). Gemini 2.0 and
+// earlier predate reasoning tokens and are deliberately excluded.
+const REASONING_COST_MODELS = [/^gemini-(?:2\.5|3|4|[a-z])/]
 
 export const mustAddReasoningCost = (model: string): boolean => {
     const lowerCaseModel = model.toLowerCase()
@@ -58,8 +62,9 @@ const computeImageOutputCost = (event: PluginEvent, cost: ResolvedModelCost, ima
  * visible). Modality tokens are subtracted from the text pool to avoid
  * double-counting.
  *
- * Reasoning tokens are added to the text pool for Gemini 2.5/3 — those models
- * report reasoning separately but still bill it at the completion rate.
+ * Reasoning tokens are added to the text pool for Gemini 2.5/3/4 and
+ * codenamed Gemini models — those models report reasoning separately but
+ * still bill it at the completion rate.
  */
 export const calculateOutputCost = (event: PluginEvent, cost: ResolvedModelCost): string => {
     if (!event.properties) {
