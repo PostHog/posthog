@@ -35,7 +35,11 @@ class FormulaAST:
                 return [self._evaluate(sub_node, const_map) for sub_node in node]
 
             case str():
-                return self._evaluate(ast.parse(node), const_map)
+                try:
+                    parsed = ast.parse(node)
+                except SyntaxError:
+                    raise ExposedHogQLError(f"Invalid formula: {node}")
+                return self._evaluate(parsed, const_map)
 
             case ast.Module(body=body):
                 values = []

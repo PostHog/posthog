@@ -100,3 +100,15 @@ class TestFormulaAST(SimpleTestCase):
         formula = self._get_formula_ast()
         with self.assertRaises(ExposedHogQLError):
             formula.call(expression)
+
+    @parameterized.expand(
+        [
+            ("trailing_operator", "A+"),
+            ("unclosed_parenthesis", "(A+B"),
+            ("missing_operator", "A B"),
+        ]
+    )
+    def test_malformed_formula_raises_exposed_error(self, _name: str, expression: str):
+        formula = self._get_formula_ast()
+        with self.assertRaises(ExposedHogQLError):
+            formula.call(expression)
