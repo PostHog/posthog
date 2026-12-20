@@ -3,7 +3,10 @@ import { PluginEvent } from '~/plugin-scaffold'
 import { LegacyTransformationPluginMeta } from '../../types'
 
 export function setupPlugin({ config, global }: LegacyTransformationPluginMeta) {
-    global.propertiesToFilter = config.properties.split(',').map((property: string) => property.trim())
+    global.propertiesToFilter = config.properties
+        .split(',')
+        .map((property: string) => property.trim())
+        .filter(Boolean)
 }
 
 function recursiveRemoveFilterObject(properties: Record<string, any>, propertyToFilterParts: string[]) {

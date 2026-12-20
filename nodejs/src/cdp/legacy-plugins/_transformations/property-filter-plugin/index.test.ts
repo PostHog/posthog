@@ -121,3 +121,22 @@ test('properties listed with spaces after the commas are all filtered', () => {
     expect(event.ip).toBeNull()
     expect(event.properties).toEqual({ name: 'Mr. Hog', $set: {} })
 })
+
+test('empty entries from a trailing comma do not delete an empty-string property', () => {
+    const trailingCommaMeta = {
+        config: { properties: '$ip, ' },
+        global: {},
+    } as unknown as LegacyTransformationPluginMeta
+    setupPlugin(trailingCommaMeta)
+
+    const event = processEvent(
+        createEvent({
+            ip: '127.0.0.1',
+            properties: { $ip: '127.0.0.1', '': 'keep me', name: 'Mr. Hog' },
+        }),
+        trailingCommaMeta
+    )
+
+    expect(event.ip).toBeNull()
+    expect(event.properties).toEqual({ '': 'keep me', name: 'Mr. Hog' })
+})
