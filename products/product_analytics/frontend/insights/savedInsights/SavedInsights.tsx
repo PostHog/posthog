@@ -34,6 +34,7 @@ import { useSummarizeInsight } from 'scenes/insights/summarizeInsight'
 import { projectLogic } from 'scenes/projectLogic'
 import { isDraftInsightRow } from 'scenes/saved-insights/draftInsight'
 import { InsightIcon } from 'scenes/saved-insights/InsightIcon'
+import { withSavedInsightsBackLink } from 'scenes/saved-insights/savedInsightsBackLink'
 import { SavedInsightsFilters } from 'scenes/saved-insights/SavedInsightsFilters'
 import { SavedInsightListItem, savedInsightsLogic } from 'scenes/saved-insights/savedInsightsLogic'
 import { sceneConfigurations } from 'scenes/scenes'
@@ -74,6 +75,7 @@ export const scene: SceneExport = {
 
 export function SavedInsights(): JSX.Element {
     const { push } = useActions(router)
+    const { searchParams } = useValues(router)
     const {
         loadInsights,
         updateFavoritedInsight,
@@ -124,7 +126,7 @@ export function SavedInsights(): JSX.Element {
                 return (
                     <div className="flex items-center gap-1">
                         <LemonTableLink
-                            to={urls.insightView(insight.short_id)}
+                            to={withSavedInsightsBackLink(urls.insightView(insight.short_id), tab, searchParams)}
                             title={name || <i>{summarizeInsight(insight.query)}</i>}
                             description={insight.description}
                         />
@@ -234,7 +236,14 @@ export function SavedInsights(): JSX.Element {
                     <More
                         overlay={
                             <>
-                                <LemonButton to={urls.insightView(insight.short_id)} fullWidth>
+                                <LemonButton
+                                    to={withSavedInsightsBackLink(
+                                        urls.insightView(insight.short_id),
+                                        tab,
+                                        searchParams
+                                    )}
+                                    fullWidth
+                                >
                                     View
                                 </LemonButton>
 
@@ -245,7 +254,14 @@ export function SavedInsights(): JSX.Element {
                                     minAccessLevel={AccessControlLevel.Editor}
                                     userAccessLevel={insight.user_access_level}
                                 >
-                                    <LemonButton to={urls.insightEdit(insight.short_id)} fullWidth>
+                                    <LemonButton
+                                        to={withSavedInsightsBackLink(
+                                            urls.insightEdit(insight.short_id),
+                                            tab,
+                                            searchParams
+                                        )}
+                                        fullWidth
+                                    >
                                         Edit
                                     </LemonButton>
                                 </AccessControlAction>

@@ -12,6 +12,7 @@ import { insightDataLogic, isInsightSceneInstance } from 'scenes/insights/insigh
 import { insightLogic } from 'scenes/insights/insightLogic'
 import { insightSceneLogic } from 'scenes/insights/insightSceneLogic'
 import { insightUsageLogic } from 'scenes/insights/insightUsageLogic'
+import { savedInsightsBackLink, withSavedInsightsBackLink } from 'scenes/saved-insights/savedInsightsBackLink'
 import { sceneLogic } from 'scenes/sceneLogic'
 import { Scene } from 'scenes/sceneTypes'
 import { urls } from 'scenes/urls'
@@ -25,7 +26,15 @@ import { insightVizDataNodeKey } from '~/queries/nodes/InsightViz/insightVizKeys
 import { setLatestVersionsOnQuery } from '~/queries/schema/query-versions'
 import { DashboardFilter, HogQLVariable, InsightVizNode, NodeKind, ProductKey } from '~/queries/schema/schema-general'
 import { initKeaTests } from '~/test/init'
-import { ActivityScope, CohortType, DashboardType, InsightShortId, InsightType, ItemMode } from '~/types'
+import {
+    ActivityScope,
+    CohortType,
+    DashboardType,
+    InsightShortId,
+    InsightType,
+    ItemMode,
+    SavedInsightsTabs,
+} from '~/types'
 
 // The logic preloads the chart renderers on mount. No test here draws one, and loading them takes seconds.
 jest.mock('~/queries/Query/queryNodeRenderers')
@@ -872,5 +881,50 @@ describe('insightSceneLogic', () => {
         await expectLogic(logic).delay(150)
 
         expect(insightApiCall.mock.calls.length).toEqual(callCountAfterInitialLoad)
+    })
+
+    it.each([
+        ['All insights tab', '/insights?tab=all', 'All insights'],
+        ['My insights tab with search', '/insights?tab=yours&search=revenue', 'My insights'],
+    ])('preserves SavedInsights list backUrl for %s', async (_label, backUrl, backName) => {
+        router.actions.push(urls.insightView(Insight42), { backUrl, backName })
+        logic = insightSceneLogic()
+        logic.mount()
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(logic.values.breadcrumbs[0]).toEqual(expect.objectContaining({ name: backName, path: backUrl }))
+    })
+
+    it.each([
+        ['external URL', 'https://example.com/insights?tab=all'],
+        ['protocol-relative URL', '//example.com/insights?tab=all'],
+        ['non-SavedInsights path', '/dashboards/12'],
+    ])('ignores untrusted backUrl (%s) on insight scene', async (_label, backUrl) => {
+        featureFlagLogic.mount()
+        featureFlagLogic.actions.setFeatureFlags([], {})
+        router.actions.push(urls.insightView(Insight42), { backUrl, backName: 'Spoofed' })
+        logic = insightSceneLogic()
+        logic.mount()
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(logic.values.breadcrumbs[0]).toEqual(
+            expect.objectContaining({ name: 'Product analytics', path: urls.savedInsights() })
+        )
+    })
+
+    it('builds and validates SavedInsights back links for All insights and My insights tabs', () => {
+        const viewHref = withSavedInsightsBackLink(urls.insightView(Insight42), SavedInsightsTabs.Yours, {
+            search: 'revenue',
+            backUrl: '/stale',
+        })
+        const parsed = new URL(viewHref, 'http://localhost')
+        const extracted = savedInsightsBackLink({
+            backUrl: parsed.searchParams.get('backUrl'),
+            backName: parsed.searchParams.get('backName'),
+        })
+        expect(extracted).toEqual({
+            url: '/insights?search=revenue&tab=yours',
+            name: 'My insights',
+        })
     })
 })
