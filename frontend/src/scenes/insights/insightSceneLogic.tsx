@@ -32,6 +32,7 @@ import {
 import { createEmptyInsight, insightLogic } from 'scenes/insights/insightLogic'
 import type { insightLogicType } from 'scenes/insights/insightLogic'
 import { MaxContextInput, createMaxContextHelpers } from 'scenes/max/maxTypes'
+import { savedInsightsBackLink } from 'scenes/saved-insights/savedInsightsBackLink'
 import { sceneLogic } from 'scenes/sceneLogic'
 import { Scene } from 'scenes/sceneTypes'
 import { filterTestAccountsDefaultsLogic } from 'scenes/settings/environment/filterTestAccountDefaultsLogic'
@@ -624,6 +625,7 @@ export const insightSceneLogic = kea<insightSceneLogicType>([
                 const dashboardLabel = dashboardName ?? 'Dashboard'
                 // The Analytics list that opened the insight names the way back, like the dashboard scene allows.
                 const backLink = analyticsBackLink(searchParams, featureFlags)
+                const savedInsightsBack = !backLink ? savedInsightsBackLink(searchParams) : null
                 const dashboardsParent = analyticsParentBreadcrumb(searchParams, featureFlags, {
                     key: Scene.Dashboards,
                     name: 'Dashboards',
@@ -672,7 +674,14 @@ export const insightSceneLogic = kea<insightSceneLogicType>([
                                               path: urls.endpoints(),
                                               iconType: 'endpoints' as FileSystemIconType,
                                           }
-                                        : productAnalyticsParent,
+                                        : savedInsightsBack
+                                          ? {
+                                                key: Scene.SavedInsights,
+                                                name: savedInsightsBack.name,
+                                                path: savedInsightsBack.url,
+                                                iconType: 'product_analytics' as FileSystemIconType,
+                                            }
+                                          : productAnalyticsParent,
                             ]),
                     {
                         key: [Scene.Insight, insight?.short_id || 'new'],
