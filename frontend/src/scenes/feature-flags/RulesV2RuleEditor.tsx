@@ -16,6 +16,7 @@ import { capitalizeFirstLetter } from 'lib/utils/strings'
 import { Noun } from '~/models/groupsModel'
 import { FeatureFlagRulesV2DraftRule, FeatureFlagRulesV2ReturnType, JsonType } from '~/types'
 
+import { FilteredPersonPropertyWarning } from 'products/feature_flags/frontend/FilteredPersonPropertyWarning'
 import { formatPercentage } from 'products/feature_flags/frontend/FractionalRolloutWarning'
 import {
     RULES_V2_RULE_TYPES,
@@ -295,6 +296,7 @@ export const RulesV2RuleEditor = memo(function RulesV2RuleEditor({
                     </LemonBanner>
                 )}
                 <RulesV2ShadowedWarning shadowedBy={shadowedBy} subjects={subjects} />
+                <FilteredPersonPropertyWarning properties={properties} />
                 <RulesV2RuleRow label="If" aside={<RulesV2MatchCountText count={count} subjects={subjects} />}>
                     <div className="flex flex-wrap items-center gap-2">
                         {properties.length === 0 && <span className="leading-7">All {subjects.plural}</span>}
