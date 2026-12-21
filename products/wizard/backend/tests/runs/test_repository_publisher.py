@@ -157,7 +157,7 @@ def test_create_signed_commit_strips_head_sha_and_supports_binary_files(
 ) -> None:
     integration_manager.github.oauth.get_many.return_value = {13: MagicMock()}
     github = github_integration_class.return_value
-    existing_ref = {"target": {"oid": "7a6e71985f4e0058f10517fc662813a39818f805"}}
+    existing_ref = {"target": {"oid": "7a6e71985f4e0058f10517fc662813a39818f805", "tree": {"oid": "base-tree"}}}
     github.api_request.side_effect = [
         _graphql_response(
             {"data": {"repository": {"id": "R_1", "ref": existing_ref if branch_created_by_earlier_attempt else None}}}
@@ -195,6 +195,39 @@ def test_create_signed_commit_strips_head_sha_and_supports_binary_files(
     assert commit_input["expectedHeadOid"] == "7a6e71985f4e0058f10517fc662813a39818f805"
     assert not any("fetch" in call.args[0] for call in sandbox.execute.call_args_list)
     assert result.commit_shas == ("newsha456",)
+
+
+@pytest.mark.parametrize("remote_tree", ["wizard-tree", "edited-tree", None])
+@patch("products.wizard.backend.logic.workers.repository_publisher.GitHubIntegration")
+@patch("products.wizard.backend.logic.workers.repository_publisher.IntegrationManager")
+def test_retry_after_commit_preserves_the_pr_branch(
+    integration_manager: MagicMock, github_integration_class: MagicMock, remote_tree: str | None
+) -> None:
+    github = github_integration_class.return_value
+    ref = {"target": {"oid": "published", "tree": {"oid": remote_tree} if remote_tree else None}}
+    github.api_request.return_value = _graphql_response({"data": {"repository": {"id": "R_1", "ref": ref}}})
+    sandbox = MagicMock()
+    sandbox.execute.side_effect = [_execution_result(stdout="base\n"), _execution_result(stdout="wizard-tree\n")]
+
+    def retry() -> tuple[str, ...]:
+        return create_signed_commit(
+            sandbox,
+            team_id=7,
+            integration_id=13,
+            repository="posthog/posthog",
+            branch="posthog/wizard-123",
+            message="Set up PostHog",
+            source="wizard",
+        ).commit_shas
+
+    if remote_tree == "wizard-tree":
+        assert retry() == ("published",)
+    else:
+        reason = "branch changed" if remote_tree else "did not return the branch commit and tree"
+        with pytest.raises(RepositoryPublishingError, match=reason) as error:
+            retry()
+        assert not error.value.retryable
+    github.api_request.assert_called_once()
 
 
 @pytest.mark.parametrize(
