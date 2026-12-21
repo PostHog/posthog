@@ -27,7 +27,7 @@ _BRANCH_TIP_QUERY = """query($owner: String!, $name: String!, $qualifiedName: St
   repository(owner: $owner, name: $name) {
     id
     ref(qualifiedName: $qualifiedName) {
-      target { ... on Commit { oid } }
+      target { ... on Commit { oid tree { oid } } }
     }
   }
 }"""
@@ -47,6 +47,12 @@ def _is_transient_github_status(status_code: object) -> bool:
 class _RepositoryName:
     owner: str
     name: str
+
+
+@frozen
+class _BranchTip:
+    oid: str
+    tree_oid: str
 
 
 @frozen
@@ -76,25 +82,22 @@ def create_signed_commit(
         github, repository_name.owner, repository_name.name, branch
     )
     if existing_tip is None:
-        branch_existed = False
         _create_branch(github, repository_id, branch, head_sha)
-        branch_tip = head_sha
-    else:
-        branch_existed = True
-        # A retry after branch creation finds the tip at the local HEAD. Origin has no credentials
-        # by then, so a fetch would fail for a private repository.
-        if existing_tip != head_sha:
-            _fetch_branch(sandbox, repository_path, branch)
-        branch_tip = existing_tip
+    elif existing_tip.oid != head_sha:
+        # A previous attempt may have committed before losing its reply. Never replay over later edits.
+        staged_tree = _run_git(sandbox, repository_path, "write-tree", "staged tree lookup").strip()
+        if existing_tip.tree_oid != staged_tree:
+            raise RepositoryPublishingError("The pull request branch changed after the Wizard started.")
+        return SignedRepositoryCommit(repository=repository, branch=branch, commit_shas=(existing_tip.oid,))
 
-    changes = _staged_changes(sandbox, repository_path, branch_tip)
+    changes = _staged_changes(sandbox, repository_path, head_sha)
     if not changes.additions and not changes.deletions:
-        if branch_existed:
-            return SignedRepositoryCommit(repository=repository, branch=branch, commit_shas=(branch_tip,))
+        if existing_tip is not None:
+            return SignedRepositoryCommit(repository=repository, branch=branch, commit_shas=(head_sha,))
         raise RepositoryPublishingError("No staged changes to commit.")
 
     _assert_payload_size(changes)
-    commit_sha = _commit_staged_changes(github, repository, branch, branch_tip, message, changes)
+    commit_sha = _commit_staged_changes(github, repository, branch, head_sha, message, changes)
     return SignedRepositoryCommit(repository=repository, branch=branch, commit_shas=(commit_sha,))
 
 
@@ -134,10 +137,6 @@ def _head_sha(sandbox: SandboxBase, repository_path: str) -> str:
     if not head_sha:
         raise RepositoryPublishingError("Repository checkout has no HEAD commit.")
     return head_sha
-
-
-def _fetch_branch(sandbox: SandboxBase, repository_path: str, branch: str) -> None:
-    _run_git(sandbox, repository_path, f"fetch --no-tags origin {shlex.quote(branch)}", "branch fetch")
 
 
 def _staged_changes(sandbox: SandboxBase, repository_path: str, branch_tip: str) -> _StagedChanges:
@@ -236,7 +235,7 @@ def _github_integration(team_id: int, integration_id: int, source: str) -> GitHu
 
 def _repository_and_branch_tip(
     github: GitHubIntegration, owner: str, repository_name: str, branch: str
-) -> tuple[str, str | None]:
+) -> tuple[str, _BranchTip | None]:
     payload = _graphql_request(
         github,
         _BRANCH_TIP_QUERY,
@@ -244,15 +243,18 @@ def _repository_and_branch_tip(
         "branch tip query",
     )
 
-    repository_data = _payload_dict(payload, "repository")
-    repository_id = repository_data.get("id") if repository_data else None
+    repository_data = _payload_dict(payload, "repository") or {}
+    repository_id = repository_data.get("id")
     if not isinstance(repository_id, str):
         raise RepositoryPublishingError("GitHub repository is unavailable.")
 
-    ref_data = repository_data.get("ref") if repository_data else None
-    target = ref_data.get("target") if isinstance(ref_data, dict) else None
-    tip = target.get("oid") if isinstance(target, dict) else None
-    return repository_id, tip if isinstance(tip, str) else None
+    match repository_data.get("ref"):
+        case None:
+            return repository_id, None
+        case {"target": {"oid": str(oid), "tree": {"oid": str(tree_oid)}}}:
+            return repository_id, _BranchTip(oid=oid, tree_oid=tree_oid)
+        case _:
+            raise RepositoryPublishingError("GitHub did not return the branch commit and tree.")
 
 
 def _create_branch(github: GitHubIntegration, repository_id: str, branch: str, head_sha: str) -> None:
