@@ -11,7 +11,7 @@
 # Versions match the repository: .nvmrc (Node), the root Dockerfile (uv),
 # docker-compose.base.yml (ClickHouse and Redpanda) and .github/workflows/ci-rust.yml (Rust).
 FROM ghcr.io/astral-sh/uv:0.13.10 AS uv
-FROM node:26.13.1-bookworm-slim AS node
+FROM node:26.15.1-bookworm-slim AS node
 FROM ghcr.io/posthog/clickhouse-posthog:26.9.5.2-posthog-c73aad4ad67d AS clickhouse
 FROM docker.io/redpandadata/redpanda:v25.1.9 AS redpanda
 FROM quay.io/coreos/etcd:v3.6.8 AS etcd
