@@ -19,6 +19,7 @@ from datetime import datetime, timedelta
 from enum import StrEnum
 
 from django.db import transaction
+from django.db.models import QuerySet
 from django.utils import timezone
 
 from pydantic import ValidationError
@@ -32,6 +33,7 @@ from products.signals.backend.artefact_schemas import (
     TASK_RUN_TYPE_REPO_SELECTION,
     TASK_RUN_TYPE_RESEARCH,
     TASK_RUN_TYPE_SCOUT,
+    ActionabilityAssessment,
     NoteArtefact,
     TaskRunArtefact,
 )
@@ -394,15 +396,19 @@ def enforce_report_task_cap(
         )
 
 
+def _implementation_link(*, team_id: int, report_id: str, task_id: str) -> QuerySet[SignalReportTask]:
+    return SignalReportTask.objects.filter(
+        team_id=team_id, report_id=report_id, task_id=task_id, relationship=TASK_RUN_TYPE_IMPLEMENTATION
+    )
+
+
 def is_report_implementation_task(*, team_id: int, report_id: str, task_id: str) -> bool:
     """Whether this task is the report's implementation, the relationship that opens a pull request.
 
     Reads the `SignalReportTask` gate rows rather than the artefact log, because the log is
     API-mutable and so cannot carry a spend-controlling decision.
     """
-    return SignalReportTask.objects.filter(
-        team_id=team_id, report_id=report_id, task_id=task_id, relationship=TASK_RUN_TYPE_IMPLEMENTATION
-    ).exists()
+    return _implementation_link(team_id=team_id, report_id=report_id, task_id=task_id).exists()
 
 
 def enforce_report_implementation_rerun_cap(*, team_id: int, report_id: str, task_id: str) -> None:
@@ -413,8 +419,8 @@ def enforce_report_implementation_rerun_cap(*, team_id: int, report_id: str, tas
     implementation be created for the report — and then running the first one again would put two
     live implementations on it, spending unbilled inference twice over.
 
-    Only another task holding the slot blocks: a task reclaiming the slot it released is the
-    ordinary "my run failed, try again" path and stays allowed. Non-implementation tasks are
+    A failed task can reclaim its slot unless newer research says the report is already
+    addressed. A task continuing its own pull request is still allowed. Non-implementation tasks are
     unaffected, since the discussion cap counts tasks rather than runs and conversation inside
     one is deliberately unlimited.
 
@@ -429,7 +435,9 @@ def enforce_report_implementation_rerun_cap(*, team_id: int, report_id: str, tas
         raise RuntimeError(
             "enforce_report_implementation_rerun_cap must run inside a transaction; it locks the report row"
         )
-    if not is_report_implementation_task(team_id=team_id, report_id=report_id, task_id=task_id):
+    link = _implementation_link(team_id=team_id, report_id=report_id, task_id=task_id)
+    dispatched_at = link.values_list("task__created_at", flat=True).first()
+    if dispatched_at is None:
         return
     report = SignalReport.objects.select_for_update().filter(id=report_id, team_id=team_id).first()
     if report is None:
@@ -448,6 +456,23 @@ def enforce_report_implementation_rerun_cap(*, team_id: int, report_id: str, tas
     claim = _implementation_slot_claim(team_id=team_id, report_id=report_id, exclude_task_id=task_id)
     if claim is not None:
         raise ReportTaskCapExceeded(kind=TASK_RUN_TYPE_IMPLEMENTATION, detail=claim.detail)
+    # The second check runs after create_run, so a live run alone cannot prove this
+    # is a continuation. Only a PR from this task can do that.
+    assessment = SignalReportArtefact.latest_content(
+        team_id=team_id,
+        report_id=report_id,
+        model=ActionabilityAssessment,
+        created_after=dispatched_at + timedelta(microseconds=1),  # latest_content includes the boundary
+    )
+    if (
+        assessment
+        and assessment.already_addressed
+        and not link.filter(task__runs__output__pr_url__startswith=_GITHUB_PR_URL_PREFIX).exists()
+    ):
+        raise ReportTaskCapExceeded(
+            kind=TASK_RUN_TYPE_IMPLEMENTATION,
+            detail="Newer research found this report already addressed. Check the report before starting another implementation.",
+        )
     claim_report_for_task(
         team_id=team_id,
         report_id=report_id,

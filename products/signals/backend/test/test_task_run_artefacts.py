@@ -1,4 +1,5 @@
 import json
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 
 from posthog.test.base import BaseTest
@@ -229,6 +230,45 @@ class TestTaskRunArtefacts(BaseTest):
         assert rerun_claim is not None
         assert rerun_claim.claim_id != assignment.claim_id
         assert rerun_claim.actor_kind == expected_kind
+
+    @parameterized.expand(
+        [
+            ("newer_verdict", True, False, False, True),
+            ("still_actionable", False, False, False, False),
+            ("older_verdict", True, True, False, False),
+            ("own_pr", True, False, True, False),
+        ]
+    )
+    def test_rerun_after_actionability_judgment(self, _name, addressed, older, own_pr, blocked):
+        report = self._report()
+        task = self._task()
+        SignalReportTask.objects.create(
+            team=self.team, report=report, task=task, relationship=TASK_RUN_TYPE_IMPLEMENTATION
+        )
+        TaskRun.objects.create(
+            team=self.team,
+            task=task,
+            status="completed" if own_pr else "failed",
+            output={"pr_url": "https://github.com/example/app/pull/1"} if own_pr else {},
+        )
+        verdict = SignalReportArtefact.objects.create(
+            team=self.team,
+            report=report,
+            type="actionability_judgment",
+            content=ActionabilityAssessment(
+                actionability=ActionabilityChoice.IMMEDIATELY_ACTIONABLE,
+                already_addressed=addressed,
+                explanation="Checked existing pull requests",
+            ).model_dump_json(),
+        )
+        if older:
+            SignalReportArtefact.objects.filter(pk=verdict.pk).update(created_at=task.created_at - timedelta(days=1))
+
+        refusal = self.assertRaisesRegex(ReportTaskCapExceeded, "already addressed") if blocked else nullcontext()
+        with transaction.atomic(), refusal:
+            enforce_report_implementation_rerun_cap(
+                team_id=self.team.id, report_id=str(report.id), task_id=str(task.id)
+            )
 
     def test_rerun_keeps_the_task_claim_of_a_manual_task(self):
         report = self._report()
