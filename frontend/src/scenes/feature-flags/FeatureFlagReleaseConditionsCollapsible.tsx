@@ -71,6 +71,7 @@ import {
 import { CohortFlagTargetingNotice } from 'products/cohorts/frontend/realtime/CohortFlagTargetingNotice'
 import { useRealtimeCohortsServing } from 'products/cohorts/frontend/realtime/useRealtimeCohortsServing'
 import { INTENT_METADATA } from 'products/feature_flags/frontend/featureFlagTemplateConstants'
+import { FilteredPersonPropertyWarning } from 'products/feature_flags/frontend/FilteredPersonPropertyWarning'
 import { FractionalRolloutWarning } from 'products/feature_flags/frontend/FractionalRolloutWarning'
 
 import { resolveAggregationGroupTypeIndex } from './aggregation'
@@ -1143,6 +1144,8 @@ export function FeatureFlagReleaseConditionsCollapsible({
             <FeatureFlagConditionWarning properties={properties} evaluationRuntime={evaluationRuntime} />
 
             <FractionalRolloutWarning filterGroups={filterGroups} />
+
+            <FilteredPersonPropertyWarning properties={properties} />
 
             {flagId && <IntentWarningsBanner flagId={flagId} />}
 

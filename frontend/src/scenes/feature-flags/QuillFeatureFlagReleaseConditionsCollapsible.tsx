@@ -20,6 +20,7 @@ import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 
 import { FeatureFlagGroupType } from '~/types'
 
+import { QuillFilteredPersonPropertyWarning } from 'products/feature_flags/frontend/QuillFilteredPersonPropertyWarning'
 import { QuillFractionalRolloutWarning } from 'products/feature_flags/frontend/QuillFractionalRolloutWarning'
 
 import {
@@ -130,6 +131,8 @@ export function QuillFeatureFlagReleaseConditionsCollapsible({
                 <QuillFeatureFlagConditionWarning properties={properties} />
 
                 <QuillFractionalRolloutWarning filterGroups={filterGroups} />
+
+                <QuillFilteredPersonPropertyWarning properties={properties} />
 
                 {filterGroups.length > 1 && (
                     <div className="flex flex-wrap justify-end gap-2">

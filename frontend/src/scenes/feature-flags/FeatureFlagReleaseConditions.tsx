@@ -46,6 +46,7 @@ import { CohortFlagTargetingNotice } from 'products/cohorts/frontend/realtime/Co
 import { useRealtimeCohortsServing } from 'products/cohorts/frontend/realtime/useRealtimeCohortsServing'
 import { CohortConditionLink } from 'products/feature_flags/frontend/CohortConditionLink'
 import { ConditionSetSummary } from 'products/feature_flags/frontend/ConditionSetSummary'
+import { FilteredPersonPropertyWarning } from 'products/feature_flags/frontend/FilteredPersonPropertyWarning'
 import { FractionalRolloutWarning } from 'products/feature_flags/frontend/FractionalRolloutWarning'
 
 import { resolveAggregationGroupTypeIndex } from './aggregation'
@@ -586,6 +587,7 @@ export function FeatureFlagReleaseConditions({
                 </LemonBanner>
             )}
             <FractionalRolloutWarning filterGroups={filterGroups} className="mb-3" />
+            {!readOnly && <FilteredPersonPropertyWarning properties={properties} className="mb-3" />}
             <FeatureFlagNoConditionsWarning conditionSetCount={filterGroups.length} className="mb-3" />
             {!readOnly &&
                 !filterGroups.every(
