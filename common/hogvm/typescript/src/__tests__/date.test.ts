@@ -1,4 +1,5 @@
 import { dateStringToSeconds, toDate, toDateTime, toUnixTimestamp } from '../stl/date'
+import { STL } from '../stl/stl'
 
 /**
  * The shared date-like grammar. The canonical spec lives above `parse_datetime_to_seconds` in
@@ -124,4 +125,36 @@ describe('date-like string grammar', () => {
             }
         }
     )
+})
+
+describe('dateDiff', () => {
+    const dateDiff = (unit: string, start: any, end: any): number => STL.dateDiff.fn([unit, start, end], 'dateDiff', {})
+
+    test.each([
+        // 31-day month: Jan 1 -> Feb 1 is 31 days (744h, 44640m, 2678400s), not Luxon's 30-day month (720h)
+        ['day', '2024-01-01T00:00:00Z', '2024-02-01T00:00:00Z', 31],
+        ['hour', '2024-01-01T00:00:00Z', '2024-02-01T00:00:00Z', 744],
+        ['minute', '2024-01-01T00:00:00Z', '2024-02-01T00:00:00Z', 44640],
+        ['second', '2024-01-01T00:00:00Z', '2024-02-01T00:00:00Z', 2678400],
+        // 28-day month: Feb 1 -> Mar 1 2025 is 28 days (672h), not Luxon's 30-day month (720h)
+        ['hour', '2025-02-01T00:00:00Z', '2025-03-01T00:00:00Z', 672],
+        ['minute', '2025-02-01T00:00:00Z', '2025-03-01T00:00:00Z', 40320],
+        ['second', '2025-02-01T00:00:00Z', '2025-03-01T00:00:00Z', 2419200],
+        // 91-day span across Q1 2024 (31 + 29 + 31 = 91 days = 13 weeks), not Luxon's 90 / 7 = 12 weeks
+        ['week', '2024-01-01T00:00:00Z', '2024-04-01T00:00:00Z', 13],
+        // Leap year: 2024 has 366 days (8784h), not Luxon's 365-day year (8760h)
+        ['hour', '2024-01-01T00:00:00Z', '2025-01-01T00:00:00Z', 8784],
+        // Negative span across a 31-day month
+        ['hour', '2024-02-01T00:00:00Z', '2024-01-01T00:00:00Z', -744],
+        // Calendar month and year differences remain unchanged
+        ['month', '2024-01-15T00:00:00Z', '2024-03-01T00:00:00Z', 2],
+        ['year', '2024-01-01T00:00:00Z', '2026-06-01T00:00:00Z', 2],
+    ])('dateDiff(%s, %s, %s) === %d', (unit, start, end, expected) => {
+        expect(dateDiff(unit, start, end)).toBe(expected)
+    })
+
+    test('computes exact elapsed hours for HogDate and HogDateTime inputs across a 31-day month', () => {
+        expect(dateDiff('hour', toDate('2024-01-01'), toDate('2024-02-01'))).toBe(744)
+        expect(dateDiff('hour', toDateTime('2024-01-01T00:00:00Z'), toDateTime('2024-02-01T00:00:00Z'))).toBe(744)
+    })
 })

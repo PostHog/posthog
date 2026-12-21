@@ -127,19 +127,19 @@ function dateDiffFn([unit, startVal, endVal]: any[]): number {
 
     const start = toDT(startVal)
     const end = toDT(endVal)
-    const diff = end.diff(start, ['years', 'months', 'weeks', 'days', 'hours', 'minutes', 'seconds'])
+    const diffMs = end.toMillis() - start.toMillis()
 
     switch (unit) {
         case 'day':
-            return Math.floor((end.toMillis() - start.toMillis()) / (1000 * 60 * 60 * 24))
+            return Math.floor(diffMs / (1000 * 60 * 60 * 24))
         case 'hour':
-            return Math.floor(diff.as('hours'))
+            return Math.floor(diffMs / (1000 * 60 * 60))
         case 'minute':
-            return Math.floor(diff.as('minutes'))
+            return Math.floor(diffMs / (1000 * 60))
         case 'second':
-            return Math.floor(diff.as('seconds'))
+            return Math.floor(diffMs / 1000)
         case 'week':
-            return Math.floor(diff.as('days') / 7)
+            return Math.floor(diffMs / (1000 * 60 * 60 * 24 * 7))
         case 'month':
             // Month difference approximated by counting month differences:
             return (end.year - start.year) * 12 + (end.month - start.month)
