@@ -15,9 +15,11 @@ import { urls } from 'scenes/urls'
 
 import { SceneContent } from '~/layout/scenes/components/SceneContent'
 import { QueryFeature } from '~/queries/nodes/DataTable/queryFeatures'
+import { getColumnsForQuery } from '~/queries/nodes/DataTable/utils'
 import { Query } from '~/queries/Query/Query'
 import { isDataTableNode } from '~/queries/schema/node-guards'
 import { DataTableNode, ProductKey } from '~/queries/schema/schema-general'
+import { QueryContextColumn } from '~/queries/types'
 import { isEventsQuery } from '~/queries/utils'
 import { ActivityTab } from '~/types'
 
@@ -28,9 +30,11 @@ import { widerActivityRange } from './defaults'
 import { eventsSceneLogic } from './eventsSceneLogic'
 import { SAMPLE_EVENTS_SOURCE } from './sampleEventRows'
 
+const DEFAULT_RESIZED_COLUMN_WIDTH = 200
+
 export function EventsScene(): JSX.Element {
-    const { query, flagCallsNote } = useValues(eventsSceneLogic())
-    const { setQuery } = useActions(eventsSceneLogic())
+    const { query, flagCallsNote, columnWidths } = useValues(eventsSceneLogic())
+    const { setQuery, setColumnWidth } = useActions(eventsSceneLogic())
     const { featureFlags } = useValues(featureFlagLogic)
 
     const dataTableQuery = isDataTableNode(query) ? query : null
@@ -40,6 +44,19 @@ export function EventsScene(): JSX.Element {
         dataTableQuery && eventsSource && widerRange
             ? { ...dataTableQuery, source: { ...eventsSource, after: widerRange.after } }
             : null
+
+    const columnKeys = dataTableQuery && eventsSource ? getColumnsForQuery(dataTableQuery) : []
+    const hasColumnWidths = columnKeys.some((key) => columnWidths[key] !== undefined)
+    const resizableColumns: Record<string, QueryContextColumn> = Object.fromEntries(
+        columnKeys.map((key) => [
+            key,
+            {
+                width: columnWidths[key] ?? (hasColumnWidths ? DEFAULT_RESIZED_COLUMN_WIDTH : undefined),
+                resizable: true,
+                onResize: (width: number) => setColumnWidth(key, width),
+            },
+        ])
+    )
 
     useAttachedContext(buildExploreAgentContext(ActivityTab.ExploreEvents, query))
 
@@ -77,6 +94,9 @@ export function EventsScene(): JSX.Element {
                 query={query}
                 setQuery={setQuery}
                 context={{
+                    columns: resizableColumns,
+                    tableLayout: hasColumnWidths ? 'fixed' : undefined,
+                    tableStyle: hasColumnWidths ? { width: 'max-content' } : undefined,
                     showOpenEditorButton: true,
                     extraDataTableQueryFeatures: [QueryFeature.highlightExceptionEventRows],
                     dataTableMaxPaginationLimit: 200,

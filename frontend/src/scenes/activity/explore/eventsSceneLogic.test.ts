@@ -322,4 +322,22 @@ describe('eventsSceneLogic', () => {
         expect(((logic.values.query as DataTableNode).source as EventsQuery).event).toBe('')
         expect(flagCallQueries).toBe(1)
     })
+
+    describe('column widths', () => {
+        it('stores the width a column is dragged to, rounded to whole pixels', async () => {
+            await expectLogic(logic, () => {
+                logic.actions.setColumnWidth('properties.$current_url', 412.6)
+            }).toMatchValues({
+                columnWidths: expect.objectContaining({ 'properties.$current_url': 413 }),
+            })
+        })
+
+        it('changes only the column that was resized', async () => {
+            logic.actions.setColumnWidth('timestamp', 120)
+            logic.actions.setColumnWidth('event', 180)
+            logic.actions.setColumnWidth('timestamp', 90)
+
+            expect(logic.values.columnWidths).toEqual(expect.objectContaining({ timestamp: 90, event: 180 }))
+        })
+    })
 })
