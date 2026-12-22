@@ -40,11 +40,12 @@ export interface UploadOutcome {
 export const MAX_FILE_SIZE = 100 * 1024 * 1024
 const CHECK_BATCH_SIZE = 1000
 const REQUEST_TIMEOUT_MS = 30_000
-// A symbol set can be 100 MB. Its deadline grows with its size, so only a link slower than this fails.
+// A symbol set can be 100 MB, and parallel uploads share the link. The deadline grows with the bytes
+// the link carries until this upload is done, so only a link slower than this fails.
 const MIN_TRANSFER_BYTES_PER_SECOND = 50_000
 
-function transferTimeout(bytes: number): number {
-    return REQUEST_TIMEOUT_MS + Math.ceil((bytes / MIN_TRANSFER_BYTES_PER_SECOND) * 1000)
+function transferTimeout(linkBytes: number): number {
+    return REQUEST_TIMEOUT_MS + Math.ceil((linkBytes / MIN_TRANSFER_BYTES_PER_SECOND) * 1000)
 }
 const RATE_LIMIT_PER_MINUTE = 480
 
@@ -354,8 +355,14 @@ export class SymbolSetClient {
                 )
             }
         }
-        await runWithConcurrency(entries, options.concurrency ?? 10, async ([chunkId, entry]) => {
-            await this.store(byChunk.get(chunkId)!, entry)
+        const concurrency = options.concurrency ?? 10
+        const parallel = Math.min(concurrency, entries.length)
+        const batchBytes = entries.reduce((total, [chunkId]) => total + byChunk.get(chunkId)!.size, 0)
+        await runWithConcurrency(entries, concurrency, async ([chunkId, entry]) => {
+            const upload = byChunk.get(chunkId)!
+            // Each of the parallel uploads gets an equal share of the link, and none outlasts the batch.
+            const timeoutMs = transferTimeout(Math.min(upload.size * parallel, batchBytes))
+            await this.store(upload, entry, timeoutMs)
         })
         const finishHashes: Record<string, string> = {}
         for (const [chunkId, entry] of entries) {
@@ -383,7 +390,7 @@ export class SymbolSetClient {
 
     // Sends one container to object storage. A target falls back to its alternate endpoint after two
     // transport errors in a row on the primary, like posthog-cli's endpoint router.
-    private async store(upload: SymbolSetFile, entry: StartEntry): Promise<void> {
+    private async store(upload: SymbolSetFile, entry: StartEntry, timeoutMs: number): Promise<void> {
         const primary: Target | undefined = entry.presigned_put_url
             ? { kind: 'put', url: entry.presigned_put_url }
             : entry.presigned_url
@@ -409,7 +416,7 @@ export class SymbolSetClient {
             const target = useFallback ? fallback! : primary
             let response: Response
             try {
-                response = await this.send(upload, target)
+                response = await this.send(upload, target, timeoutMs)
             } catch (error) {
                 if (useFallback) {
                     fallbackTransportErrors++
@@ -439,7 +446,7 @@ export class SymbolSetClient {
     }
 
     // The container is read from disk as it is sent, so an upload holds none of it in memory.
-    private send(upload: SymbolSetFile, target: Target): Promise<Response> {
+    private send(upload: SymbolSetFile, target: Target, timeoutMs: number): Promise<Response> {
         if (upload.file === null) {
             throw new Error(`The symbol set for chunk ${upload.chunkId} was never written to a file.`)
         }
@@ -451,7 +458,7 @@ export class SymbolSetClient {
                 // the request goes out chunked, which object storage refuses.
                 body: file.stream(),
                 headers: { 'Content-Length': String(upload.size) },
-                timeoutMs: transferTimeout(upload.size),
+                timeoutMs,
                 skipRateLimit: true,
             })
         }
@@ -464,7 +471,7 @@ export class SymbolSetClient {
         return this.runtime.fetch(target.form.url, {
             method: 'POST',
             body: form,
-            timeoutMs: transferTimeout(upload.size),
+            timeoutMs,
             skipRateLimit: true,
         })
     }
