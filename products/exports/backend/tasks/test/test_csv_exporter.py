@@ -1,6 +1,6 @@
 import os
 from collections.abc import Callable, Generator
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from io import BytesIO
 from typing import Any, Optional
 
@@ -2120,6 +2120,8 @@ class TestNestedColumnExport(APIBaseTest):
         (1e-6, "0.000001"),
         (1e-7, "1e-7"),
         (1e21, "1e+21"),
+        (datetime(2026, 12, 18, 10, 30), "2026-12-18T10:30:00"),
+        ({"at": datetime(2026, 12, 18, 10, 30, tzinfo=UTC)}, '{"at":"2026-12-18T10:30:00Z"}'),
         (("a", "b"), "a,b"),
         ([{"id": 1}, {"id": 2}], '{"id":1},{"id":2}'),
     ],

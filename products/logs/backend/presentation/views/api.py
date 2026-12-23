@@ -450,7 +450,7 @@ class _ExportColumnField(serializers.Field):
 
 @extend_schema_field(_LogsQueryBodySerializer)
 class _ExportQueryField(serializers.DictField):
-    # Pass the query through to LogsQuery without applying the interactive endpoint's defaults.
+    # Preserve optional fields and empty search terms until LogsQuery validation.
     pass
 
 
@@ -480,14 +480,32 @@ def build_export_context(query: dict[str, object], columns: list[str | _CustomEx
         expression = column["expression"]
         alias = expressions.setdefault(expression, canonical_key(expression))
         fields.append(alias)
-        headers.setdefault(alias, []).append(column["label"])
+        headers.setdefault(alias, [])
 
-    source = {**query, "kind": "LogsQuery", "limit": LOGS_MAX_EXPORT_ROWS}
+    source: dict[str, object] = {
+        "dateRange": {"date_from": "-1h"},
+        "severityLevels": [],
+        "serviceNames": [],
+        **query,
+        "kind": "LogsQuery",
+        "limit": LOGS_MAX_EXPORT_ROWS,
+    }
+    if isinstance(filters := source.get("filterGroup", []), list):
+        source["filterGroup"] = LogsViewSet._normalize_filter_group(filters)
     if headers:
+        # A raw alias can share a field with a labeled expression. Keep both positions in order.
+        for field, column in zip(fields, columns, strict=True):
+            if field in headers:
+                headers[field].append(column if isinstance(column, str) else column["label"])
         source["customColumns"] = list(expressions)
     count = len(expressions) if headers else len(requested)
     if count > MAX_CUSTOM_COLUMNS:
         raise serializers.ValidationError(f"Too many custom columns: {count} (max {MAX_CUSTOM_COLUMNS})")
+
+    try:
+        LogsQuery.model_validate(source)
+    except ValidationError as exc:
+        raise serializers.ValidationError({"query": str(exc)}) from exc
 
     return {"source": source, "columns": fields, **({"csv_headers": headers} if headers else {})}
 

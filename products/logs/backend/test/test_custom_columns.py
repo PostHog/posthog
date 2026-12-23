@@ -82,17 +82,27 @@ class TestLogsCustomColumns(ClickhouseTestMixin, APIBaseTest):
             "serviceNames": ["argo-rollouts"],
             "severityLevels": [],
         }
+        hour = "toStartOfHour(timestamp)"
+        viewer = self.client.post(
+            f"/api/projects/{self.team.pk}/logs/query/", {"query": {**query, "customColumns": [hour]}}, format="json"
+        )
+        assert viewer.status_code == 200
+        viewer_hour = viewer.json()["results"][0][canonical_key(hour)]
+        assert viewer_hour.startswith("2025-12-16T09:00:00")
+
         columns = [
             attribute_column("request_id"),
             attribute_column("cached"),
             attribute_column("missing"),
             attribute_column("k8s.container.name"),
             "resource_attributes.k8s.container.name",
+            canonical_key("upper(service_name)"),
             {"label": "Service", "expression": "upper(service_name)"},
             {"label": "severity_text", "expression": "upper(service_name)"},
             "severity_text",
             {"label": "=Tags", "expression": "['@web', 'test']"},
             {"label": "Duration", "expression": "0.000001"},
+            {"label": "Hour", "expression": hour},
         ]
         with (
             patch("products.logs.backend.presentation.views.api.export_asset.delay"),
@@ -114,11 +124,13 @@ class TestLogsCustomColumns(ClickhouseTestMixin, APIBaseTest):
                 "missing",
                 "k8s.container.name",
                 "resource_attributes.k8s.container.name",
+                canonical_key("upper(service_name)"),
                 "Service",
                 "severity_text",
                 "severity_text",
                 "'=Tags",
                 "Duration",
+                "Hour",
             ],
             [
                 "req-123",
@@ -128,9 +140,11 @@ class TestLogsCustomColumns(ClickhouseTestMixin, APIBaseTest):
                 "argo-rollouts-dashboard",
                 "ARGO-ROLLOUTS",
                 "ARGO-ROLLOUTS",
+                "ARGO-ROLLOUTS",
                 "info",
                 "'@web,test",
                 "0.000001",
+                viewer_hour,
             ],
         ]
 

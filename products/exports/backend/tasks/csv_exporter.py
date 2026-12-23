@@ -25,6 +25,7 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 from pydantic import BaseModel, ValidationError
 from requests.exceptions import HTTPError
+from rest_framework.utils.encoders import JSONEncoder
 from rest_framework_csv.renderers import CSVRenderer
 
 from posthog.schema import FunnelVizType, NodeKind, QuerySchemaRoot, StepOrderValue
@@ -768,8 +769,10 @@ def _format_csv_cell(value: object) -> str:
         return ""
     if isinstance(value, (list, tuple)):
         return ",".join(_format_csv_cell(item) for item in value)
+    if isinstance(value, datetime.datetime):
+        return JSONEncoder().default(value)
     if isinstance(value, (bool, dict)):
-        return json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
+        return json.dumps(value, ensure_ascii=False, separators=(",", ":"), cls=JSONEncoder)
     if isinstance(value, float):
         # JavaScript uses fixed notation in [1e-6, 1e21) and unpadded exponents elsewhere.
         if value == 0:

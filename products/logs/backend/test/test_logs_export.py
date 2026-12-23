@@ -6,6 +6,8 @@ from parameterized import parameterized
 from rest_framework import status
 from rest_framework.exceptions import ValidationError
 
+from posthog.schema import LogsQuery
+
 from products.exports.backend.models.exported_asset import ExportedAsset
 from products.logs.backend.logs_query_runner import MAX_CUSTOM_COLUMNS
 from products.logs.backend.presentation.views.api import LogsExportRequestSerializer, build_export_context
@@ -52,6 +54,13 @@ def test_export_limit_counts_distinct_expressions_across_query_and_columns() -> 
 
     with pytest.raises(ValidationError, match="Too many custom columns"):
         build_export_context(query, [{"label": "Extra", "expression": "body"}])
+
+
+def test_export_preserves_flat_filters() -> None:
+    filters = [{"key": "message", "type": "log", "operator": "icontains", "value": "connection"}]
+    source = build_export_context({"filterGroup": filters}, [])["source"]
+    assert isinstance(source, dict)
+    assert source["filterGroup"] == {"type": "AND", "values": [{"type": "AND", "values": filters}]}
 
 
 class TestLogsExportEndpoint(APIBaseTest):
@@ -136,6 +145,28 @@ class TestLogsExportEndpoint(APIBaseTest):
         asset = ExportedAsset.objects.get(id=response.json()["id"])
         assert asset.export_context is not None
         assert asset.export_context["columns"] == []
+
+    @parameterized.expand([({},), ({"filterGroup": []},)])
+    @patch("products.logs.backend.presentation.views.api.export_asset")
+    def test_export_normalizes_query_defaults(self, query: dict, mock_export_asset: MagicMock) -> None:
+        response = self.client.post(f"/api/projects/{self.team.pk}/logs/export/", {"query": query}, format="json")
+        assert response.status_code == status.HTTP_201_CREATED
+        asset = ExportedAsset.objects.get(id=response.json()["id"])
+        assert asset.export_context is not None
+        source = LogsQuery.model_validate(asset.export_context["source"])
+        assert source.dateRange.date_from == "-1h"
+        assert source.filterGroup.values == []
+        assert source.severityLevels == []
+        assert source.serviceNames == []
+
+    @patch("products.logs.backend.presentation.views.api.export_asset")
+    def test_export_rejects_invalid_query_before_enqueue(self, mock_export_asset: MagicMock) -> None:
+        response = self.client.post(
+            f"/api/projects/{self.team.pk}/logs/export/", {"query": {"filterGroup": "bad"}}, format="json"
+        )
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        mock_export_asset.delay.assert_not_called()
+        assert not ExportedAsset.objects.filter(team=self.team).exists()
 
     def test_export_rejects_missing_query(self):
         response = self.client.post(
