@@ -332,6 +332,22 @@ describe('ValueLabels', () => {
         expect(labelDivs(renderInChart(ctx, <ValueLabels />).container)).toHaveLength(1)
     })
 
+    it('keeps every series visible when dense labels collide in each column', () => {
+        // Three series a few units apart: at each x every label box overlaps the others, so
+        // only one label fits per column. Ordering candidates by series alone places all of
+        // the first series before any of the others, which hides the later series completely.
+        const series: ResolvedSeries[] = [
+            { key: 'a', label: 'A', color: '#ff0000', data: [40, 42, 44, 43, 45] },
+            { key: 'b', label: 'B', color: '#00ff00', data: [38, 41, 40, 44, 46] },
+            { key: 'c', label: 'C', color: '#0000ff', data: [36, 39, 42, 41, 43] },
+        ]
+        const { container } = renderInChart(makeContext(series), <ValueLabels />)
+        const colors = labelDivs(container).map((d) => d.style.backgroundColor)
+        // One label per column survives, and the kept columns are spread across the series.
+        expect(colors).toHaveLength(5)
+        expect(new Set(colors)).toEqual(new Set(['rgb(255, 0, 0)', 'rgb(0, 255, 0)', 'rgb(0, 0, 255)']))
+    })
+
     it('horizontal: keeps neighbours on the same row that are separated along the value axis', () => {
         // Both labels share the categorical row (y=200) but their bars have very different values
         // (10 vs 90), so the boxes sit far apart along the x (value) axis and never touch.

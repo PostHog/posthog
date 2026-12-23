@@ -385,30 +385,48 @@ function flipClippedCandidates(
 
 // Greedy overlap removal over every candidate at once, keyed on the full 2D label box. Value
 // labels sit at their bar/point tip, so two neighbours can share a categorical position yet sit
-// far apart along the value axis (bars of different heights) — the boxes never touch. Testing
+// far apart along the value axis (bars of different heights) and the boxes never touch. Testing
 // only the categorical axis would drop the second of every such pair (the "skips every other bar
 // even when there's room" case); the 2D `rectsOverlap` test keeps whatever genuinely fits, so a
-// label is skipped only when it would actually collide. Candidates are ordered by series, then
-// along the categorical axis, so ties resolve toward earlier series and a stable
-// left-to-right / top-to-bottom keep set.
+// label is skipped only when it would actually collide.
+//
+// Candidates are walked one column at a time (a data index: one band on a bar chart, one x on a
+// line chart), not one series at a time. Within a column the series with the fewest placed labels
+// goes first, so when labels collide a dense series cannot claim every column and leave the later
+// series with none. Ties fall back to series order, which keeps the keep set deterministic.
 function applyCollisionAvoidance(candidates: Candidate[], minGap: number, isHorizontal: boolean): Candidate[] {
     if (candidates.length === 0) {
         return candidates
     }
-    const ordered = [...candidates].sort((a, b) => {
-        if (a.seriesIndex !== b.seriesIndex) {
-            return a.seriesIndex - b.seriesIndex
+
+    const byColumn = new Map<number, Candidate[]>()
+    for (const c of candidates) {
+        const column = byColumn.get(c.dataIndex)
+        if (column) {
+            column.push(c)
+        } else {
+            byColumn.set(c.dataIndex, [c])
         }
-        return isHorizontal ? a.y - b.y : a.x - b.x
-    })
+    }
 
     const visible: Candidate[] = []
     const placedRects: Rect[] = []
-    for (const c of ordered) {
-        const rect = labelRect(c, isHorizontal)
-        if (!placedRects.some((p) => rectsOverlap(rect, p, minGap))) {
+    const placedPerSeries = new Map<number, number>()
+    for (const column of [...byColumn.keys()].sort((a, b) => a - b)) {
+        const group = byColumn.get(column) ?? []
+        group.sort(
+            (a, b) =>
+                (placedPerSeries.get(a.seriesIndex) ?? 0) - (placedPerSeries.get(b.seriesIndex) ?? 0) ||
+                a.seriesIndex - b.seriesIndex
+        )
+        for (const c of group) {
+            const rect = labelRect(c, isHorizontal)
+            if (placedRects.some((p) => rectsOverlap(rect, p, minGap))) {
+                continue
+            }
             visible.push(c)
             placedRects.push(rect)
+            placedPerSeries.set(c.seriesIndex, (placedPerSeries.get(c.seriesIndex) ?? 0) + 1)
         }
     }
     return visible
