@@ -2,17 +2,19 @@ import { MakeLogicType, actions, connect, kea, key, listeners, path, props } fro
 import Papa from 'papaparse'
 import posthog from 'posthog-js'
 
-import api from 'lib/api'
 import { lemonToast } from 'lib/lemon-ui/LemonToast'
 import { copyToClipboard } from 'lib/utils/copyToClipboard'
 
 import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
-import { PropertyGroupFilter, SidePanelTab } from '~/types'
+import { SidePanelTab, UniversalFiltersGroup } from '~/types'
 
 import { logsViewerConfigLogic } from 'products/logs/frontend/components/LogsViewer/config/logsViewerConfigLogic'
 
+import { logsExportCreate } from '../../generated/api'
+import type { LogsExportRequestApiColumnsItem, _LogsFilterGroupApi } from '../../generated/api.schemas'
 import { ParsedLogMessage } from '../../types'
 import type { LogsOrderBy } from '../../types'
+import { columnExpression, columnLabel, customColumnValue, LogsColumnConfig } from './config/columns'
 import type { LogsViewerFilters } from './config/types'
 import { logsViewerDataLogic } from './data/logsViewerDataLogic'
 import { logsViewerFiltersLogic, unsetColumnQueryFields } from './Filters/logsViewerFiltersLogic'
@@ -33,7 +35,14 @@ function exportTimestamp(): string {
     return new Date().toISOString().slice(0, 19).replace(/:/g, '-')
 }
 
-export function getExportColumns(attributeColumns: string[]): string[] {
+function customExportColumns(columns: LogsColumnConfig[]): Exclude<LogsExportRequestApiColumnsItem, string>[] {
+    return columns.flatMap((column) => {
+        const expression = columnExpression(column)
+        return column.type === 'custom' && expression ? [{ label: columnLabel(column), expression }] : []
+    })
+}
+
+export function getExportColumns<T>(attributeColumns: T[]): (string | T)[] {
     const base = ['timestamp', 'severity_text', ...attributeColumns, 'body']
     // Only include raw attribute JSON if no specific columns are configured
     if (attributeColumns.length === 0) {
@@ -51,6 +60,8 @@ export interface logsExportLogicValues {
     orderBy: LogsOrderBy // logsViewerConfigLogic
     maxExportableLogs: number // logsViewerDataLogic
     filters: LogsViewerFilters // logsViewerFiltersLogic
+    queryFilterGroup: UniversalFiltersGroup // logsViewerFiltersLogic
+    currentTeamId: number | null // logsViewerDataLogic
     personId: string | undefined // logsViewerFiltersLogic
     sessionId: string | undefined // logsViewerFiltersLogic
     utcDateRange: {
@@ -58,7 +69,8 @@ export interface logsExportLogicValues {
         date_to: string | null | undefined
         explicitDate: boolean | null | undefined
     } // logsViewerFiltersLogic
-    attributeColumns: string[] // logsViewerLogic
+    columns: LogsColumnConfig[] // logsViewerConfigLogic
+    customColumnAliases: Record<string, string> | null // logsViewerDataLogic
     selectedLogsArray: ParsedLogMessage[] // logsViewerLogic
 }
 
@@ -101,13 +113,13 @@ export const logsExportLogic = kea<logsExportLogicType>([
     connect(({ id }: LogsExportLogicProps) => ({
         values: [
             logsViewerLogic({ id }),
-            ['selectedLogsArray', 'attributeColumns'],
+            ['selectedLogsArray'],
             logsViewerFiltersLogic({ id }),
-            ['filters', 'utcDateRange', 'personId', 'sessionId'],
+            ['filters', 'queryFilterGroup', 'utcDateRange', 'personId', 'sessionId'],
             logsViewerDataLogic({ id }),
-            ['maxExportableLogs'],
+            ['maxExportableLogs', 'customColumnAliases', 'currentTeamId'],
             logsViewerConfigLogic({ id }),
-            ['orderBy'],
+            ['orderBy', 'columns'],
         ],
         actions: [sidePanelStateLogic, ['openSidePanel']],
     })),
@@ -128,18 +140,17 @@ export const logsExportLogic = kea<logsExportLogicType>([
         exportSelectedAsCsv: () => {
             const selectedLogs = values.selectedLogsArray
             posthog.capture('logs exported', { format: 'csv', count: selectedLogs.length, source: 'selection' })
-            const columns = getExportColumns(values.attributeColumns)
+            const custom = customExportColumns(values.columns)
+            const columns = getExportColumns(custom.map(({ label }) => label))
+            const aliases = custom.map(({ expression }) => values.customColumnAliases?.[expression])
             const rows = selectedLogs.map((log: ParsedLogMessage) => {
                 const row = [
                     log.timestamp,
                     log.severity_text,
-                    ...values.attributeColumns.map((col: string) => {
-                        const value = log.attributes[col] ?? log.resource_attributes[col] ?? ''
-                        return Array.isArray(value) ? value.toString() : value
-                    }),
+                    ...aliases.map((alias) => customColumnValue(log, alias)),
                     log.body,
                 ]
-                if (values.attributeColumns.length === 0) {
+                if (custom.length === 0) {
                     row.push(JSON.stringify(log.attributes), JSON.stringify(log.resource_attributes))
                 }
                 return row
@@ -151,7 +162,7 @@ export const logsExportLogic = kea<logsExportLogicType>([
             const query = {
                 dateRange: values.utcDateRange,
                 searchTerm: values.filters.searchTerm,
-                filterGroup: values.filters.filterGroup as PropertyGroupFilter,
+                filterGroup: values.queryFilterGroup as _LogsFilterGroupApi,
                 ...unsetColumnQueryFields(),
                 orderBy: values.orderBy,
                 personId: values.personId,
@@ -159,9 +170,9 @@ export const logsExportLogic = kea<logsExportLogicType>([
             }
             posthog.capture('logs exported', { format: 'csv', source: 'server', totalLogsCount })
             try {
-                await api.logs.exportQuery({
+                await logsExportCreate(String(values.currentTeamId), {
                     query,
-                    columns: getExportColumns(values.attributeColumns),
+                    columns: getExportColumns(customExportColumns(values.columns)),
                 })
                 actions.openSidePanel(SidePanelTab.Exports)
                 lemonToast.info('Export starting...')

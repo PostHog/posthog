@@ -3,7 +3,7 @@ import json
 import base64
 import datetime as dt
 from time import monotonic
-from typing import Any
+from typing import Any, TypedDict
 
 from django.db import models
 from django.http import HttpRequest, HttpResponseBase
@@ -428,6 +428,86 @@ class _LogsQueryBodySerializer(serializers.Serializer):
     )
     personId = _person_scope_field("results")
     sessionId = _session_scope_field("results")
+
+
+class _CustomExportColumn(TypedDict):
+    label: str
+    expression: str
+
+
+@extend_schema_field(str | _CustomExportColumn)
+class _ExportColumnField(serializers.Field):
+    def to_internal_value(self, data: object) -> str | _CustomExportColumn:
+        if isinstance(data, str):
+            return data
+        if not isinstance(data, dict):
+            raise serializers.ValidationError("Expected a field name or a custom column.")
+        label, expression = data.get("label"), data.get("expression")
+        if not isinstance(label, str) or not isinstance(expression, str) or not expression.strip():
+            raise serializers.ValidationError("Custom export columns require a label and an expression.")
+        return {"label": label, "expression": expression.strip()}
+
+
+@extend_schema_field(_LogsQueryBodySerializer)
+class _ExportQueryField(serializers.DictField):
+    # Preserve optional fields and empty search terms until LogsQuery validation.
+    pass
+
+
+class LogsExportRequestSerializer(serializers.Serializer):
+    query = _ExportQueryField(help_text="The logs query to export.")
+    columns = serializers.ListField(
+        child=_ExportColumnField(),
+        required=False,
+        allow_null=True,
+        help_text="Ordered field names or custom columns with a CSV label and a log expression.",
+    )
+
+
+def build_export_context(query: dict[str, object], columns: list[str | _CustomExportColumn]) -> dict[str, object]:
+    fields: list[str] = []
+    headers: dict[str, list[str]] = {}
+    requested = query.get("customColumns")
+    if requested is None:
+        requested = []
+    if not isinstance(requested, list) or not all(isinstance(item, str) and item.strip() for item in requested):
+        raise serializers.ValidationError("customColumns must be a list of expressions.")
+    expressions = {item.strip(): canonical_key(item) for item in requested}
+    for column in columns:
+        if isinstance(column, str):
+            fields.append(column)
+            continue
+        expression = column["expression"]
+        alias = expressions.setdefault(expression, canonical_key(expression))
+        fields.append(alias)
+        headers.setdefault(alias, [])
+
+    source: dict[str, object] = {
+        "dateRange": {"date_from": "-1h"},
+        "severityLevels": [],
+        "serviceNames": [],
+        **query,
+        "kind": "LogsQuery",
+        "limit": LOGS_MAX_EXPORT_ROWS,
+    }
+    if isinstance(filters := source.get("filterGroup", []), list):
+        source["filterGroup"] = LogsViewSet._normalize_filter_group(filters)
+    if headers:
+        # A raw alias can share a field with a labeled expression. Keep both positions in order.
+        for field, column in zip(fields, columns, strict=True):
+            if field in headers:
+                headers[field].append(column if isinstance(column, str) else column["label"])
+        source["customColumns"] = list(expressions)
+    count = len(expressions) if headers else len(requested)
+    if count > MAX_CUSTOM_COLUMNS:
+        raise serializers.ValidationError(f"Too many custom columns: {count} (max {MAX_CUSTOM_COLUMNS})")
+
+    try:
+        LogsQuery.model_validate(source)
+    except ValidationError as exc:
+        raise serializers.ValidationError({"query": str(exc)}) from exc
+
+    return {"source": source, "columns": fields, **({"csv_headers": headers} if headers else {})}
 
 
 class _LogsBodyLimitSerializer(serializers.Serializer):
@@ -2368,34 +2448,21 @@ class LogsViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet):
 
         return Response({"hasLogs": has_logs}, status=status.HTTP_200_OK)
 
-    @extend_schema(responses={201: OpenApiTypes.OBJECT})
+    @extend_schema(request=LogsExportRequestSerializer, responses={201: OpenApiTypes.OBJECT})
     @action(detail=False, methods=["POST"], required_scopes=["logs:read"])
-    def export(self, request: Request, *args, **kwargs) -> Response:
+    def export(self, request: Request, *args: object, **kwargs: object) -> Response:
         tag_queries(product=Product.LOGS, feature=Feature.QUERY)
-        query_data = request.data.get("query", None)
-        if query_data is None:
-            return Response({"error": "No query provided"}, status=status.HTTP_400_BAD_REQUEST)
-        self._require_dict_query(query_data)
-
-        custom_columns = query_data.get("customColumns") or []
-        if len(custom_columns) > MAX_CUSTOM_COLUMNS:
-            return Response(
-                {"error": f"Too many custom columns: {len(custom_columns)} (max {MAX_CUSTOM_COLUMNS})"},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        columns = request.data.get("columns") or []
+        serializer = LogsExportRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        query_data = serializer.validated_data["query"]
+        columns = serializer.validated_data.get("columns") or []
+        context = build_export_context(query_data, columns)
         filename = self._generate_export_filename(query_data)
 
         asset = ExportedAsset.objects.create(
             team=self.team,
             export_format=ExportedAsset.ExportFormat.CSV,
-            export_context={
-                "source": {**query_data, "kind": "LogsQuery", "limit": LOGS_MAX_EXPORT_ROWS},
-                "columns": columns,
-                "filename": filename,
-                "row_limit": LOGS_MAX_EXPORT_ROWS,
-            },
+            export_context={**context, "filename": filename, "row_limit": LOGS_MAX_EXPORT_ROWS},
             created_by=request.user if isinstance(request.user, User) else None,
         )
 

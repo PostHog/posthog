@@ -1,6 +1,6 @@
 import os
 from collections.abc import Callable, Generator
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from io import BytesIO
 from typing import Any, Optional
 
@@ -47,6 +47,7 @@ from products.exports.backend.tasks.csv_exporter import (
     UnexpectedEmptyJsonResponse,
     _convert_response_to_csv_data,
     _format_breakdown_value,
+    _format_csv_cell,
     add_query_params,
     sanitize_value_for_excel,
 )
@@ -2108,6 +2109,27 @@ class TestNestedColumnExport(APIBaseTest):
             assert b"inputState.messages.1.content" in exported_asset.content
 
 
+@pytest.mark.parametrize(
+    "value, expected",
+    [
+        (None, ""),
+        (False, "false"),
+        (True, "true"),
+        (0.0, "0"),
+        (1.0, "1"),
+        (1e-6, "0.000001"),
+        (1e-7, "1e-7"),
+        (1e21, "1e+21"),
+        (datetime(2026, 12, 18, 10, 30), "2026-12-18T10:30:00"),
+        ({"at": datetime(2026, 12, 18, 10, 30, tzinfo=UTC)}, '{"at":"2026-12-18T10:30:00Z"}'),
+        (("a", "b"), "a,b"),
+        ([{"id": 1}, {"id": 2}], '{"id":1},{"id":2}'),
+    ],
+)
+def test_format_csv_cell(value: object, expected: str) -> None:
+    assert _format_csv_cell(value) == expected
+
+
 class TestSanitizeFormulaInjection:
     @pytest.mark.parametrize(
         "input_value,expected",
@@ -2171,15 +2193,13 @@ class TestSanitizeFormulaInjection:
             os.unlink(path)
 
     def test_csv_writer_sanitizes_headers(self) -> None:
-        writer = CsvWriter()
-        writer.write_header(["=formula", "safe"])
-        writer.write_row({"=formula": "val1", "safe": "val2"})
+        writer = CsvWriter(headers={"col_1": ["=label", "alias"]})
+        writer.write_header(["=formula", "col_1", "col_1", "safe"])
+        writer.write_row({"=formula": "val1", "col_1": "val2", "safe": "val3"})
         path = writer.finish()
         try:
             with open(path) as f:
-                header_line = f.readline()
-            assert "'=formula" in header_line
-            assert ",safe" in header_line
+                assert f.read().splitlines() == ["'=formula,'=label,alias,safe", "val1,val2,val2,val3"]
         finally:
             os.unlink(path)
 
