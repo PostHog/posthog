@@ -14,14 +14,15 @@ export const getLaravelInstallSteps = (ctx: OnboardingComponentsContext): StepDe
             badge: 'required',
             content: (
                 <>
-                    <Markdown>Install the PostHog PHP library using Composer:</Markdown>
+                    <Markdown>Install the PostHog Laravel library using Composer:</Markdown>
                     <CodeBlock
                         blocks={[
                             {
                                 language: 'bash',
                                 file: 'Terminal',
                                 code: dedent`
-                                composer require "posthog/posthog-php:^4.0"
+                                composer require posthog/posthog-laravel
+                                php artisan posthog:install
                             `,
                             },
                         ]}
@@ -34,34 +35,16 @@ export const getLaravelInstallSteps = (ctx: OnboardingComponentsContext): StepDe
             badge: 'required',
             content: (
                 <>
-                    <Markdown>
-                        Initialize PostHog in the `boot` method of `app/Providers/AppServiceProvider.php`:
-                    </Markdown>
+                    <Markdown>Configure PostHog in your server environment:</Markdown>
                     <CodeBlock
                         blocks={[
                             {
-                                language: 'php',
-                                file: 'app/Providers/AppServiceProvider.php',
+                                language: 'bash',
+                                file: '.env',
                                 code: dedent`
-                                <?php
-
-                                namespace App\\Providers;
-
-                                use Illuminate\\Support\\ServiceProvider;
-                                use PostHog\\PostHog;
-
-                                class AppServiceProvider extends ServiceProvider
-                                {
-                                    public function boot(): void
-                                    {
-                                        PostHog::init(
-                                            '<ph_project_token>',
-                                            [
-                                                'host' => '<ph_client_api_host>'
-                                            ]
-                                        );
-                                    }
-                                }
+                                POSTHOG_PROJECT_TOKEN=<ph_project_token>
+                                POSTHOG_HOST=<ph_client_api_host>
+                                POSTHOG_ENABLED=true
                             `,
                             },
                         ]}
@@ -87,10 +70,9 @@ export const getLaravelEventStep = (ctx: OnboardingComponentsContext): StepDefin
                             language: 'php',
                             file: 'PHP',
                             code: dedent`
-                                PostHog::capture([
-                                    'distinctId' => 'test-user',
-                                    'event' => 'test-event',
-                                ]);
+                                use PostHog\\Laravel\\Facades\\PostHog;
+
+                                PostHog::capture('test-event', [], 'test-user');
                             `,
                         },
                     ]}
