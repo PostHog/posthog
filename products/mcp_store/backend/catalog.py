@@ -66,6 +66,15 @@ MCP_SERVER_CATALOG: list[CatalogEntry] = [
         icon_domain="browserbase.com",
     ),
     CatalogEntry(
+        name="Browserless",
+        url="https://mcp.browserless.io/mcp",
+        description="Run cloud headless browsers for automation, scraping, screenshots, PDFs, and interactive sessions.",
+        auth_type="oauth",
+        category="dev",
+        icon_domain="browserless.io",
+        docs_url="https://docs.browserless.io/mcp/browserless-mcp-server/setup",
+    ),
+    CatalogEntry(
         name="Calendly",
         url="https://mcp.calendly.com",
         description="Schedule meetings, manage availability, and share booking links.",
