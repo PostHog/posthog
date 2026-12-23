@@ -76,7 +76,7 @@ export function EditableBreakdownTag({
                 taxonomicType={taxonomicBreakdownType}
             >
                 {hasMenu ? (
-                    <div className="max-w-full">
+                    <div className="max-w-full min-w-0">
                         {/* :TRICKY: we don't want the close button to be active when the edit popover is open.
                          * Therefore we're wrapping the lemon tag a context provider to override the parent context. */}
                         <PopoverReferenceContext.Provider value={null}>
@@ -100,7 +100,7 @@ export function EditableBreakdownTag({
                         </PopoverReferenceContext.Provider>
                     </div>
                 ) : (
-                    <div className="max-w-full">
+                    <div className="max-w-full min-w-0">
                         {/* If multiple breakdowns are enabled and it's not a numeric or URL property, enable the delete button */}
                         <BreakdownTag
                             breakdown={breakdown}

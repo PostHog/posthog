@@ -161,7 +161,7 @@ export function TaxonomicBreakdownFilter({
                     )}
                 </div>
             )}
-            <div className="flex flex-wrap gap-2 items-center">
+            <div className="flex flex-wrap gap-2 items-center min-w-0">
                 {tags}
                 {!(hideAddWhenFull && addBreakdownDisabledReason) && (
                     <TaxonomicBreakdownButton
