@@ -64,6 +64,16 @@ impl Fingerprint {
             .strategy()
             .from_exception_list(exception_list)
     }
+
+    pub fn is_exception_type_only(&self) -> bool {
+        !self.record.is_empty()
+            && self.record.iter().all(|part| match part {
+                FingerprintRecordPart::Exception { pieces, .. } => {
+                    pieces.iter().all(|piece| piece == "Exception Type")
+                }
+                _ => false,
+            })
+    }
 }
 
 // Versions of the automatic fingerprint algorithm. The grouping stage computes every
@@ -415,28 +425,33 @@ impl FingerprintStrategy {
         exception_type: &str,
         fp: &mut FingerprintBuilder,
     ) {
-        self.update_exception(exc, exception_type, fp);
-
-        let Some(Stacktrace::Resolved { frames }) = &exc.stack else {
-            return;
+        let frames = match &exc.stack {
+            Some(Stacktrace::Resolved { frames }) => self.select_frames(frames),
+            _ => vec![],
         };
+        self.update_exception(exc, exception_type, frames.is_empty(), fp);
 
-        for frame in self.select_frames(frames) {
-            self.update_frame(frame, fp)
+        for frame in frames {
+            self.update_frame(frame, fp);
         }
     }
 
-    fn update_exception(&self, exc: &Exception, exception_type: &str, fp: &mut FingerprintBuilder) {
+    fn update_exception(
+        &self,
+        exc: &Exception,
+        exception_type: &str,
+        include_message: bool,
+        fp: &mut FingerprintBuilder,
+    ) {
         let mut pieces = vec![];
         fp.update(exception_type.as_bytes());
         pieces.push("Exception Type".to_string());
-        if !matches!(exc.stack, Some(Stacktrace::Resolved { frames: _ })) {
-            fp.update(
-                self.message_normalize
-                    .apply(&exc.exception_message)
-                    .as_bytes(),
-            );
-            pieces.push("Exception Message".to_string());
+        if include_message {
+            let message = self.message_normalize.apply(&exc.exception_message);
+            if !message.is_empty() {
+                fp.update(message.as_bytes());
+                pieces.push("Exception Message".to_string());
+            }
         };
         fp.add_part(FingerprintRecordPart::Exception {
             id: exc.exception_id.clone(),
@@ -578,6 +593,87 @@ mod test {
             .strategy()
             .from_exception_list(&exceptions.into())
             .value
+    }
+
+    #[test]
+    fn empty_resolved_frames_includes_exception_message() {
+        for version in [FingerprintVersion::V1, FingerprintVersion::V2] {
+            let list_a: ExceptionList = vec![exception(
+                "TypeError",
+                "connection reset",
+                resolved_stack(vec![]),
+            )]
+            .into();
+            let list_b: ExceptionList = vec![exception(
+                "TypeError",
+                "invalid token",
+                resolved_stack(vec![]),
+            )]
+            .into();
+            let fp_a = version.compute(&list_a);
+            let fp_b = version.compute(&list_b);
+
+            assert_ne!(
+                fp_a.value, fp_b.value,
+                "{version:?} should distinguish messages when resolved frames is empty"
+            );
+            assert!(
+                matches!(
+                    fp_a.record.first(),
+                    Some(FingerprintRecordPart::Exception { pieces, .. })
+                        if pieces.iter().any(|p| p == "Exception Message")
+                ),
+                "{version:?} record should include Exception Message when frames is empty: {:?}",
+                fp_a.record
+            );
+            assert_eq!(
+                fp_a.value,
+                value(
+                    version,
+                    vec![exception("TypeError", "connection reset", None)]
+                ),
+                "{version:?} empty resolved stack should match no-stack fingerprint"
+            );
+        }
+    }
+
+    #[test]
+    fn empty_selected_frames_includes_exception_message() {
+        let frames = vec![
+            frame("in_app_unresolved", None, None, false, true, Some(10)),
+            frame(
+                "vendor_resolved",
+                Some("vendor.js"),
+                Some("vendorFn"),
+                true,
+                false,
+                Some(20),
+            ),
+        ];
+        let list_a: ExceptionList = vec![exception(
+            "TypeError",
+            "first failure",
+            resolved_stack(frames.clone()),
+        )]
+        .into();
+        let list_b: ExceptionList = vec![exception(
+            "TypeError",
+            "second failure",
+            resolved_stack(frames),
+        )]
+        .into();
+        let fp_a = FingerprintVersion::V1.compute(&list_a);
+        let fp_b = FingerprintVersion::V1.compute(&list_b);
+
+        assert_ne!(
+            fp_a.value, fp_b.value,
+            "V1 should include Exception Message when select_frames filters out all frames"
+        );
+        assert!(matches!(
+            fp_a.record.first(),
+            Some(FingerprintRecordPart::Exception { pieces, .. })
+                if pieces.iter().any(|p| p == "Exception Message")
+        ));
     }
 
     #[test]
