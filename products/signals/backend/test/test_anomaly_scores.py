@@ -34,7 +34,7 @@ from posthog.models import Team
 from posthog.tasks.alerts.detectors.registry import get_detector
 
 from products.product_analytics.backend.facade.models import Insight
-from products.signals.backend.anomaly_scores.artifacts import deserialize, serialize
+from products.signals.backend.anomaly_scores.artifacts import _upgraded, deserialize, serialize
 from products.signals.backend.anomaly_scores.config import (
     AI_JUDGE_PROFILE,
     DEFAULT_LIMITS,
@@ -221,6 +221,30 @@ class TestArtifactRoundTrip(SimpleTestCase):
 
         assert loaded == artifact
         assert detector.score(loaded, scored).all_scores == detector.score(artifact, scored).all_scores
+
+    def test_a_version_2_artifact_scores_as_it_did_after_the_upgrade(self) -> None:
+        detector = get_detector(
+            {"type": "ensemble", "operator": "or", "detectors": [{"type": "iqr"}, {"type": "zscore"}]}
+        )
+        fitted = detector.fit(np.full(30, 10.0))
+        iqr, zscore = fitted.children
+        old_params = {key: value for key, value in iqr.params.items() if key != "constant"}
+        stored = dataclasses.replace(
+            fitted,
+            schema_version=2,
+            children=(
+                dataclasses.replace(iqr, schema_version=2, params=old_params),
+                dataclasses.replace(zscore, schema_version=2),
+            ),
+        )
+
+        upgraded = _upgraded(stored)
+
+        assert upgraded is not None
+        assert upgraded.children[1] == zscore
+        # Version 2 gave a constant window a fence distance of 0 for every value.
+        scored = get_detector({"type": "iqr"}).score(upgraded.children[0], np.array([10.0, 11.0]))
+        assert scored.all_scores == [0.0, 0.0]
 
 
 def _insight(series: list[EventsNode], **query: Any) -> Insight:
