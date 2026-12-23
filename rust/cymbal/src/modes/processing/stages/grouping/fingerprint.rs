@@ -133,9 +133,14 @@ async fn select_automatic_fingerprint(
     // Cache pass: collect known hits without short-circuiting — a cached hit
     // for an older version must not outrank a newer version whose row exists
     // in Postgres but is not in this worker's cache.
+    // Never look up or match an existing issue through a fingerprint derived
+    // from exception type(s) alone.
     let mut known: HashMap<String, Uuid> = HashMap::new();
     let mut uncached: Vec<String> = Vec::new();
     for (_, fingerprint) in fingerprints.iter() {
+        if fingerprint.is_exception_type_only() {
+            continue;
+        }
         let cache_key = (input.team_id(), fingerprint.value.clone());
         match ctx.issue_cache.get(&cache_key).await {
             Some(issue_id) => {
@@ -146,7 +151,7 @@ async fn select_automatic_fingerprint(
     }
 
     // Hot path: the newest version is a known hit, so nothing can outrank it.
-    if known.contains_key(&newest.1.value) {
+    if !newest.1.is_exception_type_only() && known.contains_key(&newest.1.value) {
         return Ok(newest);
     }
 
@@ -168,7 +173,7 @@ async fn select_automatic_fingerprint(
     }
 
     for (version, fingerprint) in fingerprints.into_iter().rev() {
-        if known.contains_key(&fingerprint.value) {
+        if !fingerprint.is_exception_type_only() && known.contains_key(&fingerprint.value) {
             return Ok((version, fingerprint));
         }
     }
@@ -178,7 +183,33 @@ async fn select_automatic_fingerprint(
 
 #[cfg(test)]
 mod tests {
+    use sqlx::postgres::PgPoolOptions;
+
     use super::*;
+    use crate::{
+        teams::TeamManager,
+        types::{exception_event::ResolvedMetadata, Exception, Stacktrace},
+    };
+
+    fn test_grouping_stage() -> GroupingStage {
+        GroupingStage {
+            connection: PgPoolOptions::new()
+                .connect_lazy("postgres://postgres:postgres@127.0.0.1:1/posthog")
+                .expect("lazy pool should parse"),
+            team_manager: TeamManager {
+                token_cache: moka::sync::Cache::new(1),
+                assignment_rules: moka::sync::Cache::new(1),
+                severity_rules: moka::sync::Cache::new(1),
+                grouping_rules: moka::sync::Cache::new(1),
+                suppression_rules: moka::sync::Cache::new(1),
+                bypass_rules: moka::sync::Cache::new(1),
+                group_type_indices: moka::sync::Cache::new(1),
+                spike_detection_configs: moka::sync::Cache::new(1),
+                rate_limit_settings: moka::sync::Cache::new(1),
+            },
+            issue_cache: moka::future::Cache::new(16),
+        }
+    }
 
     #[test]
     fn hashes_long_client_fingerprints_before_replacing_null_bytes() {
@@ -186,5 +217,50 @@ mod tests {
         let expected = format!("{:x}", Sha512::digest(raw.as_bytes()));
 
         assert_eq!(manual_fingerprint(&raw).value(), expected);
+    }
+
+    #[tokio::test]
+    async fn does_not_match_existing_issue_for_exception_type_only_fingerprint() {
+        let ctx = test_grouping_stage();
+        let exception_list: ExceptionList = vec![Exception {
+            exception_id: None,
+            exception_type: "TypeError".to_string(),
+            exception_message: String::new(),
+            mechanism: Default::default(),
+            module: Default::default(),
+            thread_id: None,
+            stack: Some(Stacktrace::Resolved { frames: vec![] }),
+        }]
+        .into();
+
+        let input = ExceptionEvent {
+            uuid: Uuid::new_v4(),
+            team_id: 1,
+            timestamp: "2026-01-01T00:00:00Z".to_string(),
+            exception_list: exception_list.clone(),
+            debug_images: vec![],
+            props: HashMap::new(),
+            proposed_issue_name: None,
+            proposed_issue_description: None,
+            proposed_issue_severity: None,
+            state: Resolved {
+                metadata: ResolvedMetadata {
+                    sources: exception_list.get_unique_sources(),
+                    types: exception_list.get_unique_types(),
+                    messages: exception_list.get_unique_messages(),
+                    functions: exception_list.get_unique_functions(),
+                    handled: exception_list.get_is_handled(),
+                    release: None,
+                },
+                client_fingerprint: None,
+                legacy_order_resolved: None,
+            },
+        };
+
+        let result = select_automatic_fingerprint(&input, None, &ctx).await;
+        let (version, _fp) = result.expect(
+            "exception-type-only fingerprint must not query/match existing issues in Postgres",
+        );
+        assert_eq!(version, FingerprintVersion::V2);
     }
 }
