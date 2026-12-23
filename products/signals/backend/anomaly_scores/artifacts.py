@@ -24,10 +24,16 @@ KEY_PREFIX = "anomaly_models"
 _MAX_CACHED_BLOBS = 256
 
 
+def _add_iqr_constant(artifact: DetectorArtifact) -> DetectorArtifact:
+    """Version 3 stores whether the IQR training window was constant. An older fit did not, so it scores as before."""
+    params = {**artifact.params, "constant": False} if artifact.detector_type == "iqr" else artifact.params
+    return dataclasses.replace(artifact, schema_version=3, params=params)
+
+
 # Schema version to the function that upgrades an artifact of that version to the next version. The upgraded
 # artifact must score as the old one did. A blob that reaches `ARTIFACT_SCHEMA_VERSION` through these loads, and
 # any other blob is unavailable, so its insight trains.
-ARTIFACT_UPGRADES: dict[int, Callable[[DetectorArtifact], DetectorArtifact]] = {}
+ARTIFACT_UPGRADES: dict[int, Callable[[DetectorArtifact], DetectorArtifact]] = {2: _add_iqr_constant}
 
 
 class ArtifactUnavailableError(Exception):

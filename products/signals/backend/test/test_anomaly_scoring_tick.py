@@ -1267,7 +1267,7 @@ class TestTrainScoreSplit(BaseTest):
                 artifact, schema_version=ARTIFACT_SCHEMA_VERSION
             )
 
-        with patch.dict(ARTIFACT_UPGRADES, upgrades):
+        with patch.dict(ARTIFACT_UPGRADES, upgrades, clear=True):
             result, events = self._run(insight, self._score_pick(insight, trained), scored_at, self.values[-6:])
             plan = plan_run(insight, self.team, load_state(self.team, insight), parse_config(_SPLIT_PAYLOAD), scored_at)
 
