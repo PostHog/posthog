@@ -72,7 +72,7 @@ MCP_SERVER_CATALOG: list[CatalogEntry] = [
         auth_type="oauth",
         category="dev",
         icon_domain="browserless.io",
-        docs_url="https://docs.browserless.io/mcp/overview",
+        docs_url="https://docs.browserless.io/mcp/browserless-mcp-server/setup",
     ),
     CatalogEntry(
         name="Calendly",
