@@ -361,8 +361,8 @@ export function formatBreakdownLabel(
         )
     }
 
-    // stringified numbers
-    if (breakdown_value && /^\d+$/.test(breakdown_value)) {
+    // stringified numbers without leading zeros (preserve values like "007" or "02134" as text)
+    if (breakdown_value && /^(?:0|[1-9]\d*)$/.test(breakdown_value)) {
         const numericValue =
             Number.isInteger(Number(breakdown_value)) && !Number.isSafeInteger(Number(breakdown_value))
                 ? BigInt(breakdown_value)
