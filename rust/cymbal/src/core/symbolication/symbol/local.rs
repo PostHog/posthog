@@ -212,7 +212,14 @@ impl LocalSymbolResolver {
             metrics::counter!(FRAME_CACHE_HITS).increment(1);
         }
 
-        Ok(cached.records.into_iter().map(|f| f.contents).collect())
+        let mut frames: Vec<Frame> = cached.records.into_iter().map(|f| f.contents).collect();
+        // Cached frames are shared between events, so the variables come from this event's frame.
+        if let RawFrame::Php(php) = frame {
+            for resolved in frames.iter_mut() {
+                resolved.code_variables = php.code_variables.clone();
+            }
+        }
+        Ok(frames)
     }
 
     async fn resolve_impl(
@@ -747,6 +754,52 @@ mod test {
             .times(gets);
 
         client
+    }
+
+    #[sqlx::test(migrations = "./tests/test_migrations")]
+    async fn php_code_variables_come_from_the_event_being_resolved(pool: PgPool) {
+        let (config, catalog, _server) = setup_test_context(pool.clone(), |_, cl| cl).await;
+        let resolver = LocalSymbolResolver::new(&config, Arc::new(catalog), pool.clone());
+        let resolve = |variables: Option<serde_json::Value>| {
+            let mut frame = serde_json::json!({
+                "platform": "php",
+                "filename": "Checkout.php",
+                "function": "Checkout::pay",
+                "lineno": 42,
+                "in_app": true,
+            });
+            if let Some(variables) = variables {
+                frame["code_variables"] = variables;
+            }
+            let frame: RawFrame = serde_json::from_value(frame).unwrap();
+            let resolver = &resolver;
+            async move {
+                let resolved = resolver.resolve_raw_frame(1, &frame, &[]).await.unwrap();
+                assert_eq!(resolved.len(), 1);
+                resolved[0].code_variables.clone()
+            }
+        };
+        let first = Some(serde_json::json!({"$orderId": 1}));
+        let second = Some(serde_json::json!({"$orderId": 2}));
+
+        assert_eq!(resolve(first.clone()).await, first);
+        // Served from the in-memory cache.
+        assert_eq!(resolve(second.clone()).await, second);
+        assert_eq!(resolve(None).await, None);
+
+        // Served from the stored record.
+        resolver.cache.invalidate_all();
+        resolver.cache.run_pending_tasks().await;
+        assert_eq!(resolve(second.clone()).await, second);
+
+        let (stored, stored_with_code_variables): (i64, i64) = sqlx::query_as(
+            "SELECT count(*), count(*) FILTER (WHERE contents->>'code_variables' IS NOT NULL)
+             FROM posthog_errortrackingstackframe",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!((stored, stored_with_code_variables), (1, 0));
     }
 
     #[sqlx::test(migrations = "./tests/test_migrations")]

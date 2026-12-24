@@ -19,6 +19,10 @@ pub struct RawPHPFrame {
     pub pre_context: Vec<String>,
     #[serde(default)]
     pub post_context: Vec<String>,
+    // Per event, so it stays out of `frame_id` and of the resolved frame that gets cached and
+    // stored. `LocalSymbolResolver::resolve` puts it on the frame it returns.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code_variables: Option<serde_json::Value>,
     #[serde(flatten)]
     pub meta: CommonFrameMetadata,
 }
