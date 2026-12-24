@@ -106,7 +106,7 @@ class ApitallySource(ResumableSource[ApitallySourceConfig, ApitallyResumeConfig]
             caption=(
                 "Enter your Apitally API key to sync app, consumer, endpoint, traffic, and request "
                 "log data into the PostHog Data warehouse.\n\n"
-                "Create a team-scoped API key in your Apitally team settings under **API keys**."
+                "Create an API key in your Apitally team settings under **API keys**."
             ),
             iconPath="/static/services/apitally.png",
             docsUrl="https://posthog.com/docs/cdp/sources/apitally",
