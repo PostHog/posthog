@@ -830,6 +830,15 @@ class BookActivityMatrixEmptyReason(StrEnum):
     EMPTY_BOOK = "empty_book"
 
 
+class TooltipStatistic(StrEnum):
+    MIN = "min"
+    P25 = "p25"
+    MEDIAN = "median"
+    MEAN = "mean"
+    P75 = "p75"
+    MAX = "max"
+
+
 class BreakdownAttributionType(StrEnum):
     FIRST_TOUCH = "first_touch"
     LAST_TOUCH = "last_touch"

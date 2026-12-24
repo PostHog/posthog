@@ -8353,6 +8353,21 @@
                 "seriesColumn": {
                     "type": ["string", "null"]
                 },
+                "tooltipStatistics": {
+                    "description": "Statistics listed in the tooltip. All are listed when unset.",
+                    "items": {
+                        "enum": [
+                            "min",
+                            "p25",
+                            "median",
+                            "mean",
+                            "p75",
+                            "max"
+                        ],
+                        "type": "string"
+                    },
+                    "type": "array"
+                },
                 "xAxisColumn": {
                     "type": ["string", "null"]
                 }

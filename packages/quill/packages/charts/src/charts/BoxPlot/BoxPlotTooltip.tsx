@@ -18,12 +18,16 @@ function tooltipRows(datum: BoxPlotDatum): TooltipRow[] {
     const { whiskerMin, whiskerMax } = datum
     const rows: (TooltipRow | null)[] = [
         { statistic: 'max', label: 'Max', value: datum.max },
-        whiskerMax !== undefined && whiskerMax !== datum.max ? { statistic: 'max', label: 'Upper whisker', value: whiskerMax } : null,
+        whiskerMax !== undefined && whiskerMax !== datum.max
+            ? { statistic: 'max', label: 'Upper whisker', value: whiskerMax }
+            : null,
         { statistic: 'p75', label: '75th percentile', value: datum.p75 },
         { statistic: 'median', label: 'Median', value: datum.median },
         { statistic: 'mean', label: 'Mean', value: datum.mean },
         { statistic: 'p25', label: '25th percentile', value: datum.p25 },
-        whiskerMin !== undefined && whiskerMin !== datum.min ? { statistic: 'min', label: 'Lower whisker', value: whiskerMin } : null,
+        whiskerMin !== undefined && whiskerMin !== datum.min
+            ? { statistic: 'min', label: 'Lower whisker', value: whiskerMin }
+            : null,
         { statistic: 'min', label: 'Min', value: datum.min },
     ]
     return rows.filter((row): row is TooltipRow => row !== null)
@@ -90,15 +94,15 @@ export function BoxPlotTooltip<Meta = unknown>({
                             {tooltipRows(entry.datum)
                                 .filter((row) => !statistics || statistics.includes(row.statistic))
                                 .map((row) => (
-                                <tr key={row.label}>
-                                    <td className="pr-3 opacity-70">{row.label}</td>
-                                    <td className="font-medium">
-                                        {Number.isFinite(row.value)
-                                            ? valueFormatter(row.value, entry.seriesEntry)
-                                            : '—'}
-                                    </td>
-                                </tr>
-                            ))}
+                                    <tr key={row.label}>
+                                        <td className="pr-3 opacity-70">{row.label}</td>
+                                        <td className="font-medium">
+                                            {Number.isFinite(row.value)
+                                                ? valueFormatter(row.value, entry.seriesEntry)
+                                                : '—'}
+                                        </td>
+                                    </tr>
+                                ))}
                         </tbody>
                     </table>
                 </div>
