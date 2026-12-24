@@ -61,13 +61,13 @@ class TestValidateCredentials:
         assert [request.path for request in network.requests_log] == ["/v1/apps"]
         assert network.requests_log[0].headers["api-key"] == "valid-key"
 
-    def test_forbidden_reports_premium_plan_requirement(self) -> None:
+    def test_forbidden_reports_no_active_subscription(self) -> None:
         with scripted_network([ScriptedResponse(status=403)]):
             result = validate_credentials("key")
 
         assert result == (
             False,
-            "Your Apitally plan does not include API access. Upgrade to the Premium plan to enable it.",
+            "Your Apitally team has no active subscription. Choose a plan in Apitally, then try again.",
         )
 
     @parameterized.expand([(503,)])
