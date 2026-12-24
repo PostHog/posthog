@@ -20,7 +20,13 @@ describe('coercePropertyValue', () => {
         { input: '3.14', expected: 3.14 },
         { input: '-1', expected: -1 },
         { input: '0', expected: 0 },
-        { input: '1e5', expected: 100000 },
+
+        // numeric strings that would print differently as numbers stay as typed
+        { input: '02134', expected: '02134' },
+        { input: '1.10', expected: '1.10' },
+        { input: '00712345678901234567', expected: '00712345678901234567' },
+        { input: '12345678901234567890', expected: '12345678901234567890' },
+        { input: '1e5', expected: '1e5' },
 
         // empty string passes through unchanged
         { input: '', expected: '' },

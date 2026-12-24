@@ -132,7 +132,13 @@ export function coercePropertyValue(value: string | number | boolean | null): st
     let result: string | number | boolean | null = value
 
     const attemptedParsedNumber = Number(value)
-    if (Number.isFinite(attemptedParsedNumber) && typeof value !== 'boolean') {
+    // A number that prints differently, like 2134 from the ZIP code 02134 or 1.1 from version 1.10, would lose
+    // what was typed, so that value stays a string
+    if (
+        Number.isFinite(attemptedParsedNumber) &&
+        typeof value !== 'boolean' &&
+        String(attemptedParsedNumber) === String(value)
+    ) {
         result = attemptedParsedNumber
     }
 
