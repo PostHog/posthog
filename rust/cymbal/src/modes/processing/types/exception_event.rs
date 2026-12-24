@@ -228,8 +228,10 @@ impl<S> ExceptionEvent<S> {
             match &mut exception.stack {
                 Some(Stacktrace::Raw { frames }) => {
                     for frame in frames.iter_mut() {
-                        if let RawFrame::Python(python) = frame {
-                            apply(&mut python.code_variables);
+                        match frame {
+                            RawFrame::Python(python) => apply(&mut python.code_variables),
+                            RawFrame::Php(php) => apply(&mut php.code_variables),
+                            _ => {}
                         }
                     }
                 }

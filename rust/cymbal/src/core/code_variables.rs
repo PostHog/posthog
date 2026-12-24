@@ -1,4 +1,4 @@
-//! Server-side masking of Python frame `code_variables`.
+//! Server-side masking of frame `code_variables`.
 //!
 //! The rules port the default masking of the posthog-python SDK
 //! (`posthog/exception_utils.py`). Older SDK versions send values that the current rules

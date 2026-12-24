@@ -1873,6 +1873,56 @@ async fn masks_code_variables_replayed_from_stored_frames(db: PgPool) {
     assert!(exception_list_contains(&body, REDACTED));
 }
 
+fn php_event_with_code_variables() -> AnyEvent {
+    let mut event = load_static_event("python");
+    event.properties["$exception_list"][0]["stacktrace"]["frames"] = json!([{
+        "platform": "php",
+        "filename": "Checkout.php",
+        "function": "Checkout::pay",
+        "lineno": 42,
+        "in_app": true,
+        "code_variables": {
+            "$orderId": 1,
+            "$url": format!("postgresql://app:{FAKE_DB_PASSWORD}@db.example.com/app"),
+        },
+    }]);
+    event
+}
+
+#[sqlx::test(migrations = "./tests/test_migrations")]
+async fn returns_masked_php_code_variables(db: PgPool) {
+    let harness = TestHarness::new(db);
+
+    let (status, body): (_, SuccessResponse) = harness
+        .post_event_with_config(&php_event_with_code_variables(), |_| {})
+        .await;
+
+    assert!(status.is_success());
+    let event = body
+        .first_event()
+        .as_ref()
+        .expect("event should be returned");
+    let variables =
+        &event.properties["$exception_list"][0]["stacktrace"]["frames"][0]["code_variables"];
+    assert_eq!(variables["$orderId"], json!(1));
+    assert!(variables["$url"].as_str().unwrap().contains(REDACTED));
+    assert!(!exception_list_contains(&body, FAKE_DB_PASSWORD));
+}
+
+#[sqlx::test(migrations = "./tests/test_migrations")]
+async fn drops_php_code_variables_for_listed_teams(db: PgPool) {
+    let harness = TestHarness::new(db);
+
+    let (status, body): (_, SuccessResponse) = harness
+        .post_event_with_config(&php_event_with_code_variables(), |config| {
+            config.drop_code_variables_team_ids = "1".to_string();
+        })
+        .await;
+
+    assert!(status.is_success());
+    assert_eq!(frames_with_code_variables(&body), 0);
+}
+
 #[sqlx::test(migrations = "./tests/test_migrations")]
 async fn resolves_javascript_with_sourcemaps(db: PgPool) {
     let harness = TestHarness::new(db.clone());
