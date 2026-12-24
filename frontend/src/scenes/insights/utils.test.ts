@@ -389,6 +389,21 @@ describe('formatBreakdownLabel()', () => {
         )
     })
 
+    it('preserves leading zeros on numeric-looking text breakdowns', () => {
+        const identity = (_: any, v: any): any => v
+        const breakdownFilter: BreakdownFilter = {
+            breakdown: 'zip_code',
+            breakdown_type: 'event',
+        }
+
+        expect(formatBreakdownLabel('007', breakdownFilter, [], identity)).toEqual('007')
+        expect(formatBreakdownLabel('7', breakdownFilter, [], identity)).toEqual('7')
+        expect(formatBreakdownLabel('02134', breakdownFilter, [], identity)).toEqual('02134')
+        expect(formatBreakdownLabel('2134', breakdownFilter, [], identity)).toEqual('2134')
+        expect(formatBreakdownLabel('0', breakdownFilter, [], identity)).toEqual('0')
+        expect(formatBreakdownLabel(['007', '02134'], breakdownFilter, [], identity)).toEqual('007::02134')
+    })
+
     it('handles array first', () => {
         const formatter = (_: any, value: any, type: any): any => (type === 'session' ? `${value}s` : value)
 
