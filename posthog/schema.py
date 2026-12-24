@@ -352,6 +352,7 @@ from posthog.schema_enums import (
     TikTokAdsDefaultSources as TikTokAdsDefaultSources,
     TimeUnitType as TimeUnitType,
     TimeWindowMode as TimeWindowMode,
+    TooltipStatistic as TooltipStatistic,
     TraceOrderColumn as TraceOrderColumn,
     TraceSpanBreakdownOrderBy as TraceSpanBreakdownOrderBy,
     TraceSpanBreakdownType as TraceSpanBreakdownType,
@@ -1301,6 +1302,10 @@ class BoxPlotSettings(BaseModel):
     p25Column: str | None = None
     p75Column: str | None = None
     seriesColumn: str | None = None
+    tooltipStatistics: list[TooltipStatistic] | None = Field(
+        default=None,
+        description="Statistics listed in the tooltip. All are listed when unset.",
+    )
     xAxisColumn: str | None = None
 
 
