@@ -1,6 +1,6 @@
 import { useActions, useValues } from 'kea'
 
-import { LemonBanner, LemonLabel, LemonSelect, LemonTag } from '@posthog/lemon-ui'
+import { LemonBanner, LemonCheckbox, LemonLabel, LemonSelect, LemonTag } from '@posthog/lemon-ui'
 
 import { BoxPlotSettings } from '~/queries/schema/schema-general'
 
@@ -82,6 +82,30 @@ export const BoxPlotSeriesTab = (): JSX.Element => {
                         />
                     </div>
                 ))}
+            </div>
+
+            <div>
+                <LemonLabel className="mb-1">Tooltip statistics</LemonLabel>
+                <div className="flex flex-col gap-1">
+                    {BOX_PLOT_STATISTICS.map(({ value, label }) => {
+                        const selected = settings.tooltipStatistics ?? BOX_PLOT_STATISTICS.map((s) => s.value)
+                        return (
+                            <LemonCheckbox
+                                key={value}
+                                data-attr={`box-plot-tooltip-${value}`}
+                                label={label}
+                                checked={selected.includes(value)}
+                                onChange={(checked) =>
+                                    updateSettings({
+                                        tooltipStatistics: checked
+                                            ? [...selected, value]
+                                            : selected.filter((s) => s !== value),
+                                    })
+                                }
+                            />
+                        )
+                    })}
+                </div>
             </div>
         </div>
     )

@@ -2,7 +2,7 @@ import clsx from 'clsx'
 import posthog from 'posthog-js'
 import { useEffect, useMemo } from 'react'
 
-import { BoxPlot } from '@posthog/quill-charts'
+import { BoxPlot, BoxPlotTooltip } from '@posthog/quill-charts'
 import type { BoxPlotConfig } from '@posthog/quill-charts'
 
 import { makeChartErrorHandler } from 'lib/charts/chartErrorHandler'
@@ -108,6 +108,13 @@ export const SqlBoxPlot = ({
                 labels={model.labels}
                 theme={theme}
                 config={config}
+                tooltip={(ctx) => (
+                    <BoxPlotTooltip
+                        ctx={ctx}
+                        grouped={model.series.length > 1}
+                        statistics={chartSettings.boxPlot?.tooltipStatistics}
+                    />
+                )}
                 dataAttr="sql-box-plot"
                 onError={handleChartError}
             />

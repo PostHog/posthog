@@ -1637,6 +1637,8 @@ export interface BoxPlotSettings {
     p75Column?: string
     maxColumn?: string
     excludeOutliers?: boolean
+    /** Statistics listed in the tooltip. All are listed when unset. */
+    tooltipStatistics?: ('min' | 'p25' | 'median' | 'mean' | 'p75' | 'max')[]
 }
 
 export interface YAxisSettings {

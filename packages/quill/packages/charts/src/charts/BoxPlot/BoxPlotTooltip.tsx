@@ -5,7 +5,10 @@ import { TooltipSurface, TooltipSwatch } from '../../overlays/TooltipSurface'
 import type { BoxPlotAdaptedMeta } from './BoxPlot'
 import type { BoxPlotDatum } from './types'
 
+export type BoxPlotTooltipStatistic = 'min' | 'p25' | 'median' | 'mean' | 'p75' | 'max'
+
 interface TooltipRow {
+    statistic: BoxPlotTooltipStatistic
     label: string
     value: number
 }
@@ -14,14 +17,14 @@ interface TooltipRow {
 function tooltipRows(datum: BoxPlotDatum): TooltipRow[] {
     const { whiskerMin, whiskerMax } = datum
     const rows: (TooltipRow | null)[] = [
-        { label: 'Max', value: datum.max },
-        whiskerMax !== undefined && whiskerMax !== datum.max ? { label: 'Upper whisker', value: whiskerMax } : null,
-        { label: '75th percentile', value: datum.p75 },
-        { label: 'Median', value: datum.median },
-        { label: 'Mean', value: datum.mean },
-        { label: '25th percentile', value: datum.p25 },
-        whiskerMin !== undefined && whiskerMin !== datum.min ? { label: 'Lower whisker', value: whiskerMin } : null,
-        { label: 'Min', value: datum.min },
+        { statistic: 'max', label: 'Max', value: datum.max },
+        whiskerMax !== undefined && whiskerMax !== datum.max ? { statistic: 'max', label: 'Upper whisker', value: whiskerMax } : null,
+        { statistic: 'p75', label: '75th percentile', value: datum.p75 },
+        { statistic: 'median', label: 'Median', value: datum.median },
+        { statistic: 'mean', label: 'Mean', value: datum.mean },
+        { statistic: 'p25', label: '25th percentile', value: datum.p25 },
+        whiskerMin !== undefined && whiskerMin !== datum.min ? { statistic: 'min', label: 'Lower whisker', value: whiskerMin } : null,
+        { statistic: 'min', label: 'Min', value: datum.min },
     ]
     return rows.filter((row): row is TooltipRow => row !== null)
 }
@@ -35,6 +38,8 @@ export interface BoxPlotTooltipProps<Meta = unknown> {
     /** Whether multiple series are being shown — drives whether each box's series label is
      *  printed in the header above its stats. */
     grouped: boolean
+    /** Statistics to list. All are listed when unset. A whisker row follows its min or max. */
+    statistics?: BoxPlotTooltipStatistic[]
     /** Formats each statistic. Defaults to `toLocaleString`. */
     valueFormatter?: (value: number, entry: TooltipContext['seriesData'][number]) => string
 }
@@ -47,6 +52,7 @@ export function BoxPlotTooltip<Meta = unknown>({
     ctx,
     userTooltip,
     grouped,
+    statistics,
     valueFormatter = defaultFormatValue,
 }: BoxPlotTooltipProps<Meta>): React.ReactElement | null {
     if (userTooltip) {
@@ -81,7 +87,9 @@ export function BoxPlotTooltip<Meta = unknown>({
                     )}
                     <table className="border-collapse">
                         <tbody>
-                            {tooltipRows(entry.datum).map((row) => (
+                            {tooltipRows(entry.datum)
+                                .filter((row) => !statistics || statistics.includes(row.statistic))
+                                .map((row) => (
                                 <tr key={row.label}>
                                     <td className="pr-3 opacity-70">{row.label}</td>
                                     <td className="font-medium">
