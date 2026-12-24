@@ -1,4 +1,8 @@
-import { getPerformanceEvents, itemSizeInfo } from 'scenes/session-recordings/apm/performance-event-utils'
+import {
+    getPerformanceEvents,
+    itemSizeInfo,
+    latestEndTimeFor,
+} from 'scenes/session-recordings/apm/performance-event-utils'
 
 import { PerformanceEvent } from '~/types'
 
@@ -387,5 +391,35 @@ describe('performance-event-utils', () => {
             '018d5247-079c-7126-8e43-464605576a62': [snapshot],
         })
         expect(result.map((r) => r.name)).toEqual(['https://example.com/a.js'])
+    })
+
+    it.each<[string, Partial<PerformanceEvent>[], number | null]>([
+        [
+            'uses the latest end time, not the end time of the last request to start',
+            [
+                { entry_type: 'navigation', start_time: 0, response_end: 1200, load_event_end: 2410 },
+                { entry_type: 'resource', start_time: 70, response_end: 656 },
+                { entry_type: 'resource', start_time: 70, response_end: 2400 },
+                { entry_type: 'resource', start_time: 80, response_end: 85 },
+            ],
+            2410,
+        ],
+        [
+            'prefers load_event_end over response_end',
+            [{ entry_type: 'navigation', start_time: 0, response_end: 1200, load_event_end: 2500 }],
+            2500,
+        ],
+        [
+            'ignores events without an end time',
+            [
+                { entry_type: 'resource', start_time: 10 },
+                { entry_type: 'resource', start_time: 20, response_end: 300 },
+            ],
+            300,
+        ],
+        ['returns null when no event has an end time', [{ entry_type: 'resource', start_time: 10 }], null],
+        ['returns null for an empty page', [], null],
+    ])('latestEndTimeFor %s', (_name, events, expected) => {
+        expect(latestEndTimeFor(events as PerformanceEvent[])).toEqual(expected)
     })
 })
