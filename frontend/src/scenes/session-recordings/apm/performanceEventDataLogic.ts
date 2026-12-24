@@ -24,6 +24,8 @@ export interface PerformanceEventDataLogicProps extends SessionRecordingDataCoor
     key?: string
 }
 
+const LATE_WEB_VITALS_GRACE_MS = 30_000
+
 /** it's pretty quick to sort an already sorted list */
 function sortPerformanceEvents(events: PerformanceEvent[]): PerformanceEvent[] {
     return events.sort((a, b) => (a.timestamp.valueOf() > b.timestamp.valueOf() ? 1 : -1))
@@ -47,7 +49,7 @@ function matchPaintEvents(performanceEvents: PerformanceEvent[]): PerformanceEve
     return performanceEvents
 }
 
-function matchWebVitalsEvents(
+export function matchWebVitalsEvents(
     performanceEvents: PerformanceEvent[],
     webVitalsEvents: RecordingEventType[]
 ): PerformanceEvent[] {
@@ -57,24 +59,30 @@ function matchWebVitalsEvents(
         return performanceEvents
     }
 
-    // first we get the timestamps of each navigation event,
-    // any web vitals events that occur between these timestamps
-    // can be associated to the navigation event
-    const navigationTimestamps: number[] = []
+    // first we get the timestamp and URL of each navigation event,
+    // any web vitals events for that URL that occur before the next navigation
+    // can be associated to the navigation event.
+    // TRICKY: the browser reports INP (and can report CLS) when the page is hidden, which is after the next page's
+    // navigation has started, so a navigation to another URL ends the window only after a grace period.
+    // A reload of the same URL ends it at once, so an event sent late by the first load shows on the reload
+    const navigations: { timestamp: number; name: string | undefined }[] = []
     for (const event of performanceEvents) {
         if (event.entry_type === 'navigation') {
             // TRICKY: this is typed as string|number but it is always number
             // TODO: fix this in the types
-            navigationTimestamps.push(event.timestamp as number)
+            navigations.push({ timestamp: event.timestamp as number, name: event.name })
         }
     }
 
     let lastNavigationEvent: PerformanceEvent | null = null
-    let nextTimestamp: number | null = null
+    let nextTimestamp = Infinity
     for (const event of sortPerformanceEvents(performanceEvents)) {
         if (event.entry_type === 'navigation') {
             lastNavigationEvent = event
-            nextTimestamp = navigationTimestamps.find((t) => t > (event.timestamp as number)) ?? null
+            const later = navigations.filter((n) => n.timestamp > (event.timestamp as number))
+            const nextSameUrl = later.find((n) => n.name === event.name)?.timestamp ?? Infinity
+            const nextOtherUrl = later.find((n) => n.name !== event.name)?.timestamp ?? Infinity
+            nextTimestamp = Math.min(nextSameUrl, nextOtherUrl + LATE_WEB_VITALS_GRACE_MS)
         } else {
             if (!lastNavigationEvent) {
                 continue
@@ -87,7 +95,7 @@ function matchWebVitalsEvents(
 
                 const webVitalUnixTimestamp = new Date(webVital.timestamp).valueOf()
                 const isAfterLastNavigation = webVitalUnixTimestamp > (lastNavigationEvent.timestamp as number)
-                const isBeforeNextNavigation = webVitalUnixTimestamp < (nextTimestamp ?? Infinity)
+                const isBeforeNextNavigation = webVitalUnixTimestamp < nextTimestamp
                 if (isAfterLastNavigation && isBeforeNextNavigation) {
                     lastNavigationEvent.web_vitals = lastNavigationEvent.web_vitals || new Set()
                     lastNavigationEvent.web_vitals.add(webVital)
