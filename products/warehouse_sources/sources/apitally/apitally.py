@@ -198,7 +198,7 @@ def validate_credentials(api_key: str) -> tuple[bool, str | None]:
     if response.status_code == 401:
         return False, "Invalid Apitally API key."
     if response.status_code == 403:
-        return False, "Your Apitally plan does not include API access. Upgrade to the Premium plan to enable it."
+        return False, "Your Apitally team has no active subscription. Choose a plan in Apitally, then try again."
 
     try:
         detail = response.json().get("detail", response.text)
