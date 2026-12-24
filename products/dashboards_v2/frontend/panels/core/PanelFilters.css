@@ -1,0 +1,23 @@
+.PanelFilters {
+    display: flex;
+    flex: none;
+}
+
+.PanelFilters__popover {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    align-items: flex-start;
+    width: auto;
+    min-width: 14rem;
+}
+
+.PanelFilters__ignored {
+    margin: 0;
+    overflow: hidden;
+    font-size: var(--text-xs);
+    line-height: var(--text-xs--line-height);
+    color: var(--muted-foreground);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}

@@ -1,0 +1,13 @@
+.GaugeLoading {
+    display: flex;
+    flex: 1 1 0%;
+    align-items: center;
+    justify-content: center;
+    min-height: 0;
+}
+
+.GaugeLoading__arc {
+    width: 60%;
+    max-height: 100%;
+    aspect-ratio: 5 / 3;
+}

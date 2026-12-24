@@ -1,0 +1,30 @@
+.ChartSampleData {
+    position: relative;
+    display: flex;
+    flex: 1 1 0%;
+    flex-direction: column;
+    min-height: 0;
+}
+
+.ChartSampleData__badge {
+    position: absolute;
+    top: 0;
+    right: 0;
+    z-index: 1;
+    cursor: help;
+}
+
+.ChartSampleData__tooltip {
+    max-width: 18rem;
+}
+
+.ChartSampleData__faded {
+    position: relative;
+    display: flex;
+    flex: 1 1 0%;
+    flex-direction: column;
+    width: 100%;
+    min-height: 0;
+    pointer-events: none;
+    opacity: 0.5;
+}

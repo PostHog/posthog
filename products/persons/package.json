@@ -1,0 +1,25 @@
+{
+    "name": "@posthog/products-persons",
+    "dependencies": {
+        "@posthog/quill": "workspace:*",
+        "fast-equals": "catalog:",
+        "kea": "catalog:",
+        "kea-loaders": "catalog:",
+        "kea-router": "catalog:",
+        "posthog-js": "catalog:"
+    },
+    "devDependencies": {
+        "@storybook/react": "catalog:",
+        "kea-test-utils": "catalog:"
+    },
+    "peerDependencies": {
+        "@posthog/brand": "catalog:",
+        "@posthog/icons": "catalog:",
+        "@testing-library/dom": "*",
+        "@testing-library/react": "*",
+        "@types/react": "*",
+        "clsx": "*",
+        "fuse.js": "*",
+        "react": "*"
+    }
+}

@@ -1,0 +1,10 @@
+{# A Links block as a row of buttons. A link only reads. #}
+{% load admin_console %}
+<div class="flex flex-wrap items-center gap-2">
+    {% for link in links.items %}
+        <a href="{{ link.href }}"
+           {% if link.href|opens_django_admin %} target="_blank" rel="noopener"{% endif %}
+           {% if link.pending_label %}data-pending-label="{{ link.pending_label }}"{% endif %}
+           class="quill-button {% if link.primary %}quill-button--variant-primary{% else %}quill-button--variant-outline{% endif %} quill-button--size-default group/button inline-flex shrink-0 items-center justify-center whitespace-nowrap">{{ link.label }}{% if link.href|opens_django_admin %}{% include "admin_console/_django_admin_mark.html" %}{% endif %}</a>
+    {% endfor %}
+</div>

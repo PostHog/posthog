@@ -1,0 +1,120 @@
+rules:
+    - id: slack-api-calls-go-through-egress
+      message: |
+          Slack SDK clients must be the recorded egress clients.
+
+          Use `posthog.egress.slack.client.SlackWebClient` (or `SlackAsyncWebClient`) instead of a
+          plain `slack_sdk` `WebClient` or `AsyncWebClient`. See `posthog/egress/slack/README.md`.
+
+          This rule only catches a plain `WebClient` / `AsyncWebClient` import. The other import
+          shapes are caught by `slack-api-calls-go-through-egress-wide`, and direct HTTP calls to
+          `slack.com/api` by `vendor-api-hosts-go-through-egress`. Suppress a legitimate exception
+          with `# nosemgrep: slack-api-calls-go-through-egress -- <reason>`.
+      languages: [python]
+      severity: ERROR
+      pattern-either:
+          - patterns:
+                - pattern-inside: |
+                      from slack_sdk import WebClient
+                      ...
+                - pattern: WebClient(...)
+          - patterns:
+                - pattern-inside: |
+                      from slack_sdk.web.async_client import AsyncWebClient
+                      ...
+                - pattern: AsyncWebClient(...)
+      paths:
+          include:
+              - common/**/*.py
+              - ee/**/*.py
+              - posthog/**/*.py
+              - products/**/*.py
+          exclude:
+              - posthog/egress/**
+              - '**/test/**'
+              - '**/tests/**'
+
+    - id: slack-api-calls-go-through-egress-wide
+      message: |
+          Slack SDK clients must be the recorded egress clients. This rule catches the shapes that
+          `slack-api-calls-go-through-egress` misses: a `WebClient` or `AsyncWebClient` that is
+          aliased (`from slack_sdk import WebClient as X`), imported from another `slack_sdk` module,
+          or called through the module (`slack_sdk.WebClient(...)`).
+
+          Use `posthog.egress.slack.client.SlackWebClient` (or `SlackAsyncWebClient`). See
+          `posthog/egress/slack/README.md`.
+
+          Suppress a legitimate exception with
+          `# nosemgrep: slack-api-calls-go-through-egress-wide -- <reason>`.
+      languages: [python]
+      severity: ERROR
+      patterns:
+          - pattern-either:
+                # Semgrep resolves an imported name to its module path, so these patterns also match
+                # a bare `WebClient(...)`. The `pattern-not` lines leave those to the ERROR rule.
+                - patterns:
+                      - pattern-either:
+                            - pattern: slack_sdk.WebClient(...)
+                            - pattern: slack_sdk.AsyncWebClient(...)
+                            - pattern: slack_sdk.web.WebClient(...)
+                            - pattern: slack_sdk.web.AsyncWebClient(...)
+                            - pattern: slack_sdk.web.client.WebClient(...)
+                            - pattern: slack_sdk.web.async_client.AsyncWebClient(...)
+                      - pattern-not: WebClient(...)
+                      - pattern-not: AsyncWebClient(...)
+                - patterns:
+                      - pattern: $CLIENT(...)
+                      - pattern-either:
+                            - pattern-inside: |
+                                  from slack_sdk import WebClient as $CLIENT
+                                  ...
+                            - pattern-inside: |
+                                  from slack_sdk import AsyncWebClient as $CLIENT
+                                  ...
+                            - pattern-inside: |
+                                  from slack_sdk.web import WebClient as $CLIENT
+                                  ...
+                            - pattern-inside: |
+                                  from slack_sdk.web import AsyncWebClient as $CLIENT
+                                  ...
+                            - pattern-inside: |
+                                  from slack_sdk.web.client import WebClient as $CLIENT
+                                  ...
+                            - pattern-inside: |
+                                  from slack_sdk.web.async_client import AsyncWebClient as $CLIENT
+                                  ...
+                      # An alias pattern also matches an import without `as`. The plain names are the
+                      # business of `slack-api-calls-go-through-egress`.
+                      - metavariable-regex:
+                            metavariable: $CLIENT
+                            regex: ^(?!WebClient$|AsyncWebClient$)
+                - patterns:
+                      - pattern-either:
+                            - patterns:
+                                  - pattern: AsyncWebClient(...)
+                                  - pattern-either:
+                                        - pattern-inside: |
+                                              from slack_sdk import AsyncWebClient
+                                              ...
+                                        - pattern-inside: |
+                                              from slack_sdk.web import AsyncWebClient
+                                              ...
+                            - patterns:
+                                  - pattern: WebClient(...)
+                                  - pattern-either:
+                                        - pattern-inside: |
+                                              from slack_sdk.web import WebClient
+                                              ...
+                                        - pattern-inside: |
+                                              from slack_sdk.web.client import WebClient
+                                              ...
+      paths:
+          include:
+              - common/**/*.py
+              - ee/**/*.py
+              - posthog/**/*.py
+              - products/**/*.py
+          exclude:
+              - posthog/egress/**
+              - '**/test/**'
+              - '**/tests/**'

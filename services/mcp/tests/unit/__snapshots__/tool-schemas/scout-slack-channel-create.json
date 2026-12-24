@@ -1,0 +1,59 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "channel_ids": {
+            "description": "Ids of the channels to read, at most 20. Every channel must already have synced its message table.",
+            "items": {
+                "maxLength": 64,
+                "type": "string"
+            },
+            "maxItems": 20,
+            "minItems": 1,
+            "type": "array"
+        },
+        "description": {
+            "description": "Optional one-sentence summary of what the scout reports, shown in the scout list. Blank uses a default that names the channels.",
+            "maxLength": 1000,
+            "type": "string"
+        },
+        "display_name": {
+            "description": "Name shown wherever people identify this scout. The scout's skill name is generated from it.",
+            "maxLength": 200,
+            "type": "string"
+        },
+        "goal": {
+            "default": "problems",
+            "description": "What the scout reports. 'problems': bug reports, repeated requests, and complaints. 'highlights': announcements, decisions, and changes people should know about, where one message can be a report. 'unanswered_questions': questions with no reply after 24 hours, grouped by topic. 'custom': only what `steer` describes, so `steer` is required.\n\n* `problems` - Problems and requests\n* `highlights` - Highlights and announcements\n* `unanswered_questions` - Unanswered questions\n* `custom` - Custom",
+            "enum": ["problems", "highlights", "unanswered_questions", "custom"],
+            "type": "string"
+        },
+        "instructions": {
+            "description": "Optional drafted instructions, in markdown, that replace the default 'What to look for' and 'Each run' sections of the scout. Write what to look for in the messages, how to group them, and when to file a report. Do not list the channel tables: the scout text always lists them, and always keeps the rule against copying Slack user ids, names, or emails into a report. Blank uses the default sections.",
+            "maxLength": 20000,
+            "type": "string"
+        },
+        "run_cron_schedule": {
+            "anyOf": [
+                {
+                    "maxLength": 100,
+                    "type": "string"
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "description": "Optional five-field cron expression evaluated in the project timezone, e.g. '0 9 * * 1-5'. Occurrences must be at least 30 minutes apart. Omit for the daily default."
+        },
+        "source_id": {
+            "description": "Id of the Slack data warehouse source to read.",
+            "type": "string"
+        },
+        "steer": {
+            "description": "What the scout looks for in the messages, in plain words. With a preset goal it narrows the goal, and blank uses the goal's default focus. Required when `goal` is 'custom' and `instructions` is blank. Ignored when `instructions` is set.",
+            "maxLength": 4000,
+            "type": "string"
+        }
+    },
+    "required": ["display_name", "source_id", "channel_ids"],
+    "type": "object"
+}

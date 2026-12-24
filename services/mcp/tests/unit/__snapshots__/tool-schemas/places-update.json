@@ -1,0 +1,86 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "all_products": {
+            "description": "Whether Pinned and Recents list pages from every product.",
+            "type": "boolean"
+        },
+        "icon": {
+            "description": "New icon of the tile.\n\n* `home` - Home\n* `chats` - Chats\n* `analytics` - Analytics\n* `people` - People\n* `release` - Release\n* `monitor` - Monitor\n* `automate` - Automate\n* `data` - Data\n* `star` - Star\n* `bolt` - Bolt\n* `bug` - Bug\n* `flask` - Flask\n* `rocket` - Rocket\n* `heart` - Heart\n* `target` - Target\n* `book` - Book\n* `globe` - Globe\n* `letter` - Letter\n* `sparkles` - Sparkles\n* `folder` - Folder\n* `bell` - Bell\n* `code` - Code\n* `shield` - Shield\n* `stack` - Stack\n* `dashboard` - Dashboard\n* `list` - List\n* `graph` - Graph\n* `pulse` - Pulse\n* `bulb` - Light bulb\n* `calendar` - Calendar\n* `cake` - Cake\n* `megaphone` - Megaphone\n* `wrench` - Wrench\n* `testtube` - Test tube\n* `notebook` - Notebook\n* `piggy` - Piggy bank\n* `coffee` - Coffee\n* `puzzle` - Puzzle\n* `lock` - Lock\n* `headset` - Headset",
+            "enum": [
+                "home",
+                "chats",
+                "analytics",
+                "people",
+                "release",
+                "monitor",
+                "automate",
+                "data",
+                "star",
+                "bolt",
+                "bug",
+                "flask",
+                "rocket",
+                "heart",
+                "target",
+                "book",
+                "globe",
+                "letter",
+                "sparkles",
+                "folder",
+                "bell",
+                "code",
+                "shield",
+                "stack",
+                "dashboard",
+                "list",
+                "graph",
+                "pulse",
+                "bulb",
+                "calendar",
+                "cake",
+                "megaphone",
+                "wrench",
+                "testtube",
+                "notebook",
+                "piggy",
+                "coffee",
+                "puzzle",
+                "lock",
+                "headset"
+            ],
+            "type": "string"
+        },
+        "name": {
+            "description": "New name under the tile.",
+            "maxLength": 120,
+            "type": "string"
+        },
+        "place_id": {
+            "pattern": "^(?!(?:display|reset|create|icons)(?:\\/|$))[A-Za-z0-9_-]{1,64}$",
+            "type": "string"
+        },
+        "position": {
+            "anyOf": [
+                {
+                    "minimum": 0,
+                    "type": "number"
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "description": "New index on the rail, 0 for the top."
+        },
+        "show_pinned": {
+            "description": "Whether the sidebar shows pinned pages.",
+            "type": "boolean"
+        },
+        "show_recents": {
+            "description": "Whether the sidebar shows recent pages.",
+            "type": "boolean"
+        }
+    },
+    "required": ["place_id"],
+    "type": "object"
+}

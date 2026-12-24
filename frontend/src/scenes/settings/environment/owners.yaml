@@ -1,0 +1,16 @@
+version: 1
+owners: []
+rules:
+    - match: ['/ManagedReverseProxy.tsx', '/ProxySDKSetup.tsx']
+      owners: team-platform-features
+    - match: '/SurveySettings.tsx'
+      owners: conversations
+    - match: ['/proxyLogic.test.ts', '/proxyLogic.ts']
+      owners: team-platform-features
+    - match:
+          ['/ReplayTriggers.tsx', '/ReplayTriggers.test.tsx', '/replayTriggersLogic.ts', '/replayTriggersLogic.test.ts']
+      owners: team-replay
+    - match: '/DataDeletion/'
+      owners: team-growth
+    - match: '/SessionRecordingSettings.test.tsx'
+      owners: team-replay

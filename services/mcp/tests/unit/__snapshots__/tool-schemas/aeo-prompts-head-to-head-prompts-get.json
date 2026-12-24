@@ -1,0 +1,65 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "brand": {
+            "description": "Registrable domain of a competitor in the rankings' 'brands', for example 'example.com'.",
+            "maxLength": 253,
+            "minLength": 1,
+            "type": "string"
+        },
+        "branded": {
+            "default": "all",
+            "description": "Which checks to count, by the prompt as it ran: 'all' (default), 'branded' (the prompt names the brand) or 'non_branded'. Every count, the window before included, uses the same checks. Use 'non_branded' to judge visibility, since a prompt that names the brand almost always gets an answer that mentions it. A prompt is branded when its text names the brand: the registrable name of a target domain as a word, case ignored, so 'example' and 'example.com' both name example.com. Branded prompts almost always get answers that mention the brand.\n\n* `all` - All\n* `branded` - Branded\n* `non_branded` - Non-branded",
+            "enum": ["all", "branded", "non_branded"],
+            "type": "string"
+        },
+        "current_prompts": {
+            "default": false,
+            "description": "Count only the checks of prompts that aren't archived. Setup's first results use it, so the answers to prompts archived by a reset don't count.",
+            "type": "boolean"
+        },
+        "date_from": {
+            "anyOf": [
+                {
+                    "maxLength": 32,
+                    "type": "string"
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "description": "First day of the window. Takes a date such as '2026-11-01' or a relative day such as '-30d' (30 days ago), '-2w', 'mStart' (first day of this month) or 'yStart'. Days are whole days in the project's timezone. Default '-30d'. The window from date_from to date_to can cover at most 91 days."
+        },
+        "date_to": {
+            "anyOf": [
+                {
+                    "maxLength": 32,
+                    "type": "string"
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "description": "Last day of the window, included. Takes a date such as '2026-11-01' or a relative day such as '-30d' (30 days ago), '-2w', 'mStart' (first day of this month) or 'yStart'. Days are whole days in the project's timezone. Default today. A later day is read as today."
+        },
+        "engine": {
+            "anyOf": [
+                {
+                    "maxLength": 64,
+                    "type": "string"
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "description": "Only count checks from this answer engine, for example 'claude-web-search'. Omit to count every engine."
+        },
+        "topic": {
+            "description": "The topic whose prompts to list, as in the competitor's 'head_to_head.topics'. Empty for prompts with no topic.",
+            "maxLength": 200,
+            "type": "string"
+        }
+    },
+    "required": ["brand", "topic"],
+    "type": "object"
+}

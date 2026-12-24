@@ -1,0 +1,36 @@
+{
+  "advisory_unknowns": [],
+  "attribution": null,
+  "command": "check",
+  "counts": {
+    "accepted": 0,
+    "advisory": 0,
+    "advisory_unknowns": 0,
+    "moved": 0,
+    "new": 0,
+    "old_unknowns": 0
+  },
+  "exit_code": 2,
+  "findings": [],
+  "format": 1,
+  "headline": "hoglint: the config has an error, so hoglint cannot decide.",
+  "levels": {},
+  "lines": null,
+  "notes": [],
+  "problems": [
+    {
+      "blocking": true,
+      "explain": null,
+      "items": [],
+      "kind": "config",
+      "notes": [],
+      "rows": [],
+      "title": "bogus: unknown section  [?]",
+      "ways": [],
+      "why": ""
+    }
+  ],
+  "rules": {},
+  "unknowns": [],
+  "verdict": "undecided"
+}

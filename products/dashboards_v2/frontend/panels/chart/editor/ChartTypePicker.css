@@ -1,0 +1,8 @@
+.ChartTypePicker {
+    gap: 0.5rem;
+}
+
+/* Lines the section tabs up with the previews' outer edges. */
+.ChartTypePicker__sections {
+    padding-inline: 0.25rem;
+}
