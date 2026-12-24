@@ -6,31 +6,13 @@ import { CodeEditorResizeable } from 'lib/monaco/CodeEditorResizable'
 
 import { JsonType } from '~/types'
 
+import { formatJSON } from './JSONEditorInput.utils'
+
 interface EditorProps {
     onChange?: (val: string | undefined) => void
     value?: JsonType
     readOnly?: boolean
     placeholder?: string
-}
-
-// Pretty-print objects and JSON-string values (objects/arrays) with 2-space indentation so payloads
-// are readable. Bare strings, numbers, and partial/invalid input are passed through untouched so the
-// editor never fights the user mid-typing.
-function formatJSON(value: JsonType): string {
-    if (typeof value === 'object') {
-        // Includes `null` -> 'null', matching the prior rendering for null payloads
-        return JSON.stringify(value, null, 2)
-    }
-    const str = value?.toString() || ''
-    try {
-        const parsed = JSON.parse(str)
-        if (parsed !== null && typeof parsed === 'object') {
-            return JSON.stringify(parsed, null, 2)
-        }
-    } catch {
-        // Not valid JSON (e.g. still being typed) — leave it as-is
-    }
-    return str
 }
 
 export function JSONEditorInput({ onChange, placeholder, value = '', readOnly = false }: EditorProps): JSX.Element {
