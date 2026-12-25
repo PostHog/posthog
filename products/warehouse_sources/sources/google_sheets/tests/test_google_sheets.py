@@ -882,6 +882,89 @@ def _worksheet_handle(title: str, worksheet_id: int) -> mock.MagicMock:
     return handle
 
 
+@pytest.mark.parametrize(
+    "locale, ids, last_id, expected",
+    [
+        pytest.param("en_US", ["2", "3", "4"], 2, [3, 4], id="formatted-row-formula"),
+        pytest.param("fr_FR", ["1\u202f001", "1\u202f002", "1\u202f003"], 1001, [1002, 1003], id="grouped-ids"),
+        pytest.param("de_DE", ["1,5", "2,5", "3,5"], 1.5, [2.5, 3.5], id="decimal-comma"),
+        pytest.param(
+            "en_US",
+            ["9007199254740992", "9007199254740993", "9007199254740994"],
+            9007199254740992,
+            [9007199254740993, 9007199254740994],
+            id="exact-large-integer",
+        ),
+    ],
+)
+def test_formatted_numeric_ids_are_discovered_and_read_incrementally(locale, ids, last_id, expected):
+    config = GoogleSheetsSourceConfig(spreadsheet_url="https://docs.google.com/spreadsheets/d/fake")
+    worksheet = _worksheet_handle("sheet1", 123)
+    client = _sheets_client_listing(worksheet)
+    spreadsheet = client.open_by_url.return_value
+    spreadsheet.locale = locale
+    worksheet.spreadsheet = spreadsheet
+    spreadsheet.timezone = "Etc/UTC"
+    spreadsheet.fetch_sheet_metadata.return_value = {"sheets": []}
+    headers = ["label", "id"]
+    grid = [headers, *[["entry", value] for value in ids]]
+    # FORMATTED_VALUE is the default for values:batchGet, including formula results such as =ROW().
+    spreadsheet.values_batch_get.return_value = {"valueRanges": [{"values": grid[:2]}]}
+    worksheet.get_all_values.return_value = [headers]
+    worksheet.get.return_value = grid
+
+    module = "products.warehouse_sources.sources.google_sheets.google_sheets"
+    with (
+        mock.patch(f"{module}.google_sheets_client", return_value=client),
+        mock.patch(f"{module}._get_worksheet", return_value=worksheet),
+    ):
+        schemas = discover_worksheet_schemas(config)
+        response = google_sheets_source(
+            config,
+            schemas[0].worksheet.name,
+            db_incremental_field_last_value=last_id,
+            api_version=GOOGLE_SHEETS_API_VERSION_V4,
+            should_use_incremental_field=True,
+            worksheet_id=schemas[0].worksheet.worksheet_id,
+        )
+        tables = list(cast(Iterable[Any], response.items()))
+
+    assert len(schemas[0].incremental_fields) == 1
+    assert schemas[0].incremental_fields[0]["field"] == "id"
+    assert response.primary_keys == ["id"]
+    assert tables[0].column("id").to_pylist() == expected
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [["id"], [""]],
+        [["id"], ["not numeric"]],
+        [["id"], ["=ROW()"]],
+        [["id"], ["NaN"]],
+        [["id"], ["Infinity"]],
+        [["id"], [True]],
+        [["label", "id"], ["only label"]],
+        [["id", "id"], [2, 3]],
+        [["ID"], ["2"]],
+    ],
+)
+def test_discovery_does_not_offer_an_invalid_numeric_id(rows):
+    config = GoogleSheetsSourceConfig(spreadsheet_url="https://docs.google.com/spreadsheets/d/fake")
+    worksheet = _worksheet_handle("sheet1", 123)
+    client = _sheets_client_listing(worksheet)
+    spreadsheet = client.open_by_url.return_value
+    spreadsheet.locale = "en_US"
+    spreadsheet.values_batch_get.return_value = {"valueRanges": [{"values": rows}]}
+
+    with mock.patch(
+        "products.warehouse_sources.sources.google_sheets.google_sheets.google_sheets_client", return_value=client
+    ):
+        schemas = discover_worksheet_schemas(config)
+
+    assert schemas[0].incremental_fields == []
+
+
 def test_discover_worksheet_schemas_skips_unparseable_range():
     """Google rejects the unbounded "1:2" row range with a 400 'Unable to parse range' for some
     worksheets (e.g. empty sheets). That deterministic error must not break schema discovery — the
@@ -892,8 +975,9 @@ def test_discover_worksheet_schemas_skips_unparseable_range():
     unparseable = _api_error(400, "Unable to parse range: 'csm_followups'!1:2", "INVALID_ARGUMENT")
     handle.get_all_values.side_effect = unparseable
     readable = _worksheet_handle("budget", 124)
-    readable.get_all_values.return_value = [["id"], [1]]
+    readable.get_all_values.return_value = [["id"], ["1"]]
     client = _sheets_client_listing(handle, readable)
+    client.open_by_url.return_value.locale = "en_US"
     client.open_by_url.return_value.values_batch_get.side_effect = unparseable
 
     with mock.patch(
