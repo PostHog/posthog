@@ -2,6 +2,8 @@ import pytest
 
 from django.test import SimpleTestCase
 
+from parameterized import parameterized
+
 from products.cdp.backend.models.plugin import PluginConfig
 from products.cdp.backend.templates.customerio.template_customerio import (
     TemplateCustomerioMigrator,
@@ -108,6 +110,148 @@ class TestTemplateCustomerio(BaseHogFunctionTemplateTest):
             "email": "example@posthog.com",
             "name": "example",
         }
+
+    @parameterized.expand(
+        [
+            (
+                "fresh_identify",
+                "$identify",
+                "automatic",
+                True,
+                {},
+                {
+                    "$set": {"name": "fresh", "plan": "pro"},
+                    "$set_once": {"first_value": "not_included"},
+                    "event_only": "not_included",
+                },
+                {},
+                {"name": "fresh", "plan": "pro"},
+            ),
+            (
+                "stale_person_properties",
+                "$identify",
+                "automatic",
+                True,
+                {"name": "stale", "locale": "en"},
+                {"$set": {"name": "fresh", "plan": "pro", "enabled": False, "count": 0}},
+                {},
+                {"name": "fresh", "locale": "en", "plan": "pro", "enabled": False, "count": 0},
+            ),
+            (
+                "automatic_set_event",
+                "$set",
+                "automatic",
+                True,
+                {"plan": "basic"},
+                {"$set": {"plan": "pro"}},
+                {},
+                {"plan": "pro"},
+            ),
+            (
+                "explicit_identify",
+                "custom_event",
+                "identify",
+                True,
+                {},
+                {"$set": {"name": "fresh"}},
+                {},
+                {"name": "fresh"},
+            ),
+            (
+                "configured_mapping_wins",
+                "$identify",
+                "automatic",
+                True,
+                {"name": "stale", "locale": "en"},
+                {"$set": {"name": "fresh", "plan": "pro"}},
+                {"name": "mapped"},
+                {"name": "mapped", "locale": "en", "plan": "pro"},
+            ),
+            (
+                "missing_set",
+                "$identify",
+                "automatic",
+                True,
+                {"name": "stored"},
+                {},
+                {},
+                {"name": "stored"},
+            ),
+            (
+                "empty_set",
+                "$identify",
+                "automatic",
+                True,
+                {"name": "stored"},
+                {"$set": {}},
+                {},
+                {"name": "stored"},
+            ),
+            (
+                "malformed_set",
+                "$identify",
+                "automatic",
+                True,
+                {"name": "stored"},
+                {"$set": ["not", "a", "dictionary"]},
+                {},
+                {"name": "stored"},
+            ),
+            (
+                "null_person_properties",
+                "$identify",
+                "automatic",
+                True,
+                None,
+                {"$set": {"plan": "pro"}},
+                {},
+                {"plan": "pro"},
+            ),
+            (
+                "long_fresh_value_truncated",
+                "$identify",
+                "automatic",
+                True,
+                {},
+                {"$set": {"name": "x" * 1001}},
+                {},
+                {"name": "x" * 1000},
+            ),
+            (
+                "all_properties_disabled",
+                "$identify",
+                "automatic",
+                False,
+                {"secret": "stored"},
+                {"$set": {"secret": "fresh"}},
+                {"name": "mapped"},
+                {"name": "mapped"},
+            ),
+            (
+                "non_identify_event",
+                "custom_event",
+                "automatic",
+                True,
+                {"name": "stored"},
+                {"$set": {"plan": "pro"}, "count": 3},
+                {"name": "mapped"},
+                {"$set": {"plan": "pro"}, "count": 3, "name": "mapped"},
+            ),
+        ]
+    )
+    def test_identify_attributes_use_fresh_set_properties(
+        self, _name, event_name, action, include_all, person_properties, event_properties, mapped, expected
+    ):
+        self.run_function(
+            inputs=create_inputs(action=action, include_all_properties=include_all, attributes=mapped),
+            globals={
+                "event": {"event": event_name, "properties": event_properties},
+                "person": {"properties": person_properties},
+            },
+        )
+        calls = self.get_mock_fetch_calls()
+        assert len(calls) == 1
+        assert calls[0][1]["body"]["attributes"] == expected
 
     def test_automatic_action_mapping(self):
         for event_name, expected_action in [
