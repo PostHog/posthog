@@ -44,7 +44,20 @@ if (action == 'automatic') {
     }
 }
 
-let attributes := inputs.include_all_properties ? action == 'identify' ? person.properties : event.properties : {}
+let attributes := {}
+if (inputs.include_all_properties) {
+    if (action == 'identify') {
+        attributes := person.properties ?? {}
+        // Person processing can lag behind this event. The new $set values take precedence.
+        if (typeof(event.properties.$set) == 'object') {
+            for (let key, value in event.properties.$set) {
+                attributes[key] := value
+            }
+        }
+    } else {
+        attributes := event.properties
+    }
+}
 if (inputs.include_all_properties and action != 'identify' and not empty(event.elements_chain)) {
     attributes['$elements_chain'] := event.elements_chain
 }
@@ -190,7 +203,7 @@ if (res.status >= 400) {
             "key": "include_all_properties",
             "type": "boolean",
             "label": "Include all properties as attributes",
-            "description": "If set, all event properties will be included as attributes. Individual attributes can be overridden below. For identify events the Person properties will be used.",
+            "description": "If set, all event properties will be included as attributes. Individual attributes can be overridden below. For identify events, Person properties are included with fresh $set values taking precedence.",
             "default": False,
             "secret": False,
             "required": True,
