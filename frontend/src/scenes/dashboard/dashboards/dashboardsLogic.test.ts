@@ -1,6 +1,7 @@
 import { MOCK_DEFAULT_USER } from 'lib/api.mock'
 
 import { router } from 'kea-router'
+import { getRouterContext } from 'kea-router/lib/router'
 import { expectLogic, truth } from 'kea-test-utils'
 
 import { moveToLogic } from 'lib/components/FileSystem/MoveTo/moveToLogic'
@@ -226,18 +227,30 @@ describe('dashboardsLogic', () => {
         expect(logic.values.filters).toEqual(DEFAULT_FILTERS)
     })
 
-    it('clears the created by filter when switching to my dashboards', async () => {
-        await expectLogic(logic, () => {
-            logic.actions.setFilters({ createdBy: [OTHER_USER.id] })
-        }).toFinishAllListeners()
+    it.each([DashboardsTab.All, DashboardsTab.Yours])(
+        'clears the filter chips but keeps the search when switching to the %s tab',
+        async (tab) => {
+            await expectLogic(logic, () => {
+                logic.actions.setFilters({
+                    createdBy: [OTHER_USER.id],
+                    pinned: true,
+                    shared: true,
+                    tags: ['finance'],
+                    folder: 'Marketing',
+                })
+                logic.actions.setSearch('needle')
+            }).toFinishAllListeners()
 
-        await expectLogic(logic, () => {
-            logic.actions.setCurrentTab(DashboardsTab.Yours)
-        }).toFinishAllListeners()
+            await expectLogic(logic, () => {
+                logic.actions.setCurrentTab(tab)
+            }).toFinishAllListeners()
 
-        expect(logic.values.filters.createdBy).toBe('All users')
-        expect(router.values.searchParams.created_by).toBeUndefined()
-    })
+            expect(logic.values.filters).toEqual({ ...DEFAULT_FILTERS, search: 'needle' })
+            expect(router.values.searchParams).toEqual(
+                tab === DashboardsTab.All ? { search: 'needle' } : { search: 'needle', tab }
+            )
+        }
+    )
 
     it('replaces tag results for a new search and appends the next page', async () => {
         await expectLogic(logic, () => {
@@ -492,27 +505,42 @@ describe('dashboardsLogic', () => {
         expect(lastRequestUrl!.searchParams.getAll('tags')).toEqual(['finance', 'q4'])
     })
 
-    it('refetches when tags change while a search is active', async () => {
+    it.each([
+        {
+            name: 'a tag is picked',
+            initialTags: [],
+            change: () => logic.actions.setFilters({ tags: ['finance'] }),
+            expectedTags: ['finance'],
+        },
+        {
+            name: 'a tab switch clears the tags',
+            initialTags: ['finance'],
+            change: () => logic.actions.setCurrentTab(DashboardsTab.Yours),
+            expectedTags: [],
+        },
+    ])('refetches when $name while a search is active', async ({ initialTags, change, expectedTags }) => {
         let requestCount = 0
+        let lastRequestTags: string[] = []
         useMocks({
             get: {
-                '/api/environments/:team_id/dashboards/': () => {
+                '/api/environments/:team_id/dashboards/': ({ request }) => {
                     requestCount += 1
+                    lastRequestTags = new URL(request.url).searchParams.getAll('tags')
                     return [200, { count: 0, next: null, previous: null, results: [] }]
                 },
             },
         })
 
         await expectLogic(logic, () => {
+            logic.actions.setFilters({ tags: initialTags })
             logic.actions.setSearch('sales')
         }).toDispatchActions(['loadSearchedDashboardsSuccess'])
         const afterSearch = requestCount
 
-        await expectLogic(logic, () => {
-            logic.actions.setFilters({ tags: ['finance'] })
-        }).toDispatchActions(['loadSearchedDashboardsSuccess'])
+        await expectLogic(logic, change).toDispatchActions(['loadSearchedDashboardsSuccess'])
 
         expect(requestCount).toBe(afterSearch + 1)
+        expect(lastRequestTags).toEqual(expectedTags)
     })
 
     it('syncs search to URL when setSearch is called', async () => {
@@ -625,6 +653,19 @@ describe('dashboardsLogic', () => {
             filters: expect.objectContaining({ pinned: true }),
         })
         expect(router.values.searchParams['tab']).toBeUndefined()
+    })
+
+    it('opens a link with a tab and filters as a single history entry that keeps the filters', async () => {
+        router.actions.push(urls.dashboards())
+        await expectLogic(logic).toFinishAllListeners()
+        const historyEntries = getRouterContext().historyStateCount
+
+        router.actions.push(urls.dashboards(), { tab: DashboardsTab.Yours, pinned: true })
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(getRouterContext().historyStateCount).toBe(historyEntries + 1)
+        expect(router.values.searchParams).toEqual({ tab: DashboardsTab.Yours, pinned: true })
+        expect(logic.values).toMatchObject({ currentTab: DashboardsTab.Yours, filters: { pinned: true } })
     })
 
     it('keeps the cross-project tab selected from the URL', async () => {
