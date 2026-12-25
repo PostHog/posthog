@@ -54,6 +54,8 @@ export const DEFAULT_FILTERS: DashboardsFilters = {
     folder: null,
 }
 
+const FILTER_CHIP_URL_PARAMS = ['created_by', 'pinned', 'shared', 'tags', 'folder']
+
 export function hasDashboardFilters(filters: DashboardsFilters): boolean {
     return Boolean(
         filters.search ||
@@ -253,6 +255,9 @@ export interface dashboardsLogicActions {
     setCurrentTab: (tab: DashboardsTab) => {
         tab: DashboardsTab
     }
+    setCurrentTabFromUrl: (tab: DashboardsTab) => {
+        tab: DashboardsTab
+    }
     setFilters: (filters: Partial<DashboardsFilters>) => {
         filters: Partial<DashboardsFilters>
     }
@@ -321,6 +326,7 @@ export const dashboardsLogic = kea<dashboardsLogicType>([
             onStillSelected?: (ids: number[]) => void
         ) => ({ ids, method, onStillSelected }),
         setCurrentTab: (tab: DashboardsTab) => ({ tab }),
+        setCurrentTabFromUrl: (tab: DashboardsTab) => ({ tab }),
         setSearch: (search: string) => ({ search }),
         setFilters: (filters: Partial<DashboardsFilters>) => ({
             filters,
@@ -346,6 +352,7 @@ export const dashboardsLogic = kea<dashboardsLogicType>([
                 DashboardsTab.All as DashboardsTab,
                 {
                     setCurrentTab: (_, { tab }) => tab,
+                    setCurrentTabFromUrl: (_, { tab }) => tab,
                 },
             ],
 
@@ -359,8 +366,7 @@ export const dashboardsLogic = kea<dashboardsLogicType>([
                             ...filters,
                         }),
                     setSearch: (state, { search }) => ({ ...state, search }),
-                    setCurrentTab: (state, { tab }) =>
-                        tab === DashboardsTab.Yours ? { ...state, createdBy: DEFAULT_FILTERS.createdBy } : state,
+                    setCurrentTab: (state) => ({ ...DEFAULT_FILTERS, search: state.search }),
                 },
             ],
             tagSearch: [
@@ -572,8 +578,8 @@ export const dashboardsLogic = kea<dashboardsLogicType>([
         setCurrentTab: () => {
             const tab = values.currentTab === DashboardsTab.All ? undefined : values.currentTab
             const searchParams: Record<string, any> = { ...router.values.searchParams, tab }
-            if (values.currentTab === DashboardsTab.Yours) {
-                delete searchParams['created_by']
+            for (const param of FILTER_CHIP_URL_PARAMS) {
+                delete searchParams[param]
             }
             if (objectsEqual(searchParams, router.values.searchParams)) {
                 return
@@ -654,12 +660,14 @@ export const dashboardsLogic = kea<dashboardsLogicType>([
             const tabsFromUrl: DashboardsTab[] = [DashboardsTab.Yours, DashboardsTab.CrossProject]
             const tab = tabsFromUrl.includes(requestedTab) ? requestedTab : DashboardsTab.All
             if (values.currentTab !== tab) {
-                actions.setCurrentTab(tab)
+                // setCurrentTab clears the filters, but a link that sets the tab can also carry
+                // filters, for example ?tab=yours&pinned=true. The code below applies those filters.
+                actions.setCurrentTabFromUrl(tab)
             }
 
             const hasFilterParams =
                 requestedTab === DashboardsTab.Pinned ||
-                ['created_by', 'pinned', 'shared', 'tags', 'folder', 'search'].some((key) => key in searchParams)
+                [...FILTER_CHIP_URL_PARAMS, 'search'].some((key) => key in searchParams)
             if (tab === DashboardsTab.Yours && values.filters.createdBy !== DEFAULT_FILTERS.createdBy) {
                 actions.setFilters({ createdBy: DEFAULT_FILTERS.createdBy })
             }
@@ -720,7 +728,7 @@ export const dashboardsLogic = kea<dashboardsLogicType>([
             }
         },
     })),
-    listeners(({ actions, values, cache }) => ({
+    listeners(({ actions, values, selectors, cache }) => ({
         bulkDeleteDashboardsSuccess: ({ bulkDeleteResponse, payload }) => {
             const removedIds = new Set(getRemovedDashboardIds(bulkDeleteResponse))
             payload?.onStillSelected(
@@ -775,6 +783,15 @@ export const dashboardsLogic = kea<dashboardsLogicType>([
         // on that one instead would drop the ticks before any move had landed.
         [moveToLogic.actionTypes.closeMoveToModal]: () => {
             cache.awaitingMove = undefined
+        },
+        setCurrentTab: (_, __, ___, previousState) => {
+            const previous = selectors.filters(previousState)
+            const { search, tags, folder } = values.filters
+            const serverFiltersChanged =
+                !objectsEqual(previous.tags ?? [], tags ?? []) || (previous.folder ?? null) !== (folder ?? null)
+            if (search && serverFiltersChanged) {
+                actions.loadSearchedDashboards({ search, tags: tags ?? [], folder: folder ?? null })
+            }
         },
         setSearch: ({ search }) => {
             actions.loadSearchedDashboards({
