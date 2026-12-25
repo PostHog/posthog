@@ -1,4 +1,5 @@
 import io
+import json
 import base64
 from typing import cast
 from zipfile import ZipFile
@@ -7,9 +8,12 @@ from unittest import mock
 
 from django.test import SimpleTestCase, override_settings
 
+from parameterized import parameterized
+
 from posthog.egress.limiter.policies import Priority
 from posthog.plugins.utils import (
     download_plugin_archive,
+    extract_plugin_code,
     get_file_from_archive,
     get_file_from_zip_archive,
     parse_url,
@@ -660,6 +664,66 @@ class TestPluginsUtils(SimpleTestCase):
                 "https://registry.npmjs.org/@posthog/helloworldplugin/-/helloworldplugin-0.0.0.tgz",
                 headers={"Authorization": "Bearer MY_NPM_TOKEN"},
             )
+
+    @parameterized.expand(
+        [
+            (
+                "github_raw_query_value",
+                f"https://github.com/PostHog/helloworldplugin/commit/{HELLO_WORLD_PLUGIN_GITHUB_ZIP[0]}"
+                "?private_token=TOKEN?EXTRA&ignored=one?two",
+                f"https://github.com/PostHog/helloworldplugin/archive/{HELLO_WORLD_PLUGIN_GITHUB_ZIP[0]}.zip",
+                {"Authorization": "token TOKEN?EXTRA"},
+                "helloworldplugin",
+            ),
+            (
+                "gitlab_encoded_token",
+                f"https://gitlab.com/mariusandra/helloworldplugin/-/commit/{HELLO_WORLD_PLUGIN_GITLAB_ZIP[0]}"
+                "?ignored=one?two&private_token=TOKEN%3FEXTRA",
+                "https://gitlab.com/api/v4/projects/mariusandra%2Fhelloworldplugin/repository/archive.zip"
+                f"?sha={HELLO_WORLD_PLUGIN_GITLAB_ZIP[0]}",
+                {"Authorization": "Bearer TOKEN?EXTRA"},
+                "hellojsplugin",
+            ),
+            (
+                "npm_scoped_package",
+                "https://www.npmjs.com/package/@posthog/helloworldplugin/v/0.0.0"
+                "?private_token=TOKEN?EXTRA&ignored=one?two#readme",
+                "https://registry.npmjs.org/@posthog/helloworldplugin/-/helloworldplugin-0.0.0.tgz",
+                {"Authorization": "Bearer TOKEN?EXTRA"},
+                "helloworldplugin",
+            ),
+            (
+                "npm_package_without_token",
+                "https://www.npmjs.com/package/posthog-helloworld-plugin/v/0.0.0?ignored=one?two&other=three",
+                "https://registry.npmjs.org/posthog-helloworld-plugin/-/posthog-helloworld-plugin-0.0.0.tgz",
+                {},
+                "helloworldplugin",
+            ),
+        ]
+    )
+    def test_download_plugin_archive_with_multiple_question_marks(
+        self, mock_get, mock_github_request, _name, input_url, expected_url, expected_headers, expected_name
+    ):
+        archive = download_plugin_archive(input_url)
+        mock_get.assert_called_once_with(expected_url, headers=expected_headers)
+        mock_github_request.assert_not_called()
+        plugin = extract_plugin_code(archive)
+        self.assertEqual(json.loads(plugin.plugin_json)["name"], expected_name)
+        self.assertTrue(plugin.index_ts)
+
+    def test_parse_url_preserves_encoded_query_characters_and_first_token(self, mock_get, mock_github_request):
+        parsed_url = parse_url(
+            "https://github.com/PostHog/helloworldplugin?private_token=TOKEN%3FEXTRA%23HASH&private_token=OTHER"
+        )
+        self.assertEqual(parsed_url["private_token"], "TOKEN?EXTRA#HASH")
+        mock_get.assert_not_called()
+        mock_github_request.assert_not_called()
+
+    def test_parse_url_rejects_unsupported_urls_with_multiple_question_marks(self, mock_get, mock_github_request):
+        with self.assertRaisesRegex(Exception, "Must be a GitHub/GitLab repository or npm package URL"):
+            parse_url("https://github.com.example.invalid/PostHog/helloworldplugin?ignored=one?two")
+        mock_get.assert_not_called()
+        mock_github_request.assert_not_called()
 
     def test_get_file_from_archive(self, mock_get, mock_github_request):
         plugin_json_zip = cast(
