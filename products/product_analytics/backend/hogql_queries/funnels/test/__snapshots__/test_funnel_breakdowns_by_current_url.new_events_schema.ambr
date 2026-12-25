@@ -11,7 +11,7 @@
   FROM
     (SELECT countIf(ifNull(notEquals(bitAnd(steps_bitfield, 1), 0), 1)) AS step_1,
             countIf(ifNull(notEquals(bitAnd(steps_bitfield, 2), 0), 1)) AS step_2,
-            groupArrayIf(timings[1], ifNull(greater(timings[1], 0), 0)) AS step_1_conversion_times,
+            groupArrayIf(timings[1], ifNull(greaterOrEquals(step_reached, 1), 0)) AS step_1_conversion_times,
             groupArrayIf(arraySum(timings), ifNull(greaterOrEquals(step_reached, 1), 0)) AS total_conversion_times,
             rowNumberInAllBlocks() AS row_number,
             if(less(row_number, 100), breakdown, ['Other']) AS final_prop
@@ -81,7 +81,7 @@
   FROM
     (SELECT countIf(ifNull(notEquals(bitAnd(steps_bitfield, 1), 0), 1)) AS step_1,
             countIf(ifNull(notEquals(bitAnd(steps_bitfield, 2), 0), 1)) AS step_2,
-            groupArrayIf(timings[1], ifNull(greater(timings[1], 0), 0)) AS step_1_conversion_times,
+            groupArrayIf(timings[1], ifNull(greaterOrEquals(step_reached, 1), 0)) AS step_1_conversion_times,
             groupArrayIf(arraySum(timings), ifNull(greaterOrEquals(step_reached, 1), 0)) AS total_conversion_times,
             rowNumberInAllBlocks() AS row_number,
             if(less(row_number, 100), breakdown, ['Other']) AS final_prop
@@ -151,7 +151,7 @@
   FROM
     (SELECT countIf(ifNull(notEquals(bitAnd(steps_bitfield, 1), 0), 1)) AS step_1,
             countIf(ifNull(notEquals(bitAnd(steps_bitfield, 2), 0), 1)) AS step_2,
-            groupArrayIf(timings[1], ifNull(greater(timings[1], 0), 0)) AS step_1_conversion_times,
+            groupArrayIf(timings[1], ifNull(greaterOrEquals(step_reached, 1), 0)) AS step_1_conversion_times,
             groupArrayIf(arraySum(timings), ifNull(greaterOrEquals(step_reached, 1), 0)) AS total_conversion_times,
             rowNumberInAllBlocks() AS row_number,
             if(less(row_number, 100), breakdown, ['Other']) AS final_prop
@@ -221,7 +221,7 @@
   FROM
     (SELECT countIf(ifNull(notEquals(bitAnd(steps_bitfield, 1), 0), 1)) AS step_1,
             countIf(ifNull(notEquals(bitAnd(steps_bitfield, 2), 0), 1)) AS step_2,
-            groupArrayIf(timings[1], ifNull(greater(timings[1], 0), 0)) AS step_1_conversion_times,
+            groupArrayIf(timings[1], ifNull(greaterOrEquals(step_reached, 1), 0)) AS step_1_conversion_times,
             groupArrayIf(arraySum(timings), ifNull(greaterOrEquals(step_reached, 1), 0)) AS total_conversion_times,
             rowNumberInAllBlocks() AS row_number,
             if(less(row_number, 100), breakdown, ['Other']) AS final_prop

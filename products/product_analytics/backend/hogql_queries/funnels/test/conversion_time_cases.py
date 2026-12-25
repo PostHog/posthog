@@ -150,6 +150,48 @@ def funnel_conversion_time_test_factory(funnel_order_type: FunnelOrderType):
             self.assertEqual(results[1]["median_conversion_time"], 7200)
             self.assertEqual(results[2]["median_conversion_time"], 5400)
 
+        def test_funnel_step_conversion_times_include_same_second_conversions(self):
+            query = FunnelsQuery(
+                dateRange=DateRange(
+                    date_from="2020-01-01",
+                    date_to="2020-01-08",
+                ),
+                funnelsFilter=FunnelsFilter(
+                    funnelOrderType=funnel_order_type,
+                ),
+                series=[
+                    EventsNode(
+                        event="cart",
+                        name="cart",
+                    ),
+                    EventsNode(
+                        event="checkout",
+                        name="checkout",
+                    ),
+                ],
+            )
+
+            cart = {"event": "cart", "timestamp": datetime(2020, 1, 1, 12)}
+            same_second_checkout = {"event": "checkout", "timestamp": datetime(2020, 1, 1, 12)}
+            journeys_for(
+                {
+                    "same_second1": [cart, same_second_checkout],
+                    "same_second2": [cart, same_second_checkout],
+                    "same_second3": [cart, same_second_checkout],
+                    "slow": [cart, {"event": "checkout", "timestamp": datetime(2020, 1, 1, 12, 1, 40)}],
+                    # Never reaches the second step, so must not count as a conversion of 0 seconds
+                    "stopped_after_cart": [cart],
+                },
+                self.team,
+            )
+
+            results = FunnelsQueryRunner(query=query, team=self.team).calculate().results
+
+            self.assertEqual(results[0]["count"], 5)
+            self.assertEqual(results[1]["count"], 4)
+            self.assertEqual(results[1]["average_conversion_time"], 25)
+            self.assertEqual(results[1]["median_conversion_time"], 0)
+
         def test_funnel_times_with_different_conversion_windows(self):
             query = FunnelsQuery(
                 dateRange=DateRange(
