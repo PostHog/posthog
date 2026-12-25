@@ -7730,6 +7730,46 @@ class TestTrendsQueryRunner(ClickhouseTestMixin, APIBaseTest):
             "With explicitDate=True, only includes events within the 7-day filter even with relative dates",
         )
 
+    @parameterized.expand(
+        [
+            ("min_positive_values", PropertyMathType.MIN, [10, 20], 10.0),
+            ("max_negative_values", PropertyMathType.MAX, [-20, -10], -10.0),
+        ]
+    )
+    def test_breakdown_array_fold_uses_operation_identity(
+        self,
+        _name: str,
+        math: PropertyMathType,
+        values: list[int],
+        expected_value: float,
+    ):
+        create_property_definition(team_id=self.team.id, name="category", property_type=PropertyType.String)
+        create_property_definition(team_id=self.team.id, name="ram_mb", property_type=PropertyType.Numeric)
+
+        for i, ram_mb in enumerate(values):
+            _create_event(
+                team=self.team,
+                event="server_created",
+                distinct_id=f"person_{i}",
+                timestamp="2020-01-11T12:00:00Z",
+                properties={"category": "A", "ram_mb": ram_mb},
+            )
+
+        flush_persons_and_events()
+
+        response = self._run_trends_query(
+            "2020-01-09",
+            "2020-01-20",
+            IntervalType.DAY,
+            [EventsNode(event="server_created", math=math, math_property="ram_mb")],
+            None,
+            BreakdownFilter(breakdown="category", breakdown_type=BreakdownType.EVENT),
+        )
+
+        assert len(response.results) == 1
+        self.assertEqual(response.results[0]["breakdown_value"], "A")
+        self.assertEqual(response.results[0]["data"][2], expected_value)
+
     def test_breakdown_other_aggregates_correctly(self):
         """
         Test that the "Other" breakdown correctly sums values across all breakdown values
