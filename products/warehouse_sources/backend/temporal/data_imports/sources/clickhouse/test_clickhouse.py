@@ -1310,6 +1310,78 @@ class TestGetRowsBatching:
         assert [table.schema.field("n").type for table in yielded] == [expected_type, expected_type]
         assert [table.column("n").to_pylist() for table in yielded] == [[1, None], [big]]
 
+    def test_restores_arrow_temporal_types_before_widening_unsigned_integers(self):
+        columns = [
+            ClickHouseColumn("id", "Int64", False),
+            ClickHouseColumn("day", "Date", False),
+            ClickHouseColumn("created_at", "DateTime", False),
+            ClickHouseColumn("local_at", "Nullable(DateTime('America/New_York'))", True),
+            ClickHouseColumn("count", "UInt32", False),
+            ClickHouseColumn("exact_at", "DateTime64(3, 'UTC')", False),
+        ]
+        # Some ClickHouse ArrowStream versions expose Date as days in uint16 and DateTime
+        # as epoch seconds in uint32, despite the logical types discovered from system.columns.
+        schema = pa.schema(
+            [
+                pa.field("id", pa.int64(), nullable=False),
+                pa.field("day", pa.uint16(), nullable=False),
+                pa.field("created_at", pa.uint32(), nullable=False),
+                pa.field("local_at", pa.uint32(), nullable=True),
+                pa.field("count", pa.uint32(), nullable=False),
+                pa.field("exact_at", pa.timestamp("ms", tz="UTC"), nullable=False),
+            ]
+        )
+        blocks = [
+            pa.RecordBatch.from_pylist(
+                [{"id": 1, "day": 0, "created_at": 0, "local_at": None, "count": 3, "exact_at": 1}], schema=schema
+            ),
+            pa.RecordBatch.from_pylist(
+                [
+                    {
+                        "id": 2,
+                        "day": 65535,
+                        "created_at": 4294967295,
+                        "local_at": 1767268800,
+                        "count": 4294967295,
+                        "exact_at": 1234,
+                    }
+                ],
+                schema=schema,
+            ),
+            pa.RecordBatch.from_pylist(
+                [{"id": 3, "day": 2, "created_at": 2, "local_at": 0, "count": 10, "exact_at": 3}], schema=schema
+            ),
+        ]
+
+        with patch.object(ch_module, "YIELD_TARGET_ROWS", 2):
+            yielded = self._run_get_rows(blocks, columns=columns)
+
+        expected_schema = pa.schema([column.to_arrow_field() for column in columns]).set(
+            4, pa.field("count", pa.int64(), nullable=False)
+        )
+        assert [table.num_rows for table in yielded] == [2, 1]
+        assert [table.schema for table in yielded] == [expected_schema, expected_schema]
+        result = pa.concat_tables(yielded)
+        assert result.column("day").cast(pa.int32()).to_pylist() == [0, 65535, 2]
+        assert result.column("created_at").cast(pa.int64()).to_pylist() == [0, 4294967295, 2]
+        assert result.column("local_at").cast(pa.int64()).to_pylist() == [None, 1767268800, 0]
+        assert result.column("count").to_pylist() == [3, 4294967295, 10]
+        assert result.column("exact_at").cast(pa.int64()).to_pylist() == [1, 1234, 3]
+
+    def test_keeps_temporal_columns_that_arrow_already_represents_logically(self):
+        columns = [
+            ClickHouseColumn("day", "Date", False),
+            ClickHouseColumn("created_at", "DateTime('UTC')", True),
+        ]
+        schema = pa.schema([column.to_arrow_field() for column in columns])
+        block = pa.RecordBatch.from_pylist(
+            [{"day": 0, "created_at": None}, {"day": 1, "created_at": 123}], schema=schema
+        )
+
+        yielded = self._run_get_rows([block], columns=columns)
+
+        assert yielded == [pa.Table.from_batches([block])]
+
     def test_skips_empty_blocks(self):
         blocks = [self._block(0), self._block(50), self._block(0)]
         yielded = self._run_get_rows(blocks)

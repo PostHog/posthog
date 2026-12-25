@@ -1666,6 +1666,27 @@ def _ticks_to_timestamp(ticks: Sequence[Any], precision: int, timestamp_type: pa
     return pa.array(ticks, type=pa.int64()).cast(timestamp_type)
 
 
+def _restore_arrow_temporal_types(batch: pa.RecordBatch, temporal_types: dict[str, pa.DataType]) -> pa.RecordBatch:
+    # Some ClickHouse servers emit Date as uint16 days since the epoch and DateTime as uint32
+    # epoch seconds. Only convert these columns, not actual unsigned integers or other Arrow types.
+    if not temporal_types:
+        return batch
+    for index, field in enumerate(batch.schema):
+        target_type = temporal_types.get(field.name)
+        if target_type is None:
+            continue
+        if field.type == pa.uint16() and pa.types.is_date32(target_type):
+            signed_type: pa.DataType = pa.int32()
+        elif field.type == pa.uint32() and isinstance(target_type, pa.TimestampType):
+            signed_type = pa.int64()
+        else:
+            continue
+        # Arrow's temporal casts require the signed storage type as an intermediate.
+        column = batch.column(index).cast(signed_type).cast(target_type)
+        batch = batch.set_column(index, field.with_type(target_type), column)
+    return batch
+
+
 # Delta Lake has no unsigned integers, so delta-rs stores uintN as the signed intN of the same
 # width. The first batch then fixes a column that a later batch with a value above the signed
 # maximum can't be cast into. Widening to the next signed type keeps every value. UInt64 has no
@@ -1753,9 +1774,16 @@ def _stream_record_batches(
         return
 
     with arrow_stream as batches:
+        # Restore the logical types from the projected source metadata before the pipeline widens
+        # true unsigned integer fields for Delta Lake. Already-logical Arrow temporal fields are untouched.
+        temporal_types: dict[str, pa.DataType] = {}
+        for column in columns:
+            inner, _ = _strip_type_modifiers(column.data_type)
+            if inner == "Date" or _DATETIME_RE.match(inner):
+                temporal_types[column.name] = column.to_arrow_field().type
         for batch in batches:
             _validate_arrow_batch(batch)
-            yield batch
+            yield _restore_arrow_temporal_types(batch, temporal_types)
 
 
 def clickhouse_source(
