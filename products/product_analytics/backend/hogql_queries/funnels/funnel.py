@@ -236,7 +236,8 @@ class FunnelUDF(FunnelUDFMixin, FunnelBase):
 
         conversion_time_arrays = ",".join(
             [
-                f"groupArrayIf(timings[{i}], timings[{i}] > 0) AS step_{i}_conversion_times"
+                # Filter on the step, not on the timing, because a conversion within the same second takes 0 seconds
+                f"groupArrayIf(timings[{i}], step_reached >= {i}) AS step_{i}_conversion_times"
                 for i in range(1, self.context.max_steps)
             ]
         )
