@@ -1,4 +1,5 @@
 import re
+import math
 import time
 import random
 import decimal
@@ -208,9 +209,9 @@ def _resolve_column_names(headers: list[str]) -> list[str]:
 _GROUP_SPACES = (" ", " ", " ")
 
 
-def _spreadsheet_locale(worksheet: gspread.Worksheet) -> Locale | None:
+def _spreadsheet_locale(spreadsheet: gspread.Spreadsheet) -> Locale | None:
     try:
-        return Locale.parse(worksheet.spreadsheet.locale)
+        return Locale.parse(spreadsheet.locale)
     except (KeyError, UnknownLocaleError, ValueError, TypeError):
         return None
 
@@ -645,10 +646,11 @@ def discover_worksheet_schemas(
     spreadsheet, handles = _list_worksheets(config, _DISCOVERY_RETRY_BUDGET)
     selected = [handle for handle in handles if names is None or _discovered_worksheet(handle).name in names]
     header_rows = _read_header_rows(spreadsheet, selected, _DISCOVERY_RETRY_BUDGET)
+    locale = _spreadsheet_locale(spreadsheet)
     return [
         DiscoveredWorksheetSchema(
             worksheet=_discovered_worksheet(handle),
-            incremental_fields=_incremental_fields_from_rows(rows),
+            incremental_fields=_incremental_fields_from_rows(rows, locale),
         )
         for handle, rows in zip(selected, header_rows, strict=True)
     ]
@@ -747,21 +749,32 @@ def _read_worksheet_header_rows(worksheet: gspread.Worksheet, budget: _RetryBudg
         raise
 
 
-def _incremental_fields_from_rows(rows: list[list[Any]]) -> list[IncrementalField]:
-    if len(rows) > 1 and "id" in rows[0]:
-        index_of_id = rows[0].index("id")
-        value_of_id_col = rows[1][index_of_id]
-        if isinstance(value_of_id_col, int | float):
-            return [
-                {
-                    "label": "id",
-                    "field": "id",
-                    "type": IncrementalFieldType.Numeric,
-                    "field_type": IncrementalFieldType.Numeric,
-                }
-            ]
+def _incremental_fields_from_rows(rows: list[list[Any]], locale: Locale | None) -> list[IncrementalField]:
+    if len(rows) < 2 or rows[0].count("id") != 1:
+        return []
+    index_of_id = rows[0].index("id")
+    if index_of_id >= len(rows[1]):
+        return []
 
-    return []
+    value_of_id_col = rows[1][index_of_id]
+    # Sheets' default FORMATTED_VALUE response returns formula results such as =ROW() as
+    # strings. Use the same locale-aware conversion as the sync itself, not a float cast
+    # that can lose precision in large integer IDs.
+    if isinstance(value_of_id_col, str):
+        value_of_id_col = _parse_number_text(value_of_id_col, locale)
+    if isinstance(value_of_id_col, bool) or not isinstance(value_of_id_col, int | float):
+        return []
+    if isinstance(value_of_id_col, float) and not math.isfinite(value_of_id_col):
+        return []
+
+    return [
+        {
+            "label": "id",
+            "field": "id",
+            "type": IncrementalFieldType.Numeric,
+            "field_type": IncrementalFieldType.Numeric,
+        }
+    ]
 
 
 def _read_grid(worksheet: gspread.Worksheet) -> list[list[str]]:
@@ -842,7 +855,7 @@ def google_sheets_source(
         worksheet = _get_worksheet(config.spreadsheet_url, worksheet_id, api_version)
         cells = _read_worksheet_cells(worksheet)
         values = _records_from_grid(
-            cells.grid, _spreadsheet_locale(worksheet), cells.date_cells, _spreadsheet_time_zone(worksheet)
+            cells.grid, _spreadsheet_locale(worksheet.spreadsheet), cells.date_cells, _spreadsheet_time_zone(worksheet)
         )
 
         if should_use_incremental_field and db_incremental_field_last_value is not None:
