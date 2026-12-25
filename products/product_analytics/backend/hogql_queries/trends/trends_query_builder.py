@@ -367,7 +367,7 @@ class TrendsQueryBuilder(DataWarehouseInsightQueryMixin):
                             range(1, length(date) + 1)
                         ),
                         groupArray(ifNull(total, 0)),
-                        arrayWithConstant(length(date), reinterpretAsFloat64(0))
+                        arrayWithConstant(length(date), {{array_fold_initial_value}})
                     ) as total,
                     {{breakdown_select}}
                 FROM {{outer_query}}
@@ -383,6 +383,7 @@ class TrendsQueryBuilder(DataWarehouseInsightQueryMixin):
                     "outer_query": query,
                     "breakdown_filter": self._breakdown_outer_query_filter(self.breakdown),
                     "breakdown_order_by": self._breakdown_query_order_by(self.breakdown),
+                    "array_fold_initial_value": self._aggregation_operation.get_array_fold_initial_value(),
                 },
             )
 

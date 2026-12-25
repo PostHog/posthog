@@ -295,6 +295,15 @@ class AggregationOperations(DataWarehouseInsightQueryMixin):
             # Default to sum for count, total, sum, etc.
             return "acc[i] + x[i]"
 
+    def get_array_fold_initial_value(self) -> ast.Expr:
+        # min and max need their own identity values; a zero seed makes least(0, x)
+        # clamp every positive value to zero, and greatest(0, x) clamp every negative value.
+        if self.series.math == "max":
+            return ast.Constant(value=float("-inf"))
+        elif self.series.math == "min":
+            return ast.Constant(value=float("inf"))
+        return ast.Call(name="reinterpretAsFloat64", args=[ast.Constant(value=0)])
+
     def _get_math_chain(self) -> list[str | int]:
         if not self.series.math_property:
             raise ValueError("No math property set")
