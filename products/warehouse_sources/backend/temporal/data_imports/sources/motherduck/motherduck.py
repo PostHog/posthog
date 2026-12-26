@@ -258,16 +258,22 @@ _INCONCLUSIVE_PROBE_ERRORS: tuple[str, ...] = (
 )
 
 
-def _render_row_filters(row_filters: Optional[list[ValidatedRowFilter]]) -> tuple[list[str], list[Any]]:
+def _render_row_filters(
+    row_filters: Optional[list[ValidatedRowFilter]], qualifier: Optional[str] = None
+) -> tuple[list[str], list[Any]]:
     """Row filters as `?` conditions plus their ordered values.
 
     Mirrors `SelectQueryBuilder.select_all`, because a key only has to be unique among the rows
     extraction actually reads. Values leave only as bound parameters, never as SQL text.
+
+    `qualifier` names the table alias the conditions are written against, for the queries that
+    join the table to a subquery exposing the same columns.
     """
     conditions: list[str] = []
     params: list[Any] = []
+    prefix = f"{qualifier}." if qualifier else ""
     for row_filter in row_filters or []:
-        quoted_column = _IDENTIFIER_QUOTER.quote(row_filter.column)
+        quoted_column = f"{prefix}{_IDENTIFIER_QUOTER.quote(row_filter.column)}"
         if is_multi_value_operator(row_filter.operator):
             placeholders = ", ".join("?" for _ in row_filter.value)
             conditions.append(f"{quoted_column} {row_filter.operator} ({placeholders})")
@@ -308,11 +314,15 @@ def _duplicate_primary_keys_query(
     window_conditions = [*filter_conditions, f"{_IDENTIFIER_QUOTER.quote(field)} {operator} ?"]
     matches = " AND ".join(f"t.{key} IS NOT DISTINCT FROM c.{key}" for key in quoted_keys)
     grouped_keys = ", ".join(f"t.{key}" for key in quoted_keys)
+    # The subquery exposes the merge keys too, so a filter on one of them is ambiguous unless the
+    # outer conditions name the table alias.
+    outer_conditions, _ = _render_row_filters(row_filters, qualifier="t")
+    outer_where = f" WHERE {' AND '.join(outer_conditions)}" if outer_conditions else ""
     sql = (
         f"SELECT 1 FROM {table_ref} AS t"
         f" JOIN (SELECT DISTINCT {', '.join(quoted_keys)} FROM {table_ref}"
         f" WHERE {' AND '.join(window_conditions)}) AS c"
-        f" ON {matches}{where}"
+        f" ON {matches}{outer_where}"
         f" GROUP BY {grouped_keys} HAVING count(*) > 1 LIMIT 1"
     )
     # Placeholders bind in the order they appear: the window subquery's, then the outer filters'.
