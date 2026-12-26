@@ -145,9 +145,12 @@ export function NotificationReadToggle({
     onToggle: (e: React.MouseEvent) => void
     target?: string
 }): JSX.Element {
+    const label = `Mark ${target ? `${target} ` : ''}as ${read ? 'unread' : 'read'}`
     return (
-        <Tooltip title={`Mark ${target ? `${target} ` : ''}as ${read ? 'unread' : 'read'}`}>
-            <button
+        <Tooltip title={label}>
+            <button 
+                type="button"
+                aria-label={label}
                 className="group/read shrink-0 flex size-5 items-center justify-center rounded hover:bg-fill-highlight-200 cursor-pointer"
                 onClick={onToggle}
             >
