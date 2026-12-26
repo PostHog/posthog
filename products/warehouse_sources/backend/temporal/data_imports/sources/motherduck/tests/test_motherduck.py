@@ -701,3 +701,24 @@ class TestDuplicatePrimaryKeysQuery:
 
         sql, params = _duplicate_primary_keys_query("analytics", "users", ["email"], row_filters=[plan_filter])
         assert conn.execute(sql, params).fetchone() is None
+
+    def test_a_row_filter_on_the_merge_key_still_finds_duplicates(self):
+        # The windowed probe joins the table to a subquery that exposes the merge key too, so a
+        # filter on that key has to name the alias or DuckDB cannot tell the two apart. The binder
+        # error used to be caught as "the key repeats", which rejected a table whose key is unique.
+        conn = self._conn(
+            [
+                (1, "a@x.com", "2025-01-03 00:00:00", "pro"),
+                (1, "b@x.com", "2025-01-03 00:00:00", "pro"),
+                (2, "c@x.com", "2025-01-03 00:00:00", "pro"),
+            ]
+        )
+        id_filter = ValidatedRowFilter(column="id", operator="IN", value=[1, 2], category=ColumnTypeCategory.INTEGER)
+        sql, params = _duplicate_primary_keys_query(
+            "analytics",
+            "users",
+            ["id"],
+            incremental_window=("updated_at", ">", "2025-01-02 00:00:00"),
+            row_filters=[id_filter],
+        )
+        assert conn.execute(sql, params).fetchone() is not None
