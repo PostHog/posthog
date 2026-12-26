@@ -1696,11 +1696,10 @@ export class AgentServer {
           this.logger.debug("Built user_message prompt", {
             blockTypes: prompt.map((block) => block.type),
           });
-          const promptPreview = promptBlocksToText(prompt);
-
-          this.logger.debug(
-            `Processing user message (detectedPrUrl=${this.detectedPrUrl ?? "none"}): ${promptPreview.substring(0, 100)}...`,
-          );
+          this.logger.debug("Processing user message", {
+            detectedPrUrl: this.detectedPrUrl ?? "none",
+            promptLength: promptBlocksToText(prompt).length,
+          });
 
           // Apply activation-time settings before the warmed agent sees its
           // first prompt. The sandbox and session can be prepared with one
