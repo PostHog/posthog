@@ -33,9 +33,18 @@ from urllib.parse import urlencode
 
 import pyarrow as pa
 import structlog
+from structlog.types import FilteringBoundLogger
 
+from posthog.exceptions_capture import capture_exception
+
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.helpers import incremental_type_to_operator
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.base import error_message_matches
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.mixins import log_connection_open
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.primary_keys import (
+    needs_full_probe,
+    resolve_merge_keys,
+    should_probe_for_duplicates,
+)
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql import AnsiIdentifierQuoter
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql.implementation import (
     SourceMetadata,
@@ -49,6 +58,13 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql
     normalize_namespace,
     resolve_source_location,
 )
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql.metadata import (
+    extract_available_column_names,
+)
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql.predicates import (
+    ValidatedRowFilter,
+    is_multi_value_operator,
+)
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql.query_builder import (
     ParamStyle,
     SelectQueryBuilder,
@@ -57,7 +73,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.typ
 from products.warehouse_sources.backend.temporal.data_imports.sources.generated_configs.motherduck import (
     MotherduckSourceConfig,
 )
-from products.warehouse_sources.backend.types import IncrementalFieldType
+from products.warehouse_sources.backend.types import ExternalDataSchemaSyncType, IncrementalFieldType
 
 if TYPE_CHECKING:
     import duckdb
@@ -223,6 +239,94 @@ def filter_motherduck_incremental_fields(
             results.append((column_name, IncrementalFieldType.Numeric, nullable))
 
     return results
+
+
+# The incremental predicate that narrows a duplicate-key probe to the keys one run reads.
+type IncrementalProbeWindow = tuple[str, str, Any]
+
+# A probe that raised one of these compared no rows, so it proves nothing about the key either way.
+# Treating them as "duplicates exist" would pause a table that merges fine today for a reason that
+# has nothing to do with its key, and the read that follows hits the same limit and reports it
+# properly. Every other failure is the opposite case: it might have been the key itself.
+_INCONCLUSIVE_PROBE_ERRORS: tuple[str, ...] = (
+    "out of memory",
+    "interrupted",
+    "timeout",
+    "timed out",
+    "permission error",
+    "access denied",
+)
+
+
+def _render_row_filters(
+    row_filters: Optional[list[ValidatedRowFilter]], qualifier: Optional[str] = None
+) -> tuple[list[str], list[Any]]:
+    """Row filters as `?` conditions plus their ordered values.
+
+    Mirrors `SelectQueryBuilder.select_all`, because a key only has to be unique among the rows
+    extraction actually reads. Values leave only as bound parameters, never as SQL text.
+
+    `qualifier` names the table alias the conditions are written against, for the queries that
+    join the table to a subquery exposing the same columns.
+    """
+    conditions: list[str] = []
+    params: list[Any] = []
+    prefix = f"{qualifier}." if qualifier else ""
+    for row_filter in row_filters or []:
+        quoted_column = f"{prefix}{_IDENTIFIER_QUOTER.quote(row_filter.column)}"
+        if is_multi_value_operator(row_filter.operator):
+            placeholders = ", ".join("?" for _ in row_filter.value)
+            conditions.append(f"{quoted_column} {row_filter.operator} ({placeholders})")
+            params.extend(row_filter.value)
+        else:
+            conditions.append(f"{quoted_column} {row_filter.operator} ?")
+            params.append(row_filter.value)
+    return conditions, params
+
+
+def _duplicate_primary_keys_query(
+    schema: str,
+    table_name: str,
+    primary_keys: list[str],
+    incremental_window: Optional[IncrementalProbeWindow] = None,
+    row_filters: Optional[list[ValidatedRowFilter]] = None,
+) -> tuple[str, list[Any]]:
+    """A query that returns a row only when the merge key repeats.
+
+    Without a window it groups the whole table. With one, only the keys this run reads are
+    examined, but each of them is still counted across the whole table: a row that repeats a key
+    an earlier run already wrote is exactly the duplicate a merge cannot resolve. Row filters apply
+    on both sides, so the count stays inside the rows extraction reads.
+
+    `IS NOT DISTINCT FROM` keeps NULL keys comparable, the way GROUP BY and the merge treat them;
+    a plain `=` never matches NULL, so a nullable key would go unprobed.
+    """
+    table_ref = _IDENTIFIER_QUOTER.quote_qualified(schema, table_name)
+    quoted_keys = [_IDENTIFIER_QUOTER.quote(key) for key in primary_keys]
+    filter_conditions, filter_params = _render_row_filters(row_filters)
+    where = f" WHERE {' AND '.join(filter_conditions)}" if filter_conditions else ""
+
+    if incremental_window is None:
+        sql = f"SELECT 1 FROM {table_ref}{where} GROUP BY {', '.join(quoted_keys)} HAVING count(*) > 1 LIMIT 1"
+        return sql, filter_params
+
+    field, operator, value = incremental_window
+    window_conditions = [*filter_conditions, f"{_IDENTIFIER_QUOTER.quote(field)} {operator} ?"]
+    matches = " AND ".join(f"t.{key} IS NOT DISTINCT FROM c.{key}" for key in quoted_keys)
+    grouped_keys = ", ".join(f"t.{key}" for key in quoted_keys)
+    # The subquery exposes the merge keys too, so a filter on one of them is ambiguous unless the
+    # outer conditions name the table alias.
+    outer_conditions, _ = _render_row_filters(row_filters, qualifier="t")
+    outer_where = f" WHERE {' AND '.join(outer_conditions)}" if outer_conditions else ""
+    sql = (
+        f"SELECT 1 FROM {table_ref} AS t"
+        f" JOIN (SELECT DISTINCT {', '.join(quoted_keys)} FROM {table_ref}"
+        f" WHERE {' AND '.join(window_conditions)}) AS c"
+        f" ON {matches}{outer_where}"
+        f" GROUP BY {grouped_keys} HAVING count(*) > 1 LIMIT 1"
+    )
+    # Placeholders bind in the order they appear: the window subquery's, then the outer filters'.
+    return sql, [*filter_params, value, *filter_params]
 
 
 def _default_catalog(config: MotherduckSourceConfig) -> Optional[str]:
@@ -550,6 +654,99 @@ class MotherDuckImplementation(SQLSourceImplementation[MotherduckSourceConfig, A
                 return list(columns)
         return None
 
+    def has_duplicate_primary_keys(
+        self,
+        conn: Any,
+        schema: str,
+        table_name: str,
+        primary_keys: list[str] | None,
+        logger: FilteringBoundLogger,
+        incremental_window: Optional[IncrementalProbeWindow] = None,
+        row_filters: Optional[list[ValidatedRowFilter]] = None,
+    ) -> bool | None:
+        """Whether the key repeats. None when the probe never compared any rows.
+
+        An unexpected failure returns True: a merge on a key that may repeat drops rows without
+        saying so, so the loud answer is the safe one. The failures in `_INCONCLUSIVE_PROBE_ERRORS`
+        say nothing about the key and leave it unverified instead.
+        """
+        if not primary_keys:
+            return False
+
+        sql, params = _duplicate_primary_keys_query(schema, table_name, primary_keys, incremental_window, row_filters)
+        try:
+            logger.debug(f"MotherDuck duplicate primary key probe: {sql}")
+            return conn.execute(sql, params).fetchone() is not None
+        except Exception as e:
+            # An outage means the probe never ran, and the read that follows fails on it too.
+            if error_message_matches(str(e), _INCONCLUSIVE_PROBE_ERRORS) or error_message_matches(
+                str(e), MOTHERDUCK_TRANSIENT_ERRORS
+            ):
+                logger.warning(
+                    f"Duplicate primary key probe did not complete for {schema}.{table_name}, "
+                    f"leaving the key unverified: {e}"
+                )
+                return None
+            logger.warning(
+                f"Duplicate primary key probe failed for {schema}.{table_name}, assuming the key repeats: {e}"
+            )
+            capture_exception(e)
+            return True
+
+    def _probe_duplicate_primary_keys(
+        self,
+        conn: Any,
+        schema: str,
+        table_name: str,
+        primary_keys: list[str] | None,
+        declared_keys: list[str] | None,
+        inputs: SourceInputs,
+        logger: FilteringBoundLogger,
+    ) -> tuple[bool, list[str] | None]:
+        """Whether the merge key repeats, and the key a full probe proved unique across the table.
+
+        Only an incremental sync merges, so it is the only sync that reads the result; an append or
+        a full refresh writes every row it reads. A declared key needs no probe either, because
+        DuckDB enforces PRIMARY KEY, so this runs for a key the customer picked or the `id` guess.
+        """
+        if inputs.sync_type != ExternalDataSchemaSyncType.INCREMENTAL:
+            return False, None
+        if not should_probe_for_duplicates(primary_keys, declared_keys, constraints_enforced=True):
+            return False, None
+
+        assert primary_keys is not None  # no keys means nothing to probe
+
+        # A full probe scans the whole table once per key. Afterwards only the rows this run brings
+        # in have to be checked, and a run with no stored cursor re-reads the whole table anyway, so
+        # a window would describe rows the run is not limited to.
+        full_probe = needs_full_probe(primary_keys, inputs.verified_primary_keys)
+        window: Optional[IncrementalProbeWindow] = None
+        if (
+            not full_probe
+            and inputs.incremental_field is not None
+            and inputs.incremental_field_type is not None
+            and inputs.db_incremental_field_last_value is not None
+        ):
+            window = (
+                inputs.incremental_field,
+                incremental_type_to_operator(inputs.incremental_field_type),
+                inputs.db_incremental_field_last_value,
+            )
+        else:
+            full_probe = True
+
+        probed = self.has_duplicate_primary_keys(
+            conn,
+            schema,
+            table_name,
+            primary_keys,
+            logger,
+            incremental_window=window,
+            row_filters=inputs.row_filters,
+        )
+        # Only a check that ran to completion proves anything, so only it can verify the key.
+        return probed is True, (list(primary_keys) if full_probe and probed is False else None)
+
     # ------------------------------------------------------------------
     # Pipeline build — the `SourceResponse` for a single table
     # ------------------------------------------------------------------
@@ -601,7 +798,12 @@ class MotherDuckImplementation(SQLSourceImplementation[MotherduckSourceConfig, A
         incremental_field_type = inputs.incremental_field_type if inputs.should_use_incremental_field else None
 
         with self.connect(config, catalog=catalog) as connection:
-            primary_keys = self.get_primary_keys_for_table(connection, schema, table_name)
+            declared_keys = self.get_primary_keys_for_table(connection, schema, table_name)
+            # The merge matches rows on the schema's stored key when it has one, so that is the key
+            # the probe below has to check, not the constraint discovery just read.
+            primary_keys = resolve_merge_keys(
+                inputs.primary_keys, declared_keys, extract_available_column_names(inputs.schema_metadata)
+            )
             query = _QUERY_BUILDER.select_all(
                 schema=schema,
                 table_name=table_name,
@@ -613,6 +815,9 @@ class MotherDuckImplementation(SQLSourceImplementation[MotherduckSourceConfig, A
                 row_filters=inputs.row_filters,
             )
             rows_to_sync = self.get_rows_to_sync(connection, query.sql, query.params, logger)
+            has_duplicate_primary_keys, verified_primary_keys = self._probe_duplicate_primary_keys(
+                connection, schema, table_name, primary_keys, declared_keys, inputs, logger
+            )
 
         def get_rows() -> Iterator[pa.Table]:
             with self.connect(config, catalog=catalog) as streaming_connection:
@@ -628,6 +833,10 @@ class MotherDuckImplementation(SQLSourceImplementation[MotherduckSourceConfig, A
             items=get_rows,
             primary_keys=primary_keys,
             rows_to_sync=rows_to_sync,
+            # Without this the pipeline merges an incremental table on a key that may repeat and
+            # reports success, dropping the rows a merge cannot resolve. It refuses instead.
+            has_duplicate_primary_keys=has_duplicate_primary_keys,
+            verified_primary_keys=verified_primary_keys,
             # One statement with `ORDER BY <incremental field>`, read as one stream.
             sort_mode="asc" if incremental_field is not None else None,
         )

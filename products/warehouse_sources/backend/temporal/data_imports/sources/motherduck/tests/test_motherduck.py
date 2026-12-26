@@ -5,6 +5,10 @@ import duckdb
 import pyarrow as pa
 
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.base import error_message_matches
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql.predicates import (
+    ColumnTypeCategory,
+    ValidatedRowFilter,
+)
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.typings import SourceInputs
 from products.warehouse_sources.backend.temporal.data_imports.sources.generated_configs.motherduck import (
     MotherduckSourceConfig,
@@ -13,13 +17,14 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.motherduck
     DUCKDB_LOCAL_CONFIG,
     MotherDuckConnectionError,
     MotherDuckImplementation,
+    _duplicate_primary_keys_query,
     build_motherduck_connection_string,
     connect,
     filter_motherduck_incremental_fields,
     translate_motherduck_error,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.motherduck.source import MotherduckSource
-from products.warehouse_sources.backend.types import IncrementalFieldType
+from products.warehouse_sources.backend.types import ExternalDataSchemaSyncType, IncrementalFieldType
 
 _SERVICE_UNAVAILABLE_ERROR = (
     'Invalid Input Error: Initialization function "motherduck_duckdb_cpp_init" failed: '
@@ -310,6 +315,188 @@ class TestMotherDuck:
             mock_connect.assert_not_called()
 
     # ------------------------------------------------------------------
+    # Duplicate primary keys
+    # ------------------------------------------------------------------
+
+    def _duplicate_key_pipeline(self, impl, *, declared_key_rows, probe_row, inputs=None):
+        """Run `build_pipeline` for one incremental table against a mocked connection.
+
+        `get_rows_to_sync` consumes the first `fetchone()`; the duplicate-key probe gets the next.
+        """
+        metadata_conn, streaming_conn = self._pipeline_mocks(
+            declared_key_rows, 1, [pa.RecordBatch.from_pydict({"id": [1]})]
+        )
+        metadata_conn.fetchone.side_effect = [(1,), probe_row]
+        inputs = inputs or _make_inputs(
+            should_use_incremental_field=True,
+            incremental_field="updated_at",
+            incremental_field_type=IncrementalFieldType.Timestamp,
+            db_incremental_field_last_value="2025-01-01T00:00:00",
+            sync_type=ExternalDataSchemaSyncType.INCREMENTAL,
+        )
+        with patch(_CONNECT_PATH, side_effect=[metadata_conn, streaming_conn]):
+            response = impl.build_pipeline(_make_config(), inputs)
+        return response, metadata_conn
+
+    @staticmethod
+    def _probe_calls(conn) -> list[str]:
+        return [call.args[0] for call in conn.execute.call_args_list if "HAVING count(*) > 1" in call.args[0]]
+
+    def test_incremental_sync_probes_an_undeclared_key_and_reports_duplicates(self, impl):
+        # The `id` guess (or a key the customer picked) has no constraint behind it, so a merge on it
+        # can drop rows without saying so. This is the whole point of the flag.
+        inputs = _make_inputs(
+            should_use_incremental_field=True,
+            incremental_field="updated_at",
+            incremental_field_type=IncrementalFieldType.Timestamp,
+            db_incremental_field_last_value="2025-01-01T00:00:00",
+            sync_type=ExternalDataSchemaSyncType.INCREMENTAL,
+            primary_keys=["id"],
+        )
+        response, conn = self._duplicate_key_pipeline(impl, declared_key_rows=[], probe_row=(1,), inputs=inputs)
+
+        assert response.has_duplicate_primary_keys is True
+        assert response.verified_primary_keys is None
+        assert len(self._probe_calls(conn)) == 1
+
+    def test_a_declared_primary_key_is_not_probed(self, impl):
+        # DuckDB enforces PRIMARY KEY, so a key the constraint backs needs no scan of the table.
+        response, conn = self._duplicate_key_pipeline(impl, declared_key_rows=[(["id"],)], probe_row=(1,))
+
+        assert self._probe_calls(conn) == []
+        assert response.has_duplicate_primary_keys is False
+        assert response.primary_keys == ["id"]
+
+    def test_a_stored_key_that_differs_from_the_declared_one_is_probed(self, impl):
+        inputs = _make_inputs(
+            should_use_incremental_field=True,
+            incremental_field="updated_at",
+            incremental_field_type=IncrementalFieldType.Timestamp,
+            db_incremental_field_last_value="2025-01-01T00:00:00",
+            sync_type=ExternalDataSchemaSyncType.INCREMENTAL,
+            primary_keys=["email"],
+        )
+        response, conn = self._duplicate_key_pipeline(
+            impl, declared_key_rows=[(["id"],)], probe_row=(1,), inputs=inputs
+        )
+
+        probe = self._probe_calls(conn)[0]
+        assert '"email"' in probe
+        assert response.primary_keys == ["email"]
+        assert response.has_duplicate_primary_keys is True
+
+    def test_a_full_probe_that_finds_nothing_marks_the_key_verified(self, impl):
+        inputs = _make_inputs(
+            should_use_incremental_field=True,
+            incremental_field="updated_at",
+            incremental_field_type=IncrementalFieldType.Timestamp,
+            db_incremental_field_last_value="2025-01-01T00:00:00",
+            sync_type=ExternalDataSchemaSyncType.INCREMENTAL,
+            primary_keys=["id"],
+        )
+        response, conn = self._duplicate_key_pipeline(impl, declared_key_rows=[], probe_row=None, inputs=inputs)
+
+        assert response.has_duplicate_primary_keys is False
+        assert response.verified_primary_keys == ["id"]
+        # A full probe reads the whole table: no window, so no join against the run's rows.
+        assert "JOIN" not in self._probe_calls(conn)[0]
+
+    def test_a_verified_key_probes_only_the_rows_the_run_reads(self, impl):
+        # Scanning the whole table on every sync would be a GROUP BY per run on the customer's
+        # MotherDuck compute. Once the key is proven, only the rows this run brings in need it.
+        inputs = _make_inputs(
+            should_use_incremental_field=True,
+            incremental_field="updated_at",
+            incremental_field_type=IncrementalFieldType.Timestamp,
+            db_incremental_field_last_value="2025-01-01T00:00:00",
+            sync_type=ExternalDataSchemaSyncType.INCREMENTAL,
+            primary_keys=["id"],
+            verified_primary_keys=["id"],
+        )
+        response, conn = self._duplicate_key_pipeline(impl, declared_key_rows=[], probe_row=None, inputs=inputs)
+
+        probe = self._probe_calls(conn)[0]
+        assert "JOIN (SELECT DISTINCT" in probe
+        assert '"updated_at" >' in probe
+        assert response.has_duplicate_primary_keys is False
+        # The key was proven by an earlier run, and this probe did not re-prove it.
+        assert response.verified_primary_keys is None
+
+    def test_an_append_sync_never_probes(self, impl):
+        # An append writes every row it reads, so a repeated key is not a merge problem.
+        inputs = _make_inputs(
+            should_use_incremental_field=True,
+            incremental_field="updated_at",
+            incremental_field_type=IncrementalFieldType.Timestamp,
+            db_incremental_field_last_value="2025-01-01T00:00:00",
+            sync_type=ExternalDataSchemaSyncType.APPEND,
+            primary_keys=["id"],
+        )
+        response, conn = self._duplicate_key_pipeline(impl, declared_key_rows=[], probe_row=(1,), inputs=inputs)
+
+        assert self._probe_calls(conn) == []
+        assert response.has_duplicate_primary_keys is False
+
+    def test_an_unexpected_probe_failure_assumes_the_key_repeats(self, impl):
+        # Fail safe: a merge on a key that might repeat loses rows silently, so the loud answer wins.
+        inputs = _make_inputs(
+            should_use_incremental_field=True,
+            incremental_field="updated_at",
+            incremental_field_type=IncrementalFieldType.Timestamp,
+            db_incremental_field_last_value="2025-01-01T00:00:00",
+            sync_type=ExternalDataSchemaSyncType.INCREMENTAL,
+            primary_keys=["id"],
+        )
+        metadata_conn, streaming_conn = self._pipeline_mocks([], 1, [pa.RecordBatch.from_pydict({"id": [1]})])
+        metadata_conn.fetchone.side_effect = [(1,), None]
+
+        def _execute(sql, *args):
+            if "HAVING count(*) > 1" in sql:
+                raise duckdb.Error("Parser Error: something DuckDB has never seen")
+            return metadata_conn
+
+        metadata_conn.execute.side_effect = _execute
+        with patch(_CONNECT_PATH, side_effect=[metadata_conn, streaming_conn]):
+            response = impl.build_pipeline(_make_config(), inputs)
+
+        assert response.has_duplicate_primary_keys is True
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            duckdb.OutOfMemoryException("Out of Memory Error: failed to allocate data of size 64.0 KiB"),
+            duckdb.Error("Permission Error: cannot read table users"),
+            duckdb.Error(_SERVICE_UNAVAILABLE_ERROR),
+        ],
+        ids=["out_of_memory", "permission_denied", "motherduck_outage"],
+    )
+    def test_a_probe_that_could_not_compare_rows_leaves_the_key_unverified(self, impl, error):
+        # These say nothing about the key, and pausing the table would blame the customer's key for
+        # a limit that has nothing to do with it.
+        inputs = _make_inputs(
+            should_use_incremental_field=True,
+            incremental_field="updated_at",
+            incremental_field_type=IncrementalFieldType.Timestamp,
+            db_incremental_field_last_value="2025-01-01T00:00:00",
+            sync_type=ExternalDataSchemaSyncType.INCREMENTAL,
+            primary_keys=["id"],
+        )
+        metadata_conn, streaming_conn = self._pipeline_mocks([], 1, [pa.RecordBatch.from_pydict({"id": [1]})])
+        metadata_conn.fetchone.side_effect = [(1,), None]
+
+        def _execute(sql, *args):
+            if "HAVING count(*) > 1" in sql:
+                raise error
+            return metadata_conn
+
+        metadata_conn.execute.side_effect = _execute
+        with patch(_CONNECT_PATH, side_effect=[metadata_conn, streaming_conn]):
+            response = impl.build_pipeline(_make_config(), inputs)
+
+        assert response.has_duplicate_primary_keys is False
+        assert response.verified_primary_keys is None
+
+    # ------------------------------------------------------------------
     # Source-level behavior
     # ------------------------------------------------------------------
 
@@ -430,3 +617,108 @@ class TestMotherDuck:
             ok, message = source.validate_credentials(_make_config(), team_id=1)
         assert ok is False
         assert message is not None and expected_fragment in message
+
+
+class TestDuplicatePrimaryKeysQuery:
+    """The probe's SQL runs against a real DuckDB, so its behavior is checked, not just its shape."""
+
+    @staticmethod
+    def _conn(rows) -> duckdb.DuckDBPyConnection:
+        conn = duckdb.connect(":memory:")
+        conn.execute("CREATE SCHEMA analytics")
+        conn.execute("CREATE TABLE analytics.users (id BIGINT, email VARCHAR, updated_at TIMESTAMP, plan VARCHAR)")
+        conn.executemany("INSERT INTO analytics.users VALUES (?, ?, ?, ?)", rows)
+        return conn
+
+    def test_the_full_probe_finds_a_repeated_key(self):
+        conn = self._conn([(1, "a@x.com", "2025-01-01 00:00:00", "pro"), (2, "a@x.com", "2025-01-02 00:00:00", "pro")])
+        sql, params = _duplicate_primary_keys_query("analytics", "users", ["email"])
+        assert conn.execute(sql, params).fetchone() is not None
+
+    def test_the_full_probe_passes_a_unique_key(self):
+        conn = self._conn([(1, "a@x.com", "2025-01-01 00:00:00", "pro"), (2, "b@x.com", "2025-01-02 00:00:00", "pro")])
+        sql, params = _duplicate_primary_keys_query("analytics", "users", ["email"])
+        assert conn.execute(sql, params).fetchone() is None
+
+    def test_a_composite_key_is_only_a_duplicate_when_every_column_matches(self):
+        conn = self._conn(
+            [
+                (1, "a@x.com", "2025-01-01 00:00:00", "pro"),
+                (2, "a@x.com", "2025-01-01 00:00:00", "pro"),
+                (3, "a@x.com", "2025-01-01 00:00:00", "free"),
+            ]
+        )
+        sql, params = _duplicate_primary_keys_query("analytics", "users", ["email", "plan"])
+        assert conn.execute(sql, params).fetchone() is not None
+
+        sql, params = _duplicate_primary_keys_query("analytics", "users", ["email", "plan", "id"])
+        assert conn.execute(sql, params).fetchone() is None
+
+    def test_the_windowed_probe_counts_rows_an_earlier_run_wrote(self):
+        # The regression the window exists for: the run reads one row, but the key it brings in
+        # already exists from an earlier run, so the merge would collapse two source rows into one.
+        conn = self._conn([(1, "a@x.com", "2025-01-01 00:00:00", "pro"), (2, "a@x.com", "2025-01-03 00:00:00", "pro")])
+        sql, params = _duplicate_primary_keys_query(
+            "analytics", "users", ["email"], incremental_window=("updated_at", ">", "2025-01-02 00:00:00")
+        )
+        assert conn.execute(sql, params).fetchone() is not None
+
+    def test_the_windowed_probe_ignores_keys_only_outside_the_window(self):
+        # A duplicate wholly before the window belongs to rows this run does not touch.
+        conn = self._conn(
+            [
+                (1, "a@x.com", "2025-01-01 00:00:00", "pro"),
+                (2, "a@x.com", "2025-01-01 00:00:00", "pro"),
+                (3, "b@x.com", "2025-01-03 00:00:00", "pro"),
+            ]
+        )
+        sql, params = _duplicate_primary_keys_query(
+            "analytics", "users", ["email"], incremental_window=("updated_at", ">", "2025-01-02 00:00:00")
+        )
+        assert conn.execute(sql, params).fetchone() is None
+
+    def test_a_null_key_repeats(self):
+        # GROUP BY treats NULLs as equal and so does the merge; a plain `=` join would miss these.
+        conn = self._conn([(1, None, "2025-01-01 00:00:00", "pro"), (2, None, "2025-01-03 00:00:00", "pro")])
+        sql, params = _duplicate_primary_keys_query(
+            "analytics", "users", ["email"], incremental_window=("updated_at", ">", "2025-01-02 00:00:00")
+        )
+        assert conn.execute(sql, params).fetchone() is not None
+
+    def test_row_filters_apply_on_both_sides_of_the_windowed_probe(self):
+        # Extraction only reads `pro` rows, so a `free` row with the same key is not a duplicate it
+        # would have to merge.
+        conn = self._conn([(1, "a@x.com", "2025-01-01 00:00:00", "free"), (2, "a@x.com", "2025-01-03 00:00:00", "pro")])
+        plan_filter = ValidatedRowFilter(column="plan", operator="=", value="pro", category=ColumnTypeCategory.STRING)
+        sql, params = _duplicate_primary_keys_query(
+            "analytics",
+            "users",
+            ["email"],
+            incremental_window=("updated_at", ">", "2025-01-02 00:00:00"),
+            row_filters=[plan_filter],
+        )
+        assert conn.execute(sql, params).fetchone() is None
+
+        sql, params = _duplicate_primary_keys_query("analytics", "users", ["email"], row_filters=[plan_filter])
+        assert conn.execute(sql, params).fetchone() is None
+
+    def test_a_row_filter_on_the_merge_key_still_finds_duplicates(self):
+        # The windowed probe joins the table to a subquery that exposes the merge key too, so a
+        # filter on that key has to name the alias or DuckDB cannot tell the two apart. The binder
+        # error used to be caught as "the key repeats", which rejected a table whose key is unique.
+        conn = self._conn(
+            [
+                (1, "a@x.com", "2025-01-03 00:00:00", "pro"),
+                (1, "b@x.com", "2025-01-03 00:00:00", "pro"),
+                (2, "c@x.com", "2025-01-03 00:00:00", "pro"),
+            ]
+        )
+        id_filter = ValidatedRowFilter(column="id", operator="IN", value=[1, 2], category=ColumnTypeCategory.INTEGER)
+        sql, params = _duplicate_primary_keys_query(
+            "analytics",
+            "users",
+            ["id"],
+            incremental_window=("updated_at", ">", "2025-01-02 00:00:00"),
+            row_filters=[id_filter],
+        )
+        assert conn.execute(sql, params).fetchone() is not None
