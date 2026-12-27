@@ -92,6 +92,7 @@ describe('featureFlagScheduleEditLogic', () => {
         test.each([
             ['a later day', 'UTC', '0 12 * * 5', '2026-11-20 09:00', '2026-11-20 12:00'],
             ['a match at midnight', 'UTC', '0 0 * * 5', '2026-11-20 09:00', '2026-11-20 00:00'],
+            ['the day clocks go forward', 'America/Chicago', '0 8 * * 0', '2027-03-14 09:00', '2027-03-14 08:00'],
             ['a past day', 'UTC', '0 12 * * 5', '2026-11-05 09:00', '2026-11-13 12:00'],
             // Without keepLocalTime the picked day would land 9 hours late and skip to 27 Nov
             ['a midnight match in Asia/Tokyo', 'Asia/Tokyo', '0 0 * * 5', '2026-11-20 09:00', '2026-11-20 00:00'],

@@ -1087,8 +1087,8 @@ importers:
         specifier: ^0.1.10
         version: 0.1.10
       cron-parser:
-        specifier: ^5.5.0
-        version: 5.5.0
+        specifier: ~5.6.2
+        version: 5.6.2
       cronstrue:
         specifier: ^3.38.0
         version: 3.38.0
@@ -16358,8 +16358,8 @@ packages:
     engines: {node: '>=12.0.0'}
     deprecated: v4 is no longer maintained, upgrade to v5
 
-  cron-parser@5.5.0:
-    resolution: {integrity: sha512-oML4lKUXxizYswqmxuOCpgFS8BNUJpIu6k/2HVHyaL8Ynnf3wdf9tkns0yRdJLSIjkJ+b0DXHMZEHGpMwjnPww==}
+  cron-parser@5.6.2:
+    resolution: {integrity: sha512-yJ/G1LVir6CnlkLI40CsampPLKl1SprGGlUagWtGJxewytRVYezv5xVyzzbT+Pvzx+VIRvZVF7/a0eEMTxdnTA==}
     engines: {node: '>=18'}
 
   cronstrue@3.38.0:
@@ -36622,7 +36622,7 @@ snapshots:
     dependencies:
       luxon: 3.7.2
 
-  cron-parser@5.5.0:
+  cron-parser@5.6.2:
     dependencies:
       luxon: 3.7.2
 
