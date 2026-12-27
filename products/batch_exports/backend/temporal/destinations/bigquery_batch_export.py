@@ -360,14 +360,12 @@ class BigQueryTable(Table[BigQueryField]):
             table_id,
             (project_id, dataset_id),
             primary_key,
-            version_key
+            version_key,
         )
         if "timestamp" in self:
             # TODO: Choosing which column to use as partitioning should be a configuration parameter.
             # 'timestamp' is used for backwards compatibility.
-            self.time_partitioning = bigquery.TimePartitioning(
-                type_=partitioning_granularity, field="timestamp"
-            )
+            self.time_partitioning = bigquery.TimePartitioning(type_=partitioning_granularity, field="timestamp")
         return self
 
     @property
