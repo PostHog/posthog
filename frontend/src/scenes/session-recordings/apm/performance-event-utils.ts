@@ -397,6 +397,23 @@ function bytesFrom(item: PerformanceEvent): number | null {
     return null
 }
 
+export function performanceEventEndTime(event: PerformanceEvent): number | undefined {
+    return event.load_event_end ? event.load_event_end : event.response_end
+}
+
+// The end of a page's timeline is the latest end time of any request on it, not the end time of the
+// request that started last: a small late request can finish before a large one that started earlier.
+export function latestEndTimeFor(events: PerformanceEvent[]): number | null {
+    let latestEndTime: number | null = null
+    for (const event of events) {
+        const eventEndTime = performanceEventEndTime(event)
+        if (eventEndTime !== undefined && (latestEndTime === null || eventEndTime > latestEndTime)) {
+            latestEndTime = eventEndTime
+        }
+    }
+    return latestEndTime
+}
+
 export interface PerformanceEventSizeInfo {
     formattedBytes: string
     compressionPercentage: number | null
