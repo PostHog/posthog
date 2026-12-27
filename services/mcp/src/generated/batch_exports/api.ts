@@ -37,6 +37,7 @@ export const batchExportsCreateBodyDestinationOneTwoConfigPrefixDefault = ``
 export const batchExportsCreateBodyDestinationOneTwoConfigFileFormatDefault = `JSONLines`
 export const batchExportsCreateBodyDestinationOneThreeConfigTableIdDefault = `events`
 export const batchExportsCreateBodyDestinationOneThreeConfigUseJsonTypeDefault = false
+export const batchExportsCreateBodyDestinationOneThreeConfigPartitioningGranularityDefault = `DAY`
 export const batchExportsCreateBodyDestinationOneFourConfigSchemaDefault = `public`
 export const batchExportsCreateBodyDestinationOneFourConfigTableNameDefault = `events`
 export const batchExportsCreateBodyDestinationOneFourConfigHasSelfSignedCertDefault = false
@@ -190,6 +191,15 @@ export const BatchExportsCreateBody = () => zod
                                     .default(batchExportsCreateBodyDestinationOneThreeConfigUseJsonTypeDefault)
                                     .describe(
                                         "Whether to export 'properties', 'set', and 'set_once' fields as the BigQuery JSON type rather than STRING. Cannot be changed after the export is created."
+                                    ),
+                                partitioning_granularity: zod
+                                    .enum(['HOUR', 'DAY', 'MONTH', 'YEAR'])
+                                    .describe('\* `HOUR` - HOUR\n\* `DAY` - DAY\n\* `MONTH` - MONTH\n\* `YEAR` - YEAR')
+                                    .default(
+                                        batchExportsCreateBodyDestinationOneThreeConfigPartitioningGranularityDefault
+                                    )
+                                    .describe(
+                                        "Time granularity used to partition the BigQuery table by 'timestamp'. Cannot be changed after the export is created.\n\n\* `HOUR` - HOUR\n\* `DAY` - DAY\n\* `MONTH` - MONTH\n\* `YEAR` - YEAR"
                                     ),
                             })
                             .describe(
@@ -840,6 +850,7 @@ export const batchExportsPartialUpdateBodyDestinationOneTwoConfigPrefixDefault =
 export const batchExportsPartialUpdateBodyDestinationOneTwoConfigFileFormatDefault = `JSONLines`
 export const batchExportsPartialUpdateBodyDestinationOneThreeConfigTableIdDefault = `events`
 export const batchExportsPartialUpdateBodyDestinationOneThreeConfigUseJsonTypeDefault = false
+export const batchExportsPartialUpdateBodyDestinationOneThreeConfigPartitioningGranularityDefault = `DAY`
 export const batchExportsPartialUpdateBodyDestinationOneFourConfigSchemaDefault = `public`
 export const batchExportsPartialUpdateBodyDestinationOneFourConfigTableNameDefault = `events`
 export const batchExportsPartialUpdateBodyDestinationOneFourConfigHasSelfSignedCertDefault = false
@@ -993,6 +1004,15 @@ export const BatchExportsPartialUpdateBody = () => zod
                                     .default(batchExportsPartialUpdateBodyDestinationOneThreeConfigUseJsonTypeDefault)
                                     .describe(
                                         "Whether to export 'properties', 'set', and 'set_once' fields as the BigQuery JSON type rather than STRING. Cannot be changed after the export is created."
+                                    ),
+                                partitioning_granularity: zod
+                                    .enum(['HOUR', 'DAY', 'MONTH', 'YEAR'])
+                                    .describe('\* `HOUR` - HOUR\n\* `DAY` - DAY\n\* `MONTH` - MONTH\n\* `YEAR` - YEAR')
+                                    .default(
+                                        batchExportsPartialUpdateBodyDestinationOneThreeConfigPartitioningGranularityDefault
+                                    )
+                                    .describe(
+                                        "Time granularity used to partition the BigQuery table by 'timestamp'. Cannot be changed after the export is created.\n\n\* `HOUR` - HOUR\n\* `DAY` - DAY\n\* `MONTH` - MONTH\n\* `YEAR` - YEAR"
                                     ),
                             })
                             .describe(

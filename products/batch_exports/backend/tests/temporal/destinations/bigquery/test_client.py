@@ -385,3 +385,28 @@ def test_from_service_account_inputs_rejects_token_uri_that_is_not_google():
             client_email="svc@proj.iam.gserviceaccount.com",
             project_id="proj",
         )
+
+
+@pytest.mark.parametrize(
+    "kwargs,expected",
+    [
+        ({}, "DAY"),
+        ({"partitioning_granularity": "HOUR"}, "HOUR"),
+        ({"partitioning_granularity": "DAY"}, "DAY"),
+        ({"partitioning_granularity": "MONTH"}, "MONTH"),
+        ({"partitioning_granularity": "YEAR"}, "YEAR"),
+    ],
+    ids=["default", "hour", "day", "month", "year"],
+)
+def test_table_from_arrow_schema_partitioning_granularity(kwargs, expected):
+    table = BigQueryTable.from_arrow_schema(
+        pa.schema([pa.field("timestamp", pa.timestamp("us", tz="UTC"))]),
+        project_id="test-project",
+        dataset_id="dataset",
+        table_id="table",
+        primary_key=(),
+        version_key=(),
+        **kwargs,
+    )
+
+    assert table.time_partitioning == bigquery.TimePartitioning(type_=expected, field="timestamp")

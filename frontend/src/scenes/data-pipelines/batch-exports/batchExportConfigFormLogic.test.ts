@@ -105,6 +105,7 @@ const BIGQUERY_BATCH_EXPORT = fixture('test-bq-id', 'BigQuery Export', {
         exclude_events: [],
         include_events: [],
         use_json_type: false,
+        partitioning_granularity: 'MONTH',
     },
 })
 

@@ -79,6 +79,15 @@ class BigQueryDestinationConfigSerializer(BatchExportDestinationConfigBaseSerial
             "rather than STRING. Cannot be changed after the export is created."
         ),
     )
+    partitioning_granularity = serializers.ChoiceField(
+        choices=["HOUR", "DAY", "MONTH", "YEAR"],
+        required=False,
+        default="DAY",
+        help_text=(
+            "Time granularity used to partition the BigQuery table by 'timestamp'. "
+            "Cannot be changed after the export is created."
+        ),
+    )
 
 
 class PostgresDestinationConfigSerializer(BatchExportDestinationConfigBaseSerializer):

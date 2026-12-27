@@ -21641,6 +21641,22 @@ export namespace Schemas {
       type: DatabricksDestinationConfigType;
     }
 
+    /**
+     * * `HOUR` - HOUR
+     * * `DAY` - DAY
+     * * `MONTH` - MONTH
+     * * `YEAR` - YEAR
+     */
+    export type PartitioningGranularityEnum = typeof PartitioningGranularityEnum[keyof typeof PartitioningGranularityEnum];
+
+
+    export const PartitioningGranularityEnum = {
+      Hour: 'HOUR',
+      Day: 'DAY',
+      Month: 'MONTH',
+      Year: 'YEAR',
+    } as const;
+
     export type BigQueryDestinationConfigType = typeof BigQueryDestinationConfigType[keyof typeof BigQueryDestinationConfigType];
 
 
@@ -21664,6 +21680,13 @@ export namespace Schemas {
       table_id?: string;
       /** Whether to export 'properties', 'set', and 'set_once' fields as the BigQuery JSON type rather than STRING. Cannot be changed after the export is created. */
       use_json_type?: boolean;
+      /** Time granularity used to partition the BigQuery table by 'timestamp'. Cannot be changed after the export is created.
+       *
+       * * `HOUR` - HOUR
+       * * `DAY` - DAY
+       * * `MONTH` - MONTH
+       * * `YEAR` - YEAR */
+      partitioning_granularity?: PartitioningGranularityEnum;
       type: BigQueryDestinationConfigType;
     }
 

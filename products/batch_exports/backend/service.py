@@ -685,6 +685,7 @@ class BigQueryBatchExportInputs(BaseBatchExportInputs):
     table_id: str = "events"
     project_id: str | None = None
     use_json_type: bool = False
+    partitioning_granularity: typing.Literal["HOUR", "DAY", "MONTH", "YEAR"] = "DAY"
 
 
 @dataclass(kw_only=True)

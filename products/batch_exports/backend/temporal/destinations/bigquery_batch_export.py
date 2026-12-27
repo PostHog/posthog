@@ -352,6 +352,7 @@ class BigQueryTable(Table[BigQueryField]):
         table_id: str,
         primary_key: collections.abc.Iterable[str],
         version_key: collections.abc.Iterable[str],
+        partitioning_granularity: typing.Literal["HOUR", "DAY", "MONTH", "YEAR"] = "DAY",
     ) -> typing.Self:
         self = cls.from_arrow_schema_with_field_type(
             schema,
@@ -362,11 +363,9 @@ class BigQueryTable(Table[BigQueryField]):
             version_key,
         )
         if "timestamp" in self:
-            # TODO: Choosing which column and granularity to use as partitioning should be a configuration parameter.
+            # TODO: Choosing which column to use as partitioning should be a configuration parameter.
             # 'timestamp' is used for backwards compatibility.
-            self.time_partitioning = bigquery.TimePartitioning(
-                type_=bigquery.TimePartitioningType.DAY, field="timestamp"
-            )
+            self.time_partitioning = bigquery.TimePartitioning(type_=partitioning_granularity, field="timestamp")
         return self
 
     @property
@@ -1494,6 +1493,7 @@ class BigQueryInsertInputs(BatchExportInsertInputs):
     dataset_id: str
     table_id: str
     use_json_type: bool = False
+    partitioning_granularity: typing.Literal["HOUR", "DAY", "MONTH", "YEAR"] = "DAY"
     integration_id: int | None = None
 
 
@@ -1605,6 +1605,7 @@ async def insert_into_bigquery_activity_from_stage(inputs: BigQueryInsertInputs)
                 dataset_id=inputs.dataset_id,
                 primary_key=model.primary_key if requires_merge else (),
                 version_key=model.version_key if requires_merge else (),
+                partitioning_granularity=inputs.partitioning_granularity,
             )
 
         data_interval_end_str = dt.datetime.fromisoformat(inputs.data_interval_end).strftime("%Y-%m-%d_%H-%M-%S")
@@ -1790,6 +1791,7 @@ class BigQueryBatchExportWorkflow(PostHogWorkflow):
             exclude_events=inputs.exclude_events,
             include_events=inputs.include_events,
             use_json_type=inputs.use_json_type,
+            partitioning_granularity=inputs.partitioning_granularity,
             run_id=run_id,
             backfill_details=inputs.backfill_details,
             is_backfill=is_backfill,
