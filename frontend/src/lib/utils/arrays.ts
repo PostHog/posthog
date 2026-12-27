@@ -4,8 +4,13 @@ export function groupBy<T>(items: T[], groupResolver: (item: T) => string | numb
     const itemsGrouped: Record<string | number, T[]> = {}
     for (const item of items) {
         const group = groupResolver(item)
-        if (!(group in itemsGrouped)) {
-            itemsGrouped[group] = []
+        if (!Object.prototype.hasOwnProperty.call(itemsGrouped, group)) {
+            Object.defineProperty(itemsGrouped, group, {
+                value: [],
+                enumerable: true,
+                writable: true,
+                configurable: true,
+            })
         } // Ensure there's an array to push to
         itemsGrouped[group].push(item)
     }
