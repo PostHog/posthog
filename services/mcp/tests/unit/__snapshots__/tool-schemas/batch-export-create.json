@@ -135,6 +135,12 @@
                                     "description": "BigQuery dataset ID to write to.",
                                     "type": "string"
                                 },
+                                "partitioning_granularity": {
+                                    "default": "DAY",
+                                    "description": "Time granularity used to partition the BigQuery table by 'timestamp'. Cannot be changed after the export is created.\n\n* `HOUR` - HOUR\n* `DAY` - DAY\n* `MONTH` - MONTH\n* `YEAR` - YEAR",
+                                    "enum": ["HOUR", "DAY", "MONTH", "YEAR"],
+                                    "type": "string"
+                                },
                                 "table_id": {
                                     "default": "events",
                                     "description": "BigQuery table ID inside the dataset.",

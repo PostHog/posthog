@@ -156,6 +156,22 @@ export interface AzureBlobDestinationConfigApi {
     type: AzureBlobDestinationConfigApiType
 }
 
+/**
+ * * `HOUR` - HOUR
+ * * `DAY` - DAY
+ * * `MONTH` - MONTH
+ * * `YEAR` - YEAR
+ */
+export type PartitioningGranularityEnumApi =
+    (typeof PartitioningGranularityEnumApi)[keyof typeof PartitioningGranularityEnumApi]
+
+export const PartitioningGranularityEnumApi = {
+    Hour: 'HOUR',
+    Day: 'DAY',
+    Month: 'MONTH',
+    Year: 'YEAR',
+} as const
+
 export type BigQueryDestinationConfigApiType =
     (typeof BigQueryDestinationConfigApiType)[keyof typeof BigQueryDestinationConfigApiType]
 
@@ -179,6 +195,13 @@ export interface BigQueryDestinationConfigApi {
     table_id?: string
     /** Whether to export 'properties', 'set', and 'set_once' fields as the BigQuery JSON type rather than STRING. Cannot be changed after the export is created. */
     use_json_type?: boolean
+    /** Time granularity used to partition the BigQuery table by 'timestamp'. Cannot be changed after the export is created.
+     *
+     * * `HOUR` - HOUR
+     * * `DAY` - DAY
+     * * `MONTH` - MONTH
+     * * `YEAR` - YEAR */
+    partitioning_granularity?: PartitioningGranularityEnumApi
     type: BigQueryDestinationConfigApiType
 }
 

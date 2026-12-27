@@ -6748,6 +6748,7 @@ export type BatchExportServiceBigQuery = {
         exclude_events: string[]
         include_events: string[]
         use_json_type: boolean
+        partitioning_granularity?: 'HOUR' | 'DAY' | 'MONTH' | 'YEAR'
     }
 }
 
