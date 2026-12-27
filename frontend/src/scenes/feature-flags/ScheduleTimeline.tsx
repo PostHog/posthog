@@ -3,6 +3,7 @@ import { pluralize } from 'lib/utils/strings'
 
 import { ScheduledChangeOperationType } from '~/types'
 
+import { scheduleDateFromStoredISO } from './featureFlagLogic'
 import { ScheduleOccurrence, ScheduleProjectedState } from './scheduleOccurrences'
 
 const WIDTH = 600
@@ -75,8 +76,9 @@ function markerLabel(occurrence: ScheduleOccurrence): string {
 }
 
 function formatOccurrenceTime(timestamp: string, timezone: string): string {
-    const at = dayjs(timestamp).tz(timezone)
-    const format = at.year() === dayjs().tz(timezone).year() ? 'MMM D, h:mm A' : 'MMM D, YYYY h:mm A'
+    const at = scheduleDateFromStoredISO(timestamp, timezone)
+    const now = scheduleDateFromStoredISO(dayjs().toISOString(), timezone)
+    const format = at.year() === now.year() ? 'MMM D, h:mm A' : 'MMM D, YYYY h:mm A'
     return at.format(format)
 }
 

@@ -53,6 +53,7 @@ import {
     hasZeroRollout,
     isScheduleDeniedApproval,
     PAIRED_PRESETS,
+    scheduleDateFromStoredISO,
     validateFeatureFlagVariantKey,
     validateVariantRolloutSum,
     variantKeyToIndexFeatureFlagPayloads,
@@ -172,7 +173,7 @@ function ScheduleStatusTag({ scheduledChange }: { scheduledChange: ScheduledChan
             return {
                 type: 'completion',
                 text: 'Complete',
-                tooltip: `Completed: ${executedAt.tz(tz).format('MMMM D, YYYY h:mm A')} (${tzShort})`,
+                tooltip: `Completed: ${scheduleDateFromStoredISO(executed_at, tz).format('MMMM D, YYYY h:mm A')} (${tzShort})`,
             }
         } else if (isSchedulePaused(scheduledChange)) {
             return {
@@ -266,8 +267,8 @@ function ChangeDescription({
 function ScheduleTiming({ scheduledChange }: { scheduledChange: ScheduledChangeType }): JSX.Element {
     const { currentTeam } = useValues(teamLogic)
     const tz = currentTeam?.timezone || 'UTC'
-    const scheduledAt = dayjs(scheduledChange.scheduled_at).tz(tz)
-    const tzShort = shortTimeZone(tz, scheduledAt.toDate()) ?? tz
+    const scheduledAt = scheduleDateFromStoredISO(scheduledChange.scheduled_at, tz)
+    const tzShort = shortTimeZone(tz, dayjs(scheduledChange.scheduled_at).toDate()) ?? tz
     const formattedDate = `${scheduledAt.format(DAYJS_FORMAT)} (${tzShort})`
     const timeStr = scheduledAt.format('h:mm A')
 
@@ -308,7 +309,7 @@ function ScheduleTiming({ scheduledChange }: { scheduledChange: ScheduledChangeT
         }
 
         const endDateStr = scheduledChange.end_date
-            ? ` · Ends ${dayjs(scheduledChange.end_date).tz(tz).format('MMM D, YYYY')}`
+            ? ` · Ends ${scheduleDateFromStoredISO(scheduledChange.end_date, tz).format('MMM D, YYYY')}`
             : ''
         return (
             <Tooltip title={`Next: ${formattedDate}${endDateStr}`}>

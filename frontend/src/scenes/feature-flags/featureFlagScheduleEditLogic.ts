@@ -11,10 +11,10 @@ import { RecurrenceInterval, ScheduledChangeOperationType, ScheduledChangeType }
 import type { TeamPublicType, TeamType } from '../../types'
 import { teamLogic } from '../teamLogic'
 import {
+    editedScheduleDateToISO,
     featureFlagLogic,
     nextCronRunDate,
     scheduleDateFromStoredISO,
-    scheduleDateToProjectTzISO,
 } from './featureFlagLogic'
 
 export interface FeatureFlagScheduleEditLogicProps {
@@ -110,6 +110,7 @@ export interface featureFlagScheduleEditLogicMeta {
             projectTimezone: string
         ) => boolean
         editValidationErrors: (
+            editingSchedule: ScheduledChangeType | null,
             editScheduledAt: Dayjs | null,
             editCronExpression: string | null,
             editEndDate: Dayjs | null,
@@ -284,7 +285,9 @@ export const featureFlagScheduleEditLogic = kea<featureFlagScheduleEditLogicType
                     return false
                 }
                 const origScheduledAt = schedule.scheduled_at ? dayjs(schedule.scheduled_at).toISOString() : null
-                const newScheduledAt = scheduledAt ? scheduleDateToProjectTzISO(scheduledAt, tz) : null
+                const newScheduledAt = scheduledAt
+                    ? editedScheduleDateToISO(scheduledAt, schedule.scheduled_at, tz)
+                    : null
                 if (origScheduledAt !== newScheduledAt) {
                     return true
                 }
@@ -295,7 +298,7 @@ export const featureFlagScheduleEditLogic = kea<featureFlagScheduleEditLogicType
                     return true
                 }
                 const origEndDate = schedule.end_date ? dayjs(schedule.end_date).toISOString() : null
-                const newEndDate = endDate ? endDate.tz(tz, true).endOf('day').toISOString() : null
+                const newEndDate = endDate ? editedScheduleDateToISO(endDate.endOf('day'), schedule.end_date, tz) : null
                 if (origEndDate !== newEndDate) {
                     return true
                 }
@@ -315,8 +318,16 @@ export const featureFlagScheduleEditLogic = kea<featureFlagScheduleEditLogicType
             },
         ],
         editValidationErrors: [
-            (s) => [s.editScheduledAt, s.editCronExpression, s.editEndDate, s.editIsRecurring, s.projectTimezone],
+            (s) => [
+                s.editingSchedule,
+                s.editScheduledAt,
+                s.editCronExpression,
+                s.editEndDate,
+                s.editIsRecurring,
+                s.projectTimezone,
+            ],
             (
+                schedule: ScheduledChangeType | null,
                 scheduledAt: Dayjs | null,
                 cron: string | null,
                 endDate: Dayjs | null,
@@ -326,7 +337,9 @@ export const featureFlagScheduleEditLogic = kea<featureFlagScheduleEditLogicType
                 const errors: Record<string, string> = {}
                 // editScheduledAt is a browser-local Dayjs whose wall clock mirrors the project
                 // timezone, so we reinterpret it in project tz before comparing to "now".
-                const scheduledAtInstant = scheduledAt ? scheduledAt.tz(tz, true) : null
+                const scheduledAtInstant = scheduledAt
+                    ? dayjs(editedScheduleDateToISO(scheduledAt, schedule?.scheduled_at ?? null, tz))
+                    : null
                 if (!scheduledAt) {
                     errors.scheduledAt = 'Scheduled date is required'
                 } else if (!isRecurring && scheduledAtInstant!.isBefore(dayjs())) {
@@ -347,7 +360,9 @@ export const featureFlagScheduleEditLogic = kea<featureFlagScheduleEditLogicType
                     // User is in cron mode (cron is '' rather than null) but hasn't entered an expression
                     errors.cronExpression = 'Enter a cron expression'
                 }
-                const normalizedEndDate = endDate ? endDate.tz(tz, true).endOf('day') : null
+                const normalizedEndDate = endDate
+                    ? dayjs(editedScheduleDateToISO(endDate.endOf('day'), schedule?.end_date ?? null, tz))
+                    : null
                 if (normalizedEndDate && scheduledAtInstant && normalizedEndDate.isBefore(scheduledAtInstant)) {
                     errors.endDate = 'End date must be after the scheduled start date'
                 }
@@ -400,7 +415,7 @@ export const featureFlagScheduleEditLogic = kea<featureFlagScheduleEditLogicType
             // Dayjs values whose wall clock matches the project timezone; convert them back to a
             // project-timezone UTC ISO string before sending.
             const newScheduledAt = values.editScheduledAt
-                ? scheduleDateToProjectTzISO(values.editScheduledAt, timezone)
+                ? editedScheduleDateToISO(values.editScheduledAt, editingSchedule.scheduled_at, timezone)
                 : null
             const origScheduledAt = editingSchedule.scheduled_at
                 ? dayjs(editingSchedule.scheduled_at).toISOString()
@@ -418,7 +433,7 @@ export const featureFlagScheduleEditLogic = kea<featureFlagScheduleEditLogicType
             }
 
             const newEndDate = values.editEndDate
-                ? values.editEndDate.tz(timezone, true).endOf('day').toISOString()
+                ? editedScheduleDateToISO(values.editEndDate.endOf('day'), editingSchedule.end_date, timezone)
                 : null
             const origEndDate = editingSchedule.end_date ? dayjs(editingSchedule.end_date).toISOString() : null
             if (newEndDate !== origEndDate) {

@@ -213,13 +213,20 @@ describe('payload conversion helpers', () => {
 })
 
 describe('schedule timezone helpers', () => {
-    // Scenarios covered: project tz east and west of browser tz, and matching the browser.
+    // Scenarios covered: project tz east and west of browser tz, matching the browser, and the day of a clock change.
     it.each([
         ['America/New_York', '2026-02-05T10:00:00', '2026-02-05T15:00:00.000Z'],
         ['America/Los_Angeles', '2026-02-05T10:00:00', '2026-02-05T18:00:00.000Z'],
         ['UTC', '2026-02-05T10:00:00', '2026-02-05T10:00:00.000Z'],
         ['Asia/Tokyo', '2026-02-05T10:00:00', '2026-02-05T01:00:00.000Z'],
-    ])('scheduleDateToProjectTzISO interprets the wall clock in %s', (timezone, wallClock, expectedIso) => {
+        ['America/Los_Angeles', '2027-03-14T09:00:00', '2027-03-14T16:00:00.000Z'],
+        ['America/Los_Angeles', '2027-11-07T08:00:00', '2027-11-07T16:00:00.000Z'],
+        ['Australia/Sydney', '2027-04-03T23:59:59.999', '2027-04-03T12:59:59.999Z'],
+        // Clocks skip this hour, so it moves forward to 3:30
+        ['America/New_York', '2027-03-14T02:30:00', '2027-03-14T07:30:00.000Z'],
+        // Clocks repeat this hour, so it means the first pass
+        ['Europe/London', '2027-10-31T01:30:00', '2027-10-31T00:30:00.000Z'],
+    ])('scheduleDateToProjectTzISO interprets the wall clock in %s at %s', (timezone, wallClock, expectedIso) => {
         // Build a browser-local Dayjs regardless of the Jest host timezone.
         const local = dayjs(wallClock)
         expect(scheduleDateToProjectTzISO(local, timezone)).toBe(expectedIso)
@@ -252,8 +259,8 @@ describe('schedule timezone helpers', () => {
     it.each([['America/New_York'], ['America/Los_Angeles'], ['UTC'], ['Asia/Tokyo']])(
         'preserves millisecond precision through the round trip in %s',
         (timezone) => {
-            const endOfDay = dayjs('2026-02-05T00:00:00').tz(timezone, true).endOf('day')
-            const iso = endOfDay.toISOString()
+            const endOfDay = dayjs('2026-02-05T00:00:00').endOf('day')
+            const iso = scheduleDateToProjectTzISO(endOfDay, timezone)
             const restored = scheduleDateFromStoredISO(iso, timezone)
             expect(restored.format('YYYY-MM-DD HH:mm:ss.SSS')).toBe('2026-02-05 23:59:59.999')
         }

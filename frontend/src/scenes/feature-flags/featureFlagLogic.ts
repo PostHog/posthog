@@ -524,6 +524,15 @@ interface PairedPresetDefinition {
     disableCron: string
 }
 
+const WALL_CLOCK_FORMAT = 'YYYY-MM-DDTHH:mm:ss.SSS'
+
+// The wall clock in `timezone` at `moment`, held as a UTC Dayjs. Intl reads it without the browser's timezone.
+// dayjs's tz() parses it in the browser's timezone, so the result can be an hour off near a clock change there.
+function projectWallClock(moment: Dayjs, timezone: string): Dayjs {
+    // The Swedish locale prints an ISO 8601 date and time.
+    return dayjs.utc(moment.toDate().toLocaleString('sv-SE', { timeZone: timezone })).millisecond(moment.millisecond())
+}
+
 /**
  * Schedule pickers operate on the browser's wall clock, but users expect the time they enter
  * to be interpreted in the project's timezone (shown via `ScheduleTimezoneHint`).
@@ -534,23 +543,44 @@ interface PairedPresetDefinition {
  */
 export function scheduleDateToProjectTzISO(localDayjs: Dayjs, timezone: string): string {
     // Reinterpret the wall clock as being in the project timezone, then emit as UTC.
-    return localDayjs.tz(timezone, true).toISOString()
+    const wallClock = dayjs.utc(localDayjs.format(WALL_CLOCK_FORMAT))
+    const withOffsetAt = (moment: Dayjs): Dayjs => wallClock.subtract(projectWallClock(moment, timezone).diff(moment))
+    const showsWallClock = (moment: Dayjs): boolean => projectWallClock(moment, timezone).isSame(wallClock)
+
+    // The project's clocks can change on the picked day, so try the offsets from before and after it.
+    // The offset from before gives the first pass of an hour that clocks repeat, and moves an hour that they skip forward.
+    const before = withOffsetAt(wallClock.subtract(1, 'day'))
+    const after = withOffsetAt(wallClock.add(1, 'day'))
+    return (!showsWallClock(before) && showsWallClock(after) ? after : before).toISOString()
 }
 
 export function scheduleDateFromStoredISO(isoString: string, timezone: string): Dayjs {
     // Convert the stored UTC moment to the project timezone, then present that wall clock
     // as a browser-local Dayjs so the calendar renders the same values the user picked.
     // Sub-second precision is preserved so end-of-day sentinels (.999 ms) round-trip unchanged.
-    return dayjs(dayjs.utc(isoString).tz(timezone).format('YYYY-MM-DDTHH:mm:ss.SSS'))
+    return dayjs(projectWallClock(dayjs.utc(isoString), timezone).format(WALL_CLOCK_FORMAT))
+}
+
+/** The time to save for a picker value. A picker that still shows the stored time keeps it, because a wall clock
+ * cannot tell apart the two passes of a repeated hour, and a browser cannot show an hour that its own clocks skip. */
+export function editedScheduleDateToISO(picked: Dayjs, storedISO: string | null, timezone: string): string {
+    if (storedISO && scheduleDateFromStoredISO(storedISO, timezone).isSame(picked)) {
+        return dayjs(storedISO).toISOString()
+    }
+    return scheduleDateToProjectTzISO(picked, timezone)
 }
 
 // Returns the first cron match after now, or on or after `fromDay` when that day is later, or null for an invalid cron.
-// `fromDay` is a browser-local Dayjs whose wall clock shows project time, so `.tz(timezone, true)` reinterprets it.
+// `fromDay` is a browser-local Dayjs whose wall clock shows project time, so `scheduleDateToProjectTzISO` reinterprets it.
 // Searching from a previously computed run would skip the first match after a second cron edit.
 export function nextCronRunDate(cron: string, timezone: string, fromDay: Dayjs | null): Dayjs | null {
     const now = new Date()
     // Step back 1 ms so that a match at exactly midnight of the picked day counts.
-    const dayStart = fromDay?.startOf('day').tz(timezone, true).subtract(1, 'millisecond').toDate()
+    const dayStart =
+        fromDay &&
+        dayjs(scheduleDateToProjectTzISO(fromDay.startOf('day'), timezone))
+            .subtract(1, 'millisecond')
+            .toDate()
     const nextDate = nextCronOccurrence(cron, timezone, dayStart && dayStart > now ? dayStart : now)
     return nextDate ? scheduleDateFromStoredISO(nextDate.toISOString(), timezone) : null
 }
@@ -4358,7 +4388,9 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
                         cron_expression: values.cronExpression,
                         // Use end-of-day in project timezone to ensure consistent behavior
                         // across all users in the project
-                        end_date: values.endDate ? values.endDate.tz(timezone, true).endOf('day').toISOString() : null,
+                        end_date: values.endDate
+                            ? scheduleDateToProjectTzISO(values.endDate.endOf('day'), timezone)
+                            : null,
                     }
 
                     return await api.featureFlags.createScheduledChange(currentProjectId, data)
@@ -4611,7 +4643,7 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
                 model_name: 'FeatureFlag',
                 is_recurring: true,
                 recurrence_interval: null,
-                end_date: values.endDate ? values.endDate.tz(timezone, true).endOf('day').toISOString() : null,
+                end_date: values.endDate ? scheduleDateToProjectTzISO(values.endDate.endOf('day'), timezone) : null,
             }
 
             // Compute scheduled_at from the enable cron's next run, evaluated in project timezone.

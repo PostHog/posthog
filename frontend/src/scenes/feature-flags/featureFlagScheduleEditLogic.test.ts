@@ -55,6 +55,46 @@ describe('featureFlagScheduleEditLogic', () => {
         }
     )
 
+    test.each([
+        ['an hour off the change', 'Australia/Sydney', '2027-04-03T06:00:00.000Z', '2027-04-03T12:59:59.999Z'],
+        ['the second pass of a repeated hour', 'America/New_York', '2027-11-07T06:30:00.000Z', null],
+    ])(
+        'openEdit on the day of a clock change makes no edits to a schedule in %s',
+        (_, timezone, scheduled_at, end_date) => {
+            initKeaTests(true, { ...MOCK_DEFAULT_TEAM, timezone })
+            logic = featureFlagScheduleEditLogic({ id: 1 })
+            logic.mount()
+
+            logic.actions.openEdit({ ...scheduledChange, scheduled_at, end_date })
+
+            expect(logic.values.hasEditChanges).toBe(false)
+        }
+    )
+
+    it('allows a status edit before the second occurrence of a repeated hour', () => {
+        jest.useFakeTimers()
+        jest.setSystemTime(new Date('2027-11-07T06:00:00Z'))
+        try {
+            initKeaTests(true, { ...MOCK_DEFAULT_TEAM, timezone: 'America/New_York' })
+            logic = featureFlagScheduleEditLogic({ id: 1 })
+            logic.mount()
+            logic.actions.openEdit({
+                ...scheduledChange,
+                is_recurring: false,
+                cron_expression: null,
+                end_date: null,
+                scheduled_at: '2027-11-07T06:30:00Z',
+            })
+
+            logic.actions.setEditPayloadValue(true)
+
+            expect(logic.values.hasEditChanges).toBe(true)
+            expect(logic.values.editValidationErrors).toEqual({})
+        } finally {
+            jest.useRealTimers()
+        }
+    })
+
     describe('cron edits', () => {
         // The stored next run is Friday 13 Nov 12:00, and "now" is the day before.
         const fridayNoonSchedule: ScheduledChangeType = {
@@ -93,8 +133,9 @@ describe('featureFlagScheduleEditLogic', () => {
             ['a later day', 'UTC', '0 12 * * 5', '2026-11-20 09:00', '2026-11-20 12:00'],
             ['a match at midnight', 'UTC', '0 0 * * 5', '2026-11-20 09:00', '2026-11-20 00:00'],
             ['a past day', 'UTC', '0 12 * * 5', '2026-11-05 09:00', '2026-11-13 12:00'],
-            // Without keepLocalTime the picked day would land 9 hours late and skip to 27 Nov
+            // Read as browser time, the picked day would land 9 hours late and skip to 27 Nov
             ['a midnight match in Asia/Tokyo', 'Asia/Tokyo', '0 0 * * 5', '2026-11-20 09:00', '2026-11-20 00:00'],
+            ['the day clocks go back', 'Australia/Sydney', '0 0 * * 0', '2027-04-04 09:00', '2027-04-04 00:00'],
         ])(
             'picking %s snaps to the first match on or after that day',
             (_, timezone, cron, pickedDay, expectedNextRun) => {
