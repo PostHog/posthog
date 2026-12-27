@@ -1,0 +1,96 @@
+# Revalidate every ownership identity against the GitHub org, once a week.
+#
+# The PR-scoped lint (validate-product-yamls in ci-backend.yml) only sees the ownership files a
+# PR changed, so it cannot see a slug going stale after the file merged. A GitHub team that is
+# renamed or deleted leaves valid-looking files behind, and the slug then routes its merges
+# nowhere and drops out of reviewer assignment. This run reads every file again.
+
+name: Ownership live lint
+
+on:
+    schedule:
+        # Mondays, ahead of the 07:00 UTC stamphog digest, so a dead slug is reported before the
+        # week's digests route on it.
+        - cron: '17 6 * * 1'
+    workflow_dispatch:
+
+env:
+    SLACK_CHANNEL: 'C0AS64N6DJL' # #alerts-devex
+
+permissions:
+    contents: read
+
+concurrency:
+    group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && 'scheduled' || github.ref }}
+    cancel-in-progress: false
+
+jobs:
+    owners-live-lint:
+        name: Validate every ownership identity against GitHub
+        runs-on: ubuntu-24.04
+        timeout-minutes: 10
+        steps:
+            # Plain checkout: the lint reads every owners.yaml and product.yaml in the tree.
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+            # Default GITHUB_TOKEN can't list /repos/{repo}/teams (needs org-level
+            # `members: read`). Reuse the assign-reviewers app — same secret, same
+            # use case. `owner: PostHog` scopes the issued token at the org so
+            # org-level permissions actually flow through; otherwise the token is
+            # repo-scoped and the org scope gets dropped.
+            - name: Get app token
+              id: app-token
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+              with:
+                  client-id: ${{ secrets.GH_APP_POSTHOG_ASSIGN_REVIEWERS_APP_ID }}
+                  private-key: ${{ secrets.GH_APP_POSTHOG_ASSIGN_REVIEWERS_PRIVATE_KEY }}
+                  owner: ${{ github.repository_owner }}
+                  # Literal: a cron payload carries no event.repository, and this file lives in one repo.
+                  repositories: posthog
+
+            - name: Set up Python
+              uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+              with:
+                  python-version: 3.14.10
+                  # Reuse the app token already minted above instead of a second mint.
+                  token: ${{ steps.app-token.outputs.token || github.token }}
+
+            - name: Install uv
+              uses: ./.github/actions/setup-uv
+              with:
+                  enable-cache: false
+
+            - name: Install Python dependencies
+              run: UV_PROJECT_ENVIRONMENT=$pythonLocation uv sync --frozen --no-dev --package hogli --package owners-yaml
+
+            - name: Lint every ownership file against the GitHub org
+              id: lint
+              env:
+                  GH_TOKEN: ${{ steps.app-token.outputs.token }}
+              run: ./bin/hogli owners:lint --live
+
+            # Only the lint step failing means an ownership file names an identity the org no
+            # longer has. Infra failures upstream (checkout, token, uv sync) are CI noise. Nobody
+            # watches a scheduled run, so alert explicitly when the lint itself fails.
+            - name: Notify Slack on lint failure
+              if: failure() && steps.lint.outcome == 'failure'
+              uses: slackapi/slack-github-action@0d95c9a7becc1e6e297d76df9bc735c44f4cbcbc # v3.0.5
+              with:
+                  method: chat.postMessage
+                  token: ${{ secrets.SLACK_DEVEX_BOT_TOKEN }}
+                  errors: true
+                  payload: |
+                      channel: "${{ env.SLACK_CHANNEL }}"
+                      text: ":red_circle: Ownership live lint failed"
+                      blocks:
+                        - type: "section"
+                          text:
+                            type: "mrkdwn"
+                            text: ":red_circle: *Ownership live lint failed*. An ownership file names a team slug or handle that no longer exists in the GitHub org, so its merges route nowhere and reviewer assignment skips it."
+                        - type: "actions"
+                          elements:
+                            - type: "button"
+                              text:
+                                type: "plain_text"
+                                text: "View run"
+                              url: "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"

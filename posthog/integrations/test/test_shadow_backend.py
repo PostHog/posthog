@@ -1,0 +1,772 @@
+import tempfile
+from collections.abc import Callable
+from dataclasses import replace
+from typing import Any, cast
+
+from posthog.test.base import BaseTest
+from unittest.mock import MagicMock, patch
+
+from django.db import connection
+from django.test import SimpleTestCase, override_settings
+from django.test.utils import CaptureQueriesContext
+
+import requests
+from parameterized import parameterized
+from posthoganalytics import FeatureFlagResult
+from prometheus_client import REGISTRY
+
+from posthog.integrations import IntegrationManager, rollout
+from posthog.integrations.backend import (
+    DjangoBackend,
+    ShadowReadBackend,
+    configured_backend,
+    database_read_aliases,
+    use_backend,
+)
+from posthog.integrations.backend.fake_backend import FakeBackend
+from posthog.integrations.backend.protocol import (
+    KindScope,
+    NewIntegration,
+    RowFilter,
+    RowScope,
+    SourceRows,
+    StorageBackend,
+)
+from posthog.integrations.backend.service_backend import ServiceBackend
+from posthog.integrations.backend.shadow_backend import MAX_TEAM_ROWS, shadow_service_backend
+from posthog.integrations.contracts import (
+    CrossTeamFilter,
+    FrozenIntegrationRecord,
+    IntegrationNotFound,
+    IntegrationPatch,
+)
+from posthog.integrations.references import IntegrationReference
+from posthog.integrations.shadow.worker import ShadowWorker
+from posthog.integrations.test.credentials_service_stub import CredentialsServiceStub, response, write_signing_key
+from posthog.models.integration import ANY, Integration
+
+READS = "integrations_shadow_read_total"
+URL = "http://credentials-service.test"
+SLACK = RowScope(kinds=(KindScope(kind="slack"),))
+SLACK_AND_GITHUB = RowScope(kinds=(KindScope(kind="slack"), KindScope(kind="github")))
+EVERY_KIND = RowScope(kinds=None)
+SHADOW_FLAG_DEFINITION = {"key": rollout.SHADOW_READ_FLAG, "active": True, "deleted": False, "filters": {}}
+
+
+def _sample(kind: str, outcome: str) -> float:
+    return REGISTRY.get_sample_value(READS, {"kind": kind, "outcome": outcome}) or 0.0
+
+
+def _flag(key: str, payload: Any) -> FeatureFlagResult | None:
+    if payload is None:
+        return FeatureFlagResult(key=key, enabled=False, variant=None, payload=None, reason=None)
+    return FeatureFlagResult(key=key, enabled=True, variant=None, payload=payload, reason=None)
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 1_000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class _RecordingBackend:
+    """Sends every call to `backend` and keeps the name of each method that ran."""
+
+    def __init__(self, backend: StorageBackend) -> None:
+        self.backend = backend
+        self.calls: list[str] = []
+        self.error: Exception | None = None
+
+    def __getattr__(self, name: str) -> Any:
+        method = getattr(self.backend, name)
+
+        def call(*args: Any, **kwargs: Any) -> Any:
+            self.calls.append(name)
+            if self.error is not None:
+                raise self.error
+            return method(*args, **kwargs)
+
+        return call
+
+
+class _CannedSession:
+    """Answers the first request with `answer`, or raises it, and keeps the timeout of each request."""
+
+    def __init__(self, answer: requests.Response | Exception) -> None:
+        self.answer = answer
+        self.timeouts: list[float | None] = []
+
+    def request(self, *args: Any, timeout: float | None = None, **kwargs: Any) -> requests.Response:
+        self.timeouts.append(timeout)
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer
+
+
+class _FailingSession:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def request(self, *args: Any, **kwargs: Any) -> requests.Response:
+        self.calls += 1
+        raise AssertionError("The shadow read sent a request")
+
+
+class _ShadowTestBase(BaseTest):
+    def setUp(self) -> None:
+        super().setUp()
+        rollout.reset_caches()
+        self.addCleanup(rollout.reset_caches)
+        self.payloads: dict[str, Any] = {
+            rollout.SHADOW_READ_FLAG: {"kinds": ["slack", "github", "stripe"]},
+            rollout.DUAL_WRITE_FLAG: {"kinds": ["*"]},
+        }
+        self.definitions: list[dict[str, Any]] | None = None
+        self.flag_evaluations: list[str] = []
+
+        def evaluate(key: str, *_args: Any, **_kwargs: Any) -> FeatureFlagResult | None:
+            self.flag_evaluations.append(key)
+            return _flag(key, self.payloads[key])
+
+        for name, value in (
+            ("setup", MagicMock(return_value=MagicMock(disabled=False))),
+            ("get_feature_flag_result", evaluate),
+            ("feature_flag_definitions", MagicMock(side_effect=lambda: self.definitions)),
+        ):
+            self.enterContext(patch.object(rollout.posthoganalytics, name, value))
+        self.clock = _Clock()
+        self.rand_value = 0.0
+        self.worker = ShadowWorker(autostart=False)
+        self.factory_calls = 0
+
+    def _wrapper(self, shadow: StorageBackend) -> ShadowReadBackend:
+        def factory() -> StorageBackend:
+            self.factory_calls += 1
+            return shadow
+
+        return ShadowReadBackend(
+            DjangoBackend(), factory, worker=self.worker, clock=self.clock, rand=lambda: self.rand_value
+        )
+
+    def _row(
+        self,
+        external_id: str,
+        *,
+        kind: str = "slack",
+        config: dict[str, Any] | None = None,
+        sensitive_config: dict[str, Any] | None = None,
+    ) -> Integration:
+        row = Integration.objects._with_auth(ANY).create(
+            team=self.team,
+            kind=kind,
+            integration_id=external_id,
+            config=config or {},
+            sensitive_config={"access_token": f"token-{external_id}"} if sensitive_config is None else sensitive_config,
+        )
+        return Integration._base_manager.get(id=row.id)
+
+    def _mirror(self, fake: FakeBackend, row: Integration, **changes: Any) -> None:
+        # The fake must hold the row with the Django id and `created_at`, which `FakeBackend.seed` does not keep.
+        record = FrozenIntegrationRecord(
+            id=row.id,
+            reference=str(IntegrationReference.from_legacy_id(row.id)),
+            team_id=row.team_id,
+            kind=row.kind,
+            integration_id=row.integration_id,
+            config=dict(row.config),
+            sensitive_config=dict(row.sensitive_config),
+            errors=row.errors or "",
+            created_at=row.created_at,
+            created_by_id=row.created_by_id,
+            auth_type=row.auth_type,
+            display_name=row.display_name,
+        )
+        fake._rows[row.id] = replace(record, **changes)
+
+    def _prime_shadow_cache(self, kinds: list[str]) -> None:
+        self.payloads[rollout.SHADOW_READ_FLAG] = {"kinds": kinds}
+        rollout.shadow_read_settings(self.team.id)
+        self.flag_evaluations.clear()
+
+
+class TestShadowReadBackend(_ShadowTestBase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.fake = FakeBackend()
+        self.shadow = _RecordingBackend(self.fake)
+        self.backend = self._wrapper(cast(StorageBackend, self.shadow))
+        self.enterContext(use_backend(self.backend))
+
+    @parameterized.expand(
+        [
+            ("shadow_raises", RuntimeError("boom"), {}, "error"),
+            ("shadow_times_out", requests.Timeout(), {}, "unavailable"),
+            ("shadow_differs", None, {"config": {"team": "other"}}, "mismatch"),
+        ]
+    )
+    def test_the_caller_gets_the_primary_result(
+        self, _name: str, error: Exception | None, changes: dict[str, Any], outcome: str
+    ) -> None:
+        row = self._row("T1", config={"team": "ours"})
+        self._mirror(self.fake, row, **changes)
+        self.shadow.error = error
+        before = _sample("slack", outcome)
+
+        result = self.backend.get(SLACK, team_id=self.team.id, id=row.id)
+        self.worker.drain()
+
+        assert (result.id, dict(result.config), result.access_token) == (row.id, {"team": "ours"}, "token-T1")
+        assert _sample("slack", outcome) - before == 1
+
+    @parameterized.expand(
+        [
+            ("not_found_is_shadowed", IntegrationNotFound("missing"), ["get"]),
+            ("other_errors_are_not_shadowed", RuntimeError("primary down"), []),
+        ]
+    )
+    def test_the_primary_error_reaches_the_caller_unchanged(
+        self, _name: str, error: Exception, shadow_calls: list[str]
+    ) -> None:
+        with patch.object(DjangoBackend, "get", side_effect=error):
+            with self.assertRaises(type(error)) as raised:
+                self.backend.get(SLACK, team_id=self.team.id, id=1)
+        self.worker.drain()
+
+        assert raised.exception is error
+        assert self.shadow.calls == shadow_calls
+
+    def test_the_caller_thread_evaluates_no_flag_and_calls_no_shadow(self) -> None:
+        row = self._row("T1")
+        self._mirror(self.fake, row)
+
+        self.backend.get(SLACK, team_id=self.team.id, id=row.id)
+
+        assert (self.flag_evaluations, self.factory_calls, self.shadow.calls) == ([], 0, [])
+        self.worker.drain()
+        assert (rollout.SHADOW_READ_FLAG in self.flag_evaluations, self.factory_calls, self.shadow.calls) == (
+            True,
+            1,
+            ["get"],
+        )
+
+    @parameterized.expand(
+        [
+            ("off_everywhere", [], ["slack"], None, ["*"], 0),
+            ("dual_write_off", None, ["slack"], None, ["github"], 1),
+            ("kind_not_in_the_payload", None, ["github"], None, ["*"], 0),
+        ]
+    )
+    def test_a_gate_stops_the_shadow_read(
+        self,
+        _name: str,
+        definitions: list[dict[str, Any]] | None,
+        shadow_kinds: list[str],
+        cached_kinds: list[str] | None,
+        dual_write_kinds: list[str],
+        dual_write_off: int,
+    ) -> None:
+        row = self._row("T1")
+        self._mirror(self.fake, row)
+        self.definitions = definitions
+        if cached_kinds is not None:
+            self._prime_shadow_cache(cached_kinds)
+        self.payloads[rollout.SHADOW_READ_FLAG] = {"kinds": shadow_kinds}
+        self.payloads[rollout.DUAL_WRITE_FLAG] = {"kinds": dual_write_kinds}
+        before = _sample("slack", "dual_write_off")
+
+        self.backend.get(SLACK, team_id=self.team.id, id=row.id)
+        self.worker.drain()
+
+        assert (self.shadow.calls, _sample("slack", "dual_write_off") - before) == ([], dual_write_off)
+
+    def test_a_cached_flag_without_the_kind_stops_the_read_on_the_caller_thread(self) -> None:
+        # A queue of one job: a slack job in the queue would push out the github job.
+        self.worker = ShadowWorker(queue_size=1, autostart=False)
+        self.backend = self._wrapper(cast(StorageBackend, self.shadow))
+        self._prime_shadow_cache(["github"])
+        slack, github = self._row("T1"), self._row("G1", kind="github")
+        self._mirror(self.fake, github)
+        before = _sample("github", "dropped_queue_full")
+
+        self.backend.get(SLACK, team_id=self.team.id, id=slack.id)
+        self.backend.get(RowScope(kinds=(KindScope(kind="github"),)), team_id=self.team.id, id=github.id)
+        self.worker.drain()
+
+        assert (self.shadow.calls, _sample("github", "dropped_queue_full") - before) == (["get"], 0)
+
+    def test_a_flag_turned_off_after_the_enqueue_stops_the_job(self) -> None:
+        row = self._row("T1")
+        self._mirror(self.fake, row)
+
+        self.backend.get(SLACK, team_id=self.team.id, id=row.id)
+        self.payloads[rollout.SHADOW_READ_FLAG] = None
+        self.worker.drain()
+
+        assert self.shadow.calls == []
+
+    @parameterized.expand(
+        [
+            ("match", "get", {}, "match"),
+            ("mismatch", "get", {"errors": "TOKEN_EXPIRED"}, "mismatch"),
+            ("missing_in_service", "get", None, "missing_in_service"),
+            ("unreadable", "unreadable", {"sensitive_config": "raw"}, "unreadable"),
+            ("list_match", "list", {}, "match"),
+            ("find_missing_in_service", "find", None, "missing_in_service"),
+            ("exists_match", "exists", {}, "match"),
+            ("count_mismatch", "count", None, "mismatch"),
+            ("get_many_match", "get_many", {}, "match"),
+            (
+                "withheld_secret_returned",
+                "withheld",
+                {"sensitive_config": {"access_token": "a", "refresh_token": "r"}},
+                "mismatch",
+            ),
+        ]
+    )
+    def test_the_job_counts_the_outcome_of_the_compare(
+        self, _name: str, read: str, changes: dict[str, Any] | None, outcome: str
+    ) -> None:
+        # A value that still looks like ciphertext after the decrypt is a secret Django cannot read.
+        sensitive_config = {
+            "unreadable": {"access_token": "gAAAAAnot-decryptable"},
+            "withheld": {"access_token": "a", "refresh_token": "r"},
+        }.get(read)
+        row = self._row("T1", sensitive_config=sensitive_config)
+        if changes is not None:
+            self._mirror(self.fake, row, **changes)
+        before = _sample("slack", outcome)
+
+        team_filter = RowFilter(team_id=self.team.id)
+        {
+            "get": lambda: self.backend.get(SLACK, team_id=self.team.id, id=row.id),
+            "unreadable": lambda: self.backend.get(SLACK, team_id=self.team.id, id=row.id),
+            "withheld": lambda: self.backend.get(SLACK, team_id=self.team.id, id=row.id),
+            "list": lambda: self.backend.list(SLACK, team_filter),
+            "find": lambda: self.backend.find(SLACK, team_filter),
+            "exists": lambda: self.backend.exists(SLACK, team_filter),
+            "count": lambda: self.backend.count(SLACK, team_filter),
+            "get_many": lambda: self.backend.get_many(SLACK, team_id=self.team.id, ids=[row.id, row.id + 1000]),
+        }[read]()
+        self.worker.drain()
+
+        assert _sample("slack", outcome) - before == 1
+
+    def test_a_row_only_in_the_service_counts_extra_in_service(self) -> None:
+        row = self._row("T1")
+        self._mirror(self.fake, row)
+        self.fake.seed(team_id=self.team.id, kind="slack", external_id="T2")
+        before = _sample("slack", "extra_in_service")
+
+        self.backend.list(SLACK, RowFilter(team_id=self.team.id))
+        self.worker.drain()
+
+        assert _sample("slack", "extra_in_service") - before == 1
+
+    @parameterized.expand(
+        [
+            ("named_kinds", SLACK_AND_GITHUB),
+            ("every_kind", EVERY_KIND),
+        ]
+    )
+    def test_a_list_compares_each_enrolled_kind_on_its_own(self, _name: str, scope: RowScope) -> None:
+        self.payloads[rollout.SHADOW_READ_FLAG] = {"kinds": ["slack", "github"]}
+        self.payloads[rollout.DUAL_WRITE_FLAG] = {"kinds": ["slack", "github"]}
+        self._mirror(self.fake, self._row("T1"))
+        self._mirror(self.fake, self._row("G1", kind="github"), config={"account": "other"})
+        self._row("H1", kind="hubspot")
+        keys = [
+            (kind, outcome)
+            for kind in ("slack", "github", "hubspot")
+            for outcome in ("match", "mismatch", "missing_in_service")
+        ]
+        before = {key: _sample(*key) for key in keys}
+
+        self.backend.list(scope, RowFilter(team_id=self.team.id))
+        self.worker.drain()
+
+        counted = {key: _sample(*key) - before[key] for key in keys if _sample(*key) != before[key]}
+        assert counted == {("slack", "match"): 1, ("github", "mismatch"): 1}
+
+    @parameterized.expand(
+        [
+            ("exists_with_every_kind_enrolled", "exists", SLACK, 1),
+            ("exists_with_a_kind_not_enrolled", "exists", SLACK_AND_GITHUB, 0),
+            ("count_of_every_kind", "count", EVERY_KIND, 0),
+            ("not_found_with_every_kind", "get", EVERY_KIND, 0),
+        ]
+    )
+    def test_a_value_is_shadowed_only_when_every_named_kind_is_enrolled(
+        self, _name: str, read: str, scope: RowScope, shadow_calls: int
+    ) -> None:
+        self.payloads[rollout.SHADOW_READ_FLAG] = {"kinds": ["slack"]}
+        team_filter = RowFilter(team_id=self.team.id)
+
+        if read == "get":
+            with self.assertRaises(IntegrationNotFound):
+                self.backend.get(scope, team_id=self.team.id, id=0)
+        else:
+            getattr(self.backend, read)(scope, team_filter)
+        self.worker.drain()
+
+        assert len(self.shadow.calls) == shadow_calls
+
+    @parameterized.expand(
+        [
+            ("list", lambda b, t: b.list(RowScope(kinds=None, source_rows=SourceRows.INCLUDE), RowFilter(team_id=t))),
+            ("find", lambda b, t: b.find(RowScope(kinds=None, source_rows=SourceRows.INCLUDE), RowFilter(team_id=t))),
+        ]
+    )
+    def test_a_query_that_includes_source_rows_is_not_shadowed(
+        self, _name: str, read: Callable[[ShadowReadBackend, int], object]
+    ) -> None:
+        self._mirror(self.fake, self._row("T1"))
+
+        read(self.backend, self.team.id)
+        self.worker.drain()
+
+        assert self.shadow.calls == []
+
+    def test_a_lossy_number_counts_excluded_lossy_number_without_a_service_call(self) -> None:
+        row = self._row("T1", config={"big": 2**53 + 1})
+        self._mirror(self.fake, row)
+        before = _sample("slack", "excluded_lossy_number")
+
+        self.backend.get(SLACK, team_id=self.team.id, id=row.id)
+        self.worker.drain()
+
+        assert (_sample("slack", "excluded_lossy_number") - before, self.shadow.calls) == (1, [])
+
+    @parameterized.expand(
+        [
+            ("cache_hit", ["slack"], ["slack"], ["*"], 1, 0),
+            ("cache_hit_dual_write_off", ["slack"], ["slack"], ["github"], 0, 1),
+            ("cache_miss_flag_on", None, ["slack"], ["*"], 1, 0),
+            ("cache_miss_flag_off", None, ["github"], ["*"], 0, 0),
+            ("cache_miss_dual_write_off", None, ["slack"], ["github"], 0, 1),
+        ]
+    )
+    def test_a_large_result_counts_skipped_large_only_after_the_flag_gate(
+        self,
+        _name: str,
+        cached_kinds: list[str] | None,
+        shadow_kinds: list[str],
+        dual_write_kinds: list[str],
+        skipped_large: int,
+        dual_write_off: int,
+    ) -> None:
+        for index in range(51):
+            self._row(f"T{index}")
+        if cached_kinds is not None:
+            self._prime_shadow_cache(cached_kinds)
+        self.payloads[rollout.SHADOW_READ_FLAG] = {"kinds": shadow_kinds}
+        self.payloads[rollout.DUAL_WRITE_FLAG] = {"kinds": dual_write_kinds}
+        before = (_sample("slack", "skipped_large"), _sample("slack", "dual_write_off"))
+
+        self.backend.list(SLACK, RowFilter(team_id=self.team.id))
+        self.worker.drain()
+
+        counted = (_sample("slack", "skipped_large") - before[0], _sample("slack", "dual_write_off") - before[1])
+        assert (counted, self.shadow.calls) == ((skipped_large, dual_write_off), [])
+
+    def test_a_full_queue_counts_dropped_queue_full(self) -> None:
+        self.worker = ShadowWorker(queue_size=1, autostart=False)
+        self.backend = self._wrapper(cast(StorageBackend, self.shadow))
+        first, second = self._row("T1"), self._row("T2")
+        before = _sample("slack", "dropped_queue_full")
+
+        self.backend.get(SLACK, team_id=self.team.id, id=first.id)
+        self.backend.get(SLACK, team_id=self.team.id, id=second.id)
+        self.worker.drain()
+
+        assert (_sample("slack", "dropped_queue_full") - before, self.shadow.calls) == (1, ["get"])
+
+    @parameterized.expand(
+        [
+            ("sampled_out", 1, 0.5, []),
+            ("sampled_in_at_one_percent", 1, 0.0, ["get"]),
+            ("every_read_at_one_hundred_percent", 100, 0.999, ["get"]),
+        ]
+    )
+    def test_sample_percent(self, _name: str, sample_percent: int, rand_value: float, calls: list[str]) -> None:
+        self.payloads[rollout.SHADOW_READ_FLAG] = {"kinds": ["slack"], "sample_percent": sample_percent}
+        self.rand_value = rand_value
+        row = self._row("T1")
+        self._mirror(self.fake, row)
+        before = _sample("slack", "match")
+
+        self.backend.get(SLACK, team_id=self.team.id, id=row.id)
+        self.worker.drain()
+
+        assert (self.shadow.calls, _sample("slack", "match") - before) == (calls, len(calls))
+
+    @parameterized.expand(
+        [
+            # With the random at 0.999, the jitter makes the get interval 600 * 1.1996 seconds.
+            ("get_inside_its_interval", "get", 719, 0),
+            ("get_after_its_interval", "get", 720, 1),
+            ("list_inside_its_interval", "list", 30 * 60 - 1, 0),
+            ("list_after_its_interval", "list", 30 * 60, 1),
+        ]
+    )
+    def test_the_row_limiter_admits_a_repeat_read_after_its_interval(
+        self, _name: str, read: str, elapsed: float, repeats: int
+    ) -> None:
+        row = self._row("T1")
+        self._mirror(self.fake, row)
+        self.rand_value = 0.999
+
+        def do_read() -> None:
+            if read == "get":
+                self.backend.get(SLACK, team_id=self.team.id, id=row.id)
+            else:
+                self.backend.list(SLACK, RowFilter(team_id=self.team.id))
+
+        do_read()
+        self.clock.now += elapsed
+        do_read()
+        self.worker.drain()
+
+        assert len(self.shadow.calls) == 1 + repeats
+
+    def test_both_spellings_of_an_id_share_one_limiter_entry(self) -> None:
+        row = self._row("T1")
+        self._mirror(self.fake, row)
+
+        self.backend.get(SLACK, team_id=self.team.id, id=cast(int, str(row.id)))
+        self.backend.get(SLACK, team_id=self.team.id, id=row.id)
+        self.worker.drain()
+
+        assert self.shadow.calls == ["get"]
+
+    @parameterized.expand(
+        [
+            ("create", lambda b, t, r: b.create(NewIntegration(team_id=t, kind="slack", external_id="N", config={}))),
+            ("update", lambda b, t, r: b.update(SLACK, team_id=t, id=r, patch=IntegrationPatch(errors="x"))),
+            ("delete", lambda b, t, r: b.delete(SLACK, team_id=t, id=r)),
+            ("find_across_teams", lambda b, t, r: b.find(SLACK, RowFilter(team_ids=(t,)))),
+            ("list_every_team", lambda b, t, r: b.list(SLACK, RowFilter())),
+            ("list_across_teams", lambda b, t, r: b.list_across_teams(SLACK, CrossTeamFilter())),
+            ("get_by_external_id", lambda b, t, r: b.get_by_external_id(SLACK, external_id="T1", id=r)),
+            ("count_by_external_ids", lambda b, t, r: b.count_by_external_ids(SLACK, external_ids=["T1"])),
+        ]
+    )
+    def test_writes_and_reads_without_a_team_never_reach_the_shadow(
+        self, _name: str, operation: Callable[[ShadowReadBackend, int, int], object]
+    ) -> None:
+        row = self._row("T1")
+
+        operation(self.backend, self.team.id, row.id)
+        self.worker.drain()
+
+        assert (self.shadow.calls, self.factory_calls) == ([], 0)
+
+    def test_a_warehouse_source_row_counts_with_its_real_kind(self) -> None:
+        row = Integration._base_manager.create(
+            team=self.team,
+            kind="stripe",
+            integration_id="acct_1",
+            config={"auth_type": "token", "warehouse_source_type": "Stripe"},
+            sensitive_config={"api_key": "secret"},
+        )
+        row = Integration._base_manager.get(id=row.id)
+        self._mirror(self.fake, row)
+        before = _sample("stripe", "match")
+
+        found = IntegrationManager.source("stripe").token.get(self.team.id, row.id)
+        self.worker.drain()
+
+        assert found.id == row.id
+        assert (self.shadow.calls, _sample("stripe", "match") - before) == (["get"], 1)
+
+
+class TestShadowReadAcceptance(_ShadowTestBase):
+    @parameterized.expand([("off_everywhere",), ("cached_off_for_the_team",)])
+    def test_a_read_with_the_flag_off_adds_no_query_and_no_request(self, name: str) -> None:
+        row = self._row("T1")
+        if name == "off_everywhere":
+            self.definitions = []
+        else:
+            self._prime_shadow_cache([])
+        session = _FailingSession()
+        wrapper = self._wrapper(ServiceBackend(session=cast(Any, session)))
+
+        with CaptureQueriesContext(connection) as plain:
+            DjangoBackend().get(SLACK, team_id=self.team.id, id=row.id)
+        with CaptureQueriesContext(connection) as wrapped:
+            wrapper.get(SLACK, team_id=self.team.id, id=row.id)
+        self.worker.drain()
+
+        assert len(wrapped.captured_queries) == len(plain.captured_queries)
+        assert (self.factory_calls, self.flag_evaluations, session.calls) == (0, [], 0)
+
+
+class TestShadowReadOverTheServiceStub(_ShadowTestBase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.fake = FakeBackend()
+        key_path, public_key = write_signing_key(self.enterContext(tempfile.TemporaryDirectory()))
+        self.stub = CredentialsServiceStub(self.fake, public_key)
+        self.enterContext(
+            override_settings(CREDENTIALS_SERVICE_URL=URL, CREDENTIALS_SERVICE_INTEGRATIONS_SIGNING_KEY_PATH=key_path)
+        )
+        self.session: Any = self.stub
+
+    def _backend(self) -> ShadowReadBackend:
+        return self._wrapper(shadow_service_backend(session=self.session))
+
+    def _resolved_refs(self) -> list[list[str]]:
+        return [claims["refs"] for _method, path, claims, _headers in self.stub.calls if path == "/resolve"]
+
+    def test_the_shadow_resolves_only_the_enrolled_kinds(self) -> None:
+        self.payloads[rollout.SHADOW_READ_FLAG] = {"kinds": ["slack"]}
+        slack = self._row("T1")
+        self._mirror(self.fake, slack)
+        self._mirror(self.fake, self._row("G1", kind="github"))
+        before = _sample("slack", "match")
+
+        self._backend().list(EVERY_KIND, RowFilter(team_id=self.team.id))
+        self.worker.drain()
+
+        assert _sample("slack", "match") - before == 1
+        assert {tuple(claims.get("kinds", ())) for _m, _p, claims, _h in self.stub.calls} == {("slack",)}
+        assert self._resolved_refs() == [[str(slack.id)]]
+
+    def test_get_many_resolves_only_the_rows_the_primary_returned(self) -> None:
+        row = self._row("T1")
+        self._mirror(self.fake, row)
+        before = _sample("slack", "match")
+
+        self._backend().get_many(SLACK, team_id=self.team.id, ids=[row.id, *range(10**6, 10**6 + 500)])
+        self.worker.drain()
+
+        assert (_sample("slack", "match") - before, self._resolved_refs()) == (1, [[str(row.id)]])
+
+    def test_a_get_of_a_row_of_another_kind_counts_forbidden_without_decrypting_it(self) -> None:
+        github = self._row("G1", kind="github")
+        self._mirror(self.fake, github)
+        before = _sample("slack", "forbidden")
+
+        with self.assertRaises(IntegrationNotFound):
+            self._backend().get(SLACK, team_id=self.team.id, id=github.id)
+        self.worker.drain()
+
+        resolve_kinds = [claims.get("kinds") for _m, path, claims, _h in self.stub.calls if path == "/resolve"]
+        assert (_sample("slack", "forbidden") - before, resolve_kinds) == (1, [["slack"]])
+
+    def test_a_service_list_above_the_row_limit_resolves_nothing(self) -> None:
+        self._mirror(self.fake, self._row("T1"))
+        for index in range(MAX_TEAM_ROWS):
+            self.fake.seed(team_id=self.team.id, kind="slack", external_id=f"S{index}")
+        before = _sample("slack", "skipped_large")
+
+        self._backend().list(SLACK, RowFilter(team_id=self.team.id))
+        self.worker.drain()
+
+        assert (_sample("slack", "skipped_large") - before, self._resolved_refs()) == (1, [])
+
+    def test_a_listed_row_of_another_team_is_not_resolved(self) -> None:
+        self._row("T1")
+        page = {
+            "results": [
+                {
+                    "team_id": self.team.id + 1,
+                    "reference": "5",
+                    "legacy_id": 5,
+                    "created_at": "2026-01-01T00:00:00+00:00",
+                }
+            ],
+            "next": None,
+        }
+        session = _CannedSession(response(200, page))
+        self.session = session
+        before = _sample("slack", "error")
+
+        self._backend().list(SLACK, RowFilter(team_id=self.team.id))
+        self.worker.drain()
+
+        assert (_sample("slack", "error") - before, len(session.timeouts)) == (1, 1)
+
+    @parameterized.expand(
+        [
+            ("same_version", 0, "match"),
+            ("service_behind", -1, "service_behind"),
+            ("service_ahead", 1, "service_ahead"),
+            ("no_source_version", None, "match"),
+        ]
+    )
+    def test_the_source_version_decides_the_version_outcome(
+        self, _name: str, version_offset: int | None, outcome: str
+    ) -> None:
+        row = self._row(
+            "T1", config={"refreshed_at": 1}, sensitive_config={"access_token": "a", "refresh_token": "hidden"}
+        )
+        self._mirror(self.fake, row)
+        if version_offset is not None:
+            self.stub.source_versions[row.id] = row.row_version + version_offset
+        before = _sample("slack", outcome)
+
+        self._backend().get(SLACK, team_id=self.team.id, id=row.id)
+        self.worker.drain()
+
+        assert _sample("slack", outcome) - before == 1
+        assert {claims["caller"] for _method, _path, claims, _headers in self.stub.calls} == {"integrations-shadow"}
+
+    @parameterized.expand(
+        [
+            ("forbidden_kind", response(403, {"error": {"code": "forbidden_kind", "message": "m"}}), "forbidden"),
+            ("forbidden_op", response(403, {"error": {"code": "forbidden_op", "message": "m"}}), "forbidden"),
+            ("server_error", response(500, {"error": {"code": "internal", "message": "m"}}), "unavailable"),
+            ("rate_limited", response(429, {"error": {"code": "rate_limited", "message": "m"}}), "unavailable"),
+            ("timeout", requests.Timeout(), "unavailable"),
+            ("connection_error", requests.ConnectionError(), "unavailable"),
+            ("bad_request", response(400, {"error": {"code": "validation", "message": "m"}}), "error"),
+            ("rejected_token", response(401), "error"),
+        ]
+    )
+    def test_a_service_failure_maps_to_an_outcome_after_one_attempt(
+        self, _name: str, answer: requests.Response | Exception, outcome: str
+    ) -> None:
+        row = self._row("T1")
+        session = _CannedSession(answer)
+        self.session = session
+        before = _sample("slack", outcome)
+
+        self._backend().get(SLACK, team_id=self.team.id, id=row.id)
+        self.worker.drain()
+
+        assert (_sample("slack", outcome) - before, session.timeouts) == (1, [2])
+
+
+class TestConfiguredShadowBackend(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("url_and_key", URL, "/keys/integrations.pem", ShadowReadBackend),
+            ("no_key", URL, "", DjangoBackend),
+            ("no_url", "", "/keys/integrations.pem", DjangoBackend),
+            ("neither", "", "", DjangoBackend),
+        ]
+    )
+    def test_django_gets_the_wrapper_only_where_the_service_is_configured(
+        self, _name: str, url: str, key_path: str, expected: type
+    ) -> None:
+        with override_settings(
+            INTEGRATIONS_STORAGE_BACKEND="django",
+            CREDENTIALS_SERVICE_URL=url,
+            CREDENTIALS_SERVICE_INTEGRATIONS_SIGNING_KEY_PATH=key_path,
+        ):
+            backend = configured_backend()
+
+        assert type(backend) is expected
+        if isinstance(backend, ShadowReadBackend):
+            assert type(backend.primary) is DjangoBackend
+
+    def test_database_read_aliases_unwraps_the_wrapper(self) -> None:
+        with use_backend(DjangoBackend()):
+            plain = database_read_aliases()
+        with use_backend(ShadowReadBackend(DjangoBackend(), FakeBackend)):
+            wrapped = database_read_aliases()
+
+        assert wrapped == plain
+        assert wrapped != []

@@ -1,0 +1,171 @@
+{
+    "engine": "claude-web-search",
+    "prompt": "What is the most secure way for a law firm to share files with clients?",
+    "body": {
+        "id": "msg_fixture_0003",
+        "type": "message",
+        "role": "assistant",
+        "model": "claude-sonnet-4-5",
+        "content": [
+            { "type": "text", "text": "I'll look up current options for law firms." },
+            {
+                "type": "server_tool_use",
+                "id": "srvtoolu_fixture_0001",
+                "name": "web_search",
+                "input": { "query": "secure client file sharing for law firms" }
+            },
+            {
+                "type": "web_search_tool_result",
+                "tool_use_id": "srvtoolu_fixture_0001",
+                "content": [
+                    {
+                        "type": "web_search_result",
+                        "url": "https://help.hedgebox.net/security/encryption",
+                        "title": "How Hedgebox encrypts your files",
+                        "encrypted_content": "fixture-not-a-real-token",
+                        "page_age": "2 months ago"
+                    },
+                    {
+                        "type": "web_search_result",
+                        "url": "https://nestvault.com/legal",
+                        "title": "Nestvault for legal teams",
+                        "encrypted_content": "fixture-not-a-real-token",
+                        "page_age": null
+                    },
+                    {
+                        "type": "web_search_result",
+                        "url": "https://sparrowsync.io/compliance",
+                        "title": "Sparrowsync compliance",
+                        "encrypted_content": "fixture-not-a-real-token",
+                        "page_age": "1 year ago"
+                    },
+                    {
+                        "type": "web_search_result",
+                        "url": "https://storagebench.org/legal-file-sharing",
+                        "title": "File sharing for law firms, compared",
+                        "encrypted_content": "fixture-not-a-real-token",
+                        "page_age": "3 weeks ago"
+                    }
+                ]
+            },
+            {
+                "type": "server_tool_use",
+                "id": "srvtoolu_fixture_0002",
+                "name": "web_search",
+                "input": { "query": "Hedgebox audit log download history" }
+            },
+            {
+                "type": "web_search_tool_result",
+                "tool_use_id": "srvtoolu_fixture_0002",
+                "content": { "type": "web_search_tool_result_error", "error_code": "unavailable" }
+            },
+            {
+                "type": "text",
+                "text": "Hedgebox encrypts every file at rest and keeps an audit log of each download.",
+                "citations": [
+                    {
+                        "type": "web_search_result_location",
+                        "url": "https://help.hedgebox.net/security/encryption",
+                        "title": "How Hedgebox encrypts your files",
+                        "encrypted_index": "fixture-index",
+                        "cited_text": "Every file is encrypted at rest."
+                    }
+                ]
+            },
+            {
+                "type": "text",
+                "text": " Nestvault adds a legal hold, so files under litigation cannot be deleted.",
+                "citations": [
+                    {
+                        "type": "web_search_result_location",
+                        "url": "https://nestvault.com/legal",
+                        "title": "Nestvault for legal teams",
+                        "encrypted_index": "fixture-index",
+                        "cited_text": "Legal hold keeps files from deletion."
+                    },
+                    {
+                        "type": "web_search_result_location",
+                        "url": "https://help.hedgebox.net/security/encryption",
+                        "title": "How Hedgebox encrypts your files",
+                        "encrypted_index": "fixture-index",
+                        "cited_text": "Every file is encrypted at rest."
+                    }
+                ]
+            },
+            {
+                "type": "text",
+                "text": " An independent comparison rates both above general consumer tools.",
+                "citations": [
+                    {
+                        "type": "web_search_result_location",
+                        "url": "https://storagebench.org/legal-file-sharing",
+                        "title": "File sharing for law firms, compared",
+                        "encrypted_index": "fixture-index",
+                        "cited_text": "Both rank above consumer tools."
+                    }
+                ]
+            }
+        ],
+        "stop_reason": "end_turn",
+        "usage": {
+            "input_tokens": 5210,
+            "output_tokens": 310,
+            "server_tool_use": { "web_search_requests": 2 }
+        }
+    },
+    "expected": {
+        "error": null,
+        "answer_text": "I'll look up current options for law firms.Hedgebox encrypts every file at rest and keeps an audit log of each download. Nestvault adds a legal hold, so files under litigation cannot be deleted. An independent comparison rates both above general consumer tools.",
+        "cited_urls": [
+            "https://help.hedgebox.net/security/encryption",
+            "https://nestvault.com/legal",
+            "https://storagebench.org/legal-file-sharing"
+        ],
+        "retrieved_urls": [
+            "https://help.hedgebox.net/security/encryption",
+            "https://nestvault.com/legal",
+            "https://sparrowsync.io/compliance",
+            "https://storagebench.org/legal-file-sharing"
+        ],
+        "search_queries": ["secure client file sharing for law firms", "Hedgebox audit log download history"],
+        "top_cited_domains": ["help.hedgebox.net", "nestvault.com", "storagebench.org"],
+        "cited": true,
+        "target_urls": ["https://help.hedgebox.net/security/encryption"],
+        "target_best_position": 1,
+        "names_brand": true,
+        "brands": [
+            {
+                "brand": "Hedgebox",
+                "mentions": [["Hedgebox", "name"]],
+                "cited": true,
+                "retrieved": true,
+                "citation_position": 1,
+                "matched_by": "name"
+            },
+            {
+                "brand": "Nestvault",
+                "mentions": [["Nestvault", "name"]],
+                "cited": true,
+                "retrieved": true,
+                "citation_position": 2,
+                "matched_by": "name"
+            },
+            {
+                "brand": "Sparrowsync",
+                "mentions": [],
+                "cited": false,
+                "retrieved": true,
+                "citation_position": null,
+                "matched_by": "retrieval"
+            },
+            {
+                "brand": "Storagebench",
+                "mentions": [],
+                "cited": true,
+                "retrieved": true,
+                "citation_position": 3,
+                "matched_by": "citation"
+            }
+        ]
+    }
+}

@@ -1,0 +1,22 @@
+.ValueList__list {
+    max-height: 16rem;
+}
+
+.ValueList__item {
+    padding-inline-start: 1.75rem;
+}
+
+.ValueList__value {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.ValueList__count {
+    font-size: var(--text-xs);
+    font-variant-numeric: tabular-nums;
+    line-height: var(--text-xs--line-height);
+    color: var(--muted-foreground);
+}

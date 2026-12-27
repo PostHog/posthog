@@ -1,0 +1,15 @@
+{
+    "extends": ["//"],
+    "tasks": {
+        "backend:test": {
+            "inputs": [
+                "backend/**/*.py",
+                "backend/templates/**",
+                "!backend/**/__pycache__/**",
+                "../../pyproject.toml",
+                "../../uv.lock",
+                "../../common/**/*.py"
+            ]
+        }
+    }
+}

@@ -1,0 +1,18 @@
+.MetricLoading {
+    display: flex;
+    flex: 1 1 0%;
+    flex-direction: column;
+    gap: 0.5rem;
+    min-height: 0;
+}
+
+.MetricLoading__value {
+    width: 6rem;
+    height: 2rem;
+}
+
+.MetricLoading__sparkline {
+    flex: 1 1 0%;
+    width: 100%;
+    min-height: 0;
+}

@@ -1,0 +1,109 @@
+name: Build and cache Docker image test
+description: Build the PostHog Docker image via Depot, optionally caching it in the ephemeral registry and pushing to ECR/DockerHub.
+
+inputs:
+    actions-id-token-request-url:
+        required: true
+        description: "ACTIONS_ID_TOKEN_REQUEST_URL, issued by GitHub when permission 'id-token' is set to 'write'"
+    save:
+        required: false
+        default: 'false'
+        description: Whether to save the image in the Depot ephemeral registry after building it
+    push-image:
+        required: false
+        default: 'false'
+        description: Whether to push the built image - requires aws-role-to-assume
+    aws-role-to-assume:
+        required: false
+        description: AWS role to assume for ECR access (required when push-image is true)
+    dockerhub-username:
+        required: false
+        description: Dockerhub username for pushing image
+    dockerhub-password:
+        required: false
+        description: Dockerhub password for pushing image
+    pr-number:
+        required: false
+        default: ''
+        description: PR number for tagging the image
+    no-cache:
+        required: false
+        default: 'false'
+        description: Whether to disable caching on the docker depot build
+
+outputs:
+    tag:
+        description: The tag of the image that was built
+        value: ${{ steps.emit.outputs.tag }}
+    build-id:
+        description: The ID of the build
+        value: ${{ steps.build.outputs.build-id }}
+    digest:
+        description: The digest of the image that was built
+        value: ${{ steps.build.outputs.digest }}
+    registry:
+        description: The ECR registry URL
+        value: ${{ steps.aws-ecr.outputs.registry }}
+
+runs:
+    using: 'composite'
+    steps:
+        - name: Checkout
+          uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+        - name: Set up Docker Buildx
+          uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+        - name: Set up Depot CLI
+          uses: depot/setup-action@91bc8495a33ebfc504ffc89e5674379ccf23c29c # v1.7.2
+
+        - name: Configure AWS credentials
+          if: ${{ inputs.push-image == 'true' }}
+          uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+          with:
+              role-to-assume: ${{ inputs.aws-role-to-assume }}
+              aws-region: us-east-1
+
+        - name: Login to DockerHub
+          if: ${{ inputs.push-image == 'true' }}
+          uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+          with:
+              username: ${{ inputs.dockerhub-username }}
+              password: ${{ inputs.dockerhub-password }}
+
+        - name: Login to Amazon ECR
+          if: ${{ inputs.push-image == 'true' }}
+          id: aws-ecr
+          uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2.2.0
+
+        - name: Emit image tag
+          id: emit
+          shell: bash
+          env:
+              COMMIT_SHA: ${{ github.sha }}
+              REGISTRY: ${{ steps.aws-ecr.outputs.registry }}
+              PR_NUMBER: ${{ inputs.pr-number }}
+          run: |
+              TAGS="posthog/posthog:$COMMIT_SHA"
+              if [[ -n "$REGISTRY" ]]; then
+                TAGS="$TAGS,$REGISTRY/posthog-cloud-prs:$COMMIT_SHA"
+              fi
+              if [[ "$PR_NUMBER" != "" ]]; then
+                TAGS="$TAGS,$REGISTRY/posthog-cloud-prs:pr-$PR_NUMBER"
+              fi
+              echo "tag=$TAGS" >> $GITHUB_OUTPUT
+
+        - name: Build image
+          id: build
+          uses: depot/build-push-action@0f27be7c41d76663a98518dfe68f1c46582242c4 # v1.19.0
+          with:
+              context: .
+              buildx-fallback: false # buildx is so slow it's better to just fail
+              tags: ${{ steps.emit.outputs.tag }}
+              platforms: linux/amd64,linux/arm64
+              build-args: COMMIT_HASH=${{ github.sha }}
+              save: ${{ inputs.save }}
+              push: ${{ inputs.push-image }}
+              no-cache: ${{ inputs.no-cache }}
+          env:
+              ACTIONS_ID_TOKEN_REQUEST_URL: ${{ inputs.actions-id-token-request-url }}

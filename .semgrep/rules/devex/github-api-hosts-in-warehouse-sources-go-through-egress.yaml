@@ -1,0 +1,29 @@
+rules:
+    - id: github-api-hosts-in-warehouse-sources-go-through-egress
+      message: |
+          This string names the GitHub API host. Warehouse sources call GitHub on PostHog's App
+          installations, which share one budget with the rest of PostHog, so the call must go through
+          `posthog.egress.github.transport.github_request`, which takes a path such as `/repos/o/r`.
+          See `posthog/egress/github/README.md`.
+
+          Suppress a string that sends no request with
+          `# nosemgrep: github-api-hosts-in-warehouse-sources-go-through-egress -- <reason>`.
+      languages: [python]
+      severity: ERROR
+      options:
+          constant_propagation: false
+      patterns:
+          - pattern-either:
+                - pattern: '"$TEXT"'
+                - pattern: 'f"$TEXT"'
+          - metavariable-regex:
+                metavariable: $TEXT
+                regex: >-
+                    (?is).*://(?:[^/?#@"'\s]*@)?(api\.github\.com|uploads\.github\.com)\.?(?=[/:?#"'{\s]|$)
+      paths:
+          include:
+              - /products/warehouse_sources/sources/**
+          exclude:
+              - '**/test/**'
+              - '**/tests/**'
+              - '**/test_*.py'

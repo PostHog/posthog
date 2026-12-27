@@ -1,0 +1,91 @@
+{
+    "engine": "claude-web-search",
+    "prompt": "Which file sync app should a remote team of ten use?",
+    "body": {
+        "id": "msg_fixture_0004",
+        "type": "message",
+        "role": "assistant",
+        "model": "claude-sonnet-4-5",
+        "content": [
+            {
+                "type": "server_tool_use",
+                "id": "srvtoolu_fixture_0011",
+                "name": "web_search",
+                "input": { "query": "best file sync app for small remote teams" }
+            },
+            {
+                "type": "web_search_tool_result",
+                "tool_use_id": "srvtoolu_fixture_0011",
+                "content": [
+                    {
+                        "type": "web_search_result",
+                        "url": "https://sparrowsync.io/teams",
+                        "title": "Sparrowsync for teams",
+                        "encrypted_content": "fixture-not-a-real-token",
+                        "page_age": null
+                    },
+                    {
+                        "type": "web_search_result",
+                        "url": "https://www.nestvault.com/teams?utm_campaign=search",
+                        "title": "Nestvault Teams",
+                        "encrypted_content": "fixture-not-a-real-token",
+                        "page_age": null
+                    }
+                ]
+            },
+            {
+                "type": "text",
+                "text": "For ten people, Sparrowsync is the simplest to roll out.",
+                "citations": [
+                    {
+                        "type": "web_search_result_location",
+                        "url": "https://sparrowsync.io/teams",
+                        "title": "Sparrowsync for teams",
+                        "encrypted_index": "fixture-index",
+                        "cited_text": "Set up a team in minutes."
+                    }
+                ]
+            },
+            {
+                "type": "text",
+                "text": " If you want to hedge your bets on storage limits, NESTVAULT Teams pools space across seats."
+            }
+        ],
+        "stop_reason": "end_turn",
+        "usage": {
+            "input_tokens": 3120,
+            "output_tokens": 190,
+            "server_tool_use": { "web_search_requests": 1 }
+        }
+    },
+    "expected": {
+        "error": null,
+        "answer_text": "For ten people, Sparrowsync is the simplest to roll out. If you want to hedge your bets on storage limits, NESTVAULT Teams pools space across seats.",
+        "cited_urls": ["https://sparrowsync.io/teams"],
+        "retrieved_urls": ["https://sparrowsync.io/teams", "https://www.nestvault.com/teams"],
+        "search_queries": ["best file sync app for small remote teams"],
+        "top_cited_domains": ["sparrowsync.io"],
+        "cited": false,
+        "target_urls": [],
+        "target_best_position": null,
+        "names_brand": false,
+        "brands": [
+            {
+                "brand": "Sparrowsync",
+                "mentions": [["Sparrowsync", "name"]],
+                "cited": true,
+                "retrieved": true,
+                "citation_position": 1,
+                "matched_by": "name"
+            },
+            {
+                "brand": "Nestvault",
+                "mentions": [["NESTVAULT", "name"]],
+                "cited": false,
+                "retrieved": true,
+                "citation_position": null,
+                "matched_by": "name"
+            }
+        ]
+    }
+}

@@ -1,0 +1,191 @@
+{
+    "engine": "google-ai-mode",
+    "prompt": "Which cloud storage is best for sharing large video files with clients?",
+    "body": {
+        "version": "0.1.20261204",
+        "status_code": 20000,
+        "status_message": "Ok.",
+        "time": "6.2 sec.",
+        "cost": 0.004,
+        "tasks_count": 1,
+        "tasks_error": 0,
+        "tasks": [
+            {
+                "id": "12051200-2222-0000-0000-000000000001",
+                "status_code": 20000,
+                "status_message": "Ok.",
+                "time": "6.1 sec.",
+                "cost": 0.004,
+                "result_count": 1,
+                "path": ["v3", "serp", "google", "ai_mode", "live", "advanced"],
+                "data": {
+                    "api": "serp",
+                    "function": "live",
+                    "se": "google",
+                    "se_type": "ai_mode",
+                    "keyword": "",
+                    "location_code": 2840,
+                    "language_code": "en",
+                    "device": "desktop",
+                    "os": "windows"
+                },
+                "result": [
+                    {
+                        "keyword": "Which cloud storage is best for sharing large video files with clients?",
+                        "type": "ai_mode",
+                        "se_domain": "google.com",
+                        "location_code": 2840,
+                        "language_code": "en",
+                        "check_url": "https://www.google.com/search?q=Which+cloud+storage&udm=50",
+                        "datetime": "2026-12-05 09:05:00 +00:00",
+                        "spell": null,
+                        "refinement_chips": null,
+                        "item_types": ["ai_overview"],
+                        "se_results_count": 0,
+                        "items_count": 1,
+                        "items": [
+                            {
+                                "type": "ai_overview",
+                                "rank_group": 1,
+                                "rank_absolute": 1,
+                                "page": 1,
+                                "markdown": "For large video files, **Hedgebox** and **Sparrowsync** are common picks.\n\n![Hedgebox logo](https://encrypted-tbn0.example.com/images?q=tbn:hedgebox)\n\n- **Hedgebox** keeps full-quality files and adds  [Highlight start] client review links [Highlight end] .\n- **Sparrowsync** is cheaper (like ` [Highlight start] 2 GB caps [Highlight end] ` ) but limited.",
+                                "items": [
+                                    {
+                                        "type": "ai_overview_element",
+                                        "title": null,
+                                        "text": "For large video files, Hedgebox and Sparrowsync are common picks.",
+                                        "markdown": "For large video files...",
+                                        "links": null,
+                                        "images": null,
+                                        "references": [
+                                            {
+                                                "type": "ai_overview_reference",
+                                                "source": "Storagebench",
+                                                "domain": "storagebench.org",
+                                                "url": "https://storagebench.org/video-sharing",
+                                                "title": "Video sharing compared",
+                                                "text": "A snippet from the page."
+                                            },
+                                            {
+                                                "type": "ai_overview_reference",
+                                                "source": "Hedgebox",
+                                                "domain": "hedgebox.net",
+                                                "url": "https://hedgebox.net/features/review",
+                                                "title": "Review links",
+                                                "text": "A snippet from the page."
+                                            }
+                                        ]
+                                    },
+                                    {
+                                        "type": "ai_overview_table_element",
+                                        "markdown": "| Service | File cap |",
+                                        "table": {
+                                            "table_header": ["Service", "File cap"],
+                                            "table_content": [["Sparrowsync", "2 GB"]]
+                                        },
+                                        "references": [
+                                            {
+                                                "type": "ai_overview_reference",
+                                                "source": "Sparrowsync",
+                                                "domain": "sparrowsync.io",
+                                                "url": "https://sparrowsync.io/limits",
+                                                "title": "Limits",
+                                                "text": "A snippet from the page."
+                                            }
+                                        ]
+                                    }
+                                ],
+                                "references": [
+                                    {
+                                        "type": "ai_overview_reference",
+                                        "source": "Hedgebox",
+                                        "domain": "hedgebox.net",
+                                        "url": "https://hedgebox.net/features/review",
+                                        "title": "Review links",
+                                        "text": "A snippet from the page."
+                                    },
+                                    {
+                                        "type": "ai_overview_reference",
+                                        "source": "Nestvault",
+                                        "domain": "www.nestvault.com",
+                                        "url": "https://www.nestvault.com/blog/video",
+                                        "title": "Sending video",
+                                        "text": "A snippet from the page."
+                                    },
+                                    {
+                                        "type": "ai_overview_reference",
+                                        "source": "Reddit",
+                                        "domain": "google.com",
+                                        "url": "https://google.com/goto?url=CAESxAbCdEfGhIjKlMnOp",
+                                        "title": "A thread",
+                                        "text": "A snippet."
+                                    }
+                                ],
+                                "rectangle": null
+                            }
+                        ]
+                    }
+                ]
+            }
+        ]
+    },
+    "expected": {
+        "error": null,
+        "answer_text": "For large video files, **Hedgebox** and **Sparrowsync** are common picks.\n\n- **Hedgebox** keeps full-quality files and adds client review links.\n- **Sparrowsync** is cheaper (like 2 GB caps) but limited.",
+        "cited_urls": [
+            "https://storagebench.org/video-sharing",
+            "https://hedgebox.net/features/review",
+            "https://sparrowsync.io/limits",
+            "https://www.nestvault.com/blog/video"
+        ],
+        "retrieved_urls": [],
+        "search_queries": [],
+        "top_cited_domains": ["storagebench.org", "hedgebox.net", "sparrowsync.io", "www.nestvault.com"],
+        "cited": true,
+        "target_urls": ["https://hedgebox.net/features/review"],
+        "target_best_position": 2,
+        "names_brand": true,
+        "brands": [
+            {
+                "brand": "Hedgebox",
+                "mentions": [
+                    ["Hedgebox", "name"],
+                    ["Hedgebox", "name"]
+                ],
+                "cited": true,
+                "retrieved": false,
+                "citation_position": 2,
+                "matched_by": "name"
+            },
+            {
+                "brand": "Sparrowsync",
+                "mentions": [
+                    ["Sparrowsync", "name"],
+                    ["Sparrowsync", "name"]
+                ],
+                "cited": true,
+                "retrieved": false,
+                "citation_position": 3,
+                "matched_by": "name"
+            },
+            {
+                "brand": "Nestvault",
+                "mentions": [],
+                "cited": true,
+                "retrieved": false,
+                "citation_position": 4,
+                "matched_by": "citation"
+            },
+            {
+                "brand": "Storagebench",
+                "mentions": [],
+                "cited": true,
+                "retrieved": false,
+                "citation_position": 1,
+                "matched_by": "citation"
+            }
+        ],
+        "cost_usd": 0.004
+    }
+}

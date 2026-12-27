@@ -1,0 +1,21 @@
+--- .github/actions/commit-snapshots/action.yml
++++ .depot/actions/commit-snapshots/action.yml
+@@
++# Depot mirror of .github/actions/commit-snapshots. On Depot CI github.token is the Depot Code
++# Access token that every Depot job shares, and it must not write, so ci-report-token defaults to
++# empty. A checkout whose update-ci-report.mjs does not adopt tests-posthog[bot] comments skips the
++# CI report section, because it would add a comment per write.
+ name: Commit Aggregated Snapshots
+@@
+         # engine adopts only their comments, so any other identity creates duplicate reports.
+-        default: ${{ github.token }}
++        default: ''
+     extra-files:
+@@
+           run: |
++              grep -qF 'tests-posthog[bot]' frontend/bin/ci-report/update-ci-report.mjs || { echo "Skipping snapshot section: this checkout predates Depot CI authorship"; exit 0; }
+               node .github/scripts/post-snapshot-section.mjs \
+@@
+           run: |
++              grep -qF 'tests-posthog[bot]' frontend/bin/ci-report/update-ci-report.mjs || { echo "Skipping snapshot section: this checkout predates Depot CI authorship"; exit 0; }
+               if [ -f .github/scripts/post-snapshot-section.mjs ]; then

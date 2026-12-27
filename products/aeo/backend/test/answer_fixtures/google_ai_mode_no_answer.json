@@ -1,0 +1,66 @@
+{
+    "engine": "google-ai-mode",
+    "prompt": "Which cloud storage is best for sharing large video files with clients?",
+    "body": {
+        "version": "0.1.20261204",
+        "status_code": 20000,
+        "status_message": "Ok.",
+        "time": "6.2 sec.",
+        "cost": 0.004,
+        "tasks_count": 1,
+        "tasks_error": 0,
+        "tasks": [
+            {
+                "id": "12051200-2222-0000-0000-000000000001",
+                "status_code": 20000,
+                "status_message": "Ok.",
+                "time": "6.1 sec.",
+                "cost": 0.004,
+                "result_count": 1,
+                "path": ["v3", "serp", "google", "ai_mode", "live", "advanced"],
+                "data": {
+                    "api": "serp",
+                    "function": "live",
+                    "se": "google",
+                    "se_type": "ai_mode",
+                    "keyword": "",
+                    "location_code": 2840,
+                    "language_code": "en",
+                    "device": "desktop",
+                    "os": "windows"
+                },
+                "result": [
+                    {
+                        "keyword": "Which cloud storage is best for sharing large video files with clients?",
+                        "type": "ai_mode",
+                        "se_domain": "google.com",
+                        "location_code": 2840,
+                        "language_code": "en",
+                        "check_url": "https://www.google.com/search?q=Which+cloud+storage&udm=50",
+                        "datetime": "2026-12-05 09:05:00 +00:00",
+                        "spell": null,
+                        "refinement_chips": null,
+                        "item_types": [],
+                        "se_results_count": 0,
+                        "items_count": 0,
+                        "items": []
+                    }
+                ]
+            }
+        ]
+    },
+    "expected": {
+        "error": "no_answer: the result holds no answer",
+        "answer_text": "",
+        "cited_urls": [],
+        "retrieved_urls": [],
+        "search_queries": [],
+        "top_cited_domains": [],
+        "cited": false,
+        "target_urls": [],
+        "target_best_position": null,
+        "names_brand": null,
+        "brands": [],
+        "cost_usd": 0.004
+    }
+}
