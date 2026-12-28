@@ -3,7 +3,7 @@ export interface InitOptions {
     mmdbPath?: string
     /** Lowercased substrings matched against user agents by isKnownBotUserAgent. */
     knownBotUaList?: string[]
-    /** Exact IPs matched by isKnownBotIp. */
+    /** IP addresses and CIDR ranges matched by isKnownBotIp. */
     knownBotIpList?: string[]
 }
 

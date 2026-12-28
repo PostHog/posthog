@@ -3,7 +3,7 @@ import { join } from 'path'
 
 import { parseJSON } from '~/common/utils/json-parse'
 
-import { MAX_USER_AGENT_LENGTH, flattenProperties, parseUserAgent } from './transformation-functions'
+import { MAX_USER_AGENT_LENGTH, flattenProperties, isKnownBotIp, parseUserAgent } from './transformation-functions'
 
 const CHROME_UA =
     'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
@@ -56,6 +56,23 @@ describe('transformation-functions', () => {
             const padded = CHROME_UA + ' '.repeat(MAX_USER_AGENT_LENGTH - CHROME_UA.length)
 
             expect(parseUserAgent(padded)?.browser).toBe('chrome')
+        })
+    })
+
+    describe('isKnownBotIp', () => {
+        it.each([
+            ['a listed address', '5.39.1.225', true],
+            ['an address inside a listed IPv4 range', '185.32.187.5', true],
+            ['an address inside a listed IPv6 range', '2001:4860:4801:10::1', true],
+            ['an IPv4-mapped address inside a listed range', '::ffff:185.32.187.5', true],
+            ['an address just past a listed range', '185.32.188.0', false],
+            ['an empty string', '', false],
+            ['a Cloudflare address', '172.68.0.1', false],
+            ['a Fastly address', '151.101.1.1', false],
+            ['a private IPv4 address', '192.168.1.1', false],
+            ['a private IPv6 address', 'fd00::1', false],
+        ])('for %s', (_label, ip, expected) => {
+            expect(isKnownBotIp(ip)).toBe(expected)
         })
     })
 

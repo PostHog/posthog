@@ -3,11 +3,15 @@
 # Script to update bot IPs from GoodBots repository
 # Downloads IPs from GitHub and saves to the appropriate location
 
-set -e
+set -eo pipefail
 
 # Configuration
-GITHUB_URL="https://raw.githubusercontent.com/AnTheMaker/GoodBots/main/all.ips"
+GITHUB_BASE_URL="https://raw.githubusercontent.com/AnTheMaker/GoodBots/main"
+GITHUB_URL="$GITHUB_BASE_URL/all.ips"
 TARGET_FILE="nodejs/assets/bot-ips.txt"
+# all.ips also contains these lists of CDN edges and private networks. They do not identify a bot, because
+# an event from a real visitor can carry one of these addresses when it passes through a reverse proxy.
+EXCLUDED_LISTS=(cloudflare fastly internal)
 
 # Get the directory of this script
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -20,8 +24,14 @@ echo "Saving to: $TARGET_PATH"
 # Create directory if it doesn't exist
 mkdir -p "$(dirname "$TARGET_PATH")"
 
+EXCLUDED_IPS="$(mktemp)"
+trap 'rm -f "$EXCLUDED_IPS"' EXIT
+for LIST in "${EXCLUDED_LISTS[@]}"; do
+    curl -fsS "$GITHUB_BASE_URL/iplists/$LIST.ips" >> "$EXCLUDED_IPS"
+done
+
 # Download and save the IPs
-curl -s "$GITHUB_URL" > "$TARGET_PATH"
+curl -fsS "$GITHUB_URL" | grep -vxFf "$EXCLUDED_IPS" > "$TARGET_PATH"
 
 # Check if download was successful
 if [ $? -eq 0 ] && [ -s "$TARGET_PATH" ]; then
