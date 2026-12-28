@@ -1,6 +1,7 @@
 import { lemonToast } from '@posthog/lemon-ui'
 import {
     MAX_CATEGORY_LABEL_WIDTH,
+    createXAxisTickCallback,
     type AxisLinesConfig,
     type BarChartConfig,
     type ChartLegendConfig,
@@ -446,25 +447,32 @@ function buildXAxisConfig(
     xData: AxisSeries<string>,
     chartSettings: ChartSettings,
     timezone: string,
-    tickLabelRotation?: number
+    { tickLabelRotation, categoryAxis }: { tickLabelRotation?: number; categoryAxis?: boolean } = {}
 ): XAxisConfig {
     const isDateAxis = xData.column.type.name === 'DATE' || xData.column.type.name === 'DATETIME'
+
+    const dateFormat = isDateAxis && chartSettings.xAxisDateFormat
+    let tickFormatter: XAxisConfig['tickFormatter']
+    if (chartSettings.showXAxisTicks === false) {
+        tickFormatter = () => ''
+    } else if (dateFormat) {
+        // Bar value charts format individual categories, not a time series.
+        const autoTick = categoryAxis ? undefined : createXAxisTickCallback({ allDays: xData.data, timezone })
+        tickFormatter = (label, index) => {
+            if (autoTick?.(label, index) === null) {
+                return null
+            }
+            const date = /^\d{4}-\d{2}-\d{2}$/.test(label) ? dayjs.tz(label, timezone) : dayjs(label).tz(timezone)
+            return date.format(dateFormat)
+        }
+    }
 
     return {
         label: chartSettings.xAxisLabel,
         timezone: isDateAxis ? timezone : undefined,
         hide: false,
         tickLabelRotation: chartSettings.xAxisTickRotation ?? (isDateAxis ? undefined : tickLabelRotation),
-        tickFormatter:
-            chartSettings.showXAxisTicks === false
-                ? () => ''
-                : isDateAxis && chartSettings.xAxisDateFormat
-                  ? (label) =>
-                        (/^\d{4}-\d{2}-\d{2}$/.test(label)
-                            ? dayjs.tz(label, timezone)
-                            : dayjs(label).tz(timezone)
-                        ).format(chartSettings.xAxisDateFormat)
-                  : undefined,
+        tickFormatter,
     }
 }
 
@@ -616,7 +624,7 @@ export function buildBarChartConfig({
     const rightSeries = seriesForAxis(ySeriesData, 'right')
 
     return {
-        xAxis: buildXAxisConfig(xData, chartSettings, timezone, SQL_BAR_TICK_LABEL_ROTATION),
+        xAxis: buildXAxisConfig(xData, chartSettings, timezone, { tickLabelRotation: SQL_BAR_TICK_LABEL_ROTATION }),
         maxCategoryLabelWidth: MAX_CATEGORY_LABEL_WIDTH,
         yAxis:
             rightSeries.length > 0
@@ -665,7 +673,9 @@ export function buildBarValueChartConfig({
     legendRenderItem,
     embedded,
 }: BuildBarConfigArgs): SqlBarGraphConfig {
-    const categoryAxis = buildXAxisConfig(xData, { ...chartSettings, showXAxisTicks: true }, timezone)
+    const categoryAxis = buildXAxisConfig(xData, { ...chartSettings, showXAxisTicks: true }, timezone, {
+        categoryAxis: true,
+    })
     const valueAxis = buildYAxisConfig(chartSettings.leftYAxisSettings, ySeriesData ?? [], chartSettings.yAxisAtZero)
     const dateLabelFormatter = buildSqlDateLabelFormatter(xData, timezone)
     const categoryLabelFormatter = (label: string): string => {
