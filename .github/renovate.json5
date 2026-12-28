@@ -318,8 +318,6 @@
       matchPackageNames: [
         '@orval/core',
         'orval',
-        'fast-zlib',
-        'ultimate-express',
         'avsc',
         'react-draggable',
         'react-grid-layout',
@@ -398,7 +396,7 @@
         // These need code changes
         '@segment/action-destinations',
         '@segment/actions-core',
-        'ultimate-express',
+        'fulmine.js',
         // 10.6.2 and later have an `EADDRINUSE` regression (storybookjs/storybook#37197) and bind to 127.0.0.1 by default
         '@storybook/*',
         'storybook',

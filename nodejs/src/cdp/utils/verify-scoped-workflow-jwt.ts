@@ -1,5 +1,4 @@
-import express from 'ultimate-express'
-
+import express from '~/common/api/http'
 import { ModifiedRequest } from '~/common/api/router'
 
 import { ScopedServiceJwt } from './scoped-service-jwt'

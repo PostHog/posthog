@@ -1,5 +1,6 @@
 import { Histogram } from 'prom-client'
-import { NextFunction, Request, Response } from 'ultimate-express'
+
+import { NextFunction, Request, Response } from '~/common/api/http'
 
 const EXCLUDED_PATHS = ['/_health', '/_ready', '/_metrics', '/metrics']
 

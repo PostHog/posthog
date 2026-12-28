@@ -1,7 +1,7 @@
 import { DateTime } from 'luxon'
-import express from 'ultimate-express'
 import { z } from 'zod'
 
+import express from '~/common/api/http'
 import { ModifiedRequest } from '~/common/api/router'
 import type { RedisV2 } from '~/common/redis/redis-v2'
 import { logger } from '~/common/utils/logger'

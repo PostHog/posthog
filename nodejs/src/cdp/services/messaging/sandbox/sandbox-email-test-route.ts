@@ -1,7 +1,7 @@
 import { randomUUID } from 'crypto'
-import express from 'ultimate-express'
 import { z } from 'zod'
 
+import express from '~/common/api/http'
 import { logger } from '~/common/utils/logger'
 
 import { ScopedServiceJwt } from '../../../utils/scoped-service-jwt'

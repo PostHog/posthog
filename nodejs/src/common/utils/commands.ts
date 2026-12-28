@@ -1,5 +1,4 @@
-import express from 'ultimate-express'
-
+import express from '~/common/api/http'
 import { HealthCheckResultOk, PluginServerService } from '~/types'
 
 import { PubSub } from './pubsub'

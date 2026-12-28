@@ -1,8 +1,8 @@
 import { randomBytes, randomUUID } from 'crypto'
 import supertest from 'supertest'
-import type { Application, Request, Response } from 'ultimate-express'
 import { brotliCompressSync, deflateSync, gzipSync } from 'zlib'
 
+import type { Application, Request, Response } from '~/common/api/http'
 import { ModifiedRequest, setupExpressApp } from '~/common/api/router'
 import { defaultConfig } from '~/common/config/config'
 import { ServerCommands } from '~/common/utils/commands'
@@ -29,15 +29,12 @@ describe('setupExpressApp JSON body limit', () => {
     })
 
     afterAll(() => {
-        // Fire-and-forget close, matching ServerLifecycle.stop — ultimate-express
-        // never invokes the close callback, so awaiting it would hang.
+        // Fire-and-forget close, matching ServerLifecycle.stop.
         server.close()
     })
 
-    // ultimate-express rejects an oversized body with a plain Error, which the
-    // default handler renders as a 500. The Rust ingestion consumer treats 500
-    // as retriable, so an oversized batch would retry forever — the 413 tells
-    // it to split the payload instead.
+    // The Rust ingestion consumer treats 500 as retriable, so an oversized batch
+    // would retry forever. The 413 tells it to split the payload instead.
     it('rejects an oversized JSON body with 413, not 500', async () => {
         const res = await supertest(app)
             .post('/echo')

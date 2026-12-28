@@ -1,6 +1,6 @@
 import * as prometheus from 'prom-client'
-import express, { NextFunction, Request, Response } from 'ultimate-express'
 
+import express, { NextFunction, Request, Response } from '~/common/api/http'
 import { corsMiddleware } from '~/common/api/middleware/cors'
 import { httpMetricsMiddleware } from '~/common/api/middleware/http-metrics'
 import { createInternalApiAuthMiddleware } from '~/common/api/middleware/internal-api-auth'
@@ -96,18 +96,15 @@ export function setupExpressApp(options: SetupExpressAppOptions = {}): express.A
         })
     )
 
-    // ultimate-express reports an oversized body as a plain Error with no
-    // status, which the default handler renders as a 500 — indistinguishable
-    // from a worker crash for callers deciding whether to retry. Answer 413 so
-    // clients (the Rust ingestion consumer) split the payload instead of
-    // retrying it verbatim. Also match express-style body-parser errors
-    // (status 413 / type entity.too.large) for compatibility.
+    // Answer an oversized body with the JSON shape that clients expect. The Rust
+    // ingestion consumer splits the payload on a 413 instead of retrying it.
     app.use((err: any, _req: Request, res: Response, next: NextFunction) => {
-        if (err?.message === 'Request entity too large' || err?.status === 413 || err?.type === 'entity.too.large') {
+        if (err?.type === 'entity.too.large') {
             res.status(413).json({ status: 'error', error: 'Request entity too large' })
             return
         }
-        if (err?.type === 'encoding.malformed') {
+        // A body that does not decompress is the one parser error with a zlib code and no type.
+        if (err?.status === 400 && err.code && !err.type) {
             res.status(400).json({ status: 'error', error: 'Malformed compressed body' })
             return
         }

@@ -41,10 +41,8 @@ let discardedTeamsThisWindow = new Set<number>()
 
 /** Handles `/api/push_subscriptions/` on a plain node http server.
  *
- * Deliberately not built on the plugin server's `ultimate-express`: that framework discards the
- * request body on DELETE, and DELETE with a JSON body is how every released SDK unregisters a
- * device. Verified against ultimate-express 2.0.9 — content-length arrives, the stream never emits,
- * and POST, PUT and PATCH are all unaffected, so it is specific to the verb this endpoint needs.
+ * Deliberately not built on the shared `fulmine.js` app: by default that framework does not read the
+ * request body on DELETE, and DELETE with a JSON body is how every released SDK unregisters a device.
  */
 export function createPushSubscriptionsHandler(
     service: PushSubscriptionsService,

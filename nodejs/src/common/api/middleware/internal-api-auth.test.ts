@@ -1,6 +1,6 @@
 import supertest from 'supertest'
-import type { Application, Request, Response } from 'ultimate-express'
 
+import type { Application, Request, Response } from '~/common/api/http'
 import { setupExpressApp } from '~/common/api/router'
 
 import { createInternalApiAuthMiddleware } from './internal-api-auth'
