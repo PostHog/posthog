@@ -2,10 +2,12 @@
 //! `nodejs/src/cdp/hog-transformations/transformation-functions.ts` (plus `print`, which the Node
 //! VM surfaces as logs we don't compare).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::net::IpAddr;
 use std::sync::OnceLock;
 
 use hogvm::{construct_free_standing, native_func, HogLiteral, NativeFunction, VmError};
+use ipnetwork::IpNetwork;
 use serde_json::Value;
 
 use crate::geoip;
@@ -13,7 +15,38 @@ use crate::logs;
 use crate::user_agent;
 
 static BOT_UA_LIST: OnceLock<Vec<String>> = OnceLock::new();
-static BOT_IP_LIST: OnceLock<Vec<String>> = OnceLock::new();
+static BOT_IPS: OnceLock<BotIps> = OnceLock::new();
+
+struct BotIps {
+    addresses: HashSet<String>,
+    ranges: Vec<IpNetwork>,
+}
+
+impl BotIps {
+    fn new(list: Vec<String>) -> Self {
+        let (ranges, addresses): (Vec<String>, Vec<String>) =
+            list.into_iter().partition(|entry| entry.contains('/'));
+        Self {
+            addresses: addresses.into_iter().collect(),
+            ranges: ranges
+                .iter()
+                .filter_map(|range| range.parse().ok())
+                .collect(),
+        }
+    }
+
+    fn contains(&self, ip: &str) -> bool {
+        if self.addresses.contains(ip) {
+            return true;
+        }
+        let Ok(ip) = ip.parse::<IpAddr>() else {
+            return false;
+        };
+        // The Node implementation matches IPv4-mapped IPv6 addresses against the IPv4 ranges.
+        let ip = ip.to_canonical();
+        self.ranges.iter().any(|range| range.contains(ip))
+    }
+}
 
 // Mirrors MAX_DEPTH in transformation-functions.ts.
 const CLEAN_NULL_VALUES_MAX_DEPTH: usize = 3;
@@ -24,7 +57,7 @@ pub fn set_bot_lists(ua_list: Option<Vec<String>>, ip_list: Option<Vec<String>>)
         let _ = BOT_UA_LIST.set(list);
     }
     if let Some(list) = ip_list {
-        let _ = BOT_IP_LIST.set(list);
+        let _ = BOT_IPS.set(BotIps::new(list));
     }
 }
 
@@ -32,7 +65,11 @@ pub fn set_bot_lists(ua_list: Option<Vec<String>>, ip_list: Option<Vec<String>>)
 pub fn set_bot_lists_for_tests() {
     set_bot_lists(
         Some(vec!["googlebot".to_string()]),
-        Some(vec!["1.2.3.4".to_string()]),
+        Some(vec![
+            "1.2.3.4".to_string(),
+            "198.51.100.0/24".to_string(),
+            "2001:db8::/32".to_string(),
+        ]),
     );
 }
 
@@ -120,7 +157,7 @@ pub fn transformation_ext_fns() -> HashMap<String, NativeFunction> {
             fns.insert(
                 "isKnownBotIp".to_string(),
                 native_func(|vm, args| {
-                    let Some(list) = BOT_IP_LIST.get() else {
+                    let Some(bot_ips) = BOT_IPS.get() else {
                         return Err(unsupported("isKnownBotIp"));
                     };
                     let Some(arg) = args.first() else {
@@ -129,8 +166,7 @@ pub fn transformation_ext_fns() -> HashMap<String, NativeFunction> {
                     let HogLiteral::String(ip) = arg.deref(&vm.heap)? else {
                         return Ok(HogLiteral::Boolean(false).into());
                     };
-                    let known = list.iter().any(|known_ip| known_ip == ip.as_str());
-                    Ok(HogLiteral::Boolean(known).into())
+                    Ok(HogLiteral::Boolean(bot_ips.contains(ip)).into())
                 }),
             );
 

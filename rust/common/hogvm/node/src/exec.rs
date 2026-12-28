@@ -609,22 +609,25 @@ mod tests {
     }
 
     #[test]
-    fn known_bot_ip_matches_exactly() {
+    fn known_bot_ip_matches_addresses_and_ranges() {
         set_bot_lists_for_tests();
-        let results = run_batch(
-            &call_fn_program("isKnownBotIp", "1.2.3.4"),
-            &[json!({})],
-            false,
-            None,
-        );
-        assert_eq!(results[0].result, Some(json!(true)));
-        let results = run_batch(
-            &call_fn_program("isKnownBotIp", "1.2.3.40"),
-            &[json!({})],
-            false,
-            None,
-        );
-        assert_eq!(results[0].result, Some(json!(false)));
+        for (ip, expected) in [
+            ("1.2.3.4", true),
+            ("1.2.3.40", false),
+            ("198.51.100.7", true),
+            ("::ffff:198.51.100.7", true),
+            ("198.51.101.0", false),
+            ("2001:db8::1", true),
+            ("unknown", false),
+        ] {
+            let results = run_batch(
+                &call_fn_program("isKnownBotIp", ip),
+                &[json!({})],
+                false,
+                None,
+            );
+            assert_eq!(results[0].result, Some(json!(expected)), "{ip}");
+        }
     }
 
     #[test]

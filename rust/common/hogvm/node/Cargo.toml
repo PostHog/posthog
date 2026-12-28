@@ -18,6 +18,7 @@ noop = ["napi/noop", "napi-derive/noop"]
 
 [dependencies]
 hogvm = { path = ".." }
+ipnetwork = "0.20"
 maxminddb = "0.24"
 napi = { version = "2", default-features = false, features = ["napi8", "serde-json"] }
 napi-derive = "2"

@@ -309,6 +309,7 @@ name = "hogvm-node"
 version = "0.1.0"
 dependencies = [
  "hogvm",
+ "ipnetwork",
  "maxminddb",
  "napi",
  "napi-build",

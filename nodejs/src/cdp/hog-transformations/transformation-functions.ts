@@ -1,10 +1,23 @@
 import { detect } from 'detect-browser'
+import { BlockList, isIPv6 } from 'net'
 
 import { GeoIp } from '~/common/utils/geoip'
 
 import { KNOWN_BOT_IP_LIST, KNOWN_BOT_UA_LIST } from './bots/bots'
 
 const MAX_DEPTH = 3
+
+const KNOWN_BOT_IPS = new Set<string>()
+const KNOWN_BOT_IP_RANGES = new BlockList()
+
+for (const entry of KNOWN_BOT_IP_LIST) {
+    const [address, prefix] = entry.split('/')
+    if (prefix === undefined) {
+        KNOWN_BOT_IPS.add(address)
+    } else {
+        KNOWN_BOT_IP_RANGES.addSubnet(address, Number(prefix), isIPv6(address) ? 'ipv6' : 'ipv4')
+    }
+}
 
 function cleanNullValuesInternal(value: unknown, depth: number): unknown {
     if (depth > MAX_DEPTH) {
@@ -53,8 +66,7 @@ export const isKnownBotIp = (ip: unknown): boolean => {
         return false
     }
 
-    const ipString = ip as string
-    return KNOWN_BOT_IP_LIST.includes(ipString)
+    return KNOWN_BOT_IPS.has(ip) || KNOWN_BOT_IP_RANGES.check(ip, isIPv6(ip) ? 'ipv6' : 'ipv4')
 }
 
 // Device detection regexes, ported from posthog-js.

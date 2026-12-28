@@ -5,6 +5,7 @@ export const KNOWN_BOT_IP_LIST = fs
     .readFileSync(path.join(__dirname, '../../../../', 'assets', 'bot-ips.txt'), 'utf8')
     .split('\n')
     .map((line) => line.trim())
+    .filter((line) => line !== '')
 
 export const KNOWN_BOT_UA_LIST = [
     'bot',
