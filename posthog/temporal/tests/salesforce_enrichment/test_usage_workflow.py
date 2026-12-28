@@ -311,6 +311,46 @@ class TestEnrichOrgPageActivity(TestCase):
         assert result.errors == []
         mock_get_page.assert_called_once_with(0, 10000)
 
+    @pytest.mark.asyncio
+    @patch(f"{WORKFLOW_MODULE}.Heartbeater")
+    @patch(f"{WORKFLOW_MODULE}.fetch_org_regions", return_value={"uuid-1": "US"})
+    @patch(f"{WORKFLOW_MODULE}.aggregate_usage_signals_for_orgs")
+    @patch(f"{WORKFLOW_MODULE}.get_salesforce_client")
+    @patch(f"{WORKFLOW_MODULE}.get_org_mappings_page", new_callable=AsyncMock)
+    @patch(f"{WORKFLOW_MODULE}.close_old_connections")
+    async def test_updates_every_account_that_shares_an_org(
+        self, _mock_close, mock_get_page, mock_sf_client, mock_signals, _mock_regions, _mock_heartbeat
+    ):
+        mock_get_page.return_value = [
+            {"salesforce_account_id": "001ABC", "posthog_org_id": "uuid-1"},
+            {"salesforce_account_id": "001DEF", "posthog_org_id": "uuid-1"},
+        ]
+        mock_signals.return_value = {"uuid-1": UsageSignals(total_events_7d=700)}
+
+        mock_sf = MagicMock()
+        mock_sf.restful.return_value = {"fields": [{"name": "Posthog_Org_Region__c", "updateable": True}]}
+        mock_sf.query_all.return_value = {
+            "records": [
+                {"Id": account_id, "Posthog_Org_ID__c": "uuid-1", "Posthog_Org_Region__c": None}
+                for account_id in ("001ABC", "001DEF")
+            ]
+        }
+        mock_sf.bulk.Account.update.side_effect = lambda records: [{"id": r["Id"], "success": True} for r in records]
+        mock_sf_client.return_value = mock_sf
+
+        with patch(f"{WORKFLOW_MODULE}.asyncio.to_thread", side_effect=mock_to_thread):
+            result = await enrich_org_page_activity(0, 10000, 100)
+
+        records = {r["Id"]: r for call in mock_sf.bulk.Account.update.call_args_list for r in call.args[0]}
+        assert {account_id: r["posthog_total_events_7d__c"] for account_id, r in records.items()} == {
+            "001ABC": 700,
+            "001DEF": 700,
+        }
+        assert {r["Posthog_Org_Region__c"] for r in records.values()} == {"US"}
+        assert result.updated == 2
+        assert result.regions_filled == 2
+        mock_signals.assert_called_once_with(["uuid-1"])
+
     @parameterized.expand(
         [
             ("fills_empty_and_replaces_different", None, "US", "EU", 1, 1),
