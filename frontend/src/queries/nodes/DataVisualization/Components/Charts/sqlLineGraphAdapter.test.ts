@@ -709,6 +709,27 @@ describe('sqlLineGraphAdapter', () => {
             expect(config.xAxis?.timezone).toBe('UTC')
         })
 
+        it('keeps monthly tick spacing on 26 weeks of stacked bars with a custom date format', () => {
+            const data = Array.from({ length: 26 }, (_, i) =>
+                new Date(Date.UTC(2025, 8, 1 + i * 7)).toISOString().slice(0, 10)
+            )
+            const { xAxis } = buildBarChartConfig({
+                xData: { ...dateXData, data },
+                chartSettings: { xAxisDateFormat: 'MMM' },
+                timezone: 'UTC',
+                visualizationType: ChartDisplayType.ActionsStackedBar,
+            })
+
+            expect(data.map((label, index) => xAxis?.tickFormatter?.(label, index)).filter(Boolean)).toEqual([
+                'Sep',
+                'Oct',
+                'Nov',
+                'Dec',
+                'Jan',
+                'Feb',
+            ])
+        })
+
         it.each(['YYYY-MM-DD', 'MMM YYYY', 'DD/MM/YYYY'])(
             'formats date ticks with %s without changing their values',
             (format) => {
