@@ -1,3 +1,5 @@
+import { Settings } from 'luxon'
+
 import { dateStringToSeconds, toDate, toDateTime, toUnixTimestamp } from '../stl/date'
 
 /**
@@ -75,14 +77,21 @@ describe('date-like string grammar', () => {
     })
 
     test('toDate reads the UTC calendar date for numbers and offset strings', () => {
-        // Rust's to_date is documented "in UTC".
-        expect(toDate(1704067200)).toEqual({ __hogDate__: true, year: 2024, month: 1, day: 1 })
-        expect(toDate('2024-01-01T00:30:00+05:00')).toEqual({
-            __hogDate__: true,
-            year: 2023,
-            month: 12,
-            day: 31,
-        })
+        // Rust's to_date is documented "in UTC". Pin a non-UTC default zone so the numeric
+        // assertion also fails on a UTC runner if fromSeconds ever reads the local zone again.
+        const previousZone = Settings.defaultZone
+        Settings.defaultZone = 'America/New_York'
+        try {
+            expect(toDate(1704067200)).toEqual({ __hogDate__: true, year: 2024, month: 1, day: 1 })
+            expect(toDate('2024-01-01T00:30:00+05:00')).toEqual({
+                __hogDate__: true,
+                year: 2023,
+                month: 12,
+                day: 31,
+            })
+        } finally {
+            Settings.defaultZone = previousZone
+        }
     })
 
     test('an unparseable value is null, not a date made of NaN', () => {
