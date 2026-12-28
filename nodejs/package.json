@@ -118,7 +118,7 @@
         "fast-equals": "catalog:",
         "fastpriorityqueue": "^0.8.0",
         "fernet-nodejs": "^1.0.6",
-        "fulmine.js": "5.34.4",
+        "fulmine.js": "5.34.5",
         "generic-pool": "^3.7.1",
         "html-to-text": "^9.0.5",
         "https-proxy-agent": "^7.0.6",
