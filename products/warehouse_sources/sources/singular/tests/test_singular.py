@@ -433,6 +433,7 @@ class TestFixedReports:
         assert result.params("end_date") == days
         assert result.params("time_breakdown") == ["day"] * len(days)
         assert result.params("metrics") == [",".join(report.metrics)] * len(days)
+        assert result.params("country_code_format") == ["iso3"] * len(days)
         assert result.params("skadnetwork_date_type") == [None] * len(days)
         # Each empty day reaches a safe point, so its cursor commits without a yield.
         assert result.committed_states == [
