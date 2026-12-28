@@ -106,6 +106,7 @@ FIXED_REPORTS: dict[str, SingularFixedReportConfig] = {
             "ad_revenue",
             "ad_ecpm",
         ),
+        params=(("country_code_format", "iso3"),),
         is_async=False,
     ),
 }
