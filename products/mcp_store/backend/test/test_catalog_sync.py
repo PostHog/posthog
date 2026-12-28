@@ -14,6 +14,7 @@ from products.mcp_store.backend.models import (
     MCPServerTemplate,
     normalize_mcp_icon_domain,
 )
+from products.mcp_store.backend.oauth import requested_oauth_scopes
 from products.mcp_store.backend.oauth_credentials import SUPPORTED_OAUTH_CREDENTIAL_SOURCES, OAuthCredentialsSource
 from products.mcp_store.backend.probe import ProbeResult
 
@@ -60,6 +61,12 @@ def _dcr_pass_probe() -> ProbeResult:
 
 
 class TestCatalogEntries(SimpleTestCase):
+    def test_atomic_mail_requests_read_access_only(self):
+        entry = next(entry for entry in MCP_SERVER_CATALOG if entry.url == "https://mcp.atomicmail.ai/mcp")
+        metadata = {"resource_scopes_supported": ["mail.read", "mail.send"]}
+
+        assert requested_oauth_scopes(metadata, entry.oauth_scope_allowlist) == ["mail.read"]
+
     def test_catalog_entries_are_valid(self):
         # A typo'd category/auth_type or duplicate url in a future catalog PR would otherwise
         # only surface as a failed sync in production — this is the pre-merge guard. Format

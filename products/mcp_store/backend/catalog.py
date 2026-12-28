@@ -50,6 +50,16 @@ MCP_SERVER_CATALOG: list[CatalogEntry] = [
         icon_domain="atlassian.com",
     ),
     CatalogEntry(
+        name="Atomic Mail",
+        url="https://mcp.atomicmail.ai/mcp",
+        description="Search your inbox and read email threads in Atomic Mail.",
+        auth_type="oauth",
+        category="productivity",
+        icon_domain="atomicmail.ai",
+        docs_url="https://docs.atomicmail.ai/mcp-remote",
+        oauth_scope_allowlist=("mail.read",),
+    ),
+    CatalogEntry(
         name="Box",
         url="https://mcp.box.com",
         description="Search and manage Box content with Box AI-powered Q&A and extraction.",
