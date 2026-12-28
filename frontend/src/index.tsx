@@ -5,7 +5,7 @@ import './buffer-polyfill'
 import { Suspense, lazy } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 
-import { markBootPhase } from 'lib/utils/bootTiming'
+import { captureLoginRouteRestore, markBootPhase } from 'lib/utils/bootTiming'
 import { applyDeferredAppContext, watchEarlyUserContextReads } from 'lib/utils/deferredAppContext'
 import { retryBootImport } from 'lib/utils/retryImport'
 
@@ -44,6 +44,9 @@ function loadAppModules(): Promise<AppModules> {
 const App = lazy(() =>
     Promise.all([loadAppModules(), applyDeferredAppContext()]).then(([[appModule, bootModule]]) => {
         bootModule.bootApp()
+        if (loginPageShow) {
+            void captureLoginRouteRestore(loginPageShow).catch(() => {})
+        }
         markBootPhase('app_booted')
         return { default: appModule.App }
     })
@@ -117,6 +120,8 @@ function whenBootStylesheetReady(cssReady: Promise<boolean> | undefined): Promis
     ])
 }
 
+let loginPageShow: Promise<boolean | null> | undefined
+
 function restoreLoginRoute(): void {
     // WebKit can show a project URL on the signed-out login document. Its import map cannot load project scenes.
     if (
@@ -124,6 +129,14 @@ function restoreLoginRoute(): void {
         window.location.pathname.startsWith('/project/') &&
         document.querySelector('link[rel="canonical"][href$="/login"]')
     ) {
+        // A late entry can miss pageshow. A back_forward navigation alone doesn't prove a cache hit.
+        loginPageShow = new Promise((resolve) => {
+            if (document.readyState === 'complete') {
+                resolve(null)
+            } else {
+                window.addEventListener('pageshow', (event) => resolve(event.persisted), { once: true })
+            }
+        })
         const { pathname, search, hash } = window.location
         window.history.replaceState(
             window.history.state,

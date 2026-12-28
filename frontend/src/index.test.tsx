@@ -77,18 +77,39 @@ describe('app entry boot', () => {
     }
 
     it.each([
+        [true, '/login', '/project/2', '/login?next=%2Fproject%2F2', 'project', true],
+        [true, '/login', '/project/3', '/login?next=%2Fproject%2F3', null, null],
         [
             true,
             '/login',
             '/project/1/dashboard?filter=a%26b#panel=x',
             '/login?next=%2Fproject%2F1%2Fdashboard%3Ffilter%3Da%2526b#panel=x',
+            'login',
+            false,
         ],
-        [false, '/login', '/project/1/dashboard', '/project/1/dashboard'],
-        [true, '/signup', '/project/1/dashboard', '/project/1/dashboard'],
-        [true, '/login', '/login?next=/project/1/dashboard', '/login?next=/project/1/dashboard'],
+        [false, '/login', '/project/1/dashboard', '/project/1/dashboard', undefined, undefined],
+        [true, '/signup', '/project/1/dashboard', '/project/1/dashboard', undefined, undefined],
+        [true, '/login', '/login?next=/project/1/dashboard', '/login?next=/project/1/dashboard', undefined, undefined],
     ] as const)(
         'boots anonymous=%s document %s at %s on the correct route',
-        async (anonymous, canonical, url, expected) => {
+        async (anonymous, canonical, url, expected, navigationPath, persisted) => {
+            const capture = jest.fn()
+            jest.doMock('posthog-js', () => ({ __esModule: true, default: { capture } }))
+            const navigation = navigationPath
+                ? [
+                      {
+                          name:
+                              window.location.origin +
+                              (navigationPath === 'login' ? '/login?next=private' : '/project/2'),
+                          type: 'back_forward',
+                          redirectCount: 1,
+                      },
+                  ]
+                : []
+            Object.defineProperty(performance, 'getEntriesByType', { configurable: true, value: () => navigation })
+            if (typeof persisted === 'boolean') {
+                jest.spyOn(document, 'readyState', 'get').mockReturnValue('interactive')
+            }
             const originalContext = window.POSTHOG_APP_CONTEXT
             const originalUrl = window.location.href
             const link = document.createElement('link')
@@ -101,7 +122,26 @@ describe('app entry boot', () => {
                 await loadEntry()
 
                 expect(window.location.href).toBe(window.location.origin + expected)
+                if (typeof persisted === 'boolean') {
+                    window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted }))
+                }
+                await act(async () => stylesheet.resolve(true))
+                if (navigationPath === undefined) {
+                    expect(capture).not.toHaveBeenCalled()
+                } else {
+                    expect(capture).toHaveBeenCalledTimes(1)
+                    expect(capture).toHaveBeenCalledWith('login route restored', {
+                        navigation_path: navigationPath,
+                        navigation_type: navigationPath ? 'back_forward' : null,
+                        redirect_count: navigationPath ? 1 : null,
+                        pageshow_persisted: persisted,
+                        $current_url: window.location.origin + '/login',
+                        $pathname: '/login',
+                        $referrer: '',
+                    })
+                }
             } finally {
+                Reflect.deleteProperty(performance, 'getEntriesByType')
                 link.remove()
                 window.history.replaceState(null, '', originalUrl)
                 window.POSTHOG_APP_CONTEXT = originalContext

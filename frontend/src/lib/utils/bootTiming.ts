@@ -32,6 +32,31 @@ const context: BootContext = {}
 let pageWasHidden = false
 let sent = false
 
+function navigationPath(name: string | undefined): string | null {
+    if (!name) {
+        return null
+    }
+    const path = new URL(name).pathname
+    if (path === '/login' || path === '/login/') {
+        return 'login'
+    }
+    return path.startsWith('/project/') ? 'project' : 'other'
+}
+
+export async function captureLoginRouteRestore(pageShow: Promise<boolean | null>): Promise<void> {
+    const navigation = performance.getEntriesByType?.('navigation')[0] as PerformanceNavigationTiming | undefined
+    const [{ default: posthog }, persisted] = await Promise.all([import('posthog-js'), pageShow])
+    posthog.capture('login route restored', {
+        navigation_type: navigation?.type ?? null,
+        redirect_count: navigation?.redirectCount ?? null,
+        navigation_path: navigationPath(navigation?.name),
+        pageshow_persisted: persisted,
+        $current_url: window.location.origin + '/login',
+        $pathname: '/login',
+        $referrer: '',
+    })
+}
+
 function getNavigationProperties(): Record<string, string | number | null> {
     const navigation = performance.getEntriesByType?.('navigation')[0] as PerformanceNavigationTiming | undefined
     if (!navigation) {
