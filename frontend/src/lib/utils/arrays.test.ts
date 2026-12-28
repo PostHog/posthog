@@ -19,6 +19,23 @@ describe('arrays utils', () => {
                 ],
                 b: [{ group: 'b', id: 2 }],
             })
+
+            expect(
+                groupBy(
+                    [
+                        { group: 1, id: 1 },
+                        { group: 2, id: 2 },
+                        { group: 1, id: 3 },
+                    ],
+                    (item) => item.group
+                )
+            ).toEqual({
+                1: [
+                    { group: 1, id: 1 },
+                    { group: 1, id: 3 },
+                ],
+                2: [{ group: 2, id: 2 }],
+            })
         })
 
         it('handles Object.prototype property names and __proto__ without throwing or mutating prototype', () => {
@@ -29,6 +46,7 @@ describe('arrays utils', () => {
                 { key: 'hasOwnProperty', id: 4 },
                 { key: 'hasOwnProperty', id: 5 },
                 { key: '__proto__', id: 6 },
+                { key: '__proto__', id: 7 },
             ]
 
             const grouped = groupBy(items, (item) => item.key)
@@ -43,7 +61,10 @@ describe('arrays utils', () => {
                 { key: 'hasOwnProperty', id: 5 },
             ])
             expect(Object.prototype.hasOwnProperty.call(grouped, '__proto__')).toBe(true)
-            expect(grouped['__proto__']).toEqual([{ key: '__proto__', id: 6 }])
+            expect(grouped['__proto__']).toEqual([
+                { key: '__proto__', id: 6 },
+                { key: '__proto__', id: 7 },
+            ])
             expect(Object.getPrototypeOf(grouped)).toBe(Object.prototype)
         })
     })
