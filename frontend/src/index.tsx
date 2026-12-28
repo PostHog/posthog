@@ -117,7 +117,24 @@ function whenBootStylesheetReady(cssReady: Promise<boolean> | undefined): Promis
     ])
 }
 
+function restoreLoginRoute(): void {
+    // WebKit can show a project URL on the signed-out login document. Its import map cannot load project scenes.
+    if (
+        window.POSTHOG_APP_CONTEXT?.anonymous &&
+        window.location.pathname.startsWith('/project/') &&
+        document.querySelector('link[rel="canonical"][href$="/login"]')
+    ) {
+        const { pathname, search, hash } = window.location
+        window.history.replaceState(
+            window.history.state,
+            '',
+            `/login?next=${encodeURIComponent(pathname + search)}${hash}`
+        )
+    }
+}
+
 function boot(): void {
+    restoreLoginRoute()
     // Observe early failures until React mounts its boundaries, without replacing the rejected promise.
     void loadAppModules().catch(() => {})
     const cssReady = window.ESBUILD_CSS_READY

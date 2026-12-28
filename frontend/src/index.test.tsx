@@ -4,6 +4,8 @@ import { act } from '@testing-library/react'
 import * as React from 'react'
 import { createRoot } from 'react-dom/client'
 
+import type { AppContext } from '~/types'
+
 jest.mock('~/styles', () => ({}))
 
 function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
@@ -73,6 +75,39 @@ describe('app entry boot', () => {
             })
         })
     }
+
+    it.each([
+        [
+            true,
+            '/login',
+            '/project/1/dashboard?filter=a%26b#panel=x',
+            '/login?next=%2Fproject%2F1%2Fdashboard%3Ffilter%3Da%2526b#panel=x',
+        ],
+        [false, '/login', '/project/1/dashboard', '/project/1/dashboard'],
+        [true, '/signup', '/project/1/dashboard', '/project/1/dashboard'],
+        [true, '/login', '/login?next=/project/1/dashboard', '/login?next=/project/1/dashboard'],
+    ] as const)(
+        'boots anonymous=%s document %s at %s on the correct route',
+        async (anonymous, canonical, url, expected) => {
+            const originalContext = window.POSTHOG_APP_CONTEXT
+            const originalUrl = window.location.href
+            const link = document.createElement('link')
+            link.rel = 'canonical'
+            link.href = canonical
+            document.head.appendChild(link)
+            try {
+                window.POSTHOG_APP_CONTEXT = { anonymous } as AppContext
+                window.history.replaceState(null, '', url)
+                await loadEntry()
+
+                expect(window.location.href).toBe(window.location.origin + expected)
+            } finally {
+                link.remove()
+                window.history.replaceState(null, '', originalUrl)
+                window.POSTHOG_APP_CONTEXT = originalContext
+            }
+        }
+    )
 
     it.each(['complete', 'loading'] as const)(
         'loads modules while CSS is pending after the document is %s',
