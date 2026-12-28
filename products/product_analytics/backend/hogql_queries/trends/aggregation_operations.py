@@ -146,6 +146,17 @@ class AggregationOperations(DataWarehouseInsightQueryMixin):
 
         return parse_expr("count()")  # All "count per actor" get replaced during query orchestration
 
+    def is_property_average(self) -> bool:
+        return self.series.math == "avg" and self.series.math_property is not None
+
+    def select_aggregation_weight(self) -> ast.Expr:
+        """
+        Returns the number of values that the average of `select_aggregation` covers, for a property average.
+
+        `count(x)` skips the same NULL values as `avg(x)`, so it is the divisor of that average.
+        """
+        return self._math_func("count")
+
     @property
     def actor_id_field(self) -> str:
         """
@@ -288,8 +299,8 @@ class AggregationOperations(DataWarehouseInsightQueryMixin):
         elif self.series.math == "min":
             return "least(acc[i], x[i])"
         elif self.series.math == "avg":
-            # For avg, we'd need to track counts separately, so we fall back to sum for now
-            # This is a known limitation - averaging averages is not statistically sound anyway
+            # A sum of averages is not an average. `TrendsQueryBuilder` merges property averages by their weights, but
+            # session properties, histogram bins and cohorts come here. For the first two, "Other" is this sum.
             return "acc[i] + x[i]"
         else:
             # Default to sum for count, total, sum, etc.

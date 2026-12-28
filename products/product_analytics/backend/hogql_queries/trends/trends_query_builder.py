@@ -102,6 +102,8 @@ class TrendsQueryBuilder(DataWarehouseInsightQueryMixin):
                 },
             ),
         )
+        if self._other_is_weighted_average:
+            rank_query.select.append(ast.Field(chain=["weight"]))
 
         return parse_select(
             """
@@ -118,9 +120,7 @@ class TrendsQueryBuilder(DataWarehouseInsightQueryMixin):
                 breakdown_value ASC
             """,
             placeholders={
-                "outer_agg": self._aggregation_operation.get_outer_aggregation(
-                    ast.Field(chain=["total"]), is_histogram_breakdown=self.breakdown.is_histogram_breakdown
-                ),
+                "outer_agg": self._other_aggregation(ast.Field(chain=["total"])),
                 "breakdown_select": self._breakdown_outer_query_select(
                     self.breakdown, breakdown_limit=self._get_breakdown_limit() + 1
                 ),
@@ -254,9 +254,7 @@ class TrendsQueryBuilder(DataWarehouseInsightQueryMixin):
                     "is_other_breakdown": is_other_breakdown_expr,
                     "breakdown_order": self._breakdown_query_order_by(self.breakdown),
                     "all_dates": self._get_date_subqueries(),
-                    "outer_agg": self._aggregation_operation.get_outer_aggregation(
-                        ast.Field(chain=["count"]), is_histogram_breakdown=self.breakdown.is_histogram_breakdown
-                    ),
+                    "outer_agg": self._other_aggregation(ast.Field(chain=["count"])),
                     **self.query_date_range.to_placeholders(),
                 },
             )
@@ -290,31 +288,15 @@ class TrendsQueryBuilder(DataWarehouseInsightQueryMixin):
             self._get_date_subqueries(),
         ]
 
+        smoothing_intervals = 1
         if (
             self.query.trendsFilter is not None
             and self.query.trendsFilter.smoothingIntervals is not None
             and self.query.trendsFilter.smoothingIntervals > 1
         ):
+            smoothing_intervals = int(self.query.trendsFilter.smoothingIntervals)
             rolling_average = ast.Alias(
-                alias="total",
-                expr=parse_expr(
-                    """
-                    arrayMap(
-                        i -> floor(arrayAvg(
-                            arraySlice(
-                                total_array,
-                                greatest(i-{smoothing_interval} + 1, 1),
-                                least(i, {smoothing_interval})
-                            )
-                        )),
-                        arrayEnumerate(total_array)
-                    )
-                """,
-                    {
-                        "smoothing_interval": ast.Constant(value=int(self.query.trendsFilter.smoothingIntervals)),
-                        "total_array": total_array,
-                    },
-                ),
+                alias="total", expr=self._rolling_average(ast.Field(chain=["total_array"]), smoothing_intervals)
             )
             select = [
                 *select,
@@ -347,6 +329,9 @@ class TrendsQueryBuilder(DataWarehouseInsightQueryMixin):
                 ast.OrderExpr(expr=ast.Call(name="arraySum", args=[ast.Field(chain=["total"])]), order="DESC")
             )
             query.order_by.append(ast.OrderExpr(expr=ast.Field(chain=["breakdown_value"]), order="ASC"))
+
+            if self._other_is_weighted_average:
+                return self._merge_other_as_weighted_average(query, smoothing_intervals)
 
             # TODO: What happens with cohorts and this limit?
             # arrayFold is basically arrayReduce (but you can pass your own lambda function)
@@ -392,6 +377,103 @@ class TrendsQueryBuilder(DataWarehouseInsightQueryMixin):
 
         return query
 
+    def _merge_other_as_weighted_average(
+        self, query: ast.SelectQuery, smoothing_intervals: int
+    ) -> ast.SelectQuery | ast.SelectSetQuery:
+        """
+        Adds three lists to `query`, which has one row for each breakdown value, and returns the query that merges
+        the rows under "Other" into one row, as an average weighted by `weight`. A row that is not merged keeps
+        its `total`.
+
+        The lists hold a value's days with rows, the weight of each day, and the average times that weight.
+        They take the place of a second array on the date grid for every breakdown value: the lists are put on
+        the grid only after the merge. "Other" adds the lists up by day and then takes the same last steps as
+        `total`, so that it reads like the row of one breakdown value.
+        """
+        is_cumulative = self._trends_display.display_type == ChartDisplayType.ACTIONS_LINE_GRAPH_CUMULATIVE
+        query.select.extend(
+            [
+                parse_expr("groupArray(day_start) AS weight_days"),
+                parse_expr("groupArray(weight) AS weights"),
+                # On a cumulative chart `count` is a running total, and `average` is the average of the row.
+                parse_expr(
+                    "groupArray(ifNull({average}, 0) * weight) AS weighted_sums",
+                    {"average": ast.Field(chain=["average" if is_cumulative else "count"])},
+                ),
+            ]
+        )
+        other_total = parse_expr(
+            """
+            arrayMap(
+                (_weighted_sum, _weight) -> if(_weight = 0, 0, _weighted_sum / _weight),
+                {weighted_sums},
+                {weights}
+            )
+            """,
+            {
+                "weighted_sums": self._summed_by_day(ast.Field(chain=["weighted_sums"])),
+                "weights": self._summed_by_day(ast.Field(chain=["weights"])),
+            },
+        )
+        if is_cumulative:
+            other_total = parse_expr("arrayFill(x -> x > 0, arrayCumSum({values}))", {"values": other_total})
+        if smoothing_intervals > 1:
+            other_total = self._rolling_average(other_total, smoothing_intervals)
+
+        return parse_select(
+            """
+            SELECT
+                groupArray(1)(date)[1] as date,
+                if(count() = 1, groupArray(1)(total)[1], {other_total}) as total,
+                {breakdown_select}
+            FROM {outer_query}
+            WHERE {breakdown_filter}
+            GROUP BY breakdown_value
+            ORDER BY
+                {breakdown_order_by},
+                arraySum(total) DESC,
+                breakdown_value ASC
+            """,
+            {
+                "other_total": other_total,
+                "breakdown_select": self._breakdown_outer_query_select(self.breakdown),
+                "outer_query": query,
+                "breakdown_filter": self._breakdown_outer_query_filter(self.breakdown),
+                "breakdown_order_by": self._breakdown_query_order_by(self.breakdown),
+            },
+        )
+
+    @staticmethod
+    def _summed_by_day(values: ast.Expr) -> ast.Expr:
+        """
+        Returns the sum of `values` over the merged rows, as one number for each day of the chart.
+
+        `sumMap` returns the days and their sums, and leaves out a day whose sum is 0. `indexOf` returns 0 for a day
+        that is not there, and element 0 of a ClickHouse array is the default value, so such a day reads as 0.
+        """
+        return parse_expr(
+            "arrayMap(_day -> sumMap(weight_days, {values}).2[indexOf(sumMap(weight_days, {values}).1, _day)], date)",
+            {"values": values},
+        )
+
+    @staticmethod
+    def _rolling_average(values: ast.Expr, smoothing_intervals: int) -> ast.Expr:
+        return parse_expr(
+            """
+            arrayMap(
+                i -> floor(arrayAvg(
+                    arraySlice(
+                        {values},
+                        greatest(i-{smoothing_interval} + 1, 1),
+                        least(i, {smoothing_interval})
+                    )
+                )),
+                arrayEnumerate({values})
+            )
+            """,
+            {"smoothing_interval": ast.Constant(value=smoothing_intervals), "values": values},
+        )
+
     def _inner_select_query(
         self, inner_query: ast.SelectQuery | ast.SelectSetQuery, wrap_display: bool = True
     ) -> ast.SelectQuery:
@@ -415,6 +497,9 @@ class TrendsQueryBuilder(DataWarehouseInsightQueryMixin):
         query.group_by = []
         query.order_by = []
 
+        if self._other_is_weighted_average:
+            self._select_average_weight(query)
+
         if not self._trends_display.is_total_value():
             query.select.append(ast.Field(chain=["day_start"]))
             query.group_by.append(ast.Field(chain=["day_start"]))
@@ -431,8 +516,20 @@ class TrendsQueryBuilder(DataWarehouseInsightQueryMixin):
             query = self._trends_display.wrap_inner_query(query, self.breakdown.enabled)
             if self.breakdown.enabled:
                 query.select.append(ast.Field(chain=["breakdown_value"]))
+            if self._other_is_weighted_average:
+                # The cumulative query turns `count` into a running total. `intervals.count` is still the average.
+                assert query.select_from is not None
+                query.select_from.alias = "intervals"
+                query.select.extend([ast.Field(chain=["weight"]), parse_expr("intervals.count AS average")])
 
         return query
+
+    def _select_average_weight(self, query: ast.SelectQuery) -> None:
+        assert query.select_from is not None and isinstance(query.select_from.table, ast.SelectQuery)
+        query.select_from.table.select.append(
+            ast.Alias(alias="total_weight", expr=self._aggregation_operation.select_aggregation_weight())
+        )
+        query.select.append(parse_expr("sum(total_weight) AS weight"))
 
     def _base_events_query(
         self,
@@ -1001,6 +1098,41 @@ class TrendsQueryBuilder(DataWarehouseInsightQueryMixin):
             else None
         )
         return TrendsDisplay(display)
+
+    @cached_property
+    def _other_is_weighted_average(self) -> bool:
+        """
+        Whether "Other" is the mean of the merged averages, each weighted by the number of values behind it.
+
+        That mean is the average of the events only if each row is an average of events that count under no
+        other row. A histogram bin is an average of averages, and a session counts under every breakdown value
+        that it has events for, so both keep the merge of `get_outer_aggregation` and
+        `get_array_fold_merge_operation`. A cohort breakdown has no "Other" row.
+        """
+        return (
+            self.breakdown.enabled
+            and self._aggregation_operation.is_property_average()
+            and not self._aggregation_operation.aggregating_on_session_property()
+            and not self.breakdown.is_histogram_breakdown
+            and not self.breakdown.is_cohort_breakdown
+        )
+
+    def _other_aggregation(self, field: ast.Expr) -> ast.Expr:
+        if self._other_is_weighted_average:
+            # A row that is not merged keeps its average, because `value * weight / weight` can change the last digit.
+            return parse_expr(
+                """
+                multiIf(
+                    count() = 1, avg({field}),
+                    sum(weight) = 0, 0,
+                    sum({field} * weight) / sum(weight)
+                )
+                """,
+                {"field": field},
+            )
+        return self._aggregation_operation.get_outer_aggregation(
+            field, is_histogram_breakdown=self.breakdown.is_histogram_breakdown
+        )
 
     def _breakdown_outer_query_select(self, breakdown: Breakdown, breakdown_limit: int | None = None) -> ast.Expr:
         is_other_breakdown_expr = self._is_other_breakdown_expr(

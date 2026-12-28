@@ -1,7 +1,7 @@
 import re
 import zoneinfo
 import itertools
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from itertools import groupby
@@ -18,6 +18,7 @@ from posthog.test.base import (
     also_test_with_materialized_columns,
     flush_persons_and_events,
     materialized,
+    snapshot_clickhouse_queries,
 )
 from unittest.mock import MagicMock, call, patch
 
@@ -480,6 +481,39 @@ class TestTrendsQueryRunner(ClickhouseTestMixin, APIBaseTest):
             hogql_modifiers=hogql_modifiers,
             limit_context=limit_context,
         ).calculate()
+
+    def _average_by_path(
+        self,
+        values_by_day_and_path: Mapping[str, Mapping[str, Sequence[float | str | None]]],
+        trends_filter: TrendsFilter,
+        breakdown_filter: BreakdownFilter,
+        flag: str | None = None,
+        math_property: str = "duration",
+    ) -> TrendsQueryResponse:
+        for day, values_by_path in values_by_day_and_path.items():
+            for path, values in values_by_path.items():
+                for value in values:
+                    _create_event(
+                        team=self.team,
+                        event="page_viewed",
+                        distinct_id="user",
+                        timestamp=f"{day}T12:00:00Z",
+                        properties={"path": path} if value is None else {"path": path, math_property: value},
+                    )
+        flush_persons_and_events()
+
+        with patch(
+            "products.product_analytics.backend.hogql_queries.trends.trends_query_builder.feature_enabled_or_false",
+            side_effect=lambda feature_flag, *args, **kwargs: feature_flag == flag,
+        ):
+            return self._run_trends_query(
+                min(values_by_day_and_path),
+                max(values_by_day_and_path),
+                IntervalType.DAY,
+                [EventsNode(event="page_viewed", math=PropertyMathType.AVG, math_property=math_property)],
+                trends_filter,
+                breakdown_filter,
+            )
 
     @parameterized.expand(
         [
@@ -7860,6 +7894,138 @@ class TestTrendsQueryRunner(ClickhouseTestMixin, APIBaseTest):
             5500.0,
             "Other should sum all ram_mb values from categories D and E (3500 + 2000 = 5500), not take the max",
         )
+
+    @parameterized.expand(
+        [
+            ("line", TrendsFilter(), [("/late", [0, 0, 7]), ("/steady", [1.5, 1.5, 1.5])]),
+            ("smoothed", TrendsFilter(smoothingIntervals=2), [("/early", [3, 1, 0]), ("/late", [0, 0, 3])]),
+            (
+                "cumulative",
+                TrendsFilter(display=ChartDisplayType.ACTIONS_LINE_GRAPH_CUMULATIVE),
+                [("/negative", [5, 5, 5]), ("/early", [3, 3, 3])],
+            ),
+        ]
+    )
+    def test_breakdown_limit_ranks_values_by_the_series_of_the_chart(
+        self, _name: str, trends_filter: TrendsFilter, expected_named_rows: list[tuple[str, list[float]]]
+    ) -> None:
+        # Each chart ranks by the sum of its series. Smoothed, `/steady` ties with `/late`; cumulative, with `/early`.
+        response = self._average_by_path(
+            {
+                "2020-01-11": {"/early": [3], "/negative": [5], "/steady": [1, 2]},
+                "2020-01-12": {"/negative": [-6], "/steady": [1, 2]},
+                "2020-01-13": {"/late": [7], "/steady": [1, 2]},
+            },
+            trends_filter,
+            BreakdownFilter(breakdown="path", breakdown_type=BreakdownType.EVENT, breakdown_limit=2),
+        )
+
+        rows = [(result["breakdown_value"], result["data"]) for result in response.results]
+        assert rows[:-1] == expected_named_rows
+        assert rows[-1][0] == BREAKDOWN_OTHER_STRING_LABEL
+
+    @parameterized.expand(
+        [
+            ("line", TrendsFilter(), None, False, [150, 300, 50, 70], [15, -21, 0, 30]),
+            (
+                "line_fewer_array_ops",
+                TrendsFilter(),
+                "trends-breakdown-fewer-array-ops",
+                False,
+                [150, 300, 50, 70],
+                [15, -21, 0, 30],
+            ),
+            ("line_multiple_breakdowns", TrendsFilter(), None, True, [150, 300, 50, 70], [15, -21, 0, 30]),
+            (
+                "smoothed",
+                TrendsFilter(smoothingIntervals=2),
+                None,
+                False,
+                [150, (150 + 300) // 2, (300 + 50) // 2, (50 + 70) // 2],
+                [15, (15 - 21) // 2, (-21 + 0) // 2, (0 + 30) // 2],
+            ),
+            # "Other" runs up to 15, -6, -6, 24, and the fill of the default query skips what is not above 0.
+            (
+                "cumulative",
+                TrendsFilter(display=ChartDisplayType.ACTIONS_LINE_GRAPH_CUMULATIVE),
+                None,
+                False,
+                [150, 450, 500, 570],
+                [15, 15, 15, 24],
+            ),
+            (
+                "cumulative_fewer_array_ops",
+                TrendsFilter(display=ChartDisplayType.ACTIONS_LINE_GRAPH_CUMULATIVE),
+                "trends-breakdown-fewer-array-ops",
+                False,
+                [150, 450, 500, 570],
+                [15, -6, -6, 24],
+            ),
+            (
+                "table",
+                TrendsFilter(display=ChartDisplayType.ACTIONS_TABLE),
+                None,
+                False,
+                (100 + 200 + 300 + 50 + 70) / 5,
+                (30 + 10 + 10 + 10 - 20 - 40 - 3 + 30) / 8,
+            ),
+        ]
+    )
+    @snapshot_clickhouse_queries
+    def test_breakdown_other_averages_the_events_of_hidden_values(
+        self,
+        _name: str,
+        trends_filter: TrendsFilter,
+        flag: str | None,
+        multiple: bool,
+        expected_top: float | list[float],
+        expected_other: float | list[float],
+    ) -> None:
+        # The hidden paths differ in event count. They average 15, then -21, then nothing (no duration), then 30.
+        response = self._average_by_path(
+            {
+                "2020-01-11": {"/top": [100, 200], "/a": [30], "/b": [10, 10, 10]},
+                "2020-01-12": {"/top": [300], "/b": [-20, -40], "/c": [-3, None]},
+                "2020-01-13": {"/top": [50], "/a": [None], "/b": [None]},
+                "2020-01-14": {"/top": [70], "/c": [30]},
+            },
+            trends_filter,
+            BreakdownFilter(
+                breakdowns=[Breakdown(property="path", type=MultipleBreakdownType.EVENT)], breakdown_limit=1
+            )
+            if multiple
+            else BreakdownFilter(breakdown="path", breakdown_type=BreakdownType.EVENT, breakdown_limit=1),
+            flag,
+        )
+
+        top, other = (["/top"], [BREAKDOWN_OTHER_STRING_LABEL]) if multiple else ("/top", BREAKDOWN_OTHER_STRING_LABEL)
+        value_key = "aggregated_value" if trends_filter.display == ChartDisplayType.ACTIONS_TABLE else "data"
+        assert [(result["breakdown_value"], result[value_key]) for result in response.results] == [
+            (top, expected_top),
+            (other, expected_other),
+        ]
+
+    def test_breakdown_other_averages_a_property_that_a_hidden_value_lacks(self) -> None:
+        # The average of `$time` is NULL, and not 0, for `/b` on the first day. The values are seconds after 1970.
+        response = self._average_by_path(
+            {
+                "2020-01-11": {"/top": ["1970-01-01 00:01:40"], "/a": ["1970-01-01 00:00:30"], "/b": [None]},
+                "2020-01-12": {
+                    "/top": ["1970-01-01 00:01:40"],
+                    "/a": ["1970-01-01 00:00:30"],
+                    "/b": ["1970-01-01 00:00:10"] * 3,
+                },
+                "2020-01-13": {"/top": ["1970-01-01 00:01:40"]},
+            },
+            TrendsFilter(),
+            BreakdownFilter(breakdown="path", breakdown_type=BreakdownType.EVENT, breakdown_limit=1),
+            math_property="$time",
+        )
+
+        assert [(result["breakdown_value"], result["data"]) for result in response.results] == [
+            ("/top", [100, 100, 100]),
+            (BREAKDOWN_OTHER_STRING_LABEL, [30, (30 + 10 + 10 + 10) / 4, 0]),
+        ]
 
     def test_breakdown_other_with_histogram_bins_and_max_aggregation(self):
         """
