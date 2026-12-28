@@ -97,6 +97,18 @@ class TestDateLikeGrammar(unittest.TestCase):
                 self.assertEqual(date_string_to_seconds("2024-01-01T00:00:00"), 1704067200)
                 self.assertEqual(toDate("2024-01-01"), {"__hogDate__": True, "year": 2024, "month": 1, "day": 1})
 
+    def test_to_date_reads_the_utc_calendar_date(self):
+        # Rust's to_date is documented "in UTC": a numeric timestamp is epoch seconds and an
+        # offset string pins an instant, so both read the UTC date, not the host/offset date.
+        with host_timezone("America/New_York"):
+            self.assertEqual(
+                toDate(1704067200), {"__hogDate__": True, "year": 2024, "month": 1, "day": 1}
+            )
+        self.assertEqual(
+            toDate("2024-01-01T00:30:00+05:00"),
+            {"__hogDate__": True, "year": 2023, "month": 12, "day": 31},
+        )
+
     def test_explicit_zone_applies_only_to_input_carrying_no_zone_of_its_own(self):
         self.assertEqual(toUnixTimestamp("2024-01-01 00:00:00", "America/New_York"), 1704085200)
         self.assertEqual(toUnixTimestamp("2024-01-01T00:00:00Z", "America/New_York"), 1704067200)

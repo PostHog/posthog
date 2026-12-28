@@ -150,13 +150,15 @@ def _parse_date_like(input: str, timezone: Optional[str] = None) -> Optional[dat
 
 
 def toDate(input):
+    # UTC calendar date, as in Rust's to_date: a numeric timestamp is epoch seconds and an
+    # offset string pins an instant, so neither the host zone nor the offset picks the date.
     if isinstance(input, int) or isinstance(input, float):
-        dt = datetime.datetime.fromtimestamp(input)
+        dt = datetime.datetime.fromtimestamp(input, tz=datetime.UTC)
     else:
         parsed = _parse_date_like(input)
         if parsed is None:
             raise ValueError(f"Could not parse date: {input}")
-        dt = parsed
+        dt = parsed.astimezone(datetime.UTC)
     return {
         "__hogDate__": True,
         "year": dt.year,
