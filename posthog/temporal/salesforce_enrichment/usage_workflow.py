@@ -6,7 +6,7 @@ import time
 import asyncio
 import datetime as dt
 import dataclasses
-from collections import Counter
+from collections import Counter, defaultdict
 from itertools import batched
 from typing import TYPE_CHECKING, Any
 
@@ -380,9 +380,12 @@ async def enrich_org_page_activity(offset: int, limit: int, batch_size: int) -> 
             # An empty page past the end of the list means pagination is complete.
             return EnrichPageResult(page_size=0, processed=0, updated=0, errors=[])
 
-        org_to_sf = {m["posthog_org_id"]: m["salesforce_account_id"] for m in cached_mappings}
-        org_by_account_id = {account_id: org_id for org_id, account_id in org_to_sf.items()}
-        all_org_ids = list(org_to_sf.keys())
+        # Several Accounts can carry the same organization ID, and each one gets the organization's signals.
+        account_ids_by_org: dict[str, list[str]] = defaultdict(list)
+        for mapping in cached_mappings:
+            account_ids_by_org[mapping["posthog_org_id"]].append(mapping["salesforce_account_id"])
+        org_by_account_id = {m["salesforce_account_id"]: m["posthog_org_id"] for m in cached_mappings}
+        all_org_ids = list(account_ids_by_org)
         total_orgs = len(all_org_ids)
 
         logger.info(
@@ -409,9 +412,9 @@ async def enrich_org_page_activity(offset: int, limit: int, batch_size: int) -> 
 
                 # Prepare and send Salesforce updates
                 update_records = [
-                    prepare_salesforce_update_record(org_to_sf[org_id], org_signals)
+                    prepare_salesforce_update_record(account_id, org_signals)
                     for org_id, org_signals in signals.items()
-                    if org_id in org_to_sf
+                    for account_id in account_ids_by_org.get(org_id, [])
                 ]
 
                 if update_records:
