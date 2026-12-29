@@ -5,6 +5,7 @@ use chrono::Utc;
 use common_types::{CapturedEvent, InternallyCapturedEvent, RawEvent};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use tracing::error;
 use uuid::Uuid;
 
@@ -423,6 +424,17 @@ impl AmplitudeEvent {
                 );
             }
 
+            // A non-empty `$session_id` already present in the source properties is
+            // the explicit session id, so it wins over the one derived from Amplitude.
+            let session_id = match properties.get("$session_id") {
+                Some(Value::String(existing)) if !existing.is_empty() => Some(existing.clone()),
+                _ => derive_session_uuid(&amp, &distinct_id).map(|session_uuid| {
+                    let session_id = session_uuid.to_string();
+                    properties.insert("$session_id".to_string(), Value::String(session_id.clone()));
+                    session_id
+                }),
+            };
+
             if let Some(country) = &amp.country {
                 properties.insert(
                     "$geoip_country_name".to_string(),
@@ -698,7 +710,7 @@ impl AmplitudeEvent {
                 let inner = CapturedEvent {
                     uuid: event_uuid,
                     distinct_id,
-                    session_id: None,
+                    session_id,
                     ip: amp.ip_address.unwrap_or_else(|| "127.0.0.1".to_string()),
                     data: serde_json::to_string(&raw_event)?,
                     now: Utc::now().to_rfc3339(),
@@ -733,6 +745,38 @@ fn get_distinct_id(amp: &AmplitudeEvent) -> String {
     }
 
     Uuid::now_v7().to_string()
+}
+
+// UUIDv7 embeds a 48-bit millisecond timestamp, so larger Amplitude session ids
+// cannot be represented; Amplitude uses -1 and 0 for events outside a session.
+const MAX_UUID_V7_TIMESTAMP_MS: i64 = (1 << 48) - 1;
+
+/// Derive the PostHog `$session_id` for an Amplitude event. Amplitude's session id
+/// is the session start in epoch milliseconds, so it becomes the UUIDv7 timestamp.
+/// The remaining bits hash the device id and session id so re-imports produce the
+/// same UUID while different devices starting in the same millisecond do not
+/// collide. Keying on the device id keeps the session together when a user id
+/// appears mid-session and changes the distinct id.
+fn derive_session_uuid(amp: &AmplitudeEvent, distinct_id: &str) -> Option<Uuid> {
+    if amp.session_id <= 0 || amp.session_id > MAX_UUID_V7_TIMESTAMP_MS {
+        return None;
+    }
+
+    let session_key = match &amp.device_id {
+        Some(device_id) if !device_id.is_empty() => device_id.as_str(),
+        _ => distinct_id,
+    };
+
+    let mut hasher = Sha256::new();
+    hasher.update(session_key.as_bytes());
+    hasher.update([0u8]);
+    hasher.update(amp.session_id.to_be_bytes());
+    let digest = hasher.finalize();
+
+    let mut entropy = [0u8; 10];
+    entropy.copy_from_slice(&digest[..10]);
+
+    Some(uuid::Builder::from_unix_timestamp_millis(amp.session_id as u64, &entropy).into_uuid())
 }
 
 fn parse_timestamp_string(time_str: &str) -> Result<chrono::DateTime<Utc>, chrono::ParseError> {
@@ -1143,6 +1187,105 @@ mod tests {
         assert_eq!(
             data.properties.get("$amplitude_session_id"),
             Some(&json!(131415))
+        );
+        let session_id = data
+            .properties
+            .get("$session_id")
+            .and_then(Value::as_str)
+            .expect("$session_id should be set");
+        assert_eq!(result.inner.session_id.as_deref(), Some(session_id));
+        let session_uuid = Uuid::parse_str(session_id).unwrap();
+        assert_eq!(session_uuid.get_version_num(), 7);
+        let (seconds, nanos) = session_uuid.get_timestamp().unwrap().to_unix();
+        assert_eq!(seconds as i64 * 1000 + (nanos / 1_000_000) as i64, 131415);
+    }
+
+    fn parsed_session_id(amp_event: AmplitudeEvent) -> Option<String> {
+        let parser = AmplitudeEvent::parse_fn(create_test_context(), identity_transform);
+        let result = parser(amp_event).unwrap();
+        let result = result.into_iter().next().unwrap();
+        let data: RawEvent = serde_json::from_str(&result.inner.data).unwrap();
+
+        let property = data.properties.get("$session_id").map(|value| {
+            value
+                .as_str()
+                .expect("$session_id should be a string")
+                .to_string()
+        });
+        assert_eq!(result.inner.session_id, property);
+        property
+    }
+
+    #[test]
+    fn test_session_id_is_deterministic_and_device_scoped() {
+        let session_start_ms = 1_697_380_200_123i64;
+        let base = AmplitudeEvent {
+            event_type: Some("first_event".to_string()),
+            user_id: Some("user123".to_string()),
+            device_id: Some("device456".to_string()),
+            event_time: Some("2023-10-15 14:30:00".to_string()),
+            session_id: session_start_ms,
+            ..Default::default()
+        };
+
+        let mut second_event = base.clone();
+        second_event.event_type = Some("second_event".to_string());
+
+        let mut before_identify = base.clone();
+        before_identify.user_id = None;
+
+        let mut other_device = base.clone();
+        other_device.device_id = Some("device789".to_string());
+
+        let session_id = parsed_session_id(base).expect("$session_id should be set");
+        assert_eq!(parsed_session_id(second_event), Some(session_id.clone()));
+        assert_eq!(parsed_session_id(before_identify), Some(session_id.clone()));
+        assert_ne!(parsed_session_id(other_device), Some(session_id.clone()));
+
+        let uuid = Uuid::parse_str(&session_id).unwrap();
+        assert_eq!(uuid.get_version_num(), 7);
+        let (seconds, nanos) = uuid.get_timestamp().unwrap().to_unix();
+        assert_eq!(
+            seconds as i64 * 1000 + (nanos / 1_000_000) as i64,
+            session_start_ms
+        );
+    }
+
+    #[test]
+    fn test_no_session_id_for_absent_or_invalid_amplitude_session_id() {
+        for session_id in [0i64, -1, i64::MAX] {
+            let amp_event = AmplitudeEvent {
+                event_type: Some("button_click".to_string()),
+                user_id: Some("user123".to_string()),
+                device_id: Some("device456".to_string()),
+                event_time: Some("2023-10-15 14:30:00".to_string()),
+                session_id,
+                ..Default::default()
+            };
+
+            assert_eq!(parsed_session_id(amp_event), None);
+        }
+    }
+
+    #[test]
+    fn test_existing_session_id_property_takes_precedence() {
+        let existing_session_id = "0199c50e-7d31-7b52-8000-a2b3c4d5e6f7";
+        let amp_event = AmplitudeEvent {
+            event_type: Some("button_click".to_string()),
+            user_id: Some("user123".to_string()),
+            device_id: Some("device456".to_string()),
+            event_time: Some("2023-10-15 14:30:00".to_string()),
+            session_id: 1_697_380_200_123,
+            event_properties: [("$session_id".to_string(), json!(existing_session_id))]
+                .iter()
+                .cloned()
+                .collect(),
+            ..Default::default()
+        };
+
+        assert_eq!(
+            parsed_session_id(amp_event),
+            Some(existing_session_id.to_string())
         );
     }
 
