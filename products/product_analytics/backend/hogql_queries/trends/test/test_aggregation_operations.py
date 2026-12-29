@@ -367,3 +367,26 @@ def test_active_groups_query_orchestration(math, math_group_type_index, expected
     assert str(agg_ops.actor_id()) == expected_group_field, "Should use group field as actor id"
     result = agg_ops.select_aggregation()
     assert isinstance(result, ast.Placeholder)
+
+
+@pytest.mark.parametrize(
+    "math,expected_seed",
+    [
+        [PropertyMathType.MIN, "toFloat64('inf')"],
+        [PropertyMathType.MAX, "toFloat64('-inf')"],
+        [PropertyMathType.SUM, "reinterpretAsFloat64(0)"],
+        [PropertyMathType.AVG, "reinterpretAsFloat64(0)"],
+        [BaseMathType.TOTAL, "reinterpretAsFloat64(0)"],
+    ],
+)
+@pytest.mark.django_db
+def test_array_fold_seed_is_merge_identity(math, expected_seed):
+    # Regression test for #150538: seeding the breakdown arrayFold with 0 made
+    # min return 0 for every bucket (least(0, x)) and dropped negative max values.
+    team = Team()
+    series = EventsNode(event="$pageview", math=math, math_property="duration")
+    query_date_range = QueryDateRange(date_range=None, interval=None, now=datetime.now(), team=team)
+
+    agg_ops = AggregationOperations(team, series, ChartDisplayType.ACTIONS_LINE_GRAPH, query_date_range, False)
+
+    assert agg_ops.get_array_fold_seed() == expected_seed
