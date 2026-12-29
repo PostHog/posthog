@@ -17,7 +17,9 @@ from posthog.schema import (
     WebAnalyticsAssistantFilters,
 )
 
-from ..max_tools import WebAnalyticsFilterOptionsToolkit
+from ee.hogai.chat_agent.taxonomy.format import enrich_props_with_descriptions, format_properties_xml
+
+from ..max_tools import WebAnalyticsFilterNode, WebAnalyticsFilterOptionsToolkit
 
 
 class TestWebAnalyticsFilterOptionsToolkit(APIBaseTest):
@@ -190,3 +192,15 @@ class TestWebAnalyticsAssistantFilters(SimpleTestCase):
         event_props = [p for p in filters.properties if p.type == "event"]
         assert len(session_props) == 2
         assert len(event_props) == 1
+
+
+class TestWebAnalyticsFilterProperties(SimpleTestCase):
+    def test_untyped_core_properties_reach_the_assistant_prompt(self):
+        node = WebAnalyticsFilterNode.__new__(WebAnalyticsFilterNode)
+        properties = dict(node._filter_properties_by_type("event_properties"))
+
+        assert properties["$exception_types"] == "String"
+        assert properties["$sdk_debug_session_start"] == "Numeric"
+
+        prompt = format_properties_xml(enrich_props_with_descriptions("event", properties.items()))
+        assert "<name>$exception_types</name>" in prompt
