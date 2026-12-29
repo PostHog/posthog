@@ -295,6 +295,21 @@ class AggregationOperations(DataWarehouseInsightQueryMixin):
             # Default to sum for count, total, sum, etc.
             return "acc[i] + x[i]"
 
+    def get_array_fold_seed(self) -> str:
+        """
+        Returns the ClickHouse expression for the arrayFold accumulator seed.
+
+        The seed must be the identity element for the merge operation, otherwise
+        it leaks into the result: seeding min with 0 makes every bucket <= 0,
+        and seeding max with 0 drops all-negative values.
+        """
+        if self.series.math == "max":
+            return "toFloat64('-inf')"
+        elif self.series.math == "min":
+            return "toFloat64('inf')"
+        else:
+            return "reinterpretAsFloat64(0)"
+
     def _get_math_chain(self) -> list[str | int]:
         if not self.series.math_property:
             raise ValueError("No math property set")

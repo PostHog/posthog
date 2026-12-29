@@ -357,6 +357,7 @@ class TrendsQueryBuilder(DataWarehouseInsightQueryMixin):
             # ]
             # and combines them using the appropriate operation (sum for counts, max for max, etc.)
             array_merge_operation = self._aggregation_operation.get_array_fold_merge_operation()
+            array_fold_seed = self._aggregation_operation.get_array_fold_seed()
             return parse_select(
                 f"""
                 SELECT
@@ -367,7 +368,7 @@ class TrendsQueryBuilder(DataWarehouseInsightQueryMixin):
                             range(1, length(date) + 1)
                         ),
                         groupArray(ifNull(total, 0)),
-                        arrayWithConstant(length(date), reinterpretAsFloat64(0))
+                        arrayWithConstant(length(date), {array_fold_seed})
                     ) as total,
                     {{breakdown_select}}
                 FROM {{outer_query}}
