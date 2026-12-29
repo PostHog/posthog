@@ -503,5 +503,5 @@ export function isLessThan2Days(dateFrom: string | undefined | null): boolean {
     if (!dateFrom) {
         return false
     }
-    return dateFrom.search(/^-(4[0-7]|[0-3]?[0-9])h|[1-2]d$/) != -1
+    return dateFrom.search(/^-((4[0-7]|[0-3]?[0-9])h|[1-2]d)$/) != -1
 }
