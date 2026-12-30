@@ -1,11 +1,14 @@
+import { rgb } from 'd3'
+
 import { Tooltip } from 'lib/lemon-ui/Tooltip'
-import { gradateColor } from 'lib/utils/colors'
+import { contrastRatio, gradateColor, mixHexColors } from 'lib/utils/colors'
 import { cn } from 'lib/utils/css-classes'
 import { humanFriendlyLargeNumber } from 'lib/utils/numbers'
 
 interface HeatMapCellProps {
     values: HeatMapValues
     bg: string
+    surfaceColor: string
     fontSize: number
     tooltip: string
     onClick?: () => void
@@ -17,8 +20,15 @@ export interface HeatMapValues {
     minValue: number
 }
 
-export function CalendarHeatMapCell({ values, bg, fontSize, tooltip, onClick }: HeatMapCellProps): JSX.Element {
-    const { backgroundColor, color } = getBackgroundAndTextColor({ values, backgroundColor: bg })
+export function CalendarHeatMapCell({
+    values,
+    bg,
+    surfaceColor,
+    fontSize,
+    tooltip,
+    onClick,
+}: HeatMapCellProps): JSX.Element {
+    const { backgroundColor, color } = getBackgroundAndTextColor({ values, backgroundColor: bg, surfaceColor })
 
     return (
         <Tooltip delayMs={100} title={tooltip}>
@@ -37,23 +47,30 @@ export function CalendarHeatMapCell({ values, bg, fontSize, tooltip, onClick }: 
 export function getBackgroundAndTextColor({
     values,
     backgroundColor,
+    surfaceColor,
 }: {
     values: HeatMapValues
     backgroundColor: string
+    surfaceColor: string
 }): { backgroundColor: string; color: string } {
-    let backgroundColorSaturation =
-        values.maxValue === 0 ? 0 : Math.max(Math.min(0.8, values.value / values.maxValue), 0.3)
-
-    if ((values.value <= values.minValue && values.value !== values.maxValue) || values.value === 0) {
-        backgroundColorSaturation = 0.1
-    } else if (values.value >= values.maxValue) {
-        backgroundColorSaturation = 1
+    const { value, minValue, maxValue } = values
+    const minOpacity = 0.19
+    let opacity: number
+    if ((value <= minValue && value !== maxValue) || value === 0) {
+        opacity = minOpacity
+    } else if (value >= maxValue) {
+        opacity = 1
+    } else {
+        const strength = Math.log1p(value - minValue) / Math.log1p(maxValue - minValue)
+        opacity = minOpacity + (1 - minOpacity) * strength
     }
 
-    const saturatedBackgroundColor = gradateColor(backgroundColor, backgroundColorSaturation, 0.1)
+    const shade = gradateColor(backgroundColor, opacity)
+    const fill = rgb(shade)
+    const composite = mixHexColors(surfaceColor, fill.formatHex(), fill.opacity)
 
     return {
-        backgroundColor: saturatedBackgroundColor,
-        color: backgroundColorSaturation > 0.4 ? '#fff' : 'var(--text-3000)',
+        backgroundColor: shade,
+        color: contrastRatio(composite, '#fff') > contrastRatio(composite, '#000') ? '#fff' : '#000',
     }
 }
