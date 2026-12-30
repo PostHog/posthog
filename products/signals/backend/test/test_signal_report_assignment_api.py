@@ -35,6 +35,7 @@ from products.signals.backend.report_assignments import (
     sync_task_pull_request_to_assignments,
     update_assignments_for_pull_request,
 )
+from products.signals.backend.report_claim_follow_up import record_report_claimed
 from products.signals.backend.report_claims import get_active_claim, get_active_claims, responsible_users
 from products.signals.backend.report_monitoring_attempts import complete_implementation
 from products.signals.backend.suggested_reviewer_index import sync_suggested_reviewer_index
@@ -157,6 +158,7 @@ class TestSignalReportAssignmentAPI(APIBaseTest):
             )
             sync_suggested_reviewer_index(team_id=self.team.id, report_id=str(report.id))
         headers: dict[str, str] = {}
+        task_id: str | None = None
         if actor == "agent":
             headers = self._agent_headers("codex")
         elif actor == "task":
@@ -168,7 +170,8 @@ class TestSignalReportAssignmentAPI(APIBaseTest):
                 description="Implement the report",
                 origin_product=Task.OriginProduct.SIGNAL_REPORT,
             )
-            headers = {"X-PostHog-Task-Id": str(task.id)}
+            task_id = str(task.id)
+            headers = {"X-PostHog-Task-Id": task_id}
 
         with (
             patch(
@@ -195,6 +198,18 @@ class TestSignalReportAssignmentAPI(APIBaseTest):
         assert len(claimed_events) == 1
         properties = claimed_events[0].kwargs["properties"]
         assert properties["actor_kind"] == actor
+        if actor in ("user", "agent"):
+            assert properties["actor_user_uuid"] == str(self.user.uuid)
+            assert properties["actor_distinct_id"] == self.user.distinct_id
+            assert properties["actor_user_source"] == "request"
+            assert properties["actor_agent"] == ("codex" if actor == "agent" else None)
+            assert properties["actor_task_id"] is None
+        else:
+            assert properties["actor_task_id"] == task_id
+            assert properties["actor_user_uuid"] is None
+            assert properties["actor_distinct_id"] is None
+            assert properties["actor_user_source"] is None
+            assert properties["actor_agent"] is None
         if notes_written is None:
             assert "claimant_was_suggested" not in properties
         else:
@@ -202,6 +217,25 @@ class TestSignalReportAssignmentAPI(APIBaseTest):
             assert properties["suggested_count"] == int(suggested)
             assert properties["claim_notes_enabled"] is flag_on
             assert properties["claim_notes_written"] == notes_written
+
+    @patch("products.signals.backend.report_claim_follow_up.posthoganalytics.capture")
+    def test_system_claim_records_no_actor_identity(self, capture) -> None:
+        report = self._create_report()
+
+        record_report_claimed(
+            team_id=self.team.id,
+            report_id=str(report.id),
+            actor=ArtefactAttribution.system(),
+            scoped_team_ids=None,
+            was_impersonated=False,
+            takeover=False,
+        )
+
+        capture.assert_called_once()
+        properties = capture.call_args.kwargs["properties"]
+        assert properties["actor_kind"] == "system"
+        for key in ("actor_user_uuid", "actor_distinct_id", "actor_user_source", "actor_agent", "actor_task_id"):
+            assert properties[key] is None
 
     def test_identical_claim_is_idempotent(self):
         report = self._create_report()

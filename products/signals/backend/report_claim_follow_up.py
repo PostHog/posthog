@@ -23,6 +23,7 @@ from products.signals.backend.reviewer_correction_notes import (
 )
 from products.signals.backend.scout_note_actor import actor_github_login
 from products.signals.backend.suggested_reviewer_index import match_reviewer_set
+from products.signals.backend.transition_credit import TransitionCredit, actor_properties
 
 logger = logging.getLogger(__name__)
 
@@ -86,25 +87,38 @@ def record_report_claimed(
                 claim_notes_written=len(forwarded.note_ids) if forwarded else 0,
                 claim_note_targets=forwarded.targets_resolved if forwarded else 0,
             )
-        _capture_report_claimed(team=team, report_id=report_id, actor=actor, takeover=takeover, claimant=claimant)
+        _capture_report_claimed(
+            team=team, report_id=report_id, actor=actor, actor_user=user, takeover=takeover, claimant=claimant
+        )
     except Exception:
         # The claim and its activity row already committed. Nothing here may turn it into a 5xx.
         logger.exception("Failed to record a report claim", extra={"team_id": team_id, "report_id": report_id})
 
 
 def _capture_report_claimed(
-    *, team: Team, report_id: str, actor: ArtefactAttribution, takeover: bool, claimant: ClaimantOutcome | None
+    *,
+    team: Team,
+    report_id: str,
+    actor: ArtefactAttribution,
+    actor_user: User | None,
+    takeover: bool,
+    claimant: ClaimantOutcome | None,
 ) -> None:
     # For a person or their agent, the share of claims with `claimant_was_suggested` is the routing hit
     # rate the claim notes try to raise. Compare it by `claim_notes_enabled`.
+    credit = (
+        TransitionCredit(user=actor_user, source="request")
+        if actor_user is not None and actor.kind in ("user", "agent")
+        else None
+    )
     posthoganalytics.capture(
         event="signals_report_claimed",
         distinct_id=str(team.uuid),
         properties={
             "team_id": team.id,
             "report_id": report_id,
-            "actor_kind": actor.kind,
             "takeover": takeover,
+            **actor_properties(actor, credit),
             **(dataclasses.asdict(claimant) if claimant else {}),
         },
         groups=groups(team.organization, team),

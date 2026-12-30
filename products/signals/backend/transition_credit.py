@@ -7,7 +7,7 @@ system picked, such as the creator of an auto-started task, who may never have a
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from posthog.dataclasses import frozen
 from posthog.models.user import User
@@ -21,6 +21,24 @@ CreditSource = Literal["request", "claim", "pr_attacher", "pr_merger", "task_cre
 class TransitionCredit:
     user: User
     source: CreditSource
+
+
+def actor_properties(actor: ArtefactAttribution | None, credit: TransitionCredit | None) -> dict[str, Any]:
+    """Actor properties shared by report status-change and claim analytics events.
+
+    An actor without a user, such as the PR-merge resolve, keeps its kind and names the credited
+    person, so the person counts as active while the ranking labels still read the transition as
+    automatic.
+    """
+    actor = actor or ArtefactAttribution.system()
+    return {
+        "actor_kind": actor.kind,
+        "actor_user_uuid": str(credit.user.uuid) if credit is not None else None,
+        "actor_distinct_id": credit.user.distinct_id if credit is not None else None,
+        "actor_user_source": credit.source if credit is not None else None,
+        "actor_agent": actor.agent_name,
+        "actor_task_id": actor.task_id,
+    }
 
 
 def _user(user_id: int, loaded: User | None) -> User | None:

@@ -33,7 +33,7 @@ from products.signals.backend.report_embeddings import (
 )
 from products.signals.backend.report_priority import refresh_report_priority_rank
 from products.signals.backend.suggested_reviewer_index import sync_suggested_reviewer_index
-from products.signals.backend.transition_credit import TransitionCredit, resolve_transition_credit
+from products.signals.backend.transition_credit import TransitionCredit, actor_properties, resolve_transition_credit
 from products.tasks.backend.facade.task_run_signals import connect_task_run_post_save
 
 if TYPE_CHECKING:
@@ -349,24 +349,6 @@ def _transition_credit(instance: SignalReport) -> TransitionCredit | None:
 def _transition_credit_resolved(instance: SignalReport) -> bool:
     """Whether the caller already resolved the credit, so that no credit means nobody stands behind the transition."""
     return bool(getattr(instance, "_transition_credit_resolved", False))
-
-
-def _actor_properties(actor: ArtefactAttribution | None, credit: TransitionCredit | None) -> dict[str, Any]:
-    """Actor properties for the status-change label. A transition with no caller-set actor is `system`.
-
-    An actor without a user, such as the PR-merge resolve, keeps its kind and names the credited
-    person, so the person counts as active while the ranking labels still read the transition as
-    automatic.
-    """
-    actor = actor or ArtefactAttribution.system()
-    return {
-        "actor_kind": actor.kind,
-        "actor_user_uuid": str(credit.user.uuid) if credit is not None else None,
-        "actor_distinct_id": credit.user.distinct_id if credit is not None else None,
-        "actor_user_source": credit.source if credit is not None else None,
-        "actor_agent": actor.agent_name,
-        "actor_task_id": actor.task_id,
-    }
 
 
 def _status_changed_on_this_save(
@@ -1150,7 +1132,7 @@ def capture_status_change_analytics(
                     **properties,
                     "previous_status": previous_status,
                     "is_first_report": _is_first_visible_report(instance.team_id, report_id),
-                    **_actor_properties(actor, credit),
+                    **actor_properties(actor, credit),
                     **_classification_snapshot(
                         report_id,
                         include_dismissal=wrote_dismissal_feedback
