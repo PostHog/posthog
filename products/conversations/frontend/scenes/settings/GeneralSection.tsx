@@ -9,6 +9,7 @@ import { teamLogic } from 'scenes/teamLogic'
 
 import { SceneSection } from '~/layout/scenes/components/SceneSection'
 
+import { CustomerCardPropertiesSection } from '../../components/CustomerCardPropertiesSection/CustomerCardPropertiesSection'
 import { AuthorizedDomains } from './AuthorizedDomains'
 import { ChannelsSection } from './ChannelsSection'
 import { DraftModeSection } from './DraftModeSection'
@@ -175,6 +176,7 @@ export function GeneralSection(): JSX.Element {
                         </LemonCard>
                     </SceneSection>
                     <IdentityVerificationSecretSection />
+                    <CustomerCardPropertiesSection />
                     {/* The send menu confirms every send, so the draft-mode default has nothing left to set. */}
                     {!featureFlags[FEATURE_FLAGS.PRODUCT_SUPPORT_SIMPLIFIED_REPLIES] && <DraftModeSection />}
                 </>

@@ -854,6 +854,8 @@ export interface ConversationsSettings {
     ai_reply_custom_instructions?: string | null
     docs_source?: 'posthog' | null
     ai_context_account_property_ids?: string[] | null
+    /** Person property keys shown on the Customer card of a support ticket. */
+    customer_card_person_property_keys?: string[] | null
 }
 
 export interface LogsSettings {

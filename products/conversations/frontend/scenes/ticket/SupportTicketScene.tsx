@@ -6,6 +6,8 @@ import { IconChevronDown } from '@posthog/icons'
 import { LemonButton, LemonCard, LemonModal, LemonSelect, LemonTag, Link, Spinner } from '@posthog/lemon-ui'
 
 import { AccessControlAction } from 'lib/components/AccessControlAction'
+import { PropertyKeyInfo } from 'lib/components/PropertyKeyInfo'
+import { TaxonomicFilterGroupType } from 'lib/components/TaxonomicFilter/types'
 import { TZLabel } from 'lib/components/TZLabel'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { dayjs } from 'lib/dayjs'
@@ -51,6 +53,16 @@ import { supportTicketSceneLogic } from './supportTicketSceneLogic'
 import { SupportTicketSceneMenuBar } from './SupportTicketSceneMenuBar'
 import { useDiscussionTimelineExtras } from './ThreadDiscussions'
 import { reportTimelineExtras } from './ThreadReports'
+
+function formatPersonPropertyValue(value: unknown): string {
+    if (typeof value === 'boolean') {
+        return value ? 'true' : 'false'
+    }
+    if (typeof value === 'object') {
+        return JSON.stringify(value)
+    }
+    return String(value)
+}
 
 // The list's filters / saved view ride along in the ticket page's query string
 // (the ticket row carries them through on navigation). Rebuild the list URL from
@@ -177,6 +189,23 @@ export function SupportTicketScene({ ticketId }: { ticketId: string }): JSX.Elem
         ticket.channel_source !== 'widget'
     const { currentTeam } = useValues(teamLogic)
     const aiSuggestionsEnabled = !!currentTeam?.conversations_settings?.ai_suggestions_enabled
+
+    const customerCardPersonPropertyKeys = currentTeam?.conversations_settings?.customer_card_person_property_keys
+    const customerCardProperties = useMemo(() => {
+        const keys = customerCardPersonPropertyKeys ?? []
+        if (!ticket?.distinct_id || keys.length === 0) {
+            return []
+        }
+        // Merge anonymous_traits as a fallback for missing person properties, matching the
+        // PersonDisplay below so the card and the name resolve from the same source.
+        const properties: Record<string, unknown> = {
+            ...ticket.anonymous_traits,
+            ...ticket.person?.properties,
+        }
+        return keys
+            .map((key) => ({ key, value: properties[key] }))
+            .filter(({ value }) => value !== undefined && value !== null && value !== '')
+    }, [ticket?.distinct_id, ticket?.person?.properties, ticket?.anonymous_traits, customerCardPersonPropertyKeys])
 
     const conversationsSettingsUrl = urls.settings('environment-conversations', 'conversations-general')
     const replyDisabledReason: JSX.Element | undefined = emailReplyBlockedReason
@@ -413,6 +442,23 @@ export function SupportTicketScene({ ticketId }: { ticketId: string }): JSX.Elem
                                     />
                                     <IdentityBadge verified={ticket.identity_verified} />
                                 </div>
+                                {customerCardProperties.length > 0 && (
+                                    <div className="space-y-1 text-xs mt-3">
+                                        {customerCardProperties.map(({ key, value }) => (
+                                            <div key={key} className="flex justify-between gap-2">
+                                                <span className="text-muted-alt min-w-0 shrink-0 max-w-[50%] truncate">
+                                                    <PropertyKeyInfo
+                                                        value={key}
+                                                        type={TaxonomicFilterGroupType.PersonProperties}
+                                                    />
+                                                </span>
+                                                <span className="min-w-0 truncate text-right" title={String(value)}>
+                                                    {formatPersonPropertyValue(value)}
+                                                </span>
+                                            </div>
+                                        ))}
+                                    </div>
+                                )}
                                 <div className="my-3 border-t" />
                             </>
                         )}

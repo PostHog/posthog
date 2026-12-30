@@ -21,6 +21,10 @@ import { TicketChannel } from '../../types'
 
 export const MAX_AI_CONTEXT_ACCOUNT_PROPERTY_IDS = 10
 
+// Kept in sync with MAX_CUSTOMER_CARD_PERSON_PROPERTY_KEYS in
+// posthog/api/team/conversations_settings.py.
+export const MAX_CUSTOMER_CARD_PERSON_PROPERTY_KEYS = 10
+
 const BASE_AI_CHANNELS: TicketChannel[] = ['widget', 'email', 'slack']
 
 /** Kept in sync with SUPPORT_SLACK_FILE_SCOPES in products/conversations/backend/support_slack.py. */
@@ -88,6 +92,8 @@ export interface supportSettingsLogicValues {
     aiSuggestionsLoading: boolean
     conversationsDomains: string[]
     conversationsEnabledLoading: boolean
+    customerCardPersonPropertiesSaving: boolean
+    customerCardPersonPropertyKeys: string[]
     domainInputValue: string
     editingDomainIndex: number | null
     emailConfigs: EmailConfigStatus[]
@@ -498,6 +504,12 @@ export interface supportSettingsLogicActions {
     setAiContextAccountPropertyIds: (ids: string[]) => {
         ids: string[]
     }
+    setCustomerCardPersonPropertiesSaving: (saving: boolean) => {
+        saving: boolean
+    }
+    setCustomerCardPersonPropertyKeys: (keys: string[]) => {
+        keys: string[]
+    }
     setAiDiagnosticsEnabled: (enabled: boolean) => {
         enabled: boolean
     }
@@ -668,6 +680,7 @@ export interface supportSettingsLogicMeta {
         aiSuggestionsEnabled: (currentTeam: TeamPublicType | TeamType | null) => boolean
         aiDiagnosticsEnabled: (currentTeam: TeamPublicType | TeamType | null) => boolean
         aiContextAccountPropertyIds: (currentTeam: TeamPublicType | TeamType | null) => string[]
+        customerCardPersonPropertyKeys: (currentTeam: TeamPublicType | TeamType | null) => string[]
         aiEnabledChannels: (
             currentTeam: TeamPublicType | TeamType | null,
             emailConfigs: EmailConfigStatus[]
@@ -824,6 +837,8 @@ export const supportSettingsLogic = kea<supportSettingsLogicType>([
         resetPlaybook: true,
         setAiContextAccountPropertyIds: (ids: string[]) => ({ ids }),
         setAiContextAccountPropertiesSaving: (saving: boolean) => ({ saving }),
+        setCustomerCardPersonPropertyKeys: (keys: string[]) => ({ keys }),
+        setCustomerCardPersonPropertiesSaving: (saving: boolean) => ({ saving }),
         resetAccountPropertyOptions: true,
         ensureAccountPropertyOptions: true,
     }),
@@ -1071,6 +1086,12 @@ export const supportSettingsLogic = kea<supportSettingsLogicType>([
             false,
             {
                 setAiContextAccountPropertiesSaving: (_, { saving }) => saving,
+            },
+        ],
+        customerCardPersonPropertiesSaving: [
+            false,
+            {
+                setCustomerCardPersonPropertiesSaving: (_, { saving }) => saving,
             },
         ],
         accountPropertyOptions: [
@@ -1383,6 +1404,18 @@ export const supportSettingsLogic = kea<supportSettingsLogicType>([
                 return raw
                     .filter((id): id is string => typeof id === 'string')
                     .slice(0, MAX_AI_CONTEXT_ACCOUNT_PROPERTY_IDS)
+            },
+        ],
+        customerCardPersonPropertyKeys: [
+            (s) => [s.currentTeam],
+            (currentTeam: null | import('~/types').TeamPublicType | import('~/types').TeamType): string[] => {
+                const raw = currentTeam?.conversations_settings?.customer_card_person_property_keys
+                if (!Array.isArray(raw)) {
+                    return []
+                }
+                return raw
+                    .filter((key): key is string => typeof key === 'string' && key.length > 0)
+                    .slice(0, MAX_CUSTOMER_CARD_PERSON_PROPERTY_KEYS)
             },
         ],
         aiEnabledChannels: [
@@ -1963,6 +1996,27 @@ export const supportSettingsLogic = kea<supportSettingsLogicType>([
                 })
             } finally {
                 actions.setAiContextAccountPropertiesSaving(false)
+            }
+        },
+        setCustomerCardPersonPropertyKeys: async ({ keys }) => {
+            if (values.customerCardPersonPropertiesSaving) {
+                return
+            }
+            const next = [...new Set(keys.filter((key) => key))].slice(0, MAX_CUSTOMER_CARD_PERSON_PROPERTY_KEYS)
+            const current = values.customerCardPersonPropertyKeys
+            if (next.length === current.length && next.every((key, index) => key === current[index])) {
+                return
+            }
+            actions.setCustomerCardPersonPropertiesSaving(true)
+            try {
+                await teamLogic.asyncActions.updateCurrentTeam({
+                    conversations_settings: {
+                        ...values.currentTeam?.conversations_settings,
+                        customer_card_person_property_keys: next,
+                    },
+                })
+            } finally {
+                actions.setCustomerCardPersonPropertiesSaving(false)
             }
         },
         connectGithub: async ({ integrationId }) => {

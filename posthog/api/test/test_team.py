@@ -4965,6 +4965,27 @@ class TestTeamSerializerValidationNoDB(SimpleTestCase):
                     {"ai_reply_modes": ["old"], "slack_alert_channel_id": " new "},
                     {"ai_reply_modes": ["old"], "slack_alert_channel_id": "new"},
                 ),
+                (
+                    "customer_card_keys_dedupe_and_cap_at_10",
+                    None,
+                    {
+                        "customer_card_person_property_keys": ["email", "email", "plan"]
+                        + [f"extra_{i}" for i in range(10)]
+                    },
+                    {"customer_card_person_property_keys": ["email", "plan"] + [f"extra_{i}" for i in range(8)]},
+                ),
+                (
+                    "customer_card_keys_drop_non_strings_and_empties",
+                    None,
+                    {"customer_card_person_property_keys": ["email", "", 123, None, "plan", "email"]},
+                    {"customer_card_person_property_keys": ["email", "plan"]},
+                ),
+                (
+                    "customer_card_keys_null_clears_the_stored_list",
+                    {"customer_card_person_property_keys": ["email"]},
+                    {"customer_card_person_property_keys": None},
+                    {"customer_card_person_property_keys": []},
+                ),
             )
         ]
     )

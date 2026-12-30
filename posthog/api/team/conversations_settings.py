@@ -53,6 +53,11 @@ MANAGED_CONVERSATIONS_SETTINGS = (
 
 LOCKED_CONVERSATIONS_COLUMNS = ("conversations_settings", "conversations_enabled")
 
+# The Customer card on a support ticket shows these person properties. Kept small so the card
+# stays scannable; kept in sync with MAX_CUSTOMER_CARD_PERSON_PROPERTY_KEYS in
+# products/conversations/frontend/scenes/settings/supportSettingsLogic.ts.
+MAX_CUSTOMER_CARD_PERSON_PROPERTY_KEYS = 10
+
 
 def strip_managed_conversations_settings(value: dict[str, Any]) -> None:
     if not isinstance(value, dict):
@@ -309,6 +314,24 @@ def validate_conversations_settings(
             value["ai_reply_modes"] = cleaned_modes
         else:
             raise serializers.ValidationError({"ai_reply_modes": "Must be an object or null."})
+    # Person property keys shown on the ticket's Customer card: a list of non-empty strings,
+    # deduped and capped. Order is preserved so admins control the display order on the card.
+    if "customer_card_person_property_keys" in value:
+        raw_keys = value.get("customer_card_person_property_keys")
+        if isinstance(raw_keys, list):
+            cleaned_keys: list[str] = []
+            seen_keys: set[str] = set()
+            for item in raw_keys:
+                if isinstance(item, str) and item and item not in seen_keys:
+                    seen_keys.add(item)
+                    cleaned_keys.append(item)
+            value["customer_card_person_property_keys"] = cleaned_keys[:MAX_CUSTOMER_CARD_PERSON_PROPERTY_KEYS]
+        else:
+            # Clear on null or a malformed value rather than rejecting the save. The key stays
+            # present so a clearing PATCH overwrites the stored list (see merge_conversations_settings,
+            # which only replaces keys present here).
+            value["customer_card_person_property_keys"] = []
+
     from products.conversations.backend.api.ai_context import validate_ai_context_conversations_settings
     from products.conversations.backend.api.ai_reply_playbook import validate_playbook_conversations_settings
 
