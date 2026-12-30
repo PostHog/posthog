@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 
 from products.signals.backend.artefact_schemas import MAX_SOURCE_SUGGESTION_REASON_LENGTH
 from products.signals.backend.constants import FIRST_REPORT_SCOUT
-from products.signals.backend.enums import SuggestedSourceProduct
+from products.signals.backend.enums import ReportTaskActionKind, SuggestedSourceProduct
 from products.signals.backend.first_report_scout_types import FirstReportScoutResult
 from products.signals.backend.report_actionability import ACTIONABILITY_CRITERIA
 from products.signals.backend.report_charts import MAX_REPORT_CHARTS, WHEN_TO_CHART
@@ -1298,6 +1298,42 @@ This scout has write access to {listing} in this project. So where your skill bo
 - **Say what you changed.** Name each object you created, updated, or deleted in your close-out summary, with a link, and in the finding or report the change belongs to. A change nobody can find is a change nobody can undo."""
 
 
+_REPORT_ACTION_LINES: dict[str, tuple[str, str]] = {
+    ReportTaskActionKind.MAKE_IT_GREEN.value: (
+        "Make it green",
+        "starts an agent run that fixes failing CI checks and merge conflicts on the report's open pull request, without merging it",
+    ),
+    ReportTaskActionKind.RESOLVE_CONFLICTS.value: (
+        "Resolve conflicts",
+        "starts an agent run that updates the report's open pull request from its base branch and resolves the conflicts, without merging it",
+    ),
+}
+
+
+def _report_actions_section(report_actions: Sequence[str] | None, daily_cap: int | None) -> str:
+    """Compose the report-actions section, or empty when the run holds no grant.
+
+    Per-run composed because the grant is per-team config data: naming an action the run does
+    not hold would send it at a refused call, and a dry run or team fallback holds none.
+    """
+    granted = [kind for kind in dict.fromkeys(report_actions or []) if kind in _REPORT_ACTION_LINES]
+    if not granted:
+        return ""
+    actions = "\n".join(
+        f"- `{kind}` ({_REPORT_ACTION_LINES[kind][0]}): {_REPORT_ACTION_LINES[kind][1]}." for kind in granted
+    )
+    cap = f"At most {daily_cap} starts per rolling 24 hours" if daily_cap is not None else "A daily cap applies"
+    return f"""# Report actions
+
+This scout holds report actions it may start through `inbox-report-actions-run`. Start an action only on a report this scout tends, and only when `inbox-report-actions-list` shows that action as available on the report.
+
+{actions}
+
+- **Start one, not a conversation.** Send the action alone with no message, and it never merges the pull request.
+- **Limits.** {cap}, and only one run may work on a report's pull request at a time.
+- **A refusal is final for this run.** Read the returned code, write a note for a person on the report saying what is needed, and do not retry the action in the same run."""
+
+
 def _structured_output_section(schema: dict | None) -> str:
     """Compose the structured-output section, or empty when the config carries no schema.
 
@@ -1965,6 +2001,8 @@ def build_run_prompt(
     messages_dry_run: bool = False,
     message_cap: int = DEFAULT_SCOUT_MESSAGES_PER_DAY,
     write_scopes: Sequence[str] | None = None,
+    report_actions: Sequence[str] | None = None,
+    report_action_daily_cap: int | None = None,
     tool_allowlist_narrowed: bool = False,
     project_has_governed_metrics: bool = False,
     memory_upkeep_is_live: bool = False,
@@ -2042,6 +2080,11 @@ def build_run_prompt(
     the same allowlist), because the section it renders tells the scout it may change those objects.
     Empty or None renders nothing, so a scout with the fleet posture is never steered at a write the
     MCP server would refuse.
+
+    `report_actions` must be the report-action grant the run's token actually carries (the runner
+    resolves it through the same allowlist), because the section it renders tells the scout which
+    actions it may start. Empty or None renders nothing, so an ungranted scout's prompt is unchanged.
+    `report_action_daily_cap` names the scout's rolling 24-hour cap in that section when non-None.
 
     `tool_allowlist_narrowed` is True when the run is stamped with a picked tool list. It renders one
     short section, so the scout treats a refused write as final instead of retrying it another way.
@@ -2125,6 +2168,7 @@ def build_run_prompt(
     )
     structured_output_section = _structured_output_section(structured_output_schema)
     write_access_section = _write_access_section(write_scopes or [])
+    report_actions_section = _report_actions_section(report_actions, report_action_daily_cap)
     checkout_section = _checkout_section(repositories or [])
     writing_style = (
         experiment_prompt_text(
@@ -2203,6 +2247,7 @@ def build_run_prompt(
             _activity_summary_search_section(activity_summary_search_available) if report_channel else "",
             _external_mcp_servers_paragraph(mcp_server_names) if mcp_server_names else "",
             write_access_section,
+            report_actions_section,
             _NARROWED_TOOLS_SECTION if tool_allowlist_narrowed else "",
             checkout_section,
             structured_output_section,

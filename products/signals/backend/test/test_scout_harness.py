@@ -1646,6 +1646,73 @@ class TestWriteAccessPromptSection(SimpleTestCase):
         assert "# Write access" not in ungranted
 
 
+class TestReportActionsPromptSection(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("signal_channel", []),
+            ("report_channel", ["emit_report", "edit_report"]),
+        ]
+    )
+    def test_section_names_the_granted_actions_and_limits(self, _name: str, allowed_tools: list[str]) -> None:
+        prompt = build_run_prompt(
+            LoadedSkill(
+                name="signals-scout-hygiene",
+                version=1,
+                body="tidy",
+                description="d",
+                allowed_tools=allowed_tools,
+                files=[],
+                skill_id="skill-1",
+                origin="custom",
+                authors=[],
+            ),
+            run_id="00000000-0000-0000-0000-000000000abc",
+            team_id=1,
+            started_at=datetime(2026, 5, 1, 12, 34, 56, tzinfo=UTC),
+            report_actions=["make_it_green", "resolve_conflicts"],
+            report_action_daily_cap=5,
+        )
+
+        assert "# Report actions" in prompt
+        assert "`make_it_green` (Make it green)" in prompt
+        assert "`resolve_conflicts` (Resolve conflicts)" in prompt
+        assert "inbox-report-actions-list" in prompt
+        assert "inbox-report-actions-run" in prompt
+        assert "At most 5 starts per rolling 24 hours" in prompt
+        assert "only one run may work on a report's pull request at a time" in prompt
+        assert "do not retry the action in the same run" in prompt
+
+    def test_ungranted_and_dry_run_prompt_has_no_section(self) -> None:
+        skill = LoadedSkill(
+            name="signals-scout-hygiene",
+            version=1,
+            body="tidy",
+            description="d",
+            allowed_tools=["emit_report", "edit_report"],
+            files=[],
+            skill_id="skill-1",
+            origin="custom",
+            authors=[],
+        )
+        base = build_run_prompt(
+            skill,
+            run_id="00000000-0000-0000-0000-000000000abc",
+            team_id=1,
+            started_at=datetime(2026, 5, 1, 12, 34, 56, tzinfo=UTC),
+        )
+        ungranted = build_run_prompt(
+            skill,
+            run_id="00000000-0000-0000-0000-000000000abc",
+            team_id=1,
+            started_at=datetime(2026, 5, 1, 12, 34, 56, tzinfo=UTC),
+            report_actions=[],
+            report_action_daily_cap=5,
+        )
+
+        assert "# Report actions" not in base
+        assert ungranted == base
+
+
 class TestPromptBuilder(BaseTest):
     def test_renders_identity_bootstrap_and_universal_sections(self) -> None:
         skill = LLMSkill.objects.create(
