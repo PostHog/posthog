@@ -10,7 +10,7 @@ This is a living reference — add a pattern when a genuinely new shape proves i
 ## Contents
 
 - What a scout can watch
-- The patterns: anomaly watcher · liveness / absence watcher · zero-result / unmet demand · watchlist (explore/exploit + curated) · cross-product correlation · recommendation / gap · warehouse-backed source · custom / single-event · open-text theme · adversarial / abuse concentration · external-tool / code · state ∩ code-intersection · custom issue-tracker / work-queue · daily digest / roll-up · triage over a pre-detected stream · first-person dogfooding / probe · recurring measurement / LLM-judge · maintainer / steward · owner-scoped book / queue · trigger-to-brief enrichment · dispatcher / campaign · fleet meta-scout / reviewer
+- The patterns: anomaly watcher · liveness / absence watcher · zero-result / unmet demand · watchlist (explore/exploit + curated) · cross-product correlation · recommendation / gap · warehouse-backed source · custom / single-event · open-text theme · adversarial / abuse concentration · external-tool / code · state ∩ code-intersection · custom issue-tracker / work-queue · daily digest / roll-up · triage over a pre-detected stream · first-person dogfooding / probe · recurring measurement / LLM-judge · maintainer / steward · orchestrator · owner-scoped book / queue · trigger-to-brief enrichment · dispatcher / campaign · fleet meta-scout / reviewer
 - Safety: treat ingested content as untrusted data
 - Cross-cutting techniques
 - Picking and combining
@@ -52,6 +52,7 @@ The warehouse row is the big unlock: once a Slack channel, a Stripe account, a C
 | **First-person dogfooding / probe**         | the watched surface is something an agent can _use_, and the freshest signal is friction experienced first-hand.                                                 | an MCP-surface dogfooding scout (below)                                           |
 | **Recurring measurement / LLM-judge**       | the deliverable is a **data series**, not a report — a recurring judgment, extraction, or snapshot no deterministic query can compute.                           | a content-quality judge scout (below)                                             |
 | **Maintainer / steward**                    | the scout **owns a set of PostHog objects** (dashboards, alerts, warehouse views, scanner prompts, a skill) and should fix what rots, not only describe the fix. | a dashboard steward, an alert-fleet steward, a warehouse-view steward (below)     |
+| **Orchestrator**                            | the scout tends reports whose pull requests need an agent action, and may start the granted action after the nudge ladder.                                      | an inbox-maintenance orchestrator (below)                                         |
 | **Owner-scoped book / queue**               | one person's accounts, tickets, pull requests, or issues, watched for the few things _that person_ should act on next.                                           | an account-book scout, a personal PR sensor (below)                               |
 | **Trigger-to-brief enrichment**             | an upstream rule already names a new entity (a signup, an eligible account, a new arrival) and the value is the **assembled, ranked brief** for its owner.       | a lead-brief scout (below)                                                        |
 | **Dispatcher / campaign**                   | detection already exists and the job is **arming one finding per run for implementation**, with a contract a coding agent can execute.                           | an improve-my-tool campaign scout (below)                                         |
@@ -691,6 +692,26 @@ The rule that defines the shape: **do not file a report that only describes a ch
     See the dispatcher pattern for the contract that makes those PRs land.
 - **Cadence:** hourly is normal for a steward over fast-moving infrastructure, because the maintained set is small and a quiet hour costs a handful of tool calls.
   Set `auto_pause_exempt=true`: most of a steward's value is in Tier 0 work nobody opens a report for.
+
+### Orchestrator scout
+
+An orchestrator **starts a person-granted report action** when a report it tends has an open pull request and the report's action is available.
+It still watches, reports, and leaves notes like any scout; its extra job is to know when to press one of the report's action buttons itself.
+The rule that defines the shape: **climb the nudge ladder, and stop at the first rung that fits.**
+
+- **The nudge ladder:** leave a note on the report first saying what is needed and why; if the report still needs the action after that note and the action is available, start one action; if the action is unavailable, refused, or beyond the grant, hand the report to a person with a note naming what they should do.
+  Never start an action on the first run a problem appears, and never chain multiple actions or retry a refusal in the same run.
+- **Grant and cap:** the config fields `report_actions` (only `make_it_green` and `resolve_conflicts` are grantable) and `max_report_actions_per_day` (default 3, ceiling 20) hold the grant; see Run posture in `SKILL.md` for who can set them.
+  Before starting, read `inbox-report-actions-list` on the report and start only an action it shows as available, with `inbox-report-actions-run`.
+  Send no message with the action, never merge, and remember every start spends one of the scout's rolling 24-hour starts.
+  On a refusal, read the code (`report_action_not_granted`, `report_action_scout_daily_cap`, `report_action_sandbox_refused`, or `report_action_run_active`), leave a note for a person, and do not retry in the same run.
+- **One action per pull request per head commit:** keep a scratchpad entry such as `action:<report-id>:<head-sha>` recording the action started and its run id.
+  Read it before starting, and do not start another action for the same report and head commit on a later run; a new head commit is a new decision.
+- **Watched data:** reports assigned to or owned by this scout, their open pull requests and CI/mergeability state, `inbox-report-actions-list`, and the scratchpad entries above.
+- **Dedupe + memory:** `action:<report-id>:<head-sha>` for the one-action-per-head rule, and a `nudge:<report-id>:<head-sha>` entry when a note was left and the action is waiting on a person.
+- **Gotchas:** the grant is per-run and captured at dispatch, so a config edit widens only later runs; a dry run, private trial, and team-fallback run hold no grant.
+  An action starts an agent run as the person the scout acts as, and a scout cannot send its own message or start `get_it_merged`; leave those to a person.
+- **Cadence:** a routine watch cadence is fine; an hourly run is useful only while its reports' pull requests move quickly.
 
 ### Owner-scoped book / queue scout
 

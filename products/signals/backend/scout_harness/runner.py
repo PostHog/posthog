@@ -1497,6 +1497,8 @@ async def _spawn_and_run(
         # Resolved through the same allowlist the token is, so the prompt can never promise write
         # access the token does not carry.
         write_scopes=scope_posture["extra_write_scopes"],
+        report_actions=granted_report_actions_for_run(config),
+        report_action_daily_cap=config.max_report_actions_per_day,
         tool_allowlist_narrowed=mcp_tool_allowlist is not None,
         run_note=run_note,
         trigger_workflow_id=trigger_workflow_id,

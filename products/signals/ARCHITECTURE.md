@@ -1578,6 +1578,14 @@ Report ↔ task relationships are recorded as `task_run` artefacts (see `SignalR
 
 Auto-start dedup is separate from this freeform log: `maybe_autostart_implementation_task()` (`backend/auto_start.py`) gates on a legacy `SignalReportTask` implementation row, checked inside the report-row `select_for_update`, so concurrent evaluations can't double-start. Both the auto-start and the manual tasks-API path go through `record_implementation_task`, which dual-writes that gate row and the `implementation` `task_run` artefact — the transitional arrangement until the backfill lets the gate move to artefacts (see `SignalReportTask`).
 
+### Scout report actions
+
+A scout can be granted a narrow set of report actions through its `SignalScoutConfig`: `report_actions` lists grantable kinds (`make_it_green` and `resolve_conflicts` only; `get_it_merged` and message-carrying actions are never grantable), and `max_report_actions_per_day` caps starts across all the scout's runs in a rolling 24-hour window (at most 20). Only the person the scout's runs act as can widen the grant or raise the cap; a project admin can only remove kinds or lower the cap, and a dry run, private trial, or team-fallback run holds no grant.
+
+`inbox-report-actions-run` checks a sandbox's OAuth task binding against a live `SignalScoutRun`, requires the action in both the run's dispatch-time `metadata["report_actions"]` stamp and the current locked config row, refuses `get_it_merged` and any message, and reserves one of the daily starts in the run row's `metadata["report_action_starts"]`; the cap reads starts from the scout's recent runs. The stamp freezes what the run was granted at dispatch, so widening the config mid-run does not widen a run already going and a revoke read under the config lock still refuses a waiting request.
+
+The chain stops at one level: an action starts a report-discussion task, records the scout's run as its parent, and the tasks API refuses a run start from a sandbox whose run has a parent, so a started run cannot start another report action. The started run acts with the scout's acting user's posture except for that person's personal MCP servers, and only fixed-prompt actions are grantable so the scout cannot choose what the run says.
+
 ### Legacy eval-signal compatibility (`backend/temporal/emit_eval_signal.py`)
 
 New evaluation workflows record a removal patch and skip the per-result signal path. The old workflow and activity names remain registered as no-op compatibility definitions so histories that recorded those commands can replay. Evaluation reports are the only evaluation-based AI observability signal source.
