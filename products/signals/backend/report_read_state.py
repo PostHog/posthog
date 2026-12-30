@@ -23,7 +23,9 @@ class ReportReadStateResponseSerializer(serializers.Serializer):
     states = serializers.DictField(child=serializers.BooleanField(), help_text="Read state keyed by report UUID.")
 
 
-def report_read_states(team_id: int, user_id: int, report_ids: list[str], read: bool | None) -> dict[str, bool]:
+def report_read_states(
+    team_id: int, user_id: int, report_ids: list[str], read: bool | None, *, surface: str | None = None
+) -> dict[str, bool]:
     rows = SignalReportAction.objects.for_team(team_id).filter(
         report_id__in=report_ids,
         user_id=user_id,
@@ -48,5 +50,14 @@ def report_read_states(team_id: int, user_id: int, report_ids: list[str], read: 
                 unique_fields=["report", "user", "type"],
                 update_fields=["metadata", "last_at"],
             )
+        from products.signals.backend.report_action_events import schedule_report_action_recorded  # noqa: PLC0415
+
+        schedule_report_action_recorded(
+            team_id=team_id,
+            report_ids=report_ids,
+            user_id=user_id,
+            action_type=str(SignalReportAction.ActionType.READ),
+            surface=surface,
+        )
     saved = {str(row.report_id): row.metadata.get("read") is True for row in rows}
     return {report_id: saved.get(report_id, False) for report_id in report_ids}

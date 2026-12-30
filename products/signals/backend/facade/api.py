@@ -698,6 +698,7 @@ def record_slack_report_discussion(
         user_id=user_id,
         action_type=SignalReportAction.ActionType.SLACK_DISCUSSION,
         metadata={"task_id": task_id, "question": question} if question else None,
+        surface="slack",
     )
 
 
