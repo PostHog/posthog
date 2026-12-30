@@ -82,6 +82,7 @@ export function DateRange<
                     setQuery?.(newQuery)
                 }}
                 allowFixedRangeWithTime
+                use24HourFormat
             />
         )
     }
