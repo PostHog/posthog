@@ -2,7 +2,7 @@ import { MOCK_DEFAULT_TEAM } from 'lib/api.mock'
 
 import '@testing-library/jest-dom'
 
-import { cleanup, render, waitFor } from '@testing-library/react'
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
 
 import { teamLogic } from 'scenes/teamLogic'
 
@@ -30,6 +30,43 @@ describe('EmptyStates', () => {
 
         afterEach(() => {
             cleanup()
+        })
+
+        const renderSampleTable = (): void => {
+            mountWithTeam({ ingested_event: false, is_demo: false })
+            render(
+                <InsightEmptyState
+                    sampleDataVariant="table"
+                    sampleTable={{ header: ['Event'], rows: [['Pageview']] }}
+                />
+            )
+        }
+
+        it('explains why the table shows sample rows without requiring a hover', async () => {
+            renderSampleTable()
+
+            const row = await screen.findByText('Pageview')
+            expect(row).toBeVisible()
+            expect(row.closest('[inert]')).not.toBeNull()
+            const notice = await screen.findByText('No events received yet. Send a test event from your app.')
+            expect(notice).toBeVisible()
+            expect(notice.closest('[inert]')).toBeNull()
+        })
+
+        it.each([
+            { run: { status: 'in_progress' }, action: 'Installing PostHog...' },
+            { run: { output: { pr_url: 'https://example.com/setup' } }, action: 'Merge setup PR' },
+        ])('keeps the setup step "$action" instead of asking for a test event', async ({ run, action }) => {
+            useMocks({
+                get: {
+                    '/api/projects/:projectId/tasks/': { count: 1, results: [{ latest_run: run }] },
+                },
+            })
+            renderSampleTable()
+
+            expect(await screen.findByText(action)).toBeVisible()
+            expect(screen.getByText('No events received yet.')).toBeVisible()
+            expect(screen.queryByText(/Send a test event/)).not.toBeInTheDocument()
         })
 
         it.each([

@@ -175,6 +175,9 @@ export function SampleDataState({
 }): JSX.Element {
     const { setupStatus, setupStatusLoading } = useValues(setupWizardStatusLogic)
     const { wizardCommand, isCloudOrDev } = useWizardCommand()
+    const showTableNotice = variant === 'table' && !!table && children == null
+    const showTestEventHint =
+        !setupStatusLoading && (!setupStatus || (setupStatus.kind === 'pull_request' && setupStatus.pullRequest.merged))
     const isStatic =
         inStorybook() ||
         (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches)
@@ -184,7 +187,18 @@ export function SampleDataState({
             data-attr="insight-sample-data-state"
             className={clsx('SampleDataState', isStatic && 'SampleDataState--static')}
         >
-            <div className="SampleDataState__tag flex items-center gap-1">
+            <div
+                className={clsx(
+                    'flex items-center gap-1',
+                    showTableNotice ? 'flex-wrap justify-end px-4 pt-2' : 'SampleDataState__tag'
+                )}
+            >
+                {showTableNotice && (
+                    <span className="mr-auto text-sm font-medium">
+                        No events received yet.
+                        {showTestEventHint && ' Send a test event from your app.'}
+                    </span>
+                )}
                 {setupStatus?.kind === 'pull_request' && !setupStatus.pullRequest.merged && (
                     <LemonButton size="xsmall" type="primary" to={setupStatus.pullRequest.url} targetBlank>
                         Merge setup PR
