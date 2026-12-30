@@ -298,6 +298,8 @@ export const llmSkillsNameFilesCreateBodyPathMax = 500
 export const llmSkillsNameFilesCreateBodyContentTypeDefault = `text/plain`
 export const llmSkillsNameFilesCreateBodyContentTypeMax = 100
 
+export const llmSkillsNameFilesCreateBodyVersionDescriptionMax = 400
+
 export const LlmSkillsNameFilesCreateBody = /* @__PURE__ */ zod.object({
     path: zod
         .string()
@@ -316,11 +318,18 @@ export const LlmSkillsNameFilesCreateBody = /* @__PURE__ */ zod.object({
         .describe(
             'Latest version you are editing from. If provided, the request fails with 409 when another write has landed in the meantime.'
         ),
+    version_description: zod
+        .string()
+        .max(llmSkillsNameFilesCreateBodyVersionDescriptionMax)
+        .optional()
+        .describe('Optional note describing what changed in this version. Shown in the version history.'),
 })
 
 export const llmSkillsNameFilesRenameCreateBodyOldPathMax = 500
 
 export const llmSkillsNameFilesRenameCreateBodyNewPathMax = 500
+
+export const llmSkillsNameFilesRenameCreateBodyVersionDescriptionMax = 400
 
 export const LlmSkillsNameFilesRenameCreateBody = /* @__PURE__ */ zod.object({
     old_path: zod.string().max(llmSkillsNameFilesRenameCreateBodyOldPathMax).describe('Current file path to rename.'),
@@ -335,6 +344,11 @@ export const LlmSkillsNameFilesRenameCreateBody = /* @__PURE__ */ zod.object({
         .describe(
             'Latest version you are editing from. If provided, the request fails with 409 when another write has landed in the meantime.'
         ),
+    version_description: zod
+        .string()
+        .max(llmSkillsNameFilesRenameCreateBodyVersionDescriptionMax)
+        .optional()
+        .describe('Optional note describing what changed in this version. Shown in the version history.'),
 })
 
 export const llmSkillsNamePublishCommunityCreateBodyExpectedCategoryMax = 64

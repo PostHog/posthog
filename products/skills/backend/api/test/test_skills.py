@@ -2087,6 +2087,132 @@ class TestLLMSkillAPI(APIBaseTest):
         stored = LLMSkillFile.objects.get(skill__name="crud-create", skill__is_latest=True, path="scripts/setup.sh")
         assert stored.content == "#!/bin/bash\necho hi"
 
+    def test_file_writes_store_version_description_on_the_new_version(self):
+        skill = self.create_skill(name="crud-notes", body="# V1")
+        LLMSkillFile.objects.create(skill=skill, path="old.md", content="O")
+
+        created = self.client.post(
+            self._url("name/crud-notes/files"),
+            data={
+                "path": "new.md",
+                "content": "N",
+                "base_version": 1,
+                "version_description": "  Added new.md.  ",
+            },
+            format="json",
+        )
+        assert created.status_code == status.HTTP_201_CREATED, created.content
+        assert created.json()["version"] == 2
+        assert created.json()["version_description"] == "Added new.md."
+
+        renamed = self.client.post(
+            self._url("name/crud-notes/files-rename"),
+            data={
+                "old_path": "old.md",
+                "new_path": "renamed.md",
+                "base_version": 2,
+                "version_description": "  Renamed old.md.  ",
+            },
+            format="json",
+        )
+        assert renamed.status_code == status.HTTP_200_OK, renamed.content
+        assert renamed.json()["version"] == 3
+        assert renamed.json()["version_description"] == "Renamed old.md."
+
+        deleted = self.client.delete(
+            self._url("name/crud-notes/files/new.md") + "?base_version=3&version_description=%20Removed%20new.md.%20"
+        )
+        assert deleted.status_code == status.HTTP_200_OK, deleted.content
+        assert deleted.json()["version"] == 4
+        assert deleted.json()["version_description"] == "Removed new.md."
+
+        without_note = self.client.post(
+            self._url("name/crud-notes/files"),
+            data={"path": "other.md", "content": "O", "base_version": 4},
+            format="json",
+        )
+        assert without_note.status_code == status.HTTP_201_CREATED, without_note.content
+        assert without_note.json()["version"] == 5
+        assert without_note.json()["version_description"] is None
+
+        versions = self.client.get(self._url("resolve/name/crud-notes")).json()["versions"]
+        assert [v["version_description"] for v in versions] == [
+            None,
+            "Removed new.md.",
+            "Renamed old.md.",
+            "Added new.md.",
+            None,
+        ]
+
+    @parameterized.expand(
+        [
+            ("create",),
+            ("rename",),
+            ("delete",),
+        ]
+    )
+    def test_file_write_stores_whitespace_only_version_description_as_null(self, endpoint):
+        skill_name = f"crud-blank-note-{endpoint}"
+        skill = self.create_skill(name=skill_name, body="# V1")
+        LLMSkillFile.objects.create(skill=skill, path="target.md", content="T")
+
+        if endpoint == "create":
+            response = self.client.post(
+                self._url(f"name/{skill_name}/files"),
+                data={"path": "new.md", "content": "N", "version_description": "   "},
+                format="json",
+            )
+        elif endpoint == "rename":
+            response = self.client.post(
+                self._url(f"name/{skill_name}/files-rename"),
+                data={"old_path": "target.md", "new_path": "renamed.md", "version_description": "   "},
+                format="json",
+            )
+        else:
+            response = self.client.delete(
+                self._url(f"name/{skill_name}/files/target.md") + "?version_description=%20%20%20"
+            )
+
+        assert response.status_code in (status.HTTP_200_OK, status.HTTP_201_CREATED), response.content
+        assert response.json()["version"] == 2
+        assert response.json()["version_description"] is None
+        assert LLMSkill.objects.get(team=self.team, name=skill_name, version=2).version_description is None
+
+    @parameterized.expand(
+        [
+            ("create",),
+            ("rename",),
+            ("delete",),
+        ]
+    )
+    def test_file_write_rejects_version_description_over_400_characters(self, endpoint):
+        skill_name = f"crud-long-note-{endpoint}"
+        skill = self.create_skill(name=skill_name, body="# V1")
+        LLMSkillFile.objects.create(skill=skill, path="target.md", content="T")
+        too_long = "x" * 401
+
+        if endpoint == "create":
+            response = self.client.post(
+                self._url(f"name/{skill_name}/files"),
+                data={"path": "new.md", "content": "N", "version_description": too_long},
+                format="json",
+            )
+        elif endpoint == "rename":
+            response = self.client.post(
+                self._url(f"name/{skill_name}/files-rename"),
+                data={"old_path": "target.md", "new_path": "renamed.md", "version_description": too_long},
+                format="json",
+            )
+        else:
+            response = self.client.delete(
+                self._url(f"name/{skill_name}/files/target.md") + f"?version_description={too_long}"
+            )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert response.json()["attr"] == "version_description"
+        assert response.json()["code"] == "max_length"
+        assert not LLMSkill.objects.filter(team=self.team, name=skill_name, version=2).exists()
+
     def test_create_file_rejects_legacy_description_carried_into_new_version(self):
         skill = self.create_skill(
             name="legacy-description-file",
@@ -2829,6 +2955,13 @@ class TestSkillWriteAnalytics(APIBaseTest):
                 {"old_path": "old.md", "new_path": "new.md"},
                 "llma skill file renamed",
             ),
+            (
+                "delete file",
+                "delete",
+                "name/tracked-skill/files/old.md",
+                None,
+                "llma skill file deleted",
+            ),
         ]
     )
     @patch(SKILL_ANALYTICS_REPORT)
@@ -2843,6 +2976,35 @@ class TestSkillWriteAnalytics(APIBaseTest):
         assert reported_user == self.user
         assert reported_event == expected_event
         assert reported_props["skill_name"]
+        if expected_event.startswith("llma skill file "):
+            assert reported_props["version_description_set"] is False
+
+    @parameterized.expand(
+        [
+            ("create", "post", "name/tracked-skill/files", {"path": "notes.md", "content": "hi"}),
+            (
+                "rename",
+                "post",
+                "name/tracked-skill/files-rename",
+                {"old_path": "old.md", "new_path": "new.md"},
+            ),
+            ("delete", "delete", "name/tracked-skill/files/old.md", None),
+        ]
+    )
+    @patch(SKILL_ANALYTICS_REPORT)
+    def test_file_writes_report_whether_a_version_note_was_set(self, _label, method, path, data, mock_report) -> None:
+        if method == "delete":
+            url = self._url(f"{path}?version_description=Removed%20old.md.")
+            payload = None
+        else:
+            url = self._url(path)
+            payload = {**data, "version_description": "  Added notes.  "}
+
+        response = getattr(self.client, method)(url, data=payload or {}, format="json")
+
+        assert response.status_code in (status.HTTP_200_OK, status.HTTP_201_CREATED), response.content
+        assert mock_report.call_count == 1
+        assert mock_report.call_args.args[2]["version_description_set"] is True
 
     @patch(SKILL_ANALYTICS_REPORT)
     def test_publish_reports_which_parts_of_the_skill_the_caller_changed(self, mock_report) -> None:
@@ -2941,6 +3103,37 @@ class TestSkillActivityLog(APIBaseTest):
         assert changes["body"]["before"] is None and changes["body"]["after"] is None
         assert changes["description"]["after"] == "Now described."
         assert changes["files"]["after"] == {"added": ["added.md"], "removed": ["old.md"], "edited": []}
+
+    @parameterized.expand(
+        [
+            ("create", "post", "name/logged-skill/files", {"path": "notes.md", "content": "hi"}),
+            (
+                "rename",
+                "post",
+                "name/logged-skill/files-rename",
+                {"old_path": "old.md", "new_path": "new.md"},
+            ),
+            ("delete", "delete", "name/logged-skill/files/old.md", None),
+        ]
+    )
+    def test_file_writes_record_the_version_note(self, _label, method, path, data) -> None:
+        if method == "delete":
+            url = self._url(f"{path}?version_description=Tighten%20the%20instructions")
+            payload = None
+        else:
+            url = self._url(path)
+            payload = {**data, "version_description": "Tighten the instructions"}
+
+        response = getattr(self.client, method)(url, data=payload or {}, format="json")
+
+        assert response.status_code in (status.HTTP_200_OK, status.HTTP_201_CREATED), response.content
+        rows = self._skill_rows()
+        assert len(rows) == 1
+        assert rows[0].detail is not None
+        changes = {change["field"]: change for change in rows[0].detail["changes"]}
+        assert changes["version"]["before"] == 1
+        assert changes["version"]["after"] == 2
+        assert changes["version_description"]["after"] == "Tighten the instructions"
 
     def test_owner_change_logs_the_owner_ids_without_publishing(self) -> None:
         member = self._create_user("owner2@example.com")
