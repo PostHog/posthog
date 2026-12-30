@@ -22,7 +22,11 @@ from posthog.constants import AvailableFeature
 from posthog.models import Organization, User
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.team import Team
-from posthog.tasks.process_scheduled_changes import process_scheduled_changes, resolve_schedule_timezone
+from posthog.tasks.process_scheduled_changes import (
+    compute_next_run,
+    process_scheduled_changes,
+    resolve_schedule_timezone,
+)
 
 from products.access_control.backend.facade.contracts import PropertyAccessLevel
 from products.access_control.backend.facade.testing import (
@@ -1919,6 +1923,124 @@ class TestProcessScheduledChanges(APIBaseTest, QueryMatchingTest):
 
             scheduled_change.refresh_from_db()
             self.assertEqual(scheduled_change.scheduled_at, expected_next)
+
+    @parameterized.expand(
+        [
+            # Starting from 9am EST on Mar 9, catch-up past the Mar 10 transition lands on
+            # 9am EDT on Mar 11 = 13:00 UTC (not the fixed-UTC 14:00).
+            (
+                "daily_spring_forward_dst_transition",
+                "2024-03-10T14:00:00Z",
+                datetime(2024, 3, 9, 14, 0, tzinfo=UTC),
+                "daily",
+                "America/New_York",
+                datetime(2024, 3, 11, 13, 0, tzinfo=UTC),
+            ),
+            # Starting from 9am EDT on Nov 2, catch-up past the Nov 3 transition lands on
+            # 9am EST on Nov 4 = 14:00 UTC (not the fixed-UTC 13:00).
+            (
+                "daily_fall_back_dst_transition",
+                "2024-11-04T13:30:00Z",
+                datetime(2024, 11, 2, 13, 0, tzinfo=UTC),
+                "daily",
+                "America/New_York",
+                datetime(2024, 11, 4, 14, 0, tzinfo=UTC),
+            ),
+            (
+                "weekly_west_of_utc",
+                "2024-01-16T15:00:00Z",
+                datetime(2024, 1, 15, 14, 0, tzinfo=UTC),
+                "weekly",
+                "America/New_York",
+                datetime(2024, 1, 22, 14, 0, tzinfo=UTC),
+            ),
+            # Legacy rows with timezone=NULL keep firing at the fixed UTC wall-clock moment.
+            (
+                "legacy_null_timezone",
+                "2024-01-16T08:00:00Z",
+                datetime(2024, 1, 15, 14, 0, tzinfo=UTC),
+                "daily",
+                None,
+                datetime(2024, 1, 16, 14, 0, tzinfo=UTC),
+            ),
+        ]
+    )
+    def test_interval_recurring_schedule_honors_stored_timezone(
+        self,
+        name: str,
+        frozen_now: str,
+        scheduled_at: datetime,
+        interval: str,
+        tz: str | None,
+        expected_next: datetime,
+    ) -> None:
+        with time_machine.travel(frozen_now, tick=False):
+            feature_flag = FeatureFlag.objects.create(
+                name=f"Interval flag {name}",
+                key=f"interval-flag-{name.replace('_', '-')}",
+                active=False,
+                filters={"groups": []},
+                team=self.team,
+                created_by=self.user,
+            )
+
+            scheduled_change = ScheduledChange.objects.create(
+                team=self.team,
+                record_id=feature_flag.id,
+                model_name="FeatureFlag",
+                payload={"operation": "update_status", "value": True},
+                scheduled_at=scheduled_at,
+                is_recurring=True,
+                recurrence_interval=interval,
+                timezone=tz,
+            )
+
+            process_scheduled_changes()
+
+            scheduled_change.refresh_from_db()
+            self.assertEqual(scheduled_change.scheduled_at, expected_next)
+
+
+class TestComputeNextRunTimezones(SimpleTestCase):
+    @parameterized.expand(
+        [
+            (
+                "monthly_crosses_dst",
+                datetime(2024, 2, 15, 14, 0, tzinfo=UTC),
+                "monthly",
+                "America/New_York",
+                datetime(2024, 3, 15, 13, 0, tzinfo=UTC),
+            ),
+            (
+                "monthly_month_end_keeps_local_time",
+                datetime(2024, 1, 31, 14, 0, tzinfo=UTC),
+                "monthly",
+                "America/New_York",
+                datetime(2024, 2, 29, 14, 0, tzinfo=UTC),
+            ),
+            (
+                "yearly_crosses_dst",
+                datetime(2024, 3, 9, 14, 0, tzinfo=UTC),
+                "yearly",
+                "America/New_York",
+                datetime(2025, 3, 9, 13, 0, tzinfo=UTC),
+            ),
+            (
+                "defaults_to_utc",
+                datetime(2024, 1, 15, 9, 0, tzinfo=UTC),
+                "daily",
+                None,
+                datetime(2024, 1, 16, 9, 0, tzinfo=UTC),
+            ),
+        ]
+    )
+    def test_interval_keeps_wall_clock_time_in_schedule_timezone(
+        self, _name: str, current: datetime, interval: str, tz: str | None, expected: datetime
+    ) -> None:
+        self.assertEqual(
+            compute_next_run(current, interval, resolve_schedule_timezone(tz)),
+            expected,
+        )
 
 
 @contextmanager
