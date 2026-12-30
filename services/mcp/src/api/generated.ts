@@ -146462,6 +146462,10 @@ export namespace Schemas {
 
     export type OrganizationsProjectsListParams = {
     /**
+     * Filter projects by whether the project's Anonymize IPs setting is enabled (`true`) or disabled (`false`).
+     */
+    anonymize_ips?: boolean;
+    /**
      * Number of results to return per page.
      */
     limit?: number;

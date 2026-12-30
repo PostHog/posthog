@@ -5,13 +5,14 @@ from typing import Any, Optional, cast
 
 from django.conf import settings
 from django.db import transaction
-from django.db.models import Model, QuerySet
+from django.db.models import Exists, Model, OuterRef, QuerySet
 from django.db.models.functions import Trim
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 
 import structlog
-from drf_spectacular.utils import extend_schema, extend_schema_field, extend_schema_view
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import OpenApiParameter, extend_schema, extend_schema_field, extend_schema_view
 from rest_framework import exceptions, request, response, serializers, viewsets
 from rest_framework.decorators import action
 from rest_framework.permissions import BasePermission, IsAuthenticated
@@ -1544,11 +1545,24 @@ class ProjectCreateRequestSerializer(ProjectBackwardCompatSerializer):
         )
 
 
+PROJECT_LIST_FILTER_PARAMETERS = [
+    *project_tags.LIST_FILTER_PARAMETERS,
+    OpenApiParameter(
+        name="anonymize_ips",
+        type=OpenApiTypes.BOOL,
+        location=OpenApiParameter.QUERY,
+        description=(
+            "Filter projects by whether the project's Anonymize IPs setting is enabled (`true`) or disabled (`false`)."
+        ),
+    ),
+]
+
+
 @extend_schema(extensions={"x-product": "core"})
 @extend_schema_view(
     create=extend_schema(request=ProjectCreateRequestSerializer, responses=ProjectBackwardCompatSerializer),
     list=extend_schema(
-        parameters=project_tags.LIST_FILTER_PARAMETERS,
+        parameters=PROJECT_LIST_FILTER_PARAMETERS,
     ),
     retrieve=extend_schema(
         description=("Retrieve a project and its settings."),
@@ -1594,6 +1608,14 @@ class ProjectViewSet(
             queryset = queryset.exclude(organization_id__in=get_ip_blocked_organization_ids(self.request))
         if scoped_organizations := get_authenticator_scoped_organization_ids(self.request.successful_authenticator):
             queryset = queryset.filter(organization_id__in=scoped_organizations)
+        anonymize_ips = self.request.query_params.get("anonymize_ips")
+        if anonymize_ips is not None:
+            normalized = anonymize_ips.lower()
+            if normalized not in ("true", "false"):
+                raise serializers.ValidationError({"anonymize_ips": "Must be 'true' or 'false'."})
+            queryset = queryset.filter(
+                Exists(Team.objects.filter(pk=OuterRef("pk"), anonymize_ips=normalized == "true"))
+            )
         queryset = project_tags.filter_queryset(queryset, self.request.query_params)
         return queryset
 
