@@ -879,6 +879,11 @@ export interface LLMSkillFileCreateApi {
      * @minimum 1
      */
     base_version?: number
+    /**
+     * Optional note describing what changed in this version. Shown in the version history.
+     * @maxLength 400
+     */
+    version_description?: string
 }
 
 export interface LLMSkillFileRenameApi {
@@ -897,6 +902,11 @@ export interface LLMSkillFileRenameApi {
      * @minimum 1
      */
     base_version?: number
+    /**
+     * Optional note describing what changed in this version. Shown in the version history.
+     * @maxLength 400
+     */
+    version_description?: string
 }
 
 export interface LLMSkillFileApi {
@@ -1267,6 +1277,11 @@ export type LlmSkillsNameFilesDestroyParams = {
      * @minimum 1
      */
     base_version?: number
+    /**
+     * Optional note describing what changed in this version. Shown in the version history.
+     * @maxLength 400
+     */
+    version_description?: string
 }
 
 export type LlmSkillsNameManifestRetrieveParams = {

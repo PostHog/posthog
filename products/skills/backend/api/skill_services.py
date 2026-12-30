@@ -819,6 +819,7 @@ def _create_next_version_with_files(
     user: User,
     current_latest: LLMSkill,
     next_files: list[LLMSkillFile],
+    version_description: str | None = None,
 ) -> LLMSkill:
     if len(current_latest.description) > SPEC_DESCRIPTION_MAX_LENGTH:
         raise LLMSkillDescriptionTooLongError(max_length=SPEC_DESCRIPTION_MAX_LENGTH)
@@ -836,6 +837,7 @@ def _create_next_version_with_files(
         category=current_latest.category,
         version=current_latest.version + 1,
         is_latest=True,
+        version_description=version_description,
         created_by=user,
     )
     if next_files:
@@ -875,6 +877,7 @@ def create_skill_file(
     content: str,
     content_type: str = "text/plain",
     base_version: int | None = None,
+    version_description: str | None = None,
 ) -> LLMSkill:
     with transaction.atomic():
         current_latest = _select_latest_for_write(team, skill_name, base_version)
@@ -885,7 +888,9 @@ def create_skill_file(
             raise LLMSkillFileLimitError(max_count=MAX_SKILL_FILE_COUNT)
 
         next_files = [*existing_files, LLMSkillFile(path=path, content=content, content_type=content_type)]
-        next_skill = _create_next_version_with_files(team, user, current_latest, next_files)
+        next_skill = _create_next_version_with_files(
+            team, user, current_latest, next_files, version_description=version_description
+        )
 
     return _refresh_with_annotations(team, next_skill)
 
@@ -897,6 +902,7 @@ def delete_skill_file(
     skill_name: str,
     path: str,
     base_version: int | None = None,
+    version_description: str | None = None,
 ) -> LLMSkill:
     with transaction.atomic():
         current_latest = _select_latest_for_write(team, skill_name, base_version)
@@ -905,7 +911,9 @@ def delete_skill_file(
             raise LLMSkillFileNotFoundError(path=path)
 
         next_files = [f for f in existing_files if f.path != path]
-        next_skill = _create_next_version_with_files(team, user, current_latest, next_files)
+        next_skill = _create_next_version_with_files(
+            team, user, current_latest, next_files, version_description=version_description
+        )
 
     return _refresh_with_annotations(team, next_skill)
 
@@ -918,6 +926,7 @@ def rename_skill_file(
     old_path: str,
     new_path: str,
     base_version: int | None = None,
+    version_description: str | None = None,
 ) -> LLMSkill:
     with transaction.atomic():
         current_latest = _select_latest_for_write(team, skill_name, base_version)
@@ -935,7 +944,9 @@ def rename_skill_file(
             )
             for f in existing_files
         ]
-        next_skill = _create_next_version_with_files(team, user, current_latest, next_files)
+        next_skill = _create_next_version_with_files(
+            team, user, current_latest, next_files, version_description=version_description
+        )
 
     return _refresh_with_annotations(team, next_skill)
 

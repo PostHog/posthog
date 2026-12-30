@@ -123,6 +123,7 @@ class SkillFileActionsMixin(SkillAccessMixin):
                 content=payload.validated_data["content"],
                 content_type=payload.validated_data.get("content_type", "text/plain"),
                 base_version=payload.validated_data.get("base_version"),
+                version_description=payload.validated_data.get("version_description"),
             )
         except (
             LLMSkillNotFoundError,
@@ -150,6 +151,7 @@ class SkillFileActionsMixin(SkillAccessMixin):
             "content_type": payload.validated_data.get("content_type", "text/plain"),
             "file_content_length": len(content_value),
             "file_extension": file_extension(path_value),
+            "version_description_set": payload.validated_data.get("version_description") is not None,
         }
         record_skill_event(
             log_event="llma_skill_file_created",
@@ -184,6 +186,7 @@ class SkillFileActionsMixin(SkillAccessMixin):
                 skill_name=skill_name,
                 path=file_path,
                 base_version=query_params.get("base_version"),
+                version_description=query_params.get("version_description"),
             )
         except (
             LLMSkillNotFoundError,
@@ -204,6 +207,7 @@ class SkillFileActionsMixin(SkillAccessMixin):
             **skill_analytics_props(published_skill),
             "path": file_path,
             "file_extension": file_extension(file_path),
+            "version_description_set": query_params.get("version_description") is not None,
         }
         record_skill_event(
             log_event="llma_skill_file_deleted",
@@ -241,6 +245,7 @@ class SkillFileActionsMixin(SkillAccessMixin):
                 old_path=payload.validated_data["old_path"],
                 new_path=payload.validated_data["new_path"],
                 base_version=payload.validated_data.get("base_version"),
+                version_description=payload.validated_data.get("version_description"),
             )
         except (
             LLMSkillNotFoundError,
@@ -273,6 +278,7 @@ class SkillFileActionsMixin(SkillAccessMixin):
             "old_file_extension": old_extension,
             "new_file_extension": new_extension,
             "extension_changed": old_extension != new_extension,
+            "version_description_set": payload.validated_data.get("version_description") is not None,
         }
         record_skill_event(
             log_event="llma_skill_file_renamed",

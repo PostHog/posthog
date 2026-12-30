@@ -139,6 +139,30 @@ def validate_skill_body_size(body: str) -> str:
     return body
 
 
+class VersionDescriptionField(serializers.CharField):
+    """Optional note stored on the version a skill write publishes.
+
+    Shared by every write path that publishes a version so the length cap and blank handling stay
+    the same: max 400 characters, stripped, and whitespace-only becomes null.
+    """
+
+    def __init__(self, **kwargs: Any) -> None:
+        kwargs.setdefault("max_length", 400)
+        kwargs.setdefault("required", False)
+        kwargs.setdefault("allow_blank", True)
+        kwargs.setdefault(
+            "help_text",
+            "Optional note describing what changed in this version. Shown in the version history.",
+        )
+        super().__init__(**kwargs)
+
+    def run_validation(self, data: Any = serializers.empty) -> Any:
+        value = super().run_validation(data)
+        if value is serializers.empty or value is None:
+            return value
+        return value.strip() or None
+
+
 def validate_allowed_tool(value: str) -> None:
     # Returns None (raise-only) so it fits a DRF `validators=[...]` list.
     try:
@@ -570,18 +594,10 @@ class LLMSkillPublishSerializer(serializers.Serializer):
         "Required when publishing content changes; optional for an owner-only update (when omitted, "
         "owners are replaced without a concurrency check).",
     )
-    version_description = serializers.CharField(
-        max_length=400,
-        required=False,
-        allow_blank=True,
-        help_text="Optional note describing what changed in this version. Shown in the version history.",
-    )
+    version_description = VersionDescriptionField()
 
     def validate_body(self, value: str) -> str:
         return validate_skill_body_size(value)
-
-    def validate_version_description(self, value: str) -> str | None:
-        return value.strip() or None
 
     def validate_edits(self, value: list[dict[str, str]]) -> list[dict[str, str]]:
         if len(value) == 0:
@@ -899,10 +915,7 @@ class LLMSkillCreateSerializer(LLMSkillSerializer):
         help_text="User UUIDs to set as the skill's owners. Each must be a member of this project. "
         "Defaults to the creating user when omitted; pass an empty list to create with no owners.",
     )
-    version_description = serializers.CharField(
-        max_length=400,
-        required=False,
-        allow_blank=True,
+    version_description = VersionDescriptionField(
         help_text="Optional note on where this skill came from, such as written from scratch or ported from "
         "another skill. Stored on version 1 and shown in the version history.",
     )
@@ -921,9 +934,6 @@ class LLMSkillCreateSerializer(LLMSkillSerializer):
 
     def validate_files(self, value: list[dict[str, Any]]) -> list[dict[str, Any]]:
         return _validate_files(value)
-
-    def validate_version_description(self, value: str) -> str | None:
-        return value.strip() or None
 
     def create(self, validated_data: dict[str, Any]) -> LLMSkill:
         request = self.context["request"]
@@ -1133,6 +1143,7 @@ class LLMSkillFileCreateSerializer(LLMSkillFileInputSerializer):
             "when another write has landed in the meantime."
         ),
     )
+    version_description = VersionDescriptionField()
 
 
 class LLMSkillFileRenameSerializer(serializers.Serializer):
@@ -1152,6 +1163,7 @@ class LLMSkillFileRenameSerializer(serializers.Serializer):
             "when another write has landed in the meantime."
         ),
     )
+    version_description = VersionDescriptionField()
 
     def validate_old_path(self, value: str) -> str:
         return validate_skill_file_path(value)
@@ -1174,6 +1186,7 @@ class LLMSkillFileDeleteQuerySerializer(serializers.Serializer):
             "when another write has landed in the meantime."
         ),
     )
+    version_description = VersionDescriptionField()
 
 
 class LLMSkillMarketplaceIssueSerializer(serializers.Serializer):

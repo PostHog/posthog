@@ -126,6 +126,9 @@ const skillFileCreate = (): ToolBase<ReturnType<typeof SkillFileCreateSchema>, S
         if (params.base_version !== undefined) {
             body['base_version'] = params.base_version
         }
+        if (params.version_description !== undefined) {
+            body['version_description'] = params.version_description
+        }
         const result = await context.api.request<Schemas.LLMSkill>({
             method: 'POST',
             path: `/api/projects/${encodeURIComponent(String(projectId))}/llm_skills/name/${encodeURIComponent(String(params.skill_name))}/files/`,
@@ -160,6 +163,7 @@ const skillFileDelete = (): ToolBase<ReturnType<typeof SkillFileDeleteSchema>, S
             path: `/api/projects/${encodeURIComponent(String(projectId))}/llm_skills/name/${encodeURIComponent(String(params.skill_name))}/files/${encodeURIComponent(String(params.file_path))}/`,
             query: {
                 base_version: params.base_version,
+                version_description: params.version_description,
             },
         })
         return result
@@ -227,6 +231,9 @@ const skillFileRename = (): ToolBase<ReturnType<typeof SkillFileRenameSchema>, S
         }
         if (params.base_version !== undefined) {
             body['base_version'] = params.base_version
+        }
+        if (params.version_description !== undefined) {
+            body['version_description'] = params.version_description
         }
         const result = await context.api.request<Schemas.LLMSkill>({
             method: 'POST',
