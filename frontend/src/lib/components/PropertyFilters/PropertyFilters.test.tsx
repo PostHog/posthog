@@ -1,6 +1,6 @@
 import '@testing-library/jest-dom'
 
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Provider } from 'kea'
 
@@ -102,6 +102,19 @@ describe('PropertyFilters', () => {
             <div>{activeFilters}</div>
         </div>
     )
+
+    it('focuses the value after choosing an event property with the keyboard', async () => {
+        renderPropertyFilters({ taxonomicGroupTypes: [TaxonomicFilterGroupType.EventProperties] })
+        await userEvent.click(screen.getByTestId('new-prop-filter-test-page'))
+        await userEvent.type(await screen.findByTestId('taxonomic-filter-searchfield'), '$browser')
+        await waitFor(() => expect(screen.getByTestId('prop-filter-event_properties-0')).toHaveTextContent('Browser'))
+        await userEvent.keyboard('{Enter}')
+
+        const value = within(await screen.findByTestId('taxonomic-value-select')).getByRole('textbox')
+        expect(value).toHaveFocus()
+        await userEvent.keyboard('Firefox')
+        expect(value).toHaveValue('Firefox')
+    })
 
     it.each([undefined, splitControls])('adds a filter with layout %p', async (renderControls) => {
         const { onChange } = renderPropertyFilters({ sendAllKeyUpdates: true, renderControls })

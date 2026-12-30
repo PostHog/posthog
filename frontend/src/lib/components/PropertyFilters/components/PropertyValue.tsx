@@ -596,6 +596,7 @@ export function PropertyValue({
             <LemonInputSelect
                 className={inputClassName}
                 data-attr="prop-val"
+                autoFocus={autoFocus}
                 loading={valuesLoading}
                 value={formattedValues}
                 mode={isMultiSelect ? 'multiple' : 'single'}
