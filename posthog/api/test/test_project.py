@@ -2152,6 +2152,35 @@ class TestProjectAPI(team_api_test_factory()):  # type: ignore
         self.assertEqual(len(returned_ids), len(set(returned_ids)), "A project matching several tags was duplicated")
         self.assertEqual(set(returned_ids), {ids_by_key[key] for key in expected_keys})
 
+    @parameterized.expand(
+        [
+            ("enabled", "true", True),
+            ("disabled", "false", False),
+        ]
+    )
+    def test_organization_projects_list_filters_by_anonymize_ips(self, _name, param, expected_anonymize_ips):
+        self.team.anonymize_ips = False
+        self.team.save(update_fields=["anonymize_ips"])
+        matching_project, _ = Project.objects.create_with_team(
+            organization=self.organization,
+            name="Anonymized project",
+            initiating_user=self.user,
+            team_fields={"anonymize_ips": True},
+        )
+
+        response = self.client.get(f"/api/organizations/{self.organization.id}/projects/?anonymize_ips={param}")
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        returned_ids = {project["id"] for project in response.json()["results"]}
+        expected_ids = {matching_project.id} if expected_anonymize_ips else {self.project.id}
+        assert returned_ids == expected_ids
+
+    def test_organization_projects_list_rejects_invalid_anonymize_ips_value(self):
+        response = self.client.get(f"/api/organizations/{self.organization.id}/projects/?anonymize_ips=maybe")
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert response.json()["attr"] == "anonymize_ips"
+
     def test_list_rows_carry_tags(self):
         self.client.patch(f"/api/projects/{self.project.id}/", {"tags": ["production"]}, format="json")
 
