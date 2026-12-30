@@ -346,8 +346,8 @@ class TestSlackIntegration:
         mock_client.conversations_info.return_value = {
             "channel": {
                 "id": "C123",
-                "name": "huge_channel",
-                "is_private": False,
+                "name": "huge_private_channel",
+                "is_private": True,
                 "is_ext_shared": False,
                 "num_members": 50000,
             }
@@ -361,7 +361,8 @@ class TestSlackIntegration:
 
         assert channel is not None
         assert channel["id"] == "C123"
-        assert channel["name"] == "huge_channel"
+        assert channel["name"] == PRIVATE_CHANNEL_WITHOUT_ACCESS
+        assert channel["is_private_without_access"] is True
 
     @patch("posthog.models.integration.slack.WebClient")
     def test_get_channel_by_id_masks_a_private_name_it_cannot_prove_access_to(self, mock_webclient_class):
@@ -401,8 +402,8 @@ class TestSlackIntegration:
         mock_client.conversations_info.return_value = {
             "channel": {
                 "id": "C123",
-                "name": "big_channel",
-                "is_private": False,
+                "name": "big_private_channel",
+                "is_private": True,
                 "is_ext_shared": False,
                 "num_members": 1500,
             }
@@ -622,7 +623,7 @@ class TestSlackIntegration:
         channel = slack.get_channel_by_id("C123", True, "test_user_id")
 
         mock_client.conversations_info.assert_called_once_with(channel="C123", include_num_members=True)
-        mock_client.conversations_members.assert_called_once_with(channel="C123", limit=1000, cursor=None)
+        mock_client.conversations_members.assert_not_called()
 
         assert channel is not None
         assert channel["id"] == "C123"
@@ -648,13 +649,54 @@ class TestSlackIntegration:
         channel = slack.get_channel_by_id("C123", False, "test_user_id")
 
         mock_client.conversations_info.assert_called_once_with(channel="C123", include_num_members=True)
-        mock_client.conversations_members.assert_called_once_with(channel="C123", limit=1000, cursor=None)
+        mock_client.conversations_members.assert_not_called()
 
         assert channel is not None
         assert channel["id"] == "C123"
         assert channel["name"] == "general"
         assert not channel["is_private"]
         assert not channel["is_private_without_access"]
+
+    @patch("posthog.models.integration.slack.WebClient")
+    def test_get_channel_by_id_public_channel_resolves_when_authed_user_is_not_a_member(self, mock_webclient_class):
+        mock_client = MagicMock()
+        mock_webclient_class.return_value = mock_client
+
+        mock_client.conversations_info.return_value = {
+            "channel": {"id": "C123", "name": "general", "is_private": False, "is_ext_shared": False, "num_members": 10}
+        }
+
+        slack = SlackIntegration(self.integration)
+        channel = slack.get_channel_by_id("C123", True, "someone_else")
+
+        assert channel is not None
+        assert channel["id"] == "C123"
+        assert channel["name"] == "general"
+        mock_client.conversations_members.assert_not_called()
+
+    @patch("posthog.models.integration.slack.WebClient")
+    def test_get_channel_by_id_private_channel_hidden_from_non_member(self, mock_webclient_class):
+        mock_client = MagicMock()
+        mock_webclient_class.return_value = mock_client
+
+        mock_client.conversations_info.return_value = {
+            "channel": {
+                "id": "CP123",
+                "name": "secret_leadership_channel",
+                "is_private": True,
+                "is_ext_shared": False,
+                "num_members": 10,
+            }
+        }
+        mock_client.conversations_members.return_value = {
+            "members": ["U1", "U2"],
+            "response_metadata": {"next_cursor": ""},
+        }
+
+        slack = SlackIntegration(self.integration)
+        channel = slack.get_channel_by_id("CP123", True, "test_user_id")
+
+        assert channel is None
 
     def test_granted_scopes_parses_comma_separated_string(self):
         self.integration.config["scope"] = "chat:write,users:read,users:read.email"
