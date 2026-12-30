@@ -1070,6 +1070,39 @@ class TestActionApi(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
         assert action_result["reference_count"] == 4
 
 
+class TestActionRestoreNameUniqueness(APIBaseTest):
+    def _url(self, action_id: int) -> str:
+        return f"/api/projects/{self.team.id}/actions/{action_id}/"
+
+    def test_restoring_a_deleted_action_rejects_a_name_taken_by_a_live_action(self) -> None:
+        original = Action.objects.create(team=self.team, name="signup completed")
+        assert self.client.patch(self._url(original.id), {"deleted": True}, format="json").status_code == 200
+        replacement = Action.objects.create(team=self.team, name="signup completed")
+
+        response = self.client.patch(self._url(original.id), {"deleted": False}, format="json")
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert response.json() == {
+            "type": "validation_error",
+            "code": "unique",
+            "detail": f"This project already has an action with this name, ID {replacement.id}",
+            "attr": "name",
+        }
+        original.refresh_from_db()
+        assert original.deleted is True
+        assert Action.objects.filter(team=self.team, name="signup completed", deleted=False).count() == 1
+
+    def test_restoring_a_deleted_action_succeeds_when_its_name_is_free(self) -> None:
+        original = Action.objects.create(team=self.team, name="signup completed")
+        assert self.client.patch(self._url(original.id), {"deleted": True}, format="json").status_code == 200
+
+        response = self.client.patch(self._url(original.id), {"deleted": False}, format="json")
+
+        assert response.status_code == status.HTTP_200_OK, response.content
+        original.refresh_from_db()
+        assert original.deleted is False
+
+
 class TestActionBulkUpdateTags(APILicensedTest):
     def setUp(self):
         super().setUp()

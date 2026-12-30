@@ -364,10 +364,12 @@ class ActionSerializer(UserAccessControlSerializerMixin, serializers.Serializer)
                 code="blank",
             )
 
-        if "name" in attrs:
+        is_restoring = bool(instance is not None and instance.deleted and attrs.get("deleted") is False)
+        if "name" in attrs or is_restoring:
+            name = attrs["name"] if "name" in attrs else cast(str, instance.name if instance else "")
             colliding_action_id = api.find_action_id_by_name(
                 team_id=instance.team_id if instance else self.context["view"].team_id,
-                name=attrs["name"],
+                name=name,
                 exclude_action_id=instance.id if instance else None,
             )
             if colliding_action_id is not None:
