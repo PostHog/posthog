@@ -1,6 +1,6 @@
 # Bing Ads Marketing Source Adapter
 
-from posthog.schema import MarketingAnalyticsDrillDownLevel, NativeMarketingSource
+from posthog.schema import NativeMarketingSource
 
 from posthog.hogql import ast
 
@@ -24,9 +24,10 @@ class BingAdsAdapter(MarketingSourceAdapter[BingAdsConfig]):
 
     Bing's performance reports embed `ad_group_id` / `ad_group_name` /
     `campaign_id` / `campaign_name` (and at ad level, also `ad_id` / `ad_title`)
-    directly as columns, so there's no separate entity table at AD_GROUP / AD —
-    the report is both. `_uses_unified_entity_stats` flips the base FROM/GROUP BY
-    builders into the no-join code path.
+    directly as columns, so there's no separate entity table at any drill-down level.
+    The report is the FROM table, anchored before the entity table so deleted or
+    unsynced campaigns still keep their historical spend. `_uses_unified_entity_stats`
+    flips the base GROUP BY builders into the no-join code path for AD_GROUP / AD.
     """
 
     _source_type = NativeMarketingSource.BING_ADS
@@ -80,6 +81,22 @@ class BingAdsAdapter(MarketingSourceAdapter[BingAdsConfig]):
 
     def _get_source_name_field(self) -> ast.Expr:
         return ast.Call(name="toString", args=[ast.Constant(value="bing")])
+
+    def _get_campaign_name_field(self) -> ast.Expr:
+        """Read the campaign name embedded in the performance report, never the entity table."""
+        report_table_name = self._level_tables().stats_table.name
+        return ast.Call(
+            name="toString",
+            args=[ast.Field(chain=[report_table_name, self._unified_campaign_name_column])],
+        )
+
+    def _get_campaign_id_field(self) -> ast.Expr:
+        """Read the campaign id embedded in the performance report, never the entity table."""
+        report_table_name = self._level_tables().stats_table.name
+        return ast.Call(
+            name="toString",
+            args=[ast.Field(chain=[report_table_name, self._unified_campaign_pk_column])],
+        )
 
     def _get_impressions_field(self) -> ast.Expr:
         stats_table_name = self._level_tables().stats_table.name
@@ -158,30 +175,13 @@ class BingAdsAdapter(MarketingSourceAdapter[BingAdsConfig]):
         return ast.Call(name="toFloat", args=[sum])
 
     def _get_from(self) -> ast.JoinExpr:
-        """At AD_GROUP / AD the base unified-mode FROM applies (just `FROM <report>`,
-        no joins). At CAMPAIGN we override because Bing requires explicit toString
-        casts on both sides of the join: `campaigns.id` is Int64 in the warehouse but
-        the report's `campaign_id` arrives as a String, and without casts the join
-        silently produces zero matches.
+        """Anchor every drill-down level on the performance report only.
+
+        The report embeds campaign id and name, and Bing's entity endpoint never returns
+        deleted campaigns (and can lag behind the report for any other sync gap). Joining
+        the report from the campaigns table would silently drop spend for those campaigns;
+        with the report as the FROM table every report row keeps its spend. AD_GROUP / AD
+        already used the report via the base unified path; this extends the same shape to
+        CAMPAIGN.
         """
-        if self.context.drill_down_level in (
-            MarketingAnalyticsDrillDownLevel.AD_GROUP,
-            MarketingAnalyticsDrillDownLevel.AD,
-        ):
-            return super()._get_from()
-
-        campaign_table_name = self.config.campaign_table.name
-        stats_table_name = self.config.stats_table.name
-
-        left_field = ast.Call(name="toString", args=[ast.Field(chain=[campaign_table_name, "id"])])
-        right_field = ast.Call(name="toString", args=[ast.Field(chain=[stats_table_name, "campaign_id"])])
-        join_condition_expr = ast.CompareOperation(left=left_field, op=ast.CompareOperationOp.Eq, right=right_field)
-
-        return ast.JoinExpr(
-            table=ast.Field(chain=[campaign_table_name]),
-            next_join=ast.JoinExpr(
-                table=ast.Field(chain=[stats_table_name]),
-                join_type="LEFT JOIN",
-                constraint=ast.JoinConstraint(expr=join_condition_expr, constraint_type="ON"),
-            ),
-        )
+        return ast.JoinExpr(table=ast.Field(chain=[self._level_tables().stats_table.name]))
