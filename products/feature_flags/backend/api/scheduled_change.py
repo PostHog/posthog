@@ -327,8 +327,8 @@ class ScheduledChangeSerializer(serializers.ModelSerializer):
             self._reject_unsupported_target(feature_flag, validated_data.get("payload", {}))
             reject_unreadable_scheduled_change(feature_flag, validated_data.get("payload", {}), request.user)
 
-        # Capture the project's timezone at creation time so cron recurrence resolves
-        # wall-clock fields in that timezone, independent of later team.timezone changes.
+        # Capture the project's timezone at creation time so recurring schedules resolve
+        # wall-clock time in that timezone, independent of later team.timezone changes.
         team = self.context["get_team"]()
         validated_data["timezone"] = team.timezone
 
