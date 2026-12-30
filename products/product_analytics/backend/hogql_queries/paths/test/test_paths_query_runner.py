@@ -15,7 +15,9 @@ from django.utils.timezone import now
 from dateutil.relativedelta import relativedelta
 from parameterized import parameterized
 
-from posthog.schema import CachedPathsQueryResponse, DashboardFilter, IntervalType, PathsFilter, PathsQuery
+from posthog.schema import CachedPathsQueryResponse, DashboardFilter, IntervalType, PathsFilter, PathsQuery, PathType
+
+from posthog.hogql import ast
 
 from posthog.models import Team
 
@@ -1284,3 +1286,34 @@ class TestPathsDashboardFilters(BaseTest):
         runner.apply_dashboard_filters(DashboardFilter(filterTestAccounts=dashboard_filter))
 
         assert runner.query.filterTestAccounts is expected
+
+    @parameterized.expand(
+        [
+            ("custom_only", [PathType.CUSTOM_EVENT]),
+            ("custom_with_pageview", [PathType.FIELD_PAGEVIEW, PathType.CUSTOM_EVENT]),
+        ]
+    )
+    def test_custom_event_paths_include_feature_flag_view_and_interaction_events(
+        self, _name: str, include_event_types: list[PathType]
+    ) -> None:
+        runner = PathsQueryRunner(
+            query=PathsQuery(pathsFilter=PathsFilter(includeEventTypes=include_event_types)),
+            team=self.team,
+        )
+
+        conditions = runner._get_event_query()
+        assert len(conditions) == 1
+        outer = conditions[0]
+        assert isinstance(outer, ast.And)
+        event_filter = outer.exprs[0]
+        assert isinstance(event_filter, ast.Or)
+        constants = {
+            expr.right.value
+            for expr in event_filter.exprs
+            if isinstance(expr, ast.CompareOperation) and isinstance(expr.right, ast.Constant)
+        }
+        assert {"$feature_view", "$feature_interaction"} <= constants
+        assert any(
+            isinstance(expr, ast.Not) and isinstance(expr.expr, ast.Call) and expr.expr.name == "startsWith"
+            for expr in event_filter.exprs
+        )

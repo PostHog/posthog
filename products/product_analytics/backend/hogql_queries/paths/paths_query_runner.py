@@ -102,6 +102,10 @@ class PathsQueryRunner(AnalyticsQueryRunner[PathsQueryResponse]):
 
         if PathType.CUSTOM_EVENT in self.query.pathsFilter.includeEventTypes:
             or_conditions.append(parse_expr("NOT startsWith(events.event, '$')"))
+            # These two posthog-js feature flag interaction events start with `$` like internal
+            # events, but they describe user behaviour and are useful in paths.
+            for event_name in ("$feature_view", "$feature_interaction"):
+                or_conditions.append(parse_expr("event = {event}", {"event": ast.Constant(value=event_name)}))
 
         if or_conditions:
             conditions.append(ast.Or(exprs=or_conditions))
