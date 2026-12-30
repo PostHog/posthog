@@ -76,6 +76,10 @@ INBOUND_TOKEN_PATTERN = re.compile(r"^team-([a-f0-9]+)@")
 OUTBOUND_CAPTURE_LOCAL_PART = "sent"
 _VIA_SUFFIX_RE = re.compile(r"\s+via\s+.+$", re.IGNORECASE)
 _BASIC_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+# Mailgun decodes RFC 2047 display names and drops quotes, so a display name containing a comma
+# arrives as `Doe, Jérôme <jerome@customer.com>`. parseaddr reads the comma as an address separator
+# and returns no address; this recovers the single mailbox only when the name has no angle brackets.
+_ANGLE_MAILBOX_RE = re.compile(r"^(?P<name>[^<>]*?)\s*<(?P<addr>[^<>\s]+@[^<>\s]+)>\s*$")
 _MESSAGE_ID_RE = re.compile(r"<[^<>\s]+>")
 _FORWARDING_CHALLENGE_RE = re.compile(rf"{re.escape(FORWARDING_CHALLENGE_MARKER)}(?P<token>[A-Za-z0-9_.:-]{{1,1000}})")
 _DKIM_SIGNATURE_TEXT_RE = re.compile(r"[\x20-\x7e\t\r\n]*")
@@ -632,13 +636,24 @@ def _parse_sent_at(request: MailgunRequest) -> datetime:
     return now
 
 
+def _parse_from_header(from_header: str) -> tuple[str, str]:
+    """Parse the inbound From mailbox, recovering a Mailgun-decoded display name containing commas."""
+    name, address = parseaddr(from_header)
+    if address:
+        return name, address
+    match = _ANGLE_MAILBOX_RE.match(from_header.strip())
+    if match is not None:
+        return match.group("name").strip().strip('"'), match.group("addr").strip()
+    return name, address
+
+
 def _parse_inbound_email(request: MailgunRequest, config: EmailChannel) -> ParsedEmail | None:
     message_ids = _parse_message_ids(request.POST.get("Message-Id", ""))
     if not message_ids:
         return None
 
     from_header = request.POST.get("from", "")
-    sender_name, sender_email = parseaddr(from_header)
+    sender_name, sender_email = _parse_from_header(from_header)
     if not sender_email:
         sender_email = request.POST.get("sender", "")
     sender_email = sender_email.strip().lower()[:400]
