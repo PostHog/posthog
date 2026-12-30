@@ -2808,6 +2808,7 @@ class SignalReportAction(TeamScopedRootMixin, UUIDModel):
         action_type: "SignalReportAction.ActionType",
         metadata: dict[str, Any] | None = None,
         bump_count: bool = True,
+        surface: str | None = None,
     ) -> None:
         """Upsert one interaction: bump the existing row or create it.
 
@@ -2817,6 +2818,10 @@ class SignalReportAction(TeamScopedRootMixin, UUIDModel):
         ``bump_count=False`` refreshes an existing row (metadata, ``last_at``) without counting
         it as a new interaction — for follow-up requests that amend one the row already counted,
         like the note trailing a thumbs rating. A create still starts at 1.
+
+        Each successful call also schedules the server-side `signals_report_action_recorded`
+        event after the write commits, so engagement history keeps every recorded act while the
+        table stays one row per person and action type.
         """
         now = timezone.now()
         updates: dict[str, Any] = {"last_at": now}
@@ -2825,20 +2830,29 @@ class SignalReportAction(TeamScopedRootMixin, UUIDModel):
         if metadata is not None:
             updates["metadata"] = metadata
         row = cls.objects.for_team(team_id).filter(report_id=report_id, user_id=user_id, type=action_type)
-        if row.update(**updates):
-            return
-        try:
-            with transaction.atomic():
-                cls.objects.for_team(team_id).create(
-                    team_id=team_id,
-                    report_id=report_id,
-                    user_id=user_id,
-                    type=action_type,
-                    metadata=metadata or {},
-                    last_at=now,
-                )
-        except IntegrityError:
-            row.update(**updates)
+        if not row.update(**updates):
+            try:
+                with transaction.atomic():
+                    cls.objects.for_team(team_id).create(
+                        team_id=team_id,
+                        report_id=report_id,
+                        user_id=user_id,
+                        type=action_type,
+                        metadata=metadata or {},
+                        last_at=now,
+                    )
+            except IntegrityError:
+                row.update(**updates)
+
+        from products.signals.backend.report_action_events import schedule_report_action_recorded  # noqa: PLC0415
+
+        schedule_report_action_recorded(
+            team_id=team_id,
+            report_ids=[str(report_id)],
+            user_id=user_id,
+            action_type=str(action_type),
+            surface=surface,
+        )
 
 
 class SignalReportCheck(UUIDModel):

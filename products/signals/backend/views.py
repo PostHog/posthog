@@ -2598,7 +2598,11 @@ class SignalReportViewSet(
         if len(set(requested)) != len(ids):
             raise NotFound("One or more reports are unavailable.")
         states = report_read_states(
-            self.team_id, request.user.id, [str(id) for id in ids], serializer.validated_data.get("read")
+            self.team_id,
+            request.user.id,
+            [str(id) for id in ids],
+            serializer.validated_data.get("read"),
+            surface="mcp" if is_mcp_request(request) else "inbox",
         )
         return Response(ReportReadStateResponseSerializer({"states": states}).data)
 
@@ -5193,6 +5197,7 @@ class SignalReportViewSet(
                 action_type=SignalReportAction.ActionType.FEEDBACK,
                 metadata={"sentiment": data["sentiment"], **({"note": note} if note else {})},
                 bump_count=not note and data["sentiment"] is not None,
+                surface="inbox",
             )
             if not note and data["sentiment"] is not None:
                 capture_background_report_events(
@@ -5248,6 +5253,7 @@ class SignalReportViewSet(
                 report_id=str(report.id),
                 user_id=request.user.id,
                 action_type=SignalReportAction.ActionType.VIEW,
+                surface="inbox",
             )
             capture_background_report_events(
                 team=self.team, user=request.user, event=BACKGROUND_REPORT_VIEWED_EVENT, report_ids=[str(report.id)]
