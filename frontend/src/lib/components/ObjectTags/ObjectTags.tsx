@@ -239,20 +239,15 @@ export function ObjectTags({
                         </Popover>
                     )}
                     {!staticOnly && onChange && saving !== undefined && (
-                        <span className="inline-flex font-normal">
-                            <LemonTag
-                                type="none"
-                                onClick={() => {
-                                    setEditingTags(true)
-                                }}
-                                data-attr="button-add-tag"
-                                icon={hasTags ? <IconPencil /> : <IconPlus />}
-                                className="border border-dashed"
-                                size={actionButtonSize}
-                            >
-                                {hasTags ? editLabel : addLabel}
-                            </LemonTag>
-                        </span>
+                        <LemonButton
+                            type="secondary"
+                            size={actionButtonSize === 'small' ? 'xxsmall' : 'xsmall'}
+                            icon={hasTags ? <IconPencil /> : <IconPlus />}
+                            onClick={() => setEditingTags(true)}
+                            data-attr="button-add-tag"
+                        >
+                            {hasTags ? editLabel : addLabel}
+                        </LemonButton>
                     )}
                 </>
             )}
