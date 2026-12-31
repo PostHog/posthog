@@ -13,6 +13,7 @@ import type {
     JSONRPCRequest,
     ListPromptsRequest,
     ListResourcesRequest,
+    ListResourceTemplatesRequest,
     ListToolsRequest,
     PingRequest,
     ReadResourceRequest,
@@ -83,6 +84,7 @@ const Method = {
     ToolsList: 'tools/list' as ListToolsRequest['method'],
     ToolsCall: 'tools/call' as CallToolRequest['method'],
     ResourcesList: 'resources/list' as ListResourcesRequest['method'],
+    ResourcesTemplatesList: 'resources/templates/list' as ListResourceTemplatesRequest['method'],
     ResourcesRead: 'resources/read' as ReadResourceRequest['method'],
     PromptsList: 'prompts/list' as ListPromptsRequest['method'],
     PromptsGet: 'prompts/get' as GetPromptRequest['method'],
@@ -115,6 +117,7 @@ const CACHEABLE_METHODS: Set<string> = new Set([
     Method.Discover,
     Method.ToolsList,
     Method.ResourcesList,
+    Method.ResourcesTemplatesList,
     Method.ResourcesRead,
     Method.PromptsList,
 ])
@@ -574,6 +577,9 @@ class McpDispatcher {
                 )
             case Method.ResourcesList:
                 return this.resourceCatalog.getResourcesList(props.resources)
+            case Method.ResourcesTemplatesList:
+                // Clients may ask for templates whenever `resources` is advertised. There are none.
+                return { resourceTemplates: [] }
             case Method.ResourcesRead:
                 if (isSkillUri(params?.uri)) {
                     const served = this.servedSkillsFor(state!)
