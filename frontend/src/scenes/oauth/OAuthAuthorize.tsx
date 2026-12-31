@@ -21,6 +21,7 @@ import { AuthCardTitle } from 'scenes/authentication/shared/authScene/AuthCardTi
 import { InlineCreateForm } from 'scenes/authentication/shared/InlineCreateForm'
 import { organizationLogic } from 'scenes/organizationLogic'
 import ScopeAccessSelector from 'scenes/settings/user/scopes/ScopeAccessSelector'
+import { userLogic } from 'scenes/userLogic'
 
 import { impersonationNoticeLogic } from '~/layout/navigation/ImpersonationNotice/impersonationNoticeLogic'
 import { AvailableFeature } from '~/types'
@@ -147,6 +148,7 @@ export const OAuthAuthorize = (): JSX.Element => {
     } = useActions(oauthAuthorizeLogic)
 
     const { isReadOnly: isImpersonationReadOnly, isImpersonated } = useValues(impersonationNoticeLogic)
+    const { logout } = useActions(userLogic)
     const { guardAvailableFeature } = useValues(upgradeModalLogic)
     const { currentOrganization, currentOrganizationProjectCount, projectCreationForbiddenReason } =
         useValues(organizationLogic)
@@ -340,6 +342,15 @@ export const OAuthAuthorize = (): JSX.Element => {
                                 .map((part) => ` · ${part}`)
                                 .join('')}
                         </span>
+                        <LemonButton
+                            type="tertiary"
+                            size="small"
+                            className="shrink-0"
+                            onClick={() => logout(true)}
+                            data-attr="oauth-authorize-not-you"
+                        >
+                            Not you? Log out
+                        </LemonButton>
                     </div>
                 )}
             </div>
