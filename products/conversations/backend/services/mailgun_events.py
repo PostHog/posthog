@@ -857,7 +857,7 @@ def _forward_attribution_enabled(team: Team) -> bool:
 
 
 def _forwarded_original_message(email: ParsedEmail, config: EmailChannel) -> _ForwardedMessage | None:
-    """Find the message a team member forwarded, when the forward went only to the team."""
+    """Find the message a team member forwarded, when the forward only added the team or the sender's colleagues."""
     forwarded = _forwarded_message(email.body_plain)
     if forwarded is None or not _forward_attribution_enabled(config.team):
         return None
@@ -872,6 +872,11 @@ def _forwarded_original_message(email: ParsedEmail, config: EmailChannel) -> _Fo
     internal_addresses.add(config.trusted_relay_sender.strip().lower())
     internal_addresses |= _team_member_emails(config.team, {sender.email, *recipients})
 
+    original_sender_domain = sender.email.rpartition("@")[2].lower()
+    # A customer thread can include colleagues on the sender's company domain. Shared
+    # mailbox providers (gmail.com, ...) cannot establish that relationship.
+    can_match_sender_domain = original_sender_domain and original_sender_domain not in _MAILBOX_PROVIDER_DOMAINS
+
     def is_internal(address: str) -> bool:
         return (
             address in internal_addresses
@@ -879,7 +884,12 @@ def _forwarded_original_message(email: ParsedEmail, config: EmailChannel) -> _Fo
             or _extract_inbound_token(address) == config.inbound_token
         )
 
-    if is_internal(sender.email) or any(not is_internal(address) for address in recipients - {sender.email}):
+    def is_allowed_recipient(address: str) -> bool:
+        return is_internal(address) or (
+            bool(can_match_sender_domain) and address.rpartition("@")[2].lower() == original_sender_domain
+        )
+
+    if is_internal(sender.email) or any(not is_allowed_recipient(address) for address in recipients - {sender.email}):
         return None
     return forwarded
 

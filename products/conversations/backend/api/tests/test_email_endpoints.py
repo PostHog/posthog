@@ -3032,6 +3032,14 @@ class TestEmailInboundForwardedByTeamMember(MailgunWebhookTestMixin, BaseTest):
         [
             ("copied_to_a_team_member", {"Cc": "Sam <sam@example.org>"}),
             ("copied_to_the_customer", {"Cc": "Jane Doe <jane@example.net>"}),
+            (
+                "copied_to_a_customer_colleague",
+                {"Cc": "Bob <bob@example.net>"},
+            ),
+            (
+                "sent_with_a_customer_colleague_in_to",
+                {"To": "support@example.com, Bob <bob@example.net>"},
+            ),
         ]
     )
     def test_forward_from_team_member_opens_ticket_for_original_sender(self, name: str, extra: dict[str, str]):
@@ -3069,6 +3077,17 @@ class TestEmailInboundForwardedByTeamMember(MailgunWebhookTestMixin, BaseTest):
         [
             ("sender_not_authenticated", {"X-Mailgun-Spf": ""}),
             ("sent_on_to_an_outsider", {"To": "support@example.com, Bob <bob@example.org>"}),
+            (
+                "copied_to_a_recipient_outside_the_customer_domain",
+                {"Cc": "Bob <bob@example.org>"},
+            ),
+            (
+                "customer_colleague_on_a_free_mail_domain_is_not_enough",
+                {
+                    "body-plain": _gmail_forward("Jane Doe <jane@gmail.com>"),
+                    "Cc": "Bob <bob@gmail.com>",
+                },
+            ),
             ("forwarded_sender_on_forwarders_domain", {"body-plain": _gmail_forward("Billing <billing@posthog.com>")}),
             ("forwarded_team_member", {"body-plain": _gmail_forward("Sam <sam@example.org>")}),
             ("copied_to_a_lookalike_inbound_address", {"Cc": "team-abc123@example.org"}),
