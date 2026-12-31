@@ -3,6 +3,7 @@ import './InsightLabel.scss'
 import clsx from 'clsx'
 import { useValues } from 'kea'
 
+import { IconCopy } from '@posthog/icons'
 import { LemonTag } from '@posthog/lemon-ui'
 
 import { EntityFilterInfo } from 'lib/components/EntityFilterInfo'
@@ -12,6 +13,7 @@ import { SeriesLetter } from 'lib/components/SeriesGlyph'
 import { formatEventName } from 'lib/insights/entityFilterNames'
 import { Tooltip } from 'lib/lemon-ui/Tooltip'
 import { hexToRGBA } from 'lib/utils/colors'
+import { copyToClipboard } from 'lib/utils/copyToClipboard'
 import { capitalizeFirstLetter, midEllipsis } from 'lib/utils/strings'
 import { ResultSeries, getResultSeriesCustomName } from 'scenes/insights/utils/resultSeries'
 
@@ -191,20 +193,33 @@ export function InsightLabel({
 
                     {pillValues.length > 0 && (
                         <div className="flex flex-wrap gap-1">
-                            {pillValues.map((pill) => (
-                                <Tooltip title={pill} key={pill}>
-                                    <LemonTag className="tag-pill">
-                                        {/* eslint-disable-next-line react/forbid-dom-props */}
-                                        <span className="truncate" style={{ maxWidth: pillMaxWidth }}>
-                                            {showPathCleaningHighlight
-                                                ? parseAliasToReadable(pill?.toString() ?? '')
-                                                : pillMidEllipsis
-                                                  ? midEllipsis(String(pill), 50)
-                                                  : pill}
-                                        </span>
-                                    </LemonTag>
-                                </Tooltip>
-                            ))}
+                            {pillValues.map((pill) => {
+                                const pillText = pill?.toString() ?? ''
+                                return (
+                                    <Tooltip title={pillText} key={pill}>
+                                        <LemonTag
+                                            className="tag-pill"
+                                            forceClickable
+                                            onClick={(event) => {
+                                                // Keep the click from toggling a surrounding checkbox or opening a drill-down.
+                                                event.preventDefault()
+                                                event.stopPropagation()
+                                                void copyToClipboard(pillText, 'breakdown value')
+                                            }}
+                                        >
+                                            {/* eslint-disable-next-line react/forbid-dom-props */}
+                                            <span className="truncate" style={{ maxWidth: pillMaxWidth }}>
+                                                {showPathCleaningHighlight
+                                                    ? parseAliasToReadable(pillText)
+                                                    : pillMidEllipsis
+                                                      ? midEllipsis(pillText, 50)
+                                                      : pill}
+                                            </span>
+                                            <IconCopy className="ml-1 inline-block size-3 shrink-0 opacity-60" />
+                                        </LemonTag>
+                                    </Tooltip>
+                                )
+                            })}
                         </div>
                     )}
                 </div>
