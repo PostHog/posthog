@@ -167,7 +167,7 @@ export function MetricsTable({
             accessibility={{ announcements }}
             onDragEnd={handleDragEnd}
         >
-            <div className={clsx('w-full overflow-x-auto', !embedded && 'rounded-md border')}>
+            <div className={clsx('@container w-full overflow-x-auto', !embedded && 'rounded-md border')}>
                 <table className="w-full border-collapse text-sm">
                     <colgroup>
                         <col className="min-w-[200px]" />

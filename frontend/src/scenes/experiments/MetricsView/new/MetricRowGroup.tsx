@@ -6,6 +6,7 @@ import React, { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 
 import { IconTrending } from '@posthog/icons'
+import { LemonBanner } from '@posthog/lemon-ui'
 
 import { IconTrendingDown } from 'lib/lemon-ui/icons'
 import { LemonCollapse } from 'lib/lemon-ui/LemonCollapse'
@@ -37,6 +38,10 @@ import {
 } from '~/scenes/experiments/MetricsView/shared/rowHeights'
 import { Experiment, BreakdownAttributionType } from '~/types'
 
+import {
+    getEmptyBreakdownHint,
+    getSingleEventProperty,
+} from 'products/experiments/frontend/components/MetricBreakdowns/getEmptyBreakdownHint'
 import { MetricBreakdownError } from 'products/experiments/frontend/components/MetricBreakdowns/MetricBreakdownError'
 import { MetricBreakdowns } from 'products/experiments/frontend/components/MetricBreakdowns/MetricBreakdowns'
 import {
@@ -68,6 +73,7 @@ import {
 import { isLaunched } from 'products/experiments/frontend/experimentStatus'
 import { DetailsModal } from 'products/experiments/frontend/modals/DetailsModal/DetailsModal'
 import { TimeseriesModal } from 'products/experiments/frontend/modals/TimeseriesModal/TimeseriesModal'
+import { sharedMetricsToExperimentMetrics } from 'products/experiments/frontend/utils'
 
 import { ChartCell } from './ChartCell'
 import { DetailsButton } from './DetailsButton'
@@ -85,6 +91,7 @@ interface CollapsibleBreakdownSectionProps {
     isLoading?: boolean
     exposuresLoading?: boolean
     isRecalculating?: boolean
+    hasCurrentResults?: boolean
     colors: ReturnType<typeof useChartColors>
     scale: ReturnType<typeof useAxisScale>
     onRemoveBreakdown: (index: number) => void
@@ -106,6 +113,7 @@ function CollapsibleBreakdownSection({
     isLoading,
     exposuresLoading,
     isRecalculating,
+    hasCurrentResults,
     colors,
     scale,
     onRemoveBreakdown,
@@ -134,6 +142,10 @@ function CollapsibleBreakdownSection({
 
     const totalRows = 1 + (breakdownResults[0]?.variants?.length || 0)
     const totalRowsHeightStyle = getScaledHeightStyle(totalRows)
+    const breakdownHint =
+        !isRecalculating && !isLoading && !exposuresLoading && hasCurrentResults
+            ? getEmptyBreakdownHint(metric, breakdownResults, experiment.exposure_criteria)
+            : null
 
     // Sync nested breakdown table column widths with parent table (only when expanded)
     useColumnWidthSync(
@@ -172,13 +184,22 @@ function CollapsibleBreakdownSection({
                         {
                             key: 'breakdowns',
                             header: (
-                                <div onClick={(e) => e.stopPropagation()}>
-                                    <MetricBreakdowns
-                                        metric={metric}
-                                        onRemoveBreakdown={onRemoveBreakdown}
-                                        onAttributionChange={onBreakdownAttributionChange}
-                                        onBreakdownLimitChange={onBreakdownLimitChange}
-                                    />
+                                <div className="flex w-full max-w-[100cqw] items-center">
+                                    <div className="shrink-0" onClick={(e) => e.stopPropagation()}>
+                                        <MetricBreakdowns
+                                            metric={metric}
+                                            onRemoveBreakdown={onRemoveBreakdown}
+                                            onAttributionChange={onBreakdownAttributionChange}
+                                            onBreakdownLimitChange={onBreakdownLimitChange}
+                                        />
+                                    </div>
+                                    {!isExpanded && breakdownHint && (
+                                        <span className="@container flex-1">
+                                            <span className="hidden ml-2 text-xs text-muted whitespace-nowrap @min-[10rem]:inline">
+                                                Only “None” shown
+                                            </span>
+                                        </span>
+                                    )}
                                 </div>
                             ),
                             // Render no content (non-expandable disabled header) when recalculating (stale
@@ -187,6 +208,11 @@ function CollapsibleBreakdownSection({
                             content:
                                 isRecalculating || breakdownResults.length === 0 ? null : (
                                     <div className="p-0 -m-4">
+                                        {isExpanded && breakdownHint && (
+                                            <LemonBanner type="info" square hideIcon={false} className="max-w-[100cqw]">
+                                                <span role="note">{breakdownHint}</span>
+                                            </LemonBanner>
+                                        )}
                                         <table ref={nestedTableRef} className="w-full">
                                             <tbody>
                                                 {breakdownResults.map((breakdownResult, breakdownIndex) => {
@@ -662,10 +688,25 @@ export function MetricRowGroup({
     const scale = useAxisScale(axisRange, VIEW_BOX_WIDTH, SVG_EDGE_MARGIN)
 
     const { reportExperimentTimeseriesViewed, refreshExperimentResults } = useActions(experimentLogic)
-    const { variants } = useValues(experimentLogic)
+    const { variants, unmodifiedExperiment } = useValues(experimentLogic)
     const { baseCurrency } = useValues(teamLogic)
-    const { isRecalculating, metricRetries } = useValues(experimentMetricsLogic({ experiment }))
+    const { isRecalculating, metricRetries, currentRecalculation } = useValues(experimentMetricsLogic({ experiment }))
     const { triggerRecalculation } = useActions(experimentMetricsLogic({ experiment }))
+
+    // A refresh uses the saved breakdown, even if the row still shows a pending or rejected edit.
+    const savedMetrics = isSecondary ? unmodifiedExperiment?.metrics_secondary : unmodifiedExperiment?.metrics
+    const savedMetric =
+        savedMetrics?.find((saved) => saved.uuid === metric.uuid) ??
+        sharedMetricsToExperimentMetrics(
+            unmodifiedExperiment?.saved_metrics,
+            isSecondary ? 'secondary' : 'primary'
+        ).find((saved) => saved.uuid === metric.uuid)
+    const savedProperty =
+        savedMetric?.kind === NodeKind.ExperimentMetric ? getSingleEventProperty(savedMetric) : undefined
+    const [resultConfig, setResultConfig] = useState({ result, savedProperty })
+    if (resultConfig.result !== result) {
+        setResultConfig({ result, savedProperty })
+    }
 
     const handleRetry = (): void => {
         triggerRecalculation('manual_retry')
@@ -1267,6 +1308,13 @@ export function MetricRowGroup({
                     isLoading={isLoading}
                     exposuresLoading={exposuresLoading}
                     isRecalculating={isRecalculating}
+                    hasCurrentResults={
+                        resultConfig.savedProperty === savedProperty &&
+                        savedProperty === getSingleEventProperty(metric) &&
+                        currentRecalculation?.results?.some(
+                            (row) => row.metric_uuid === metric.uuid && row.configuration_status === 'current'
+                        )
+                    }
                     colors={colors}
                     scale={scale}
                     onRemoveBreakdown={onRemoveBreakdown}
