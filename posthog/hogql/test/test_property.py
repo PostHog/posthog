@@ -201,6 +201,16 @@ class TestProperty(BaseTest):
             # `$group_key` is the group's key column, not an entry in its property JSON
             ("event_scope", {"group_type_index": 0, "value": "org_123"}, None, "group_0.key = 'org_123'"),
             ("group_scope", {"group_type_index": 2, "value": "org_123"}, "group", "key = 'org_123'"),
+            # groups.key is a non-nullable String, so a missing group reads '' rather than NULL
+            ("event_scope_is_set", {"group_type_index": 0, "operator": "is_set"}, None, "group_0.key != ''"),
+            ("group_scope_is_set", {"group_type_index": 2, "operator": "is_set"}, "group", "key != ''"),
+            (
+                "event_scope_is_not_set",
+                {"group_type_index": 0, "operator": "is_not_set"},
+                None,
+                "group_0.key = ''",
+            ),
+            ("group_scope_is_not_set", {"group_type_index": 2, "operator": "is_not_set"}, "group", "key = ''"),
             # groups.key is a String column, so a numeric key has to reach it as a string
             ("numeric_value", {"group_type_index": 0, "value": 13}, None, "group_0.key = '13'"),
             (
