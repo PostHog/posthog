@@ -1,5 +1,8 @@
 .env
+.env.*
 .git
 .github
+__pycache__
+*.pyc
 docker
 target
