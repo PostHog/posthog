@@ -149,6 +149,11 @@ export function defineMcpProtocolTests(
             expect(uris.some((u) => u.startsWith('ui://'))).toBe(true)
         })
 
+        it('answers resource template discovery with an empty list', async () => {
+            const { resourceTemplates } = await client.listResourceTemplates()
+            expect(resourceTemplates).toEqual([])
+        })
+
         it('reads a UI app resource end-to-end', async () => {
             const { resources } = await client.listResources()
             const uiApp = resources.find((r) => r.uri.startsWith('ui://'))
@@ -1943,6 +1948,20 @@ export function defineStatelessProtocolTests(
             expect(result.resultType).toBe('complete')
             expect(result.ttlMs).toBe(0)
             expect(result.cacheScope).toBe('private')
+        })
+
+        it('answers resources/templates/list with an empty cacheable list and HTTP 200', async () => {
+            const harness = await getHarness()
+            const { response, json } = await postSingle(harness, 'resources/templates/list', statelessParams())
+
+            expect(response.status).toBe(200)
+            expect(json.error).toBeUndefined()
+            expect(json.result).toMatchObject({
+                resourceTemplates: [],
+                resultType: 'complete',
+                ttlMs: 0,
+                cacheScope: 'private',
+            })
         })
 
         // A legacy version in `_meta` is just as unsupported as an unknown one:
