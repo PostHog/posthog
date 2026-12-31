@@ -7,7 +7,7 @@ import { SeriesGlyph } from 'lib/components/SeriesGlyph'
 import { formatAggregationAxisValue } from 'lib/insights/aggregationAxisFormat'
 import { parseDateInTimezone } from 'lib/utils/datetime'
 import { percentage } from 'lib/utils/numbers'
-import { alphabet } from 'lib/utils/strings'
+import { seriesLetter } from 'lib/utils/strings'
 import { shortTimeZone } from 'lib/utils/timezones'
 import { formatAggregationValue } from 'scenes/insights/utils'
 import type { ResultSeries } from 'scenes/insights/utils/resultSeries'
@@ -161,7 +161,7 @@ export function SeriesLabel({
                 // eslint-disable-next-line react/forbid-dom-props
                 style={{ color: 'currentColor', borderColor: 'currentColor' }}
             >
-                {alphabet[datum.series?.order ?? datum.order]}
+                {seriesLetter(datum.series?.order ?? datum.order)}
             </SeriesGlyph>
         ) : null
 

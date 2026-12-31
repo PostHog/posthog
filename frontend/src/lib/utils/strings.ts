@@ -189,6 +189,23 @@ export function wordPluralize(word: string): string {
 
 export const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('')
 
+/**
+ * Spreadsheet-style letter label for a zero-based series index:
+ * A..Z, then AA..AZ, BA..ZZ, AAA, and so on.
+ */
+export function seriesLetter(index: number): string {
+    if (!Number.isFinite(index) || index < 0) {
+        return ''
+    }
+    let remaining = Math.floor(index)
+    let label = ''
+    do {
+        label = alphabet[remaining % 26] + label
+        remaining = Math.floor(remaining / 26) - 1
+    } while (remaining >= 0)
+    return label
+}
+
 export function endWithPunctation(text?: string | null): string {
     let trimmedText = text?.trim()
     if (!trimmedText) {

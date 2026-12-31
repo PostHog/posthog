@@ -4,7 +4,7 @@ import { ReactNode, useCallback, useMemo, useState } from 'react'
 
 import { formatAggregationAxisValue } from 'lib/insights/aggregationAxisFormat'
 import { COUNTRY_CODE_TO_LONG_NAME } from 'lib/utils/country'
-import { alphabet } from 'lib/utils/strings'
+import { seriesLetter } from 'lib/utils/strings'
 import { entityFilterLogic } from 'scenes/insights/filters/ActionFilter/entityFilterLogic'
 import { insightLogic } from 'scenes/insights/insightLogic'
 import { formatBreakdownLabel } from 'scenes/insights/utils'
@@ -291,7 +291,7 @@ export function useInsightsTableModel({
         columns.push({
             kind: 'event-count',
             key: 'breakdown_event_count',
-            title: `Events (${alphabet.slice(0, seriesCount).join(' + ')})`,
+            title: `Events (${Array.from({ length: seriesCount }, (_, index) => seriesLetter(index)).join(' + ')})`,
             sorter: (a, b) => (a.breakdown_event_count ?? 0) - (b.breakdown_event_count ?? 0),
         })
     }
