@@ -3,7 +3,7 @@ import { useValues } from 'kea'
 import { getSeriesColor } from 'lib/colors'
 import { themeLogic } from 'lib/logic/themeLogic'
 import { RGBToRGBA, hexToRGBA, lightenDarkenColor } from 'lib/utils/colors'
-import { alphabet } from 'lib/utils/strings'
+import { seriesLetter } from 'lib/utils/strings'
 
 interface SeriesGlyphProps {
     className?: string
@@ -48,7 +48,7 @@ export function SeriesLetter({ className, hasBreakdown, seriesIndex, seriesColor
                       }
             }
         >
-            {alphabet[seriesIndex]}
+            {seriesLetter(seriesIndex)}
         </SeriesGlyph>
     )
 }

@@ -3,7 +3,7 @@ import { useValues } from 'kea'
 import { PROPERTY_FILTER_TYPE_TO_TAXONOMIC_FILTER_GROUP_TYPE } from 'lib/components/PropertyFilters/utils'
 import { RETENTION_FIRST_OCCURRENCE_MATCHING_FILTERS } from 'lib/constants'
 import { getDisplayNameFromEntityFilter } from 'lib/insights/entityFilterNames'
-import { alphabet, capitalizeFirstLetter } from 'lib/utils/strings'
+import { capitalizeFirstLetter, seriesLetter } from 'lib/utils/strings'
 import { getDisplayNameFromEntityNode, humanizePathsEventTypes } from 'scenes/insights/utils'
 
 import { cohortsModel } from '~/models/cohortsModel'
@@ -140,7 +140,7 @@ export function summarizeInsightQuery(query: InsightQueryNode, context: SummaryC
                     }`
                 }
                 if (query.trendsFilter?.formula) {
-                    series = `${alphabet[index].toUpperCase()}. ${series}`
+                    series = `${seriesLetter(index)}. ${series}`
                 }
                 return series
             })

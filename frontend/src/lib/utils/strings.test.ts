@@ -5,6 +5,7 @@ import {
     identifierToHuman,
     midEllipsis,
     pluralize,
+    seriesLetter,
     splitFullName,
     wordPluralize,
 } from 'lib/utils/strings'
@@ -130,6 +131,26 @@ describe('strings utils', () => {
         it('returns a blank first name for blank input', () => {
             expect(splitFullName('')).toEqual({ first_name: '', last_name: undefined })
             expect(splitFullName('   ')).toEqual({ first_name: '', last_name: undefined })
+        })
+    })
+    describe('seriesLetter()', () => {
+        it('names the first 26 series with single letters', () => {
+            expect(seriesLetter(0)).toEqual('A')
+            expect(seriesLetter(1)).toEqual('B')
+            expect(seriesLetter(25)).toEqual('Z')
+        })
+        it('continues with spreadsheet-style double and triple letters after Z', () => {
+            expect(seriesLetter(26)).toEqual('AA')
+            expect(seriesLetter(27)).toEqual('AB')
+            expect(seriesLetter(51)).toEqual('AZ')
+            expect(seriesLetter(52)).toEqual('BA')
+            expect(seriesLetter(701)).toEqual('ZZ')
+            expect(seriesLetter(702)).toEqual('AAA')
+        })
+        it('returns an empty label for invalid indexes', () => {
+            expect(seriesLetter(-1)).toEqual('')
+            expect(seriesLetter(Number.NaN)).toEqual('')
+            expect(seriesLetter(Number.POSITIVE_INFINITY)).toEqual('')
         })
     })
 })
