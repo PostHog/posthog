@@ -1,11 +1,14 @@
 import '@testing-library/jest-dom'
 
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
+import { LemonModal } from '../LemonModal'
 import { LemonInputSelect } from './LemonInputSelect'
 
 describe('LemonInputSelect', () => {
+    afterEach(cleanup)
+
     // Helper functions
     const openDropdown = async (container: HTMLElement): Promise<HTMLInputElement> => {
         const input = container.querySelector('input[type="text"]')
@@ -501,6 +504,69 @@ describe('LemonInputSelect', () => {
         await userEvent.keyboard(keys)
 
         expect(onChange.mock.calls.map((call) => call[0])).toEqual(expectedSelections)
+    })
+
+    it.each([{ isComposing: true }, { keyCode: 229 }])(
+        'keeps the input active when Enter confirms an IME candidate (%j)',
+        async (composition) => {
+            const onChange = jest.fn()
+            const { container } = render(
+                <LemonInputSelect mode="multiple" options={[]} value={[]} onChange={onChange} allowCustomValues />
+            )
+            const input = await openDropdown(container)
+            await userEvent.type(input, '東京')
+
+            expect(fireEvent.keyDown(input, { key: 'Enter', ...composition })).toBe(true)
+            expect(input).toHaveFocus()
+            expect(input).toHaveValue('東京')
+            expect(onChange).not.toHaveBeenCalled()
+
+            await userEvent.keyboard('{Enter}')
+            expect(onChange).toHaveBeenCalledTimes(1)
+            expect(onChange).toHaveBeenCalledWith(['東京'])
+        }
+    )
+
+    it.each([
+        { key: 'Escape', isComposing: true },
+        { key: 'Process', keyCode: 229 },
+    ])('keeps the list and modal open when Escape cancels IME composition (%j)', async (composition) => {
+        const onClose = jest.fn()
+        render(
+            <LemonModal onClose={onClose}>
+                <LemonInputSelect
+                    mode="single"
+                    placeholder="Search tags"
+                    options={[{ key: 'tokyo', label: 'Tokyo' }]}
+                    value={[]}
+                    onChange={jest.fn()}
+                />
+            </LemonModal>
+        )
+        const input = screen.getByPlaceholderText('Search tags')
+        await userEvent.click(input)
+        const option = await screen.findByText('Tokyo')
+
+        expect(fireEvent.keyDown(input, { code: 'Escape', ...composition })).toBe(true)
+        expect(onClose).not.toHaveBeenCalled()
+        expect(option).toBeVisible()
+
+        await userEvent.keyboard('{Escape}')
+        await waitFor(() => expect(option).not.toBeInTheDocument())
+        expect(onClose).not.toHaveBeenCalled()
+        await userEvent.keyboard('{Escape}')
+        expect(onClose).toHaveBeenCalledTimes(1)
+    })
+
+    it.each(['ArrowUp', 'ArrowDown', 'Backspace'])('leaves %s to the IME during composition', async (key) => {
+        const onChange = jest.fn()
+        const { container } = render(
+            <LemonInputSelect mode="multiple" options={[]} value={['Tokyo']} onChange={onChange} />
+        )
+        const input = await openDropdown(container)
+
+        expect(fireEvent.keyDown(input, { key, isComposing: true })).toBe(true)
+        expect(onChange).not.toHaveBeenCalled()
     })
 
     it.each(['single', 'multiple'] as const)(

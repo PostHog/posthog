@@ -626,6 +626,13 @@ export function LemonInputSelect<T = string>({
     }
 
     const _onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>): void => {
+        if (e.nativeEvent.isComposing || e.keyCode === 229) {
+            if (e.key === 'Escape' || e.code === 'Escape') {
+                e.stopPropagation()
+            }
+            return
+        }
+
         if (e.key === 'Enter') {
             e.preventDefault()
             const itemToAdd = displayOptions[selectedIndex]?.key
