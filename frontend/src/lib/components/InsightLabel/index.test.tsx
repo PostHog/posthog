@@ -1,8 +1,9 @@
 import '@testing-library/jest-dom'
 
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { Provider } from 'kea'
 
+import { copyToClipboard } from 'lib/utils/copyToClipboard'
 import type { ResultSeries } from 'scenes/insights/utils/resultSeries'
 
 import { EventsNode, NodeKind } from '~/queries/schema/schema-general'
@@ -10,6 +11,10 @@ import { initKeaTests } from '~/test/init'
 import { HogQLMathType, PropertyMathType } from '~/types'
 
 import { InsightLabel } from './index'
+
+jest.mock('lib/utils/copyToClipboard', () => ({
+    copyToClipboard: jest.fn().mockResolvedValue(true),
+}))
 
 const HOGQL_EXPRESSION = 'avg(properties.usd_amount)'
 
@@ -74,5 +79,44 @@ describe('InsightLabel — hideHogQLTagWhenCustomName', () => {
         })
 
         expect(screen.getByText('Sum')).toBeInTheDocument()
+    })
+})
+
+describe('InsightLabel — copyable breakdown values', () => {
+    beforeEach(() => {
+        initKeaTests()
+        jest.clearAllMocks()
+    })
+
+    afterEach(() => {
+        cleanup()
+    })
+
+    function renderLabel(props: Parameters<typeof InsightLabel>[0]): void {
+        render(
+            <Provider>
+                <InsightLabel {...props} />
+            </Provider>
+        )
+    }
+
+    it('copies the full breakdown value when its pill is clicked, even when the label is truncated', () => {
+        const breakdownValue = 'user-0123456789abcdef0123456789abcdef0123456789abcdef'
+        renderLabel({ breakdownValue, pillMidEllipsis: true })
+
+        expect(screen.queryByText(breakdownValue)).not.toBeInTheDocument()
+        fireEvent.click(screen.getByRole('button'))
+
+        expect(copyToClipboard).toHaveBeenCalledWith(breakdownValue, 'breakdown value')
+    })
+
+    it('copies compare values shown beside the breakdown value', () => {
+        renderLabel({ breakdownValue: 'Chrome', compareValue: 'Previous period' })
+
+        const pills = screen.getAllByRole('button')
+        expect(pills).toHaveLength(2)
+        fireEvent.click(pills[1])
+
+        expect(copyToClipboard).toHaveBeenCalledWith('Previous period', 'breakdown value')
     })
 })
