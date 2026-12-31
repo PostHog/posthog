@@ -687,6 +687,36 @@ class TestSurveyAnalysisTool(BaseTest):
             assert "Add dark mode" in content
             assert artifact["response_count"] == 3
 
+    @pytest.mark.django_db
+    @pytest.mark.asyncio
+    async def test_arun_impl_excludes_archived_responses(self):
+        from uuid import uuid4
+
+        from products.surveys.backend.models import SurveyResponseArchive
+
+        survey = await sync_to_async(Survey.objects.create)(
+            team=self.team,
+            name="Archived response survey",
+            type="popover",
+            questions=[{"type": "open", "question": "How can we improve?", "id": "q1"}],
+            created_by=self.user,
+        )
+        archived_uuid = uuid4()
+        await sync_to_async(SurveyResponseArchive.objects.create)(
+            team=self.team,
+            survey=survey,
+            response_uuid=archived_uuid,
+        )
+
+        with patch("products.surveys.backend.max_tools.fetch_responses", return_value=["Keep this one"]) as fetch:
+            tool = self._setup_tool()
+
+            content, artifact = await tool._arun_impl(survey_id=str(survey.id))
+
+        assert fetch.call_args.kwargs["exclude_uuids"] == {str(archived_uuid)}
+        assert "Keep this one" in content
+        assert artifact["response_count"] == 1
+
     def test_format_responses_for_analysis(self):
         from posthog.schema import SurveyAnalysisQuestionGroup, SurveyAnalysisResponseItem
 

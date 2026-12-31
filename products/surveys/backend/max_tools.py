@@ -25,6 +25,7 @@ from products.approvals.backend.exceptions import ApprovalRequired
 from products.surveys.backend.api.survey import SurveySerializerCreateUpdateOnly, sanitize_survey_appearance
 from products.surveys.backend.models import MAX_ITERATION_COUNT, MAX_ITERATION_FREQUENCY_DAYS, Survey
 from products.surveys.backend.summarization.fetch import fetch_responses
+from products.surveys.backend.util import get_archived_response_uuids
 
 from ee.hogai.tool import MaxTool
 from ee.hogai.tool_errors import MaxToolAccessDeniedError
@@ -924,6 +925,7 @@ class SurveyAnalysisTool(MaxTool):
         # Use survey start_date or created_at as the start, and now as the end
         start_date = survey.start_date or survey.created_at or (django.utils.timezone.now() - timedelta(days=365))
         end_date = survey.end_date or django.utils.timezone.now()
+        archived_uuids = await sync_to_async(get_archived_response_uuids)(str(survey.id), self._team.id)
 
         for idx, question in enumerate(questions):
             q_type = question.get("type", "")
@@ -943,6 +945,7 @@ class SurveyAnalysisTool(MaxTool):
                 end_date=end_date,
                 team=self._team,
                 limit=50,  # Limit responses per question
+                exclude_uuids=archived_uuids,
             )
 
             # Convert to SurveyAnalysisResponseItem objects
