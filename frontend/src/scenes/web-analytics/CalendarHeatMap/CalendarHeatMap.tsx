@@ -1,10 +1,12 @@
 import './CalendarHeatMap.scss'
 
 import { useValues } from 'kea'
-import React, { useCallback, useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import { LemonSkeleton, Tooltip } from '@posthog/lemon-ui'
 
+import { useChartTheme } from 'lib/charts/hooks'
+import { RGBToHex } from 'lib/utils/colors'
 import { cn } from 'lib/utils/css-classes'
 import { dataThemeLogic } from 'scenes/dataThemeLogic'
 
@@ -75,7 +77,16 @@ export function CalendarHeatMap({
 }: CalendarHeatMapProps): JSX.Element {
     const { themes, getTheme } = useValues(dataThemeLogic)
     const theme = getTheme(themes?.[0]?.id)
-    const { ref: elementRef, width } = useResizeObserver()
+    const elementRef = useRef<HTMLDivElement>(null)
+    const { width } = useResizeObserver({ ref: elementRef })
+    const { backgroundColor: themeBackground } = useChartTheme()
+    const [surfaceColor, setSurfaceColor] = useState('#fff')
+
+    useLayoutEffect(() => {
+        if (elementRef.current) {
+            setSurfaceColor(RGBToHex(getComputedStyle(elementRef.current).backgroundColor))
+        }
+    }, [themeBackground])
 
     const heatmapColor = backgroundColorsOverride?.data ?? theme?.['preset-1'] ?? '#000000' // Default to black if no color found
     const rowAggregationColor = backgroundColorsOverride?.rowAggregation ?? theme?.['preset-2'] ?? '#000000' // Default to black if no color found
@@ -84,23 +95,23 @@ export function CalendarHeatMap({
     const [fontSize, setFontSize] = useState(initialFontSize ?? 13)
 
     const updateSize = useCallback(() => {
-        if (!elementRef || !width) {
+        if (!elementRef.current || !width) {
             return
         }
 
         if (thresholdFontSize) {
             setFontSize(thresholdFontSize(width))
         }
-    }, [elementRef, width, thresholdFontSize])
+    }, [width, thresholdFontSize])
 
     useEffect(() => {
-        const element = elementRef
+        const element = elementRef.current
         if (!element) {
             return
         }
 
         updateSize()
-    }, [elementRef, updateSize])
+    }, [updateSize])
 
     const {
         matrix,
@@ -178,6 +189,7 @@ export function CalendarHeatMap({
                                     rowLabel,
                                     fontSize,
                                     heatmapColor,
+                                    surfaceColor,
                                     getDataTooltip,
                                     onClick && getOnClickTooltip
                                         ? (colIndex: number) => getOnClickTooltip?.(colIndex, rowIndex)
@@ -195,6 +207,7 @@ export function CalendarHeatMap({
                                         rowLabel,
                                         fontSize,
                                         rowAggregationColor,
+                                        surfaceColor,
                                         allAggregationsLabel,
                                         getRowAggregationTooltip
                                     )}
@@ -214,6 +227,7 @@ export function CalendarHeatMap({
                                     minColumnAggregation,
                                     fontSize,
                                     columnAggregationColor,
+                                    surfaceColor,
                                     allAggregationsLabel,
                                     getColumnAggregationTooltip
                                 )}
@@ -223,6 +237,7 @@ export function CalendarHeatMap({
                                         overallValue,
                                         fontSize,
                                         backgroundColorOverall,
+                                        surfaceColor,
                                         allAggregationsLabel,
                                         getOverallAggregationTooltip
                                     )}
@@ -253,6 +268,7 @@ function renderOverallCell(
     overallValue: number,
     fontSize: number,
     bg: string,
+    surfaceColor: string,
     allAggregationsLabel: string,
     getOverallAggregationTooltip: (overallAggregationLabel: string, value: number) => string
 ): JSX.Element {
@@ -266,6 +282,7 @@ function renderOverallCell(
                     minValue: 0,
                 }}
                 bg={bg}
+                surfaceColor={surfaceColor}
                 tooltip={getOverallAggregationTooltip(allAggregationsLabel, overallValue)}
             />
         </td>
@@ -279,6 +296,7 @@ function renderColumnsAggregationCells(
     minColumnAggregation: number,
     fontSize: number,
     bg: string,
+    surfaceColor: string,
     allAggregationsLabel: string,
     getColumnAggregationTooltip: (columnAggregationLabel: string, columnLabel: string, value: number) => string
 ): JSX.Element[] {
@@ -292,6 +310,7 @@ function renderColumnsAggregationCells(
                     minValue: minColumnAggregation,
                 }}
                 bg={bg}
+                surfaceColor={surfaceColor}
                 tooltip={getColumnAggregationTooltip(allAggregationsLabel, columnLabel, columnsAggregations[index])}
             />
         </td>
@@ -303,6 +322,7 @@ function renderRowsAggregationCell(
     rowLabel: string,
     fontSize: number,
     bg: string,
+    surfaceColor: string,
     allAggregationsLabel: string,
     getRowAggregationTooltip: (rowAggregationLabel: string, rowLabel: string, value: number) => string
 ): JSX.Element {
@@ -312,6 +332,7 @@ function renderRowsAggregationCell(
                 fontSize={fontSize}
                 values={values}
                 bg={bg}
+                surfaceColor={surfaceColor}
                 tooltip={getRowAggregationTooltip(allAggregationsLabel, rowLabel, values.value)}
             />
         </td>
@@ -326,6 +347,7 @@ function renderDataCells(
     rowLabel: string,
     fontSize: number,
     bg: string,
+    surfaceColor: string,
     getDataTooltip: (rowLabel: string, columnLabel: string, value: number) => string,
     // on click and getonClickToolTip don't take params here to avoid having to pass more info down
     getOnClickTooltip?: (colIndex: number) => string,
@@ -344,6 +366,7 @@ function renderDataCells(
                         minValue,
                     }}
                     bg={bg}
+                    surfaceColor={surfaceColor}
                     tooltip={
                         isClickableCell && getOnClickTooltip
                             ? getOnClickTooltip(index)
