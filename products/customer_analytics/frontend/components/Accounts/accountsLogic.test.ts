@@ -11,6 +11,7 @@ import { urls } from 'scenes/urls'
 import { userLogic } from 'scenes/userLogic'
 
 import { resumeKeaLoadersErrors, silenceKeaLoadersErrors } from '~/initKea'
+import { useMocks } from '~/mocks/jest'
 import { dataNodeLogic } from '~/queries/nodes/DataNode/dataNodeLogic'
 import {
     AccountsTableAccountField,
@@ -44,7 +45,7 @@ import type {
     CustomPropertySourceApi,
 } from 'products/customer_analytics/frontend/generated/api.schemas'
 
-import { ACCOUNTS_TABLE_DATA_NODE_KEY } from '../../constants'
+import { ACCOUNTS_METRICS_DATA_NODE_KEY, ACCOUNTS_TABLE_DATA_NODE_KEY } from '../../constants'
 import { customerAnalyticsSceneLogic } from '../../customerAnalyticsSceneLogic'
 import {
     ACCOUNTS_DEFAULT_COLUMNS,
@@ -1644,6 +1645,135 @@ describe('accountsLogic', () => {
             await expectLogic(logic).toFinishAllListeners()
 
             expect(logic.values.tagsFilter).toEqual(['vip', 'churn-risk'])
+        })
+    })
+
+    describe('refresh', () => {
+        const emptyTableResponse: AccountsTableQueryResponse = {
+            kind: NodeKind.AccountsTableQuery,
+            results: [],
+            hasMore: false,
+            limit: 100,
+            offset: 0,
+        }
+
+        it('reloads list and metrics once and ignores repeat refreshes while the list node is loading', async () => {
+            const pendingResolvers: Array<(response: [number, AccountsTableQueryResponse]) => void> = []
+            const queryRequests = jest.fn(
+                () =>
+                    new Promise<[number, AccountsTableQueryResponse]>((resolve) => {
+                        pendingResolvers.push(resolve)
+                    })
+            )
+            useMocks({
+                post: {
+                    '/api/projects/:team_id/accounts_table_query/': queryRequests,
+                },
+            })
+
+            const listNode = dataNodeLogic({
+                key: ACCOUNTS_TABLE_DATA_NODE_KEY,
+                query: logic.values.accountsQuerySource!,
+                autoLoad: false,
+            })
+            const metricsNode = dataNodeLogic({
+                key: ACCOUNTS_METRICS_DATA_NODE_KEY,
+                query: logic.values.metricsQuery!,
+                autoLoad: false,
+            })
+            listNode.mount()
+            metricsNode.mount()
+
+            try {
+                const capture = jest.spyOn(posthog, 'capture').mockImplementation()
+
+                logic.actions.refresh()
+                expect(listNode.values.responseLoading).toBe(true)
+                logic.actions.refresh()
+
+                await new Promise<void>((resolve) => setTimeout(resolve, 0))
+
+                expect(queryRequests).toHaveBeenCalledTimes(2)
+                expect(capture.mock.calls.filter(([event]) => event === AccountsEvents.Refreshed)).toHaveLength(1)
+
+                pendingResolvers.splice(0).forEach((resolve) => resolve([200, emptyTableResponse]))
+                await expectLogic(listNode).toFinishAllListeners()
+                await expectLogic(metricsNode).toFinishAllListeners()
+                expect(listNode.values.responseLoading).toBe(false)
+
+                logic.actions.refresh()
+                await new Promise<void>((resolve) => setTimeout(resolve, 0))
+
+                expect(queryRequests).toHaveBeenCalledTimes(4)
+                expect(capture.mock.calls.filter(([event]) => event === AccountsEvents.Refreshed)).toHaveLength(2)
+
+                pendingResolvers.splice(0).forEach((resolve) => resolve([200, emptyTableResponse]))
+                await expectLogic(listNode).toFinishAllListeners()
+                await expectLogic(metricsNode).toFinishAllListeners()
+            } finally {
+                listNode.unmount()
+                metricsNode.unmount()
+            }
+        })
+
+        it('ignores refresh during an in-flight load and allows retry after failure', async () => {
+            let rejectInitial!: () => void
+            let attempt = 0
+            const queryRequests = jest.fn(() => {
+                attempt += 1
+                if (attempt === 1) {
+                    return new Promise<[number, AccountsTableQueryResponse | { detail: string }]>((resolve) => {
+                        rejectInitial = () => resolve([500, { detail: 'server error' }])
+                    })
+                }
+                return [200, emptyTableResponse] as [number, AccountsTableQueryResponse]
+            })
+            useMocks({
+                post: {
+                    '/api/projects/:team_id/accounts_table_query/': queryRequests,
+                },
+            })
+
+            const listNode = dataNodeLogic({
+                key: ACCOUNTS_TABLE_DATA_NODE_KEY,
+                query: logic.values.accountsQuerySource!,
+                autoLoad: false,
+            })
+            const metricsNode = dataNodeLogic({
+                key: ACCOUNTS_METRICS_DATA_NODE_KEY,
+                query: logic.values.metricsQuery!,
+                autoLoad: false,
+            })
+            listNode.mount()
+            metricsNode.mount()
+            silenceKeaLoadersErrors()
+
+            try {
+                const capture = jest.spyOn(posthog, 'capture').mockImplementation()
+
+                listNode.actions.loadData('force_async')
+                expect(listNode.values.responseLoading).toBe(true)
+
+                logic.actions.refresh()
+                await new Promise<void>((resolve) => setTimeout(resolve, 0))
+
+                expect(queryRequests).toHaveBeenCalledTimes(1)
+                expect(capture.mock.calls.filter(([event]) => event === AccountsEvents.Refreshed)).toHaveLength(0)
+
+                rejectInitial()
+                await expectLogic(listNode).toFinishAllListeners()
+                expect(listNode.values.responseLoading).toBe(false)
+
+                logic.actions.refresh()
+                await expectLogic(listNode).toFinishAllListeners()
+                await expectLogic(metricsNode).toFinishAllListeners()
+
+                expect(queryRequests).toHaveBeenCalledTimes(3)
+                expect(capture.mock.calls.filter(([event]) => event === AccountsEvents.Refreshed)).toHaveLength(1)
+            } finally {
+                listNode.unmount()
+                metricsNode.unmount()
+            }
         })
     })
 })

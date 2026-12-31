@@ -1619,12 +1619,16 @@ export const accountsLogic = kea<accountsLogicType>([
             getAccountsViewSession(values.currentTeamId, values.user?.uuid ?? null).columnMode = 'defaults'
         },
         refresh: () => {
+            const listNode = dataNodeLogic.findMounted({ key: ACCOUNTS_TABLE_DATA_NODE_KEY })
+            if (listNode?.values.responseLoading) {
+                return
+            }
             posthog.capture(AccountsEvents.Refreshed, {
                 has_search: !!values.searchQuery.trim(),
                 active_filter_count: values.activeFilterCount,
                 sort_column: values.sortOrder?.column ?? null,
             })
-            dataNodeLogic.findMounted({ key: ACCOUNTS_TABLE_DATA_NODE_KEY })?.actions.loadData('force_async')
+            listNode?.actions.loadData('force_async')
             dataNodeLogic.findMounted({ key: ACCOUNTS_METRICS_DATA_NODE_KEY })?.actions.loadData('force_async')
         },
         restoreViewStateFromRoute: ({ method }) => {
