@@ -335,7 +335,10 @@ class TestTicketAPI(APIBaseTest):
                 {"tags_all": '["alpha"]', "tags_exclude": '["beta"]'},
                 {"alpha"},
             ),
-            ("malformed_json_ignored", {"tags_all": "not-json"}, {"alpha_beta", "alpha", "beta_gamma"}),
+            ("tags_comma_separated", {"tags": "alpha, beta"}, {"alpha_beta", "alpha", "beta_gamma"}),
+            ("tags_single_bare", {"tags": "alpha"}, {"alpha_beta", "alpha"}),
+            ("tags_all_comma_separated", {"tags_all": "alpha, beta"}, {"alpha_beta"}),
+            ("tags_exclude_single_bare", {"tags_exclude": "gamma"}, {"alpha_beta", "alpha"}),
             ("oversized_list_capped_not_500", {"tags_all": json.dumps([f"t{i}" for i in range(200)])}, set()),
         ]
     )
@@ -350,6 +353,22 @@ class TestTicketAPI(APIBaseTest):
         }
         ids = self._list_ids(**params)
         self.assertEqual({key for key, ticket in fixture.items() if str(ticket.id) in ids}, expected_keys)
+
+    @parameterized.expand(
+        [
+            ("tags_json_object", "tags", '{"tag": "alpha"}'),
+            ("tags_json_non_string", "tags", '["alpha", 1]'),
+            ("tags_truncated_json", "tags", '["alpha"'),
+            ("tags_all_truncated_json", "tags_all", '["alpha"'),
+            ("tags_exclude_json_object", "tags_exclude", '{"tag": "alpha"}'),
+        ]
+    )
+    def test_malformed_tag_filter_returns_400(self, mock_on_commit, _name, param, value):
+        response = self.client.get(f"/api/projects/{self.team.id}/conversations/tickets/", data={param: value})
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        body = response.json()
+        self.assertEqual(body["attr"], param)
+        self.assertIn("JSON array of strings", body["detail"])
 
     def test_list_tickets_only_returns_team_tickets(self, mock_on_commit):
         other_ticket = Ticket.objects.create_with_number(

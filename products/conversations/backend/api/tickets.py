@@ -1489,19 +1489,28 @@ class TicketViewSet(
                 "tags",
                 OpenApiTypes.STR,
                 location=OpenApiParameter.QUERY,
-                description='JSON-encoded array of tag names; returns tickets with ANY of them (OR), e.g. `["billing","urgent"]`.',
+                description=(
+                    "Tag names as a comma-separated list or JSON-encoded array; returns tickets with ANY "
+                    'of them (OR), e.g. `billing,urgent` or `["billing","urgent"]`.'
+                ),
             ),
             OpenApiParameter(
                 "tags_all",
                 OpenApiTypes.STR,
                 location=OpenApiParameter.QUERY,
-                description='JSON-encoded array of tag names; returns tickets that have ALL of them (AND), e.g. `["billing","urgent"]`.',
+                description=(
+                    "Tag names as a comma-separated list or JSON-encoded array; returns tickets that have ALL "
+                    'of them (AND), e.g. `billing,urgent` or `["billing","urgent"]`.'
+                ),
             ),
             OpenApiParameter(
                 "tags_exclude",
                 OpenApiTypes.STR,
                 location=OpenApiParameter.QUERY,
-                description='JSON-encoded array of tag names; returns tickets that have NONE of them (NOT), e.g. `["escalated"]`.',
+                description=(
+                    "Tag names as a comma-separated list or JSON-encoded array; returns tickets that have NONE "
+                    'of them (NOT), e.g. `escalated` or `["escalated"]`.'
+                ),
             ),
             OpenApiParameter(
                 "ai_triage_result",
