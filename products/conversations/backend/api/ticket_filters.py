@@ -23,6 +23,7 @@ from django.utils import timezone
 
 from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
+from rest_framework.exceptions import ValidationError
 
 from posthog.models.comment import Comment
 from posthog.utils import relative_date_parse
@@ -293,14 +294,24 @@ def _decode_assignee_param(raw: str) -> list[Any]:
     return [entry for entry in entries if _is_assignee_entry(entry)]
 
 
-def _decode_json_tag_list(raw: str) -> list[str] | None:
-    try:
-        value = json.loads(raw)
-    except json.JSONDecodeError:
+_TAG_FILTER_ERROR = "Expected a JSON array of strings, a comma-separated list of tags, or a single tag."
+
+
+def _decode_tag_list(raw: str, param: str) -> list[str] | None:
+    value = raw.strip()
+    if not value:
         return None
-    if isinstance(value, list) and value:
-        return [str(tag) for tag in value]
-    return None
+    if value[0] in "[{":
+        try:
+            decoded = json.loads(value)
+        except json.JSONDecodeError as error:
+            raise ValidationError({param: _TAG_FILTER_ERROR}) from error
+        if not isinstance(decoded, list) or not all(isinstance(tag, str) for tag in decoded):
+            raise ValidationError({param: _TAG_FILTER_ERROR})
+        tags = [tag.strip() for tag in decoded if tag.strip()]
+        return tags or None
+    tags = [part.strip() for part in value.split(",") if part.strip()]
+    return tags or None
 
 
 def _order_by_to_sorting(order_by: str) -> dict[str, Any] | None:
@@ -313,8 +324,9 @@ def _order_by_to_sorting(order_by: str) -> dict[str, Any] | None:
 def query_params_to_view_filters(params: Mapping[str, str]) -> dict[str, Any]:
     """Translate the flat snake_case ticket-list query params into the canonical
     TicketViewFilters shape. Only keys whose param is present are set, so values coming
-    from a saved view survive unless explicitly overridden. Invalid values are dropped
-    rather than rejected, matching the endpoint's long-standing behavior."""
+    from a saved view survive unless explicitly overridden. Most invalid values are dropped
+    rather than rejected, matching the endpoint's long-standing behavior; malformed tag
+    filters raise ValidationError instead of silently returning all tickets."""
     filters: dict[str, Any] = {}
 
     # Guard every list on being non-empty: a param whose values all parse away must not
@@ -361,14 +373,14 @@ def query_params_to_view_filters(params: Mapping[str, str]) -> dict[str, Any]:
 
     tags_param = params.get("tags")
     if tags_param:
-        tags = _decode_json_tag_list(tags_param)
+        tags = _decode_tag_list(tags_param, "tags")
         if tags:
             filters["tags"] = tags
             filters["tagsMatch"] = "any"
 
     tags_all_param = params.get("tags_all")
     if tags_all_param:
-        tags = _decode_json_tag_list(tags_all_param)
+        tags = _decode_tag_list(tags_all_param, "tags_all")
         if tags:
             # Separate key from tags/tagsMatch so tags= and tags_all= compose (AND)
             # instead of the later param clobbering the earlier one. Deliberately NOT
@@ -379,7 +391,7 @@ def query_params_to_view_filters(params: Mapping[str, str]) -> dict[str, Any]:
 
     tags_exclude_param = params.get("tags_exclude")
     if tags_exclude_param:
-        tags = _decode_json_tag_list(tags_exclude_param)
+        tags = _decode_tag_list(tags_exclude_param, "tags_exclude")
         if tags:
             filters["tagsExclude"] = tags
 
