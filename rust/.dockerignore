@@ -1,4 +1,7 @@
-.env
+**/.env
+**/.env.*
+**/__pycache__
+**/*.pyc
 .git
 .github
 docker
