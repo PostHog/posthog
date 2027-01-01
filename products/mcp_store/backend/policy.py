@@ -175,6 +175,13 @@ _CONNECTOR_WRITE_VERBS = frozenset(
 
 def is_read_only_connector_tool(tool_name: str, annotations: dict[str, Any] | None = None) -> bool:
     tokens = [token for token in _WORD_SPLIT.split(_CAMEL_CASE_BOUNDARY.sub(" ", tool_name).lower()) if token]
+    # "merge request" is a noun in tool names like get_merge_request / list_merge_requests,
+    # not a merge action; only the action verb should mark the tool as a write tool.
+    tokens = [
+        token
+        for index, token in enumerate(tokens)
+        if not (token == "merge" and index + 1 < len(tokens) and tokens[index + 1] in {"request", "requests"})
+    ]
     return bool(
         tokens
         and tokens[0] in _CONNECTOR_READ_VERBS
