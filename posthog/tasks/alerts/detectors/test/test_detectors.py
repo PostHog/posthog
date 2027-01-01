@@ -219,12 +219,8 @@ class TestStatisticalDetectors:
 
     @parameterized.expand(
         [
-            # zscore's mean/std and MAD's median tolerate the flat baseline BATCH_DATA
-            # uses; IQR's fences collapse to zero width on a flat window (a separate,
-            # pre-existing gap in IQR's zero-IQR handling), so it needs a baseline with
-            # some spread.
             ("zscore", ZScoreDetector, BATCH_DATA, 6),
-            ("iqr", IQRDetector, np.array([10, 8, 12, 9, 11, 10, 8, 12, 9, 11, 100, 8, 12, 9]), 10),
+            ("iqr", IQRDetector, BATCH_DATA, 6),
             ("mad", MADDetector, BATCH_DATA, 6),
         ]
     )
@@ -308,7 +304,36 @@ class TestStatisticalDetectors:
         assert result.metadata["upper_fence"] == upper_fence
         assert result.is_anomaly is is_anomaly
         assert detector.detect_batch(data).is_anomaly is is_anomaly
+        # The mirror image has -1.0 as far below the lower fence as 4.0 is above the upper one.
+        assert detector.detect(3.0 - data).is_anomaly is is_anomaly
         assert detector.fit(data[:-1]).params["upper_fence"] == upper_fence
+
+    @parameterized.expand(
+        [
+            (f"{name}_{normalizer}", normalizer, window, value, score)
+            for name, window, value, score in (
+                ("constant_then_up", [10.0] * 10, 11.0, 1.0),
+                ("constant_then_down", [10.0] * 10, 9.0, 1.0),
+                ("constant_stays", [10.0] * 10, 10.0, 0.0),
+                ("constant_then_nan", [10.0] * 10, np.nan, 0.0),
+                # The IQR is 0 here too, but the window has spread, so no value counts as a break from a constant.
+                ("mostly_constant", [10.0] * 9 + [12.0], 11.0, 0.0),
+            )
+            for normalizer in ("unify", "minmax", "minmax_step", "quantile")
+        ]
+    )
+    def test_iqr_scores_a_break_from_a_constant_window(
+        self, _name: str, normalizer: str, window: list[float], value: float, score: float
+    ) -> None:
+        data = np.array([*window, value])
+        detector = get_detector({"type": "iqr", "threshold": 0.9, "window": 10, "normalizer": normalizer})
+
+        for result in (
+            detector.detect(data),
+            detector.detect_batch(data),
+            detector.score(detector.fit(data[:-1]), data[-1:]),
+        ):
+            assert (result.score, result.is_anomaly) == (score, score == 1.0)
 
     @parameterized.expand(
         [
