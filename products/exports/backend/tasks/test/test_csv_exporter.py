@@ -1883,6 +1883,52 @@ class TestFunnelStepRows:
         assert [(row["name"], row["action_id"], row["count"]) for row in rows] == expected
 
 
+def _retention_cohort(date: str | None, counts: list[int], breakdown_value: str | int | None) -> dict[str, Any]:
+    return {
+        "values": [{"count": count, "label": f"Day {index}"} for index, count in enumerate(counts)],
+        "label": "Day 0",
+        "date": date,
+        "breakdown_value": breakdown_value,
+    }
+
+
+class TestRetentionRows:
+    @pytest.mark.parametrize(
+        "breakdown_value,expected",
+        [
+            pytest.param("Chrome", "Chrome", id="property value"),
+            pytest.param(12, "12", id="cohort id"),
+            pytest.param(0, "0", id="all users cohort"),
+            pytest.param("", "None (i.e. no value)", id="no value"),
+            pytest.param("$$_posthog_breakdown_other_$$", "Other (i.e. all remaining values)", id="other"),
+        ],
+    )
+    def test_names_the_breakdown_value_of_each_cohort(self, breakdown_value: str | int, expected: str) -> None:
+        results = [
+            _retention_cohort("2026-01-01", [10, 4], "Safari"),
+            _retention_cohort("2026-01-01", [7, 2], breakdown_value),
+        ]
+
+        rows = list(_convert_response_to_csv_data({"results": results}))
+
+        assert rows == [
+            {"breakdown_value": "Safari", "cohort": "2026-01-01", "cohort size": 10, "Day 0": 10, "Day 1": 4},
+            {"breakdown_value": expected, "cohort": "2026-01-01", "cohort size": 7, "Day 0": 7, "Day 1": 2},
+        ]
+
+    def test_names_the_breakdown_value_without_a_date(self) -> None:
+        rows = list(_convert_response_to_csv_data({"results": [_retention_cohort(None, [10, 4], "Chrome")]}))
+
+        assert rows == [
+            {"breakdown_value": "Chrome", "cohort": "Day 0", "cohort size": 10, "Period 0": 10, "Period 1": 4}
+        ]
+
+    def test_has_no_breakdown_column_without_a_breakdown(self) -> None:
+        rows = list(_convert_response_to_csv_data({"results": [_retention_cohort("2026-01-01", [10, 4], None)]}))
+
+        assert rows == [{"cohort": "2026-01-01", "cohort size": 10, "Day 0": 10, "Day 1": 4}]
+
+
 class TestExcelWriter:
     def test_excel_writer_raises_column_limit_exceeded(self) -> None:
         writer = ExcelWriter()

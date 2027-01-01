@@ -42,6 +42,7 @@ from posthog.hogql_queries.utils.breakdowns import (
     BREAKDOWN_NULL_STRING_LABEL,
     BREAKDOWN_OTHER_DISPLAY,
     BREAKDOWN_OTHER_STRING_LABEL,
+    humanize_breakdown_label,
 )
 from posthog.hogql_queries.utils.result_series import (
     get_action_names,
@@ -429,10 +430,17 @@ def _convert_response_to_csv_data(
             for item in results:
                 item_values = item.get("values", [])
                 cohort_size = item_values[0]["count"] if item_values else 0
+                line = {}
+
+                # A breakdown repeats every cohort once per value, so each row has to say which value it is for.
+                if item.get("breakdown_value") is not None:
+                    line["breakdown_value"] = (
+                        humanize_breakdown_label(str(item["breakdown_value"])) or BREAKDOWN_NULL_DISPLAY
+                    )
 
                 if item.get("date"):
                     # Dated means we create a grid
-                    line = {
+                    line |= {
                         "cohort": item["date"],
                         "cohort size": cohort_size,
                     }
@@ -440,7 +448,7 @@ def _convert_response_to_csv_data(
                         line[data["label"]] = data["count"]
                 else:
                     # Otherwise we just specify "Period" for titles
-                    line = {
+                    line |= {
                         "cohort": item["label"],
                         "cohort size": cohort_size,
                     }
