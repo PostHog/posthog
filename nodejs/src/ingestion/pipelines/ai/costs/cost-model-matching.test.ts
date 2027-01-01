@@ -182,6 +182,25 @@ describe('service tier pricing', () => {
         expect(result?.cost.cost.prompt_token).toBe(0.0000005)
     })
 
+    it('prices gpt-6.2-sol flex calls from the flex row', () => {
+        const result = findCostFromModel('gpt-6.2-sol', {
+            $ai_provider: 'openai',
+            $ai_service_tier: 'flex',
+        })
+        expect(result?.cost.provider).toBe('openai-flex')
+        expect(result?.cost.cost.prompt_token).toBe(0.000001)
+        expect(result?.cost.cost.completion_token).toBe(0.000005)
+    })
+
+    it('prices gpt-6.2-sol Azure flex calls from the azure-flex row', () => {
+        const result = findCostFromModel('gpt-6.2-sol', {
+            $ai_provider: 'azure',
+            $ai_service_tier: 'flex',
+        })
+        expect(result?.cost.provider).toBe('azure-flex')
+        expect(result?.cost.cost.prompt_token).toBe(0.000001)
+    })
+
     it('prices a served priority tier from the provider-literal key when the book names it so', () => {
         const result = findCostFromModel('gemini-3-flash-preview', {
             $ai_provider: 'gemini',

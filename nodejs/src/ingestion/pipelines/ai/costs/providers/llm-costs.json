@@ -18166,6 +18166,18 @@
                 "long_context_cache_read_token": 2e-7,
                 "long_context_cache_write_token": 0.000005
             },
+            "azure-flex": {
+                "prompt_token": 0.000001,
+                "completion_token": 0.000005,
+                "cache_read_token": 5e-8,
+                "cache_write_token": 0.00000125,
+                "web_search": 0.014,
+                "long_context_threshold": 272000,
+                "long_context_prompt_token": 0.000002,
+                "long_context_completion_token": 0.0000075,
+                "long_context_cache_read_token": 1e-7,
+                "long_context_cache_write_token": 0.0000025
+            },
             "google-vertex-global": {
                 "prompt_token": 0.000002,
                 "completion_token": 0.00001,
@@ -18192,6 +18204,18 @@
                 "long_context_completion_token": 0.000015,
                 "long_context_cache_read_token": 2e-7,
                 "long_context_cache_write_token": 0.000005
+            },
+            "openai-flex": {
+                "prompt_token": 0.000001,
+                "completion_token": 0.000005,
+                "cache_read_token": 5e-8,
+                "cache_write_token": 0.00000125,
+                "web_search": 0.01,
+                "long_context_threshold": 272000,
+                "long_context_prompt_token": 0.000002,
+                "long_context_completion_token": 0.0000075,
+                "long_context_cache_read_token": 1e-7,
+                "long_context_cache_write_token": 0.0000025
             },
             "openai-fast": {
                 "prompt_token": 0.000004,
