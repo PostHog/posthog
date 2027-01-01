@@ -20,6 +20,25 @@ def _iqr_fence_distances(
     )
 
 
+def _iqr_fence_distance(
+    value: float | np.floating, lower_fence: float, upper_fence: float, iqr: float | np.floating, constant: bool
+) -> float:
+    """The fence distance of one point.
+
+    A constant window has no IQR to measure a distance in, so any other value gets a distance of one, above the
+    zeros that the training points get.
+    """
+    if constant:
+        return 1.0 if value < lower_fence or value > upper_fence else 0.0
+    if iqr == 0:
+        return 0.0
+    if value < lower_fence:
+        return float((lower_fence - value) / iqr)
+    if value > upper_fence:
+        return float((value - upper_fence) / iqr)
+    return 0.0
+
+
 @register_detector(DetectorType.IQR)
 class IQRDetector(BaseDetector):
     """
@@ -81,15 +100,9 @@ class IQRDetector(BaseDetector):
 
         current_value = values[-1]
 
-        # Raw distance from nearest fence, normalized by IQR
-        if iqr == 0:
-            raw_distance = 0.0
-        elif current_value < lower_fence:
-            raw_distance = (lower_fence - current_value) / iqr
-        elif current_value > upper_fence:
-            raw_distance = (current_value - upper_fence) / iqr
-        else:
-            raw_distance = 0.0
+        raw_distance = _iqr_fence_distance(
+            current_value, lower_fence, upper_fence, iqr, constant=bool(np.ptp(window_data) == 0)
+        )
 
         try:
             fitted = self._fit_normalizer(_iqr_fence_distances(window_data, lower_fence, upper_fence, iqr))
@@ -147,16 +160,9 @@ class IQRDetector(BaseDetector):
             lower_fence = q1 - multiplier * iqr
             upper_fence = q3 + multiplier * iqr
 
-            val = values[i]
-
-            if iqr == 0:
-                raw_distance = 0.0
-            elif val < lower_fence:
-                raw_distance = (lower_fence - val) / iqr
-            elif val > upper_fence:
-                raw_distance = (val - upper_fence) / iqr
-            else:
-                raw_distance = 0.0
+            raw_distance = _iqr_fence_distance(
+                values[i], lower_fence, upper_fence, iqr, constant=bool(np.ptp(window_data) == 0)
+            )
 
             try:
                 fitted = self._fit_normalizer(_iqr_fence_distances(window_data, lower_fence, upper_fence, iqr))
@@ -195,6 +201,7 @@ class IQRDetector(BaseDetector):
                 "iqr": float(iqr),
                 "lower_fence": float(lower_fence),
                 "upper_fence": float(upper_fence),
+                "constant": bool(np.ptp(window_data) == 0),
                 "normalizer": self._fit_normalizer(_iqr_fence_distances(window_data, lower_fence, upper_fence, iqr)),
             }
         )
@@ -210,14 +217,7 @@ class IQRDetector(BaseDetector):
         scores: list[float | None] = []
         metadata: list[dict[str, Any]] = []
         for value in rows if rows.ndim == 1 else rows[:, 0]:
-            if iqr == 0:
-                raw_distance = 0.0
-            elif value < lower_fence:
-                raw_distance = (lower_fence - value) / iqr
-            elif value > upper_fence:
-                raw_distance = (value - upper_fence) / iqr
-            else:
-                raw_distance = 0.0
+            raw_distance = _iqr_fence_distance(value, lower_fence, upper_fence, iqr, constant=params["constant"])
             scores.append(self._normalize(fitted, raw_distance))
             metadata.append(
                 {
@@ -227,7 +227,7 @@ class IQRDetector(BaseDetector):
                     "lower_fence": lower_fence,
                     "upper_fence": upper_fence,
                     "value": float(value),
-                    "raw_distance": float(raw_distance),
+                    "raw_distance": raw_distance,
                     "normalizer": fitted["method"],
                 }
             )

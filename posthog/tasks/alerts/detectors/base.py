@@ -12,7 +12,7 @@ from posthog.tasks.alerts.detectors.preprocessing import preprocess_data
 # Signals anomaly scoring keeps its stored models across a new version only through an upgrade function in
 # `ARTIFACT_UPGRADES` (products/signals/backend/anomaly_scores/artifacts.py). Without one, every stored model is
 # refit, which takes days, so a PR that changes this without an upgrade must say so and state the expected refit.
-ARTIFACT_SCHEMA_VERSION = 2
+ARTIFACT_SCHEMA_VERSION = 3
 
 
 @dataclass(frozen=False)
