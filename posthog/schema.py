@@ -609,6 +609,14 @@ class ApprovalResumePayload(BaseModel):
     proposal_id: str
 
 
+class ApproveAllResumePayload(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    action: Literal["approve_all"] = "approve_all"
+    proposal_ids: list[str]
+
+
 class AssistantBareHogQLQuery(BaseModel):
     kind: Literal["HogQLQuery"] = "HogQLQuery"
     query: str = Field(..., description="The HogQL query to run.")
@@ -8517,9 +8525,15 @@ class ResultCustomization(RootModel[ResultCustomizationByValue | ResultCustomiza
 
 
 class ResumePayload(
-    RootModel[ApprovalResumePayload | FormResumePayload | FormDismissPayload | ClientToolResultPayload]
+    RootModel[
+        ApprovalResumePayload
+        | ApproveAllResumePayload
+        | FormResumePayload
+        | FormDismissPayload
+        | ClientToolResultPayload
+    ]
 ):
-    root: ApprovalResumePayload | FormResumePayload | FormDismissPayload | ClientToolResultPayload
+    root: ApprovalResumePayload | ApproveAllResumePayload | FormResumePayload | FormDismissPayload | ClientToolResultPayload
 
 
 class RetentionResult(BaseModel):
