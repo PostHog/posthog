@@ -93,7 +93,7 @@ Envs:
 - prod-us
 - prod-eu
 
-Each table shall be **defined** once, if there's a difference between envs, it shall be extended (prefered) or overriden, whatever is simple.
+Each table shall be **defined** once, if there's a difference between envs, it shall be extended (preferred) or overridden, whatever is simple.
 
 "Defined once" counts _definition_ sites — plain declarations and `abstract` declarations (a copied abstract schema is still a copy). What does **not** count: declarations carrying `extend` (refinements of a definition that lives elsewhere, chschema #173), `patch_*` blocks, and a redeclaration carrying `override = true` (sanctioned whole-replacement — it still copies content, so it stays the last resort). What the rule forbids is the same schema authored in two places, i.e. copied.
 
