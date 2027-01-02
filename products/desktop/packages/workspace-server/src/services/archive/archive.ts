@@ -210,6 +210,12 @@ export class ArchiveService {
         checkpointId: suspension.checkpointId,
       };
 
+      await this.recordWorkspaceArchiveScope(
+        taskId,
+        input.serverArchiveScope,
+        step,
+      );
+
       await step(
         async () => {
           this.archiveRepo.create({
@@ -373,6 +379,12 @@ export class ArchiveService {
       );
     }
 
+    await this.recordWorkspaceArchiveScope(
+      taskId,
+      input.serverArchiveScope,
+      step,
+    );
+
     await step(
       async () => {
         this.archiveRepo.create({
@@ -529,16 +541,86 @@ export class ArchiveService {
       },
     );
 
+    await this.clearWorkspaceArchiveScope(taskId, step);
+
     return { taskId, worktreeName: restoredWorktreeName };
   }
 
-  getArchivedTasks(serverArchiveScope: string | null = null): ArchivedTask[] {
-    const fromWorkspaces = this.archiveRepo.findAll().map((archive) => {
-      const workspace = this.workspaceRepo.findById(
-        archive.workspaceId,
-      ) as Workspace;
-      return this.toArchivedTask(workspace, archive);
+  private async recordWorkspaceArchiveScope(
+    taskId: string,
+    serverArchiveScope: string | null | undefined,
+    step: (execute: () => Promise<void>, rollback: RollbackFn) => Promise<void>,
+  ): Promise<void> {
+    if (serverArchiveScope == null) {
+      return;
+    }
+    const previousMeta = this.taskMetadataRepo.findByTaskId(taskId);
+    const previousScope = previousMeta?.serverArchiveScope ?? null;
+    await step(
+      async () => {
+        this.taskMetadataRepo.upsert(taskId, { serverArchiveScope });
+      },
+      async () => {
+        if (previousMeta) {
+          this.taskMetadataRepo.upsert(taskId, {
+            serverArchiveScope: previousScope,
+          });
+        } else {
+          this.taskMetadataRepo.delete(taskId);
+        }
+      },
+    );
+  }
+
+  private async clearWorkspaceArchiveScope(
+    taskId: string,
+    step?: (
+      execute: () => Promise<void>,
+      rollback: RollbackFn,
+    ) => Promise<void>,
+  ): Promise<void> {
+    const previousScope =
+      this.taskMetadataRepo.findByTaskId(taskId)?.serverArchiveScope ?? null;
+    if (previousScope === null) {
+      return;
+    }
+    const clear = async () => {
+      this.taskMetadataRepo.upsert(taskId, { serverArchiveScope: null });
+    };
+    if (!step) {
+      await clear();
+      return;
+    }
+    await step(clear, async () => {
+      this.taskMetadataRepo.upsert(taskId, {
+        serverArchiveScope: previousScope,
+      });
     });
+  }
+
+  private matchesArchiveScope(
+    taskId: string,
+    serverArchiveScope: string | null,
+  ): boolean {
+    const storedScope =
+      this.taskMetadataRepo.findByTaskId(taskId)?.serverArchiveScope ?? null;
+    return storedScope === null || storedScope === serverArchiveScope;
+  }
+
+  getArchivedTasks(serverArchiveScope: string | null = null): ArchivedTask[] {
+    const fromWorkspaces = this.archiveRepo
+      .findAll()
+      .map((archive) => {
+        const workspace = this.workspaceRepo.findById(archive.workspaceId);
+        if (
+          !workspace ||
+          !this.matchesArchiveScope(workspace.taskId, serverArchiveScope)
+        ) {
+          return null;
+        }
+        return this.toArchivedTask(workspace, archive);
+      })
+      .filter((task): task is ArchivedTask => task !== null);
     const rowless = this.rowlessArchived(serverArchiveScope).map((meta) =>
       this.toRowlessArchivedTask(meta),
     );
@@ -636,7 +718,13 @@ export class ArchiveService {
       .findAll()
       .map((archive) => {
         const workspace = this.workspaceRepo.findById(archive.workspaceId);
-        return workspace?.taskId;
+        if (
+          !workspace ||
+          !this.matchesArchiveScope(workspace.taskId, serverArchiveScope)
+        ) {
+          return undefined;
+        }
+        return workspace.taskId;
       })
       .filter((id): id is string => id !== undefined);
     const rowless = this.rowlessArchived(serverArchiveScope).map(
@@ -697,6 +785,7 @@ export class ArchiveService {
 
     this.archiveRepo.deleteByWorkspaceId(workspace.id);
     this.workspaceRepo.deleteByTaskId(taskId);
+    await this.clearWorkspaceArchiveScope(taskId);
     this.log.info(`Deleted archived task ${taskId}`);
   }
 

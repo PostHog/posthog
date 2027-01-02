@@ -33,6 +33,7 @@ import { logger } from "@posthog/ui/shell/logger";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { undoArchive } from "./undoArchive";
+import { useServerArchiveScope } from "./useServerArchiveScope";
 import { useUnarchiveTask } from "./useUnarchiveTask";
 
 const log = logger.scope("archive-task");
@@ -43,17 +44,22 @@ export interface ArchiveCacheKeys {
   archivedTaskIdsQueryKey: readonly unknown[];
   archiveListQueryKey: readonly unknown[];
   archivePathFilterKey: readonly unknown[];
+  serverArchiveScope?: string | null;
 }
 
 export function useArchiveCacheKeys(): ArchiveCacheKeys {
   const trpc = useHostTRPC();
+  const serverArchiveScope = useServerArchiveScope();
   return useMemo(
     () => ({
-      archivedTaskIdsQueryKey: trpc.archive.archivedTaskIds.queryKey(),
-      archiveListQueryKey: trpc.archive.list.queryKey(),
+      archivedTaskIdsQueryKey: trpc.archive.archivedTaskIds.queryKey({
+        serverArchiveScope,
+      }),
+      archiveListQueryKey: trpc.archive.list.queryKey({ serverArchiveScope }),
       archivePathFilterKey: trpc.archive.pathFilter().queryKey,
+      serverArchiveScope,
     }),
-    [trpc],
+    [trpc, serverArchiveScope],
   );
 }
 
@@ -174,6 +180,9 @@ function makeOrchestrationDeps(
           title: task?.title,
           taskCreatedAt: task?.created_at,
           repository: task?.repository,
+          ...(keys.serverArchiveScope
+            ? { serverArchiveScope: keys.serverArchiveScope }
+            : {}),
         })
         .then(() => undefined);
     },
